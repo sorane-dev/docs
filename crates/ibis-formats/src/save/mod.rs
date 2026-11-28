@@ -285,7 +285,10 @@ pub fn open_progressive_with_options(
                 crate::citygml::to_svg(&data).ok(),
             )
         } else if crate::ifc::is_ifc(&data) {
-            (Some(crate::ifc::to_markdown(&data)?), None)
+            (
+                Some(crate::ifc::to_markdown(&data)?),
+                crate::ifc::to_svg(&data).ok(),
+            )
         } else if crate::idml::is_idml(&data) {
             (Some(crate::idml::to_markdown(&data)?), None)
         } else if crate::cals_xml::is_cals_xml(&data) {
