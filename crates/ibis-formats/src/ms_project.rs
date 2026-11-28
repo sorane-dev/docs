@@ -672,6 +672,88 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
+/// Builds multi-sheet Markdown (`<!-- xlsx-sheet ... -->`) for Excel Workbook conversion.
+pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_ms_project(data)?;
+    let mut wb = String::new();
+
+    // Sheet 1: WBS Tasks
+    wb.push_str("<!-- xlsx-sheet {\"name\":\"WBSタスク\"} -->\n\n");
+    wb.push_str("| ID | 階層 | タスク名 | 開始日 | 終了日 | 進捗(%) | 種別 |\n| ---: | ---: | --- | --- | --- | ---: | --- |\n");
+    if s.tasks.is_empty() {
+        wb.push_str("| 1 | 1 | (タスクデータなし) | | | 0 | タスク |\n");
+    } else {
+        for t in &s.tasks {
+            let kind = if t.milestone {
+                "マイルストーン"
+            } else if t.summary {
+                "サマリ"
+            } else {
+                "タスク"
+            };
+            wb.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                t.id,
+                t.outline_level,
+                t.name.replace('|', "\\|"),
+                t.start.as_deref().unwrap_or(""),
+                t.finish.as_deref().unwrap_or(""),
+                t.percent_complete,
+                kind
+            ));
+        }
+    }
+    wb.push('\n');
+
+    // Sheet 2: Resources
+    wb.push_str("<!-- xlsx-sheet {\"name\":\"リソース\"} -->\n\n");
+    wb.push_str("| UID | リソース名 | グループ |\n| ---: | --- | --- |\n");
+    if s.resources.is_empty() {
+        wb.push_str("| | (リソースなし) | |\n");
+    } else {
+        for r in &s.resources {
+            wb.push_str(&format!(
+                "| {} | {} | {} |\n",
+                r.uid,
+                r.name.replace('|', "\\|"),
+                r.group.as_deref().unwrap_or("")
+            ));
+        }
+    }
+    wb.push('\n');
+
+    // Sheet 3: Project Summary
+    wb.push_str("<!-- xlsx-sheet {\"name\":\"プロジェクト概要\"} -->\n\n");
+    wb.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    wb.push_str(&format!("| タイトル | {} |\n", s.title.replace('|', "\\|")));
+    wb.push_str(&format!("| 形式 | {} |\n", s.format_label.replace('|', "\\|")));
+    wb.push_str(&format!("| 作成者 | {} |\n", s.author.replace('|', "\\|")));
+    wb.push_str(&format!(
+        "| 開始日 | {} |\n",
+        s.start_date.as_deref().unwrap_or("")
+    ));
+    wb.push_str(&format!(
+        "| 終了日 | {} |\n",
+        s.finish_date.as_deref().unwrap_or("")
+    ));
+    wb.push_str(&format!("| タスク数 | {} |\n", s.tasks.len()));
+    wb.push_str(&format!("| リソース数 | {} |\n\n", s.resources.len()));
+
+    Ok(wb)
+}
+
+/// Opens a Microsoft Project file as a multi-sheet [`crate::Opened`] Workbook.
+pub fn open_workbook(data: &[u8]) -> Result<crate::Opened, Error> {
+    let wb_md = to_workbook_markdown(data)?;
+    crate::markdown::open_markdown_workbook(wb_md.into_bytes())
+}
+
+/// Converts a Microsoft Project file directly into `.xlsx` bytes.
+pub fn to_xlsx_bytes(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let wb_md = to_workbook_markdown(data)?;
+    crate::markdown::import_markdown_to_xlsx_bytes(wb_md.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -747,5 +829,29 @@ mod tests {
         assert!(svg.contains("[Gantt]"));
         assert!(svg.contains("基本設計"));
         assert!(svg.contains("詳細設計"));
+    }
+
+    #[test]
+    fn converts_mspdi_to_multisheet_workbook_and_xlsx() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <Title>自治体システム更新</Title>
+  <Tasks>
+    <Task><UID>1</UID><ID>1</ID><Name>調達仕様書</Name><Start>2026-04-01T08:00:00</Start><Finish>2026-04-20T17:00:00</Finish><PercentComplete>80</PercentComplete></Task>
+  </Tasks>
+  <Resources>
+    <Resource><UID>1</UID><Name>情報政策課</Name><Group>DX推進</Group></Resource>
+  </Resources>
+</Project>"#;
+        let opened = open_workbook(xml.as_bytes()).expect("open_workbook");
+        assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Workbook);
+        let wb = opened.presentation.workbook.as_ref().expect("workbook");
+        assert_eq!(wb.sheets.len(), 3);
+        assert_eq!(wb.sheets[0].name, "WBSタスク");
+        assert_eq!(wb.sheets[1].name, "リソース");
+        assert_eq!(wb.sheets[2].name, "プロジェクト概要");
+
+        let xlsx = to_xlsx_bytes(xml.as_bytes()).expect("to_xlsx_bytes");
+        assert!(xlsx.starts_with(b"PK\x03\x04"));
     }
 }
