@@ -222,6 +222,30 @@ pub fn open_progressive_with_options(
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
+    if crate::publisher::is_publisher(&data) {
+        let mut md = crate::publisher::to_markdown(&data)?;
+        if let Ok(svg) = crate::publisher::to_svg(&data) {
+            if svg.contains("<rect") || svg.contains("<path") {
+                let b64 = crate::markdown::encode_base64(svg.as_bytes());
+                md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
+            }
+        }
+        let opened = crate::markdown::open_markdown(md.into_bytes())?;
+        crate::progress::fraction(1.0);
+        return Ok((opened, None));
+    }
+    if crate::ms_project::is_ms_project(&data) {
+        let mut md = crate::ms_project::to_markdown(&data)?;
+        if let Ok(svg) = crate::ms_project::to_svg(&data) {
+            if svg.contains("<rect") || svg.contains("<polygon") {
+                let b64 = crate::markdown::encode_base64(svg.as_bytes());
+                md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
+            }
+        }
+        let opened = crate::markdown::open_markdown(md.into_bytes())?;
+        crate::progress::fraction(1.0);
+        return Ok((opened, None));
+    }
     // An old workbook (.xls): read into the .xlsx the rest reads.
     if crate::ppt::is_ppt(&data) {
         data = crate::ppt_write::to_pptx(&data)?.into();

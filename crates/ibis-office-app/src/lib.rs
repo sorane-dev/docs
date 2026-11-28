@@ -961,9 +961,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             return Ok(());
         }
         if format == "svg" {
-            let svg = if ibis_formats::gis::is_shp(&raw_data)
-                || ibis_formats::gis::is_geojson(&raw_data)
-            {
+            let svg = if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
                 ibis_formats::gis::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
