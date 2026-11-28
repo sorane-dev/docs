@@ -274,33 +274,60 @@ pub fn open_progressive_with_options(
             return Ok((opened, None));
         }
 
-        // 2D CAD・GIS・GTFS・CALS/EC・メール・アーカイブ・Access を Markdown 文書として開く
-        let md_opt = if crate::email::is_tnef(&data) || crate::email::is_eml(&data) {
-            Some(crate::email::to_markdown(&data)?)
+        // 2D CAD・GIS・GTFS・CALS/EC・メール・アーカイブ・Access を Markdown 文書として開く（SVG 生成対応形式はプレビュー画像を先頭に埋め込む）
+        let (md_opt, svg_opt) = if crate::email::is_tnef(&data) || crate::email::is_eml(&data) {
+            (Some(crate::email::to_markdown(&data)?), None)
         } else if crate::etax::is_etax(&data) {
-            Some(crate::etax::to_markdown(&data)?)
+            (Some(crate::etax::to_markdown(&data)?), None)
         } else if crate::citygml::is_citygml(&data) {
-            Some(crate::citygml::to_markdown(&data)?)
+            (
+                Some(crate::citygml::to_markdown(&data)?),
+                crate::citygml::to_svg(&data).ok(),
+            )
         } else if crate::ifc::is_ifc(&data) {
-            Some(crate::ifc::to_markdown(&data)?)
+            (
+                Some(crate::ifc::to_markdown(&data)?),
+                crate::ifc::to_svg(&data).ok(),
+            )
         } else if crate::idml::is_idml(&data) {
-            Some(crate::idml::to_markdown(&data)?)
+            (
+                Some(crate::idml::to_markdown(&data)?),
+                crate::idml::to_svg(&data).ok(),
+            )
         } else if crate::cals_xml::is_cals_xml(&data) {
-            Some(crate::cals_xml::to_markdown(&data)?)
+            (Some(crate::cals_xml::to_markdown(&data)?), None)
         } else if crate::cad::is_cad(&data) {
-            Some(crate::cad::to_markdown(&data)?)
+            (
+                Some(crate::cad::to_markdown(&data)?),
+                crate::cad::to_svg(&data).ok(),
+            )
         } else if crate::gis::is_gis(&data) {
-            Some(crate::gis::to_markdown(&data)?)
+            (
+                Some(crate::gis::to_markdown(&data)?),
+                crate::gis::to_svg(&data).ok(),
+            )
         } else if crate::gtfs::is_gtfs(&data) {
-            Some(crate::gtfs::to_markdown(&data)?)
+            (Some(crate::gtfs::to_markdown(&data)?), None)
         } else if crate::access::is_access(&data) {
-            Some(crate::access::to_markdown(&data)?)
+            (Some(crate::access::to_markdown(&data)?), None)
         } else if crate::archive::is_lzh(&data) || crate::archive::is_7z(&data) {
-            Some(crate::archive::to_markdown(&data)?)
+            (Some(crate::archive::to_markdown(&data)?), None)
         } else {
-            None
+            (None, None)
         };
-        if let Some(md) = md_opt {
+        if let Some(mut md) = md_opt {
+            if let Some(svg) = svg_opt {
+                if svg.contains("<path")
+                    || svg.contains("<line")
+                    || svg.contains("<polygon")
+                    || svg.contains("<polyline")
+                    || svg.contains("<circle")
+                    || svg.contains("<rect")
+                {
+                    let b64 = crate::markdown::encode_base64(svg.as_bytes());
+                    md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
+                }
+            }
             let opened = crate::markdown::open_markdown(md.into_bytes())?;
             crate::progress::fraction(1.0);
             return Ok((opened, None));

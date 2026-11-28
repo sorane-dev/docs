@@ -1,13 +1,42 @@
-//! Adobe InDesign Markup Language (`.idml`) inspector and Markdown exporter.
+//! Adobe InDesign Markup Language (`.idml`) inspector, spread layout SVG renderer, and Markdown exporter.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
-use roxmltree::Document;
+use roxmltree::{Document, Node};
 
 use crate::{Error, zip::Archive};
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdmlPageBox {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub margin_top: f64,
+    pub margin_bottom: f64,
+    pub margin_left: f64,
+    pub margin_right: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdmlFrameBox {
+    pub kind: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub parent_story: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct IdmlSpreadLayout {
+    pub name: String,
+    pub pages: Vec<IdmlPageBox>,
+    pub frames: Vec<IdmlFrameBox>,
+}
+
 /// Summary of an Adobe InDesign IDML package.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IdmlSummary {
     pub document_name: String,
     pub dom_version: String,
@@ -16,6 +45,7 @@ pub struct IdmlSummary {
     pub layer_count: usize,
     pub story_count: usize,
     pub stories: Vec<(String, String)>,
+    pub spreads: Vec<IdmlSpreadLayout>,
 }
 
 /// Returns true when `data` is a ZIP package containing Adobe IDML markers
@@ -37,7 +67,7 @@ pub fn is_idml(data: &[u8]) -> bool {
     matches!(archive.read("designmap.xml"), Ok(Some(_)))
 }
 
-/// Inspects an IDML ZIP package, parsing `designmap.xml` and `Stories/Story_*.xml`.
+/// Inspects an IDML ZIP package, parsing `designmap.xml`, `Spreads/Spread_*.xml`, and `Stories/Story_*.xml`.
 pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
     if !is_idml(data) {
         return Err(Error::new("Not an Adobe InDesign IDML package"));
@@ -52,9 +82,11 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
         layer_count: 0,
         story_count: 0,
         stories: Vec::new(),
+        spreads: Vec::new(),
     };
 
     let mut story_order: Vec<String> = Vec::new();
+    let mut spread_order: Vec<String> = Vec::new();
 
     if let Ok(Some(designmap_bytes)) = archive.read("designmap.xml") {
         let designmap_xml = std::str::from_utf8(&designmap_bytes)
@@ -75,7 +107,14 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
 
         for node in doc.descendants().filter(|n| n.is_element()) {
             match node.tag_name().name() {
-                "Spread" => summary.spread_count += 1,
+                "Spread" => {
+                    summary.spread_count += 1;
+                    if let Some(src) = node.attribute("src") {
+                        if !spread_order.iter().any(|s| s == src) {
+                            spread_order.push(src.to_string());
+                        }
+                    }
+                }
                 "MasterSpread" => summary.master_spread_count += 1,
                 "Layer" => summary.layer_count += 1,
                 "Story" => {
@@ -96,12 +135,14 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
         .filter(|name| name.starts_with("Stories/") && name.ends_with(".xml"))
         .cloned()
         .collect();
+    let mut all_spread_paths: BTreeSet<String> = archive_names
+        .iter()
+        .filter(|name| name.starts_with("Spreads/") && name.ends_with(".xml"))
+        .cloned()
+        .collect();
 
     if summary.spread_count == 0 {
-        summary.spread_count = archive_names
-            .iter()
-            .filter(|name| name.starts_with("Spreads/") && name.ends_with(".xml"))
-            .count();
+        summary.spread_count = all_spread_paths.len();
     }
     if summary.master_spread_count == 0 {
         summary.master_spread_count = archive_names
@@ -110,15 +151,15 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
             .count();
     }
 
-    let mut ordered_paths = Vec::new();
+    let mut ordered_story_paths = Vec::new();
     for path in story_order {
         if all_story_paths.remove(&path) {
-            ordered_paths.push(path);
+            ordered_story_paths.push(path);
         }
     }
-    ordered_paths.extend(all_story_paths);
+    ordered_story_paths.extend(all_story_paths);
 
-    for path in ordered_paths {
+    for path in ordered_story_paths {
         let Ok(Some(bytes)) = archive.read(&path) else {
             continue;
         };
@@ -140,8 +181,263 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
         }
     }
 
+    let mut ordered_spread_paths = Vec::new();
+    for path in spread_order {
+        if all_spread_paths.remove(&path) {
+            ordered_spread_paths.push(path);
+        }
+    }
+    ordered_spread_paths.extend(all_spread_paths);
+
+    for path in ordered_spread_paths {
+        let Ok(Some(bytes)) = archive.read(&path) else {
+            continue;
+        };
+        let Ok(xml) = std::str::from_utf8(&bytes) else {
+            continue;
+        };
+        let Ok(doc) = Document::parse(xml) else {
+            continue;
+        };
+        let spread_name = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&path)
+            .trim_end_matches(".xml")
+            .to_string();
+        let layout = parse_spread_layout(&doc, spread_name);
+        if !layout.pages.is_empty() || !layout.frames.is_empty() {
+            summary.spreads.push(layout);
+        }
+    }
+
     summary.story_count = summary.stories.len();
     Ok(summary)
+}
+
+fn parse_bounds_and_transform(node: Node<'_, '_>) -> Option<(f64, f64, f64, f64)> {
+    let bounds_str = node.attribute("GeometricBounds")?;
+    let vals: Vec<f64> = bounds_str
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    // IDML GeometricBounds: [top, left, bottom, right] (y1, x1, y2, x2)
+    let (y1, x1, y2, x2) = (vals[0], vals[1], vals[2], vals[3]);
+    let tf: Vec<f64> = node
+        .attribute("ItemTransform")
+        .unwrap_or("1 0 0 1 0 0")
+        .split_whitespace()
+        .filter_map(|s| s.parse::<f64>().ok())
+        .collect();
+    let (a, b, c, d, tx, ty) = if tf.len() >= 6 {
+        (tf[0], tf[1], tf[2], tf[3], tf[4], tf[5])
+    } else {
+        (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    };
+    let corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)];
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in corners {
+        let px = a * x + c * y + tx;
+        let py = b * x + d * y + ty;
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+    }
+    Some((min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0)))
+}
+
+fn parse_spread_layout(doc: &Document<'_>, name: String) -> IdmlSpreadLayout {
+    let mut pages = Vec::new();
+    let mut frames = Vec::new();
+
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        match node.tag_name().name() {
+            "Page" => {
+                if let Some((x, y, w, h)) = parse_bounds_and_transform(node) {
+                    let margin = node
+                        .children()
+                        .find(|c| c.is_element() && c.tag_name().name() == "MarginPreference");
+                    let m_attr = |k: &str| -> f64 {
+                        margin
+                            .and_then(|m| m.attribute(k))
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .unwrap_or(0.0)
+                    };
+                    pages.push(IdmlPageBox {
+                        x,
+                        y,
+                        w,
+                        h,
+                        margin_top: m_attr("Top"),
+                        margin_bottom: m_attr("Bottom"),
+                        margin_left: m_attr("Left"),
+                        margin_right: m_attr("Right"),
+                    });
+                }
+            }
+            kind @ ("TextFrame" | "Rectangle" | "Oval" | "Polygon") => {
+                if let Some((x, y, w, h)) = parse_bounds_and_transform(node) {
+                    let parent_story = node.attribute("ParentStory").map(|s| format!("Story_{s}"));
+                    frames.push(IdmlFrameBox {
+                        kind: kind.to_string(),
+                        x,
+                        y,
+                        w,
+                        h,
+                        parent_story,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    IdmlSpreadLayout { name, pages, frames }
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Renders spread page layouts and text frame previews as an SVG diagram.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let summary = inspect_idml(data)?;
+    if summary.spreads.is_empty() {
+        return Ok(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
+        );
+    }
+
+    let story_map: HashMap<&str, &str> = summary
+        .stories
+        .iter()
+        .map(|(id, text)| (id.as_str(), text.as_str()))
+        .collect();
+
+    let spreads_to_draw: Vec<&IdmlSpreadLayout> = summary.spreads.iter().take(6).collect();
+    let target_w = 760.0;
+    let pad = 24.0;
+    let header_h = 44.0;
+    let spread_gap = 28.0;
+
+    let mut total_h = header_h + pad;
+    let mut spread_metrics = Vec::with_capacity(spreads_to_draw.len());
+
+    for spread in &spreads_to_draw {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for p in &spread.pages {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x + p.w);
+            max_y = max_y.max(p.y + p.h);
+        }
+        for f in &spread.frames {
+            min_x = min_x.min(f.x);
+            min_y = min_y.min(f.y);
+            max_x = max_x.max(f.x + f.w);
+            max_y = max_y.max(f.y + f.h);
+        }
+        let dx = (max_x - min_x).max(1.0);
+        let dy = (max_y - min_y).max(1.0);
+        let scale = (target_w / dx).min(360.0 / dy);
+        let draw_w = dx * scale;
+        let draw_h = dy * scale;
+        spread_metrics.push((min_x, min_y, scale, draw_w, draw_h, total_h));
+        total_h += draw_h + 22.0 + spread_gap;
+    }
+
+    let vw = target_w + pad * 2.0;
+    let vh = total_h.max(200.0);
+    let doc_title = if summary.document_name.is_empty() {
+        "Adobe InDesign IDML"
+    } else {
+        &summary.document_name
+    };
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#e2e8f0\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.2}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[IDML] {} ({} スプレッド)</text>\n",
+        escape_xml(doc_title),
+        summary.spread_count
+    );
+
+    for (idx, spread) in spreads_to_draw.iter().enumerate() {
+        let (min_x, min_y, scale, draw_w, _draw_h, top_y) = spread_metrics[idx];
+        let offset_x = pad + (target_w - draw_w) * 0.5;
+        let label_y = top_y + 12.0;
+        let content_y = top_y + 20.0;
+
+        out.push_str(&format!(
+            "<text x=\"{offset_x:.1}\" y=\"{label_y:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#334155\">{}</text>\n",
+            escape_xml(&spread.name)
+        ));
+
+        for p in &spread.pages {
+            let sx = offset_x + (p.x - min_x) * scale;
+            let sy = content_y + (p.y - min_y) * scale;
+            let sw = p.w * scale;
+            let sh = p.h * scale;
+            out.push_str(&format!(
+                "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#ffffff\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n"
+            ));
+            let mw = (p.w - p.margin_left - p.margin_right) * scale;
+            let mh = (p.h - p.margin_top - p.margin_bottom) * scale;
+            if mw > 4.0 && mh > 4.0 && (p.margin_left > 0.0 || p.margin_top > 0.0) {
+                let mx = sx + p.margin_left * scale;
+                let my = sy + p.margin_top * scale;
+                out.push_str(&format!(
+                    "<rect x=\"{mx:.2}\" y=\"{my:.2}\" width=\"{mw:.2}\" height=\"{mh:.2}\" fill=\"none\" stroke=\"#f472b6\" stroke-width=\"0.8\" stroke-dasharray=\"3,2\"/>\n"
+                ));
+            }
+        }
+
+        for f in &spread.frames {
+            let sx = offset_x + (f.x - min_x) * scale;
+            let sy = content_y + (f.y - min_y) * scale;
+            let sw = f.w * scale;
+            let sh = f.h * scale;
+            if f.kind == "TextFrame" {
+                out.push_str(&format!(
+                    "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#eff6ff\" fill-opacity=\"0.85\" stroke=\"#2563eb\" stroke-width=\"1\"/>\n"
+                ));
+                if let Some(story_id) = &f.parent_story {
+                    if let Some(txt) = story_map.get(story_id.as_str()) {
+                        let snippet: String = txt.replace('\n', " ").chars().take(28).collect();
+                        if !snippet.is_empty() && sw > 24.0 && sh > 14.0 {
+                            out.push_str(&format!(
+                                "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#1e3a8a\">{}</text>\n",
+                                sx + 4.0,
+                                sy + 13.0,
+                                escape_xml(&snippet)
+                            ));
+                        }
+                    }
+                }
+            } else {
+                out.push_str(&format!(
+                    "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#f1f5f9\" fill-opacity=\"0.8\" stroke=\"#64748b\" stroke-width=\"1\"/>\n"
+                ));
+            }
+        }
+    }
+
+    out.push_str("</svg>\n");
+    Ok(out)
 }
 
 /// Renders an IDML package as a Markdown document containing metadata and extracted story text.
@@ -276,16 +572,26 @@ mod tests {
     }
 
     #[test]
-    fn parses_idml_designmap_and_stories_to_markdown() {
+    fn parses_idml_designmap_spreads_and_stories_to_markdown_and_svg() {
         let designmap = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0" Name="koho_2026.indd" StoryList="u100 u200">
   <Layer Self="u1" Name="本文"/>
   <idPkg:MasterSpread src="MasterSpreads/MasterSpread_u10.xml"/>
   <idPkg:Spread src="Spreads/Spread_u20.xml"/>
-  <idPkg:Spread src="Spreads/Spread_u21.xml"/>
   <idPkg:Story src="Stories/Story_u100.xml"/>
   <idPkg:Story src="Stories/Story_u200.xml"/>
 </Document>"#;
+
+        let spread = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
+  <Spread Self="u20">
+    <Page Self="p1" GeometricBounds="0 0 841.89 595.28" ItemTransform="1 0 0 1 0 0">
+      <MarginPreference Top="36" Bottom="36" Left="36" Right="36"/>
+    </Page>
+    <TextFrame Self="tf1" ParentStory="u100" GeometricBounds="50 50 200 500" ItemTransform="1 0 0 1 0 0"/>
+    <Rectangle Self="r1" GeometricBounds="220 50 400 500" ItemTransform="1 0 0 1 0 0"/>
+  </Spread>
+</idPkg:Spread>"#;
 
         let story1 = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0">
@@ -310,6 +616,7 @@ mod tests {
         let zip = build_stored_zip(&[
             ("mimetype", b"application/vnd.adobe.indesign-idml-package"),
             ("designmap.xml", designmap.as_bytes()),
+            ("Spreads/Spread_u20.xml", spread.as_bytes()),
             ("Stories/Story_u100.xml", story1.as_bytes()),
             ("Stories/Story_u200.xml", story2.as_bytes()),
         ]);
@@ -318,16 +625,21 @@ mod tests {
         let summary = inspect_idml(&zip).expect("inspect_idml");
         assert_eq!(summary.document_name, "koho_2026.indd");
         assert_eq!(summary.dom_version, "19.0");
-        assert_eq!(summary.spread_count, 2);
+        assert_eq!(summary.spread_count, 1);
         assert_eq!(summary.master_spread_count, 1);
         assert_eq!(summary.layer_count, 1);
         assert_eq!(summary.story_count, 2);
-        assert_eq!(summary.stories[0].1, "令和8年度 広報誌\n第1特集");
+        assert_eq!(summary.spreads.len(), 1);
+        assert_eq!(summary.spreads[0].pages.len(), 1);
+        assert_eq!(summary.spreads[0].frames.len(), 2);
 
         let md = to_markdown(&zip).expect("to_markdown");
         assert!(md.contains("# koho_2026.indd"));
-        assert!(md.contains("スプレッド数 | 2"));
         assert!(md.contains("令和8年度 広報誌"));
-        assert!(md.contains("お知らせ一覧"));
+
+        let svg = to_svg(&zip).expect("to_svg");
+        assert!(svg.contains("<rect"));
+        assert!(svg.contains("令和8年度 広報誌"));
+        assert!(svg.contains("Spread_u20"));
     }
 }

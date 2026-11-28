@@ -115,30 +115,38 @@ try {
 
   const initialZoom = await zoomLabel();
   if (process.env.IBIS_TOUCH_ARTIFACTS) await page.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/pinch-before.png` });
-  await touch('touchStart', [pt(1, 450, 400)]);
-  await touch('touchStart', [pt(1, 450, 400), pt(2, 550, 400)]);
-  await touch('touchMove', [pt(1, 400, 400), pt(2, 600, 400)]);
-  await touch('touchEnd', [pt(1, 400, 400)]);
-  await touch('touchEnd', []);
+  // Queue each multi-step gesture together so slow software-WebGL acks do
+  // not trip the long-press timer before the second finger or move arrives.
+  await Promise.all([
+    touch('touchStart', [pt(1, 450, 400)]),
+    touch('touchStart', [pt(1, 450, 400), pt(2, 550, 400)]),
+    touch('touchMove', [pt(1, 400, 400), pt(2, 600, 400)]),
+    touch('touchEnd', [pt(1, 400, 400)]),
+    touch('touchEnd', []),
+  ]);
   await waitForZoom(initialZoom, false, 'pinch out must change the displayed zoom');
   const zoomed = await zoomLabel();
   if (process.env.IBIS_TOUCH_ARTIFACTS) await page.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/pinch-after.png` });
   assert(!initialZoom.equals(zoomed), 'pinch out must change the displayed zoom');
 
-  await touch('touchStart', [pt(3, 400, 400)]);
-  await touch('touchStart', [pt(3, 400, 400), pt(4, 600, 400)]);
-  await touch('touchMove', [pt(3, 450, 400), pt(4, 550, 400)]);
-  await touch('touchEnd', [pt(3, 450, 400)]);
-  await touch('touchEnd', []);
+  await Promise.all([
+    touch('touchStart', [pt(3, 400, 400)]),
+    touch('touchStart', [pt(3, 400, 400), pt(4, 600, 400)]),
+    touch('touchMove', [pt(3, 450, 400), pt(4, 550, 400)]),
+    touch('touchEnd', [pt(3, 450, 400)]),
+    touch('touchEnd', []),
+  ]);
   await waitForZoom(initialZoom, true, 'inverse pinch must restore the displayed zoom');
 
   await tap(touch, 5, 916, 755);
   await waitForZoom(initialZoom, false, 'one-finger tap must activate the zoom button');
 
   const beforeScroll = await workspace();
-  await touch('touchStart', [pt(6, 750, 600)]);
-  await touch('touchMove', [pt(6, 750, 350)]);
-  await touch('touchEnd', []);
+  await Promise.all([
+    touch('touchStart', [pt(6, 750, 600)]),
+    touch('touchMove', [pt(6, 750, 350)]),
+    touch('touchEnd', []),
+  ]);
   await settle();
   assert(!beforeScroll.equals(await workspace()), 'one-finger pan must scroll the document');
   const events = await page.evaluate(() => window.__ibisTouchEvents);
