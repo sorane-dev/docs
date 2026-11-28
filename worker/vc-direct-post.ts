@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { BodyTooLargeError, readJsonObject } from './request-body.js';
 /**
  * Phase 4C: OID4VP `response_mode=direct_post` CORS Relay Worker
  *
@@ -96,18 +97,18 @@ export async function dispatchVcDirectPost(request: Request): Promise<Response |
     return jsonResponse({ error: 'Method Not Allowed' }, 405);
   }
 
-  let payload: { response_uri?: unknown; form_body?: unknown };
-  try {
-    payload = (await request.json()) as { response_uri?: unknown; form_body?: unknown };
-  } catch {
-    return jsonResponse({ error: 'JSON リクエストの解析に失敗しました。' }, 400);
-  }
+  const payload = await readJsonObject(request, 6 * (MAX_FORM_BODY_BYTES + MAX_URI_LEN) + 1024).catch(error => {
+    if (error instanceof BodyTooLargeError) return 'too_large' as const;
+    throw error;
+  });
+  if (payload === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+  if (!payload) return jsonResponse({ error: 'JSON リクエストの解析に失敗しました。' }, 400);
 
   if (typeof payload.response_uri !== 'string' || typeof payload.form_body !== 'string') {
     return jsonResponse({ error: 'response_uri と form_body は文字列である必要があります。' }, 400);
   }
 
-  if (payload.form_body.length > MAX_FORM_BODY_BYTES) {
+  if (new TextEncoder().encode(payload.form_body).byteLength > MAX_FORM_BODY_BYTES) {
     return jsonResponse({ error: 'form_body がサイズ上限 (512 KiB) を超えています。' }, 413);
   }
 

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { BodyTooLargeError, readJsonObject } from './request-body.js';
 // Generic, schema-less, multi-tenant zero-knowledge relay for Spot encrypted form envelopes.
 
 export interface SpotRelayItemInput {
@@ -124,12 +125,12 @@ export async function dispatchSpotRelay(
   }
 
   if (url.pathname === '/api/relay/v1/tenants' && request.method === 'POST') {
-    let body: { tenant_id?: unknown; read_token_hash?: unknown };
-    try {
-      body = (await request.json()) as { tenant_id?: unknown; read_token_hash?: unknown };
-    } catch {
-      return jsonResponse({ error: 'invalid_json' }, 400);
-    }
+    const body = await readJsonObject(request, 4 * 1024).catch(error => {
+      if (error instanceof BodyTooLargeError) return 'too_large' as const;
+      throw error;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
 
     const tenantId = typeof body.tenant_id === 'string' ? body.tenant_id : '';
     const readTokenHash = typeof body.read_token_hash === 'string' ? body.read_token_hash.toLowerCase() : '';
@@ -148,12 +149,12 @@ export async function dispatchSpotRelay(
   }
 
   if (url.pathname === '/api/relay/v1/submit' && request.method === 'POST') {
-    let body: { tenant_id?: unknown; items?: unknown };
-    try {
-      body = (await request.json()) as { tenant_id?: unknown; items?: unknown };
-    } catch {
-      return jsonResponse({ error: 'invalid_json' }, 400);
-    }
+    const body = await readJsonObject(request, 1024 * 1024).catch(error => {
+      if (error instanceof BodyTooLargeError) return 'too_large' as const;
+      throw error;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
 
     const tenantId = typeof body.tenant_id === 'string' ? body.tenant_id : '';
     if (!TENANT_OR_FORM_RE.test(tenantId)) {
