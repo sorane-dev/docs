@@ -706,10 +706,10 @@ impl OwnedScalar {
         }
     }
 
-    fn from_json(val: &serde_json::Value) -> Self {
+    fn from_json(val: serde_json::Value) -> Self {
         match val {
             serde_json::Value::Null => Self::Null,
-            serde_json::Value::Bool(b) => Self::Bool(*b),
+            serde_json::Value::Bool(b) => Self::Bool(b),
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Self::Int(i)
@@ -719,7 +719,7 @@ impl OwnedScalar {
                     Self::Text(n.to_string())
                 }
             }
-            serde_json::Value::String(s) => Self::Text(s.clone()),
+            serde_json::Value::String(s) => Self::Text(s),
             other => Self::Text(other.to_string()),
         }
     }
@@ -1024,8 +1024,8 @@ pub fn sync_workbook_to_sqlite_with_deletions(
             .collect();
 
         let mut existing_by_key: HashMap<Vec<KeyAtom>, Vec<OwnedScalar>> = HashMap::new();
-        for row in &existing.rows {
-            let scalars: Vec<OwnedScalar> = row.iter().map(OwnedScalar::from_json).collect();
+        for row in existing.rows {
+            let scalars: Vec<OwnedScalar> = row.into_iter().map(OwnedScalar::from_json).collect();
             let key: Vec<KeyAtom> = active_key_indices
                 .iter()
                 .map(|&idx| scalars[idx].to_key_atom())
