@@ -304,6 +304,11 @@ pub fn open_progressive_with_options(
                 Some(crate::infopath::to_markdown(&data)?),
                 crate::infopath::to_svg(&data).ok(),
             )
+        } else if crate::publisher::is_publisher(&data) {
+            (
+                Some(crate::publisher::to_markdown(&data)?),
+                crate::publisher::to_svg(&data).ok(),
+            )
         } else if crate::cals_xml::is_cals_xml(&data) {
             (Some(crate::cals_xml::to_markdown(&data)?), None)
         } else if crate::cad::is_cad(&data) {

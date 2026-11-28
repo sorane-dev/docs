@@ -975,6 +975,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::ms_project::to_svg(&raw_data)
             } else if ibis_formats::infopath::is_infopath(&raw_data) {
                 ibis_formats::infopath::to_svg(&raw_data)
+            } else if ibis_formats::publisher::is_publisher(&raw_data) {
+                ibis_formats::publisher::to_svg(&raw_data)
             } else if ibis_formats::just_legacy::is_hanako(&raw_data) {
                 ibis_formats::just_legacy::to_svg(&raw_data)
             } else {
@@ -996,6 +998,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::idml::is_idml(&raw_data)
                 || ibis_formats::ms_project::is_ms_project(&raw_data)
                 || ibis_formats::infopath::is_infopath(&raw_data)
+                || ibis_formats::publisher::is_publisher(&raw_data)
                 || ibis_formats::cals_xml::is_cals_xml(&raw_data)
                 || ibis_formats::cad::is_cad(&raw_data)
                 || ibis_formats::gis::is_gis(&raw_data)
@@ -1019,6 +1022,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::ms_project::to_markdown(&raw_data)
             } else if ibis_formats::infopath::is_infopath(&raw_data) {
                 ibis_formats::infopath::to_markdown(&raw_data)
+            } else if ibis_formats::publisher::is_publisher(&raw_data) {
+                ibis_formats::publisher::to_markdown(&raw_data)
             } else if ibis_formats::cals_xml::is_cals_xml(&raw_data) {
                 ibis_formats::cals_xml::to_markdown(&raw_data)
             } else if ibis_formats::cad::is_cad(&raw_data) {
