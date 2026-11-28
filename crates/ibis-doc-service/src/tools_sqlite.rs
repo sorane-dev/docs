@@ -21,6 +21,7 @@ pub const DATASET_EXTENSIONS: &[&str] = &["csv", "parquet", "arrow", "ipc", "fea
 const EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db"];
 const JET_EXTENSIONS: &[&str] = &["mdb", "accdb", "mde", "accde"];
 const DB_WORKBOOK_EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db", "mdb", "accdb", "mde", "accde", "dbf"];
+const MDBX_EXTENSIONS: &[&str] = &["mdbx"];
 const XLSX_EXTENSIONS: &[&str] = &["xlsx"];
 const HTML_EXTENSIONS: &[&str] = &["html", "htm"];
 const ESE_EXTENSIONS: &[&str] = &["edb", "sdb", "dat"];
@@ -197,6 +198,19 @@ const TOOLS: &[Tool] = &[
             ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_db_web_app,
+    },
+    Tool {
+        name: "db_export_mdbx",
+        description: "Package a SQLite (.sqlite/.sqlite3/.db) or Access (.mdb/.accdb) database into an OPC-compliant .mdbx container (ZIP with [Content_Types].xml, _rels/.rels, db/database.sqlite, db/manifest.json, and Access design assets).",
+        access: Access::Edit,
+        returns_content: true,
+        schema: &|| object(&[
+            ("path", string("Path to a local .sqlite, .sqlite3, .db, .mdb, or .accdb file under an allowed folder.")),
+            ("output", string("Destination .mdbx file path under an allowed folder.")),
+            ("overwrite", boolean("Overwrite an existing .mdbx file (default false).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
+        ], &[PATH, "output"]),
+        run: export_db_mdbx,
     },
     Tool {
         name: "ese_inspect_schema",
@@ -1015,6 +1029,26 @@ fn export_db_web_app(service: &mut Service, args: &Value) -> Result<Value, ToolE
     let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
     let password = args.opt_str("password")?;
     db_export_web_app_with_password(&path, &output, max_rows_per_table, overwrite, password.as_deref()).map_err(sqlite_error)
+}
+
+fn export_db_mdbx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &[PATH, "output", "overwrite", "password"])?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, DB_WORKBOOK_EXTENSIONS, true)?;
+    let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
+    if !metadata.is_file() {
+        return Err(ToolError::invalid("select a database file"));
+    }
+    if metadata.len() > service.limits.max_file_size {
+        return Err(ToolError::new(
+            "file_too_large",
+            "Database file exceeds the file size limit",
+        ));
+    }
+    let output = paths::resolve(&service.allow_dirs, args.str_arg("output")?, MDBX_EXTENSIONS, false)?;
+    let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
+    let password = args.opt_str("password")?;
+    ibis_formats::mdbx::export_to_mdbx(&path, &output, overwrite, password.as_deref())
+        .map_err(sqlite_error)
 }
 
 fn inspect_dbf_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
