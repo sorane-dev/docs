@@ -1,4 +1,4 @@
-//! CityGML / PLATEAU (`.gml`) 3D 都市モデルの解析・2D フットプリント SVG 出力・Markdown サマリ出力。
+//! CityGML / PLATEAU (`.gml`) 3D 都市モデルの解析・カテゴリ色分け SVG 出力・Markdown サマリ出力。
 
 use std::collections::BTreeMap;
 
@@ -14,6 +14,18 @@ pub struct CityFeatureSummary {
     pub height: Option<f64>,
     pub storeys: Option<String>,
     pub usage: Option<String>,
+    pub structure_type: Option<String>,
+    pub year_of_construction: Option<String>,
+    pub roof_area: Option<f64>,
+    pub flood_rank: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FootprintPoly {
+    pub points: Vec<(f64, f64)>,
+    pub kind: String,
+    pub height: Option<f64>,
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -25,7 +37,7 @@ pub struct CityGmlReport {
     pub upper_corner: Option<String>,
     pub feature_counts: BTreeMap<String, usize>,
     pub features: Vec<CityFeatureSummary>,
-    pub footprints: Vec<Vec<(f64, f64)>>,
+    pub footprints: Vec<FootprintPoly>,
 }
 
 /// バイト列が CityGML / PLATEAU GML かどうかを判定する。
@@ -51,6 +63,31 @@ fn find_descendant_text(node: Node<'_, '_>, local_name: &str) -> Option<String> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+fn usage_label(code: &str) -> String {
+    let label = match code.trim() {
+        "401" => Some("業務施設"),
+        "402" => Some("商業施設"),
+        "403" => Some("宿泊施設"),
+        "404" => Some("商業系複合施設"),
+        "411" => Some("住宅"),
+        "412" => Some("共同住宅"),
+        "413" => Some("店舗等併用住宅"),
+        "414" => Some("店舗等併用共同住宅"),
+        "415" => Some("作業所併用住宅"),
+        "421" => Some("官公庁施設"),
+        "422" => Some("文教厚生施設"),
+        "431" => Some("供給処理施設"),
+        "441" => Some("工場"),
+        "451" => Some("農林水産施設"),
+        "461" => Some("不明"),
+        _ => None,
+    };
+    match label {
+        Some(l) => format!("{code} ({l})"),
+        None => code.to_string(),
+    }
 }
 
 fn parse_pos_list(text: &str) -> Vec<(f64, f64)> {
@@ -116,24 +153,36 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
             let kind = feat.tag_name().name().to_string();
             *feature_counts.entry(kind.clone()).or_insert(0) += 1;
 
+            let name = find_descendant_text(feat, "name");
+            let height = find_descendant_text(feat, "measuredHeight")
+                .and_then(|s| s.parse::<f64>().ok());
+
             if features.len() < 100 {
                 let id = feat
                     .attribute(("http://www.opengis.net/gml", "id"))
                     .or_else(|| feat.attribute("id"))
                     .unwrap_or("")
                     .to_string();
-                let name = find_descendant_text(feat, "name");
-                let height = find_descendant_text(feat, "measuredHeight")
-                    .and_then(|s| s.parse::<f64>().ok());
                 let storeys = find_descendant_text(feat, "storeysAboveGround");
                 let usage = find_descendant_text(feat, "usage");
+                let structure_type = find_descendant_text(feat, "buildingStructureType");
+                let year_of_construction = find_descendant_text(feat, "yearOfConstruction");
+                let roof_area = find_descendant_text(feat, "buildingRoofEdgeArea")
+                    .and_then(|s| s.parse::<f64>().ok());
+                let flood_rank = find_descendant_text(feat, "rank")
+                    .or_else(|| find_descendant_text(feat, "description"));
+
                 features.push(CityFeatureSummary {
-                    kind,
+                    kind: kind.clone(),
                     id,
-                    name,
+                    name: name.clone(),
                     height,
                     storeys,
                     usage,
+                    structure_type,
+                    year_of_construction,
+                    roof_area,
+                    flood_rank,
                 });
             }
 
@@ -145,7 +194,12 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
                     if let Some(txt) = pos_node.text() {
                         let pts = parse_pos_list(txt);
                         if pts.len() >= 3 {
-                            footprints.push(pts);
+                            footprints.push(FootprintPoly {
+                                points: pts,
+                                kind,
+                                height,
+                                label: name,
+                            });
                         }
                     }
                 }
@@ -165,7 +219,31 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
     })
 }
 
-/// CityGML の 2D フットプリントをベクター SVG として出力する。
+fn feature_style(kind: &str, height: Option<f64>) -> (&'static str, &'static str) {
+    match kind {
+        "Road" | "TrafficArea" | "AuxiliaryTrafficArea" => ("#e2e8f0", "#94a3b8"),
+        "LandUse" => ("#dcfce7", "#4ade80"),
+        "WaterBody" | "FloodingRisk" | "RiverFloodingRisk" => ("#bae6fd", "#0284c7"),
+        "Bridge" => ("#fde68a", "#d97706"),
+        "SolitaryVegetationObject" | "PlantCover" => ("#bbf7d0", "#16a34a"),
+        "Building" | "BuildingPart" => match height {
+            Some(h) if h >= 60.0 => ("#1d4ed8", "#1e3a8a"),
+            Some(h) if h >= 30.0 => ("#3b82f6", "#1d4ed8"),
+            Some(h) if h >= 10.0 => ("#93c5fd", "#2563eb"),
+            _ => ("#cbd5e1", "#475569"),
+        },
+        _ => ("#e2e8f0", "#64748b"),
+    }
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// CityGML の 2D フットプリントを高さ・地物種別で色分けしたベクター SVG として出力する。
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let report = inspect_citygml(data)?;
     if report.footprints.is_empty() {
@@ -179,7 +257,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
     for poly in &report.footprints {
-        for &(x, y) in poly {
+        for &(x, y) in &poly.points {
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             max_x = max_x.max(x);
@@ -188,28 +266,98 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     }
     let dx = (max_x - min_x).max(1e-9);
     let dy = (max_y - min_y).max(1e-9);
-    let scale = 960.0 / dx.max(dy);
-    let vw = dx * scale + 40.0;
-    let vh = dy * scale + 40.0;
+    let scale = 880.0 / dx.max(dy);
+    let header_h = 44.0;
+    let footer_h = 48.0;
+    let pad = 24.0;
+    let map_w = (dx * scale).max(460.0);
+    let map_h = (dy * scale).max(260.0);
+    let vw = map_w + pad * 2.0;
+    let vh = map_h + header_h + footer_h + pad;
+
+    let title = report
+        .model_name
+        .as_deref()
+        .unwrap_or("CityGML / PLATEAU 2D Footprint");
+    let badge = if report.is_plateau { "PLATEAU" } else { "CityGML" };
 
     let mut out = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n"
+         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.2}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{badge}] {} ({} 地物)</text>\n",
+        escape_xml(title),
+        report.footprints.len()
     );
-    for poly in &report.footprints {
-        let pts: Vec<String> = poly
-            .iter()
-            .map(|&(x, y)| {
-                let sx = (x - min_x) * scale + 20.0;
-                let sy = (max_y - y) * scale + 20.0;
-                format!("{sx:.2},{sy:.2}")
-            })
-            .collect();
-        out.push_str(&format!(
-            "<polygon points=\"{}\" fill=\"#cbd5e1\" fill-opacity=\"0.7\" stroke=\"#334155\" stroke-width=\"1\"/>\n",
-            pts.join(" ")
-        ));
+
+    // 建物以外の地物を先に描画し、建物を上に重ねる
+    for pass in 0..2 {
+        for poly in &report.footprints {
+            let is_bldg = poly.kind == "Building" || poly.kind == "BuildingPart";
+            if (pass == 0 && is_bldg) || (pass == 1 && !is_bldg) {
+                continue;
+            }
+            let (fill, stroke) = feature_style(&poly.kind, poly.height);
+            let pts: Vec<String> = poly
+                .points
+                .iter()
+                .map(|&(x, y)| {
+                    let sx = (x - min_x) * scale + pad;
+                    let sy = (max_y - y) * scale + header_h;
+                    format!("{sx:.2},{sy:.2}")
+                })
+                .collect();
+            out.push_str(&format!(
+                "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.82\" stroke=\"{stroke}\" stroke-width=\"1\"/>\n",
+                pts.join(" ")
+            ));
+
+            if let Some(label) = &poly.label {
+                if !label.is_empty() && poly.points.len() >= 3 {
+                    let cx: f64 = poly.points.iter().map(|p| p.0).sum::<f64>() / poly.points.len() as f64;
+                    let cy: f64 = poly.points.iter().map(|p| p.1).sum::<f64>() / poly.points.len() as f64;
+                    let sx = (cx - min_x) * scale + pad;
+                    let sy = (max_y - cy) * scale + header_h;
+                    out.push_str(&format!(
+                        "<text x=\"{sx:.1}\" y=\"{sy:.1}\" font-family=\"sans-serif\" font-size=\"10\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
+                        escape_xml(label)
+                    ));
+                }
+            }
+        }
     }
+
+    // 凡例バー
+    let ly = vh - 34.0;
+    let legend_items = [
+        ("#cbd5e1", "#475569", "低層(<10m)"),
+        ("#93c5fd", "#2563eb", "中層(10-30m)"),
+        ("#3b82f6", "#1d4ed8", "高層(30-60m)"),
+        ("#1d4ed8", "#1e3a8a", "超高層(60m+)"),
+        ("#e2e8f0", "#94a3b8", "道路"),
+        ("#dcfce7", "#4ade80", "土地利用"),
+        ("#bae6fd", "#0284c7", "水域/浸水"),
+    ];
+    out.push_str(&format!(
+        "<rect x=\"12\" y=\"{:.1}\" width=\"{:.1}\" height=\"26\" rx=\"4\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n",
+        ly - 4.0,
+        vw - 24.0
+    ));
+    let mut lx = 22.0;
+    for (fill, stroke, label) in legend_items {
+        if lx + 92.0 > vw - 16.0 {
+            break;
+        }
+        out.push_str(&format!(
+            "<rect x=\"{lx:.1}\" y=\"{:.1}\" width=\"12\" height=\"12\" fill=\"{fill}\" stroke=\"{stroke}\" stroke-width=\"1\"/>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#334155\">{label}</text>\n",
+            ly + 2.0,
+            lx + 16.0,
+            ly + 12.0
+        ));
+        lx += 94.0;
+    }
+
     out.push_str("</svg>\n");
     Ok(out)
 }
@@ -243,17 +391,32 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 
     if !r.features.is_empty() {
         out.push_str("\n## 地物一覧 (先頭最大 100 件)\n\n");
-        out.push_str("| 種別 | ID | 名称 | 高さ (m) | 階数 | 用途 |\n|---|---|---|---:|---:|---|\n");
+        out.push_str("| 種別 | ID | 名称 | 高さ (m) | 階数 | 用途 | 構造/建築年/リスク |\n|---|---|---|---:|---:|---|---|\n");
         for f in &r.features {
             let h = f.height.map(|v| format!("{v:.1}")).unwrap_or_default();
+            let usage_str = f.usage.as_deref().map(usage_label).unwrap_or_default();
+            let mut extra = Vec::new();
+            if let Some(st) = &f.structure_type {
+                extra.push(format!("構造:{st}"));
+            }
+            if let Some(yr) = &f.year_of_construction {
+                extra.push(format!("築:{yr}"));
+            }
+            if let Some(ra) = f.roof_area {
+                extra.push(format!("屋根:{ra:.1}㎡"));
+            }
+            if let Some(fr) = &f.flood_rank {
+                extra.push(format!("災害:{fr}"));
+            }
             out.push_str(&format!(
-                "| `{}` | `{}` | {} | {} | {} | {} |\n",
+                "| `{}` | `{}` | {} | {} | {} | {} | {} |\n",
                 f.kind,
                 f.id,
                 f.name.as_deref().unwrap_or(""),
                 h,
                 f.storeys.as_deref().unwrap_or(""),
-                f.usage.as_deref().unwrap_or(""),
+                usage_str,
+                extra.join(" / "),
             ));
         }
     }
@@ -285,6 +448,12 @@ mod tests {
       <bldg:usage>401</bldg:usage>
       <bldg:measuredHeight uom="m">45.5</bldg:measuredHeight>
       <bldg:storeysAboveGround>10</bldg:storeysAboveGround>
+      <uro:buildingDetailAttribute>
+        <uro:BuildingDetailAttribute>
+          <uro:buildingStructureType>SRC</uro:buildingStructureType>
+          <uro:yearOfConstruction>1995</uro:yearOfConstruction>
+        </uro:BuildingDetailAttribute>
+      </uro:buildingDetailAttribute>
       <bldg:lod0FootPrint>
         <gml:Polygon><gml:exterior><gml:LinearRing>
           <gml:posList>35.6810 139.7510 0 35.6810 139.7520 0 35.6820 139.7520 0 35.6820 139.7510 0 35.6810 139.7510 0</gml:posList>
@@ -298,9 +467,14 @@ mod tests {
         let md = to_markdown(gml.as_bytes()).unwrap();
         assert!(md.contains("PLATEAU"));
         assert!(md.contains("庁舎本館"));
-        assert!(md.contains("45.5"));
+        assert!(md.contains("401 (業務施設)"));
+        assert!(md.contains("構造:SRC"));
+        assert!(md.contains("築:1995"));
 
         let svg = to_svg(gml.as_bytes()).unwrap();
         assert!(svg.contains("<polygon"));
+        assert!(svg.contains("#3b82f6"));
+        assert!(svg.contains("庁舎本館"));
+        assert!(svg.contains("高層(30-60m)"));
     }
 }
