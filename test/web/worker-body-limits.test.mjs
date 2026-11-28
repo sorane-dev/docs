@@ -88,3 +88,14 @@ test('Vault streams raw blob bytes with the original ETag and rejects oversized 
   assert.equal(upload?.status, 413);
   assert.equal(globalThis.fetch.mock.callCount(), 2);
 });
+
+test('VC relay bounds the verifier response before decoding it', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('response', {
+    headers: { 'Content-Length': String(256 * 1024 + 1) },
+  }));
+  const response = await dispatchVcDirectPost(new Request('https://docs.example/api/vc/direct-post', {
+    method: 'POST', body: JSON.stringify({ response_uri: 'https://verifier.example/callback', form_body: 'example=1' }),
+  }));
+  assert.equal(response?.status, 502);
+  assert.deepEqual(await response.json(), { error: 'verifier_response_too_large' });
+});
