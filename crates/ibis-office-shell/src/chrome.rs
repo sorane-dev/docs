@@ -2475,6 +2475,8 @@ impl SlideEditor {
         });
         let close: Handler = Rc::new(|this: &mut SlideEditor, window, cx| {
             this.sidebar_open = false;
+            // The panel's focused input is about to leave the dispatch tree.
+            this.focus_handle.focus(window, cx);
             cx.notify();
             window.refresh();
         });
