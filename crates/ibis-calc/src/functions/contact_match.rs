@@ -103,3 +103,14 @@ pub(super) fn compare_postal_codes(left: &Value, right: &Value) -> Option<u8> {
         (NeedsLeadingZero(_), NeedsLeadingZero(_)) => None,
     }
 }
+
+pub fn is_valid_phone_text(text: &str) -> bool {
+    phone(&Value::Text(text.to_owned())).is_some()
+}
+
+pub fn normalize_postal_text(text: &str) -> Option<String> {
+    match postal_code(&Value::Text(text.to_owned()))? {
+        PostalCode::Complete(code) => Some(format!("{:03}-{:04}", code / 10_000, code % 10_000)),
+        PostalCode::NeedsLeadingZero(_) => None,
+    }
+}

@@ -2474,9 +2474,7 @@ impl SlideEditor {
             }))
         });
         let close: Handler = Rc::new(|this: &mut SlideEditor, window, cx| {
-            this.sidebar_open = false;
-            cx.notify();
-            window.refresh();
+            this.toggle_sidebar(window, cx);
         });
         let sidebar_scroll = self.sidebar_scroll.clone();
         let sidebar_width = self.sidebar_width.max(SIDEBAR_WIDTH);

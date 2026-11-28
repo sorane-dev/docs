@@ -272,8 +272,15 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let pad = 24.0;
     let map_w = (dx * scale).max(460.0);
     let map_h = (dy * scale).max(260.0);
+    let max_building_h = report
+        .footprints
+        .iter()
+        .filter_map(|p| p.height)
+        .fold(0.0_f64, f64::max);
+    let has_3d = max_building_h > 0.0;
+    let iso_panel_h = if has_3d { 280.0 } else { 0.0 };
     let vw = map_w + pad * 2.0;
-    let vh = map_h + header_h + footer_h + pad;
+    let vh = map_h + header_h + iso_panel_h + footer_h + pad;
 
     let title = report
         .model_name
@@ -323,6 +330,84 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
                         escape_xml(label)
                     ));
                 }
+            }
+        }
+    }
+
+    if has_3d {
+        let iso_y0 = header_h + map_h + 14.0;
+        let iso_w = vw - pad * 2.0;
+        let iso_h_box = iso_panel_h - 20.0;
+        out.push_str(&format!(
+            "<rect x=\"{pad:.1}\" y=\"{iso_y0:.1}\" width=\"{iso_w:.1}\" height=\"{iso_h_box:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#1e293b\">高さ押し出し 擬似 3D 都市モデル (最大高さ {max_building_h:.1}m)</text>\n",
+            pad + 12.0,
+            iso_y0 + 18.0
+        ));
+
+        let iso_base_y = iso_y0 + 78.0;
+        let iso_draw_h = iso_h_box - 92.0;
+        let iso_sx = (iso_w - 80.0) / dx;
+        let iso_sy = (iso_draw_h * 0.65) / dy;
+        let iso_scale = iso_sx.min(iso_sy);
+
+        // Sort back-to-front by centroid Y (north to south) for clean painter's order
+        let mut sorted: Vec<&FootprintPoly> = report.footprints.iter().collect();
+        sorted.sort_by(|a, b| {
+            let ay = a.points.iter().map(|p| p.1).sum::<f64>() / a.points.len().max(1) as f64;
+            let by = b.points.iter().map(|p| p.1).sum::<f64>() / b.points.len().max(1) as f64;
+            by.partial_cmp(&ay).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        for poly in sorted.into_iter().take(600) {
+            let (fill, stroke) = feature_style(&poly.kind, poly.height);
+            let base_pts: Vec<(f64, f64)> = poly
+                .points
+                .iter()
+                .map(|&(x, y)| {
+                    let nx = (x - min_x) * iso_scale;
+                    let ny = (max_y - y) * iso_scale;
+                    // Subtle isometric shear
+                    let sx = pad + 40.0 + nx + ny * 0.35;
+                    let sy = iso_base_y + ny * 0.65;
+                    (sx, sy)
+                })
+                .collect();
+
+            let extrude = poly
+                .height
+                .map(|h| (h / max_building_h) * 68.0)
+                .unwrap_or(0.0);
+
+            if extrude > 1.0 && base_pts.len() >= 3 {
+                // Side walls
+                for i in 0..base_pts.len() {
+                    let (x1, y1) = base_pts[i];
+                    let (x2, y2) = base_pts[(i + 1) % base_pts.len()];
+                    out.push_str(&format!(
+                        "<polygon points=\"{x1:.1},{y1:.1} {x2:.1},{y2:.1} {x2:.1},{:.1} {x1:.1},{:.1}\" fill=\"{fill}\" fill-opacity=\"0.6\" stroke=\"{stroke}\" stroke-width=\"0.7\"/>\n",
+                        y2 - extrude,
+                        y1 - extrude
+                    ));
+                }
+                // Roof face
+                let roof_pts: Vec<String> = base_pts
+                    .iter()
+                    .map(|&(x, y)| format!("{x:.1},{:.1}", y - extrude))
+                    .collect();
+                out.push_str(&format!(
+                    "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.9\" stroke=\"{stroke}\" stroke-width=\"1\"/>\n",
+                    roof_pts.join(" ")
+                ));
+            } else {
+                let pts: Vec<String> = base_pts
+                    .iter()
+                    .map(|&(x, y)| format!("{x:.1},{y:.1}"))
+                    .collect();
+                out.push_str(&format!(
+                    "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.7\" stroke=\"{stroke}\" stroke-width=\"0.8\"/>\n",
+                    pts.join(" ")
+                ));
             }
         }
     }
@@ -476,5 +561,6 @@ mod tests {
         assert!(svg.contains("#3b82f6"));
         assert!(svg.contains("庁舎本館"));
         assert!(svg.contains("高層(30-60m)"));
+        assert!(svg.contains("高さ押し出し 擬似 3D 都市モデル"));
     }
 }

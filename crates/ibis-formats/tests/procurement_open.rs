@@ -100,8 +100,54 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     let opened = open(ifc.as_bytes().to_vec()).expect("ifc opens");
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
-    // 10. Extension registration checks
-    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "eml", "lzh", "7z", "mdb", "xtx", "gml", "ifc", "idml"] {
+    // 10. Microsoft Project MSPDI XML -> Document (with Gantt SVG)
+    let mspdi = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <Title>工程表</Title>
+  <Tasks><Task><UID>1</UID><ID>1</ID><Name>設計</Name><Start>2026-04-01T08:00:00</Start><Finish>2026-04-10T17:00:00</Finish><PercentComplete>50</PercentComplete></Task></Tasks>
+</Project>"#;
+    let opened = open(mspdi.as_bytes().to_vec()).expect("mspdi opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 11. Microsoft InfoPath Form XML -> Document
+    let infopath = r#"<?xml version="1.0" encoding="UTF-8"?>
+<?mso-infoPathSolution solutionVersion="1.0.0.0" name="申請書"?>
+<myFields><applicant>職員A</applicant></myFields>"#;
+    let opened = open(infopath.as_bytes().to_vec()).expect("infopath opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 12. Microsoft Publisher (.pub CFB) -> Document
+    let mut quill = Vec::new();
+    for u in "広報テスト".encode_utf16() {
+        quill.extend_from_slice(&u.to_le_bytes());
+    }
+    let pub_cfb = ibis_ooxml::cfb::write(&[
+        ibis_ooxml::cfb::Item::storage("Quill"),
+        ibis_ooxml::cfb::Item::stream("Quill/CONTENTS", quill),
+    ]);
+    let opened = open(pub_cfb).expect("publisher opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 13. KML & GPX -> Document
+    let kml = r#"<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><name>地点</name><Point><coordinates>139.75,35.68,0</coordinates></Point></Placemark></kml>"#;
+    let opened = open(kml.as_bytes().to_vec()).expect("kml opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    let gpx = r#"<?xml version="1.0" encoding="UTF-8"?><gpx version="1.1"><wpt lat="35.68" lon="139.75"><name>GP</name></wpt></gpx>"#;
+    let opened = open(gpx.as_bytes().to_vec()).expect("gpx opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 14. Legacy Visio (.vsd CFB) -> Document
+    let mut visio_doc = b"Visio (TM) Drawing\r\n\x00\x00\x00\x00\x00\x00\x0b\x00".to_vec();
+    for u in "ネットワーク図\0".encode_utf16() {
+        visio_doc.extend_from_slice(&u.to_le_bytes());
+    }
+    let vsd_cfb = ibis_ooxml::cfb::write(&[ibis_ooxml::cfb::Item::stream("VisioDocument", visio_doc)]);
+    let opened = open(vsd_cfb).expect("vsd opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 15. Extension registration checks
+    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
@@ -109,7 +155,7 @@ fn opens_procurement_formats_via_ibis_formats_open() {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Presentation), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
-    for ext in ["jsd", "jst", "dbf"] {
+    for ext in ["jsd", "jst", "dbf", "mdb"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Workbook), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }

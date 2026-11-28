@@ -37,6 +37,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.thesaurus", "sidebar.thesaurus", Right, G::Review, Pane, panels: &["sheet_thesaurus_panel"], cmd: Some("xlsx.thesaurus"), open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.accessibility", "sidebar.accessibility", Right, G::Review, Pane, panels: &["xlsx_accessibility_panel"], cmd: Some("review.accessibility-check"), open: None, start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.machine-readability", "sidebar.machine-readability", Right, G::Review, Pane, panels: &["machine_readability_panel"], cmd: Some("xlsx.machine-readability-check"), open: None, start: true, available: always, key: None, toolbar: None),
+    sidebar_def!("sidebar.data-cleanse", "sidebar.data-cleanse", Right, G::Review, Pane, panels: &["data_cleanse_panel"], cmd: Some("xlsx.data-cleanse.title"), open: None, start: true, available: always, key: None, toolbar: None),
     // Right pane: drawing and settings.
     sidebar_def!("sidebar.ink", "sidebar.ink", Right, G::Tools, Pane, panels: &["ink_panel"], cmd: Some("xlsx.ink"), open: Some(by_format), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.ai-assistant", "sidebar.ai-assistant", Right, G::Tools, Pane, panels: &["ai_assistant_panel"], cmd: Some("xlsx.ai-assistant"), open: Some(open_ai_assistant), start: true, available: always, key: None, toolbar: None),

@@ -3004,6 +3004,36 @@ xlsx.date-review.stale	値が変更されました。閉じて再確認してく
 xlsx.date-review.no-changes	適用する変更はありません。
 xlsx.date-review.applied	候補を適用しました。元に戻すことができます。
 xlsx.date-review.rejected	変更できません。読み取り専用またはシート保護の状態を確認してください。
+xlsx.data-cleanse.title	データクレンジング・表記ゆれ…
+xlsx.data-cleanse.explanation	選択範囲の文字列を整形・統一します。数式・数値・文字ごとの書式やふりがな付きのセルは対象外です。適用後はまとめて元に戻せます。
+xlsx.data-cleanse.tab-hygiene	文字整形
+xlsx.data-cleanse.tab-variants	表記ゆれ統一
+xlsx.data-cleanse.adjacent-col	元データを残して右隣の列に出力
+xlsx.data-cleanse.skipped-protected	数式・書式付きのため対象外としたセル数
+xlsx.data-cleanse.rule-invisible	不可視文字・制御文字の除去（NBSP含む）
+xlsx.data-cleanse.rule-trim	前後の空白を除去
+xlsx.data-cleanse.rule-collapse	連続する空白を1つにまとめる
+xlsx.data-cleanse.rule-nfc	Unicode 正規化（NFC / 濁点結合）
+xlsx.data-cleanse.rule-half-ascii	全角英数字・記号を半角に統一
+xlsx.data-cleanse.rule-katakana	半角カタカナを全角に統一
+xlsx.data-cleanse.rule-numeric-hyphen	数字に挟まれた長音・ダッシュを半角ハイフンに統一
+xlsx.data-cleanse.use-variant-dict	異体字クラスタ（高/髙 等）も同一グループとして検出
+xlsx.data-cleanse.target-count	整形対象セル数
+xlsx.data-cleanse.empty	選択範囲に整形対象の文字列はありません。
+xlsx.data-cleanse.variants-empty	選択範囲に表記ゆれ候補はありません。
+xlsx.data-cleanse.apply	変更を適用
+xlsx.data-cleanse.stale	値が変更されました。再検査または開き直してください。
+xlsx.data-cleanse.no-changes	適用する変更はありません。
+xlsx.data-cleanse.applied	変更を適用しました。元に戻すことができます。
+xlsx.data-cleanse.rejected	変更できません。読み取り専用またはシート保護の状態を確認してください。
+sidebar.data-cleanse	データクレンジング・表記ゆれ
+xlsx.data-cleanse.tab-format	形式チェック
+xlsx.data-cleanse.format-postal	郵便番号
+xlsx.data-cleanse.format-phone	電話番号
+xlsx.data-cleanse.format-email	メール
+xlsx.data-cleanse.format-corp	法人番号
+xlsx.data-cleanse.format-empty	選択範囲に形式異常や正規化候補はありません。
+xlsx.data-cleanse.format-invalid	形式不正
 xlsx.variant-review.unavailable	異体字辞書が組み込まれていないか、読み込めません。
 xlsx.variant-review.title	異体字を考慮して照合…
 xlsx.variant-review.explanation	選択範囲の文字列を異体字クラスタに基づいて照合します。候補は同一人物や安全な置換を意味しません。セルの値は変更しません。

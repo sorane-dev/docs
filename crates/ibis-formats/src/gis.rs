@@ -80,8 +80,31 @@ pub fn is_geojson(data: &[u8]) -> bool {
     )
 }
 
+pub fn is_kml(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    head.contains('<') && (head.contains("<kml") || head.contains("opengis.net/kml"))
+}
+
+pub fn is_kmz(data: &[u8]) -> bool {
+    if !data.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    let Ok(archive) = crate::zip::Archive::new(data) else {
+        return false;
+    };
+    archive
+        .names()
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case("doc.kml") || n.to_ascii_lowercase().ends_with(".kml"))
+}
+
+pub fn is_gpx(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    head.contains('<') && (head.contains("<gpx") || head.contains("topografix.com/GPX"))
+}
+
 pub fn is_gis(data: &[u8]) -> bool {
-    is_shp(data) || is_dbf(data) || is_geojson(data)
+    is_shp(data) || is_dbf(data) || is_geojson(data) || is_kml(data) || is_kmz(data) || is_gpx(data)
 }
 
 pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
@@ -325,13 +348,239 @@ fn decode_dbf_str(bytes: &[u8]) -> String {
     }
 }
 
+fn parse_kml_coords(text: &str) -> Vec<(f64, f64)> {
+    text.split_whitespace()
+        .filter_map(|token| {
+            let mut parts = token.split(',');
+            let lon = parts.next()?.trim().parse::<f64>().ok()?;
+            let lat = parts.next()?.trim().parse::<f64>().ok()?;
+            Some((lon, lat))
+        })
+        .collect()
+}
+
+pub fn parse_kml(data: &[u8]) -> Result<GisDataset, Error> {
+    let text = std::str::from_utf8(data)
+        .map_err(|_| Error::new("KML is not valid UTF-8"))?
+        .trim_start_matches('\u{FEFF}');
+    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("KML", e))?;
+    let mut ds = GisDataset {
+        format: "KML (Keyhole Markup Language)".into(),
+        ..Default::default()
+    };
+    let mut keys = std::collections::BTreeSet::new();
+
+    for pm in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name() == "Placemark")
+    {
+        let mut feat = GisFeature::default();
+        for child in pm.children().filter(|n| n.is_element()) {
+            match child.tag_name().name() {
+                "name" => {
+                    if let Some(t) = child.text().map(str::trim).filter(|s| !s.is_empty()) {
+                        keys.insert("name".to_string());
+                        feat.properties.insert("name".to_string(), t.to_string());
+                    }
+                }
+                "description" => {
+                    if let Some(t) = child.text().map(str::trim).filter(|s| !s.is_empty()) {
+                        keys.insert("description".to_string());
+                        feat.properties
+                            .insert("description".to_string(), t.to_string());
+                    }
+                }
+                "ExtendedData" => {
+                    for data_node in child
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "Data")
+                    {
+                        if let Some(k) = data_node.attribute("name") {
+                            if let Some(val) = data_node
+                                .children()
+                                .find(|c| c.is_element() && c.tag_name().name() == "value")
+                                .and_then(|v| v.text())
+                                .map(str::trim)
+                            {
+                                keys.insert(k.to_string());
+                                feat.properties.insert(k.to_string(), val.to_string());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for geom in pm.descendants().filter(|n| n.is_element()) {
+            match geom.tag_name().name() {
+                "Point" => {
+                    if let Some(coords) = geom
+                        .descendants()
+                        .find(|n| n.is_element() && n.tag_name().name() == "coordinates")
+                        .and_then(|c| c.text())
+                    {
+                        if let Some(&(lon, lat)) = parse_kml_coords(coords).first() {
+                            feat.geometries.push(GisGeometry::Point(lon, lat));
+                        }
+                    }
+                }
+                "LineString" => {
+                    if let Some(coords) = geom
+                        .descendants()
+                        .find(|n| n.is_element() && n.tag_name().name() == "coordinates")
+                        .and_then(|c| c.text())
+                    {
+                        let pts = parse_kml_coords(coords);
+                        if pts.len() >= 2 {
+                            feat.geometries.push(GisGeometry::LineString(pts));
+                        }
+                    }
+                }
+                "Polygon" => {
+                    let mut rings = Vec::new();
+                    for ring_node in geom
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "LinearRing")
+                    {
+                        if let Some(coords) = ring_node
+                            .descendants()
+                            .find(|n| n.is_element() && n.tag_name().name() == "coordinates")
+                            .and_then(|c| c.text())
+                        {
+                            let pts = parse_kml_coords(coords);
+                            if pts.len() >= 3 {
+                                rings.push(pts);
+                            }
+                        }
+                    }
+                    if !rings.is_empty() {
+                        feat.geometries.push(GisGeometry::Polygon(rings));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !feat.geometries.is_empty() || !feat.properties.is_empty() {
+            ds.features.push(feat);
+        }
+    }
+    ds.property_keys = keys.into_iter().collect();
+    Ok(ds)
+}
+
+pub fn parse_kmz(data: &[u8]) -> Result<GisDataset, Error> {
+    let archive = crate::zip::Archive::new(data)?;
+    let kml_name = archive
+        .names()
+        .into_iter()
+        .find(|n| n.eq_ignore_ascii_case("doc.kml"))
+        .or_else(|| {
+            archive
+                .names()
+                .into_iter()
+                .find(|n| n.to_ascii_lowercase().ends_with(".kml"))
+        })
+        .ok_or_else(|| Error::new("KMZ archive does not contain a .kml file"))?;
+    let bytes = archive
+        .read(&kml_name)?
+        .ok_or_else(|| Error::new("Missing KML entry in KMZ"))?;
+    let mut ds = parse_kml(&bytes)?;
+    ds.format = "KMZ (Compressed KML)".into();
+    Ok(ds)
+}
+
+pub fn parse_gpx(data: &[u8]) -> Result<GisDataset, Error> {
+    let text = std::str::from_utf8(data)
+        .map_err(|_| Error::new("GPX is not valid UTF-8"))?
+        .trim_start_matches('\u{FEFF}');
+    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("GPX", e))?;
+    let mut ds = GisDataset {
+        format: "GPX (GPS Exchange Format)".into(),
+        ..Default::default()
+    };
+    let mut keys = std::collections::BTreeSet::new();
+
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        match node.tag_name().name() {
+            "wpt" => {
+                if let (Some(lat), Some(lon)) = (
+                    node.attribute("lat").and_then(|v| v.parse::<f64>().ok()),
+                    node.attribute("lon").and_then(|v| v.parse::<f64>().ok()),
+                ) {
+                    let mut feat = GisFeature::default();
+                    feat.geometries.push(GisGeometry::Point(lon, lat));
+                    keys.insert("type".to_string());
+                    feat.properties
+                        .insert("type".to_string(), "waypoint".to_string());
+                    if let Some(name) = node
+                        .children()
+                        .find(|c| c.is_element() && c.tag_name().name() == "name")
+                        .and_then(|c| c.text())
+                        .map(str::trim)
+                    {
+                        keys.insert("name".to_string());
+                        feat.properties.insert("name".to_string(), name.to_string());
+                    }
+                    ds.features.push(feat);
+                }
+            }
+            "trk" | "rte" => {
+                let kind_label = if node.tag_name().name() == "trk" {
+                    "track"
+                } else {
+                    "route"
+                };
+                let mut feat = GisFeature::default();
+                keys.insert("type".to_string());
+                feat.properties
+                    .insert("type".to_string(), kind_label.to_string());
+                if let Some(name) = node
+                    .children()
+                    .find(|c| c.is_element() && c.tag_name().name() == "name")
+                    .and_then(|c| c.text())
+                    .map(str::trim)
+                {
+                    keys.insert("name".to_string());
+                    feat.properties.insert("name".to_string(), name.to_string());
+                }
+                let pt_tag = if kind_label == "track" { "trkpt" } else { "rtept" };
+                let pts: Vec<(f64, f64)> = node
+                    .descendants()
+                    .filter(|n| n.is_element() && n.tag_name().name() == pt_tag)
+                    .filter_map(|p| {
+                        let lat = p.attribute("lat")?.parse::<f64>().ok()?;
+                        let lon = p.attribute("lon")?.parse::<f64>().ok()?;
+                        Some((lon, lat))
+                    })
+                    .collect();
+                if pts.len() >= 2 {
+                    feat.geometries.push(GisGeometry::LineString(pts));
+                }
+                if !feat.geometries.is_empty() {
+                    ds.features.push(feat);
+                }
+            }
+            _ => {}
+        }
+    }
+    ds.property_keys = keys.into_iter().collect();
+    Ok(ds)
+}
+
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let ds = if is_shp(data) {
         parse_shp(data)?
     } else if is_geojson(data) {
         parse_geojson(data)?
+    } else if is_kml(data) {
+        parse_kml(data)?
+    } else if is_kmz(data) {
+        parse_kmz(data)?
+    } else if is_gpx(data) {
+        parse_gpx(data)?
     } else {
-        return Err(Error::new("SVG export requires GeoJSON or Shapefile (.shp)"));
+        return Err(Error::new("SVG export requires GeoJSON, Shapefile, KML, KMZ, or GPX"));
     };
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -432,6 +681,12 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         parse_shp(data)?
     } else if is_geojson(data) {
         parse_geojson(data)?
+    } else if is_kml(data) {
+        parse_kml(data)?
+    } else if is_kmz(data) {
+        parse_kmz(data)?
+    } else if is_gpx(data) {
+        parse_gpx(data)?
     } else {
         return Err(Error::new("unsupported GIS format"));
     };
@@ -530,5 +785,40 @@ mod tests {
         let (headers, rows) = parse_dbf(&dbf).unwrap();
         assert_eq!(headers, vec!["NAME"]);
         assert_eq!(rows[0][0], "Tokyo");
+    }
+
+    #[test]
+    fn parses_kml_and_gpx_to_svg_and_markdown() {
+        let kml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <name>避難所A</name>
+      <Point><coordinates>139.75,35.68,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>避難経路</name>
+      <LineString><coordinates>139.74,35.67,0 139.75,35.68,0</coordinates></LineString>
+    </Placemark>
+  </Document>
+</kml>"#;
+        assert!(is_kml(kml.as_bytes()));
+        let svg = to_svg(kml.as_bytes()).unwrap();
+        assert!(svg.contains("<circle"));
+        assert!(svg.contains("<polyline"));
+        let md = to_markdown(kml.as_bytes()).unwrap();
+        assert!(md.contains("避難所A"));
+
+        let gpx = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="35.68" lon="139.75"><name>拠点</name></wpt>
+  <trk><name>巡回ルート</name><trkseg><trkpt lat="35.67" lon="139.74"/><trkpt lat="35.68" lon="139.75"/></trkseg></trk>
+</gpx>"#;
+        assert!(is_gpx(gpx.as_bytes()));
+        let gpx_svg = to_svg(gpx.as_bytes()).unwrap();
+        assert!(gpx_svg.contains("<circle"));
+        assert!(gpx_svg.contains("<polyline"));
+        let gpx_md = to_markdown(gpx.as_bytes()).unwrap();
+        assert!(gpx_md.contains("巡回ルート"));
     }
 }

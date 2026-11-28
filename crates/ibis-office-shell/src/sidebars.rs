@@ -205,6 +205,10 @@ impl SlideEditor {
     /// (`FormatEditor::sidebar_toggled`).
     pub fn toggle_sidebar(&mut self, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open {
+            // The panel's focused input is about to leave the dispatch tree.
+            self.focus_handle.focus(window, cx);
+        }
         crate::format::with_format!(self, sidebar_toggled(self));
         cx.notify();
         window.refresh();

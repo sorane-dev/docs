@@ -54,6 +54,14 @@ pub(super) fn corporate_number(value: &Value) -> Option<String> {
     Some(digits)
 }
 
+pub fn is_valid_email_text(text: &str) -> bool {
+    email_key(text).is_some()
+}
+
+pub fn normalize_corporate_number_text(text: &str) -> Option<String> {
+    corporate_number(&Value::Text(text.to_owned()))
+}
+
 /// Japanese individual number. Preserve leading zeros from text cells.
 pub(super) fn mynumber(value: &Value) -> Option<String> {
     let digits = fixed_width_digits(value, 12)?;

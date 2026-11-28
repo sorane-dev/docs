@@ -96,6 +96,11 @@ cp crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.
 
 BRAND_NAME=$(python3 -c "import json; print(json.load(open('brand.json'))['productName'])" 2>/dev/null || echo "soraneDocs")
 BRAND_BUNDLE_ID=$(python3 -c "import json; print(json.load(open('brand.json'))['bundleId'])" 2>/dev/null || echo "dev.sorane.docs")
+MIN_SYSTEM_VERSION="11.0"
+if [[ -n $MAS ]]; then
+  # Apple requires macOS 12.0+ deployment target for arm64-only Mac App Store submissions.
+  MIN_SYSTEM_VERSION="12.0"
+fi
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -121,7 +126,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>11.0</string>
+	<string>$MIN_SYSTEM_VERSION</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>

@@ -37,6 +37,9 @@ struct PlanShape {
     points: Vec<(f64, f64)>,
     closed: bool,
     label: Option<String>,
+    storey: Option<String>,
+    z_base: f64,
+    height: f64,
 }
 
 /// Returns true when `data` looks like an IFC STEP Physical File (`ISO-10303-21;`).
@@ -54,6 +57,7 @@ pub fn is_ifc(data: &[u8]) -> bool {
 struct ParsedStep {
     summary: IfcSummary,
     entities: HashMap<u64, (String, String)>,
+    elem_to_storey: HashMap<u64, (String, f64)>,
 }
 
 fn parse_step(data: &[u8]) -> Result<ParsedStep, Error> {
@@ -206,13 +210,28 @@ fn parse_step(data: &[u8]) -> Result<ParsedStep, Error> {
         }
     }
 
-    // Build per-storey element breakdown
+    // Build per-storey element breakdown and element -> (storey_name, elevation) map
+    let mut storey_info: HashMap<u64, (String, f64)> = HashMap::new();
+    for (idx, (sid, sname)) in storey_ids.iter().enumerate() {
+        let elev = summary
+            .storeys
+            .get(idx)
+            .and_then(|(_, e)| *e)
+            .unwrap_or(idx as f64 * 3.5);
+        storey_info.insert(*sid, (sname.clone(), elev));
+    }
+
     let mut storey_map: HashMap<u64, BTreeMap<String, usize>> = HashMap::new();
+    let mut elem_to_storey: HashMap<u64, (String, f64)> = HashMap::new();
     for (structure_id, elem_ids) in rel_contained {
         let entry = storey_map.entry(structure_id).or_default();
+        let s_meta = storey_info.get(&structure_id).cloned();
         for eid in elem_ids {
             if let Some((ename, _)) = entities.get(&eid) {
                 *entry.entry(ename.clone()).or_insert(0) += 1;
+            }
+            if let Some((sname, elev)) = &s_meta {
+                elem_to_storey.insert(eid, (sname.clone(), *elev));
             }
         }
     }
@@ -270,7 +289,11 @@ fn parse_step(data: &[u8]) -> Result<ParsedStep, Error> {
     entity_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     summary.entity_counts = entity_counts;
 
-    Ok(ParsedStep { summary, entities })
+    Ok(ParsedStep {
+        summary,
+        entities,
+        elem_to_storey,
+    })
 }
 
 /// Inspects an IFC STEP file and extracts header metadata, spatial hierarchy, property sets, and entity counts.
@@ -464,7 +487,10 @@ fn extract_profile_points(
     }
 }
 
-fn extract_plan_shapes(entities: &HashMap<u64, (String, String)>) -> Vec<PlanShape> {
+fn extract_plan_shapes(
+    entities: &HashMap<u64, (String, String)>,
+    elem_to_storey: &HashMap<u64, (String, f64)>,
+) -> Vec<PlanShape> {
     let mut shapes = Vec::new();
     let product_kinds = [
         "IFCSLAB",
@@ -479,10 +505,14 @@ fn extract_plan_shapes(entities: &HashMap<u64, (String, String)>) -> Vec<PlanSha
         "IFCFOOTING",
     ];
 
-    for (kind, args_str) in entities.values() {
+    for (eid, (kind, args_str)) in entities {
         if !product_kinds.contains(&kind.as_str()) {
             continue;
         }
+        let (storey, z_base) = match elem_to_storey.get(eid) {
+            Some((sn, elev)) => (Some(sn.clone()), *elev),
+            None => (None, 0.0),
+        };
         let args = split_top_level_args(args_str);
         let label = args.get(2).and_then(|a| parse_step_string(a));
         let placement = args
@@ -525,6 +555,11 @@ fn extract_plan_shapes(entities: &HashMap<u64, (String, String)>) -> Vec<PlanSha
                             .and_then(|a| parse_ref(a))
                             .map(|aid| resolve_axis2_placement(entities, aid))
                             .unwrap_or_else(Transform2D::identity);
+                        let depth = iargs
+                            .get(3)
+                            .and_then(|a| a.trim().parse::<f64>().ok())
+                            .filter(|&d| d > 0.0)
+                            .unwrap_or(2.8);
                         let (pts, closed) = extract_profile_points(entities, prof_id);
                         if pts.len() >= 2 {
                             let world_tf = placement.compose(&local_pos);
@@ -534,6 +569,9 @@ fn extract_plan_shapes(entities: &HashMap<u64, (String, String)>) -> Vec<PlanSha
                                 points: world_pts,
                                 closed,
                                 label: label.clone(),
+                                storey: storey.clone(),
+                                z_base,
+                                height: depth,
                             });
                         }
                     }
@@ -546,6 +584,9 @@ fn extract_plan_shapes(entities: &HashMap<u64, (String, String)>) -> Vec<PlanSha
                                 points: world_pts,
                                 closed: false,
                                 label: label.clone(),
+                                storey: storey.clone(),
+                                z_base,
+                                height: 2.8,
                             });
                         }
                     }
@@ -575,10 +616,14 @@ fn escape_xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Renders a 2D floor plan SVG from IFC placements and extruded/polyline geometries.
+fn iso_project(x: f64, y: f64, z: f64) -> (f64, f64) {
+    ((x - y) * 0.8660254, (x + y) * 0.5 - z)
+}
+
+/// Renders storey-separated 2D floor plans and a 3D isometric projection SVG from IFC geometries.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let parsed = parse_step(data)?;
-    let shapes = extract_plan_shapes(&parsed.entities);
+    let shapes = extract_plan_shapes(&parsed.entities, &parsed.elem_to_storey);
     if shapes.is_empty() {
         return Ok(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
@@ -599,21 +644,57 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     }
     let dx = (max_x - min_x).max(1e-6);
     let dy = (max_y - min_y).max(1e-6);
-    let scale = 860.0 / dx.max(dy);
-    let header_h = 44.0;
+
+    // Group shapes by storey (ordered by z_base)
+    let mut storey_groups: Vec<(String, f64, Vec<&PlanShape>)> = Vec::new();
+    for s in &shapes {
+        let key = s.storey.as_deref().unwrap_or("全体平面").to_string();
+        if let Some(grp) = storey_groups.iter_mut().find(|g| g.0 == key) {
+            grp.2.push(s);
+        } else {
+            storey_groups.push((key, s.z_base, vec![s]));
+        }
+    }
+    storey_groups.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+    let storey_groups: Vec<_> = storey_groups.into_iter().take(6).collect();
+
+    // Compute 3D isometric bounds
+    let mut iso_min_x = f64::INFINITY;
+    let mut iso_min_y = f64::INFINITY;
+    let mut iso_max_x = f64::NEG_INFINITY;
+    let mut iso_max_y = f64::NEG_INFINITY;
+    for s in &shapes {
+        for &(x, y) in &s.points {
+            for z in [s.z_base, s.z_base + s.height] {
+                let (ix, iy) = iso_project(x, y, z);
+                iso_min_x = iso_min_x.min(ix);
+                iso_min_y = iso_min_y.min(iy);
+                iso_max_x = iso_max_x.max(ix);
+                iso_max_y = iso_max_y.max(iy);
+            }
+        }
+    }
+    let iso_dx = (iso_max_x - iso_min_x).max(1e-6);
+    let iso_dy = (iso_max_y - iso_min_y).max(1e-6);
+
+    let cols = if storey_groups.len() > 1 { 2 } else { 1 };
+    let rows = (storey_groups.len() + cols - 1) / cols;
+    let card_w = if cols == 2 { 420.0 } else { 860.0 };
+    let card_h = 250.0;
+    let pad = 20.0;
+    let header_h = 46.0;
+    let iso_panel_h = 300.0;
     let footer_h = 44.0;
-    let pad = 24.0;
-    let map_w = (dx * scale).max(460.0);
-    let map_h = (dy * scale).max(260.0);
-    let vw = map_w + pad * 2.0;
-    let vh = map_h + header_h + footer_h + pad;
+    let vw = (cols as f64 * card_w + (cols as f64 + 1.0) * pad).max(900.0);
+    let plan_section_h = rows as f64 * (card_h + pad);
+    let vh = header_h + plan_section_h + iso_panel_h + pad + footer_h;
 
     let title = parsed
         .summary
         .projects
         .first()
         .map(String::as_str)
-        .unwrap_or("BIM/CIM IFC 2D Plan");
+        .unwrap_or("BIM/CIM IFC 2D/3D Plan");
     let schema = if parsed.summary.schema.is_empty() {
         "IFC"
     } else {
@@ -621,54 +702,146 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     };
 
     let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
          <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.2}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{schema}] {} ({} 部材)</text>\n",
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{schema}] {} ({} 部材 / {} 階)</text>\n",
         escape_xml(title),
-        shapes.len()
+        shapes.len(),
+        storey_groups.len()
     );
 
-    // Draw slabs first, then structural/wall elements on top
-    for pass in 0..2 {
-        for s in &shapes {
-            let is_slab = matches!(s.kind.as_str(), "IFCSLAB" | "IFCROOF" | "IFCFOOTING");
-            if (pass == 0 && !is_slab) || (pass == 1 && is_slab) {
-                continue;
+    // 1. Storey-separated 2D plan cards
+    let plan_scale = ((card_w - 32.0) / dx).min((card_h - 46.0) / dy);
+    for (idx, (sname, elev, group_shapes)) in storey_groups.iter().enumerate() {
+        let col = idx % cols;
+        let row = idx / cols;
+        let cx0 = pad + col as f64 * (card_w + pad);
+        let cy0 = header_h + row as f64 * (card_h + pad);
+        out.push_str(&format!(
+            "<rect x=\"{cx0:.1}\" y=\"{cy0:.1}\" width=\"{card_w:.1}\" height=\"{card_h:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#1e293b\">階別平面図: {} (標高 {elev:.2}m)</text>\n",
+            cx0 + 12.0,
+            cy0 + 18.0,
+            escape_xml(sname)
+        ));
+
+        let draw_ox = cx0 + (card_w - dx * plan_scale) * 0.5;
+        let draw_oy = cy0 + 28.0 + (card_h - 36.0 - dy * plan_scale) * 0.5;
+        for pass in 0..2 {
+            for s in group_shapes {
+                let is_slab = matches!(s.kind.as_str(), "IFCSLAB" | "IFCROOF" | "IFCFOOTING");
+                if (pass == 0 && !is_slab) || (pass == 1 && is_slab) {
+                    continue;
+                }
+                let (fill, stroke) = ifc_shape_style(&s.kind);
+                let pts: Vec<String> = s
+                    .points
+                    .iter()
+                    .map(|&(x, y)| {
+                        let sx = (x - min_x) * plan_scale + draw_ox;
+                        let sy = (max_y - y) * plan_scale + draw_oy;
+                        format!("{sx:.2},{sy:.2}")
+                    })
+                    .collect();
+                if s.closed && s.points.len() >= 3 {
+                    out.push_str(&format!(
+                        "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.8\" stroke=\"{stroke}\" stroke-width=\"1.2\"/>\n",
+                        pts.join(" ")
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<polyline points=\"{}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"2\"/>\n",
+                        pts.join(" ")
+                    ));
+                }
+                if let Some(label) = &s.label {
+                    if !label.is_empty() && !is_slab && !s.points.is_empty() {
+                        let mx: f64 = s.points.iter().map(|p| p.0).sum::<f64>() / s.points.len() as f64;
+                        let my: f64 = s.points.iter().map(|p| p.1).sum::<f64>() / s.points.len() as f64;
+                        let sx = (mx - min_x) * plan_scale + draw_ox;
+                        let sy = (max_y - my) * plan_scale + draw_oy;
+                        out.push_str(&format!(
+                            "<text x=\"{sx:.1}\" y=\"{sy:.1}\" font-family=\"sans-serif\" font-size=\"9\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
+                            escape_xml(label)
+                        ));
+                    }
+                }
             }
-            let (fill, stroke) = ifc_shape_style(&s.kind);
+        }
+    }
+
+    // 2. 3D Isometric projection panel
+    let iso_y0 = header_h + plan_section_h;
+    let iso_w = vw - pad * 2.0;
+    out.push_str(&format!(
+        "<rect x=\"{pad:.1}\" y=\"{iso_y0:.1}\" width=\"{iso_w:.1}\" height=\"{iso_panel_h:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+         <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#1e293b\">簡易 3D アイソメトリック投影</text>\n",
+        pad + 12.0,
+        iso_y0 + 18.0
+    ));
+    let iso_scale = ((iso_w - 40.0) / iso_dx).min((iso_panel_h - 48.0) / iso_dy);
+    let iso_ox = pad + (iso_w - iso_dx * iso_scale) * 0.5;
+    let iso_oy = iso_y0 + 28.0 + (iso_panel_h - 38.0 - iso_dy * iso_scale) * 0.5;
+
+    let mut iso_shapes: Vec<&PlanShape> = shapes.iter().collect();
+    iso_shapes.sort_by(|a, b| {
+        a.z_base
+            .partial_cmp(&b.z_base)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for s in iso_shapes {
+        let (fill, stroke) = ifc_shape_style(&s.kind);
+        let to_screen = |x: f64, y: f64, z: f64| -> (f64, f64) {
+            let (ix, iy) = iso_project(x, y, z);
+            (
+                (ix - iso_min_x) * iso_scale + iso_ox,
+                (iy - iso_min_y) * iso_scale + iso_oy,
+            )
+        };
+        if s.closed && s.points.len() >= 3 {
+            let z0 = s.z_base;
+            let z1 = s.z_base + s.height;
+            // Side faces
+            for i in 0..s.points.len() {
+                let (x1, y1) = s.points[i];
+                let (x2, y2) = s.points[(i + 1) % s.points.len()];
+                let p1 = to_screen(x1, y1, z0);
+                let p2 = to_screen(x2, y2, z0);
+                let p3 = to_screen(x2, y2, z1);
+                let p4 = to_screen(x1, y1, z1);
+                out.push_str(&format!(
+                    "<polygon points=\"{:.1},{:.1} {:.1},{:.1} {:.1},{:.1} {:.1},{:.1}\" fill=\"{fill}\" fill-opacity=\"0.55\" stroke=\"{stroke}\" stroke-width=\"0.8\"/>\n",
+                    p1.0, p1.1, p2.0, p2.1, p3.0, p3.1, p4.0, p4.1
+                ));
+            }
+            // Top face
+            let top_pts: Vec<String> = s
+                .points
+                .iter()
+                .map(|&(x, y)| {
+                    let (sx, sy) = to_screen(x, y, z1);
+                    format!("{sx:.1},{sy:.1}")
+                })
+                .collect();
+            out.push_str(&format!(
+                "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.85\" stroke=\"{stroke}\" stroke-width=\"1\"/>\n",
+                top_pts.join(" ")
+            ));
+        } else {
             let pts: Vec<String> = s
                 .points
                 .iter()
                 .map(|&(x, y)| {
-                    let sx = (x - min_x) * scale + pad;
-                    let sy = (max_y - y) * scale + header_h;
-                    format!("{sx:.2},{sy:.2}")
+                    let (sx, sy) = to_screen(x, y, s.z_base);
+                    format!("{sx:.1},{sy:.1}")
                 })
                 .collect();
-            if s.closed && s.points.len() >= 3 {
-                out.push_str(&format!(
-                    "<polygon points=\"{}\" fill=\"{fill}\" fill-opacity=\"0.8\" stroke=\"{stroke}\" stroke-width=\"1.2\"/>\n",
-                    pts.join(" ")
-                ));
-            } else {
-                out.push_str(&format!(
-                    "<polyline points=\"{}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"2\"/>\n",
-                    pts.join(" ")
-                ));
-            }
-            if let Some(label) = &s.label {
-                if !label.is_empty() && !is_slab && !s.points.is_empty() {
-                    let cx: f64 = s.points.iter().map(|p| p.0).sum::<f64>() / s.points.len() as f64;
-                    let cy: f64 = s.points.iter().map(|p| p.1).sum::<f64>() / s.points.len() as f64;
-                    let sx = (cx - min_x) * scale + pad;
-                    let sy = (max_y - cy) * scale + header_h;
-                    out.push_str(&format!(
-                        "<text x=\"{sx:.1}\" y=\"{sy:.1}\" font-family=\"sans-serif\" font-size=\"9\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
-                        escape_xml(label)
-                    ));
-                }
-            }
+            out.push_str(&format!(
+                "<polyline points=\"{}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"1.6\"/>\n",
+                pts.join(" ")
+            ));
         }
     }
 
@@ -1068,5 +1241,7 @@ END-ISO-10303-21;
         assert!(svg.contains("<polygon"));
         assert!(svg.contains("Wall-1"));
         assert!(svg.contains("壁(Wall)"));
+        assert!(svg.contains("階別平面図: 1F"));
+        assert!(svg.contains("簡易 3D アイソメトリック投影"));
     }
 }
