@@ -137,8 +137,17 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     let opened = open(gpx.as_bytes().to_vec()).expect("gpx opens");
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
-    // 14. Extension registration checks
-    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub"] {
+    // 14. Legacy Visio (.vsd CFB) -> Document
+    let mut visio_doc = b"Visio (TM) Drawing\r\n\x00\x00\x00\x00\x00\x00\x0b\x00".to_vec();
+    for u in "ネットワーク図\0".encode_utf16() {
+        visio_doc.extend_from_slice(&u.to_le_bytes());
+    }
+    let vsd_cfb = ibis_ooxml::cfb::write(&[ibis_ooxml::cfb::Item::stream("VisioDocument", visio_doc)]);
+    let opened = open(vsd_cfb).expect("vsd opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 15. Extension registration checks
+    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
