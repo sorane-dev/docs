@@ -12,6 +12,7 @@ function openCrud(table) {
   const createElement = tag => ({
     tag,
     children: [],
+    style: {},
     value: '',
     append(...nodes) { this.children.push(...nodes); },
     appendChild(node) { this.append(node); },
@@ -27,7 +28,7 @@ function openCrud(table) {
     return elements.get(id);
   }
   runInNewContext(script, { document: { createElement, getElementById } });
-  const rows = () => getElementById('grid').children[1].children;
+  const rows = () => getElementById('view-root').children[0].children[1].children;
   function edit(row, column, value) {
     const input = rows()[row].children[column].children[0];
     assert.equal(input.disabled, false);
@@ -36,7 +37,7 @@ function openCrud(table) {
   }
   return {
     edit,
-    remove: row => rows()[row].children.at(-1).children[0].onclick(),
+    remove: row => rows()[row].children.at(-1).children.at(-1).onclick(),
     add: () => getElementById('add-row').onclick(),
     patch() {
       getElementById('export-sql').onclick();
