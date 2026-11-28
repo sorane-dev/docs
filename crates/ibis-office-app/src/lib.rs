@@ -1148,17 +1148,25 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;
             }
             "pptx" => {
-                let opened =
-                    ibis_formats::markdown::open_markdown_presentation_with_design_system_dirs(
-                        data,
-                        path.parent(),
-                        system_design_systems_dir.as_deref(),
-                    )
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                let out_bytes = opened
-                    .source
-                    .save(&opened.presentation, Default::default())
+                let out_bytes = if ibis_formats::idml::is_idml(&data) {
+                    ibis_formats::idml::to_pptx_bytes(&data)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                } else if ibis_formats::publisher::is_publisher(&data) {
+                    ibis_formats::publisher::to_pptx_bytes(&data)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                } else {
+                    let opened =
+                        ibis_formats::markdown::open_markdown_presentation_with_design_system_dirs(
+                            data,
+                            path.parent(),
+                            system_design_systems_dir.as_deref(),
+                        )
                         .map_err(|e| format!("{}: {e}", path.display()))?;
+                    opened
+                        .source
+                        .save(&opened.presentation, Default::default())
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                };
                 let out_path = out_dir.join(format!("{stem}.pptx"));
                 std::fs::write(&out_path, out_bytes)
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;

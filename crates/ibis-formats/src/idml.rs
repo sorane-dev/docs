@@ -471,6 +471,47 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
+/// Opens an IDML package as a [`crate::Opened`] Presentation with native vector shapes.
+pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
+    let svg = to_svg(data)?;
+    let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
+    let slide_size = opened.presentation.slide_size;
+    let frame = ibis_doc_model::EmuRect {
+        x: 0,
+        y: 0,
+        width: slide_size.width,
+        height: slide_size.height,
+    };
+    let mut next_id = 1000u64;
+    if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
+        || {
+            let id = next_id;
+            next_id += 1;
+            ibis_doc_model::ShapeId(id)
+        },
+        svg.as_bytes(),
+        frame,
+    ) {
+        if !shapes.is_empty() {
+            if let Some(slide) = opened.presentation.slides.first_mut() {
+                slide.shapes = shapes;
+                if let Ok(md) = to_markdown(data) {
+                    slide.notes = md;
+                }
+            }
+        }
+    }
+    Ok(opened)
+}
+
+/// Converts an IDML package into `.pptx` bytes.
+pub fn to_pptx_bytes(data: &[u8]) -> Result<Vec<u8>, Error> {
+    let opened = open_presentation(data)?;
+    opened
+        .source
+        .save(&opened.presentation, Default::default())
+}
+
 fn extract_story_text(doc: &Document<'_>) -> String {
     let mut out = String::new();
     for node in doc.descendants() {
@@ -641,5 +682,10 @@ mod tests {
         assert!(svg.contains("<rect"));
         assert!(svg.contains("令和8年度 広報誌"));
         assert!(svg.contains("Spread_u20"));
+
+        let opened = open_presentation(&zip).expect("open_presentation");
+        assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Presentation);
+        let pptx = to_pptx_bytes(&zip).expect("to_pptx_bytes");
+        assert!(pptx.starts_with(b"PK\x03\x04"));
     }
 }
