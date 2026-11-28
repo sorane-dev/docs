@@ -29,7 +29,7 @@
 # Apache-2.0 and public-domain sources). The full edition adds IPA's MJ縮退マップ and is CC BY-SA 2.1 JP, a work of its own: GJS
 # distributes it beside its NOTICE (attribution, the changes, the licence), and the user chooses it here (it is offered unchecked).
 # Published by GJS at https://moji.sorane.dev/datasets/variant-clusters/ (latest.json names the newest revision).
-{"id":"gjs-variant-clusters-full","kind":"variant-dictionary","name_en":"Variant dictionary (GJS full edition)","name_ja":"\u7570\u4f53\u5b57\u8f9e\u66f8\uff08GJS \u5b8c\u5168\u7248\uff09","file":"variant-clusters.zst","size":170744,"sha256":"0da48566dbfd714ef9a3573d54780364ab3978a0054f01a9c5b9701b96f1be14","url":"https://moji.sorane.dev/datasets/variant-clusters/dict20261129/full/variant-clusters.zst","license":"CC BY-SA 2.1 JP","license_url":"https://moji.sorane.dev/datasets/variant-clusters/dict20261129/full/NOTICE.md"}
+{"id":"gjs-variant-clusters-full","kind":"variant-dictionary","name_en":"Variant dictionary (GJS full edition)","name_ja":"\u7570\u4f53\u5b57\u8f9e\u66f8\uff08GJS \u5b8c\u5168\u7248\uff09","file":"variant-clusters.zst","size":170041,"sha256":"f6dc748f3857c28d063992f263c86decf75d3540d69e1153b952acb0fcc199f7","url":"https://moji.sorane.dev/datasets/variant-clusters/dict20261129b/full/variant-clusters.zst","license":"CC BY-SA 2.1 JP","license_url":"https://moji.sorane.dev/datasets/variant-clusters/dict20261129b/full/NOTICE.md"}
 #
 # BIZ UDGothic / BIZ UDMincho (Morisawa Inc., SIL OFL 1.1; Version 1.051 / 1.06; from the repository Google Fonts builds them from,
 # https://github.com/googlefonts/morisawa-biz-ud-gothic and -mincho, fonts/ttf/*-Regular.ttf): the file as distributed, not changed, with
