@@ -883,11 +883,21 @@ fn find_sheet_by_name<'a>(presentation: &'a Presentation, target: &str) -> Optio
 }
 
 /// Phase B: Diff edited worksheet(s) in `presentation` against tables in `sqlite_path`
-/// and apply `DELETE` / `UPDATE` / `INSERT` atomically in a single SQLite transaction.
+/// and apply updates and inserts atomically, preserving rows absent from the snapshot.
 pub fn sync_workbook_to_sqlite(
     sqlite_path: &Path,
     presentation: &Presentation,
     table_filter: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    sync_workbook_to_sqlite_with_deletions(sqlite_path, presentation, table_filter, false)
+}
+
+/// Only callers with complete, authoritative worksheets should enable deletion.
+pub fn sync_workbook_to_sqlite_with_deletions(
+    sqlite_path: &Path,
+    presentation: &Presentation,
+    table_filter: Option<&str>,
+    delete_missing: bool,
 ) -> Result<serde_json::Value, String> {
     let db_tables = sqlite_tables(sqlite_path)?;
     let wb = presentation
@@ -1004,6 +1014,9 @@ pub fn sync_workbook_to_sqlite(
             quote_sqlite_ident(&db_table)
         );
         let existing = sqlite_query(sqlite_path, &select_sql, &[], SYNC_MAX_ROWS, SYNC_MAX_BYTES)?;
+        if existing.truncated {
+            return Err(format!("Table '{db_table}' exceeds the SQLite sync limits"));
+        }
 
         let active_key_indices: Vec<usize> = key_cols
             .iter()
@@ -1144,7 +1157,7 @@ pub fn sync_workbook_to_sqlite(
         }
 
         for (key_atoms, existing_row) in &existing_by_key {
-            if !seen_keys.contains(key_atoms) {
+            if delete_missing && !seen_keys.contains(key_atoms) {
                 let mut params = Vec::new();
                 for &idx in &active_key_indices {
                     params.push(existing_row[idx].clone());
@@ -1192,6 +1205,29 @@ pub fn sync_workbook_to_sqlite(
         "total_updated": total_updated,
         "total_deleted": total_deleted,
     }))
+}
+
+/// Convert an Access workbook into a new SQLite file, publishing only after
+/// the visible edits have been applied successfully.
+pub fn save_access_workbook_as_sqlite(
+    source: &Path,
+    destination: &Path,
+    presentation: &Presentation,
+) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if std::fs::symlink_metadata(destination).is_ok() {
+        return Err(format!("SQLite output already exists: {}", destination.display()));
+    }
+    let staging = tempfile::tempdir_in(parent).map_err(|error| error.to_string())?;
+    let database = staging.path().join("workbook.sqlite");
+    super::jet_source::jet_export_sqlite(source, &database, None, false)?;
+    sync_workbook_to_sqlite(&database, presentation, None)?;
+    tempfile::TempPath::try_from_path(database)
+        .and_then(|path| path.persist_noclobber(destination).map_err(|error| error.error))
+        .map_err(|error| error.to_string())
 }
 
 /// Export all non-metadata worksheets of a `Presentation` (`Kind::Workbook`) into a new SQLite file.
@@ -1442,28 +1478,73 @@ pub fn db_export_web_app(
 </dialog>
 <script>
 const INITIAL = {data_json};
-const STORE_KEY = "sorane_crud_" + INITIAL.title;
-let state = JSON.parse(localStorage.getItem(STORE_KEY) || "null") || structuredClone(INITIAL.tables);
+const STORE_KEY = "sorane_crud_v2_" + INITIAL.title;
+const baseline = JSON.stringify(INITIAL);
+const initialState = () => INITIAL.tables.map(t => ({{
+  rows: t.rows.map((values, originalIndex) => ({{ values: [...values], originalIndex }})),
+}}));
+let state = initialState();
+try {{
+  const saved = JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+  if (saved?.baseline === baseline && Array.isArray(saved.state)) state = saved.state;
+}} catch {{ /* The editor still works without local storage. */ }}
 let activeIdx = 0;
 
-function save() {{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }}
-function escSql(v) {{ return v === null || v === undefined || v === "" ? "NULL" : typeof v === "number" ? String(v) : "'" + String(v).replace(/'/g, "''") + "'"; }}
+function save() {{
+  try {{ localStorage.setItem(STORE_KEY, JSON.stringify({{ baseline, state }})); }}
+  catch {{ /* Keep edits in memory when storage is unavailable or full. */ }}
+}}
+function sqlIdentifier(name) {{ return '"' + name.replace(/"/g, '""') + '"'; }}
+function sqlValue(value) {{
+  if (value === null) return "NULL";
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  if (typeof value === "boolean") return value ? "1" : "0";
+  if (typeof value === "string" && !value.includes("\0")) return "'" + value.replace(/'/g, "''") + "'";
+  throw new Error("SQLに出力できない値が含まれています。");
+}}
+function keyIndices(table) {{
+  const keys = table.usesRowid ? ["_rowid_"] : table.primaryKeys;
+  return keys.map(name => {{
+    const index = table.columns.findIndex(column => column.toLowerCase() === name.toLowerCase());
+    return index === table.columns.findLastIndex(column => column.toLowerCase() === name.toLowerCase()) ? index : -1;
+  }});
+}}
+function rowPredicate(table, values) {{
+  const indices = keyIndices(table);
+  if ((table.usesRowid && table.columns.some(c => c.toLowerCase() === "rowid")) ||
+    indices.length === 0 || indices.some(i => i < 0 || values[i] == null ||
+    (typeof values[i] === "number" && Number.isInteger(values[i]) && !Number.isSafeInteger(values[i])))) {{
+    throw new Error("元の行を一意に指定できないため、変更をSQLに出力できません。");
+  }}
+  const key = indices.map(i => {{
+    const name = table.usesRowid ? "rowid" : table.columns[i];
+    return `${{sqlIdentifier(name)}} IS ${{sqlValue(values[i])}}`;
+  }}).join(" AND ");
+  const name = sqlIdentifier(table.name);
+  return `${{key}} AND (SELECT count(*) FROM ${{name}} WHERE ${{key}}) = 1`;
+}}
 function renderNav() {{
   document.getElementById("db-title").textContent = INITIAL.title;
   document.getElementById("db-sub").textContent = "Backend: " + INITIAL.backend + " (CRUD Prototype)";
   const nav = document.getElementById("nav");
   nav.innerHTML = "";
-  state.forEach((t, i) => {{
+  INITIAL.tables.forEach((t, i) => {{
     const b = document.createElement("button");
     b.className = "nav-btn" + (i === activeIdx ? " active" : "");
-    b.innerHTML = `<span>${{t.name}}</span><span>${{t.rows.length}}</span>`;
+    const label = document.createElement("span");
+    label.textContent = t.name;
+    const count = document.createElement("span");
+    count.textContent = String(state[i].rows.length);
+    b.append(label, count);
     b.onclick = () => {{ activeIdx = i; renderNav(); renderGrid(); }};
     nav.appendChild(b);
   }});
 }}
 function renderGrid() {{
-  const t = state[activeIdx];
+  const t = INITIAL.tables[activeIdx];
   if (!t) return;
+  const rows = state[activeIdx].rows;
+  const keys = keyIndices(t);
   document.getElementById("table-title").textContent = t.name;
   const q = document.getElementById("search").value.trim().toLowerCase();
   const grid = document.getElementById("grid");
@@ -1474,20 +1555,22 @@ function renderGrid() {{
   const thOp = document.createElement("th"); thOp.textContent = "操作"; hr.appendChild(thOp);
   thead.appendChild(hr); grid.appendChild(thead);
   const tbody = document.createElement("tbody");
-  t.rows.forEach((row, rIdx) => {{
+  rows.forEach(({{ values: row, originalIndex }}, rIdx) => {{
     if (q && !row.some(v => String(v ?? "").toLowerCase().includes(q))) return;
     const tr = document.createElement("tr");
     t.columns.forEach((_, cIdx) => {{
       const td = document.createElement("td");
       const inp = document.createElement("input");
       inp.value = row[cIdx] ?? "";
+      inp.disabled = (t.usesRowid && cIdx === keys[0]) ||
+        (originalIndex !== null && keys.includes(cIdx));
       inp.onchange = () => {{ row[cIdx] = inp.value; save(); }};
       td.appendChild(inp); tr.appendChild(td);
     }});
     const tdOp = document.createElement("td");
     const del = document.createElement("button");
     del.className = "btn danger"; del.textContent = "削除";
-    del.onclick = () => {{ t.rows.splice(rIdx, 1); save(); renderNav(); renderGrid(); }};
+    del.onclick = () => {{ rows.splice(rIdx, 1); save(); renderNav(); renderGrid(); }};
     tdOp.appendChild(del); tr.appendChild(tdOp);
     tbody.appendChild(tr);
   }});
@@ -1495,30 +1578,51 @@ function renderGrid() {{
 }}
 document.getElementById("search").oninput = renderGrid;
 document.getElementById("add-row").onclick = () => {{
-  const t = state[activeIdx];
-  t.rows.push(t.columns.map(() => ""));
+  const t = INITIAL.tables[activeIdx];
+  if (!t) return;
+  state[activeIdx].rows.push({{ values: t.columns.map(() => null), originalIndex: null }});
   save(); renderNav(); renderGrid();
 }};
 document.getElementById("reset-local").onclick = () => {{
-  localStorage.removeItem(STORE_KEY);
-  state = structuredClone(INITIAL.tables);
+  state = initialState();
+  save();
   renderNav(); renderGrid();
 }};
 document.getElementById("export-sql").onclick = () => {{
-  const lines = ["BEGIN TRANSACTION;"];
-  state.forEach((t, ti) => {{
-    const orig = INITIAL.tables[ti];
-    if (JSON.stringify(t.rows) === JSON.stringify(orig.rows)) return;
-    lines.push(`-- Table: ${{t.name}}`);
-    lines.push(`DELETE FROM "${{t.name}}";`);
-    const cols = t.columns.filter(c => c !== "_rowid_");
-    t.rows.forEach(r => {{
-      const vals = t.columns.map((c, idx) => c === "_rowid_" ? null : escSql(r[idx])).filter((_, idx) => t.columns[idx] !== "_rowid_");
-      lines.push(`INSERT INTO "${{t.name}}" (${{cols.map(c => `"${{c}}"`).join(", ")}}) VALUES (${{vals.join(", ")}});`);
+  const output = document.getElementById("sql-out");
+  try {{
+    const lines = ["BEGIN TRANSACTION;"];
+    INITIAL.tables.forEach((table, i) => {{
+      const name = sqlIdentifier(table.name);
+      const columns = table.columns.map((column, i) => ({{ column, i }}))
+        .filter(({{ column }}) => !table.usesRowid || column !== "_rowid_");
+      const retained = new Set();
+      const inserts = [];
+      for (const {{ values, originalIndex }} of state[i].rows) {{
+        if (originalIndex === null) {{
+          const provided = columns.filter(({{ i }}) => values[i] !== null);
+          if (provided.length === 0) inserts.push(`INSERT INTO ${{name}} DEFAULT VALUES;`);
+          else inserts.push(`INSERT INTO ${{name}} (${{provided.map(c => sqlIdentifier(c.column)).join(", ")}}) VALUES (${{provided.map(c => sqlValue(values[c.i])).join(", ")}});`);
+          continue;
+        }}
+        retained.add(originalIndex);
+        const original = table.rows[originalIndex];
+        const changes = columns.filter(({{ i }}) => values[i] !== original[i]);
+        if (changes.length > 0) {{
+          const assignments = changes.map(c => `${{sqlIdentifier(c.column)}} = ${{sqlValue(values[c.i])}}`);
+          lines.push(`UPDATE ${{name}} SET ${{assignments.join(", ")}} WHERE ${{rowPredicate(table, original)}};`);
+        }}
+      }}
+      table.rows.forEach((original, index) => {{
+        if (!retained.has(index)) lines.push(`DELETE FROM ${{name}} WHERE ${{rowPredicate(table, original)}};`);
+      }});
+      lines.push(...inserts);
     }});
-  }});
-  lines.push("COMMIT;");
-  document.getElementById("sql-out").textContent = lines.join("\n");
+    lines.push("COMMIT;");
+    output.textContent = lines.join("\n");
+  }} catch (error) {{
+    output.textContent = error.message;
+  }}
   document.getElementById("sql-dialog").showModal();
 }};
 renderNav(); renderGrid();
@@ -1590,14 +1694,15 @@ mod tests {
         )
         .unwrap();
 
-        let (mut pres, binding) = db_to_workbook(&db_path, 100).unwrap();
+        let (mut pres, binding) = db_to_workbook(&db_path, 2).unwrap();
         assert_eq!(binding.backend, DbBackend::Sqlite);
         assert_eq!(binding.tables.len(), 1);
         assert_eq!(binding.tables[0].table_name, "users");
+        assert_eq!(binding.tables[0].row_count, 2);
         assert_eq!(binding.tables[0].primary_keys, vec!["id".to_string()]);
         assert_eq!(pres.slides.len(), 2); // _Schema + users
 
-        // Edit users sheet: update Bob's score, delete Charlie (row 3), insert Dave (row 4)
+        // Charlie is outside the import limit. Update Bob and add Dave.
         let users_slide = pres.slides[1].clone();
         let users_sheet_arc = users_slide
             .shapes
@@ -1611,8 +1716,6 @@ mod tests {
 
         // Update Bob (row 2, col 2 -> 9.75)
         set_sheet_cell(&mut sheet, 2, 2, CellValue::Number(9.75));
-        // Delete Charlie (row 3)
-        sheet.cells.retain(|c| c.row != 3);
         // Insert Dave (row 4)
         set_sheet_cell(&mut sheet, 4, 0, CellValue::Number(4.0));
         set_sheet_cell(&mut sheet, 4, 1, CellValue::Text("Dave".to_string()));
@@ -1628,15 +1731,18 @@ mod tests {
         let summary = sync_workbook_to_sqlite(&db_path, &pres, Some("users")).unwrap();
         assert_eq!(summary["total_inserted"], 1);
         assert_eq!(summary["total_updated"], 1);
-        assert_eq!(summary["total_deleted"], 1);
+        assert_eq!(summary["total_deleted"], 0);
 
         let rows = sqlite_query(&db_path, "SELECT id, name, score FROM users ORDER BY id", &[], 100, 1024 * 1024).unwrap();
-        assert_eq!(rows.rows.len(), 3);
+        assert_eq!(rows.rows.len(), 4);
         assert_eq!(rows.rows[0][1], json!("Alice"));
         assert_eq!(rows.rows[1][1], json!("Bob"));
         assert_eq!(rows.rows[1][2], json!(9.75));
-        assert_eq!(rows.rows[2][0], json!(4));
-        assert_eq!(rows.rows[2][1], json!("Dave"));
+        assert_eq!(rows.rows[2][1], json!("Charlie"));
+        assert_eq!(rows.rows[3][1], json!("Dave"));
+
+        let summary = sync_workbook_to_sqlite_with_deletions(&db_path, &pres, Some("users"), true).unwrap();
+        assert_eq!(summary["total_deleted"], 1);
 
         let _ = std::fs::remove_file(&db_path);
     }

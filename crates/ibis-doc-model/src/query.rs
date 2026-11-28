@@ -54,7 +54,7 @@ pub use sqlite_source::{DATASET_MEMORY_LIMIT, DiskDataset, SqliteInputSchema, Sq
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod db_workbook;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, db_export_web_app, db_to_workbook, is_db_workbook_extension, is_sqlite_extension, sync_workbook_to_sqlite, workbook_to_sqlite_file};
+pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, db_export_web_app, db_to_workbook, is_db_workbook_extension, is_sqlite_extension, save_access_workbook_as_sqlite, sync_workbook_to_sqlite, sync_workbook_to_sqlite_with_deletions, workbook_to_sqlite_file};
 #[cfg(all(feature = "report-profiling", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub mod report_profile;
 mod book;

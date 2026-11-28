@@ -477,12 +477,11 @@ impl SlideEditor {
                         .into(),
                 );
             } else if let Some(src_path) = self.path.as_deref().filter(|p| ibis_doc_model::query::is_jet_extension(p)) {
-                ibis_doc_model::query::jet_export_sqlite(src_path, &path, None, true)?;
-                let _ = ibis_doc_model::query::sync_workbook_to_sqlite(
+                ibis_doc_model::query::save_access_workbook_as_sqlite(
+                    src_path,
                     &path,
                     &self.presentation_for_save(),
-                    None,
-                );
+                )?;
                 self.save_note = Some("Access から SQLite へ変換して保存しました".into());
             } else {
                 ibis_doc_model::query::workbook_to_sqlite_file(&path, &self.presentation_for_save())?;

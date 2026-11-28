@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ibis_doc_model::query::{
     DATASET_MEMORY_LIMIT, DiskDataset, ParquetBound, ParquetPredicate, QColumn, QTable, QType, SqliteInputSchema, SqlitePredicate, SqliteQuerySession,
     SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_export_web_app, db_to_workbook, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
-    sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite, validate_sqlite_select,
+    sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite_with_deletions, validate_sqlite_select,
 };
 use serde_json::{Value, json};
 
@@ -169,13 +169,14 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "sqlite_sync_from_xlsx",
-        description: "Diff edited worksheet(s) in an .xlsx workbook against a SQLite database (by primary key or _rowid_) and commit INSERT/UPDATE/DELETE changes atomically.",
+        description: "Diff edited worksheet(s) in an .xlsx workbook against a SQLite database (by primary key or _rowid_) and commit inserts and updates atomically. Rows missing from the workbook are preserved by default.",
         access: Access::Edit,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to the target local .sqlite, .sqlite3, or .db file under an allowed folder.")),
             ("xlsx_path", string("Path to the edited .xlsx workbook under an allowed folder.")),
             ("table", string("Optional exact table name to sync (omit to sync all matching table worksheets).")),
+            ("delete_missing", boolean("Delete database rows absent from the worksheet. Enable only for a complete, authoritative workbook (default false).")),
         ], &[PATH, "xlsx_path"]),
         run: sync_sqlite_from_xlsx,
     },
@@ -962,7 +963,7 @@ fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolErro
 }
 
 fn sync_sqlite_from_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "xlsx_path", "table"])?;
+    crate::edit::only_known(args, &[PATH, "xlsx_path", "table", "delete_missing"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, EXTENSIONS, true)?;
     let xlsx_path = paths::resolve(&service.allow_dirs, args.str_arg("xlsx_path")?, XLSX_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&xlsx_path).map_err(sqlite_error)?;
@@ -978,7 +979,8 @@ fn sync_sqlite_from_xlsx(service: &mut Service, args: &Value) -> Result<Value, T
     let bytes = std::fs::read(&xlsx_path).map_err(sqlite_error)?;
     let opened = ibis_formats::open(bytes).map_err(|e| ToolError::invalid(e.to_string()))?;
     let table = args.opt_str("table")?;
-    sync_workbook_to_sqlite(&path, &opened.presentation, table.as_deref())
+    let delete_missing = args.opt_bool("delete_missing")?.unwrap_or(false);
+    sync_workbook_to_sqlite_with_deletions(&path, &opened.presentation, table.as_deref(), delete_missing)
         .map_err(sqlite_error)
 }
 
