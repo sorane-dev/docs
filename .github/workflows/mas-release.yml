@@ -73,8 +73,8 @@ jobs:
           security import "$RUNNER_TEMP/mas-installer.p12" -k "$KEYCHAIN_PATH" -P "$MAS_INSTALLER_CERT_PASSWORD" -T /usr/bin/productbuild
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
 
-          APP_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Apple Distribution:.*\|3rd Party Mac Developer Application:.*\)"/\1/p' | head -n 1)
-          INST_ID=$(security find-identity -v "$KEYCHAIN_PATH" | sed -n 's/.*"\(Mac Installer Distribution:.*\|3rd Party Mac Developer Installer:.*\)"/\1/p' | head -n 1)
+          APP_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -nE 's/.*"(Apple Distribution:.*|3rd Party Mac Developer Application:.*)"/\1/p' | head -n 1)
+          INST_ID=$(security find-identity -v "$KEYCHAIN_PATH" | sed -nE 's/.*"(Mac Installer Distribution:.*|3rd Party Mac Developer Installer:.*)"/\1/p' | head -n 1)
           if [[ -z "$APP_ID" || -z "$INST_ID" ]]; then
             security find-identity "$KEYCHAIN_PATH" >&2 || true
             echo "Required MAS identities not found in keychain" >&2
