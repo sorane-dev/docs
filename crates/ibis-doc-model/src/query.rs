@@ -26,7 +26,7 @@ pub use avro_source::read_avro;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod jet_source;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use jet_source::{JetBundleMode, is_jet_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_tables, jet_verify_sqlite, read_jet_table_bounded};
+pub use jet_source::{JetBundleMode, LinkedTableTarget, is_jet_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_resolve_linked_tables, jet_tables, jet_verify_sqlite, read_jet_table_bounded};
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod dbf_source;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -54,7 +54,7 @@ pub use sqlite_source::{DATASET_MEMORY_LIMIT, DiskDataset, SqliteInputSchema, Sq
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod db_workbook;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, db_to_workbook, is_db_workbook_extension, is_sqlite_extension, sync_workbook_to_sqlite};
+pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, db_export_web_app, db_to_workbook, is_db_workbook_extension, is_sqlite_extension, sync_workbook_to_sqlite, workbook_to_sqlite_file};
 #[cfg(all(feature = "report-profiling", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub mod report_profile;
 mod book;

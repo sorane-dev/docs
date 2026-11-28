@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_tables, read_jet_table_bounded};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_resolve_linked_tables, jet_tables, read_jet_table_bounded};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -262,12 +262,14 @@ fn add_sheet_to_presentation(
 struct SqliteTableInfo {
     columns: Vec<(String, String)>,
     primary_keys: Vec<String>,
+    not_null_cols: HashSet<String>,
 }
 
 fn inspect_sqlite_table_info(path: &Path, table: &str) -> Result<SqliteTableInfo, String> {
     let cols = sqlite_columns(path, table)?;
     let mut columns = Vec::new();
     let mut pk_cols: Vec<(i64, String)> = Vec::new();
+    let mut not_null_cols = HashSet::new();
     for col in &cols {
         let Some(name) = col.get("name").and_then(|v| v.as_str()) else {
             continue;
@@ -281,14 +283,18 @@ fn inspect_sqlite_table_info(path: &Path, table: &str) -> Result<SqliteTableInfo
             .get("primary_key_position")
             .and_then(|v| v.as_i64())
             .unwrap_or(0);
+        let not_null = col.get("not_null").and_then(|v| v.as_bool()).unwrap_or(false);
         if pk_order > 0 {
             pk_cols.push((pk_order, name.to_string()));
+        }
+        if not_null {
+            not_null_cols.insert(name.to_string());
         }
         columns.push((name.to_string(), col_type));
     }
     pk_cols.sort_by_key(|(ord, _)| *ord);
     let primary_keys = pk_cols.into_iter().map(|(_, n)| n).collect();
-    Ok(SqliteTableInfo { columns, primary_keys })
+    Ok(SqliteTableInfo { columns, primary_keys, not_null_cols })
 }
 
 fn sqlite_table_has_rowid(path: &Path, table: &str) -> bool {
@@ -425,6 +431,51 @@ pub fn db_to_workbook(
             bindings.push(DbTableBinding {
                 sheet_name: sheet_name.clone(),
                 table_name: table,
+                columns: headers,
+                primary_keys: Vec::new(),
+                uses_rowid: false,
+                row_count: rows.len(),
+            });
+            table_sheets.push((sheet_name, sheet));
+        }
+
+        // Resolve linked Jet/Access tables whose backend .mdb/.accdb exists locally
+        for linked in jet_resolve_linked_tables(path) {
+            if bindings.iter().any(|b| b.table_name.eq_ignore_ascii_case(&linked.local_name)) {
+                continue;
+            }
+            let max_cells = max_rows.saturating_mul(128).max(10_000);
+            let Ok(qtable) = read_jet_table_bounded(
+                &linked.target_path,
+                &linked.target_table,
+                &[],
+                max_cells,
+                16 * 1024 * 1024,
+            ) else {
+                continue;
+            };
+            let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
+            let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
+            let sheet_name = unique_sheet_name(&linked.local_name, &mut used_names);
+            let sheet = build_sheet_from_grid(&headers, &rows);
+            let col_detail = qtable
+                .columns
+                .iter()
+                .map(|c| format!("{}: {:?}", c.name, c.ty))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            schema_rows.push(vec![
+                CellValue::Text(linked.local_name.clone()),
+                CellValue::Text(sheet_name.clone()),
+                CellValue::Number(headers.len() as f64),
+                CellValue::Number(rows.len() as f64),
+                CellValue::Text("(linked)".to_string()),
+                CellValue::Text(col_detail),
+            ]);
+            bindings.push(DbTableBinding {
+                sheet_name: sheet_name.clone(),
+                table_name: linked.local_name,
                 columns: headers,
                 primary_keys: Vec::new(),
                 uses_rowid: false,
@@ -713,7 +764,59 @@ impl OwnedScalar {
     }
 }
 
-fn sheet_grid_rows(sheet: &Sheet) -> (Vec<String>, Vec<Vec<CellValue>>) {
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn excel_serial_to_iso(serial: f64) -> Option<String> {
+    if !serial.is_finite() || !(1.0..=2_958_465.0).contains(&serial) {
+        return None;
+    }
+    let whole_days = serial.floor() as i64;
+    // Excel 1900 date system: serial 1 = 1900-01-01, with 1900 leap-year bug (serial 60 = 1900-02-29)
+    // Days since Unix epoch (1970-01-01 = serial 25569):
+    let unix_days = whole_days - 25_569;
+    let (year, month, day) = civil_from_days(unix_days);
+    let frac = serial - (whole_days as f64);
+    if frac.abs() < 1e-9 {
+        Some(format!("{year:04}-{month:02}-{day:02}"))
+    } else {
+        let total_secs = (frac * 86_400.0).round() as u32;
+        let hh = (total_secs / 3600) % 24;
+        let mm = (total_secs / 60) % 60;
+        let ss = total_secs % 60;
+        Some(format!("{year:04}-{month:02}-{day:02} {hh:02}:{mm:02}:{ss:02}"))
+    }
+}
+
+fn is_date_like_sql_type(declared_type: &str) -> bool {
+    let upper = declared_type.to_ascii_uppercase();
+    upper.contains("DATE") || upper.contains("TIME")
+}
+
+impl OwnedScalar {
+    fn from_cell_for_type(val: &CellValue, declared_type: &str) -> Self {
+        if is_date_like_sql_type(declared_type)
+            && let CellValue::Number(serial) = val
+            && let Some(iso) = excel_serial_to_iso(*serial)
+        {
+            return Self::Text(iso);
+        }
+        Self::from_cell(val)
+    }
+}
+
+fn sheet_grid_rows(sheet: &Sheet) -> (Vec<String>, Vec<(u32, Vec<CellValue>)>) {
     let mut row_map: BTreeMap<u32, BTreeMap<u32, CellValue>> = BTreeMap::new();
     let mut max_col = 0u32;
     for cell in sheet.cells.iter() {
@@ -755,7 +858,7 @@ fn sheet_grid_rows(sheet: &Sheet) -> (Vec<String>, Vec<Vec<CellValue>>) {
             row.push(v);
         }
         if any_non_empty {
-            data_rows.push(row);
+            data_rows.push((r + 1, row));
         }
     }
     (headers, data_rows)
@@ -935,11 +1038,42 @@ pub fn sync_workbook_to_sqlite(
             .collect::<Vec<_>>()
             .join(" AND ");
 
-        for row in &sheet_rows {
+        let col_type_map: HashMap<&str, &str> = info
+            .columns
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+
+        for (row_num, row) in &sheet_rows {
             let sheet_scalars: Vec<OwnedScalar> = active_indices
                 .iter()
-                .map(|&idx| row.get(idx).map(OwnedScalar::from_cell).unwrap_or(OwnedScalar::Null))
+                .zip(active_headers.iter())
+                .map(|(&idx, col_name)| {
+                    let declared = col_type_map.get(col_name.as_str()).copied().unwrap_or("");
+                    row.get(idx)
+                        .map(|v| OwnedScalar::from_cell_for_type(v, declared))
+                        .unwrap_or(OwnedScalar::Null)
+                })
                 .collect();
+
+            for (pos, col_name) in active_headers.iter().enumerate() {
+                if col_name != "_rowid_"
+                    && info.not_null_cols.contains(col_name)
+                    && matches!(sheet_scalars[pos], OwnedScalar::Null)
+                {
+                    let is_auto_pk = info.primary_keys.len() == 1
+                        && info.primary_keys[0] == *col_name
+                        && col_type_map
+                            .get(col_name.as_str())
+                            .is_some_and(|t| t.eq_ignore_ascii_case("INTEGER"));
+                    if !is_auto_pk {
+                        return Err(format!(
+                            "Sheet '{sheet_name}' row {row_num}, column '{col_name}': NOT NULL constraint failed"
+                        ));
+                    }
+                }
+            }
+
             let key_scalars: Vec<OwnedScalar> = key_indices
                 .iter()
                 .map(|&idx| row.get(idx).map(OwnedScalar::from_cell).unwrap_or(OwnedScalar::Null))
@@ -980,7 +1114,14 @@ pub fn sync_workbook_to_sqlite(
                 let mut placeholders = Vec::new();
                 let mut params = Vec::new();
                 for (pos, col_name) in active_headers.iter().enumerate() {
-                    if col_name == "_rowid_" && matches!(sheet_scalars[pos], OwnedScalar::Null) {
+                    let is_auto_pk = info.primary_keys.len() == 1
+                        && info.primary_keys[0] == *col_name
+                        && col_type_map
+                            .get(col_name.as_str())
+                            .is_some_and(|t| t.eq_ignore_ascii_case("INTEGER"));
+                    if (col_name == "_rowid_" || is_auto_pk)
+                        && matches!(sheet_scalars[pos], OwnedScalar::Null)
+                    {
                         continue;
                     }
                     if col_name == "_rowid_" {
@@ -1050,6 +1191,353 @@ pub fn sync_workbook_to_sqlite(
         "total_inserted": total_inserted,
         "total_updated": total_updated,
         "total_deleted": total_deleted,
+    }))
+}
+
+/// Export all non-metadata worksheets of a `Presentation` (`Kind::Workbook`) into a new SQLite file.
+/// Used by `Save As .sqlite` in soraneDocs when saving a general workbook or edited Access workbook.
+pub fn workbook_to_sqlite_file(
+    sqlite_path: &Path,
+    presentation: &Presentation,
+) -> Result<serde_json::Value, String> {
+    let wb = presentation
+        .workbook
+        .as_ref()
+        .ok_or_else(|| "Presentation is not a workbook".to_string())?;
+    if sqlite_path.exists() {
+        std::fs::remove_file(sqlite_path).map_err(|e| format!("Failed to replace SQLite file: {e}"))?;
+    }
+    if let Some(parent) = sqlite_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {e}"))?;
+    }
+
+    let mut stmts: Vec<(String, Vec<OwnedScalar>)> = Vec::new();
+    let mut exported_tables = Vec::new();
+
+    for ws in &wb.sheets {
+        if ws.other || ws.name.eq_ignore_ascii_case("_Schema") {
+            continue;
+        }
+        let Some(slide_id) = ws.slide else {
+            continue;
+        };
+        let Some(slide) = presentation.slides.iter().find(|s| s.id == slide_id) else {
+            continue;
+        };
+        let Some(sheet) = slide.shapes.iter().find_map(|s| match &s.kind {
+            ShapeKind::Sheet(sh) => Some(sh.as_ref()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let (headers, rows) = sheet_grid_rows(sheet);
+        if headers.is_empty() {
+            continue;
+        }
+
+        let clean_headers: Vec<(usize, String)> = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| !h.is_empty() && *h != "_rowid_")
+            .map(|(i, h)| (i, h.clone()))
+            .collect();
+        if clean_headers.is_empty() {
+            continue;
+        }
+
+        let col_defs: Vec<String> = clean_headers
+            .iter()
+            .map(|(_, h)| format!("{} TEXT", quote_sqlite_ident(h)))
+            .collect();
+        let create_sql = format!(
+            "CREATE TABLE {} ({})",
+            quote_sqlite_ident(&ws.name),
+            col_defs.join(", ")
+        );
+        stmts.push((create_sql, Vec::new()));
+
+        let insert_cols: Vec<String> = clean_headers
+            .iter()
+            .map(|(_, h)| quote_sqlite_ident(h))
+            .collect();
+        let placeholders = vec!["?"; clean_headers.len()].join(", ");
+        let insert_sql = format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            quote_sqlite_ident(&ws.name),
+            insert_cols.join(", "),
+            placeholders
+        );
+        for (_, row) in &rows {
+            let params: Vec<OwnedScalar> = clean_headers
+                .iter()
+                .map(|(idx, _)| row.get(*idx).map(OwnedScalar::from_cell).unwrap_or(OwnedScalar::Null))
+                .collect();
+            stmts.push((insert_sql.clone(), params));
+        }
+
+        exported_tables.push(json!({
+            "table": ws.name,
+            "columns": clean_headers.len(),
+            "rows": rows.len(),
+        }));
+    }
+
+    if !stmts.is_empty() {
+        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = stmts
+            .iter()
+            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
+            .collect();
+        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = stmts
+            .iter()
+            .zip(param_vecs.iter())
+            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
+            .collect();
+        sqlite_execute(sqlite_path, &stmt_refs, true)?;
+    }
+
+    Ok(json!({
+        "sqlite_path": sqlite_path.display().to_string(),
+        "tables": exported_tables,
+    }))
+}
+
+fn escape_html_script_json(raw: &str) -> String {
+    raw.replace("</", "<\\/")
+}
+
+/// Phase 4: Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS)
+/// from a SQLite, Access, or dBase database. Supports table browsing, search, add/edit/delete
+/// persisted in `localStorage`, and exporting SQLite `INSERT`/`UPDATE`/`DELETE` patch SQL.
+pub fn db_export_web_app(
+    path: &Path,
+    output: &Path,
+    max_rows_per_table: usize,
+    overwrite: bool,
+) -> Result<serde_json::Value, String> {
+    if output.exists() && !overwrite {
+        return Err(format!(
+            "Output file already exists: {} (pass overwrite=true to replace)",
+            output.display()
+        ));
+    }
+    let (presentation, binding) = db_to_workbook(path, max_rows_per_table)?;
+    let mut table_payloads = Vec::new();
+    let wb = presentation
+        .workbook
+        .as_ref()
+        .ok_or_else(|| "Internal error: missing workbook".to_string())?;
+
+    for tbl in &binding.tables {
+        let Some(ws) = wb.sheets.iter().find(|s| s.name == tbl.sheet_name) else {
+            continue;
+        };
+        let Some(slide_id) = ws.slide else {
+            continue;
+        };
+        let Some(slide) = presentation.slides.iter().find(|s| s.id == slide_id) else {
+            continue;
+        };
+        let Some(sheet) = slide.shapes.iter().find_map(|s| match &s.kind {
+            ShapeKind::Sheet(sh) => Some(sh.as_ref()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let (headers, rows) = sheet_grid_rows(sheet);
+        let json_rows: Vec<Vec<serde_json::Value>> = rows
+            .into_iter()
+            .map(|(_, row)| {
+                row.into_iter()
+                    .map(|v| match v {
+                        CellValue::Empty => serde_json::Value::Null,
+                        CellValue::Number(n) => {
+                            if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                                json!(n as i64)
+                            } else {
+                                json!(n)
+                            }
+                        }
+                        CellValue::Text(s) => json!(s),
+                        CellValue::Bool(b) => json!(b),
+                        CellValue::Error(e) => json!(format!("{e:?}")),
+                    })
+                    .collect()
+            })
+            .collect();
+        table_payloads.push(json!({
+            "name": tbl.table_name,
+            "columns": headers,
+            "primaryKeys": tbl.primary_keys,
+            "usesRowid": tbl.uses_rowid,
+            "rows": json_rows,
+        }));
+    }
+
+    let db_title = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Database");
+    let data_json = escape_html_script_json(
+        &serde_json::to_string(&json!({
+            "title": db_title,
+            "backend": binding.backend.as_str(),
+            "tables": table_payloads,
+        }))
+        .map_err(|e| e.to_string())?,
+    );
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{db_title} - Web CRUD Prototype</title>
+<style>
+  :root {{ --bg:#f5f7fb; --card:#fff; --border:#dce3ee; --accent:#2563eb; --text:#1e293b; --muted:#64748b; --danger:#dc2626; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); display:flex; height:100vh; }}
+  aside {{ width:240px; background:#0f172a; color:#e2e8f0; padding:16px; overflow-y:auto; flex-shrink:0; }}
+  aside h1 {{ font-size:15px; margin:0 0 4px; color:#fff; word-break:break-all; }}
+  aside .sub {{ font-size:12px; color:#94a3b8; margin-bottom:16px; }}
+  .nav-btn {{ display:flex; justify-content:space-between; width:100%; padding:8px 10px; margin-bottom:4px; border:none; border-radius:6px; background:transparent; color:#cbd5e1; cursor:pointer; text-align:left; font-size:13px; }}
+  .nav-btn:hover {{ background:#1e293b; }}
+  .nav-btn.active {{ background:var(--accent); color:#fff; font-weight:600; }}
+  main {{ flex:1; display:flex; flex-direction:column; min-width:0; }}
+  header {{ background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
+  header input {{ padding:7px 10px; border:1px solid var(--border); border-radius:6px; min-width:220px; }}
+  button.btn {{ padding:7px 12px; border:1px solid var(--border); border-radius:6px; background:#fff; cursor:pointer; font-size:13px; }}
+  button.btn.primary {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
+  button.btn.danger {{ color:var(--danger); border-color:#fecaca; }}
+  .table-wrap {{ flex:1; overflow:auto; padding:16px 20px; }}
+  table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); font-size:13px; }}
+  th, td {{ border:1px solid var(--border); padding:6px 10px; text-align:left; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
+  th {{ background:#f1f5f9; position:sticky; top:0; font-weight:600; }}
+  td input {{ width:100%; border:1px solid transparent; background:transparent; font:inherit; padding:2px 4px; }}
+  td input:focus {{ border-color:var(--accent); background:#eff6ff; outline:none; }}
+  dialog {{ border:1px solid var(--border); border-radius:10px; padding:20px; max-width:560px; width:90%; }}
+  pre {{ background:#0f172a; color:#e2e8f0; padding:12px; border-radius:6px; overflow:auto; max-height:320px; font-size:12px; }}
+</style>
+</head>
+<body>
+<aside>
+  <h1 id="db-title"></h1>
+  <div class="sub" id="db-sub"></div>
+  <div id="nav"></div>
+</aside>
+<main>
+  <header>
+    <strong id="table-title"></strong>
+    <input id="search" type="search" placeholder="検索...">
+    <button class="btn primary" id="add-row">+ 行を追加</button>
+    <button class="btn" id="export-sql">SQL パッチ出力</button>
+    <button class="btn" id="reset-local">初期データに戻す</button>
+  </header>
+  <div class="table-wrap"><table id="grid"></table></div>
+</main>
+<dialog id="sql-dialog">
+  <h3 style="margin-top:0">SQLite 変更パッチ</h3>
+  <pre id="sql-out"></pre>
+  <div style="text-align:right;margin-top:12px"><button class="btn" onclick="document.getElementById('sql-dialog').close()">閉じる</button></div>
+</dialog>
+<script>
+const INITIAL = {data_json};
+const STORE_KEY = "sorane_crud_" + INITIAL.title;
+let state = JSON.parse(localStorage.getItem(STORE_KEY) || "null") || structuredClone(INITIAL.tables);
+let activeIdx = 0;
+
+function save() {{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }}
+function escSql(v) {{ return v === null || v === undefined || v === "" ? "NULL" : typeof v === "number" ? String(v) : "'" + String(v).replace(/'/g, "''") + "'"; }}
+function renderNav() {{
+  document.getElementById("db-title").textContent = INITIAL.title;
+  document.getElementById("db-sub").textContent = "Backend: " + INITIAL.backend + " (CRUD Prototype)";
+  const nav = document.getElementById("nav");
+  nav.innerHTML = "";
+  state.forEach((t, i) => {{
+    const b = document.createElement("button");
+    b.className = "nav-btn" + (i === activeIdx ? " active" : "");
+    b.innerHTML = `<span>${{t.name}}</span><span>${{t.rows.length}}</span>`;
+    b.onclick = () => {{ activeIdx = i; renderNav(); renderGrid(); }};
+    nav.appendChild(b);
+  }});
+}}
+function renderGrid() {{
+  const t = state[activeIdx];
+  if (!t) return;
+  document.getElementById("table-title").textContent = t.name;
+  const q = document.getElementById("search").value.trim().toLowerCase();
+  const grid = document.getElementById("grid");
+  grid.innerHTML = "";
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  t.columns.forEach(c => {{ const th = document.createElement("th"); th.textContent = c; hr.appendChild(th); }});
+  const thOp = document.createElement("th"); thOp.textContent = "操作"; hr.appendChild(thOp);
+  thead.appendChild(hr); grid.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  t.rows.forEach((row, rIdx) => {{
+    if (q && !row.some(v => String(v ?? "").toLowerCase().includes(q))) return;
+    const tr = document.createElement("tr");
+    t.columns.forEach((_, cIdx) => {{
+      const td = document.createElement("td");
+      const inp = document.createElement("input");
+      inp.value = row[cIdx] ?? "";
+      inp.onchange = () => {{ row[cIdx] = inp.value; save(); }};
+      td.appendChild(inp); tr.appendChild(td);
+    }});
+    const tdOp = document.createElement("td");
+    const del = document.createElement("button");
+    del.className = "btn danger"; del.textContent = "削除";
+    del.onclick = () => {{ t.rows.splice(rIdx, 1); save(); renderNav(); renderGrid(); }};
+    tdOp.appendChild(del); tr.appendChild(tdOp);
+    tbody.appendChild(tr);
+  }});
+  grid.appendChild(tbody);
+}}
+document.getElementById("search").oninput = renderGrid;
+document.getElementById("add-row").onclick = () => {{
+  const t = state[activeIdx];
+  t.rows.push(t.columns.map(() => ""));
+  save(); renderNav(); renderGrid();
+}};
+document.getElementById("reset-local").onclick = () => {{
+  localStorage.removeItem(STORE_KEY);
+  state = structuredClone(INITIAL.tables);
+  renderNav(); renderGrid();
+}};
+document.getElementById("export-sql").onclick = () => {{
+  const lines = ["BEGIN TRANSACTION;"];
+  state.forEach((t, ti) => {{
+    const orig = INITIAL.tables[ti];
+    if (JSON.stringify(t.rows) === JSON.stringify(orig.rows)) return;
+    lines.push(`-- Table: ${{t.name}}`);
+    lines.push(`DELETE FROM "${{t.name}}";`);
+    const cols = t.columns.filter(c => c !== "_rowid_");
+    t.rows.forEach(r => {{
+      const vals = t.columns.map((c, idx) => c === "_rowid_" ? null : escSql(r[idx])).filter((_, idx) => t.columns[idx] !== "_rowid_");
+      lines.push(`INSERT INTO "${{t.name}}" (${{cols.map(c => `"${{c}}"`).join(", ")}}) VALUES (${{vals.join(", ")}});`);
+    }});
+  }});
+  lines.push("COMMIT;");
+  document.getElementById("sql-out").textContent = lines.join("\n");
+  document.getElementById("sql-dialog").showModal();
+}};
+renderNav(); renderGrid();
+</script>
+</body>
+</html>
+"#
+    );
+
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {e}"))?;
+    }
+    std::fs::write(output, html.as_bytes()).map_err(|e| format!("Failed to write Web app HTML: {e}"))?;
+
+    Ok(json!({
+        "output": output.display().to_string(),
+        "backend": binding.backend.as_str(),
+        "table_count": binding.tables.len(),
+        "bytes": html.len(),
     }))
 }
 
@@ -1231,5 +1719,94 @@ mod tests {
         assert_eq!(pres.slides.len(), 2);
 
         let _ = std::fs::remove_file(&dbf_path);
+    }
+
+    #[test]
+    fn sync_workbook_to_sqlite_iso_date_and_not_null_error() {
+        let db_path = temp_path("dates", "sqlite");
+        let _ = std::fs::remove_file(&db_path);
+
+        sqlite_execute(
+            &db_path,
+            &[
+                ("CREATE TABLE events (id INTEGER PRIMARY KEY, title TEXT NOT NULL, event_date DATE)", &[]),
+                ("INSERT INTO events (id, title, event_date) VALUES (1, 'Launch', '2024-01-01')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (mut pres, _) = db_to_workbook(&db_path, 100).unwrap();
+        let mut sheet = (*pres.slides[1]
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                ShapeKind::Sheet(sh) => Some(sh.clone()),
+                _ => None,
+            })
+            .unwrap())
+        .clone();
+
+        // Add row 2 with Excel serial 45292 (2024-01-01) and NULL title -> expect pinpoint NOT NULL error
+        set_sheet_cell(&mut sheet, 2, 0, CellValue::Number(2.0));
+        set_sheet_cell(&mut sheet, 2, 2, CellValue::Number(45292.0));
+        for shape in &mut pres.slides[1].shapes {
+            if let ShapeKind::Sheet(sh) = &mut shape.kind {
+                *sh = Arc::new(sheet.clone());
+            }
+        }
+        let err = sync_workbook_to_sqlite(&db_path, &pres, None).unwrap_err();
+        assert!(err.contains("row 3"), "unexpected err: {err}");
+        assert!(err.contains("column 'title'"), "unexpected err: {err}");
+
+        // Fill title and verify Excel serial 45292 converts to 2024-01-01
+        set_sheet_cell(&mut sheet, 2, 1, CellValue::Text("NewYear".to_string()));
+        for shape in &mut pres.slides[1].shapes {
+            if let ShapeKind::Sheet(sh) = &mut shape.kind {
+                *sh = Arc::new(sheet.clone());
+            }
+        }
+        let summary = sync_workbook_to_sqlite(&db_path, &pres, None).unwrap();
+        assert_eq!(summary["total_inserted"], 1);
+        let rows = sqlite_query(&db_path, "SELECT event_date FROM events WHERE id = 2", &[], 10, 65536).unwrap();
+        assert_eq!(rows.rows[0][0], json!("2024-01-01"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn workbook_to_sqlite_file_and_web_app_roundtrip() {
+        let src_db = temp_path("websrc", "sqlite");
+        let out_db = temp_path("webout", "sqlite");
+        let out_html = temp_path("crud", "html");
+        let _ = std::fs::remove_file(&src_db);
+        let _ = std::fs::remove_file(&out_db);
+        let _ = std::fs::remove_file(&out_html);
+
+        sqlite_execute(
+            &src_db,
+            &[
+                ("CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)", &[]),
+                ("INSERT INTO items (id, label) VALUES (1, 'Pen')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (pres, _) = db_to_workbook(&src_db, 100).unwrap();
+        let exported = workbook_to_sqlite_file(&out_db, &pres).unwrap();
+        assert_eq!(exported["tables"].as_array().unwrap().len(), 1);
+        let rows = sqlite_query(&out_db, "SELECT label FROM items", &[], 10, 65536).unwrap();
+        assert_eq!(rows.rows[0][0], json!("Pen"));
+
+        let web = db_export_web_app(&src_db, &out_html, 100, true).unwrap();
+        assert_eq!(web["table_count"], 1);
+        let html = std::fs::read_to_string(&out_html).unwrap();
+        assert!(html.contains("Web CRUD Prototype"));
+        assert!(html.contains("Pen"));
+
+        let _ = std::fs::remove_file(&src_db);
+        let _ = std::fs::remove_file(&out_db);
+        let _ = std::fs::remove_file(&out_html);
     }
 }
