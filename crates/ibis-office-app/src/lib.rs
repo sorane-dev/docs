@@ -962,7 +962,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         }
         if format == "svg" {
             let svg = if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
-                ibis_formats::gis::to_svg(&raw_data)
+                if ibis_formats::gis::is_shp(&raw_data) {
+                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                        ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
+                    } else {
+                        ibis_formats::gis::to_svg(&raw_data)
+                    }
+                } else {
+                    ibis_formats::gis::to_svg(&raw_data)
+                }
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -977,6 +985,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::publisher::to_svg(&raw_data)
             } else if ibis_formats::vsd::is_vsd(&raw_data) {
                 ibis_formats::vsd::to_svg(&raw_data)
+            } else if ibis_formats::onenote::is_onenote(&raw_data) {
+                ibis_formats::onenote::to_svg(&raw_data)
             } else if ibis_formats::just_legacy::is_hanako(&raw_data) {
                 ibis_formats::just_legacy::to_svg(&raw_data)
             } else {
@@ -1000,6 +1010,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::infopath::is_infopath(&raw_data)
                 || ibis_formats::publisher::is_publisher(&raw_data)
                 || ibis_formats::vsd::is_vsd(&raw_data)
+                || ibis_formats::onenote::is_onenote(&raw_data)
                 || ibis_formats::cals_xml::is_cals_xml(&raw_data)
                 || ibis_formats::cad::is_cad(&raw_data)
                 || ibis_formats::gis::is_gis(&raw_data)
@@ -1027,12 +1038,22 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::publisher::to_markdown(&raw_data)
             } else if ibis_formats::vsd::is_vsd(&raw_data) {
                 ibis_formats::vsd::to_markdown(&raw_data)
+            } else if ibis_formats::onenote::is_onenote(&raw_data) {
+                ibis_formats::onenote::to_markdown(&raw_data)
             } else if ibis_formats::cals_xml::is_cals_xml(&raw_data) {
                 ibis_formats::cals_xml::to_markdown(&raw_data)
             } else if ibis_formats::cad::is_cad(&raw_data) {
                 ibis_formats::cad::to_markdown(&raw_data)
             } else if ibis_formats::gis::is_gis(&raw_data) {
-                ibis_formats::gis::to_markdown(&raw_data)
+                if ibis_formats::gis::is_shp(&raw_data) {
+                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                        ibis_formats::gis::to_markdown_with_dbf(&raw_data, &dbf_bytes)
+                    } else {
+                        ibis_formats::gis::to_markdown(&raw_data)
+                    }
+                } else {
+                    ibis_formats::gis::to_markdown(&raw_data)
+                }
             } else if ibis_formats::gtfs::is_gtfs(&raw_data) {
                 ibis_formats::gtfs::to_markdown(&raw_data)
             } else if ibis_formats::just_legacy::is_just_legacy(&raw_data) {
@@ -1132,24 +1153,36 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;
             }
             "pptx" => {
-                let opened =
-                    ibis_formats::markdown::open_markdown_presentation_with_design_system_dirs(
-                        data,
-                        path.parent(),
-                        system_design_systems_dir.as_deref(),
-                    )
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                let out_bytes = opened
-                    .source
-                    .save(&opened.presentation, Default::default())
+                let out_bytes = if ibis_formats::idml::is_idml(&data) {
+                    ibis_formats::idml::to_pptx_bytes(&data)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                } else if ibis_formats::publisher::is_publisher(&data) {
+                    ibis_formats::publisher::to_pptx_bytes(&data)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                } else {
+                    let opened =
+                        ibis_formats::markdown::open_markdown_presentation_with_design_system_dirs(
+                            data,
+                            path.parent(),
+                            system_design_systems_dir.as_deref(),
+                        )
                         .map_err(|e| format!("{}: {e}", path.display()))?;
+                    opened
+                        .source
+                        .save(&opened.presentation, Default::default())
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                };
                 let out_path = out_dir.join(format!("{stem}.pptx"));
                 std::fs::write(&out_path, out_bytes)
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;
             }
             "xlsx" => {
-                let out_bytes = ibis_formats::markdown::import_markdown_to_xlsx_bytes(&data)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let out_bytes = if ibis_formats::ms_project::is_ms_project(&data) {
+                    ibis_formats::ms_project::to_xlsx_bytes(&data)
+                } else {
+                    ibis_formats::markdown::import_markdown_to_xlsx_bytes(&data)
+                }
+                .map_err(|e| format!("{}: {e}", path.display()))?;
                 let out_path = out_dir.join(format!("{stem}.xlsx"));
                 std::fs::write(&out_path, out_bytes)
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;

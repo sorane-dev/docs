@@ -103,8 +103,27 @@ pub fn is_gpx(data: &[u8]) -> bool {
     head.contains('<') && (head.contains("<gpx") || head.contains("topografix.com/GPX"))
 }
 
+pub fn is_shp_zip(data: &[u8]) -> bool {
+    if !data.starts_with(b"PK\x03\x04") {
+        return false;
+    }
+    let Ok(archive) = crate::zip::Archive::new(data) else {
+        return false;
+    };
+    archive
+        .names()
+        .iter()
+        .any(|n| n.to_ascii_lowercase().ends_with(".shp"))
+}
+
 pub fn is_gis(data: &[u8]) -> bool {
-    is_shp(data) || is_dbf(data) || is_geojson(data) || is_kml(data) || is_kmz(data) || is_gpx(data)
+    is_shp(data)
+        || is_dbf(data)
+        || is_geojson(data)
+        || is_kml(data)
+        || is_kmz(data)
+        || is_gpx(data)
+        || is_shp_zip(data)
 }
 
 pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
@@ -568,20 +587,70 @@ pub fn parse_gpx(data: &[u8]) -> Result<GisDataset, Error> {
     Ok(ds)
 }
 
-pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    let ds = if is_shp(data) {
-        parse_shp(data)?
-    } else if is_geojson(data) {
-        parse_geojson(data)?
-    } else if is_kml(data) {
-        parse_kml(data)?
-    } else if is_kmz(data) {
-        parse_kmz(data)?
-    } else if is_gpx(data) {
-        parse_gpx(data)?
-    } else {
-        return Err(Error::new("SVG export requires GeoJSON, Shapefile, KML, KMZ, or GPX"));
-    };
+pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, Error> {
+    let mut ds = parse_shp(shp)?;
+    if let Some(dbf_bytes) = dbf {
+        if let Ok((headers, rows)) = parse_dbf(dbf_bytes) {
+            ds.format = "ESRI Shapefile (.shp + .dbf)".into();
+            ds.property_keys = headers.clone();
+            for (feat, row) in ds.features.iter_mut().zip(rows.iter()) {
+                for (k, v) in headers.iter().zip(row.iter()) {
+                    if !v.is_empty() {
+                        feat.properties.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(ds)
+}
+
+pub fn parse_shp_zip(data: &[u8]) -> Result<GisDataset, Error> {
+    let archive = crate::zip::Archive::new(data)?;
+    let names = archive.names();
+    let shp_name = names
+        .iter()
+        .find(|n| n.to_ascii_lowercase().ends_with(".shp"))
+        .cloned()
+        .ok_or_else(|| Error::new("ZIP archive does not contain a .shp file"))?;
+    let stem = shp_name
+        .strip_suffix(".shp")
+        .or_else(|| shp_name.strip_suffix(".SHP"))
+        .unwrap_or(&shp_name);
+    let dbf_name = names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(&format!("{stem}.dbf")))
+        .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().ends_with(".dbf")))
+        .cloned();
+    let shp_bytes = archive
+        .read(&shp_name)?
+        .ok_or_else(|| Error::new("Missing .shp entry in ZIP"))?;
+    let dbf_bytes = dbf_name.and_then(|n| archive.read(&n).ok().flatten());
+    parse_shp_with_dbf(&shp_bytes, dbf_bytes.as_deref())
+}
+
+fn feature_label(f: &GisFeature) -> Option<&str> {
+    for key in ["name", "NAME", "Name", "名称", "label", "LABEL"] {
+        if let Some(v) = f.properties.get(key) {
+            if !v.trim().is_empty() {
+                return Some(v.trim());
+            }
+        }
+    }
+    f.properties
+        .values()
+        .find(|v| !v.trim().is_empty())
+        .map(String::as_str)
+}
+
+fn escape_svg_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut expand = |x: f64, y: f64| {
@@ -623,22 +692,33 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let vb_h = span_y + 2.0 * pad;
     let stroke_w = vb_w.max(vb_h) / 400.0;
     let pt_r = vb_w.max(vb_h) / 140.0;
+    let font_sz = vb_w.max(vb_h) / 55.0;
 
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vb_x:.6} {vb_y:.6} {vb_w:.6} {vb_h:.6}\">\n\
          <rect x=\"{vb_x:.6}\" y=\"{vb_y:.6}\" width=\"{vb_w:.6}\" height=\"{vb_h:.6}\" fill=\"#ffffff\"/>\n\
          <g stroke=\"#1d4ed8\" stroke-width=\"{stroke_w:.6}\" fill=\"#93c5fd\" fill-opacity=\"0.35\">\n"
     );
+    let mut labels_svg = String::new();
+    let mut label_count = 0usize;
+
     for f in &ds.features {
+        let mut anchor: Option<(f64, f64)> = None;
         for g in &f.geometries {
             match g {
                 GisGeometry::Point(x, y) => {
+                    if anchor.is_none() {
+                        anchor = Some((*x, *y));
+                    }
                     svg.push_str(&format!(
                         "  <circle cx=\"{x:.6}\" cy=\"{:.6}\" r=\"{pt_r:.6}\" fill=\"#dc2626\" stroke=\"none\"/>\n",
                         -y
                     ));
                 }
                 GisGeometry::LineString(pts) if !pts.is_empty() => {
+                    if anchor.is_none() {
+                        anchor = Some(pts[pts.len() / 2]);
+                    }
                     let s: String = pts
                         .iter()
                         .map(|(x, y)| format!("{x:.6},{:.6}", -y))
@@ -647,6 +727,13 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
                     svg.push_str(&format!("  <polyline points=\"{s}\" fill=\"none\"/>\n"));
                 }
                 GisGeometry::Polygon(rings) => {
+                    if anchor.is_none() {
+                        if let Some(ring) = rings.first().filter(|r| !r.is_empty()) {
+                            let cx = ring.iter().map(|p| p.0).sum::<f64>() / ring.len() as f64;
+                            let cy = ring.iter().map(|p| p.1).sum::<f64>() / ring.len() as f64;
+                            anchor = Some((cx, cy));
+                        }
+                    }
                     let mut d = String::new();
                     for ring in rings {
                         for (idx, (x, y)) in ring.iter().enumerate() {
@@ -667,18 +754,33 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
                 _ => {}
             }
         }
+        if label_count < 80 {
+            if let (Some((ax, ay)), Some(lbl)) = (anchor, feature_label(f)) {
+                label_count += 1;
+                let short: String = lbl.chars().take(20).collect();
+                labels_svg.push_str(&format!(
+                    "  <text x=\"{ax:.6}\" y=\"{:.6}\" font-family=\"sans-serif\" font-size=\"{font_sz:.6}\" fill=\"#0f172a\" text-anchor=\"middle\">{}</text>\n",
+                    -ay - pt_r * 1.3,
+                    escape_svg_text(&short)
+                ));
+            }
+        }
     }
-    svg.push_str("</g>\n</svg>\n");
+    svg.push_str("</g>\n");
+    if !labels_svg.is_empty() {
+        svg.push_str("<g>\n");
+        svg.push_str(&labels_svg);
+        svg.push_str("</g>\n");
+    }
+    svg.push_str("</svg>\n");
     Ok(svg)
 }
 
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    if is_dbf(data) {
-        let (headers, rows) = parse_dbf(data)?;
-        return Ok(render_table_markdown("dBase (.dbf) Attribute Table", &headers, &rows));
-    }
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let ds = if is_shp(data) {
         parse_shp(data)?
+    } else if is_shp_zip(data) {
+        parse_shp_zip(data)?
     } else if is_geojson(data) {
         parse_geojson(data)?
     } else if is_kml(data) {
@@ -688,8 +790,17 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     } else if is_gpx(data) {
         parse_gpx(data)?
     } else {
-        return Err(Error::new("unsupported GIS format"));
+        return Err(Error::new("SVG export requires GeoJSON, Shapefile, KML, KMZ, or GPX"));
     };
+    dataset_to_svg(&ds)
+}
+
+pub fn to_svg_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
+    let ds = parse_shp_with_dbf(shp, Some(dbf))?;
+    dataset_to_svg(&ds)
+}
+
+pub fn dataset_to_markdown(ds: &GisDataset) -> String {
     let mut md = format!("# {}\n\n- **Features:** {}\n", ds.format, ds.features.len());
     if !ds.property_keys.is_empty() {
         let rows: Vec<Vec<String>> = ds
@@ -706,7 +817,35 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         md.push('\n');
         md.push_str(&render_table_markdown("Attributes", &ds.property_keys, &rows));
     }
-    Ok(md)
+    md
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    if is_dbf(data) {
+        let (headers, rows) = parse_dbf(data)?;
+        return Ok(render_table_markdown("dBase (.dbf) Attribute Table", &headers, &rows));
+    }
+    let ds = if is_shp(data) {
+        parse_shp(data)?
+    } else if is_shp_zip(data) {
+        parse_shp_zip(data)?
+    } else if is_geojson(data) {
+        parse_geojson(data)?
+    } else if is_kml(data) {
+        parse_kml(data)?
+    } else if is_kmz(data) {
+        parse_kmz(data)?
+    } else if is_gpx(data) {
+        parse_gpx(data)?
+    } else {
+        return Err(Error::new("unsupported GIS format"));
+    };
+    Ok(dataset_to_markdown(&ds))
+}
+
+pub fn to_markdown_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
+    let ds = parse_shp_with_dbf(shp, Some(dbf))?;
+    Ok(dataset_to_markdown(&ds))
 }
 
 fn render_table_markdown(title: &str, headers: &[String], rows: &[Vec<String>]) -> String {
@@ -820,5 +959,39 @@ mod tests {
         assert!(gpx_svg.contains("<polyline"));
         let gpx_md = to_markdown(gpx.as_bytes()).unwrap();
         assert!(gpx_md.contains("巡回ルート"));
+    }
+
+    #[test]
+    fn joins_shp_with_dbf_and_labels_svg() {
+        let mut shp = vec![0u8; 100 + 28];
+        shp[0..4].copy_from_slice(&9994u32.to_be_bytes());
+        shp[28..32].copy_from_slice(&1000u32.to_le_bytes());
+        shp[32..36].copy_from_slice(&1u32.to_le_bytes());
+        shp[100..104].copy_from_slice(&1u32.to_be_bytes());
+        shp[104..108].copy_from_slice(&10u32.to_be_bytes());
+        shp[108..112].copy_from_slice(&1u32.to_le_bytes());
+        shp[112..120].copy_from_slice(&139.75f64.to_le_bytes());
+        shp[120..128].copy_from_slice(&35.68f64.to_le_bytes());
+
+        let mut dbf = vec![0u8; 65 + 11];
+        dbf[0] = 0x03;
+        dbf[4..8].copy_from_slice(&1u32.to_le_bytes());
+        dbf[8..10].copy_from_slice(&65u16.to_le_bytes());
+        dbf[10..12].copy_from_slice(&11u16.to_le_bytes());
+        dbf[32..36].copy_from_slice(b"NAME");
+        dbf[32 + 11] = b'C';
+        dbf[32 + 16] = 10;
+        dbf[64] = 0x0D;
+        dbf[65] = b' ';
+        dbf[66..76].copy_from_slice(b"Tokyo     ");
+
+        let svg = to_svg_with_dbf(&shp, &dbf).expect("to_svg_with_dbf");
+        assert!(svg.contains("<circle"));
+        assert!(svg.contains("<text"));
+        assert!(svg.contains("Tokyo"));
+
+        let md = to_markdown_with_dbf(&shp, &dbf).expect("to_markdown_with_dbf");
+        assert!(md.contains("ESRI Shapefile (.shp + .dbf)"));
+        assert!(md.contains("Tokyo"));
     }
 }
