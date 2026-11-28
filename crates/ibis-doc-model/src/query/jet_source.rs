@@ -683,69 +683,6 @@ fn read_linked_tables(reader: &mut PageReader, catalog: &[jetdb::CatalogEntry]) 
     out
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LinkedTableTarget {
-    pub local_name: String,
-    pub target_path: std::path::PathBuf,
-    pub target_table: String,
-}
-
-/// Resolve Jet/Access linked tables (`Type = 6` in `MSysObjects`) whose backend
-/// database file exists either at its recorded path or in the same directory as `path`.
-pub fn jet_resolve_linked_tables(path: &Path) -> Vec<LinkedTableTarget> {
-    let Ok(mut reader) = open_jet(path) else {
-        return Vec::new();
-    };
-    let Ok(catalog) = read_catalog(&mut reader) else {
-        return Vec::new();
-    };
-    let linked = read_linked_tables(&mut reader, &catalog);
-    let parent = path.parent();
-    let mut resolved = Vec::new();
-
-    for entry in linked {
-        if entry.get("kind").and_then(|v| v.as_str()) != Some("jet_or_isam") {
-            continue;
-        }
-        let Some(local_name) = entry.get("name").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let Some(db_str) = entry.get("database").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let direct = Path::new(db_str);
-        let candidate = if direct.is_file() {
-            Some(direct.to_path_buf())
-        } else {
-            let file_name = db_str
-                .rsplit(['\\', '/'])
-                .next()
-                .filter(|s| !s.is_empty());
-            file_name
-                .and_then(|fname| parent.map(|dir| dir.join(fname)))
-                .filter(|p| p.is_file())
-        };
-        let Some(target_path) = candidate else {
-            continue;
-        };
-        if !is_jet_extension(&target_path) {
-            continue;
-        }
-        let target_table = entry
-            .get("foreign_name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(local_name)
-            .to_string();
-        resolved.push(LinkedTableTarget {
-            local_name: local_name.to_string(),
-            target_path,
-            target_table,
-        });
-    }
-    resolved
-}
-
 fn mermaid_ident(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for ch in name.chars() {

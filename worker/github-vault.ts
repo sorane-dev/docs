@@ -3,6 +3,7 @@
 // Stores the GitHub user access token and selected Vault in an AES-GCM
 // encrypted HttpOnly cookie so tokens are never exposed to browser JS.
 
+import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 import { HELP_FILES, normalizeHelpLocale, type HelpFile, type HelpLocale } from './help-content.js';
 
 export interface GitHubVaultEnv {
@@ -28,6 +29,10 @@ export interface GitHubSessionPayload {
 
 const SESSION_COOKIE = 'sorane_gh_session';
 const STATE_COOKIE = 'sorane_gh_state';
+const MAX_VAULT_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_SETTINGS_JSON_BYTES = 16 * 1024;
+const MAX_CHAT_JSON_BYTES = 1024 * 1024;
+const MAX_CONTENT_METADATA_BYTES = 2 * 1024 * 1024;
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
 const GITHUB_API = 'https://api.github.com';
 const SUPPORTED_EXT_RE = /\.(?:md|markdown|docx|xlsx|pptx|csv|tsv|jtd|vsdx|xdw|json|jsonl|lawtext|xml)$/i;
@@ -73,9 +78,12 @@ function fromBase64Url(str: string): Uint8Array {
 }
 
 function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary);
+  const encoded = [];
+  const chunkSize = 12 * 1024; // Multiple of three, so only the final chunk is padded.
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    encoded.push(btoa(String.fromCharCode(...bytes.subarray(i, i + chunkSize))));
+  }
+  return encoded.join('');
 }
 
 async function deriveKey(secret: string): Promise<CryptoKey> {
@@ -493,6 +501,15 @@ export function isGitHubVaultRoute(pathname: string): boolean {
 }
 
 export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv): Promise<Response | null> {
+  try {
+    return await handleGitHubVault(request, env);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) return json({ error: 'payload_too_large' }, 413);
+    throw error;
+  }
+}
+
+async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
   if (!isGitHubVaultRoute(pathname)) return null;
@@ -676,7 +693,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
       }
     }
 
-    const body = (await request.json().catch(() => null)) as {
+    const body = (await readJsonObject(request, MAX_CHAT_JSON_BYTES)) as {
       model?: unknown;
       messages?: unknown;
       purpose?: unknown;
@@ -1110,7 +1127,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
   }
 
   if (pathname === '/api/github/repos/create' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as { name?: unknown; description?: unknown; lang?: unknown } | null;
+    const body = (await readJsonObject(request, MAX_SETTINGS_JSON_BYTES)) as { name?: unknown; description?: unknown; lang?: unknown } | null;
     const rawName = typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : 'soraneDocs';
     if (!SAFE_SEGMENT_RE.test(rawName)) {
       return json({ error: 'リポジトリ名には英数字・ハイフン・アンダースコア・ドットのみ使用できます。' }, 400);
@@ -1327,7 +1344,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
     if (!session.vault) {
       return json({ error: 'No Vault repository selected.' }, 400);
     }
-    const body = (await request.json().catch(() => null)) as { lang?: unknown } | null;
+    const body = (await readJsonObject(request, MAX_SETTINGS_JSON_BYTES)) as { lang?: unknown } | null;
     const locale = normalizeHelpLocale(
       typeof body?.lang === 'string' ? body.lang : request.headers.get('Accept-Language'),
     );
@@ -1353,7 +1370,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
   }
 
   if (pathname === '/api/github/vault' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as Partial<VaultSelection> | null;
+    const body = (await readJsonObject(request, MAX_SETTINGS_JSON_BYTES)) as Partial<VaultSelection> | null;
     if (!body || typeof body.owner !== 'string' || typeof body.repo !== 'string') {
       return json({ error: 'owner and repo are required.' }, 400);
     }
@@ -1449,21 +1466,21 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
     if (!metaRes.ok) {
       return json({ error: 'Failed to read file from GitHub.' }, metaRes.status);
     }
-    const meta = (await metaRes.json()) as { sha?: string; content?: string; encoding?: string; download_url?: string };
-    let bytes: Uint8Array<ArrayBuffer>;
+    const meta = await readJsonObject(metaRes, MAX_CONTENT_METADATA_BYTES).catch(() => null);
+    if (!meta) return json({ error: 'Invalid GitHub content response.' }, 502);
+    let body: BodyInit | null;
     if (meta.encoding === 'base64' && typeof meta.content === 'string') {
       const clean = meta.content.replace(/\s+/g, '');
       const binary = atob(clean);
-      bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    } else if (meta.sha) {
+      body = Uint8Array.from(binary, char => char.charCodeAt(0));
+    } else if (typeof meta.sha === 'string') {
       const blobRes = await githubFetch(
         `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs/${encodeURIComponent(meta.sha)}`,
         session.accessToken,
         { headers: { Accept: 'application/vnd.github.raw+json' } },
       );
       if (!blobRes.ok) return json({ error: 'Failed to read large blob from GitHub.' }, blobRes.status);
-      bytes = new Uint8Array(await blobRes.arrayBuffer());
+      body = blobRes.body;
     } else {
       return json({ error: 'Unsupported GitHub content response.' }, 502);
     }
@@ -1473,7 +1490,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
       'Cache-Control': 'no-store',
     });
     if (meta.sha) headers.set('ETag', `"${meta.sha}"`);
-    return new Response(bytes, { status: 200, headers });
+    return new Response(body, { status: 200, headers });
   }
 
   if (pathname === '/api/github/file' && request.method === 'PUT') {
@@ -1482,7 +1499,7 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
     if (!filePath) return json({ error: 'Invalid path parameter.' }, 400);
     const message = (request.headers.get('X-Commit-Message') || `Update ${filePath} via soraneDocs`).slice(0, 200);
     const ifMatch = request.headers.get('If-Match')?.replace(/^"+|"+$/g, '').trim() || undefined;
-    const bodyBytes = new Uint8Array(await request.arrayBuffer());
+    const bodyBytes = new Uint8Array(await readBody(request, MAX_VAULT_UPLOAD_BYTES));
     const { owner, repo, branch } = session.vault;
 
     let sha = ifMatch;

@@ -274,9 +274,17 @@ pub fn sqlite_execute(
     statements: &[(&str, &[Option<SqliteScalar<'_>>])],
     foreign_keys: bool,
 ) -> Result<serde_json::Value, String> {
+    sqlite_execute_iter(path, statements.iter().copied(), foreign_keys)
+}
+
+pub(super) fn sqlite_execute_iter<'a, Params: AsRef<[Option<SqliteScalar<'a>>]>>(
+    path: &Path,
+    statements: impl ExactSizeIterator<Item = (&'a str, Params)>,
+    foreign_keys: bool,
+) -> Result<serde_json::Value, String> {
     use serde_json::json;
 
-    if statements.is_empty() || statements.len() > 256 {
+    if statements.len() == 0 || statements.len() > 256 {
         return Err("statements must have 1 to 256 entries".into());
     }
     let path_str = path
@@ -299,14 +307,14 @@ pub fn sqlite_execute(
     let mut results = Vec::with_capacity(statements.len());
     let mut total_changes = 0i64;
     for (sql, params) in statements {
-        let mut stmt = match connection.prepare(*sql) {
+        let mut stmt = match connection.prepare(sql) {
             Ok(s) => s,
             Err(err) => {
                 let _ = exec_raw("ROLLBACK");
                 return Err(err.to_string());
             }
         };
-        for (index, value) in params.iter().enumerate() {
+        for (index, value) in params.as_ref().iter().enumerate() {
             let bound = value.as_ref().map_or(Value::Null, SqliteScalar::to_sql);
             if let Err(err) = stmt.bind_at(NonZeroUsize::new(index + 1).unwrap(), bound) {
                 let _ = exec_raw("ROLLBACK");

@@ -13,8 +13,8 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema_with_password, jet_inspect_vba, jet_resolve_linked_tables, jet_tables_with_password, read_jet_table_bounded_with_password};
-use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema_with_password, jet_inspect_vba, jet_tables_with_password, read_jet_table_bounded_with_password};
+use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute_iter, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
 };
@@ -496,52 +496,8 @@ pub fn db_to_workbook_with_password(
             table_sheets.push((sheet_name, sheet));
         }
 
-        // Resolve linked Jet/Access tables whose backend .mdb/.accdb exists locally
-        for linked in jet_resolve_linked_tables(path) {
-            if bindings.iter().any(|b| b.table_name.eq_ignore_ascii_case(&linked.local_name)) {
-                continue;
-            }
-            let max_cells = max_rows.saturating_mul(128).max(10_000);
-            let Ok(qtable) = read_jet_table_bounded_with_password(
-                &linked.target_path,
-                &linked.target_table,
-                &[],
-                max_cells,
-                16 * 1024 * 1024,
-                None,
-            ) else {
-                continue;
-            };
-            let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
-            let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
-            let sheet_name = unique_sheet_name(&linked.local_name, &mut used_names);
-            let sheet = build_sheet_from_grid(&headers, &rows);
-            let col_detail = qtable
-                .columns
-                .iter()
-                .map(|c| format!("{}: {:?}", c.name, c.ty))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            schema_rows.push(vec![
-                CellValue::Text(linked.local_name.clone()),
-                CellValue::Text(sheet_name.clone()),
-                CellValue::Number(headers.len() as f64),
-                CellValue::Number(rows.len() as f64),
-                CellValue::Text("(linked)".to_string()),
-                CellValue::Text(col_detail),
-            ]);
-            bindings.push(DbTableBinding {
-                sheet_name: sheet_name.clone(),
-                table_name: linked.local_name,
-                columns: headers,
-                primary_keys: Vec::new(),
-                uses_rowid: false,
-                row_count: rows.len(),
-            });
-            table_sheets.push((sheet_name, sheet));
-        }
-
+        // Linked tables are metadata only. The containing file cannot authorize
+        // access to another local file; open the backend explicitly instead.
         if let Some(ref schema) = schema_json {
             if let Some(queries) = schema.get("queries").and_then(|v| v.as_array())
                 && !queries.is_empty()
@@ -764,10 +720,10 @@ impl OwnedScalar {
         }
     }
 
-    fn from_json(val: &serde_json::Value) -> Self {
+    fn from_json(val: serde_json::Value) -> Self {
         match val {
             serde_json::Value::Null => Self::Null,
-            serde_json::Value::Bool(b) => Self::Bool(*b),
+            serde_json::Value::Bool(b) => Self::Bool(b),
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Self::Int(i)
@@ -777,7 +733,7 @@ impl OwnedScalar {
                     Self::Text(n.to_string())
                 }
             }
-            serde_json::Value::String(s) => Self::Text(s.clone()),
+            serde_json::Value::String(s) => Self::Text(s),
             other => Self::Text(other.to_string()),
         }
     }
@@ -1082,8 +1038,8 @@ pub fn sync_workbook_to_sqlite_with_deletions(
             .collect();
 
         let mut existing_by_key: HashMap<Vec<KeyAtom>, Vec<OwnedScalar>> = HashMap::new();
-        for row in &existing.rows {
-            let scalars: Vec<OwnedScalar> = row.iter().map(OwnedScalar::from_json).collect();
+        for row in existing.rows {
+            let scalars: Vec<OwnedScalar> = row.into_iter().map(OwnedScalar::from_json).collect();
             let key: Vec<KeyAtom> = active_key_indices
                 .iter()
                 .map(|&idx| scalars[idx].to_key_atom())
@@ -1243,18 +1199,7 @@ pub fn sync_workbook_to_sqlite_with_deletions(
         }));
     }
 
-    if !all_stmts.is_empty() {
-        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = all_stmts
-            .iter()
-            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
-            .collect();
-        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = all_stmts
-            .iter()
-            .zip(param_vecs.iter())
-            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
-            .collect();
-        sqlite_execute(sqlite_path, &stmt_refs, true)?;
-    }
+    execute_workbook_statements(sqlite_path, &all_stmts)?;
 
     Ok(json!({
         "sqlite_path": sqlite_path.display().to_string(),
@@ -1263,6 +1208,20 @@ pub fn sync_workbook_to_sqlite_with_deletions(
         "total_updated": total_updated,
         "total_deleted": total_deleted,
     }))
+}
+
+fn execute_workbook_statements(
+    sqlite_path: &Path,
+    statements: &[(String, Vec<OwnedScalar>)],
+) -> Result<(), String> {
+    if !statements.is_empty() {
+        let bound = statements.iter().map(|(sql, params)| {
+            let params = params.iter().map(OwnedScalar::as_sqlite_scalar).collect::<Vec<_>>();
+            (sql.as_str(), params)
+        });
+        sqlite_execute_iter(sqlite_path, bound, true)?;
+    }
+    Ok(())
 }
 
 /// Convert an Access workbook into a new SQLite file, publishing only after
@@ -1376,18 +1335,7 @@ pub fn workbook_to_sqlite_file(
         }));
     }
 
-    if !stmts.is_empty() {
-        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = stmts
-            .iter()
-            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
-            .collect();
-        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = stmts
-            .iter()
-            .zip(param_vecs.iter())
-            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
-            .collect();
-        sqlite_execute(sqlite_path, &stmt_refs, true)?;
-    }
+    execute_workbook_statements(sqlite_path, &stmts)?;
 
     Ok(json!({
         "sqlite_path": sqlite_path.display().to_string(),
@@ -1876,6 +1824,7 @@ renderNav(); renderView();
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::sqlite_source::sqlite_execute;
 
     fn temp_path(stem: &str, ext: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

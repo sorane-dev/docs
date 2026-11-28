@@ -40,6 +40,18 @@ impl DiskStamp {
         Some(Self { hash: Some(content_hash(bytes)), ..Self::stat(path)? })
     }
 
+    /// Record a completed streaming write without allocating a copy of the file.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn after_disk_write(path: &std::path::Path) -> Option<Self> {
+        let mut stamp = Self::stat(path)?;
+        let hash = hash_file(path).ok()?;
+        if !stamp.same_stat(&Self::stat(path)?) {
+            return None;
+        }
+        stamp.hash = Some(hash);
+        Some(stamp)
+    }
+
     pub(crate) fn same_stat(&self, other: &Self) -> bool {
         self.modified == other.modified && self.len == other.len
     }
@@ -47,7 +59,27 @@ impl DiskStamp {
 
 /// FNV-1a, 64 bits: to tell whether a file's content is what this window wrote (not a safeguard against anyone).
 pub(crate) fn content_hash(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+    extend_content_hash(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn extend_content_hash(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn hash_file(path: &std::path::Path) -> std::io::Result<u64> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = content_hash(&[]);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(hash),
+            Ok(len) => hash = extend_content_hash(hash, &buffer[..len]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// A window's side of the watching.
@@ -193,7 +225,7 @@ mod desktop {
             }
             // Written by this window (it renames a file over it): the content is the same, whatever the time says.
             if let Some(hash) = known.hash
-                && std::fs::read(&path).is_ok_and(|bytes| super::content_hash(&bytes) == hash)
+                && super::hash_file(&path).is_ok_and(|actual| actual == hash)
             {
                 self.watch.known = Some(DiskStamp { hash: Some(hash), ..now });
                 return;

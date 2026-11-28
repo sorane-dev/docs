@@ -6,6 +6,8 @@
 // it is used, and they are handed over in order as a stream, so that the browser compiles the wasm while it is still arriving. Without a manifest the
 // wasm is the one file it always was (`loadChunkedWasm` answers null and the caller fetches it). Tested in node (www/test/chunked-fetch.test.ts).
 
+import { readWasmBytes } from './wasm-loader.js';
+
 /** One part of a file, as the manifest lists it. */
 export interface ManifestChunk {
   name: string;
@@ -155,6 +157,9 @@ export async function loadChunkedWasm(env: ChunkedEnv, read?: { manifest: Manife
     throw new Error(`${MANIFEST_NAME}: the wasm is not listed`);
   }
   const chunks = file.chunks;
+  if (chunks.some(chunk => !chunk || !Number.isSafeInteger(chunk.size) || chunk.size <= 0)) {
+    throw new Error(`${MANIFEST_NAME}: invalid Wasm part size`);
+  }
   const total = chunks.reduce((sum, c) => sum + c.size, 0);
   const concurrency = Math.max(1, env.concurrency ?? 4);
   const retries = env.retries ?? 3;
@@ -177,10 +182,9 @@ export async function loadChunkedWasm(env: ChunkedEnv, read?: { manifest: Manife
     if (!response.ok) {
       throw new ChunkError(chunk.name, `HTTP ${response.status}`);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.length !== chunk.size) {
-      throw new ChunkError(chunk.name, `${bytes.length} bytes, the manifest says ${chunk.size}`);
-    }
+    const bytes = await readWasmBytes(response, new Uint8Array(chunk.size)).catch(error => {
+      throw new ChunkError(chunk.name, String(error));
+    });
     if (hashParts && env.subtle) {
       const digest = hex(await env.subtle.digest('SHA-256', bytes));
       if (digest !== chunk.sha256.toLowerCase()) {
@@ -207,13 +211,14 @@ export async function loadChunkedWasm(env: ChunkedEnv, read?: { manifest: Manife
   };
 
   // The parts start in order, at most `concurrency` ahead of the one the stream is waiting for (the memory stays at a few parts).
-  const results: Promise<Uint8Array>[] = [];
+  const results = new Map<number, Promise<Uint8Array>>();
+  let scheduled = 0;
   let consumed = 0;
   const start = (): void => {
-    while (results.length < chunks.length && results.length < consumed + concurrency) {
-      const promise = fetchChunk(chunks[results.length]);
+    while (scheduled < chunks.length && results.size < concurrency) {
+      const promise = fetchChunk(chunks[scheduled]);
       promise.catch(() => undefined); // The failure is raised where the stream reaches the part.
-      results.push(promise);
+      results.set(scheduled++, promise);
     }
   };
   start();
@@ -225,8 +230,9 @@ export async function loadChunkedWasm(env: ChunkedEnv, read?: { manifest: Manife
           return;
         }
         start();
-        const bytes = await results[consumed];
-        consumed += 1;
+        const index = consumed++;
+        const bytes = await results.get(index)!;
+        results.delete(index);
         controller.enqueue(bytes);
         start();
       },
