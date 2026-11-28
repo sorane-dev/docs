@@ -1,0 +1,644 @@
+//! Microsoft InfoPath (`.xml` form data & `.xsn` MS-CAB template) inspector, form layout SVG renderer, and Markdown exporter.
+
+use std::collections::HashMap;
+
+use roxmltree::{Document, Node};
+
+use crate::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoPathField {
+    pub path: String,
+    pub label: String,
+    pub value: String,
+    pub xsd_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoPathSummary {
+    pub is_template_xsn: bool,
+    pub form_name: String,
+    pub solution_version: Option<String>,
+    pub product_version: Option<String>,
+    pub href: Option<String>,
+    pub views: Vec<String>,
+    pub cab_files: Vec<(String, usize)>,
+    pub fields: Vec<InfoPathField>,
+}
+
+/// Returns true when `data` is an InfoPath form XML (`<?mso-infoPathSolution ...?>`)
+/// or an InfoPath `.xsn` template (MS-CAB containing `manifest.xsf`).
+pub fn is_infopath(data: &[u8]) -> bool {
+    if data.starts_with(b"MSCF") {
+        if let Ok(entries) = parse_cab_entries(data) {
+            return entries
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case("manifest.xsf"));
+        }
+        return false;
+    }
+    let head = String::from_utf8_lossy(&data[..data.len().min(2048)]);
+    head.contains("mso-infoPathSolution")
+        || head.contains("schemas.microsoft.com/office/infopath")
+}
+
+struct CabEntry {
+    name: String,
+    uncompressed_size: usize,
+    folder_index: u16,
+    folder_offset: usize,
+}
+
+struct CabFolder {
+    data_offset: usize,
+    num_blocks: u16,
+    comp_type: u16,
+}
+
+fn u16_le(b: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(off..off + 2)?.try_into().ok()?))
+}
+
+fn u32_le(b: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+}
+
+fn parse_cab_entries(data: &[u8]) -> Result<Vec<CabEntry>, Error> {
+    if !data.starts_with(b"MSCF") || data.len() < 36 {
+        return Err(Error::new("Not a valid MS-CAB archive"));
+    }
+    let flags = u16_le(data, 30).unwrap_or(0);
+    let coff_files = u32_le(data, 16).unwrap_or(0) as usize;
+    let c_folders = u16_le(data, 26).unwrap_or(0) as usize;
+    let c_files = u16_le(data, 28).unwrap_or(0) as usize;
+
+    let mut pos = 36usize;
+    if flags & 0x0004 != 0 {
+        let cb_cf_header = u16_le(data, pos).unwrap_or(0) as usize;
+        pos = pos.saturating_add(4 + cb_cf_header);
+    }
+    if flags & 0x0001 != 0 {
+        // prevCabinet + prevDisk
+        for _ in 0..2 {
+            while pos < data.len() && data[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+        }
+    }
+    if flags & 0x0002 != 0 {
+        for _ in 0..2 {
+            while pos < data.len() && data[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+        }
+    }
+
+    let _ = (c_folders, pos);
+    let mut fpos = coff_files;
+    let mut entries = Vec::with_capacity(c_files.min(512));
+    for _ in 0..c_files {
+        if fpos + 16 > data.len() {
+            break;
+        }
+        let cb_file = u32_le(data, fpos).unwrap_or(0) as usize;
+        let uoff_folder_start = u32_le(data, fpos + 4).unwrap_or(0) as usize;
+        let i_folder = u16_le(data, fpos + 8).unwrap_or(0);
+        fpos += 16;
+        let name_start = fpos;
+        while fpos < data.len() && data[fpos] != 0 {
+            fpos += 1;
+        }
+        let name = String::from_utf8_lossy(&data[name_start..fpos]).to_string();
+        fpos += 1;
+        entries.push(CabEntry {
+            name,
+            uncompressed_size: cb_file,
+            folder_index: i_folder,
+            folder_offset: uoff_folder_start,
+        });
+    }
+    Ok(entries)
+}
+
+fn extract_cab_files(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
+    if !data.starts_with(b"MSCF") || data.len() < 36 {
+        return Err(Error::new("Not a valid MS-CAB archive"));
+    }
+    let flags = u16_le(data, 30).unwrap_or(0);
+    let c_folders = u16_le(data, 26).unwrap_or(0) as usize;
+    let mut pos = 36usize;
+    let mut cb_cf_data = 0usize;
+    if flags & 0x0004 != 0 {
+        let cb_cf_header = u16_le(data, pos).unwrap_or(0) as usize;
+        let cb_cf_folder = *data.get(pos + 2).unwrap_or(&0) as usize;
+        cb_cf_data = *data.get(pos + 3).unwrap_or(&0) as usize;
+        let _ = cb_cf_folder;
+        pos = pos.saturating_add(4 + cb_cf_header);
+    }
+    if flags & 0x0001 != 0 {
+        for _ in 0..2 {
+            while pos < data.len() && data[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+        }
+    }
+    if flags & 0x0002 != 0 {
+        for _ in 0..2 {
+            while pos < data.len() && data[pos] != 0 {
+                pos += 1;
+            }
+            pos += 1;
+        }
+    }
+
+    let folder_reserved = if flags & 0x0004 != 0 {
+        *data.get(38).unwrap_or(&0) as usize
+    } else {
+        0
+    };
+
+    let mut folders = Vec::with_capacity(c_folders);
+    for _ in 0..c_folders {
+        if pos + 8 > data.len() {
+            break;
+        }
+        let coff_cab_start = u32_le(data, pos).unwrap_or(0) as usize;
+        let c_cf_data = u16_le(data, pos + 4).unwrap_or(0);
+        let type_compress = u16_le(data, pos + 6).unwrap_or(0);
+        pos += 8 + folder_reserved;
+        folders.push(CabFolder {
+            data_offset: coff_cab_start,
+            num_blocks: c_cf_data,
+            comp_type: type_compress & 0x000f,
+        });
+    }
+
+    let mut folder_buffers: Vec<Option<Vec<u8>>> = Vec::with_capacity(folders.len());
+    for folder in &folders {
+        let mut dpos = folder.data_offset;
+        let mut buf = Vec::new();
+        let mut ok = true;
+        for _ in 0..folder.num_blocks {
+            if dpos + 8 + cb_cf_data > data.len() {
+                ok = false;
+                break;
+            }
+            let cb_data = u16_le(data, dpos + 4).unwrap_or(0) as usize;
+            let cb_uncomp = u16_le(data, dpos + 6).unwrap_or(0) as usize;
+            let payload_start = dpos + 8 + cb_cf_data;
+            let payload_end = payload_start + cb_data;
+            if payload_end > data.len() {
+                ok = false;
+                break;
+            }
+            let payload = &data[payload_start..payload_end];
+            match folder.comp_type {
+                0 => buf.extend_from_slice(payload),
+                1 => {
+                    // MSZIP: 2-byte 'CK' signature + raw deflate
+                    let deflate_slice = if payload.starts_with(b"CK") {
+                        &payload[2..]
+                    } else {
+                        payload
+                    };
+                    if let Ok(decompressed) = miniz_oxide::inflate::decompress_to_vec(deflate_slice) {
+                        buf.extend_from_slice(&decompressed);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+            let _ = cb_uncomp;
+            dpos = payload_end;
+        }
+        folder_buffers.push(if ok { Some(buf) } else { None });
+    }
+
+    let entries = parse_cab_entries(data)?;
+    let mut out = Vec::new();
+    for entry in entries {
+        let content = folder_buffers
+            .get(entry.folder_index as usize)
+            .and_then(|opt| opt.as_ref())
+            .and_then(|buf| {
+                let end = entry.folder_offset.saturating_add(entry.uncompressed_size);
+                buf.get(entry.folder_offset..end).map(|s| s.to_vec())
+            })
+            .unwrap_or_default();
+        out.push((entry.name, content));
+    }
+    Ok(out)
+}
+
+fn parse_pi_attr(pi_data: &str, key: &str) -> Option<String> {
+    let needle = format!("{key}=\"");
+    if let Some(idx) = pi_data.find(&needle) {
+        let rest = &pi_data[idx + needle.len()..];
+        if let Some(end) = rest.find('"') {
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+fn collect_xml_fields(
+    node: Node<'_, '_>,
+    prefix: &str,
+    schema_types: &HashMap<String, String>,
+    out: &mut Vec<InfoPathField>,
+) {
+    if out.len() >= 250 {
+        return;
+    }
+    let name = node.tag_name().name();
+    let path = if prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{prefix}/{name}")
+    };
+
+    let elem_children: Vec<Node<'_, '_>> = node.children().filter(|n| n.is_element()).collect();
+    if elem_children.is_empty() {
+        let val = node.text().map(str::trim).unwrap_or("").to_string();
+        if !val.is_empty() || !schema_types.is_empty() {
+            out.push(InfoPathField {
+                path,
+                label: name.to_string(),
+                value: val,
+                xsd_type: schema_types.get(name).cloned(),
+            });
+        }
+        return;
+    }
+
+    for child in elem_children {
+        collect_xml_fields(child, &path, schema_types, out);
+    }
+}
+
+fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let Ok(text) = std::str::from_utf8(xsd_bytes) else {
+        return map;
+    };
+    let Ok(doc) = Document::parse(text.trim_start_matches('\u{FEFF}')) else {
+        return map;
+    };
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        if node.tag_name().name() == "element" {
+            if let (Some(name), Some(ty)) = (node.attribute("name"), node.attribute("type")) {
+                map.insert(name.to_string(), ty.to_string());
+            }
+        }
+    }
+    map
+}
+
+/// Inspects an InfoPath `.xml` form or `.xsn` template package.
+pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
+    if data.starts_with(b"MSCF") {
+        let entries = parse_cab_entries(data)?;
+        let cab_files: Vec<(String, usize)> = entries
+            .iter()
+            .map(|e| (e.name.clone(), e.uncompressed_size))
+            .collect();
+        let extracted = extract_cab_files(data).unwrap_or_default();
+        let find_file = |target: &str| -> Option<&[u8]> {
+            extracted
+                .iter()
+                .find(|(n, b)| n.eq_ignore_ascii_case(target) && !b.is_empty())
+                .map(|(_, b)| b.as_slice())
+        };
+
+        let mut form_name = "InfoPath テンプレート (.xsn)".to_string();
+        let mut solution_version = None;
+        let mut views = Vec::new();
+
+        if let Some(xsf_bytes) = find_file("manifest.xsf") {
+            if let Ok(xsf_str) = std::str::from_utf8(xsf_bytes) {
+                if let Ok(doc) = Document::parse(xsf_str.trim_start_matches('\u{FEFF}')) {
+                    let root = doc.root_element();
+                    if let Some(name) = root.attribute("name").filter(|s| !s.is_empty()) {
+                        form_name = name.to_string();
+                    }
+                    solution_version = root.attribute("solutionVersion").map(str::to_string);
+                    for v in doc
+                        .descendants()
+                        .filter(|n| n.is_element() && n.tag_name().name() == "view")
+                    {
+                        if let Some(vn) = v.attribute("name") {
+                            views.push(vn.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let schema_types = find_file("myschema.xsd")
+            .map(parse_xsd_types)
+            .unwrap_or_default();
+
+        let mut fields = Vec::new();
+        if let Some(tmpl_bytes) = find_file("template.xml") {
+            if let Ok(tmpl_str) = std::str::from_utf8(tmpl_bytes) {
+                if let Ok(doc) = Document::parse(tmpl_str.trim_start_matches('\u{FEFF}')) {
+                    collect_xml_fields(doc.root_element(), "", &schema_types, &mut fields);
+                }
+            }
+        }
+
+        return Ok(InfoPathSummary {
+            is_template_xsn: true,
+            form_name,
+            solution_version,
+            product_version: None,
+            href: None,
+            views,
+            cab_files,
+            fields,
+        });
+    }
+
+    let text = std::str::from_utf8(data)
+        .map_err(|_| Error::new("InfoPath XML is not valid UTF-8"))?
+        .trim_start_matches('\u{FEFF}');
+    let doc = Document::parse(text).map_err(|e| Error::xml("InfoPath XML", e))?;
+
+    let mut solution_version = None;
+    let mut product_version = None;
+    let mut href = None;
+    let mut form_name = doc.root_element().tag_name().name().to_string();
+
+    for node in doc.root().children() {
+        if let Some(pi) = node.pi() {
+            if pi.target == "mso-infoPathSolution" {
+                let data_str = pi.value.unwrap_or("");
+                solution_version = parse_pi_attr(data_str, "solutionVersion");
+                product_version = parse_pi_attr(data_str, "productVersion");
+                href = parse_pi_attr(data_str, "href");
+                if let Some(n) = parse_pi_attr(data_str, "name").filter(|s| !s.is_empty()) {
+                    form_name = n;
+                }
+            }
+        }
+    }
+
+    let schema_types = HashMap::new();
+    let mut fields = Vec::new();
+    collect_xml_fields(doc.root_element(), "", &schema_types, &mut fields);
+
+    Ok(InfoPathSummary {
+        is_template_xsn: false,
+        form_name,
+        solution_version,
+        product_version,
+        href,
+        views: Vec::new(),
+        cab_files: Vec::new(),
+        fields,
+    })
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Renders an InfoPath form or template as a visual form-card SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let summary = inspect_infopath(data)?;
+    let visible_fields: Vec<&InfoPathField> = summary.fields.iter().take(24).collect();
+    if visible_fields.is_empty() {
+        return Ok(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
+        );
+    }
+
+    let vw = 760.0;
+    let header_h = 48.0;
+    let row_h = 34.0;
+    let pad = 20.0;
+    let vh = header_h + visible_fields.len() as f64 * row_h + pad * 2.0;
+    let badge = if summary.is_template_xsn {
+        "InfoPath XSN"
+    } else {
+        "InfoPath Form"
+    };
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"38\" fill=\"#0f172a\"/>\n\
+         <text x=\"16\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{badge}] {} ({} 項目)</text>\n",
+        escape_xml(&summary.form_name),
+        summary.fields.len()
+    );
+
+    for (idx, f) in visible_fields.iter().enumerate() {
+        let y = header_h + pad + idx as f64 * row_h;
+        let label_txt: String = f.label.chars().take(24).collect();
+        let val_txt: String = if f.value.is_empty() {
+            f.xsd_type
+                .as_deref()
+                .map(|t| format!("({t})"))
+                .unwrap_or_else(|| "(未入力)".to_string())
+        } else {
+            f.value.chars().take(46).collect()
+        };
+        let val_color = if f.value.is_empty() {
+            "#94a3b8"
+        } else {
+            "#0f172a"
+        };
+
+        out.push_str(&format!(
+            "<rect x=\"20\" y=\"{y:.1}\" width=\"210\" height=\"26\" rx=\"3\" fill=\"#e2e8f0\"/>\n\
+             <text x=\"28\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#334155\">{}</text>\n\
+             <rect x=\"236\" y=\"{y:.1}\" width=\"504\" height=\"26\" rx=\"3\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+             <text x=\"246\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" fill=\"{val_color}\">{}</text>\n",
+            y + 17.0,
+            escape_xml(&label_txt),
+            y + 17.0,
+            escape_xml(&val_txt)
+        ));
+    }
+
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+/// Renders an InfoPath form or template as structured Markdown.
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_infopath(data)?;
+    let kind_label = if s.is_template_xsn {
+        "Microsoft InfoPath テンプレート (`.xsn`)"
+    } else {
+        "Microsoft InfoPath フォームデータ (`.xml`)"
+    };
+    let mut out = format!("# {}\n\n", s.form_name);
+    out.push_str("## フォーム概要\n\n");
+    out.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    out.push_str(&format!("| 種別 | {kind_label} |\n"));
+    if let Some(sv) = &s.solution_version {
+        out.push_str(&format!("| solutionVersion | `{sv}` |\n"));
+    }
+    if let Some(pv) = &s.product_version {
+        out.push_str(&format!("| productVersion | `{pv}` |\n"));
+    }
+    if let Some(href) = &s.href {
+        out.push_str(&format!("| テンプレート参照 | `{href}` |\n"));
+    }
+    if !s.views.is_empty() {
+        out.push_str(&format!("| 定義ビュー | {} |\n", s.views.join(", ")));
+    }
+    out.push('\n');
+
+    if !s.cab_files.is_empty() {
+        out.push_str("## テンプレート収録ファイル (`.xsn` CAB)\n\n");
+        out.push_str("| ファイル名 | サイズ (bytes) |\n| --- | ---: |\n");
+        for (name, sz) in &s.cab_files {
+            out.push_str(&format!("| `{name}` | {sz} |\n"));
+        }
+        out.push('\n');
+    }
+
+    if !s.fields.is_empty() {
+        out.push_str("## フォーム項目一覧\n\n");
+        out.push_str("| 項目パス | 値 | スキーマ型 |\n| --- | --- | --- |\n");
+        for f in &s.fields {
+            out.push_str(&format!(
+                "| `{}` | {} | {} |\n",
+                f.path.replace('|', "\\|"),
+                f.value.replace('|', "\\|").replace(['\r', '\n'], " "),
+                f.xsd_type.as_deref().unwrap_or("")
+            ));
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_uncompressed_cab(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut file_offsets = Vec::new();
+        for &(_, content) in files {
+            file_offsets.push((payload.len() as u32, content.len() as u32));
+            payload.extend_from_slice(content);
+        }
+        let header_size = 36u32;
+        let folder_size = 8u32;
+        let coff_files = header_size + folder_size;
+        let mut files_table = Vec::new();
+        for (idx, &(name, _)) in files.iter().enumerate() {
+            let (uoff, cb) = file_offsets[idx];
+            files_table.extend_from_slice(&cb.to_le_bytes());
+            files_table.extend_from_slice(&uoff.to_le_bytes());
+            files_table.extend_from_slice(&0u16.to_le_bytes()); // folder 0
+            files_table.extend_from_slice(&0u16.to_le_bytes()); // date
+            files_table.extend_from_slice(&0u16.to_le_bytes()); // time
+            files_table.extend_from_slice(&0u16.to_le_bytes()); // attribs
+            files_table.extend_from_slice(name.as_bytes());
+            files_table.push(0);
+        }
+        let data_offset = coff_files + files_table.len() as u32;
+        let cb_cab = data_offset + 8 + payload.len() as u32;
+
+        let mut out = Vec::new();
+        out.extend_from_slice(b"MSCF");
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&cb_cab.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&coff_files.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.push(3);
+        out.push(1);
+        out.extend_from_slice(&1u16.to_le_bytes()); // 1 folder
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // setID
+        out.extend_from_slice(&0u16.to_le_bytes()); // iCabinet
+
+        // CFFOLDER
+        out.extend_from_slice(&data_offset.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // 1 block
+        out.extend_from_slice(&0u16.to_le_bytes()); // compType = NONE
+
+        out.extend_from_slice(&files_table);
+
+        // CFDATA
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+        out.extend_from_slice(&payload);
+        out
+    }
+
+    #[test]
+    fn parses_infopath_form_xml_to_markdown_and_svg() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<?mso-infoPathSolution solutionVersion="1.0.0.5" productVersion="15.0.0" name="出張旅費申請書" href="file:///trip.xsn"?>
+<my:myFields xmlns:my="http://schemas.microsoft.com/office/infopath/2003/myXSD/2026">
+  <my:applicant>山田太郎</my:applicant>
+  <my:department>総務課</my:department>
+  <my:amount>15800</my:amount>
+</my:myFields>"#;
+
+        assert!(is_infopath(xml.as_bytes()));
+        let summary = inspect_infopath(xml.as_bytes()).expect("inspect xml");
+        assert_eq!(summary.form_name, "出張旅費申請書");
+        assert_eq!(summary.fields.len(), 3);
+
+        let md = to_markdown(xml.as_bytes()).expect("md");
+        assert!(md.contains("出張旅費申請書"));
+        assert!(md.contains("山田太郎"));
+
+        let svg = to_svg(xml.as_bytes()).expect("svg");
+        assert!(svg.contains("[InfoPath Form] 出張旅費申請書"));
+        assert!(svg.contains("山田太郎"));
+    }
+
+    #[test]
+    fn parses_infopath_xsn_cab_template() {
+        let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xsf:xDocumentClass xmlns:xsf="http://schemas.microsoft.com/office/infopath/2003/solutionDefinition" name="経費精算テンプレート" solutionVersion="2.0.0.1">
+  <xsf:views default="View 1"><xsf:view name="View 1"/></xsf:views>
+</xsf:xDocumentClass>"#;
+        let xsd = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <xsd:element name="expenseDate" type="xsd:date"/>
+  <xsd:element name="totalYen" type="xsd:integer"/>
+</xsd:schema>"#;
+        let tmpl = br#"<?xml version="1.0" encoding="UTF-8"?>
+<myFields><expenseDate>2026-04-01</expenseDate><totalYen/></myFields>"#;
+
+        let cab = build_uncompressed_cab(&[
+            ("manifest.xsf", manifest.as_bytes()),
+            ("myschema.xsd", xsd),
+            ("template.xml", tmpl),
+        ]);
+        assert!(is_infopath(&cab));
+        let summary = inspect_infopath(&cab).expect("inspect xsn");
+        assert!(summary.is_template_xsn);
+        assert_eq!(summary.views, vec!["View 1"]);
+        assert_eq!(summary.fields.len(), 2);
+        assert_eq!(summary.fields[1].xsd_type.as_deref(), Some("xsd:integer"));
+
+        let svg = to_svg(&cab).expect("xsn svg");
+        assert!(svg.contains("[InfoPath XSN]"));
+        assert!(svg.contains("(xsd:integer)"));
+    }
+}
