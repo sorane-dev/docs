@@ -300,23 +300,78 @@ fn extract_utf16le_strings(bytes: &[u8], min_chars: usize) -> Vec<String> {
     out
 }
 
+fn decode_mpp_timestamp(raw: u32) -> Option<NaiveDate> {
+    let days = raw >> 16;
+    let mins = raw & 0xFFFF;
+    if !(7305..=25567).contains(&days) || mins > 1440 {
+        return None;
+    }
+    let epoch = NaiveDate::from_ymd_opt(1983, 12, 31)?;
+    epoch.checked_add_signed(chrono::Duration::days(days as i64))
+}
+
+fn extract_mpp_date_pairs(bytes: &[u8]) -> Vec<(NaiveDate, NaiveDate)> {
+    let mut pairs = Vec::new();
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() && pairs.len() < 120 {
+        let a = u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        let b = u32::from_le_bytes(bytes[i + 4..i + 8].try_into().unwrap());
+        if let (Some(d1), Some(d2)) = (decode_mpp_timestamp(a), decode_mpp_timestamp(b)) {
+            let span = (d2 - d1).num_days();
+            if (0..=3650).contains(&span) {
+                pairs.push((d1, d2));
+                i += 8;
+                continue;
+            }
+        }
+        i += 4;
+    }
+    pairs
+}
+
 fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
     let cfb = ibis_ooxml::cfb::Reader::new(std::borrow::Cow::Borrowed(data))
         .map_err(|e| Error::new(format!("Invalid MPP CFB container: {e}")))?;
 
     let mut extracted_notes = Vec::new();
+    let mut task_names = Vec::new();
+    let mut resources = Vec::new();
+    let mut date_pairs = Vec::new();
     let mut seen = HashSet::new();
+
     if let Ok(dir) = cfb.directory() {
         for entry in dir {
             if entry.is_storage {
                 continue;
             }
-            if let Ok(bytes) = cfb.stream_path_bounded(&entry.path, 4 * 1024 * 1024) {
-                for s in extract_utf16le_strings(&bytes, 3) {
-                    if extracted_notes.len() >= 120 {
-                        break;
+            let Ok(bytes) = cfb.stream_path_bounded(&entry.path, 4 * 1024 * 1024) else {
+                continue;
+            };
+            let upper = entry.path.to_ascii_uppercase();
+            if upper.contains("TBKNDTASK") && upper.contains("VAR2DATA") {
+                for s in extract_utf16le_strings(&bytes, 2) {
+                    if task_names.len() < 200 && !task_names.contains(&s) {
+                        task_names.push(s);
                     }
-                    if seen.insert(s.clone()) {
+                }
+            } else if upper.contains("TBKNDTASK") && upper.contains("FIXED") {
+                date_pairs.extend(extract_mpp_date_pairs(&bytes));
+            } else if upper.contains("TBKNDRSC") && upper.contains("VAR2DATA") {
+                for s in extract_utf16le_strings(&bytes, 2) {
+                    if resources.len() < 100 {
+                        resources.push(ProjectResource {
+                            uid: resources.len() as u32 + 1,
+                            name: s,
+                            group: None,
+                        });
+                    }
+                }
+            } else {
+                if upper.contains("TBKNDTASK") {
+                    date_pairs.extend(extract_mpp_date_pairs(&bytes));
+                }
+                for s in extract_utf16le_strings(&bytes, 3) {
+                    if extracted_notes.len() < 120 && seen.insert(s.clone()) {
                         extracted_notes.push(s);
                     }
                 }
@@ -324,19 +379,43 @@ fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
         }
     }
 
+    let mut tasks = Vec::new();
+    for (idx, name) in task_names.into_iter().enumerate() {
+        let (start, finish) = match date_pairs.get(idx) {
+            Some((s, f)) => (Some(s.to_string()), Some(f.to_string())),
+            None => (None, None),
+        };
+        let id = idx as u32 + 1;
+        tasks.push(ProjectTask {
+            uid: id,
+            id,
+            name,
+            outline_level: 1,
+            start,
+            finish,
+            percent_complete: 0,
+            milestone: false,
+            summary: false,
+        });
+    }
+
+    let start_date = date_pairs.iter().map(|(s, _)| *s).min().map(|d| d.to_string());
+    let finish_date = date_pairs.iter().map(|(_, f)| *f).max().map(|d| d.to_string());
+
     let title = extracted_notes
         .first()
         .cloned()
+        .or_else(|| tasks.first().map(|t| t.name.clone()))
         .unwrap_or_else(|| "Microsoft Project (.mpp)".to_string());
 
     Ok(ProjectSummary {
         format_label: "Microsoft Project Binary (.mpp / OLE2 CFB)".to_string(),
         title,
         author: String::new(),
-        start_date: None,
-        finish_date: None,
-        tasks: Vec::new(),
-        resources: Vec::new(),
+        start_date,
+        finish_date,
+        tasks,
+        resources,
         assignments_count: 0,
         extracted_notes,
     })
@@ -638,5 +717,35 @@ mod tests {
         assert!(is_ms_project(mpx.as_bytes()));
         let svg = to_svg(mpx.as_bytes()).expect("mpx svg");
         assert!(svg.contains("要件定義"));
+    }
+
+    #[test]
+    fn parses_binary_mpp_cfb_to_gantt_svg() {
+        let mut var2 = Vec::new();
+        for u in "基本設計\0詳細設計\0".encode_utf16() {
+            var2.extend_from_slice(&u.to_le_bytes());
+        }
+        // Encode two MS Project date pairs: (15432 days, 15462 days) and (15463 days, 15490 days)
+        let mut fixed = Vec::new();
+        for days in [15432u32, 15462u32, 15463u32, 15490u32] {
+            let ts = (days << 16) + 480;
+            fixed.extend_from_slice(&ts.to_le_bytes());
+        }
+        let mpp = ibis_ooxml::cfb::write(&[
+            ibis_ooxml::cfb::Item::storage("TBkndTask"),
+            ibis_ooxml::cfb::Item::stream("TBkndTask/Var2Data", var2),
+            ibis_ooxml::cfb::Item::stream("TBkndTask/FixedData", fixed),
+            ibis_ooxml::cfb::Item::stream("Props12", vec![0u8; 16]),
+        ]);
+        assert!(is_ms_project(&mpp));
+        let summary = inspect_ms_project(&mpp).expect("inspect mpp");
+        assert_eq!(summary.tasks.len(), 2);
+        assert_eq!(summary.tasks[0].name, "基本設計");
+        assert!(summary.tasks[0].start.is_some());
+
+        let svg = to_svg(&mpp).expect("mpp gantt svg");
+        assert!(svg.contains("[Gantt]"));
+        assert!(svg.contains("基本設計"));
+        assert!(svg.contains("詳細設計"));
     }
 }
