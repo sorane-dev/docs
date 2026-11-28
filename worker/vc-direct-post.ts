@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { BodyTooLargeError, readJsonObject } from './request-body.js';
+import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 /**
  * Phase 4C: OID4VP `response_mode=direct_post` CORS Relay Worker
  *
@@ -14,6 +14,7 @@ import { BodyTooLargeError, readJsonObject } from './request-body.js';
 const DIRECT_POST_PATH = '/api/vc/direct-post';
 const MAX_URI_LEN = 2048;
 const MAX_FORM_BODY_BYTES = 512 * 1024; // 512 KiB
+const MAX_VERIFIER_RESPONSE_BYTES = 256 * 1024;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -128,7 +129,7 @@ export async function dispatchVcDirectPost(request: Request): Promise<Response |
       redirect: 'manual',
     });
 
-    const bodyText = await upstream.text();
+    const bodyText = new TextDecoder().decode(await readBody(upstream, MAX_VERIFIER_RESPONSE_BYTES));
     let redirectUri: string | null = upstream.headers.get('location');
     if (!redirectUri && bodyText.trim().startsWith('{')) {
       try {
@@ -149,6 +150,7 @@ export async function dispatchVcDirectPost(request: Request): Promise<Response |
       relayed: true,
     });
   } catch (err) {
+    if (err instanceof BodyTooLargeError) return jsonResponse({ error: 'verifier_response_too_large' }, 502);
     const message = err instanceof Error ? err.message : 'Upstream fetch failed';
     return jsonResponse({ error: `Verifier への Relay 送信に失敗しました: ${message}` }, 502);
   }
