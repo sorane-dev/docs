@@ -1,10 +1,10 @@
-# GJS 異体字クラスタ 基本版 (SA 条件なし) — dict20261129b
+# GJS 異体字クラスタ 基本版 (SA 条件なし) — dict20261129c
 
-- 収録: 21,834 文字・8,462 クラスタ
+- 収録: 21,814 文字・8,477 クラスタ
 - ファイル: `clusters.csv` (member_codepoint, cluster_id, representative_codepoint)、`variant-clusters.zst` (ibis-variant-bitmap/1+zstd)、
   `interchangeable.csv` (クラスタでつながない字の組: 通用字 interchangeable・分化字 divergent・字形類似 similar。GJS の判断、CC0 1.0)
 - クラスタへの所属は「確認が必要な候補」を示すもので、同一人物や安全な置換を意味しない。
-- GJS が通用字・分化字・字形類似などと判断した組 (409 組。一覧は `interchangeable.csv`) には辺を張らない。
+- GJS が通用字・分化字・字形類似などと判断した組 (452 組。一覧は `interchangeable.csv`) には辺を張らない。
 - 配布元: https://moji.sorane.dev/datasets/variant-clusters/
 - 作成手順・評価: GJS リポジトリの `docs/legal/variant-cluster-data-sources.md`
 

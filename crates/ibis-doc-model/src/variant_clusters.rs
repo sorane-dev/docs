@@ -285,8 +285,8 @@ mod tests {
             return;
         }
         let dict = embedded().expect("default gjs dictionary");
-        // The GJS basic edition (dict20261129b; no share-alike sources). The full edition is downloaded with セットアップ.
-        assert_eq!(dict.len(), 21_834);
+        // The GJS basic edition (dict20261129c; no share-alike sources). The full edition is downloaded with セットアップ.
+        assert_eq!(dict.len(), 21_814);
         let high = dict.cluster_index('高').expect("高 in bundled gjs dictionary");
         assert_eq!(dict.cluster_index('髙'), Some(high));
         // Pairs GJS added in dict20261128 (none of the redistributable sources had them).
