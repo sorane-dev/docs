@@ -5,12 +5,19 @@ use std::collections::HashSet;
 use crate::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublisherImage {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublisherSummary {
     pub title: String,
     pub stream_count: usize,
     pub embedded_image_count: usize,
     pub has_quill_story: bool,
     pub paragraphs: Vec<String>,
+    pub images: Vec<PublisherImage>,
 }
 
 /// Returns true when `data` is a Microsoft Publisher (`.pub`) CFB container.
@@ -83,14 +90,53 @@ fn extract_utf16le_paragraphs(bytes: &[u8]) -> Vec<String> {
     out
 }
 
-fn count_embedded_images(bytes: &[u8]) -> usize {
+fn extract_embedded_images(bytes: &[u8], images: &mut Vec<PublisherImage>) -> usize {
     let mut count = 0usize;
-    count += bytes.windows(8).filter(|w| *w == b"\x89PNG\r\n\x1a\n").count();
-    count += bytes.windows(3).filter(|w| *w == b"\xFF\xD8\xFF").count();
+    let mut i = 0usize;
+    while i + 8 <= bytes.len() {
+        if bytes[i..].starts_with(b"\x89PNG\r\n\x1a\n") {
+            count += 1;
+            if images.len() < 8 {
+                let max_end = (i + 2 * 1024 * 1024).min(bytes.len());
+                if let Some(iend_rel) = bytes[i..max_end]
+                    .windows(12)
+                    .position(|w| w == b"\x00\x00\x00\x00IEND\xAE\x42\x60\x82")
+                {
+                    let end = i + iend_rel + 12;
+                    images.push(PublisherImage {
+                        mime: "image/png",
+                        bytes: bytes[i..end].to_vec(),
+                    });
+                    i = end;
+                    continue;
+                }
+            }
+        } else if bytes[i..].starts_with(b"\xFF\xD8\xFF") {
+            count += 1;
+            if images.len() < 8 {
+                let max_end = (i + 2 * 1024 * 1024).min(bytes.len());
+                if let Some(eoi_rel) = bytes[i + 3..max_end]
+                    .windows(2)
+                    .position(|w| w == b"\xFF\xD9")
+                {
+                    let end = i + 3 + eoi_rel + 2;
+                    if end - i >= 64 {
+                        images.push(PublisherImage {
+                            mime: "image/jpeg",
+                            bytes: bytes[i..end].to_vec(),
+                        });
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
     count
 }
 
-/// Inspects a Microsoft Publisher `.pub` file and extracts Quill text paragraphs and metadata.
+/// Inspects a Microsoft Publisher `.pub` file and extracts Quill text paragraphs, embedded images, and metadata.
 pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
     if !is_publisher(data) {
         return Err(Error::new("Not a Microsoft Publisher (.pub) file"));
@@ -105,6 +151,7 @@ pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
     let mut embedded_image_count = 0usize;
     let mut has_quill_story = false;
     let mut paragraphs = Vec::new();
+    let mut images = Vec::new();
     let mut seen = HashSet::new();
 
     // Prioritize Quill/QuillSub/CONTENTS first
@@ -127,8 +174,8 @@ pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
         let Ok(bytes) = cfb.stream_path_bounded(&path, 8 * 1024 * 1024) else {
             continue;
         };
-        embedded_image_count += count_embedded_images(&bytes);
-        if path.contains("Quill") || path.ends_with("CONTENTS") || path == "Contents" {
+        embedded_image_count += extract_embedded_images(&bytes, &mut images);
+        if path.contains("Quill") || path.ends_with("CONTENTS") || (!has_quill_story && path == "Contents") {
             for p in extract_utf16le_paragraphs(&bytes) {
                 if paragraphs.len() >= 200 {
                     break;
@@ -151,6 +198,7 @@ pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
         embedded_image_count,
         has_quill_story,
         paragraphs,
+        images,
     })
 }
 
@@ -161,10 +209,10 @@ fn escape_xml(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Renders a page-card SVG preview of extracted Microsoft Publisher stories.
+/// Renders a page-card SVG preview of extracted Microsoft Publisher stories and embedded images.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let summary = inspect_publisher(data)?;
-    if summary.paragraphs.is_empty() {
+    if summary.paragraphs.is_empty() && summary.images.is_empty() {
         return Ok(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
         );
@@ -173,8 +221,15 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let vw = 680.0;
     let page_w = 595.0;
     let page_x = (vw - page_w) * 0.5;
-    let visible: Vec<&String> = summary.paragraphs.iter().take(18).collect();
-    let page_h = (visible.len() as f64 * 32.0 + 96.0).max(320.0);
+    let visible: Vec<&String> = summary.paragraphs.iter().take(16).collect();
+    let text_h = visible.len() as f64 * 32.0;
+    let img_rows = if summary.images.is_empty() {
+        0
+    } else {
+        (summary.images.len().min(6) + 2) / 3
+    };
+    let img_gallery_h = img_rows as f64 * 124.0;
+    let page_h = (text_h + img_gallery_h + 96.0).max(320.0);
     let vh = page_h + 76.0;
 
     let mut out = format!(
@@ -209,6 +264,28 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
             y + 16.0,
             escape_xml(&snippet)
         ));
+    }
+
+    if !summary.images.is_empty() {
+        let img_top = 104.0 + text_h;
+        let cell_w = (page_w - 96.0) / 3.0;
+        let cell_h = 108.0;
+        for (idx, img) in summary.images.iter().take(6).enumerate() {
+            let col = idx % 3;
+            let row = idx / 3;
+            let ix = page_x + 36.0 + col as f64 * (cell_w + 12.0);
+            let iy = img_top + row as f64 * (cell_h + 12.0);
+            let b64 = crate::markdown::encode_base64(&img.bytes);
+            out.push_str(&format!(
+                "<rect x=\"{ix:.1}\" y=\"{iy:.1}\" width=\"{cell_w:.1}\" height=\"{cell_h:.1}\" rx=\"4\" fill=\"#f1f5f9\" stroke=\"#94a3b8\" stroke-width=\"0.9\"/>\n\
+                 <image x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" href=\"data:{};base64,{b64}\" preserveAspectRatio=\"xMidYMid meet\"/>\n",
+                ix + 4.0,
+                iy + 4.0,
+                cell_w - 8.0,
+                cell_h - 8.0,
+                img.mime
+            ));
+        }
     }
 
     out.push_str("</svg>\n");
@@ -250,17 +327,21 @@ mod tests {
         for u in "令和8年度 地域防災パンフレット\r町内会連絡先一覧\r避難所マップ".encode_utf16() {
             quill_bytes.extend_from_slice(&u.to_le_bytes());
         }
+        let mut contents = vec![0u8; 8];
+        contents.extend_from_slice(b"\x89PNG\r\n\x1a\n\x00\x00\x00\x00IEND\xAE\x42\x60\x82");
         let pub_bytes = ibis_ooxml::cfb::write(&[
             ibis_ooxml::cfb::Item::storage("Quill"),
             ibis_ooxml::cfb::Item::storage("Quill/QuillSub"),
             ibis_ooxml::cfb::Item::stream("Quill/QuillSub/CONTENTS", quill_bytes),
-            ibis_ooxml::cfb::Item::stream("Contents", vec![0u8; 32]),
+            ibis_ooxml::cfb::Item::stream("Contents", contents),
         ]);
 
         assert!(is_publisher(&pub_bytes));
         let summary = inspect_publisher(&pub_bytes).expect("inspect_publisher");
         assert!(summary.has_quill_story);
         assert_eq!(summary.paragraphs.len(), 3);
+        assert_eq!(summary.embedded_image_count, 1);
+        assert_eq!(summary.images.len(), 1);
         assert_eq!(summary.paragraphs[0], "令和8年度 地域防災パンフレット");
 
         let md = to_markdown(&pub_bytes).expect("to_markdown");
@@ -270,5 +351,6 @@ mod tests {
         let svg = to_svg(&pub_bytes).expect("to_svg");
         assert!(svg.contains("[Publisher]"));
         assert!(svg.contains("町内会連絡先一覧"));
+        assert!(svg.contains("data:image/png;base64,"));
     }
 }
