@@ -138,7 +138,7 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
     // 14. Extension registration checks
-    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "mdb", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub"] {
+    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
@@ -146,7 +146,7 @@ fn opens_procurement_formats_via_ibis_formats_open() {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Presentation), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
-    for ext in ["jsd", "jst", "dbf"] {
+    for ext in ["jsd", "jst", "dbf", "mdb"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Workbook), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
