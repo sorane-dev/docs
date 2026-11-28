@@ -551,6 +551,7 @@ impl SlideEditor {
         });
         let gridlines = self.gridlines_open;
         let formatting_marks = self.doc_prefs().formatting_marks_open;
+        let show_formatting_marks = !crate::shell::embed::is_view_only();
         let formatting_marks_options = self.doc_prefs().formatting_marks_options;
         let show_white_space = self.doc_prefs().show_white_space && !self.is_web_layout_mode() && !self.is_draft_mode();
         let flow_doc = self.flow().cloned();
@@ -609,7 +610,7 @@ impl SlideEditor {
                 let gridlines_element = gridlines.then(|| {
                     Self::render_page_gridlines(w, h, scale, flow_setup)
                 });
-                let formatting_marks_element = formatting_marks_options.any_visible(formatting_marks).then(|| {
+                let formatting_marks_element = (show_formatting_marks && formatting_marks_options.any_visible(formatting_marks)).then(|| {
                     Self::render_page_formatting_marks(&lines, index, flow_doc.as_deref(), formatting_marks, formatting_marks_options, w, h, k)
                 });
                 let page_element = div()
