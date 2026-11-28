@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ibis_doc_model::query::{
     DATASET_MEMORY_LIMIT, DiskDataset, ParquetBound, ParquetPredicate, QColumn, QTable, QType, SqliteInputSchema, SqlitePredicate, SqliteQuerySession,
-    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_to_workbook, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
+    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_to_workbook, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
     sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite, validate_sqlite_select,
 };
 use serde_json::{Value, json};
@@ -56,7 +56,10 @@ const TOOLS: &[Tool] = &[
         description: "Inspect tables, columns, indexes, relationships, saved query SQL, forms, and VBA module names in a Microsoft Access (.mdb/.accdb) database.",
         access: Access::Read,
         returns_content: true,
-        schema: &|| object(&[("path", string("Path to a local .mdb or .accdb file under an allowed folder."))], &[PATH]),
+        schema: &|| object(&[
+            ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
+        ], &[PATH]),
         run: inspect_jet_schema,
     },
     Tool {
@@ -605,7 +608,7 @@ fn sqlite_error(error: impl ToString) -> ToolError {
 }
 
 fn inspect_jet_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH])?;
+    crate::edit::only_known(args, &[PATH, "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -617,7 +620,8 @@ fn inspect_jet_schema(service: &mut Service, args: &Value) -> Result<Value, Tool
             "Access database exceeds the file size limit",
         ));
     }
-    let schema = jet_inspect_schema(&path).map_err(sqlite_error)?;
+    let password = args.opt_str("password")?;
+    let schema = jet_inspect_schema_with_password(&path, password.as_deref()).map_err(sqlite_error)?;
     if schema.to_string().len() > service.limits.page_bytes {
         return Err(ToolError::new(
             "result_too_large",

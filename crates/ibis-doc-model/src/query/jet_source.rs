@@ -26,10 +26,14 @@ pub fn is_jet_extension(path: &Path) -> bool {
 }
 
 fn open_jet(path: &Path) -> Result<PageReader, String> {
+    open_jet_with_password(path, None)
+}
+
+fn open_jet_with_password(path: &Path, password: Option<&str>) -> Result<PageReader, String> {
     if !path.is_file() {
         return Err("Select a local Microsoft Access (.mdb/.accdb) database file".into());
     }
-    PageReader::open(path).map_err(|error| match error {
+    PageReader::open_with_password(path, password).map_err(|error| match error {
         jetdb::FileError::PasswordRequired => {
             "Access database is password-protected (password_required)".into()
         }
@@ -457,7 +461,15 @@ fn query_def_to_json(qdef: &jetdb::QueryDef) -> serde_json::Value {
 
 /// Inspect schema, relationships, saved queries, forms/reports, and VBA modules in an Access database.
 pub fn jet_inspect_schema(path: &Path) -> Result<serde_json::Value, String> {
-    let mut reader = open_jet(path)?;
+    jet_inspect_schema_with_password(path, None)
+}
+
+/// Inspect schema, relationships, saved queries, forms/reports, and VBA modules in a password-protected Access database.
+pub fn jet_inspect_schema_with_password(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_with_password(path, password)?;
     let version = format!("{:?}", reader.header().version);
     let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
     let mut names = table_names(&mut reader).map_err(|error| error.to_string())?;
@@ -567,15 +579,80 @@ pub fn jet_inspect_schema(path: &Path) -> Result<serde_json::Value, String> {
         .map(|m| m.name)
         .collect();
 
+    let linked_tables = read_linked_tables(&mut reader, &catalog);
+
     Ok(json!({
         "format": version,
         "tables": tables,
+        "linked_tables": linked_tables,
         "relationships": relationships,
         "queries": queries,
         "forms": forms,
         "macros": macros,
         "vba_modules": vba_modules,
     }))
+}
+
+fn read_linked_tables(reader: &mut PageReader, catalog: &[jetdb::CatalogEntry]) -> Vec<serde_json::Value> {
+    let Ok(entry) = find_table(catalog, "MSysObjects") else {
+        return Vec::new();
+    };
+    let Ok(def) = read_table_def(reader, &entry.name, entry.table_page) else {
+        return Vec::new();
+    };
+    let col_idx = |target: &str| def.columns.iter().position(|c| c.name.eq_ignore_ascii_case(target));
+    let (Some(type_idx), Some(name_idx)) = (col_idx("Type"), col_idx("Name")) else {
+        return Vec::new();
+    };
+    let db_idx = col_idx("Database");
+    let connect_idx = col_idx("Connect");
+    let foreign_idx = col_idx("ForeignName");
+
+    let empty_calc = std::collections::HashMap::new();
+    let mut rows = TableRows::new(&def, &empty_calc);
+    let mut out = Vec::new();
+    while let Ok(Some(row)) = rows.next_row(reader) {
+        let obj_type = match row.values.get(type_idx) {
+            Some(Value::Int(i)) => *i as i64,
+            Some(Value::Long(l)) => *l as i64,
+            _ => continue,
+        };
+        // Access MSysObjects: Type 4 = ODBC linked table, Type 6 = Jet/Access/ISAM linked table
+        if obj_type != 4 && obj_type != 6 {
+            continue;
+        }
+        let name = match row.values.get(name_idx) {
+            Some(Value::Text(s)) => s.clone(),
+            _ => continue,
+        };
+        let kind = if obj_type == 4 { "odbc" } else { "jet_or_isam" };
+        let database = db_idx
+            .and_then(|i| row.values.get(i))
+            .and_then(|v| match v {
+                Value::Text(s) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            });
+        let connect = connect_idx
+            .and_then(|i| row.values.get(i))
+            .and_then(|v| match v {
+                Value::Text(s) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            });
+        let foreign_name = foreign_idx
+            .and_then(|i| row.values.get(i))
+            .and_then(|v| match v {
+                Value::Text(s) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            });
+        out.push(json!({
+            "name": name,
+            "kind": kind,
+            "database": database,
+            "connect": connect,
+            "foreign_name": foreign_name,
+        }));
+    }
+    out
 }
 
 fn mermaid_ident(name: &str) -> String {
