@@ -302,6 +302,22 @@ pub(crate) fn ignored() -> Vec<(&'static str, fn())> {
     v
 }
 
+fn sidebar_close_restores_find_shortcut() {
+    use crate::shell::scenario::button_probe as buttons;
+    let _probe = buttons::Probe::new();
+    let mut s = new_sheet();
+    s.key("cmd-f");
+    assert!(s.with(|e, _| e.sidebar_open));
+    s.type_text("find me");
+    buttons::click(&mut s, "sidebar-close");
+    s.update(|e, window, _| {
+        assert!(!e.sidebar_open);
+        assert!(e.focus_handle.is_focused(window));
+    });
+    s.key("cmd-f");
+    assert!(s.with(|e, _| e.sidebar_open));
+}
+
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     let mut all: Vec<(&'static str, fn())> = vec![
         ("xlsx::issue96_hidden_group_box_takes_no_click",issue96_hidden_group_box::hidden_group_box_takes_no_click),
@@ -970,6 +986,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(issue291_outline_design::all());
     all.extend(issue284_ignore_blank::all());
     all.extend(issue303_table_rows::all());
+    all.push(("xlsx::issue310_sidebar_close_restores_find_shortcut", sidebar_close_restores_find_shortcut));
     all.extend(k0085_tab_flicker::all());
     all.extend(k0079_tab_reorder_touch::all());
     all.extend(k0032_chart_menu::all());
