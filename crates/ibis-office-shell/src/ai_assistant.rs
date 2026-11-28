@@ -365,8 +365,21 @@ fn stage_assistant_sqlite(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn assistant_sqlite_available(name: &str, has_sqlite: bool) -> bool {
-    has_sqlite || matches!(name, "sqlite_describe_datasets" | "sqlite_query" | "sqlite_query_to_table" |
-        "sqlite_refresh_query_table" | "sqlite_refresh_query_reports")
+    has_sqlite || matches!(
+        name,
+        "sqlite_describe_datasets"
+            | "sqlite_query"
+            | "sqlite_query_to_table"
+            | "sqlite_refresh_query_table"
+            | "sqlite_refresh_query_reports"
+            | "jet_inspect_schema"
+            | "jet_migration_markdown"
+            | "jet_inspect_vba"
+            | "jet_inspect_form"
+            | "jet_export_bundle"
+            | "jet_verify_sqlite"
+            | "dbf_inspect_schema"
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

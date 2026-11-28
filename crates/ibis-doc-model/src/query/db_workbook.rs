@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_tables, read_jet_table_bounded};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_tables, read_jet_table_bounded};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -431,6 +431,101 @@ pub fn db_to_workbook(
                 row_count: rows.len(),
             });
             table_sheets.push((sheet_name, sheet));
+        }
+
+        if let Some(ref schema) = schema_json {
+            if let Some(queries) = schema.get("queries").and_then(|v| v.as_array())
+                && !queries.is_empty()
+            {
+                let q_headers = vec!["Name".to_string(), "Kind".to_string(), "SQL".to_string()];
+                let q_rows: Vec<Vec<CellValue>> = queries
+                    .iter()
+                    .map(|q| {
+                        let name = q.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let kind = q.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let sql = q.get("sql").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        vec![
+                            CellValue::Text(name),
+                            CellValue::Text(kind),
+                            CellValue::Text(sql),
+                        ]
+                    })
+                    .collect();
+                let q_sheet_name = unique_sheet_name("_Queries", &mut used_names);
+                table_sheets.push((q_sheet_name, build_sheet_from_grid(&q_headers, &q_rows)));
+            }
+
+            if let Some(forms) = schema.get("forms").and_then(|v| v.as_array())
+                && !forms.is_empty()
+            {
+                let f_headers = vec!["Name".to_string(), "Type".to_string()];
+                let f_rows: Vec<Vec<CellValue>> = forms
+                    .iter()
+                    .map(|f| {
+                        if let Some(s) = f.as_str() {
+                            vec![CellValue::Text(s.to_string()), CellValue::Text("Form/Report".to_string())]
+                        } else {
+                            let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let ty = f.get("type").and_then(|v| v.as_str()).unwrap_or("Form/Report").to_string();
+                            vec![CellValue::Text(name), CellValue::Text(ty)]
+                        }
+                    })
+                    .collect();
+                let f_sheet_name = unique_sheet_name("_Forms", &mut used_names);
+                table_sheets.push((f_sheet_name, build_sheet_from_grid(&f_headers, &f_rows)));
+            }
+
+            if let Ok(vba) = jet_inspect_vba(path, None)
+                && let Some(modules) = vba.get("modules").and_then(|v| v.as_array())
+                && !modules.is_empty()
+            {
+                let v_headers = vec!["Module".to_string(), "Kind".to_string(), "Lines".to_string(), "Source".to_string()];
+                let v_rows: Vec<Vec<CellValue>> = modules
+                    .iter()
+                    .map(|m| {
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let kind = m.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let code = m.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                        let lines = code.lines().count() as f64;
+                        let truncated: String = code.chars().take(4_000).collect();
+                        vec![
+                            CellValue::Text(name),
+                            CellValue::Text(kind),
+                            CellValue::Number(lines),
+                            CellValue::Text(truncated),
+                        ]
+                    })
+                    .collect();
+                let v_sheet_name = unique_sheet_name("_VBA", &mut used_names);
+                table_sheets.push((v_sheet_name, build_sheet_from_grid(&v_headers, &v_rows)));
+            }
+
+            if let Some(linked) = schema.get("linked_tables").and_then(|v| v.as_array())
+                && !linked.is_empty()
+            {
+                let l_headers = vec![
+                    "Name".to_string(),
+                    "Kind".to_string(),
+                    "Database".to_string(),
+                    "Connect".to_string(),
+                    "ForeignName".to_string(),
+                ];
+                let l_rows: Vec<Vec<CellValue>> = linked
+                    .iter()
+                    .map(|l| {
+                        let s = |k: &str| l.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        vec![
+                            CellValue::Text(s("name")),
+                            CellValue::Text(s("kind")),
+                            CellValue::Text(s("database")),
+                            CellValue::Text(s("connect")),
+                            CellValue::Text(s("foreign_name")),
+                        ]
+                    })
+                    .collect();
+                let l_sheet_name = unique_sheet_name("_LinkedTables", &mut used_names);
+                table_sheets.push((l_sheet_name, build_sheet_from_grid(&l_headers, &l_rows)));
+            }
         }
     } else if is_dbf_extension(path) {
         backend = DbBackend::Dbf;

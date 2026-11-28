@@ -459,6 +459,35 @@ impl SlideEditor {
             return Err(crate::i18n::text("file.modify-locked-no-overwrite").to_string());
         }
         let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
+        #[cfg(not(target_family = "wasm"))]
+        if saving_original
+            && let Some(ext) = path.extension().and_then(|e| e.to_str())
+        {
+            if ibis_doc_model::query::is_sqlite_extension(ext) {
+                let summary = ibis_doc_model::query::sync_workbook_to_sqlite(
+                    &path,
+                    &self.presentation_for_save(),
+                    None,
+                )?;
+                let ins = summary.get("total_inserted").and_then(|v| v.as_u64()).unwrap_or(0);
+                let upd = summary.get("total_updated").and_then(|v| v.as_u64()).unwrap_or(0);
+                let del = summary.get("total_deleted").and_then(|v| v.as_u64()).unwrap_or(0);
+                self.save_note = Some(
+                    format!("SQLite に同期しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
+                        .into(),
+                );
+                let disk_bytes = std::fs::read(&path).unwrap_or_default();
+                self.watch.known = crate::file_watch::DiskStamp::after_write(&path, &disk_bytes);
+                self.watch.asked = None;
+                self.document.mark_clean();
+                self.cleanup_active_autorecover_file();
+                self.is_recovered = false;
+                self.is_repaired = false;
+                return Ok(());
+            } else if ibis_doc_model::query::is_db_workbook_extension(ext) {
+                return Err("Access / dBase ファイルへの直接上書き保存は未対応です。「名前を付けて保存」から .xlsx として保存してください。".to_string());
+            }
+        }
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
         // The format's own package, or what the format writes under this extension (a workbook saved as .csv is the sheet shown, as
         // Excel's 「CSV UTF-8」).
