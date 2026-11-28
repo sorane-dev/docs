@@ -294,6 +294,11 @@ pub fn open_progressive_with_options(
                 Some(crate::idml::to_markdown(&data)?),
                 crate::idml::to_svg(&data).ok(),
             )
+        } else if crate::ms_project::is_ms_project(&data) {
+            (
+                Some(crate::ms_project::to_markdown(&data)?),
+                crate::ms_project::to_svg(&data).ok(),
+            )
         } else if crate::cals_xml::is_cals_xml(&data) {
             (Some(crate::cals_xml::to_markdown(&data)?), None)
         } else if crate::cad::is_cad(&data) {
