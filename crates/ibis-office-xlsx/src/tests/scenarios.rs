@@ -305,7 +305,7 @@ pub(crate) fn ignored() -> Vec<(&'static str, fn())> {
 fn sidebar_close_restores_find_shortcut() {
     use crate::shell::scenario::button_probe as buttons;
     let _probe = buttons::Probe::new();
-    let mut s = new_sheet();
+    let mut s = Scenario::new_document(ibis_formats::Kind::Workbook);
     s.key("cmd-f");
     assert!(s.with(|e, _| e.sidebar_open));
     s.type_text("find me");
