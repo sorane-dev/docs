@@ -160,7 +160,12 @@ fn resolve_projection(
 
 /// List user table names in a Microsoft Access (.mdb / .accdb) database.
 pub fn jet_tables(path: &Path) -> Result<Vec<String>, String> {
-    let mut reader = open_jet(path)?;
+    jet_tables_with_password(path, None)
+}
+
+/// List user table names in a password-protected Access (.mdb / .accdb) database.
+pub fn jet_tables_with_password(path: &Path, password: Option<&str>) -> Result<Vec<String>, String> {
+    let mut reader = open_jet_with_password(path, password)?;
     let mut names = table_names(&mut reader).map_err(|error| error.to_string())?;
     if names.len() > MAX_TABLES {
         return Err("Access database has too many tables to list".into());
@@ -190,9 +195,20 @@ pub(super) fn visit_jet_table(
     table: &str,
     selected: &[String],
     schema_only: bool,
+    visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+) -> Result<(), String> {
+    visit_jet_table_with_password(path, table, selected, schema_only, None, visit)
+}
+
+pub(super) fn visit_jet_table_with_password(
+    path: &Path,
+    table: &str,
+    selected: &[String],
+    schema_only: bool,
+    password: Option<&str>,
     mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut reader = open_jet(path)?;
+    let mut reader = open_jet_with_password(path, password)?;
     let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
     let entry = find_table(&catalog, table).map_err(|error| error.to_string())?;
     let table_def =
@@ -308,10 +324,22 @@ pub fn read_jet_table_bounded(
     max_cells: usize,
     max_text: usize,
 ) -> Result<QTable, String> {
+    read_jet_table_bounded_with_password(path, table, selected, max_cells, max_text, None)
+}
+
+/// Read one password-protected Access table into memory within explicit cell and text budgets.
+pub fn read_jet_table_bounded_with_password(
+    path: &Path,
+    table: &str,
+    selected: &[String],
+    max_cells: usize,
+    max_text: usize,
+    password: Option<&str>,
+) -> Result<QTable, String> {
     let mut table_out = QTable::default();
     let mut text_budget = max_text.min(MAX_TEXT_BYTES);
     let mut cell_budget = max_cells.min(MAX_CELLS);
-    visit_jet_table(path, table, selected, false, |columns, row| {
+    visit_jet_table_with_password(path, table, selected, false, password, |columns, row| {
         if let Some(row) = row {
             cell_budget = cell_budget
                 .checked_sub(columns.len())
@@ -1279,7 +1307,17 @@ pub fn jet_export_bundle(
     mode: JetBundleMode,
     max_rows_per_table: usize,
 ) -> Result<serde_json::Value, String> {
-    let mut reader = open_jet(path)?;
+    jet_export_bundle_with_password(path, mode, max_rows_per_table, None)
+}
+
+/// Export a machine-readable reverse-engineering bundle from a password-protected Access database.
+pub fn jet_export_bundle_with_password(
+    path: &Path,
+    mode: JetBundleMode,
+    max_rows_per_table: usize,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_with_password(path, password)?;
     let version = format!("{:?}", reader.header().version);
     let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
     let mut names = table_names(&mut reader).map_err(|error| error.to_string())?;
@@ -1590,6 +1628,17 @@ pub fn jet_export_sqlite(
     tables_filter: Option<&[String]>,
     overwrite: bool,
 ) -> Result<serde_json::Value, String> {
+    jet_export_sqlite_with_password(input_path, output_path, tables_filter, overwrite, None)
+}
+
+/// Materialize user tables from a password-protected Access (.mdb / .accdb) database into SQLite.
+pub fn jet_export_sqlite_with_password(
+    input_path: &Path,
+    output_path: &Path,
+    tables_filter: Option<&[String]>,
+    overwrite: bool,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use turso_core::{Database, PlatformIO, SqliteDialect};
@@ -1600,7 +1649,7 @@ pub fn jet_export_sqlite(
             output_path.display()
         ));
     }
-    let available = jet_tables(input_path)?;
+    let available = jet_tables_with_password(input_path, password)?;
     let target_tables: Vec<String> = match tables_filter {
         Some(filter) => {
             if filter.is_empty() {
@@ -1638,7 +1687,7 @@ pub fn jet_export_sqlite(
             .map_err(|e| e.to_string())
     };
 
-    let (catalog_opt, relationships) = match open_jet(input_path) {
+    let (catalog_opt, relationships) = match open_jet_with_password(input_path, password) {
         Ok(mut reader) => (
             read_catalog(&mut reader).ok(),
             read_relationships(&mut reader).unwrap_or_default(),
@@ -1654,7 +1703,7 @@ pub fn jet_export_sqlite(
     for table_name in &target_tables {
         let identifier = super::sqlite_source::sql_identifier(table_name);
         let table_def_opt = if let Some(catalog) = &catalog_opt {
-            open_jet(input_path).ok().and_then(|mut reader| {
+            open_jet_with_password(input_path, password).ok().and_then(|mut reader| {
                 let entry = find_table(catalog, table_name).ok()?;
                 read_table_def(&mut reader, &entry.name, entry.table_page).ok()
             })
@@ -1667,7 +1716,7 @@ pub fn jet_export_sqlite(
         let mut batch_count = 0usize;
 
         execute("BEGIN")?;
-        let res = visit_jet_table(input_path, table_name, &[], false, |columns, row| {
+        let res = visit_jet_table_with_password(input_path, table_name, &[], false, password, |columns, row| {
             if let Some(row) = row {
                 let stmt = stmt_insert
                     .as_mut()
@@ -1841,7 +1890,7 @@ pub fn jet_export_sqlite(
 
     let mut views = Vec::new();
     let mut skipped_views = Vec::new();
-    if let Ok(mut reader) = open_jet(input_path)
+    if let Ok(mut reader) = open_jet_with_password(input_path, password)
         && let Ok(queries) = read_queries(&mut reader)
     {
         let mut pending: Vec<(String, String)> = Vec::new();
@@ -2303,13 +2352,24 @@ pub fn jet_export_html(
     max_rows_per_table: usize,
     overwrite: bool,
 ) -> Result<serde_json::Value, String> {
+    jet_export_html_with_password(jet_path, output_path, max_rows_per_table, overwrite, None)
+}
+
+/// Export a self-contained interactive HTML reverse-engineering viewer for a password-protected Access database.
+pub fn jet_export_html_with_password(
+    jet_path: &Path,
+    output_path: &Path,
+    max_rows_per_table: usize,
+    overwrite: bool,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
     if output_path.exists() && !overwrite {
         return Err(format!(
             "Output HTML file already exists: {}",
             output_path.display()
         ));
     }
-    let bundle = jet_export_bundle(jet_path, JetBundleMode::Full, max_rows_per_table)?;
+    let bundle = jet_export_bundle_with_password(jet_path, JetBundleMode::Full, max_rows_per_table, password)?;
     let bundle_json = serde_json::to_string(&bundle)
         .map_err(|e| e.to_string())?
         .replace("</", "<\\/");
