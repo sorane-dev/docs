@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ibis_doc_model::query::{
     DATASET_MEMORY_LIMIT, DiskDataset, ParquetBound, ParquetPredicate, QColumn, QTable, QType, SqliteInputSchema, SqlitePredicate, SqliteQuerySession,
-    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_export_web_app, db_to_workbook, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
+    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_export_web_app_with_password, db_to_workbook_with_password, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle_with_password, jet_export_html_with_password, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
     sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite, validate_sqlite_select,
 };
 use serde_json::{Value, json};
@@ -101,6 +101,7 @@ const TOOLS: &[Tool] = &[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
             ("mode", json!({"type": "string", "enum": ["metadata", "code", "full"], "description": "Bundle detail level: 'metadata' (schema, queries, decoded forms), 'code' (metadata + VBA source, default), or 'full' (code + bounded table rows)."})),
             ("max_rows_per_table", integer("Maximum rows per table in 'full' mode (default 100, maximum 1000).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH]),
         run: export_jet_bundle,
     },
@@ -125,6 +126,7 @@ const TOOLS: &[Tool] = &[
             ("output", string("Destination .sqlite, .sqlite3, or .db file path under an allowed folder.")),
             ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from jet_inspect_schema.")})),
             ("overwrite", boolean("Overwrite an existing output file (default false).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_jet_sqlite,
     },
@@ -151,6 +153,7 @@ const TOOLS: &[Tool] = &[
             ("output", string("Destination .html or .htm file path under an allowed folder.")),
             ("max_rows_per_table", integer("Maximum sample rows per table embedded in the HTML viewer (default 200, maximum 1000).")),
             ("overwrite", boolean("Overwrite an existing HTML file (default false).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_jet_html,
     },
@@ -164,6 +167,7 @@ const TOOLS: &[Tool] = &[
             ("output", string("Destination .xlsx file path under an allowed folder.")),
             ("max_rows_per_table", integer("Maximum rows per table exported into each worksheet (default 5000, maximum 50000).")),
             ("overwrite", boolean("Overwrite an existing .xlsx file (default false).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_db_xlsx,
     },
@@ -181,7 +185,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "db_export_web_app",
-        description: "Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS with search, add/edit/delete, localStorage persistence, and SQLite patch SQL export) from a SQLite, Access, or dBase database.",
+        description: "Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS with Datasheet/Form views, FK dropdowns, localStorage persistence, and SQLite patch SQL export) from a SQLite, Access, or dBase database.",
         access: Access::Edit,
         returns_content: true,
         schema: &|| object(&[
@@ -189,6 +193,7 @@ const TOOLS: &[Tool] = &[
             ("output", string("Destination .html or .htm file path under an allowed folder.")),
             ("max_rows_per_table", integer("Maximum rows per table embedded in the CRUD prototype (default 1000, maximum 5000).")),
             ("overwrite", boolean("Overwrite an existing HTML file (default false).")),
+            ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_db_web_app,
     },
@@ -645,7 +650,7 @@ fn inspect_jet_schema(service: &mut Service, args: &Value) -> Result<Value, Tool
 }
 
 fn export_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "output", "tables", "overwrite"])?;
+    crate::edit::only_known(args, &[PATH, "output", "tables", "overwrite", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -666,7 +671,8 @@ fn export_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolE
         ),
     };
     let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
-    jet_export_sqlite(&path, &output, tables.as_deref(), overwrite).map_err(sqlite_error)
+    let password = args.opt_str("password")?;
+    jet_export_sqlite_with_password(&path, &output, tables.as_deref(), overwrite, password.as_deref()).map_err(sqlite_error)
 }
 
 fn inspect_ese_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -787,7 +793,7 @@ fn inspect_jet_form(service: &mut Service, args: &Value) -> Result<Value, ToolEr
 }
 
 fn export_jet_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "mode", "max_rows_per_table"])?;
+    crate::edit::only_known(args, &[PATH, "mode", "max_rows_per_table", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -808,7 +814,8 @@ fn export_jet_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .and_then(Value::as_u64)
         .map(|v| (v as usize).clamp(1, 1_000))
         .unwrap_or(100);
-    let result = jet_export_bundle(&path, mode, max_rows_per_table).map_err(sqlite_error)?;
+    let password = args.opt_str("password")?;
+    let result = jet_export_bundle_with_password(&path, mode, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?;
     if result.to_string().len() > service.limits.page_bytes {
         return Err(ToolError::new(
             "result_too_large",
@@ -876,7 +883,7 @@ fn export_jet_attachments(service: &mut Service, args: &Value) -> Result<Value, 
 }
 
 fn export_jet_html(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite"])?;
+    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -895,11 +902,12 @@ fn export_jet_html(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         .map(|v| (v as usize).clamp(1, 1_000))
         .unwrap_or(200);
     let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
-    jet_export_html(&path, &output, max_rows_per_table, overwrite).map_err(sqlite_error)
+    let password = args.opt_str("password")?;
+    jet_export_html_with_password(&path, &output, max_rows_per_table, overwrite, password.as_deref()).map_err(sqlite_error)
 }
 
 fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite"])?;
+    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, DB_WORKBOOK_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -924,8 +932,9 @@ fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         .and_then(Value::as_u64)
         .map(|v| (v as usize).clamp(1, 50_000))
         .unwrap_or(5_000);
+    let password = args.opt_str("password")?;
 
-    let (presentation, binding) = db_to_workbook(&path, max_rows_per_table).map_err(sqlite_error)?;
+    let (presentation, binding) = db_to_workbook_with_password(&path, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?;
     let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook)
         .map_err(|e| ToolError::new("internal", e.to_string()))?;
     let opened = ibis_formats::open(blank)
@@ -983,7 +992,7 @@ fn sync_sqlite_from_xlsx(service: &mut Service, args: &Value) -> Result<Value, T
 }
 
 fn export_db_web_app(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite"])?;
+    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, DB_WORKBOOK_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -1002,7 +1011,8 @@ fn export_db_web_app(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .map(|v| (v as usize).clamp(1, 5_000))
         .unwrap_or(1_000);
     let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
-    db_export_web_app(&path, &output, max_rows_per_table, overwrite).map_err(sqlite_error)
+    let password = args.opt_str("password")?;
+    db_export_web_app_with_password(&path, &output, max_rows_per_table, overwrite, password.as_deref()).map_err(sqlite_error)
 }
 
 fn inspect_dbf_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {

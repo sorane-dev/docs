@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_resolve_linked_tables, jet_tables, read_jet_table_bounded};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema_with_password, jet_inspect_vba, jet_resolve_linked_tables, jet_tables_with_password, read_jet_table_bounded_with_password};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -309,6 +309,15 @@ pub fn db_to_workbook(
     path: &Path,
     max_rows_per_table: usize,
 ) -> Result<(Presentation, DbWorkbookBinding), String> {
+    db_to_workbook_with_password(path, max_rows_per_table, None)
+}
+
+/// Password-aware variant of [`db_to_workbook`] for encrypted Access databases.
+pub fn db_to_workbook_with_password(
+    path: &Path,
+    max_rows_per_table: usize,
+    password: Option<&str>,
+) -> Result<(Presentation, DbWorkbookBinding), String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -386,13 +395,61 @@ pub fn db_to_workbook(
             });
             table_sheets.push((sheet_name, sheet));
         }
+
+        // Also expose SQLite VIEWs (e.g. migrated Access SELECT queries) as read-only worksheets
+        if let Ok(views_res) = sqlite_query(
+            path,
+            "SELECT name, sql FROM main.sqlite_schema WHERE type = 'view' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            &[],
+            500,
+            2 * 1024 * 1024,
+        ) && !views_res.rows.is_empty()
+        {
+            let mut query_rows: Vec<Vec<CellValue>> = Vec::new();
+            for vrow in &views_res.rows {
+                let Some(vname) = vrow.first().and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let vsql = vrow.get(1).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                query_rows.push(vec![
+                    CellValue::Text(vname.to_string()),
+                    CellValue::Text("view".to_string()),
+                    CellValue::Text(vsql),
+                ]);
+
+                let select_sql = format!("SELECT * FROM {} LIMIT {}", quote_sqlite_ident(vname), max_rows);
+                if let Ok(queried) = sqlite_query(path, &select_sql, &[], max_rows, SYNC_MAX_BYTES) {
+                    let cell_rows: Vec<Vec<CellValue>> = queried
+                        .rows
+                        .iter()
+                        .map(|r| r.iter().map(json_to_cell_value).collect())
+                        .collect();
+                    let sheet_name = unique_sheet_name(vname, &mut used_names);
+                    let sheet = build_sheet_from_grid(&queried.columns, &cell_rows);
+                    schema_rows.push(vec![
+                        CellValue::Text(vname.to_string()),
+                        CellValue::Text(sheet_name.clone()),
+                        CellValue::Number(queried.columns.len() as f64),
+                        CellValue::Number(cell_rows.len() as f64),
+                        CellValue::Text("(view)".to_string()),
+                        CellValue::Text(queried.columns.join(", ")),
+                    ]);
+                    table_sheets.push((sheet_name, sheet));
+                }
+            }
+            if !query_rows.is_empty() {
+                let q_headers = vec!["Name".to_string(), "Kind".to_string(), "SQL".to_string()];
+                let q_sheet_name = unique_sheet_name("_Queries", &mut used_names);
+                table_sheets.push((q_sheet_name, build_sheet_from_grid(&q_headers, &query_rows)));
+            }
+        }
     } else if is_jet_extension(path) {
         backend = DbBackend::Jet;
-        let schema_json = jet_inspect_schema(path).ok();
-        let tables = jet_tables(path)?;
+        let schema_json = jet_inspect_schema_with_password(path, password).ok();
+        let tables = jet_tables_with_password(path, password)?;
         for table in tables {
             let max_cells = max_rows.saturating_mul(128).max(10_000);
-            let qtable = read_jet_table_bounded(path, &table, &[], max_cells, 16 * 1024 * 1024)?;
+            let qtable = read_jet_table_bounded_with_password(path, &table, &[], max_cells, 16 * 1024 * 1024, password)?;
             let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
             let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
             let sheet_name = unique_sheet_name(&table, &mut used_names);
@@ -445,12 +502,13 @@ pub fn db_to_workbook(
                 continue;
             }
             let max_cells = max_rows.saturating_mul(128).max(10_000);
-            let Ok(qtable) = read_jet_table_bounded(
+            let Ok(qtable) = read_jet_table_bounded_with_password(
                 &linked.target_path,
                 &linked.target_table,
                 &[],
                 max_cells,
                 16 * 1024 * 1024,
+                None,
             ) else {
                 continue;
             };
@@ -1306,13 +1364,24 @@ fn escape_html_script_json(raw: &str) -> String {
 }
 
 /// Phase 4: Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS)
-/// from a SQLite, Access, or dBase database. Supports table browsing, search, add/edit/delete
-/// persisted in `localStorage`, and exporting SQLite `INSERT`/`UPDATE`/`DELETE` patch SQL.
+/// from a SQLite, Access, or dBase database. Supports Datasheet View, Access-style Form View
+/// (single-record navigation), FK lookup dropdowns, `localStorage` persistence, and SQL patch export.
 pub fn db_export_web_app(
     path: &Path,
     output: &Path,
     max_rows_per_table: usize,
     overwrite: bool,
+) -> Result<serde_json::Value, String> {
+    db_export_web_app_with_password(path, output, max_rows_per_table, overwrite, None)
+}
+
+/// Password-aware variant of [`db_export_web_app`] for encrypted Access databases.
+pub fn db_export_web_app_with_password(
+    path: &Path,
+    output: &Path,
+    max_rows_per_table: usize,
+    overwrite: bool,
+    password: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     if output.exists() && !overwrite {
         return Err(format!(
@@ -1320,12 +1389,64 @@ pub fn db_export_web_app(
             output.display()
         ));
     }
-    let (presentation, binding) = db_to_workbook(path, max_rows_per_table)?;
+    let (presentation, binding) = db_to_workbook_with_password(path, max_rows_per_table, password)?;
     let mut table_payloads = Vec::new();
     let wb = presentation
         .workbook
         .as_ref()
         .ok_or_else(|| "Internal error: missing workbook".to_string())?;
+
+    // Collect foreign key mappings: table -> { col -> { refTable, refCol } }
+    let mut fk_by_table: HashMap<String, serde_json::Map<String, serde_json::Value>> = HashMap::new();
+    match binding.backend {
+        DbBackend::Sqlite => {
+            for tbl in &binding.tables {
+                let fk_sql = format!(
+                    "SELECT \"from\", \"table\", \"to\" FROM pragma_foreign_key_list('{}')",
+                    tbl.table_name.replace('\'', "''")
+                );
+                if let Ok(fk_res) = sqlite_query(path, &fk_sql, &[], 500, 1024 * 1024) {
+                    let mut map = serde_json::Map::new();
+                    for row in &fk_res.rows {
+                        if let (Some(from_col), Some(ref_tbl), Some(ref_col)) = (
+                            row.first().and_then(|v| v.as_str()),
+                            row.get(1).and_then(|v| v.as_str()),
+                            row.get(2).and_then(|v| v.as_str()),
+                        ) {
+                            map.insert(
+                                from_col.to_string(),
+                                json!({ "refTable": ref_tbl, "refCol": ref_col }),
+                            );
+                        }
+                    }
+                    if !map.is_empty() {
+                        fk_by_table.insert(tbl.table_name.clone(), map);
+                    }
+                }
+            }
+        }
+        DbBackend::Jet => {
+            if let Ok(schema) = jet_inspect_schema_with_password(path, password)
+                && let Some(rels) = schema.get("relationships").and_then(|v| v.as_array())
+            {
+                for rel in rels {
+                    let Some(from_tbl) = rel.get("from_table").and_then(|v| v.as_str()) else { continue };
+                    let Some(to_tbl) = rel.get("to_table").and_then(|v| v.as_str()) else { continue };
+                    let Some(from_cols) = rel.get("from_columns").and_then(|v| v.as_array()) else { continue };
+                    let Some(to_cols) = rel.get("to_columns").and_then(|v| v.as_array()) else { continue };
+                    for (fc, tc) in from_cols.iter().zip(to_cols.iter()) {
+                        if let (Some(fc_s), Some(tc_s)) = (fc.as_str(), tc.as_str()) {
+                            fk_by_table
+                                .entry(from_tbl.to_string())
+                                .or_default()
+                                .insert(fc_s.to_string(), json!({ "refTable": to_tbl, "refCol": tc_s }));
+                        }
+                    }
+                }
+            }
+        }
+        DbBackend::Dbf => {}
+    }
 
     for tbl in &binding.tables {
         let Some(ws) = wb.sheets.iter().find(|s| s.name == tbl.sheet_name) else {
@@ -1364,11 +1485,13 @@ pub fn db_export_web_app(
                     .collect()
             })
             .collect();
+        let fks = fk_by_table.get(&tbl.table_name).cloned().unwrap_or_default();
         table_payloads.push(json!({
             "name": tbl.table_name,
             "columns": headers,
             "primaryKeys": tbl.primary_keys,
             "usesRowid": tbl.uses_rowid,
+            "foreignKeys": fks,
             "rows": json_rows,
         }));
     }
@@ -1405,16 +1528,22 @@ pub fn db_export_web_app(
   .nav-btn.active {{ background:var(--accent); color:#fff; font-weight:600; }}
   main {{ flex:1; display:flex; flex-direction:column; min-width:0; }}
   header {{ background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }}
-  header input {{ padding:7px 10px; border:1px solid var(--border); border-radius:6px; min-width:220px; }}
+  header input {{ padding:7px 10px; border:1px solid var(--border); border-radius:6px; min-width:200px; }}
   button.btn {{ padding:7px 12px; border:1px solid var(--border); border-radius:6px; background:#fff; cursor:pointer; font-size:13px; }}
   button.btn.primary {{ background:var(--accent); color:#fff; border-color:var(--accent); }}
+  button.btn.active {{ background:#dbeafe; border-color:var(--accent); color:var(--accent); font-weight:600; }}
   button.btn.danger {{ color:var(--danger); border-color:#fecaca; }}
   .table-wrap {{ flex:1; overflow:auto; padding:16px 20px; }}
   table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); font-size:13px; }}
   th, td {{ border:1px solid var(--border); padding:6px 10px; text-align:left; max-width:280px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }}
   th {{ background:#f1f5f9; position:sticky; top:0; font-weight:600; }}
-  td input {{ width:100%; border:1px solid transparent; background:transparent; font:inherit; padding:2px 4px; }}
-  td input:focus {{ border-color:var(--accent); background:#eff6ff; outline:none; }}
+  td input, td select {{ width:100%; border:1px solid transparent; background:transparent; font:inherit; padding:2px 4px; }}
+  td input:focus, td select:focus {{ border-color:var(--accent); background:#eff6ff; outline:none; }}
+  .form-card {{ max-width:680px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:20px; }}
+  .form-nav {{ display:flex; gap:8px; align-items:center; margin-bottom:16px; padding-bottom:12px; border-bottom:1px solid var(--border); }}
+  .form-field {{ display:grid; grid-template-columns:180px 1fr; gap:12px; align-items:center; margin-bottom:10px; }}
+  .form-field label {{ font-size:13px; font-weight:600; color:var(--muted); text-align:right; }}
+  .form-field input, .form-field select {{ padding:7px 10px; border:1px solid var(--border); border-radius:6px; font:inherit; width:100%; }}
   dialog {{ border:1px solid var(--border); border-radius:10px; padding:20px; max-width:560px; width:90%; }}
   pre {{ background:#0f172a; color:#e2e8f0; padding:12px; border-radius:6px; overflow:auto; max-height:320px; font-size:12px; }}
 </style>
@@ -1428,12 +1557,14 @@ pub fn db_export_web_app(
 <main>
   <header>
     <strong id="table-title"></strong>
+    <button class="btn active" id="mode-grid">データシート</button>
+    <button class="btn" id="mode-form">フォームビュー</button>
     <input id="search" type="search" placeholder="検索...">
     <button class="btn primary" id="add-row">+ 行を追加</button>
     <button class="btn" id="export-sql">SQL パッチ出力</button>
     <button class="btn" id="reset-local">初期データに戻す</button>
   </header>
-  <div class="table-wrap"><table id="grid"></table></div>
+  <div class="table-wrap" id="view-root"></div>
 </main>
 <dialog id="sql-dialog">
   <h3 style="margin-top:0">SQLite 変更パッチ</h3>
@@ -1445,29 +1576,78 @@ const INITIAL = {data_json};
 const STORE_KEY = "sorane_crud_" + INITIAL.title;
 let state = JSON.parse(localStorage.getItem(STORE_KEY) || "null") || structuredClone(INITIAL.tables);
 let activeIdx = 0;
+let viewMode = "grid";
+let formRowIdx = 0;
 
 function save() {{ localStorage.setItem(STORE_KEY, JSON.stringify(state)); }}
 function escSql(v) {{ return v === null || v === undefined || v === "" ? "NULL" : typeof v === "number" ? String(v) : "'" + String(v).replace(/'/g, "''") + "'"; }}
+function fkOptions(colName, fkMap) {{
+  const fk = fkMap && fkMap[colName];
+  if (!fk) return null;
+  const ref = state.find(t => t.name.toLowerCase() === fk.refTable.toLowerCase());
+  if (!ref) return null;
+  const refIdx = ref.columns.findIndex(c => c.toLowerCase() === fk.refCol.toLowerCase());
+  if (refIdx < 0) return null;
+  const labelIdx = ref.columns.findIndex((c, i) => i !== refIdx && c !== "_rowid_");
+  return ref.rows.map(r => ({{
+    value: r[refIdx] ?? "",
+    label: labelIdx >= 0 && r[labelIdx] != null ? `${{r[refIdx]}} (${{r[labelIdx]}})` : String(r[refIdx] ?? "")
+  }}));
+}}
+function makeCellEditor(row, cIdx, colName, fkMap, onUpdate) {{
+  const opts = fkOptions(colName, fkMap);
+  if (opts && opts.length > 0) {{
+    const sel = document.createElement("select");
+    const emptyOpt = document.createElement("option");
+    emptyOpt.value = ""; emptyOpt.textContent = "(選択...)";
+    sel.appendChild(emptyOpt);
+    const cur = String(row[cIdx] ?? "");
+    let matched = cur === "";
+    opts.forEach(o => {{
+      const opt = document.createElement("option");
+      opt.value = String(o.value); opt.textContent = o.label;
+      if (String(o.value) === cur) {{ opt.selected = true; matched = true; }}
+      sel.appendChild(opt);
+    }});
+    if (!matched) {{
+      const extra = document.createElement("option");
+      extra.value = cur; extra.textContent = cur; extra.selected = true;
+      sel.appendChild(extra);
+    }}
+    sel.onchange = () => {{ row[cIdx] = sel.value; save(); if (onUpdate) onUpdate(); }};
+    return sel;
+  }}
+  const inp = document.createElement("input");
+  inp.value = row[cIdx] ?? "";
+  inp.onchange = () => {{ row[cIdx] = inp.value; save(); if (onUpdate) onUpdate(); }};
+  return inp;
+}}
 function renderNav() {{
   document.getElementById("db-title").textContent = INITIAL.title;
-  document.getElementById("db-sub").textContent = "Backend: " + INITIAL.backend + " (CRUD Prototype)";
+  document.getElementById("db-sub").textContent = "Backend: " + INITIAL.backend + " (Access Compat CRUD)";
   const nav = document.getElementById("nav");
   nav.innerHTML = "";
   state.forEach((t, i) => {{
     const b = document.createElement("button");
     b.className = "nav-btn" + (i === activeIdx ? " active" : "");
     b.innerHTML = `<span>${{t.name}}</span><span>${{t.rows.length}}</span>`;
-    b.onclick = () => {{ activeIdx = i; renderNav(); renderGrid(); }};
+    b.onclick = () => {{ activeIdx = i; formRowIdx = 0; renderNav(); renderView(); }};
     nav.appendChild(b);
   }});
+}}
+function renderView() {{
+  document.getElementById("mode-grid").className = "btn" + (viewMode === "grid" ? " active" : "");
+  document.getElementById("mode-form").className = "btn" + (viewMode === "form" ? " active" : "");
+  if (viewMode === "form") renderForm(); else renderGrid();
 }}
 function renderGrid() {{
   const t = state[activeIdx];
   if (!t) return;
   document.getElementById("table-title").textContent = t.name;
   const q = document.getElementById("search").value.trim().toLowerCase();
-  const grid = document.getElementById("grid");
-  grid.innerHTML = "";
+  const root = document.getElementById("view-root");
+  root.innerHTML = "";
+  const grid = document.createElement("table");
   const thead = document.createElement("thead");
   const hr = document.createElement("tr");
   t.columns.forEach(c => {{ const th = document.createElement("th"); th.textContent = c; hr.appendChild(th); }});
@@ -1477,32 +1657,75 @@ function renderGrid() {{
   t.rows.forEach((row, rIdx) => {{
     if (q && !row.some(v => String(v ?? "").toLowerCase().includes(q))) return;
     const tr = document.createElement("tr");
-    t.columns.forEach((_, cIdx) => {{
+    t.columns.forEach((colName, cIdx) => {{
       const td = document.createElement("td");
-      const inp = document.createElement("input");
-      inp.value = row[cIdx] ?? "";
-      inp.onchange = () => {{ row[cIdx] = inp.value; save(); }};
-      td.appendChild(inp); tr.appendChild(td);
+      td.appendChild(makeCellEditor(row, cIdx, colName, t.foreignKeys));
+      tr.appendChild(td);
     }});
     const tdOp = document.createElement("td");
+    const openF = document.createElement("button");
+    openF.className = "btn"; openF.textContent = "フォーム"; openF.style.marginRight = "4px";
+    openF.onclick = () => {{ formRowIdx = rIdx; viewMode = "form"; renderView(); }};
     const del = document.createElement("button");
     del.className = "btn danger"; del.textContent = "削除";
-    del.onclick = () => {{ t.rows.splice(rIdx, 1); save(); renderNav(); renderGrid(); }};
-    tdOp.appendChild(del); tr.appendChild(tdOp);
+    del.onclick = () => {{ t.rows.splice(rIdx, 1); save(); renderNav(); renderView(); }};
+    tdOp.appendChild(openF); tdOp.appendChild(del); tr.appendChild(tdOp);
     tbody.appendChild(tr);
   }});
   grid.appendChild(tbody);
+  root.appendChild(grid);
 }}
-document.getElementById("search").oninput = renderGrid;
+function renderForm() {{
+  const t = state[activeIdx];
+  if (!t) return;
+  document.getElementById("table-title").textContent = t.name + " (フォームビュー)";
+  const root = document.getElementById("view-root");
+  root.innerHTML = "";
+  const card = document.createElement("div");
+  card.className = "form-card";
+  if (t.rows.length === 0) {{
+    card.innerHTML = "<p>レコードがありません。「+ 行を追加」で作成してください。</p>";
+    root.appendChild(card); return;
+  }}
+  if (formRowIdx >= t.rows.length) formRowIdx = t.rows.length - 1;
+  if (formRowIdx < 0) formRowIdx = 0;
+  const nav = document.createElement("div");
+  nav.className = "form-nav";
+  const prev = document.createElement("button"); prev.className = "btn"; prev.textContent = "◀ 前へ";
+  prev.disabled = formRowIdx === 0;
+  prev.onclick = () => {{ formRowIdx--; renderForm(); }};
+  const info = document.createElement("span"); info.textContent = `レコード ${{formRowIdx + 1}} / ${{t.rows.length}}`;
+  const next = document.createElement("button"); next.className = "btn"; next.textContent = "次へ ▶";
+  next.disabled = formRowIdx >= t.rows.length - 1;
+  next.onclick = () => {{ formRowIdx++; renderForm(); }};
+  const del = document.createElement("button"); del.className = "btn danger"; del.textContent = "この行を削除"; del.style.marginLeft = "auto";
+  del.onclick = () => {{ t.rows.splice(formRowIdx, 1); save(); renderNav(); renderForm(); }};
+  nav.append(prev, info, next, del);
+  card.appendChild(nav);
+  const row = t.rows[formRowIdx];
+  t.columns.forEach((colName, cIdx) => {{
+    const field = document.createElement("div"); field.className = "form-field";
+    const lbl = document.createElement("label"); lbl.textContent = colName;
+    field.appendChild(lbl);
+    field.appendChild(makeCellEditor(row, cIdx, colName, t.foreignKeys));
+    card.appendChild(field);
+  }});
+  root.appendChild(card);
+}}
+document.getElementById("mode-grid").onclick = () => {{ viewMode = "grid"; renderView(); }};
+document.getElementById("mode-form").onclick = () => {{ viewMode = "form"; renderView(); }};
+document.getElementById("search").oninput = () => {{ if (viewMode === "grid") renderGrid(); }};
 document.getElementById("add-row").onclick = () => {{
   const t = state[activeIdx];
   t.rows.push(t.columns.map(() => ""));
-  save(); renderNav(); renderGrid();
+  formRowIdx = t.rows.length - 1;
+  save(); renderNav(); renderView();
 }};
 document.getElementById("reset-local").onclick = () => {{
   localStorage.removeItem(STORE_KEY);
   state = structuredClone(INITIAL.tables);
-  renderNav(); renderGrid();
+  formRowIdx = 0;
+  renderNav(); renderView();
 }};
 document.getElementById("export-sql").onclick = () => {{
   const lines = ["BEGIN TRANSACTION;"];
@@ -1521,7 +1744,7 @@ document.getElementById("export-sql").onclick = () => {{
   document.getElementById("sql-out").textContent = lines.join("\n");
   document.getElementById("sql-dialog").showModal();
 }};
-renderNav(); renderGrid();
+renderNav(); renderView();
 </script>
 </body>
 </html>
@@ -1807,6 +2030,49 @@ mod tests {
 
         let _ = std::fs::remove_file(&src_db);
         let _ = std::fs::remove_file(&out_db);
+        let _ = std::fs::remove_file(&out_html);
+    }
+
+    #[test]
+    fn sqlite_views_and_fk_form_web_app() {
+        let db_path = temp_path("views_fk", "sqlite");
+        let out_html = temp_path("views_fk", "html");
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(&out_html);
+
+        sqlite_execute(
+            &db_path,
+            &[
+                ("CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", &[]),
+                ("CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER REFERENCES customers(id), total REAL)", &[]),
+                ("INSERT INTO customers (id, name) VALUES (1, 'Acme')", &[]),
+                ("INSERT INTO orders (id, customer_id, total) VALUES (10, 1, 500.0)", &[]),
+                ("CREATE VIEW order_summary AS SELECT o.id, c.name, o.total FROM orders o JOIN customers c ON o.customer_id = c.id", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (pres, binding) = db_to_workbook(&db_path, 100).unwrap();
+        assert_eq!(binding.tables.len(), 2); // customers, orders
+        let sheet_names: Vec<&str> = pres
+            .workbook
+            .as_ref()
+            .unwrap()
+            .sheets
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert!(sheet_names.contains(&"order_summary"), "sheets: {sheet_names:?}");
+        assert!(sheet_names.contains(&"_Queries"), "sheets: {sheet_names:?}");
+
+        let web = db_export_web_app(&db_path, &out_html, 100, true).unwrap();
+        assert_eq!(web["table_count"], 2);
+        let html = std::fs::read_to_string(&out_html).unwrap();
+        assert!(html.contains("フォームビュー"));
+        assert!(html.contains("customers"));
+
+        let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(&out_html);
     }
 }
