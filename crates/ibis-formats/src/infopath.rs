@@ -253,6 +253,7 @@ fn collect_xml_fields(
     node: Node<'_, '_>,
     prefix: &str,
     schema_types: &HashMap<String, String>,
+    xsl_labels: &HashMap<String, String>,
     out: &mut Vec<InfoPathField>,
 ) {
     if out.len() >= 250 {
@@ -269,9 +270,13 @@ fn collect_xml_fields(
     if elem_children.is_empty() {
         let val = node.text().map(str::trim).unwrap_or("").to_string();
         if !val.is_empty() || !schema_types.is_empty() {
+            let label = xsl_labels
+                .get(name)
+                .cloned()
+                .unwrap_or_else(|| name.to_string());
             out.push(InfoPathField {
                 path,
-                label: name.to_string(),
+                label,
                 value: val,
                 xsd_type: schema_types.get(name).cloned(),
             });
@@ -280,7 +285,7 @@ fn collect_xml_fields(
     }
 
     for child in elem_children {
-        collect_xml_fields(child, &path, schema_types, out);
+        collect_xml_fields(child, &path, schema_types, xsl_labels, out);
     }
 }
 
@@ -300,6 +305,71 @@ fn parse_xsd_types(xsd_bytes: &[u8]) -> HashMap<String, String> {
         }
     }
     map
+}
+
+fn node_plain_text(node: Node<'_, '_>) -> String {
+    let mut out = String::new();
+    for desc in node.descendants() {
+        if desc.is_text() {
+            if let Some(t) = desc.text() {
+                let s = t.trim();
+                if !s.is_empty() {
+                    if !out.is_empty() {
+                        out.push(' ');
+                    }
+                    out.push_str(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_view_xsl_labels(xsl_bytes: &[u8], out: &mut HashMap<String, String>) {
+    let Ok(text) = std::str::from_utf8(xsl_bytes) else {
+        return;
+    };
+    let Ok(doc) = Document::parse(text.trim_start_matches('\u{FEFF}')) else {
+        return;
+    };
+    for tr in doc
+        .descendants()
+        .filter(|n| n.is_element() && n.tag_name().name().eq_ignore_ascii_case("tr"))
+    {
+        let cells: Vec<Node<'_, '_>> = tr
+            .children()
+            .filter(|n| {
+                n.is_element()
+                    && (n.tag_name().name().eq_ignore_ascii_case("td")
+                        || n.tag_name().name().eq_ignore_ascii_case("th"))
+            })
+            .collect();
+        for i in 1..cells.len() {
+            let label = node_plain_text(cells[i - 1]);
+            if label.is_empty() || label.chars().count() > 40 {
+                continue;
+            }
+            for desc in cells[i].descendants().filter(|n| n.is_element()) {
+                let binding = desc
+                    .attributes()
+                    .find(|a| a.name() == "binding" || a.name() == "select")
+                    .map(|a| a.value());
+                if let Some(b) = binding {
+                    let leaf = b
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(b)
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or(b)
+                        .trim();
+                    if !leaf.is_empty() {
+                        out.entry(leaf.to_string()).or_insert_with(|| label.clone());
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Inspects an InfoPath `.xml` form or `.xsn` template package.
@@ -346,11 +416,24 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
             .map(parse_xsd_types)
             .unwrap_or_default();
 
+        let mut xsl_labels = HashMap::new();
+        for (name, bytes) in &extracted {
+            if name.to_ascii_lowercase().ends_with(".xsl") && !bytes.is_empty() {
+                parse_view_xsl_labels(bytes, &mut xsl_labels);
+            }
+        }
+
         let mut fields = Vec::new();
         if let Some(tmpl_bytes) = find_file("template.xml") {
             if let Ok(tmpl_str) = std::str::from_utf8(tmpl_bytes) {
                 if let Ok(doc) = Document::parse(tmpl_str.trim_start_matches('\u{FEFF}')) {
-                    collect_xml_fields(doc.root_element(), "", &schema_types, &mut fields);
+                    collect_xml_fields(
+                        doc.root_element(),
+                        "",
+                        &schema_types,
+                        &xsl_labels,
+                        &mut fields,
+                    );
                 }
             }
         }
@@ -392,8 +475,15 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
     }
 
     let schema_types = HashMap::new();
+    let xsl_labels = HashMap::new();
     let mut fields = Vec::new();
-    collect_xml_fields(doc.root_element(), "", &schema_types, &mut fields);
+    collect_xml_fields(
+        doc.root_element(),
+        "",
+        &schema_types,
+        &xsl_labels,
+        &mut fields,
+    );
 
     Ok(InfoPathSummary {
         is_template_xsn: false,
@@ -624,21 +714,32 @@ mod tests {
 </xsd:schema>"#;
         let tmpl = br#"<?xml version="1.0" encoding="UTF-8"?>
 <myFields><expenseDate>2026-04-01</expenseDate><totalYen/></myFields>"#;
+        let view_xsl = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:xd="http://schemas.microsoft.com/office/infopath/2003">
+  <table>
+    <tr><td>精算日</td><td><span xd:binding="my:expenseDate"/></td></tr>
+    <tr><td>合計金額</td><td><span xd:binding="my:totalYen"/></td></tr>
+  </table>
+</xsl:stylesheet>"#;
 
         let cab = build_uncompressed_cab(&[
             ("manifest.xsf", manifest.as_bytes()),
             ("myschema.xsd", xsd),
             ("template.xml", tmpl),
+            ("view1.xsl", view_xsl.as_bytes()),
         ]);
         assert!(is_infopath(&cab));
         let summary = inspect_infopath(&cab).expect("inspect xsn");
         assert!(summary.is_template_xsn);
         assert_eq!(summary.views, vec!["View 1"]);
         assert_eq!(summary.fields.len(), 2);
+        assert_eq!(summary.fields[0].label, "精算日");
+        assert_eq!(summary.fields[1].label, "合計金額");
         assert_eq!(summary.fields[1].xsd_type.as_deref(), Some("xsd:integer"));
 
         let svg = to_svg(&cab).expect("xsn svg");
         assert!(svg.contains("[InfoPath XSN]"));
+        assert!(svg.contains("合計金額"));
         assert!(svg.contains("(xsd:integer)"));
     }
 }
