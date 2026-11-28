@@ -962,7 +962,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         }
         if format == "svg" {
             let svg = if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
-                ibis_formats::gis::to_svg(&raw_data)
+                if ibis_formats::gis::is_shp(&raw_data) {
+                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                        ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
+                    } else {
+                        ibis_formats::gis::to_svg(&raw_data)
+                    }
+                } else {
+                    ibis_formats::gis::to_svg(&raw_data)
+                }
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -1032,7 +1040,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             } else if ibis_formats::cad::is_cad(&raw_data) {
                 ibis_formats::cad::to_markdown(&raw_data)
             } else if ibis_formats::gis::is_gis(&raw_data) {
-                ibis_formats::gis::to_markdown(&raw_data)
+                if ibis_formats::gis::is_shp(&raw_data) {
+                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                        ibis_formats::gis::to_markdown_with_dbf(&raw_data, &dbf_bytes)
+                    } else {
+                        ibis_formats::gis::to_markdown(&raw_data)
+                    }
+                } else {
+                    ibis_formats::gis::to_markdown(&raw_data)
+                }
             } else if ibis_formats::gtfs::is_gtfs(&raw_data) {
                 ibis_formats::gtfs::to_markdown(&raw_data)
             } else if ibis_formats::just_legacy::is_just_legacy(&raw_data) {
