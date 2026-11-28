@@ -146,8 +146,20 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     let opened = open(vsd_cfb).expect("vsd opens");
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
-    // 15. Extension registration checks
-    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd"] {
+    // 15. Microsoft OneNote (.one) -> Document
+    let mut one = vec![0u8; 1024];
+    one[..16].copy_from_slice(&[
+        0xE4, 0x52, 0x5C, 0x7B, 0x8C, 0xD8, 0xA7, 0x4D,
+        0xAE, 0xB1, 0x53, 0x78, 0xD0, 0x29, 0x96, 0xD3,
+    ]);
+    for u in "会議ノート\r".encode_utf16() {
+        one.extend_from_slice(&u.to_le_bytes());
+    }
+    let opened = open(one).expect("onenote opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 16. Extension registration checks
+    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
