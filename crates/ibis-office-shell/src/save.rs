@@ -460,10 +460,10 @@ impl SlideEditor {
         }
         let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
         #[cfg(not(target_family = "wasm"))]
-        if saving_original
-            && let Some(ext) = path.extension().and_then(|e| e.to_str())
+        if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && ibis_doc_model::query::is_sqlite_extension(ext)
         {
-            if ibis_doc_model::query::is_sqlite_extension(ext) {
+            if saving_original {
                 let summary = ibis_doc_model::query::sync_workbook_to_sqlite(
                     &path,
                     &self.presentation_for_save(),
@@ -476,17 +476,40 @@ impl SlideEditor {
                     format!("SQLite に同期しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
                         .into(),
                 );
-                let disk_bytes = std::fs::read(&path).unwrap_or_default();
-                self.watch.known = crate::file_watch::DiskStamp::after_write(&path, &disk_bytes);
-                self.watch.asked = None;
-                self.document.mark_clean();
-                self.cleanup_active_autorecover_file();
-                self.is_recovered = false;
-                self.is_repaired = false;
-                return Ok(());
-            } else if ibis_doc_model::query::is_db_workbook_extension(ext) {
-                return Err("Access / dBase ファイルへの直接上書き保存は未対応です。「名前を付けて保存」から .xlsx として保存してください。".to_string());
+            } else if let Some(src_path) = self.path.as_deref().filter(|p| ibis_doc_model::query::is_jet_extension(p)) {
+                ibis_doc_model::query::jet_export_sqlite(src_path, &path, None, true)?;
+                let _ = ibis_doc_model::query::sync_workbook_to_sqlite(
+                    &path,
+                    &self.presentation_for_save(),
+                    None,
+                );
+                self.save_note = Some("Access から SQLite へ変換して保存しました".into());
+            } else {
+                ibis_doc_model::query::workbook_to_sqlite_file(&path, &self.presentation_for_save())?;
+                self.save_note = Some("SQLite データベースとして保存しました".into());
             }
+            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
+            if self.manages_window_title() {
+                window.set_window_title(&format!("{name} - Docs"));
+            }
+            self.file_name = Some(name);
+            self.recent_files = crate::recent_files::add(&path);
+            self.set_file_path(Some(path.clone()));
+            let disk_bytes = std::fs::read(&path).unwrap_or_default();
+            self.watch.known = crate::file_watch::DiskStamp::after_write(&path, &disk_bytes);
+            self.watch.asked = None;
+            self.document.mark_clean();
+            self.cleanup_active_autorecover_file();
+            self.is_recovered = false;
+            self.is_repaired = false;
+            return Ok(());
+        } else if saving_original
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(ibis_doc_model::query::is_db_workbook_extension)
+        {
+            return Err("Access / dBase ファイルへの直接上書き保存は未対応です。「名前を付けて保存」から .sqlite または .xlsx として保存してください。".to_string());
         }
         let source = self.source.clone().ok_or(crate::i18n::text("_shell.saving-new-documents-is-not-yet-supported").to_string())?;
         // The format's own package, or what the format writes under this extension (a workbook saved as .csv is the sheet shown, as
