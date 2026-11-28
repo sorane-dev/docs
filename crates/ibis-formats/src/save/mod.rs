@@ -290,7 +290,10 @@ pub fn open_progressive_with_options(
                 crate::ifc::to_svg(&data).ok(),
             )
         } else if crate::idml::is_idml(&data) {
-            (Some(crate::idml::to_markdown(&data)?), None)
+            (
+                Some(crate::idml::to_markdown(&data)?),
+                crate::idml::to_svg(&data).ok(),
+            )
         } else if crate::cals_xml::is_cals_xml(&data) {
             (Some(crate::cals_xml::to_markdown(&data)?), None)
         } else if crate::cad::is_cad(&data) {

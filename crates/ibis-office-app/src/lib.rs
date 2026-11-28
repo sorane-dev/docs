@@ -969,6 +969,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
                 ibis_formats::ifc::to_svg(&raw_data)
+            } else if ibis_formats::idml::is_idml(&raw_data) {
+                ibis_formats::idml::to_svg(&raw_data)
             } else if ibis_formats::just_legacy::is_hanako(&raw_data) {
                 ibis_formats::just_legacy::to_svg(&raw_data)
             } else {
