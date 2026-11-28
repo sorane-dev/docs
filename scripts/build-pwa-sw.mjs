@@ -54,6 +54,7 @@ const shell = [
   './sorane-github-vault.js',
   './pwa-register.js',
   './local-file.js',
+  './recent-files.js',
   './pwa-sw-logic.js',
   './license.md',
   './pwa/icon-192.png',
