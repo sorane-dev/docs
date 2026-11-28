@@ -494,8 +494,7 @@ impl SlideEditor {
             self.file_name = Some(name);
             self.recent_files = crate::recent_files::add(&path);
             self.set_file_path(Some(path.clone()));
-            let disk_bytes = std::fs::read(&path).unwrap_or_default();
-            self.watch.known = crate::file_watch::DiskStamp::after_write(&path, &disk_bytes);
+            self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&path);
             self.watch.asked = None;
             self.document.mark_clean();
             self.cleanup_active_autorecover_file();

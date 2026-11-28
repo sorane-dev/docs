@@ -10,9 +10,9 @@ async function sha256(bytes: Uint8Array): Promise<string> {
 }
 
 /** Read the browser-decoded body into its final buffer and report progress. */
-async function singleBytes(response: Response, size: number, progress: (loaded: number, total: number) => void): Promise<Uint8Array> {
-  if (!response.body) throw new Error('Empty Brotli Wasm response');
-  const bytes = new Uint8Array(size);
+export async function readWasmBytes(response: Response, bytes: Uint8Array<ArrayBuffer>, progress?: (loaded: number, total: number) => void): Promise<Uint8Array<ArrayBuffer>> {
+  const size = bytes.byteLength;
+  if (!response.body) throw new Error('Empty Wasm response');
   const reader = response.body.getReader();
   let length = 0;
   let finished = false;
@@ -20,16 +20,16 @@ async function singleBytes(response: Response, size: number, progress: (loaded: 
     for (;;) {
       const { done, value } = await reader.read();
       if (done) { finished = true; break; }
-      if (value.length > size - length) throw new Error('Brotli Wasm exceeds declared size');
+      if (value.length > size - length) throw new Error(`more than ${size} bytes, the manifest says ${size}`);
       bytes.set(value, length);
       length += value.length;
-      progress(length, size);
+      progress?.(length, size);
     }
   } finally {
     if (!finished) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-  if (length !== size) throw new Error('Brotli Wasm has incorrect size');
+  if (length !== size) throw new Error(`${length} bytes, the manifest says ${size}`);
   return bytes;
 }
 
@@ -60,7 +60,7 @@ export async function loadWasm(manifestUrl: URL, progress: (loaded: number, tota
       );
       let accepted = false;
       try {
-        const bytes = await singleBytes(hashed, manifest.size, progress);
+        const bytes = await readWasmBytes(hashed, new Uint8Array(manifest.size), progress);
         if (await sha256(bytes) !== manifest.sha256) throw new Error('Invalid Brotli Wasm digest');
         const outcome = await compiled;
         accepted = true;
@@ -79,38 +79,51 @@ export async function loadWasm(manifestUrl: URL, progress: (loaded: number, tota
     }
   }
   let loaded = 0;
-  const chunks = await Promise.all(manifest.chunks.map(async chunk => {
-    let bytes: Uint8Array | null = null;
-    if (chunk.br && Number.isSafeInteger(chunk.br.size) && chunk.br.size > 0 &&
-        chunk.br.size <= 25 * 1024 * 1024 && /^[a-f0-9]{64}$/.test(chunk.br.sha256)) {
-      try {
-        const result = await fetch(new URL(`br/${chunk.br.sha256}.wasm`, manifestUrl));
-        if (!result.ok) throw new Error(`Brotli chunk: HTTP ${result.status}`);
-        const decoded = new Uint8Array(await result.arrayBuffer());
-        if (decoded.byteLength !== chunk.size || await sha256(decoded) !== chunk.sha256) {
-          throw new Error(`Invalid Brotli chunk: ${chunk.file}`);
-        }
-        bytes = decoded;
-      } catch (error) {
-        console.warn(`Compressed chunk unavailable for ${chunk.file}; falling back to raw chunk`, error);
-      }
-    }
-    if (!bytes) {
-      const result = await fetch(new URL(chunk.file, manifestUrl));
-      if (!result.ok) throw new Error(`${chunk.file}: HTTP ${result.status}`);
-      const raw = new Uint8Array(await result.arrayBuffer());
-      if (raw.byteLength !== chunk.size || await sha256(raw) !== chunk.sha256) {
-        throw new Error(`Invalid Wasm chunk: ${chunk.file}`);
-      }
-      bytes = raw;
-    }
-    loaded += bytes.byteLength;
-    progress(loaded, manifest.size);
-    return bytes;
-  }));
   const combined = new Uint8Array(manifest.size);
   let offset = 0;
-  for (const chunk of chunks) { combined.set(chunk, offset); offset += chunk.byteLength; }
+  const parts = manifest.chunks.map(chunk => {
+    const bytes = combined.subarray(offset, offset + chunk.size);
+    offset += chunk.size;
+    return { chunk, bytes };
+  });
+  let nextPart = 0;
+  let failed = false;
+  async function loadParts(): Promise<void> {
+    try {
+      while (!failed && nextPart < parts.length) {
+        const { chunk, bytes } = parts[nextPart++];
+        const verify = async (url: URL) => {
+          const result = await fetch(url);
+          if (!result.ok) throw new Error(`${chunk.file}: HTTP ${result.status}`);
+          await readWasmBytes(result, bytes);
+          if (await sha256(bytes) !== chunk.sha256) throw new Error(`Invalid Wasm chunk: ${chunk.file}`);
+        };
+        let compressed = false;
+        if (chunk.br && Number.isSafeInteger(chunk.br.size) && chunk.br.size > 0 &&
+            chunk.br.size <= 25 * 1024 * 1024 && /^[a-f0-9]{64}$/.test(chunk.br.sha256)) {
+          try {
+            await verify(new URL(`br/${chunk.br.sha256}.wasm`, manifestUrl));
+            compressed = true;
+          } catch (error) {
+            console.warn(`Compressed chunk unavailable for ${chunk.file}; falling back to raw chunk`, error);
+          }
+        }
+        if (!compressed) await verify(new URL(chunk.file, manifestUrl));
+        loaded += bytes.byteLength;
+        progress(loaded, manifest.size);
+      }
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(parts.length, 4) }, loadParts));
   if (await sha256(combined) !== manifest.sha256) throw new Error('Invalid reconstructed Wasm');
-  return new Response(combined, { headers: { 'Content-Type': 'application/wasm' } });
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(combined);
+      controller.close();
+    },
+  });
+  return new Response(body, { headers: { 'Content-Type': 'application/wasm' } });
 }
