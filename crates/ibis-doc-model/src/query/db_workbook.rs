@@ -1,0 +1,1140 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc.
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use ibis_calc::CellValue;
+use serde_json::json;
+
+use crate::drawing::Rgb;
+use crate::geometry::{Emu, EmuRect, EmuSize};
+use crate::model::{Presentation, Shape, ShapeKind, Slide};
+use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_tables, read_jet_table_bounded};
+use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
+use crate::sheet::{
+    CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
+};
+use crate::EMU_PER_POINT;
+
+const DEFAULT_MAX_ROWS_PER_TABLE: usize = 5_000;
+const HARD_MAX_ROWS_PER_TABLE: usize = 50_000;
+const SYNC_MAX_ROWS: usize = 100_000;
+const SYNC_MAX_BYTES: usize = 64 * 1024 * 1024;
+const MIN_GRID_COLUMNS: usize = 26;
+const MIN_GRID_ROWS: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DbBackend {
+    Sqlite,
+    Jet,
+    Dbf,
+}
+
+impl DbBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Jet => "jet",
+            Self::Dbf => "dbf",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbTableBinding {
+    pub sheet_name: String,
+    pub table_name: String,
+    pub columns: Vec<String>,
+    pub primary_keys: Vec<String>,
+    pub uses_rowid: bool,
+    pub row_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DbWorkbookBinding {
+    pub backend: DbBackend,
+    pub path: PathBuf,
+    pub tables: Vec<DbTableBinding>,
+}
+
+pub fn is_sqlite_extension(ext: &str) -> bool {
+    matches!(ext.to_ascii_lowercase().as_str(), "sqlite" | "sqlite3" | "db")
+}
+
+pub fn is_db_workbook_extension(ext: &str) -> bool {
+    is_sqlite_extension(ext)
+        || matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "mdb" | "accdb" | "mde" | "accde" | "dbf"
+        )
+}
+
+fn quote_sqlite_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn json_to_cell_value(val: &serde_json::Value) -> CellValue {
+    match val {
+        serde_json::Value::Null => CellValue::Empty,
+        serde_json::Value::Bool(b) => CellValue::Bool(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                CellValue::Number(i as f64)
+            } else if let Some(f) = n.as_f64() {
+                CellValue::Number(f)
+            } else {
+                CellValue::Text(n.to_string())
+            }
+        }
+        serde_json::Value::String(s) => CellValue::Text(s.clone()),
+        other => CellValue::Text(other.to_string()),
+    }
+}
+
+/// Sanitize a table name into a valid, unique Excel worksheet name (max 31 chars).
+fn unique_sheet_name(raw: &str, used: &mut HashSet<String>) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            ':' | '\\' | '/' | '?' | '*' | '[' | ']' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    let base = if cleaned.is_empty() {
+        "Table".to_string()
+    } else if cleaned.eq_ignore_ascii_case("_Schema") {
+        "_Schema_Table".to_string()
+    } else {
+        cleaned
+    };
+
+    let mut candidate: String = base.chars().take(31).collect();
+    if used.insert(candidate.to_ascii_lowercase()) {
+        return candidate;
+    }
+
+    for idx in 2..1000 {
+        let suffix = format!("_{idx}");
+        let max_base_chars = 31usize.saturating_sub(suffix.chars().count());
+        let prefix: String = base.chars().take(max_base_chars).collect();
+        candidate = format!("{prefix}{suffix}");
+        if used.insert(candidate.to_ascii_lowercase()) {
+            return candidate;
+        }
+    }
+    candidate
+}
+
+fn format_cell_value(val: &CellValue) -> String {
+    match val {
+        CellValue::Empty => String::new(),
+        CellValue::Number(n) => {
+            if n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0 {
+                format!("{}", *n as i64)
+            } else {
+                format!("{n}")
+            }
+        }
+        CellValue::Text(s) => s.clone(),
+        CellValue::Bool(b) => if *b { "TRUE".into() } else { "FALSE".into() },
+        CellValue::Error(e) => format!("{e:?}"),
+    }
+}
+
+fn default_grid_styles() -> Vec<CellStyle> {
+    let base = CellStyle::default();
+    let mut header = CellStyle::default();
+    header.bold = true;
+    header.align = CellAlign::Left;
+    header.fill = Some(Rgb(0xE8EEF5));
+    vec![base, header]
+}
+
+fn build_sheet_from_grid(headers: &[String], rows: &[Vec<CellValue>]) -> Sheet {
+    let col_count = headers.len().max(MIN_GRID_COLUMNS);
+    let row_count = (rows.len() + 1).max(MIN_GRID_ROWS);
+
+    let default_w: Emu = 96 * EMU_PER_POINT;
+    let default_h: Emu = 18 * EMU_PER_POINT;
+
+    let mut columns = vec![default_w; col_count];
+    for (c, header) in headers.iter().enumerate() {
+        let mut max_chars = header.chars().count().max(8);
+        for row in rows.iter().take(50) {
+            if let Some(val) = row.get(c) {
+                let len = format_cell_value(val).chars().count();
+                if len > max_chars {
+                    max_chars = len;
+                }
+            }
+        }
+        let width_pt = (max_chars.min(42) as i64 * 7 + 16).max(64);
+        columns[c] = width_pt * EMU_PER_POINT;
+    }
+
+    let mut cells = Vec::with_capacity(headers.len() + rows.len() * headers.len().max(1));
+    for (c, h) in headers.iter().enumerate() {
+        cells.push(SheetCell {
+            row: 0,
+            column: c as u32,
+            value: CellValue::Text(h.clone()),
+            text: h.clone(),
+            kind: CellKind::Text,
+            formula: None,
+            style: 1,
+            phonetic: None,
+            runs: None,
+        });
+    }
+
+    for (r_idx, row) in rows.iter().enumerate() {
+        let row_num = (r_idx + 1) as u32;
+        for (c_idx, val) in row.iter().enumerate() {
+            if matches!(val, CellValue::Empty) {
+                continue;
+            }
+            cells.push(SheetCell {
+                row: row_num,
+                column: c_idx as u32,
+                value: val.clone(),
+                text: format_cell_value(val),
+                kind: CellKind::of(val),
+                formula: None,
+                style: 0,
+                phonetic: None,
+                runs: None,
+            });
+        }
+    }
+
+    Sheet {
+        columns,
+        rows: vec![default_h; row_count],
+        cells: Cells::from(cells),
+        styles: default_grid_styles(),
+        grid_lines: true,
+        headings: true,
+        show_ruler: true,
+        frozen: Some((0, 1)),
+        default_row: default_h,
+        default_column: default_w,
+        ..Sheet::default()
+    }
+}
+
+fn add_sheet_to_presentation(
+    presentation: &mut Presentation,
+    workbook_sheets: &mut Vec<WorkbookSheet>,
+    name: String,
+    sheet: Sheet,
+) {
+    let total_w: i64 = sheet.columns.iter().copied().sum();
+    let total_h: i64 = sheet.rows.iter().copied().sum();
+    let mut slide = Slide::new(presentation.new_slide_id());
+    slide.name = Some(name.clone());
+    slide.size = Some(EmuSize::new(1, 1));
+    let frame = EmuRect::new(0, 0, total_w.max(1), total_h.max(1));
+    let shape = Shape::new(
+        presentation.new_shape_id(),
+        frame,
+        ShapeKind::Sheet(Arc::new(sheet)),
+    );
+    let slide_id = slide.id;
+    slide.shapes.push(shape);
+    presentation.slides.push(slide);
+    workbook_sheets.push(WorkbookSheet {
+        name,
+        state: SheetState::Visible,
+        slide: Some(slide_id),
+        hidden: None,
+        other: false,
+    });
+}
+
+#[derive(Clone, Debug)]
+struct SqliteTableInfo {
+    columns: Vec<(String, String)>,
+    primary_keys: Vec<String>,
+}
+
+fn inspect_sqlite_table_info(path: &Path, table: &str) -> Result<SqliteTableInfo, String> {
+    let cols = sqlite_columns(path, table)?;
+    let mut columns = Vec::new();
+    let mut pk_cols: Vec<(i64, String)> = Vec::new();
+    for col in &cols {
+        let Some(name) = col.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let col_type = col
+            .get("declared_type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let pk_order = col
+            .get("primary_key_position")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        if pk_order > 0 {
+            pk_cols.push((pk_order, name.to_string()));
+        }
+        columns.push((name.to_string(), col_type));
+    }
+    pk_cols.sort_by_key(|(ord, _)| *ord);
+    let primary_keys = pk_cols.into_iter().map(|(_, n)| n).collect();
+    Ok(SqliteTableInfo { columns, primary_keys })
+}
+
+fn sqlite_table_has_rowid(path: &Path, table: &str) -> bool {
+    let sql = format!("SELECT rowid FROM {} LIMIT 0", quote_sqlite_ident(table));
+    sqlite_query(path, &sql, &[], 1, 64 * 1024).is_ok()
+}
+
+/// Phase A: Open a local `.sqlite`/`.sqlite3`/`.db`, `.mdb`/`.accdb`, or `.dbf` database
+/// as a multi-sheet `Presentation` (`Kind::Workbook`) with a `_Schema` summary sheet
+/// and one worksheet per table.
+pub fn db_to_workbook(
+    path: &Path,
+    max_rows_per_table: usize,
+) -> Result<(Presentation, DbWorkbookBinding), String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .ok_or_else(|| "Database file must have an extension".to_string())?;
+    let max_rows = if max_rows_per_table == 0 {
+        DEFAULT_MAX_ROWS_PER_TABLE
+    } else {
+        max_rows_per_table.min(HARD_MAX_ROWS_PER_TABLE)
+    };
+
+    let mut presentation = Presentation::empty(EmuSize::new(1, 1));
+    let mut workbook_sheets = Vec::new();
+    let mut used_names = HashSet::new();
+    used_names.insert("_schema".to_string());
+
+    let mut schema_rows: Vec<Vec<CellValue>> = Vec::new();
+    let mut table_sheets: Vec<(String, Sheet)> = Vec::new();
+    let mut bindings: Vec<DbTableBinding> = Vec::new();
+    let backend: DbBackend;
+
+    if is_sqlite_extension(ext) {
+        backend = DbBackend::Sqlite;
+        let tables = sqlite_tables(path)?;
+        for table in tables {
+            let info = inspect_sqlite_table_info(path, &table)?;
+            let uses_rowid = info.primary_keys.is_empty() && sqlite_table_has_rowid(path, &table);
+            let select_sql = if uses_rowid {
+                format!(
+                    "SELECT rowid AS \"_rowid_\", * FROM {} LIMIT {}",
+                    quote_sqlite_ident(&table),
+                    max_rows
+                )
+            } else {
+                format!("SELECT * FROM {} LIMIT {}", quote_sqlite_ident(&table), max_rows)
+            };
+            let queried = sqlite_query(path, &select_sql, &[], max_rows, SYNC_MAX_BYTES)?;
+            let cell_rows: Vec<Vec<CellValue>> = queried
+                .rows
+                .iter()
+                .map(|r| r.iter().map(json_to_cell_value).collect())
+                .collect();
+            let sheet_name = unique_sheet_name(&table, &mut used_names);
+            let sheet = build_sheet_from_grid(&queried.columns, &cell_rows);
+
+            let pk_label = if !info.primary_keys.is_empty() {
+                info.primary_keys.join(", ")
+            } else if uses_rowid {
+                "_rowid_".to_string()
+            } else {
+                "(none)".to_string()
+            };
+            let col_detail = info
+                .columns
+                .iter()
+                .map(|(n, t)| if t.is_empty() { n.clone() } else { format!("{n}: {t}") })
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            schema_rows.push(vec![
+                CellValue::Text(table.clone()),
+                CellValue::Text(sheet_name.clone()),
+                CellValue::Number(info.columns.len() as f64),
+                CellValue::Number(cell_rows.len() as f64),
+                CellValue::Text(pk_label),
+                CellValue::Text(col_detail),
+            ]);
+
+            bindings.push(DbTableBinding {
+                sheet_name: sheet_name.clone(),
+                table_name: table,
+                columns: queried.columns,
+                primary_keys: info.primary_keys,
+                uses_rowid,
+                row_count: cell_rows.len(),
+            });
+            table_sheets.push((sheet_name, sheet));
+        }
+    } else if is_jet_extension(path) {
+        backend = DbBackend::Jet;
+        let schema_json = jet_inspect_schema(path).ok();
+        let tables = jet_tables(path)?;
+        for table in tables {
+            let max_cells = max_rows.saturating_mul(128).max(10_000);
+            let qtable = read_jet_table_bounded(path, &table, &[], max_cells, 16 * 1024 * 1024)?;
+            let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
+            let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
+            let sheet_name = unique_sheet_name(&table, &mut used_names);
+            let sheet = build_sheet_from_grid(&headers, &rows);
+
+            let pk_label = schema_json
+                .as_ref()
+                .and_then(|s| s.get("tables"))
+                .and_then(|t| t.as_array())
+                .and_then(|arr| arr.iter().find(|entry| entry.get("name").and_then(|v| v.as_str()) == Some(&table)))
+                .and_then(|entry| entry.get("indexes"))
+                .and_then(|idxs| idxs.as_array())
+                .and_then(|idxs| idxs.iter().find(|i| i.get("primary_key").and_then(|v| v.as_bool()) == Some(true)))
+                .and_then(|pk| pk.get("columns"))
+                .and_then(|cols| cols.as_array())
+                .map(|cols| cols.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "(none)".to_string());
+
+            let col_detail = qtable
+                .columns
+                .iter()
+                .map(|c| format!("{}: {:?}", c.name, c.ty))
+                .collect::<Vec<_>>()
+                .join(", ");
+
+            schema_rows.push(vec![
+                CellValue::Text(table.clone()),
+                CellValue::Text(sheet_name.clone()),
+                CellValue::Number(headers.len() as f64),
+                CellValue::Number(rows.len() as f64),
+                CellValue::Text(pk_label),
+                CellValue::Text(col_detail),
+            ]);
+
+            bindings.push(DbTableBinding {
+                sheet_name: sheet_name.clone(),
+                table_name: table,
+                columns: headers,
+                primary_keys: Vec::new(),
+                uses_rowid: false,
+                row_count: rows.len(),
+            });
+            table_sheets.push((sheet_name, sheet));
+        }
+    } else if is_dbf_extension(path) {
+        backend = DbBackend::Dbf;
+        let schema = dbf_inspect_schema(path)?;
+        let table_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("dbf_table")
+            .to_string();
+        let mut headers: Vec<String> = Vec::new();
+        let mut rows: Vec<Vec<CellValue>> = Vec::new();
+        visit_dbf(path, &[], false, |cols, row_opt| {
+            if headers.is_empty() {
+                headers = cols.iter().map(|c| c.name.clone()).collect();
+            }
+            if let Some(row) = row_opt {
+                if rows.len() < max_rows {
+                    rows.push(row);
+                }
+            }
+            Ok(())
+        })?;
+        let sheet_name = unique_sheet_name(&table_name, &mut used_names);
+        let sheet = build_sheet_from_grid(&headers, &rows);
+        let col_detail = schema
+            .get("fields")
+            .and_then(|f| f.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| {
+                        let name = f.get("name").and_then(|v| v.as_str())?;
+                        let ty = f.get("field_type").and_then(|v| v.as_str()).unwrap_or("");
+                        Some(if ty.is_empty() { name.to_string() } else { format!("{name}: {ty}") })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_else(|| headers.join(", "));
+
+        schema_rows.push(vec![
+            CellValue::Text(table_name.clone()),
+            CellValue::Text(sheet_name.clone()),
+            CellValue::Number(headers.len() as f64),
+            CellValue::Number(rows.len() as f64),
+            CellValue::Text("(none)".to_string()),
+            CellValue::Text(col_detail),
+        ]);
+
+        bindings.push(DbTableBinding {
+            sheet_name: sheet_name.clone(),
+            table_name,
+            columns: headers,
+            primary_keys: Vec::new(),
+            uses_rowid: false,
+            row_count: rows.len(),
+        });
+        table_sheets.push((sheet_name, sheet));
+    } else {
+        return Err(format!("Unsupported database extension '.{ext}'"));
+    }
+
+    let schema_headers = vec![
+        "Table".to_string(),
+        "Sheet".to_string(),
+        "Columns".to_string(),
+        "Rows".to_string(),
+        "PrimaryKey".to_string(),
+        "ColumnDetail".to_string(),
+    ];
+    let schema_sheet = build_sheet_from_grid(&schema_headers, &schema_rows);
+    add_sheet_to_presentation(
+        &mut presentation,
+        &mut workbook_sheets,
+        "_Schema".to_string(),
+        schema_sheet,
+    );
+    for (name, sheet) in table_sheets {
+        add_sheet_to_presentation(&mut presentation, &mut workbook_sheets, name, sheet);
+    }
+
+    let workbook = Workbook {
+        sheets: workbook_sheets,
+        ..Default::default()
+    };
+    presentation.workbook = Some(Arc::new(workbook));
+
+    let binding = DbWorkbookBinding {
+        backend,
+        path: path.to_path_buf(),
+        tables: bindings,
+    };
+    Ok((presentation, binding))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum KeyAtom {
+    Null,
+    Int(i64),
+    FloatBits(u64),
+    Text(String),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug)]
+enum OwnedScalar {
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl OwnedScalar {
+    fn from_cell(val: &CellValue) -> Self {
+        match val {
+            CellValue::Empty => Self::Null,
+            CellValue::Number(n) => {
+                if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 {
+                    Self::Int(*n as i64)
+                } else {
+                    Self::Float(*n)
+                }
+            }
+            CellValue::Text(s) => Self::Text(s.clone()),
+            CellValue::Bool(b) => Self::Bool(*b),
+            CellValue::Error(e) => Self::Text(format!("{e:?}")),
+        }
+    }
+
+    fn from_json(val: &serde_json::Value) -> Self {
+        match val {
+            serde_json::Value::Null => Self::Null,
+            serde_json::Value::Bool(b) => Self::Bool(*b),
+            serde_json::Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Self::Int(i)
+                } else if let Some(f) = n.as_f64() {
+                    Self::Float(f)
+                } else {
+                    Self::Text(n.to_string())
+                }
+            }
+            serde_json::Value::String(s) => Self::Text(s.clone()),
+            other => Self::Text(other.to_string()),
+        }
+    }
+
+    fn to_key_atom(&self) -> KeyAtom {
+        match self {
+            Self::Null => KeyAtom::Null,
+            Self::Int(i) => KeyAtom::Int(*i),
+            Self::Float(f) => {
+                if f.fract() == 0.0 && *f >= i64::MIN as f64 && *f <= i64::MAX as f64 {
+                    KeyAtom::Int(*f as i64)
+                } else {
+                    KeyAtom::FloatBits(f.to_bits())
+                }
+            }
+            Self::Text(s) => KeyAtom::Text(s.clone()),
+            Self::Bool(b) => KeyAtom::Bool(*b),
+        }
+    }
+
+    fn as_sqlite_scalar(&self) -> Option<SqliteScalar<'_>> {
+        match self {
+            Self::Null => None,
+            Self::Int(i) => Some(SqliteScalar::Integer(*i)),
+            Self::Float(f) => Some(SqliteScalar::Real(*f)),
+            Self::Text(s) => Some(SqliteScalar::Text(s.as_str())),
+            Self::Bool(b) => Some(SqliteScalar::Integer(if *b { 1 } else { 0 })),
+        }
+    }
+
+    fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => (a - b).abs() < 1e-12,
+            (Self::Int(a), Self::Float(b)) | (Self::Float(b), Self::Int(a)) => ((*a as f64) - b).abs() < 1e-12,
+            (Self::Text(a), Self::Text(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Bool(a), Self::Int(b)) | (Self::Int(b), Self::Bool(a)) => (*a as i64) == *b,
+            _ => false,
+        }
+    }
+}
+
+fn sheet_grid_rows(sheet: &Sheet) -> (Vec<String>, Vec<Vec<CellValue>>) {
+    let mut row_map: BTreeMap<u32, BTreeMap<u32, CellValue>> = BTreeMap::new();
+    let mut max_col = 0u32;
+    for cell in sheet.cells.iter() {
+        if matches!(cell.value, CellValue::Empty) {
+            continue;
+        }
+        if cell.column > max_col {
+            max_col = cell.column;
+        }
+        row_map.entry(cell.row).or_default().insert(cell.column, cell.value.clone());
+    }
+
+    let Some(header_map) = row_map.get(&0) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut headers = Vec::new();
+    let header_max_col = header_map.keys().copied().max().unwrap_or(0);
+    let width = (header_max_col as usize + 1).max(max_col as usize + 1);
+    for c in 0..=header_max_col {
+        let name = header_map.get(&c).map(format_cell_value).unwrap_or_default();
+        headers.push(name);
+    }
+    while headers.last().is_some_and(|h| h.is_empty()) {
+        headers.pop();
+    }
+    let col_count = headers.len().min(width);
+    let mut data_rows = Vec::new();
+    for (&r, cols) in row_map.iter() {
+        if r == 0 {
+            continue;
+        }
+        let mut row = Vec::with_capacity(col_count);
+        let mut any_non_empty = false;
+        for c in 0..col_count {
+            let v = cols.get(&(c as u32)).cloned().unwrap_or(CellValue::Empty);
+            if !matches!(v, CellValue::Empty) {
+                any_non_empty = true;
+            }
+            row.push(v);
+        }
+        if any_non_empty {
+            data_rows.push(row);
+        }
+    }
+    (headers, data_rows)
+}
+
+fn find_sheet_by_name<'a>(presentation: &'a Presentation, target: &str) -> Option<(String, &'a Sheet)> {
+    let wb = presentation.workbook.as_ref()?;
+    for ws in &wb.sheets {
+        if ws.name.eq_ignore_ascii_case(target) {
+            if let Some(slide_id) = ws.slide {
+                if let Some(slide) = presentation.slides.iter().find(|s| s.id == slide_id) {
+                    for shape in &slide.shapes {
+                        if let ShapeKind::Sheet(sheet) = &shape.kind {
+                            return Some((ws.name.clone(), sheet.as_ref()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Phase B: Diff edited worksheet(s) in `presentation` against tables in `sqlite_path`
+/// and apply `DELETE` / `UPDATE` / `INSERT` atomically in a single SQLite transaction.
+pub fn sync_workbook_to_sqlite(
+    sqlite_path: &Path,
+    presentation: &Presentation,
+    table_filter: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let db_tables = sqlite_tables(sqlite_path)?;
+    let wb = presentation
+        .workbook
+        .as_ref()
+        .ok_or_else(|| "Presentation is not a workbook".to_string())?;
+
+    let mut targets: Vec<(String, String, &Sheet)> = Vec::new();
+    if let Some(filter) = table_filter {
+        let db_table = db_tables
+            .iter()
+            .find(|t| t.eq_ignore_ascii_case(filter))
+            .cloned()
+            .ok_or_else(|| format!("Table '{filter}' does not exist in SQLite database"))?;
+        let (sheet_name, sheet) = find_sheet_by_name(presentation, &db_table)
+            .or_else(|| find_sheet_by_name(presentation, filter))
+            .ok_or_else(|| format!("Worksheet for table '{filter}' not found in workbook"))?;
+        targets.push((sheet_name, db_table, sheet));
+    } else {
+        for ws in &wb.sheets {
+            if ws.name.eq_ignore_ascii_case("_Schema") || ws.other {
+                continue;
+            }
+            let Some(db_table) = db_tables.iter().find(|t| t.eq_ignore_ascii_case(&ws.name)).cloned() else {
+                continue;
+            };
+            if let Some(slide_id) = ws.slide {
+                if let Some(slide) = presentation.slides.iter().find(|s| s.id == slide_id) {
+                    if let Some(sheet) = slide.shapes.iter().find_map(|s| match &s.kind {
+                        ShapeKind::Sheet(sh) => Some(sh.as_ref()),
+                        _ => None,
+                    }) {
+                        targets.push((ws.name.clone(), db_table, sheet));
+                    }
+                }
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return Err("No matching database table worksheets found in workbook".to_string());
+    }
+
+    let mut total_inserted = 0usize;
+    let mut total_updated = 0usize;
+    let mut total_deleted = 0usize;
+    let mut table_reports = Vec::new();
+
+    // Collect all SQL statements + owned parameters across all target tables so the entire sync is atomic.
+    let mut all_stmts: Vec<(String, Vec<OwnedScalar>)> = Vec::new();
+
+    for (sheet_name, db_table, sheet) in targets {
+        let info = inspect_sqlite_table_info(sqlite_path, &db_table)?;
+        let (headers, sheet_rows) = sheet_grid_rows(sheet);
+        if headers.is_empty() {
+            return Err(format!("Worksheet '{sheet_name}' has no header row"));
+        }
+
+        let has_rowid_col = headers.iter().any(|h| h == "_rowid_");
+        let db_col_set: HashSet<&str> = info.columns.iter().map(|(n, _)| n.as_str()).collect();
+
+        let key_cols: Vec<String> = if !info.primary_keys.is_empty()
+            && info.primary_keys.iter().all(|pk| headers.iter().any(|h| h == pk))
+        {
+            info.primary_keys.clone()
+        } else if has_rowid_col && sqlite_table_has_rowid(sqlite_path, &db_table) {
+            vec!["_rowid_".to_string()]
+        } else {
+            return Err(format!(
+                "Table '{db_table}' has no matching primary key or '_rowid_' column in worksheet '{sheet_name}'"
+            ));
+        };
+
+        let key_indices: Vec<usize> = key_cols
+            .iter()
+            .map(|k| headers.iter().position(|h| h == k).unwrap())
+            .collect();
+
+        let data_cols: Vec<(usize, String)> = headers
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| *h != "_rowid_" && db_col_set.contains(h.as_str()))
+            .map(|(i, h)| (i, h.clone()))
+            .collect();
+
+        if data_cols.is_empty() {
+            return Err(format!("Worksheet '{sheet_name}' has no columns matching table '{db_table}'"));
+        }
+
+        let select_cols_sql: Vec<String> = headers
+            .iter()
+            .filter(|h| *h == "_rowid_" || db_col_set.contains(h.as_str()))
+            .map(|h| {
+                if h == "_rowid_" {
+                    "rowid AS \"_rowid_\"".to_string()
+                } else {
+                    quote_sqlite_ident(h)
+                }
+            })
+            .collect();
+        let active_headers: Vec<String> = headers
+            .iter()
+            .filter(|h| *h == "_rowid_" || db_col_set.contains(h.as_str()))
+            .cloned()
+            .collect();
+        let active_indices: Vec<usize> = active_headers
+            .iter()
+            .map(|ah| headers.iter().position(|h| h == ah).unwrap())
+            .collect();
+
+        let select_sql = format!(
+            "SELECT {} FROM {}",
+            select_cols_sql.join(", "),
+            quote_sqlite_ident(&db_table)
+        );
+        let existing = sqlite_query(sqlite_path, &select_sql, &[], SYNC_MAX_ROWS, SYNC_MAX_BYTES)?;
+
+        let active_key_indices: Vec<usize> = key_cols
+            .iter()
+            .map(|k| active_headers.iter().position(|h| h == k).unwrap())
+            .collect();
+
+        let mut existing_by_key: HashMap<Vec<KeyAtom>, Vec<OwnedScalar>> = HashMap::new();
+        for row in &existing.rows {
+            let scalars: Vec<OwnedScalar> = row.iter().map(OwnedScalar::from_json).collect();
+            let key: Vec<KeyAtom> = active_key_indices
+                .iter()
+                .map(|&idx| scalars[idx].to_key_atom())
+                .collect();
+            existing_by_key.insert(key, scalars);
+        }
+
+        let mut seen_keys: HashSet<Vec<KeyAtom>> = HashSet::new();
+        let mut inserted = 0usize;
+        let mut updated = 0usize;
+        let mut deleted = 0usize;
+        let mut unchanged = 0usize;
+
+        let where_clause = key_cols
+            .iter()
+            .map(|k| {
+                if k == "_rowid_" {
+                    "rowid = ?".to_string()
+                } else {
+                    format!("{} = ?", quote_sqlite_ident(k))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+
+        for row in &sheet_rows {
+            let sheet_scalars: Vec<OwnedScalar> = active_indices
+                .iter()
+                .map(|&idx| row.get(idx).map(OwnedScalar::from_cell).unwrap_or(OwnedScalar::Null))
+                .collect();
+            let key_scalars: Vec<OwnedScalar> = key_indices
+                .iter()
+                .map(|&idx| row.get(idx).map(OwnedScalar::from_cell).unwrap_or(OwnedScalar::Null))
+                .collect();
+            let key_atoms: Vec<KeyAtom> = key_scalars.iter().map(OwnedScalar::to_key_atom).collect();
+            let all_null_key = key_atoms.iter().all(|k| matches!(k, KeyAtom::Null));
+
+            if !all_null_key && let Some(existing_row) = existing_by_key.get(&key_atoms) {
+                seen_keys.insert(key_atoms);
+                let mut set_clauses = Vec::new();
+                let mut params = Vec::new();
+                for (pos, col_name) in active_headers.iter().enumerate() {
+                    if col_name == "_rowid_" || key_cols.iter().any(|k| k == col_name) {
+                        continue;
+                    }
+                    if !sheet_scalars[pos].same_value(&existing_row[pos]) {
+                        set_clauses.push(format!("{} = ?", quote_sqlite_ident(col_name)));
+                        params.push(sheet_scalars[pos].clone());
+                    }
+                }
+                if set_clauses.is_empty() {
+                    unchanged += 1;
+                } else {
+                    for ks in key_scalars {
+                        params.push(ks);
+                    }
+                    let sql = format!(
+                        "UPDATE {} SET {} WHERE {}",
+                        quote_sqlite_ident(&db_table),
+                        set_clauses.join(", "),
+                        where_clause
+                    );
+                    all_stmts.push((sql, params));
+                    updated += 1;
+                }
+            } else {
+                let mut insert_cols = Vec::new();
+                let mut placeholders = Vec::new();
+                let mut params = Vec::new();
+                for (pos, col_name) in active_headers.iter().enumerate() {
+                    if col_name == "_rowid_" && matches!(sheet_scalars[pos], OwnedScalar::Null) {
+                        continue;
+                    }
+                    if col_name == "_rowid_" {
+                        insert_cols.push("rowid".to_string());
+                    } else {
+                        insert_cols.push(quote_sqlite_ident(col_name));
+                    }
+                    placeholders.push("?".to_string());
+                    params.push(sheet_scalars[pos].clone());
+                }
+                let sql = format!(
+                    "INSERT INTO {} ({}) VALUES ({})",
+                    quote_sqlite_ident(&db_table),
+                    insert_cols.join(", "),
+                    placeholders.join(", ")
+                );
+                all_stmts.push((sql, params));
+                inserted += 1;
+            }
+        }
+
+        for (key_atoms, existing_row) in &existing_by_key {
+            if !seen_keys.contains(key_atoms) {
+                let mut params = Vec::new();
+                for &idx in &active_key_indices {
+                    params.push(existing_row[idx].clone());
+                }
+                let sql = format!(
+                    "DELETE FROM {} WHERE {}",
+                    quote_sqlite_ident(&db_table),
+                    where_clause
+                );
+                all_stmts.push((sql, params));
+                deleted += 1;
+            }
+        }
+
+        total_inserted += inserted;
+        total_updated += updated;
+        total_deleted += deleted;
+        table_reports.push(json!({
+            "table": db_table,
+            "sheet": sheet_name,
+            "inserted": inserted,
+            "updated": updated,
+            "deleted": deleted,
+            "unchanged": unchanged,
+        }));
+    }
+
+    if !all_stmts.is_empty() {
+        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = all_stmts
+            .iter()
+            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
+            .collect();
+        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = all_stmts
+            .iter()
+            .zip(param_vecs.iter())
+            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
+            .collect();
+        sqlite_execute(sqlite_path, &stmt_refs, true)?;
+    }
+
+    Ok(json!({
+        "sqlite_path": sqlite_path.display().to_string(),
+        "tables": table_reports,
+        "total_inserted": total_inserted,
+        "total_updated": total_updated,
+        "total_deleted": total_deleted,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(stem: &str, ext: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!("ibis_db_wb_{stem}_{nanos}.{ext}"))
+    }
+
+    fn set_sheet_cell(sheet: &mut Sheet, row: u32, col: u32, val: CellValue) {
+        if let Some(cell) = sheet.cells.iter_mut().find(|c| c.row == row && c.column == col) {
+            cell.value = val.clone();
+            cell.text = format_cell_value(&val);
+            cell.kind = CellKind::of(&val);
+        } else {
+            sheet.cells.push(SheetCell {
+                row,
+                column: col,
+                text: format_cell_value(&val),
+                kind: CellKind::of(&val),
+                value: val,
+                formula: None,
+                style: 0,
+                phonetic: None,
+                runs: None,
+            });
+        }
+    }
+
+    #[test]
+    fn db_to_workbook_sqlite_and_sync_roundtrip() {
+        let db_path = temp_path("roundtrip", "sqlite");
+        let _ = std::fs::remove_file(&db_path);
+
+        sqlite_execute(
+            &db_path,
+            &[
+                ("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, score REAL)", &[]),
+                ("INSERT INTO users (id, name, score) VALUES (1, 'Alice', 9.5)", &[]),
+                ("INSERT INTO users (id, name, score) VALUES (2, 'Bob', 7.0)", &[]),
+                ("INSERT INTO users (id, name, score) VALUES (3, 'Charlie', 8.25)", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (mut pres, binding) = db_to_workbook(&db_path, 100).unwrap();
+        assert_eq!(binding.backend, DbBackend::Sqlite);
+        assert_eq!(binding.tables.len(), 1);
+        assert_eq!(binding.tables[0].table_name, "users");
+        assert_eq!(binding.tables[0].primary_keys, vec!["id".to_string()]);
+        assert_eq!(pres.slides.len(), 2); // _Schema + users
+
+        // Edit users sheet: update Bob's score, delete Charlie (row 3), insert Dave (row 4)
+        let users_slide = pres.slides[1].clone();
+        let users_sheet_arc = users_slide
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                ShapeKind::Sheet(sh) => Some(sh.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let mut sheet = (*users_sheet_arc).clone();
+
+        // Update Bob (row 2, col 2 -> 9.75)
+        set_sheet_cell(&mut sheet, 2, 2, CellValue::Number(9.75));
+        // Delete Charlie (row 3)
+        sheet.cells.retain(|c| c.row != 3);
+        // Insert Dave (row 4)
+        set_sheet_cell(&mut sheet, 4, 0, CellValue::Number(4.0));
+        set_sheet_cell(&mut sheet, 4, 1, CellValue::Text("Dave".to_string()));
+        set_sheet_cell(&mut sheet, 4, 2, CellValue::Number(10.0));
+
+        // Put modified sheet back into presentation
+        for shape in &mut pres.slides[1].shapes {
+            if let ShapeKind::Sheet(sh) = &mut shape.kind {
+                *sh = Arc::new(sheet.clone());
+            }
+        }
+
+        let summary = sync_workbook_to_sqlite(&db_path, &pres, Some("users")).unwrap();
+        assert_eq!(summary["total_inserted"], 1);
+        assert_eq!(summary["total_updated"], 1);
+        assert_eq!(summary["total_deleted"], 1);
+
+        let rows = sqlite_query(&db_path, "SELECT id, name, score FROM users ORDER BY id", &[], 100, 1024 * 1024).unwrap();
+        assert_eq!(rows.rows.len(), 3);
+        assert_eq!(rows.rows[0][1], json!("Alice"));
+        assert_eq!(rows.rows[1][1], json!("Bob"));
+        assert_eq!(rows.rows[1][2], json!(9.75));
+        assert_eq!(rows.rows[2][0], json!(4));
+        assert_eq!(rows.rows[2][1], json!("Dave"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn db_to_workbook_keyless_sqlite_rowid_roundtrip() {
+        let db_path = temp_path("keyless", "sqlite");
+        let _ = std::fs::remove_file(&db_path);
+
+        sqlite_execute(
+            &db_path,
+            &[
+                ("CREATE TABLE notes (title TEXT, body TEXT)", &[]),
+                ("INSERT INTO notes (title, body) VALUES ('First', 'hello')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let (mut pres, binding) = db_to_workbook(&db_path, 100).unwrap();
+        assert!(binding.tables[0].uses_rowid);
+        assert_eq!(binding.tables[0].columns[0], "_rowid_");
+
+        let mut sheet = (*pres.slides[1]
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                ShapeKind::Sheet(sh) => Some(sh.clone()),
+                _ => None,
+            })
+            .unwrap())
+        .clone();
+
+        // Update body of row 1 (col 2)
+        set_sheet_cell(&mut sheet, 1, 2, CellValue::Text("updated".to_string()));
+        for shape in &mut pres.slides[1].shapes {
+            if let ShapeKind::Sheet(sh) = &mut shape.kind {
+                *sh = Arc::new(sheet.clone());
+            }
+        }
+
+        let summary = sync_workbook_to_sqlite(&db_path, &pres, None).unwrap();
+        assert_eq!(summary["total_updated"], 1);
+
+        let rows = sqlite_query(&db_path, "SELECT title, body FROM notes", &[], 100, 1024 * 1024).unwrap();
+        assert_eq!(rows.rows[0][1], json!("updated"));
+
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    #[test]
+    fn db_to_workbook_dbf_opens_schema_and_data() {
+        let dbf_path = temp_path("sample", "dbf");
+        let _ = std::fs::remove_file(&dbf_path);
+
+        // Minimal valid dBase III file: 1 field ("NAME", C, 10), 1 record ("Alice     ")
+        let mut dbf = vec![0u8; 32 + 32 + 1 + 11 + 1];
+        dbf[0] = 0x03; // dBase III
+        dbf[1] = 26;
+        dbf[2] = 11;
+        dbf[3] = 28;
+        dbf[4..8].copy_from_slice(&1u32.to_le_bytes()); // 1 record
+        dbf[8..10].copy_from_slice(&65u16.to_le_bytes()); // header length = 32 + 32 + 1 = 65
+        dbf[10..12].copy_from_slice(&11u16.to_le_bytes()); // record length = 1 + 10 = 11
+        // Field descriptor at offset 32
+        dbf[32..36].copy_from_slice(b"NAME");
+        dbf[32 + 11] = b'C';
+        dbf[32 + 16] = 10;
+        dbf[64] = 0x0D; // header terminator
+        // Record 0 at offset 65
+        dbf[65] = b' '; // active record
+        dbf[66..76].copy_from_slice(b"Alice     ");
+        dbf[76] = 0x1A; // EOF
+        std::fs::write(&dbf_path, &dbf).unwrap();
+
+        let (pres, binding) = db_to_workbook(&dbf_path, 100).unwrap();
+        assert_eq!(binding.backend, DbBackend::Dbf);
+        assert_eq!(binding.tables.len(), 1);
+        assert_eq!(binding.tables[0].row_count, 1);
+        assert_eq!(pres.slides.len(), 2);
+
+        let _ = std::fs::remove_file(&dbf_path);
+    }
+}
