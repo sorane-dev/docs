@@ -234,7 +234,11 @@ impl SlideEditor {
     }
 
     pub(crate) fn doc_accepts_text_input(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.is_markdown_source_only() || self.is_markdown_source_focused(window, cx) {
+        if self.is_read_only()
+            || self.is_viewing_mode()
+            || self.is_markdown_source_only()
+            || self.is_markdown_source_focused(window, cx)
+        {
             return false;
         }
         self.doc_state().is_some_and(|s| s.box_edit.is_some() || s.caret.is_some())

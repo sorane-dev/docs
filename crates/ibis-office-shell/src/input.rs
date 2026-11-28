@@ -112,6 +112,6 @@ impl SlideEditor {
     /// (iOS `gpui-ios` `tick`, Android `platform.rs`: it shows the soft keyboard when this is true and hides it when not). For the scenarios of
     /// `tasks/doc/test-design/K-kbd-close.md` too.
     pub fn accepts_text_now(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        !self.keyboard_closed && !self.dialog_is_modal() && with_format!(self, wants_text_input(self, window, cx))
+        !self.keyboard_closed && !self.dialog_is_modal() && !self.phone_view_only() && with_format!(self, wants_text_input(self, window, cx))
     }
 }
