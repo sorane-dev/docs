@@ -1290,6 +1290,11 @@ fn glyph_characters(data: &[u8], index: u32) -> HashMap<u32, String> {
         }
     };
     for (code, glyph) in font.charmap().mappings() {
+        // Control codes (such as U+0000 mapped to the space glyph in Yu Mincho)
+        // must never be emitted into ToUnicode CMaps ahead of printable text.
+        if code < 0x20 || (0x7F..=0x9F).contains(&code) {
+            continue;
+        }
         let Some(c) = char::from_u32(code) else { continue };
         let candidate = (penalty(code), c);
         out.entry(glyph.to_u32())
@@ -1479,6 +1484,62 @@ mod tests {
         let characters = glyph_characters(&sfnt, 0);
         assert_eq!(characters.get(&1).map(String::as_str), Some("\u{3404}"));
         assert_eq!(characters.get(&2).map(String::as_str), Some("\u{3404}\u{E0101}"));
+    }
+
+    #[test]
+    fn control_characters_in_cmap_do_not_shadow_space() {
+        // Minimal SFNT with `cmap` format 12 mapping U+0000 -> glyph 1 and U+0020 -> glyph 1.
+        let mut f12 = Vec::new();
+        f12.extend_from_slice(&12u16.to_be_bytes());
+        f12.extend_from_slice(&0u16.to_be_bytes());
+        f12.extend_from_slice(&40u32.to_be_bytes()); // length: 16 + 2 * 12
+        f12.extend_from_slice(&0u32.to_be_bytes()); // language
+        f12.extend_from_slice(&2u32.to_be_bytes()); // numGroups
+        for code in [0x0000u32, 0x0020u32] {
+            f12.extend_from_slice(&code.to_be_bytes());
+            f12.extend_from_slice(&code.to_be_bytes());
+            f12.extend_from_slice(&1u32.to_be_bytes());
+        }
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes()); // version
+        cmap.extend_from_slice(&1u16.to_be_bytes()); // numTables
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&10u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&f12);
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x00010000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+
+        let mut maxp = Vec::new();
+        maxp.extend_from_slice(&0x00005000u32.to_be_bytes());
+        maxp.extend_from_slice(&2u16.to_be_bytes());
+
+        let mut sfnt = Vec::new();
+        sfnt.extend_from_slice(&0x00010000u32.to_be_bytes());
+        sfnt.extend_from_slice(&3u16.to_be_bytes());
+        sfnt.extend_from_slice(&32u16.to_be_bytes());
+        sfnt.extend_from_slice(&1u16.to_be_bytes());
+        sfnt.extend_from_slice(&16u16.to_be_bytes());
+        let mut offset = 12 + 3 * 16;
+        for (tag, table) in [(b"cmap", &cmap), (b"head", &head), (b"maxp", &maxp)] {
+            sfnt.extend_from_slice(tag);
+            sfnt.extend_from_slice(&0u32.to_be_bytes());
+            sfnt.extend_from_slice(&(offset as u32).to_be_bytes());
+            sfnt.extend_from_slice(&(table.len() as u32).to_be_bytes());
+            offset += (table.len() + 3) & !3;
+        }
+        for table in [&cmap, &head, &maxp] {
+            sfnt.extend_from_slice(table);
+            while sfnt.len() % 4 != 0 {
+                sfnt.push(0);
+            }
+        }
+
+        let characters = glyph_characters(&sfnt, 0);
+        assert_eq!(characters.get(&1).map(String::as_str), Some(" "));
     }
 
     /// GitHub issue #158: a glyph an IVS reaches (IPAmj Mincho's 葛 + U+E0100 and the like) is copied as the base and the selector. Reads the font the
