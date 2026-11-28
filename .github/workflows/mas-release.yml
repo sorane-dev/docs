@@ -64,6 +64,9 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
 
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH"
+
           echo "$MAS_APP_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/mas-app.p12"
           security import "$RUNNER_TEMP/mas-app.p12" -k "$KEYCHAIN_PATH" -P "$MAS_APP_CERT_PASSWORD" -T /usr/bin/codesign
           echo "$MAS_INSTALLER_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/mas-installer.p12"
@@ -72,7 +75,11 @@ jobs:
 
           APP_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -n 's/.*"\(Apple Distribution:.*\|3rd Party Mac Developer Application:.*\)"/\1/p' | head -n 1)
           INST_ID=$(security find-identity -v "$KEYCHAIN_PATH" | sed -n 's/.*"\(Mac Installer Distribution:.*\|3rd Party Mac Developer Installer:.*\)"/\1/p' | head -n 1)
-          [[ -n "$APP_ID" && -n "$INST_ID" ]] || { echo "Required MAS identities not found in keychain" >&2; exit 1; }
+          if [[ -z "$APP_ID" || -z "$INST_ID" ]]; then
+            security find-identity "$KEYCHAIN_PATH" >&2 || true
+            echo "Required MAS identities not found in keychain" >&2
+            exit 1
+          fi
 
           if [[ -n "$MAS_PROVISIONING_PROFILE_BASE64" ]]; then
             echo "$MAS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/Docs.provisionprofile"
