@@ -11,6 +11,7 @@
 pub mod table;
 
 mod contact_match;
+pub use contact_match::{is_valid_phone_text, normalize_postal_text};
 mod database;
 pub(crate) mod date;
 mod dist;
@@ -20,6 +21,7 @@ mod field_match;
 mod financial;
 mod groupby;
 mod identifier_match;
+pub use identifier_match::{is_valid_email_text, normalize_corporate_number_text};
 mod info;
 mod json;
 mod kana_match;

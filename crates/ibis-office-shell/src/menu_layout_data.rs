@@ -983,6 +983,7 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Cmd("xlsx.date-review.title"),
         LayoutItem::Cmd("xlsx.variant-review.title"),
         LayoutItem::Cmd("xlsx.machine-readability-check"),
+        LayoutItem::Cmd("xlsx.data-cleanse.title"),
         LayoutItem::Cmd("review.pii-check"),
         LayoutItem::Cmd("review.compatibility-check"),
         LayoutItem::Sep,

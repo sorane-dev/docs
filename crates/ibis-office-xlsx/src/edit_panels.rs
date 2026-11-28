@@ -60,6 +60,7 @@ pub struct EditPanels {
     pub(crate) word_count: Option<super::word_count::WordCountPanel>,
     pub(crate) date_review: Option<super::date_review::DateReviewPanel>,
     pub(crate) variant_review: Option<super::variant_review::VariantReviewPanel>,
+    pub(crate) data_cleanse: Option<super::data_cleanse_panel::DataCleansePanel>,
     /// ツール > 辞書 / 校閲 > 類義語辞典.
     pub(crate) thesaurus: Option<super::thesaurus_panel::SheetThesaurusPanel>,
     /// 編集 > 条件を選択してジャンプ.
@@ -203,6 +204,7 @@ impl EditPanels {
         self.word_count = None;
         self.date_review = None;
         self.variant_review = None;
+        self.data_cleanse = None;
         self.thesaurus = None;
         self.data_table = None;
         self.pivot = None;
@@ -332,6 +334,7 @@ impl crate::shell::editor::SlideEditor {
             .or_else(|| self.sheet_alt_text_panel(cx).map(|panel|panel.modal_named("sheet_alt_text_panel")))
             .or_else(|| self.xlsx_accessibility_panel(cx))
             .or_else(|| self.machine_readability_panel(cx))
+            .or_else(|| self.sheet_data_cleanse_panel(cx))
             .or_else(|| self.xlsx_compatibility_panel(cx).map(|panel| panel.modal_named("xlsx_compatibility_panel")))
             .or_else(|| self.xlsx_selection_pane_panel(cx))
             .or_else(|| self.sheet_frame_panel(cx))

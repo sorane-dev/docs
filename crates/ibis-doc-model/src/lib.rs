@@ -23,6 +23,7 @@ pub mod command;
 pub mod compare;
 pub mod connector;
 pub mod cover;
+pub mod data_cleanse;
 pub mod date_field;
 pub mod japanese_date_review;
 pub mod eq_field;
