@@ -143,6 +143,18 @@ pub fn show(language: Language) {
     set_language(language);
 }
 
+fn resolve_text(raw: &'static str) -> SharedString {
+    let localized = localize_keys(raw, cfg!(target_os = "macos"));
+    if localized.contains("{brand}") {
+        SharedString::from(localized.replace("{brand}", crate::brand::PRODUCT_NAME))
+    } else {
+        match localized {
+            std::borrow::Cow::Borrowed(_) => SharedString::new_static(raw),
+            std::borrow::Cow::Owned(own) => SharedString::from(own),
+        }
+    }
+}
+
 /// The text of `key` in the language shown.
 pub fn text(key: &str) -> SharedString {
     let (ja, en) = tables();
@@ -153,10 +165,7 @@ pub fn text(key: &str) -> SharedString {
     #[cfg(feature = "scenarios")]
     log::record(language() == Language::English, key, found.copied());
     match found {
-        Some(text) => match localize_keys(text, cfg!(target_os = "macos")) {
-            std::borrow::Cow::Borrowed(_) => SharedString::new_static(text),
-            std::borrow::Cow::Owned(own) => SharedString::from(own),
-        },
+        Some(text) => resolve_text(text),
         None => SharedString::from(key.to_string()),
     }
 }
@@ -169,7 +178,7 @@ pub fn lookup_words(key: &str) -> Option<SharedString> {
         Language::English => en.get(key).or_else(|| ja.get(key)),
         Language::Japanese => ja.get(key),
     }?;
-    Some(SharedString::from(localize_keys(found, cfg!(target_os = "macos")).into_owned()))
+    Some(resolve_text(found))
 }
 
 /// The id whose Japanese words are `words` exactly (the first by id), for a table that must keep ids and not words (`toolbar_defaults.rs`).

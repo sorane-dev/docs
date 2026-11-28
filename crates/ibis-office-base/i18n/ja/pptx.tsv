@@ -1636,7 +1636,7 @@ pptx.chrome.bubble-size-scale	バブルの大きさ（倍率）
 pptx.chrome.smooth-lines	平滑線
 pptx.clips.cannot-played-here	この環境では再生できません
 pptx.clips.file-cannot-inserted	このファイルは挿入できません
-pptx.clips.web-format-unsupported	対応していないファイル形式です。デスクトップ版ibisOfficeを利用ください。
+pptx.clips.web-format-unsupported	対応していないファイル形式です。デスクトップ版 {brand} を利用ください。
 pptx.clips.web-playback-failed	ブラウザーが再生できませんでした（{reason}）
 pptx.misc.play	再生
 pptx.slideshow.swap-displays	画面の入れ替え

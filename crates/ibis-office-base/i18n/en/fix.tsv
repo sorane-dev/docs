@@ -466,16 +466,16 @@ fix.font-name.ms-gothic	MS Gothic
 fix.font-name.biz-udp-mincho	BIZ UDPMincho
 fix.font-name.biz-udp-gothic	BIZ UDPGothic
 help.update-log	Show Update Log
-fix.update.found	A new version of ibisOffice is available. Do you want to update?
-fix.update.found.detail	Version {version} (you have {current}). ibisOffice will quit and open again to update.
+fix.update.found	A new version of {brand} is available. Do you want to update?
+fix.update.found.detail	Version {version} (you have {current}). {brand} will quit and open again to update.
 fix.update.yes	Yes
 fix.update.open-site	Open the download page
 fix.update.no	No
-fix.update.failed	ibisOffice could not be updated.
+fix.update.failed	{brand} could not be updated.
 fix.update.failed.detail	Please download and install it again from the download page: {url}
-fix.update.translocated.detail	Move ibisOffice.app to the Applications folder and open it again, and it can update itself automatically.
+fix.update.translocated.detail	Move {brand}.app to the Applications folder and open it again, and it can update itself automatically.
 fix.update.setting	Check for updates at startup
-fix.update.setting.note	If there is a newer version, ibisOffice downloads it and asks whether to update.
+fix.update.setting.note	If there is a newer version, {brand} downloads it and asks whether to update.
 fix.update.log-path	Update log: {log}
 fix.formula-bar.expand	Expand Formula Bar
 fix.formula-bar.collapse	Collapse Formula Bar
@@ -487,7 +487,7 @@ fix.move.ok	OK
 fix.menu.search-placeholder	Search
 fix.menu.not-found	Not found
 help.check-update	Check for Updates
-fix.update.latest	ibisOffice is up to date.
+fix.update.latest	{brand} is up to date.
 fix.update.latest.detail	You have version {current}.
 fix.update.check-failed	Could not check for updates.
 fix.update.check-failed.detail	Make sure you are connected to the internet and try again.
@@ -551,7 +551,7 @@ access.tools.spelling	s
 access.tools.word-count	w
 access.tools.dictionary	d
 access.tools.accessibility	a
-fix.update.user-files	This folder holds {count} file(s) that are not part of ibisOffice. The update will not delete them. To be safe, we recommend moving them to another folder.
+fix.update.user-files	This folder holds {count} file(s) that are not part of {brand}. The update will not delete them. To be safe, we recommend moving them to another folder.
 fix.update.manual	A new version {version} is available.
 fix.update.flatpak.detail	From the download page, get the .flatpak for your system (x86_64 or aarch64) and install it again with this command: {command}
 fix.update.source.detail	Update the source and build it again. Download page: {url}
