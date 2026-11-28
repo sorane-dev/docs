@@ -461,6 +461,47 @@ impl SlideEditor {
         let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
         #[cfg(not(target_family = "wasm"))]
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
+            && ibis_formats::mdbx::is_mdbx_extension(ext)
+        {
+            let access_src = if !saving_original {
+                self.path
+                    .as_deref()
+                    .filter(|p| ibis_doc_model::query::is_jet_extension(p))
+            } else {
+                None
+            };
+            let report = ibis_formats::mdbx::save_workbook_to_mdbx(
+                &path,
+                &self.presentation_for_save(),
+                access_src,
+            )?;
+            let note = if let Some(sync) = report.get("sync") {
+                let ins = sync.get("total_inserted").and_then(|v| v.as_u64()).unwrap_or(0);
+                let upd = sync.get("total_updated").and_then(|v| v.as_u64()).unwrap_or(0);
+                let del = sync.get("total_deleted").and_then(|v| v.as_u64()).unwrap_or(0);
+                format!(".mdbx に保存しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
+            } else {
+                ".mdbx パッケージとして保存しました".to_string()
+            };
+            self.save_note = Some(note.into());
+            let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
+            if self.manages_window_title() {
+                window.set_window_title(&format!("{name} - Docs"));
+            }
+            self.file_name = Some(name);
+            self.recent_files = crate::recent_files::add(&path);
+            self.set_file_path(Some(path.clone()));
+            let disk_bytes = std::fs::read(&path).unwrap_or_default();
+            self.watch.known = crate::file_watch::DiskStamp::after_write(&path, &disk_bytes);
+            self.watch.asked = None;
+            self.document.mark_clean();
+            self.cleanup_active_autorecover_file();
+            self.is_recovered = false;
+            self.is_repaired = false;
+            return Ok(());
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && ibis_doc_model::query::is_sqlite_extension(ext)
         {
             if saving_original {
