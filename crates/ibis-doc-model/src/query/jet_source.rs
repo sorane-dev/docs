@@ -2514,6 +2514,19 @@ mod tests {
         .unwrap();
         assert_eq!(q.rows, vec![vec![json!("A01"), json!(1500)]]);
 
+        let (mut workbook, _) = crate::query::db_to_workbook(&mdb_path, 1).unwrap();
+        let saved = dir.path().join("workbook.sqlite");
+        crate::query::save_access_workbook_as_sqlite(&mdb_path, &saved, &workbook).unwrap();
+        let rows = sqlite_query(&saved, "SELECT id FROM orders ORDER BY id", &[], 10, 65536).unwrap();
+        assert_eq!(rows.rows, vec![vec![json!(1)], vec![json!(2)]]);
+
+        workbook.workbook = None;
+        let failed = dir.path().join("failed.sqlite");
+        assert!(crate::query::save_access_workbook_as_sqlite(&mdb_path, &failed, &workbook).is_err());
+        assert!(!failed.exists());
+        assert!(crate::query::save_access_workbook_as_sqlite(&mdb_path, &saved, &workbook).is_err());
+        assert_eq!(sqlite_query(&saved, "SELECT id FROM orders ORDER BY id", &[], 10, 65536).unwrap().rows, rows.rows);
+
         let verified = jet_verify_sqlite(&mdb_path, &sqlite_out).unwrap();
         assert_eq!(verified["ok"], true, "verified={verified:#}");
         assert_eq!(verified["tables"][0]["match"], true);
