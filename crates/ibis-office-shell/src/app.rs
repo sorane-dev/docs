@@ -111,7 +111,7 @@ pub fn set_app_menus(cx: &mut App) {
 
 pub(crate) fn application_menu() -> Menu {
     use crate::i18n::text;
-    Menu::new("Docs").items([
+    Menu::new(ibis_office_base::brand::PRODUCT_NAME).items([
         MenuItem::action(text("help.about"), OpenAbout),
         MenuItem::separator(),
         MenuItem::action(text("app.settings"), OpenSettings),

@@ -47,7 +47,7 @@ tools.settings	設定…
 help.search	メニューを検索
 help.help	ヘルプ
 help.shortcuts	キーボード ショートカット
-help.about	Docs について
+help.about	{brand} について
 help.source-code	ソースコード (AGPL)…
 file.new.document	ドキュメント
 file.new.markdown	Markdown
@@ -144,7 +144,7 @@ settings.xml-views.note	このフォルダーに .view.json を追加し、XML�
 settings.xml-views.open	表示定義フォルダーを開く
 settings.xml-views.unavailable	アプリのデータフォルダーが見つかりません。
 settings.xml-views.failure	表示定義フォルダーを開けませんでした（{error}）
-app.quit	Docs を終了
+app.quit	{brand} を終了
 app.file.new	新規ドキュメント
 app.file.open	ファイルを開く…
 app.file.save	保存
@@ -203,7 +203,7 @@ start.recent	最近開いたファイル
 start.recent-none	最近開いたファイルはありません
 start.recent.clear	履歴を消去
 start.request	協力のお願い
-start.request-body	Docs は無料のオフィス スイートです。Word・Excel・PowerPoint のファイルを、描画のレイアウトの精度とファイルの構造の互換性の両方で、完全に正確に扱えることを目標にしています。
+start.request-body	{brand} は無料のオフィス スイートです。Word・Excel・PowerPoint のファイルを、描画のレイアウトの精度とファイルの構造の互換性の両方で、完全に正確に扱えることを目標にしています。
 start.request-report	不具合やご要望がありましたら、{link} で報告していただけると幸いです。
 start.request-link	GitHub Issues
 _shell.top	上
@@ -596,7 +596,7 @@ _shell.accessibility	ユーザー補助
 _shell.settings	設定…
 _shell.search-menus-2	メニューを検索
 _shell.keyboard-shortcuts	キーボード ショートカット
-_shell.about-ibisoffice	Docs について
+_shell.about-ibisoffice	{brand} について
 _shell.document	ドキュメント
 _shell.spreadsheet	スプレッドシート
 _shell.presentation	プレゼンテーション
@@ -722,7 +722,7 @@ _shell.paste-special	形式を選択して貼り付け
 _shell.general	一般
 _shell.use-system-setting	OS の設定に従う
 _shell.the-language-of-the-menus-toolbars-and-panes-it	メニュー・ツールバー・パネルの文字の言語。変えるとすぐに切り替わります。
-_shell.quit-ibisoffice	Docs を終了
+_shell.quit-ibisoffice	{brand} を終了
 _shell.new-document	新規ドキュメント
 _shell.legend	凡例
 _shell.chart-styles	グラフのスタイル
@@ -835,7 +835,7 @@ autocorrect.auto-lists	* や 1. で始まる段落を箇条書き・段落番号
 autocorrect.auto-borders	--- や === だけの段落を Enter で罫線にする
 _shell.hide-notes-pane	ノートを非表示
 _shell.show-notes-pane	ノートを表示
-shell.linux-desktop.ask	Docs をアプリの一覧に登録しますか？
+shell.linux-desktop.ask	{brand} をアプリの一覧に登録しますか？
 shell.linux-desktop.ask.detail	アプリの一覧から起動できるようになり、Word・Excel・PowerPoint の文書の「別のアプリで開く」にも出ます。登録しないと、Dock（タスクバー）にアイコンが出ないことがあります。登録は自分のホーム フォルダーにだけ書き、あとでヘルプ メニューの「アプリの一覧に登録」からやり直せます。
 shell.linux-desktop.yes	登録する
 shell.linux-desktop.no	登録しない
@@ -972,7 +972,7 @@ shell.comments.save-hint-other	Ctrl+Enterで保存
 shell.menu-search.history	履歴
 shell.menu-search.commands	コマンド
 file.modify-locked-no-overwrite	書き込みパスワードが必要なため、このファイルには上書きできません。名前を付けて保存してください
-start.update	ibisOffice を更新する
+start.update	{brand} を更新する
 jtd.read-only-notice	一太郎文書（読み取り専用）
 jtd.gallery-heading	検出した埋め込み画像の一部（元のページ・位置・大きさ・順序は再現していません。画像の表示も近似です）
 jtd.gallery-item	埋め込み項目 {index}
@@ -1264,7 +1264,7 @@ shell.cmyk.profile.found	このパソコンで CMYK のプロファイルが {co
 shell.cmyk.profile.none-found	このパソコンに CMYK のプロファイルは見つかりませんでした（探した場所：{places}）。ファイルを選んでください。
 shell.cmyk.profile.web-note	ブラウザーではパソコン内のプロファイルを探せません。選んだファイルは、このブラウザーに保存されます。
 shell.action.cancel	キャンセル
-shell.ibis-ext.title	ibisOffice の機能
+shell.ibis-ext.title	{brand} の機能
 shell.ibis-ext.message	この機能は Microsoft Office にない機能です。有効にしますか？
 view.print-colors	印刷の色で表示
 shell.print.cmyk-heading	色（CMYK）
@@ -1656,7 +1656,7 @@ file.new-presentation	新しいプレゼンテーション
 file.close-window	ウィンドウを閉じる
 window.minimize	しまう
 app.services	サービス
-app.hide	ibisOffice を隠す
+app.hide	{brand} を隠す
 file.copy-download	コピーの保存（ダウンロード）
 structured-preview.xml-retry	再試行
 structured-preview.xml-definition-conflict	共有XML表示定義が競合しています（{files}）。共通フォルダーから不要な定義を外し、XMLを開き直してください。

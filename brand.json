@@ -1,0 +1,16 @@
+{
+  "productName": "soraneDocs",
+  "shortName": "soraneDocs",
+  "wordmarkPrefix": "sorane",
+  "wordmarkAccent": "Docs",
+  "userAgent": "soraneDocs-Desktop",
+  "defaultRepoName": "soraneDocs",
+  "bundleId": "dev.sorane.docs",
+  "url": "https://ibis.sorane.dev",
+  "taglineJa": "文書を、もっと身近に。",
+  "descriptionJa": "soraneDocs は、ブラウザで文書をひらいて、読んで、編集できるアプリです。",
+  "primaryColor": "#1E50B5",
+  "upstreamPoweredBy": "Powered by ibisOffice",
+  "upstreamProjectUrl": "https://github.com/ibisjp/ibis-office",
+  "iconSvg": "crates/ibis-office-app/branding/sorane-docs.svg"
+}

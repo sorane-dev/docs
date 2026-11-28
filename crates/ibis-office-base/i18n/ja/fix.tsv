@@ -474,14 +474,14 @@ fix.font-name.ms-gothic	ＭＳ ゴシック
 fix.font-name.biz-udp-mincho	BIZ UDP明朝
 fix.font-name.biz-udp-gothic	BIZ UDPゴシック
 help.update-log	更新ログを表示
-fix.update.found	ibisOffice の新しいバージョンが見つかりました。更新しますか？
-fix.update.found.detail	バージョン {version}（今は {current}）。更新すると ibisOffice を閉じて開き直します。
+fix.update.found	{brand} の新しいバージョンが見つかりました。更新しますか？
+fix.update.found.detail	バージョン {version}（今は {current}）。更新すると {brand} を閉じて開き直します。
 fix.update.yes	はい
 fix.update.open-site	ダウンロードのページを開く
 fix.update.no	いいえ
 fix.update.failed	更新できませんでした。
 fix.update.failed.detail	ダウンロードのページから入れ直してください。{url}
-fix.update.translocated.detail	ibisOffice.appをアプリケーションフォルダへ移して開き直すと自動で更新できます。
+fix.update.translocated.detail	{brand}.app をアプリケーションフォルダへ移して開き直すと自動で更新できます。
 fix.update.setting	起動時に更新を確かめる
 fix.update.setting.note	新しいバージョンがあれば、ダウンロードして更新するかどうかを聞きます。
 fix.update.log-path	更新のログ：{log}
@@ -495,7 +495,7 @@ fix.move.ok	OK
 fix.menu.search-placeholder	検索
 fix.menu.not-found	みつかりません
 help.check-update	更新の確認…
-fix.update.latest	ibisOffice は最新です。
+fix.update.latest	{brand} は最新です。
 fix.update.latest.detail	今のバージョンは {current} です。
 fix.update.check-failed	更新を確かめられませんでした。
 fix.update.check-failed.detail	インターネットに接続できているか確かめてから、もう一度試してください。
@@ -559,7 +559,7 @@ access.tools.spelling	s
 access.tools.word-count	w
 access.tools.dictionary	d
 access.tools.accessibility	a
-fix.update.user-files	このフォルダに、ibisOffice のものではないファイルが {count} 個あります。更新しても消しません。念のため、別のフォルダへ移しておくことをおすすめします。
+fix.update.user-files	このフォルダに、{brand} のものではないファイルが {count} 個あります。更新しても消しません。念のため、別のフォルダへ移しておくことをおすすめします。
 fix.update.manual	新しいバージョン {version} があります。
 fix.update.flatpak.detail	ダウンロードのページから、お使いの環境（x86_64 または aarch64）の .flatpak を取り、次のコマンドで入れ直してください：{command}
 fix.update.source.detail	ソースを更新して、ビルドし直してください。ダウンロードのページ：{url}

@@ -11,9 +11,9 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>ibisOffice</string>
+    <string>soraneDocs</string>
     <key>CFBundleDisplayName</key>
-    <string>Docs</string>
+    <string>soraneDocs</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

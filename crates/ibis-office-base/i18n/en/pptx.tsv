@@ -1073,7 +1073,7 @@ pptx.chrome.bubble-size-scale	Bubble Size (Scale)
 pptx.chrome.smooth-lines	Smooth Lines
 pptx.clips.cannot-played-here	This cannot be played here
 pptx.clips.file-cannot-inserted	This file cannot be inserted
-pptx.clips.web-format-unsupported	This file format is not supported. Please use the desktop version of ibisOffice.
+pptx.clips.web-format-unsupported	This file format is not supported. Please use the desktop version of {brand}.
 pptx.clips.web-playback-failed	The browser could not play it ({reason})
 pptx.misc.play	Play
 pptx.slideshow.swap-displays	Swap Displays

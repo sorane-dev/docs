@@ -1384,8 +1384,8 @@ pub(crate) fn brand_logo(id: &'static str, height: f32, full_width: bool) -> Sta
         .items_baseline()
         .text_size(px(wordmark_size))
         .line_height(px(wordmark_size * 1.05))
-        .child(div().font_weight(FontWeight::NORMAL).child("sorane"))
-        .child(div().font_weight(FontWeight::BOLD).child("Docs"));
+        .child(div().font_weight(FontWeight::NORMAL).child(ibis_office_base::brand::WORDMARK_PREFIX))
+        .child(div().font_weight(FontWeight::BOLD).child(ibis_office_base::brand::WORDMARK_ACCENT));
     let text_block: AnyElement = if full_width {
         let powered_size = (height * 0.16).clamp(11.0, 14.0);
         v_flex()

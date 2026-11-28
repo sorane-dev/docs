@@ -94,17 +94,20 @@ cp crates/ibis-office-render/fonts/carlito/OFL.txt "$APP/Contents/Resources/Lice
 mkdir -p "$APP/Contents/Resources/artborders"
 cp crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip crates/ibis-formats/data/artborders/ECMA-NOTICE.txt "$APP/Contents/Resources/artborders/"
 
+BRAND_NAME=$(python3 -c "import json; print(json.load(open('brand.json'))['productName'])" 2>/dev/null || echo "soraneDocs")
+BRAND_BUNDLE_ID=$(python3 -c "import json; print(json.load(open('brand.json'))['bundleId'])" 2>/dev/null || echo "dev.sorane.docs")
+
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Docs</string>
+	<string>$BRAND_NAME</string>
 	<key>CFBundleDisplayName</key>
-	<string>Docs</string>
+	<string>$BRAND_NAME</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.sorane.docs</string>
+	<string>$BRAND_BUNDLE_ID</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleExecutable</key>
