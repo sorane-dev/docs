@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use ibis_doc_model::query::{
     DATASET_MEMORY_LIMIT, DiskDataset, ParquetBound, ParquetPredicate, QColumn, QTable, QType, SqliteInputSchema, SqlitePredicate, SqliteQuerySession,
-    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
-    sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, validate_sqlite_select,
+    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_to_workbook, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_html, jet_export_sqlite, jet_inspect_form, jet_inspect_schema, jet_inspect_vba, jet_migration_markdown, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
+    sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite, validate_sqlite_select,
 };
 use serde_json::{Value, json};
 
@@ -20,6 +20,8 @@ pub const DESKTOP_TEXT_DATASET_LIMIT: u64 = 512 * 1024 * 1024;
 pub const DATASET_EXTENSIONS: &[&str] = &["csv", "parquet", "arrow", "ipc", "feather", "jsonl", "ndjson", "avro", "sqlite", "sqlite3", "db", "log", "syslog", "mdb", "accdb", "mde", "accde", "dbf", "bson", "edb", "sdb", "ost", "pst"];
 const EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db"];
 const JET_EXTENSIONS: &[&str] = &["mdb", "accdb", "mde", "accde"];
+const DB_WORKBOOK_EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db", "mdb", "accdb", "mde", "accde", "dbf"];
+const XLSX_EXTENSIONS: &[&str] = &["xlsx"];
 const HTML_EXTENSIONS: &[&str] = &["html", "htm"];
 const ESE_EXTENSIONS: &[&str] = &["edb", "sdb", "dat"];
 const PST_EXTENSIONS: &[&str] = &["ost", "pst"];
@@ -148,6 +150,31 @@ const TOOLS: &[Tool] = &[
             ("overwrite", boolean("Overwrite an existing HTML file (default false).")),
         ], &[PATH, "output"]),
         run: export_jet_html,
+    },
+    Tool {
+        name: "db_export_xlsx",
+        description: "Export a SQLite (.sqlite/.sqlite3/.db), Access (.mdb/.accdb), or dBase (.dbf) database into a multi-sheet .xlsx workbook (_Schema + one sheet per table) for viewing and editing in soraneDocs.",
+        access: Access::Edit,
+        returns_content: true,
+        schema: &|| object(&[
+            ("path", string("Path to a local .sqlite, .sqlite3, .db, .mdb, .accdb, or .dbf file under an allowed folder.")),
+            ("output", string("Destination .xlsx file path under an allowed folder.")),
+            ("max_rows_per_table", integer("Maximum rows per table exported into each worksheet (default 5000, maximum 50000).")),
+            ("overwrite", boolean("Overwrite an existing .xlsx file (default false).")),
+        ], &[PATH, "output"]),
+        run: export_db_xlsx,
+    },
+    Tool {
+        name: "sqlite_sync_from_xlsx",
+        description: "Diff edited worksheet(s) in an .xlsx workbook against a SQLite database (by primary key or _rowid_) and commit INSERT/UPDATE/DELETE changes atomically.",
+        access: Access::Edit,
+        returns_content: true,
+        schema: &|| object(&[
+            ("path", string("Path to the target local .sqlite, .sqlite3, or .db file under an allowed folder.")),
+            ("xlsx_path", string("Path to the edited .xlsx workbook under an allowed folder.")),
+            ("table", string("Optional exact table name to sync (omit to sync all matching table worksheets).")),
+        ], &[PATH, "xlsx_path"]),
+        run: sync_sqlite_from_xlsx,
     },
     Tool {
         name: "ese_inspect_schema",
@@ -852,6 +879,90 @@ fn export_jet_html(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         .unwrap_or(200);
     let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
     jet_export_html(&path, &output, max_rows_per_table, overwrite).map_err(sqlite_error)
+}
+
+fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &[PATH, "output", "max_rows_per_table", "overwrite"])?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, DB_WORKBOOK_EXTENSIONS, true)?;
+    let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
+    if !metadata.is_file() {
+        return Err(ToolError::invalid("select a database file"));
+    }
+    if metadata.len() > service.limits.max_file_size {
+        return Err(ToolError::new(
+            "file_too_large",
+            "Database file exceeds the file size limit",
+        ));
+    }
+    let output = paths::resolve(&service.allow_dirs, args.str_arg("output")?, XLSX_EXTENSIONS, false)?;
+    let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
+    if output.exists() && !overwrite {
+        return Err(ToolError::invalid(format!(
+            "Output file already exists: {} (pass overwrite=true to replace)",
+            output.display()
+        )));
+    }
+    let max_rows_per_table = args
+        .get("max_rows_per_table")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, 50_000))
+        .unwrap_or(5_000);
+
+    let (presentation, binding) = db_to_workbook(&path, max_rows_per_table).map_err(sqlite_error)?;
+    let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook)
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    let opened = ibis_formats::open(blank)
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    let bytes = opened
+        .source
+        .save(&presentation, ibis_formats::SaveOptions::default())
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).map_err(sqlite_error)?;
+    }
+    std::fs::write(&output, &bytes).map_err(sqlite_error)?;
+
+    let sheets: Vec<Value> = binding
+        .tables
+        .iter()
+        .map(|t| {
+            json!({
+                "sheet": t.sheet_name,
+                "table": t.table_name,
+                "columns": t.columns,
+                "primary_keys": t.primary_keys,
+                "uses_rowid": t.uses_rowid,
+                "rows": t.row_count,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "output": output.display().to_string(),
+        "backend": binding.backend.as_str(),
+        "sheet_count": sheets.len() + 1,
+        "sheets": sheets,
+    }))
+}
+
+fn sync_sqlite_from_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &[PATH, "xlsx_path", "table"])?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, EXTENSIONS, true)?;
+    let xlsx_path = paths::resolve(&service.allow_dirs, args.str_arg("xlsx_path")?, XLSX_EXTENSIONS, true)?;
+    let metadata = std::fs::metadata(&xlsx_path).map_err(sqlite_error)?;
+    if !metadata.is_file() {
+        return Err(ToolError::invalid("select an .xlsx workbook file"));
+    }
+    if metadata.len() > service.limits.max_file_size {
+        return Err(ToolError::new(
+            "file_too_large",
+            "Workbook file exceeds the file size limit",
+        ));
+    }
+    let bytes = std::fs::read(&xlsx_path).map_err(sqlite_error)?;
+    let opened = ibis_formats::open(bytes).map_err(|e| ToolError::invalid(e.to_string()))?;
+    let table = args.opt_str("table")?;
+    sync_workbook_to_sqlite(&path, &opened.presentation, table.as_deref())
+        .map_err(sqlite_error)
 }
 
 fn inspect_dbf_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {

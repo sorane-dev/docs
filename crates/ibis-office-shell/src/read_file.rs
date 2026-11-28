@@ -170,6 +170,11 @@ pub(crate) fn open_document_bytes(
             }
         }
     }
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(ext) = extension.filter(|ext| ibis_doc_model::query::is_db_workbook_extension(ext)) {
+        let opened = open_db_workbook_bytes(name, ext, base_dir, data)?;
+        return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
+    }
     if let Some(format) = editable_import {
         let opened = format.open(data, base_dir).map_err(|e| e.to_string())?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: Some(format), bom_format: None, is_law: false }));
@@ -179,6 +184,45 @@ pub(crate) fn open_document_bytes(
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
     }
     Ok(None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_db_workbook_bytes(
+    name: &str,
+    ext: &str,
+    base_dir: Option<&std::path::Path>,
+    data: &[u8],
+) -> Result<ibis_formats::Opened, String> {
+    let direct_path = base_dir
+        .zip(std::path::Path::new(name).file_name())
+        .map(|(dir, file)| dir.join(file))
+        .filter(|p| p.is_file());
+
+    let temp_path = if direct_path.is_none() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!("sorane_db_open_{nanos}.{ext}"));
+        std::fs::write(&p, data).map_err(|e| format!("Failed to stage database file: {e}"))?;
+        Some(p)
+    } else {
+        None
+    };
+
+    let target = direct_path.as_deref().or(temp_path.as_deref()).unwrap();
+    let res = ibis_doc_model::query::db_to_workbook(target, 5_000);
+    if let Some(ref tmp) = temp_path {
+        let _ = std::fs::remove_file(tmp);
+    }
+    let (presentation, _binding) = res?;
+    let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook).map_err(|e| e.to_string())?;
+    let opened = ibis_formats::open(blank).map_err(|e| e.to_string())?;
+    let xlsx_bytes = opened
+        .source
+        .save(&presentation, ibis_formats::SaveOptions::default())
+        .map_err(|e| e.to_string())?;
+    ibis_formats::open(xlsx_bytes).map_err(|e| e.to_string())
 }
 
 pub(crate) fn open_markdown_bytes(
