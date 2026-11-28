@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_resolve_linked_tables, jet_tables, read_jet_table_bounded};
+use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_tables, read_jet_table_bounded};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -439,51 +439,8 @@ pub fn db_to_workbook(
             table_sheets.push((sheet_name, sheet));
         }
 
-        // Resolve linked Jet/Access tables whose backend .mdb/.accdb exists locally
-        for linked in jet_resolve_linked_tables(path) {
-            if bindings.iter().any(|b| b.table_name.eq_ignore_ascii_case(&linked.local_name)) {
-                continue;
-            }
-            let max_cells = max_rows.saturating_mul(128).max(10_000);
-            let Ok(qtable) = read_jet_table_bounded(
-                &linked.target_path,
-                &linked.target_table,
-                &[],
-                max_cells,
-                16 * 1024 * 1024,
-            ) else {
-                continue;
-            };
-            let headers: Vec<String> = qtable.columns.iter().map(|c| c.name.clone()).collect();
-            let rows: Vec<Vec<CellValue>> = qtable.rows.into_iter().take(max_rows).collect();
-            let sheet_name = unique_sheet_name(&linked.local_name, &mut used_names);
-            let sheet = build_sheet_from_grid(&headers, &rows);
-            let col_detail = qtable
-                .columns
-                .iter()
-                .map(|c| format!("{}: {:?}", c.name, c.ty))
-                .collect::<Vec<_>>()
-                .join(", ");
-
-            schema_rows.push(vec![
-                CellValue::Text(linked.local_name.clone()),
-                CellValue::Text(sheet_name.clone()),
-                CellValue::Number(headers.len() as f64),
-                CellValue::Number(rows.len() as f64),
-                CellValue::Text("(linked)".to_string()),
-                CellValue::Text(col_detail),
-            ]);
-            bindings.push(DbTableBinding {
-                sheet_name: sheet_name.clone(),
-                table_name: linked.local_name,
-                columns: headers,
-                primary_keys: Vec::new(),
-                uses_rowid: false,
-                row_count: rows.len(),
-            });
-            table_sheets.push((sheet_name, sheet));
-        }
-
+        // Linked tables are metadata only. The containing file cannot authorize
+        // access to another local file; open the backend explicitly instead.
         if let Some(ref schema) = schema_json {
             if let Some(queries) = schema.get("queries").and_then(|v| v.as_array())
                 && !queries.is_empty()
