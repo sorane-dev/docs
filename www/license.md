@@ -954,13 +954,13 @@ SPDX-License-Identifier: Unicode-3.0
 
 照合に使う異体字の対応表。より大きい完全版（CC BY-SA 2.1 JP）は同梱せず、ヘルプ > セットアップから利用者が選んで取得する。
 
-## GJS 異体字クラスタ 基本版 (SA 条件なし) — dict20261128c
+## GJS 異体字クラスタ 基本版 (SA 条件なし) — dict20261129
 
-- 収録: 22,124 文字・8,473 クラスタ
+- 収録: 22,009 文字・8,489 クラスタ
 - ファイル: `clusters.csv` (member_codepoint, cluster_id, representative_codepoint)、`variant-clusters.zst` (ibis-variant-bitmap/1+zstd)、
   `interchangeable.csv` (クラスタでつながない字の組: 通用字 interchangeable・分化字 divergent・字形類似 similar。GJS の判断、CC0 1.0)
 - クラスタへの所属は「確認が必要な候補」を示すもので、同一人物や安全な置換を意味しない。
-- GJS が通用字・分化字・字形類似などと判断した組 (39 組。一覧は `interchangeable.csv`) には辺を張らない。
+- GJS が通用字・分化字・字形類似などと判断した組 (203 組。一覧は `interchangeable.csv`) には辺を張らない。
 - 配布元: https://moji.sorane.dev/datasets/variant-clusters/
 - 作成手順・評価: GJS リポジトリの `docs/legal/variant-cluster-data-sources.md`
 
