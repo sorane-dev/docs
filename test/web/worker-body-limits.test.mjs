@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dispatchGitHubVault } from '../../worker/github-vault.js';
+import { dispatchGitHubVault, sealSession } from '../../worker/github-vault.js';
 import { BodyTooLargeError, readBody } from '../../worker/request-body.js';
 import { dispatchSpotRelay } from '../../worker/spot-relay.js';
 import { dispatchVcDirectPost } from '../../worker/vc-direct-post.js';
@@ -54,4 +54,37 @@ test('JSON with the wrong top-level shape returns 400', async () => {
     }));
     assert.equal(response?.status, 400, path);
   }
+});
+
+test('Vault streams raw blob bytes with the original ETag and rejects oversized uploads', async t => {
+  const env = {
+    GITHUB_APP_CLIENT_ID: 'test-id',
+    GITHUB_APP_CLIENT_SECRET: 'test-secret',
+    GITHUB_SESSION_SECRET: 'test-session-secret',
+  };
+  const token = await sealSession({
+    accessToken: 'test-token', login: 'tester', iat: Date.now(),
+    vault: { owner: 'owner', repo: 'docs', branch: 'main', rootPath: '' },
+  }, env.GITHUB_SESSION_SECRET);
+  const cookie = `sorane_gh_session=${token}`;
+  const upstream = new Response(new Uint8Array([0, 1, 255]));
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.includes('/contents/')) return Response.json({ sha: 'blob-sha' });
+    assert.match(url, /\/git\/blobs\/blob-sha$/);
+    return upstream;
+  });
+  const url = 'https://docs.example/api/github/file?path=sample.xlsx';
+  const download = await dispatchGitHubVault(new Request(url, { headers: { Cookie: cookie } }), env);
+  assert.equal(download?.status, 200);
+  assert.equal(download.headers.get('etag'), '"blob-sha"');
+  assert.equal(upstream.bodyUsed, false);
+  assert.deepEqual(new Uint8Array(await download.arrayBuffer()), new Uint8Array([0, 1, 255]));
+
+  const upload = await dispatchGitHubVault(new Request(url, {
+    method: 'PUT',
+    headers: { Cookie: cookie, 'Content-Length': String(8 * 1024 * 1024 + 1) },
+    body: new Uint8Array([0]),
+  }), env);
+  assert.equal(upload?.status, 413);
+  assert.equal(globalThis.fetch.mock.callCount(), 2);
 });

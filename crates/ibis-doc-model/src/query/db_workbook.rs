@@ -14,7 +14,7 @@ use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
 use crate::query::jet_source::{is_jet_extension, jet_inspect_schema, jet_inspect_vba, jet_tables, read_jet_table_bounded};
-use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute, sqlite_query, sqlite_tables};
+use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute_iter, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
 };
@@ -1142,18 +1142,7 @@ pub fn sync_workbook_to_sqlite_with_deletions(
         }));
     }
 
-    if !all_stmts.is_empty() {
-        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = all_stmts
-            .iter()
-            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
-            .collect();
-        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = all_stmts
-            .iter()
-            .zip(param_vecs.iter())
-            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
-            .collect();
-        sqlite_execute(sqlite_path, &stmt_refs, true)?;
-    }
+    execute_workbook_statements(sqlite_path, &all_stmts)?;
 
     Ok(json!({
         "sqlite_path": sqlite_path.display().to_string(),
@@ -1162,6 +1151,20 @@ pub fn sync_workbook_to_sqlite_with_deletions(
         "total_updated": total_updated,
         "total_deleted": total_deleted,
     }))
+}
+
+fn execute_workbook_statements(
+    sqlite_path: &Path,
+    statements: &[(String, Vec<OwnedScalar>)],
+) -> Result<(), String> {
+    if !statements.is_empty() {
+        let bound = statements.iter().map(|(sql, params)| {
+            let params = params.iter().map(OwnedScalar::as_sqlite_scalar).collect::<Vec<_>>();
+            (sql.as_str(), params)
+        });
+        sqlite_execute_iter(sqlite_path, bound, true)?;
+    }
+    Ok(())
 }
 
 /// Convert an Access workbook into a new SQLite file, publishing only after
@@ -1275,18 +1278,7 @@ pub fn workbook_to_sqlite_file(
         }));
     }
 
-    if !stmts.is_empty() {
-        let param_vecs: Vec<Vec<Option<SqliteScalar<'_>>>> = stmts
-            .iter()
-            .map(|(_, params)| params.iter().map(OwnedScalar::as_sqlite_scalar).collect())
-            .collect();
-        let stmt_refs: Vec<(&str, &[Option<SqliteScalar<'_>>])> = stmts
-            .iter()
-            .zip(param_vecs.iter())
-            .map(|((sql, _), p)| (sql.as_str(), p.as_slice()))
-            .collect();
-        sqlite_execute(sqlite_path, &stmt_refs, true)?;
-    }
+    execute_workbook_statements(sqlite_path, &stmts)?;
 
     Ok(json!({
         "sqlite_path": sqlite_path.display().to_string(),
@@ -1605,6 +1597,7 @@ renderNav(); renderGrid();
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::sqlite_source::sqlite_execute;
 
     fn temp_path(stem: &str, ext: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
