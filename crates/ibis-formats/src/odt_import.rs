@@ -2039,7 +2039,8 @@ pub fn import(data: &[u8]) -> Result<Vec<u8>, Error> {
         body_xml.push_str("<w:p/>");
     }
     struct PageInfo {
-        master: Option<String>,
+        /// The `style:master-page` the section's master page name resolves to (the first one for a name no master page has).
+        master: Option<roxmltree::NodeId>,
         page: Page,
         header: Option<String>,
         footer: Option<String>,
@@ -2049,8 +2050,20 @@ pub fn import(data: &[u8]) -> Result<Vec<u8>, Error> {
     }
     let mut infos: Vec<PageInfo> = Vec::new();
     let mut info_of: Vec<usize> = Vec::new();
+    // The master page a name stands for, the first one for a name no master page has (as `read_page` reads it).
+    let master_node = |m: Option<&str>| {
+        styles_doc.as_ref().and_then(|sd| {
+            sd.descendants()
+                .find(|n| is(*n, "master-page") && m.is_none_or(|m| attr(*n, "name") == Some(m)))
+                .or_else(|| sd.descendants().find(|n| is(*n, "master-page")))
+        })
+    };
     for (m, _, _, _) in &sections.list {
-        let idx = match infos.iter().position(|i| i.master == *m) {
+        // One page (and one copy of its header and footer) per master page, not per name: every name no master page has
+        // falls back to the first master page, and writing its header again for each such name would let a small file
+        // expand without bound (a header of 15 MB of spaces, named by 40 paragraph styles, took 1 GB).
+        let resolved = master_node(m.as_deref()).map(|n| n.id());
+        let idx = match infos.iter().position(|i| i.master == resolved) {
             Some(i) => i,
             None => {
                 let (page, hn, fnode) = read_page(styles_doc.as_ref(), m.as_deref());
@@ -2075,7 +2088,7 @@ pub fn import(data: &[u8]) -> Result<Vec<u8>, Error> {
                 // ODF 1.3 `style:header-first`/`style:footer-first`: Word's .docx of such a master page has the section's
                 // `w:titlePg` and `w:headerReference w:type="first"` (measured with -SaveAs todocx: 3 master pages with a
                 // `style:header` and a `style:header-first` each give 3 sections with titlePg and 2 header references).
-                let master = styles_doc.as_ref().and_then(|sd| sd.descendants().find(|n| is(*n, "master-page") && m.as_deref().is_none_or(|m| attr(*n, "name") == Some(m))).or_else(|| sd.descendants().find(|n| is(*n, "master-page"))));
+                let master = master_node(m.as_deref());
                 let mut first = |tag: &str| {
                     let node = master?.children().find(|c| is(*c, tag))?;
                     let mut x = String::new();
@@ -2087,7 +2100,7 @@ pub fn import(data: &[u8]) -> Result<Vec<u8>, Error> {
                 };
                 let header_first = first("header-first");
                 let footer_first = first("footer-first");
-                infos.push(PageInfo { master: m.clone(), page, header, footer, header_first, footer_first });
+                infos.push(PageInfo { master: resolved, page, header, footer, header_first, footer_first });
                 infos.len() - 1
             }
         };
