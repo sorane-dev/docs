@@ -261,6 +261,7 @@ pub fn today_iso_date() -> String {
 }
 
 /// Starter Marp presentation template (slides + Mermaid flowchart) for quick creation in Vaults.
+#[cfg(test)]
 pub const DEFAULT_MARP_TEMPLATE: &str = "\
 ---
 marp: true
@@ -291,6 +292,7 @@ flowchart LR
 ";
 
 /// Starter multi-sheet Workbook Markdown template (GFM tables + cross-sheet formulas).
+#[cfg(test)]
 pub const DEFAULT_WORKBOOK_MARKDOWN_TEMPLATE: &str = r#"<!-- xlsx-sheet "売上" -->
 
 ## 売上
@@ -310,6 +312,7 @@ pub const DEFAULT_WORKBOOK_MARKDOWN_TEMPLATE: &str = r#"<!-- xlsx-sheet "売上"
 "#;
 
 /// Starter Lawtext statutory draft template for quick legislative drafting in Vaults.
+#[cfg(test)]
 pub const DEFAULT_LAWTEXT_TEMPLATE: &str = "\
 デジタル手続モデル法（令和七年法律第一号）
 

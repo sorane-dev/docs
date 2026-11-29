@@ -37,9 +37,6 @@ pub(crate) enum WorkspaceCommand {
     NavigateBack,
     NavigateForward,
     NewMarkdownNote,
-    NewMarpDeck,
-    NewMarkdownWorkbook,
-    NewLawtextDraft,
     OpenDailyNote,
     OpenVaultFolder,
     RefreshVault,
@@ -51,6 +48,7 @@ pub(crate) enum WorkspaceCommand {
     ToggleRightSidebar,
     ShowBacklinksPanel,
     ShowOutlinePanel,
+    ShowComparePanel,
     ShowGraphPanel,
     ShowFormAssistPanel,
     OpenAiAssistant,
@@ -136,26 +134,8 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
     (
         WorkspaceCommand::NewMarkdownNote,
         "新規 Markdown ノートを作成 (New Note)",
-        "Vault に新しい .md ファイルを作成",
+        "Vault に新しい .md ファイルを作成（Marp・表・Lawtext は内容から自動認識）",
         Some("⌥⌘N"),
-    ),
-    (
-        WorkspaceCommand::NewMarpDeck,
-        "新規 Marp スライドを作成 (New Marp Deck)",
-        "Marp プレゼンテーション (.md) を作成して分割ビューで開く",
-        None,
-    ),
-    (
-        WorkspaceCommand::NewMarkdownWorkbook,
-        "新規ワークブック Markdown を作成 (New Workbook Markdown)",
-        "GFM テーブルと数式を含むスプレッドシート (.md) を作成して分割ビューで開く",
-        None,
-    ),
-    (
-        WorkspaceCommand::NewLawtextDraft,
-        "新規法令案 (Lawtext) を作成 (New Lawtext Draft)",
-        "Lawtext (.lawtext) を作成し、法制執務 Lint 付き分割ビューで開く",
-        None,
     ),
     (
         WorkspaceCommand::OpenVaultFolder,
@@ -202,7 +182,7 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
     (
         WorkspaceCommand::ToggleRightSidebar,
         "右サイドバーを開閉 (Toggle Right Sidebar)",
-        "リンク・アウトライン・ローカルグラフを開閉",
+        "リンク・アウトライン・新旧比較・ローカルグラフを開閉",
         Some("⇧⌘B"),
     ),
     (
@@ -216,6 +196,12 @@ const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
         "右ドック: アウトラインを表示 (Outline)",
         "見出し・シート・スライド一覧へ切替",
         Some("⇧⌘U"),
+    ),
+    (
+        WorkspaceCommand::ShowComparePanel,
+        "右ドック: 新旧比較ビューを表示 (Compare / Shinkyu)",
+        "法令の新旧対照条文やテキスト差分を比較・出力",
+        None,
     ),
     (
         WorkspaceCommand::ShowGraphPanel,
@@ -464,9 +450,6 @@ impl SoraneWorkspace {
                 self.navigate_pane_forward(self.active_pane, window, cx)
             }
             WorkspaceCommand::NewMarkdownNote => self.new_markdown_note(window, cx),
-            WorkspaceCommand::NewMarpDeck => self.new_marp_deck(window, cx),
-            WorkspaceCommand::NewMarkdownWorkbook => self.new_workbook_markdown(window, cx),
-            WorkspaceCommand::NewLawtextDraft => self.new_lawtext_draft(window, cx),
             WorkspaceCommand::OpenDailyNote => self.open_daily_note(window, cx),
             WorkspaceCommand::OpenVaultFolder => self.pick_vault_folder(window, cx),
             WorkspaceCommand::RefreshVault => self.refresh_vault_folder(window, cx),
@@ -508,6 +491,12 @@ impl SoraneWorkspace {
             WorkspaceCommand::ShowOutlinePanel => {
                 self.right_sidebar_open = true;
                 self.right_panel = RightPanelKind::Outline;
+                cx.notify();
+            }
+            WorkspaceCommand::ShowComparePanel => {
+                self.right_sidebar_open = true;
+                self.right_panel = RightPanelKind::Compare;
+                self.refresh_active_comparison(cx);
                 cx.notify();
             }
             WorkspaceCommand::ShowGraphPanel => {
