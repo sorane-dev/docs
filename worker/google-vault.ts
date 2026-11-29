@@ -22,6 +22,8 @@ export interface GoogleVaultEnv {
 
 export interface GoogleSessionPayload {
   accessToken: string;
+  refreshToken?: string;
+  accessTokenExpiresAt?: number;
   idToken?: string;
   email: string;
   displayName: string;
@@ -41,7 +43,7 @@ interface GoogleStatePayload {
 
 const SESSION_COOKIE = 'sorane_google_session';
 const STATE_COOKIE = 'sorane_google_state';
-const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
+const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 const MAX_DRIVE_UPLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
@@ -171,7 +173,7 @@ export async function dispatchGoogleVault(
     }
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;
-    const authUrl = buildOidcAuthorizeUrl(GOOGLE_OIDC_PRESET, {
+    const authUrlObj = new URL(buildOidcAuthorizeUrl(GOOGLE_OIDC_PRESET, {
       clientId: env.GOOGLE_OAUTH_CLIENT_ID!,
       redirectUri,
       state,
@@ -179,7 +181,9 @@ export async function dispatchGoogleVault(
       scope: scopes.join(' '),
       codeChallenge,
       hostedDomain,
-    });
+    }));
+    authUrlObj.searchParams.set('access_type', 'offline');
+    const authUrl = authUrlObj.toString();
 
     const sealedState = await sealCookie(secret, {
       state,
@@ -229,6 +233,8 @@ export async function dispatchGoogleVault(
     }
     const tokenJson = (await tokenRes.json()) as Record<string, unknown>;
     const accessToken = typeof tokenJson.access_token === 'string' ? tokenJson.access_token : '';
+    const refreshToken = typeof tokenJson.refresh_token === 'string' ? tokenJson.refresh_token : undefined;
+    const expiresIn = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : undefined;
     const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
     if (!accessToken || !idToken) {
       return json({ error: 'missing_google_tokens' }, 401);
@@ -251,13 +257,20 @@ export async function dispatchGoogleVault(
       );
     }
 
+    const existing = cookies[SESSION_COOKIE]
+      ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
+      : null;
+    const email = identity.email ?? identity.username;
+    const preservedRefresh = refreshToken ?? (existing?.email === email ? existing.refreshToken : undefined);
     const session: GoogleSessionPayload = {
       accessToken,
+      ...(preservedRefresh ? { refreshToken: preservedRefresh } : {}),
+      ...(expiresIn !== undefined ? { accessTokenExpiresAt: nowSec + expiresIn } : {}),
       idToken,
-      email: identity.email ?? identity.username,
+      email,
       displayName: identity.displayName,
       orgDomain: identity.orgDomain,
-      vaultFolderId: null,
+      vaultFolderId: existing?.email === email ? existing.vaultFolderId : null,
       iat: nowSec,
       exp: nowSec + SESSION_MAX_AGE,
     };
@@ -283,13 +296,58 @@ export async function dispatchGoogleVault(
   const session = secret
     ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
     : null;
-  const activeSession = session && session.exp > nowSec ? session : null;
+  let activeSession = session && session.exp > nowSec ? session : null;
+  let refreshed = false;
+
+  if (
+    activeSession
+    && activeSession.refreshToken
+    && activeSession.accessTokenExpiresAt !== undefined
+    && nowSec >= activeSession.accessTokenExpiresAt - 60
+  ) {
+    try {
+      const refreshRes = await fetchImpl(GOOGLE_OIDC_PRESET.tokenEndpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+        body: new URLSearchParams({
+          client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
+          client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
+          refresh_token: activeSession.refreshToken,
+          grant_type: 'refresh_token',
+        }).toString(),
+      });
+      if (refreshRes.ok) {
+        const refreshData = (await refreshRes.json()) as Record<string, unknown>;
+        const newAccessToken = typeof refreshData.access_token === 'string' ? refreshData.access_token : '';
+        const newExpiresIn = typeof refreshData.expires_in === 'number' ? refreshData.expires_in : 3600;
+        if (newAccessToken) {
+          activeSession = {
+            ...activeSession,
+            accessToken: newAccessToken,
+            accessTokenExpiresAt: nowSec + newExpiresIn,
+            exp: nowSec + SESSION_MAX_AGE,
+          };
+          refreshed = true;
+        }
+      }
+    } catch {
+      // Keep existing session on transient refresh error
+    }
+  }
+
+  const withRefreshedCookie = async (res: Response): Promise<Response> => {
+    if (!refreshed || !activeSession || res.headers.has('set-cookie')) return res;
+    const sealed = await sealCookie(secret, activeSession);
+    const headers = new Headers(res.headers);
+    headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  };
 
   if (url.pathname === '/api/google/auth/session' && request.method === 'GET') {
     if (!activeSession) {
       return json({ authenticated: false, configured: isConfigured(env) });
     }
-    return json({
+    return withRefreshedCookie(json({
       authenticated: true,
       configured: isConfigured(env),
       email: activeSession.email,
@@ -297,12 +355,14 @@ export async function dispatchGoogleVault(
       org_domain: activeSession.orgDomain ?? null,
       vault_folder_id: activeSession.vaultFolderId,
       has_id_token: Boolean(activeSession.idToken),
-    });
+    }));
   }
 
   if (!activeSession) {
     return json({ error: 'unauthorized' }, 401);
   }
+
+  const response = await (async (): Promise<Response> => {
 
   if (url.pathname === '/api/google/drive/vault/init' && request.method === 'POST') {
     const body = await readJsonObject(request, 4 * 1024).catch((err) => {
@@ -476,4 +536,6 @@ export async function dispatchGoogleVault(
   }
 
   return json({ error: 'not_found' }, 404);
+  })();
+  return withRefreshedCookie(response);
 }

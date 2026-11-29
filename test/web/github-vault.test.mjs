@@ -859,3 +859,56 @@ test('POST /api/github/sync-help commits localized help files under rootPath', a
     globalThis.fetch = origFetch;
   }
 });
+
+test('expired GitHub accessToken automatically refreshes via refresh_token and updates Set-Cookie', async () => {
+  const origFetch = globalThis.fetch;
+  let refreshCalled = false;
+  globalThis.fetch = async (url, init) => {
+    if (String(url) === 'https://github.com/login/oauth/access_token') {
+      const payload = JSON.parse(String(init?.body ?? '{}'));
+      assert.equal(payload.grant_type, 'refresh_token');
+      assert.equal(payload.refresh_token, 'ghr_old_refresh');
+      refreshCalled = true;
+      return new Response(
+        JSON.stringify({
+          access_token: 'ghu_new_access',
+          refresh_token: 'ghr_new_refresh',
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+  try {
+    const expiredSealed = await sealSession(
+      {
+        accessToken: 'ghu_old_access',
+        refreshToken: 'ghr_old_refresh',
+        expiresAt: Date.now() - 10_000,
+        login: 'masanork',
+        vault: null,
+        iat: Date.now() - 3600_000,
+      },
+      TEST_ENV.GITHUB_SESSION_SECRET,
+    );
+    const res = await dispatchGitHubVault(
+      new Request('https://docs.sorane.dev/api/github/session', {
+        headers: { Cookie: `sorane_gh_session=${expiredSealed}` },
+      }),
+      TEST_ENV,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(refreshCalled, true);
+    const setCookie = res.headers.get('Set-Cookie') ?? '';
+    const match = setCookie.match(/sorane_gh_session=([^;]+)/);
+    assert.ok(match);
+    const updated = await unsealSession(match[1], TEST_ENV.GITHUB_SESSION_SECRET);
+    assert.equal(updated?.accessToken, 'ghu_new_access');
+    assert.equal(updated?.refreshToken, 'ghr_new_refresh');
+    assert.ok((updated?.expiresAt ?? 0) > Date.now());
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+

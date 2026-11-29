@@ -22,6 +22,8 @@ export interface VaultSelection {
 
 export interface GitHubSessionPayload {
   accessToken: string;
+  refreshToken?: string;
+  expiresAt?: number;
   login: string;
   vault: VaultSelection | null;
   iat: number;
@@ -33,7 +35,7 @@ const MAX_VAULT_UPLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_SETTINGS_JSON_BYTES = 16 * 1024;
 const MAX_CHAT_JSON_BYTES = 1024 * 1024;
 const MAX_CONTENT_METADATA_BYTES = 2 * 1024 * 1024;
-const SESSION_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
+const SESSION_MAX_AGE = 60 * 60 * 24 * 30; // 30 days (backed by 6-month GitHub refresh_token)
 const GITHUB_API = 'https://api.github.com';
 const SUPPORTED_EXT_RE = /\.(?:md|markdown|docx|xlsx|pptx|csv|tsv|jtd|vsdx|xdw|json|jsonl|lawtext|xml)$/i;
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]{1,100}$/;
@@ -114,6 +116,8 @@ export async function unsealSession(token: string, secret: string): Promise<GitH
     if (typeof parsed.accessToken !== 'string' || typeof parsed.login !== 'string') return null;
     return {
       accessToken: parsed.accessToken,
+      ...(typeof parsed.refreshToken === 'string' ? { refreshToken: parsed.refreshToken } : {}),
+      ...(typeof parsed.expiresAt === 'number' ? { expiresAt: parsed.expiresAt } : {}),
       login: parsed.login,
       vault: parsed.vault ?? null,
       iat: typeof parsed.iat === 'number' ? parsed.iat : 0,
@@ -509,6 +513,67 @@ export async function dispatchGitHubVault(request: Request, env: GitHubVaultEnv)
   }
 }
 
+async function maybeRefreshGitHubSession(
+  session: GitHubSessionPayload | null,
+  env: GitHubVaultEnv,
+): Promise<{ session: GitHubSessionPayload | null; refreshed: boolean }> {
+  if (!session || !session.refreshToken || !session.expiresAt) {
+    return { session, refreshed: false };
+  }
+  if (Date.now() < session.expiresAt - 60_000) {
+    return { session, refreshed: false };
+  }
+  try {
+    const res = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'soraneDocs-Web',
+      },
+      body: JSON.stringify({
+        client_id: env.GITHUB_APP_CLIENT_ID!,
+        client_secret: env.GITHUB_APP_CLIENT_SECRET!,
+        grant_type: 'refresh_token',
+        refresh_token: session.refreshToken,
+      }),
+    });
+    if (!res.ok) return { session, refreshed: false };
+    const data = (await res.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!data.access_token) return { session, refreshed: false };
+    const updated: GitHubSessionPayload = {
+      ...session,
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || session.refreshToken,
+      expiresAt: typeof data.expires_in === 'number' ? Date.now() + data.expires_in * 1000 : session.expiresAt,
+      iat: Date.now(),
+    };
+    return { session: updated, refreshed: true };
+  } catch {
+    return { session, refreshed: false };
+  }
+}
+
+async function withRefreshedSessionCookie(
+  response: Response,
+  request: Request,
+  session: GitHubSessionPayload | null,
+  refreshed: boolean,
+  secret: string,
+): Promise<Response> {
+  if (!refreshed || !session || response.headers.has('Set-Cookie')) {
+    return response;
+  }
+  const sealed = await sealSession(session, secret);
+  const headers = new Headers(response.headers);
+  headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise<Response | null> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -524,19 +589,21 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
       return json({ configured: false, loggedIn: false, login: null, vault: null, installUrl });
     }
     const cookies = parseCookies(request.headers.get('Cookie'));
-    const session = cookies[SESSION_COOKIE]
+    const rawSession = cookies[SESSION_COOKIE]
       ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
       : null;
+    const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
     if (!session) {
       return json({ configured: true, loggedIn: false, login: null, vault: null, installUrl });
     }
-    return json({
+    const res = json({
       configured: true,
       loggedIn: true,
       login: session.login,
       vault: session.vault,
       installUrl,
     });
+    return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!);
   }
 
   if (pathname === '/auth/github/logout' && request.method === 'POST') {
@@ -600,7 +667,12 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
     if (!tokenRes.ok) {
       return json({ error: 'GitHub token exchange failed.' }, 502);
     }
-    const tokenData = (await tokenRes.json()) as { access_token?: string; error?: string };
+    const tokenData = (await tokenRes.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+      error?: string;
+    };
     if (!tokenData.access_token) {
       return json({ error: tokenData.error || 'Missing GitHub access token.' }, 400);
     }
@@ -622,6 +694,10 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
     const sealed = await sealSession(
       {
         accessToken: tokenData.access_token,
+        ...(tokenData.refresh_token ? { refreshToken: tokenData.refresh_token } : {}),
+        ...(typeof tokenData.expires_in === 'number'
+          ? { expiresAt: Date.now() + tokenData.expires_in * 1000 }
+          : {}),
         login: userData.login,
         vault,
         iat: Date.now(),
@@ -641,9 +717,22 @@ async function handleGitHubVault(request: Request, env: GitHubVaultEnv): Promise
   // Parse session cookie if present. /api/ai/* may also authenticate with an explicit
   // Copilot PAT (X-Sorane-Copilot-Token) from the same origin without requiring a GitHub App login.
   const cookies = parseCookies(request.headers.get('Cookie'));
-  const session = cookies[SESSION_COOKIE]
+  const rawSession = cookies[SESSION_COOKIE]
     ? await unsealSession(cookies[SESSION_COOKIE], env.GITHUB_SESSION_SECRET!)
     : null;
+  const { session, refreshed } = await maybeRefreshGitHubSession(rawSession, env);
+  const res = await dispatchAuthenticatedGitHubRoutes(request, url, pathname, env, session, installUrl);
+  return withRefreshedSessionCookie(res, request, session, refreshed, env.GITHUB_SESSION_SECRET!);
+}
+
+async function dispatchAuthenticatedGitHubRoutes(
+  request: Request,
+  url: URL,
+  pathname: string,
+  env: GitHubVaultEnv,
+  session: GitHubSessionPayload | null,
+  installUrl: string | null,
+): Promise<Response> {
   const suppliedCopilotToken = request.headers.get('X-Sorane-Copilot-Token')?.trim() || '';
 
   if (pathname === '/api/ai/models' && request.method === 'GET') {

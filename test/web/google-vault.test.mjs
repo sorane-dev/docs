@@ -252,3 +252,94 @@ test('createGoogleVaultClient integrates with /api/google/* endpoints cleanly', 
   assert.equal(gem.ok, true);
 });
 
+test('Google Vault requests access_type=offline and auto-refreshes expired access_token via refresh_token', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'cb-client.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'cb-secret',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+  const rsaPair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-ref-1';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+  const signJwt = async (claims) => {
+    const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-ref-1' })));
+    const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${base64UrlEncode(sig)}`;
+  };
+
+  let clockSec = Math.floor(Date.now() / 1000);
+  const loginRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/auth/login'),
+    env,
+    { nowSec: () => clockSec },
+  );
+  const loc = new URL(loginRes.headers.get('location'));
+  assert.equal(loc.searchParams.get('access_type'), 'offline');
+  const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+  const stateParam = loc.searchParams.get('state');
+  const nonceParam = loc.searchParams.get('nonce');
+
+  let refreshCount = 0;
+  let seenAuthHeader = '';
+  const mockFetch = async (url, init) => {
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      if (form.get('grant_type') === 'refresh_token') {
+        assert.equal(form.get('refresh_token'), 'g-refresh-tok-1');
+        refreshCount++;
+        return new Response(JSON.stringify({ access_token: 'g-access-refreshed', expires_in: 3600 }), { status: 200 });
+      }
+      const idToken = await signJwt({
+        iss: 'https://accounts.google.com',
+        aud: env.GOOGLE_OAUTH_CLIENT_ID,
+        sub: '999',
+        email: 'user@example.lg.jp',
+        email_verified: true,
+        nonce: nonceParam,
+        iat: clockSec,
+        exp: clockSec + 3600,
+      });
+      return new Response(
+        JSON.stringify({ access_token: 'g-access-initial', refresh_token: 'g-refresh-tok-1', expires_in: 3600, id_token: idToken }),
+        { status: 200 },
+      );
+    }
+    if (String(url).startsWith('https://www.googleapis.com/drive/v3/files')) {
+      seenAuthHeader = init?.headers?.authorization ?? '';
+      return new Response(JSON.stringify({ files: [] }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const cbRes = await dispatchGoogleVault(
+    new Request(`https://docs.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(stateParam)}`, {
+      headers: { cookie: stateCookie },
+    }),
+    env,
+    { fetchImpl: mockFetch, oidcJwks: jwks, nowSec: () => clockSec },
+  );
+  const sessionCookie = extractCookiesFromSetCookie(cbRes.headers);
+
+  // Advance clock by 2 hours -> access_token expired, should auto-refresh using refresh_token
+  clockSec += 7200;
+  const filesRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/drive/files?folder_id=folder_1', {
+      headers: { cookie: sessionCookie },
+    }),
+    env,
+    { fetchImpl: mockFetch, nowSec: () => clockSec },
+  );
+  assert.equal(filesRes.status, 200);
+  assert.equal(refreshCount, 1);
+  assert.equal(seenAuthHeader, 'Bearer g-access-refreshed');
+  assert.ok(extractCookiesFromSetCookie(filesRes.headers).includes('sorane_google_session='));
+});
+
+
