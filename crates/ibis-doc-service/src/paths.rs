@@ -15,6 +15,12 @@ fn extension_of(path: &Path) -> String {
     path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase()
 }
 
+/// Whether `path` is a link whose target is not there (`exists` follows links, so such a link looks absent). Writing to it would create the file where it
+/// points, which may be outside the allowed folders: it is refused rather than resolved by its folder.
+fn is_dangling_link(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) && !path.exists()
+}
+
 /// `path` as a real path inside one of `allow` (`must_exist`: the file is there; else its folder is, and the file name is added to that folder's real path).
 pub fn resolve(allow: &[PathBuf], path: &str, extensions: &[&str], must_exist: bool) -> Result<PathBuf, ToolError> {
     if allow.is_empty() {
@@ -27,6 +33,9 @@ pub fn resolve(allow: &[PathBuf], path: &str, extensions: &[&str], must_exist: b
     let real = if must_exist || given.exists() {
         given.canonicalize().map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { ToolError::new("file_not_found", path.to_string()) } else { ToolError::new("not_allowed_path", format!("{path}: {e}")) })?
     } else {
+        if is_dangling_link(given) {
+            return Err(ToolError::new("not_allowed_path", format!("{path} is a link to a file that does not exist")));
+        }
         let name = given.file_name().ok_or_else(|| ToolError::invalid("path has no file name"))?;
         let parent = given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let parent = parent.canonicalize().map_err(|_| ToolError::new("not_allowed_path", format!("the folder of {path} does not exist")))?;
@@ -54,6 +63,9 @@ pub fn resolve_output_dir(allow: &[PathBuf], path: &str) -> Result<PathBuf, Tool
     let real = if given.exists() {
         given.canonicalize().map_err(|e| ToolError::new("not_allowed_path", format!("{path}: {e}")))?
     } else {
+        if is_dangling_link(given) {
+            return Err(ToolError::new("not_allowed_path", format!("{path} is a link to a folder that does not exist")));
+        }
         let name = given.file_name().ok_or_else(|| ToolError::invalid("path has no directory name"))?;
         let parent = given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let parent = parent.canonicalize().map_err(|_| ToolError::new("not_allowed_path", format!("the parent folder of {path} does not exist")))?;
@@ -151,6 +163,9 @@ pub fn locate(allow: &[PathBuf], folder: Option<&str>, path: &str, extensions: &
         resolve(allow, &joined.to_string_lossy(), extensions, true)?
     } else {
         let real = canonical_so_far(&normalized(&joined));
+        if real.ancestors().any(is_dangling_link) {
+            return Err(ToolError::new("not_allowed_path", format!("{path} goes through a link to something that does not exist")));
+        }
         if !allow.iter().any(|dir| real.starts_with(dir)) {
             return Err(ToolError::new("not_allowed_path", format!("{path} is not under an allowed folder")));
         }
@@ -305,6 +320,26 @@ mod tests {
         broken[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
         broken[n - 12..n - 10].copy_from_slice(&u16::MAX.to_le_bytes());
         let _ = super::expanded_size(&broken);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_in_an_allowed_folder_is_not_a_way_out() {
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let allow = super::canonical_dirs(&[allowed.path().to_path_buf()]);
+        let link = allowed.path().join("out.docx");
+        std::os::unix::fs::symlink(outside.path().join("escaped.docx"), &link).unwrap();
+        let err = super::resolve(&allow, &link.to_string_lossy(), super::DOCUMENT_EXTENSIONS, false).unwrap_err();
+        assert_eq!(err.code, "not_allowed_path");
+        let dir_link = allowed.path().join("outdir");
+        std::os::unix::fs::symlink(outside.path().join("escaped"), &dir_link).unwrap();
+        assert_eq!(super::resolve_output_dir(&allow, &dir_link.to_string_lossy()).unwrap_err().code, "not_allowed_path");
+        assert_eq!(super::locate(&allow, None, "out.docx", super::DOCUMENT_EXTENSIONS, false).err().map(|e| e.code), Some("not_allowed_path"));
+        // A plain new file next to it is still fine.
+        let fresh = allowed.path().join("new.docx");
+        assert!(super::resolve(&allow, &fresh.to_string_lossy(), super::DOCUMENT_EXTENSIONS, false).is_ok());
+        assert!(!outside.path().join("escaped.docx").exists());
     }
 
     #[test]
