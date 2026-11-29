@@ -164,6 +164,7 @@ pub mod iwork;
 pub mod model3d;
 pub mod pim;
 pub mod diagram;
+pub mod xbrl;
 mod format_util;
 pub mod repair;
 pub use repair::{RepairLogEntry, RepairLogLevel, RepairMode, RepairReport, RepairedWorkbook, RepairedDocument, repair_workbook, repair_document};
@@ -326,14 +327,14 @@ impl Kind {
         match extension.to_ascii_lowercase().as_str() {
             "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp" | "jhd" | "jhb" => Some(Kind::Presentation),
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" => Some(Kind::Workbook),
-            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "dxf" | "sfc" | "p21" | "jww" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "eml" | "msg" | "mbox" | "lzh" | "7z" | "xtx" | "gml" | "ifc" | "idml" | "mpp" | "mpx" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" => Some(Kind::Document),
+            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "dxf" | "sfc" | "p21" | "jww" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "eml" | "msg" | "mbox" | "lzh" | "7z" | "xtx" | "gml" | "ifc" | "idml" | "mpp" | "mpx" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "xbrl" => Some(Kind::Document),
             "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "vsdx" => Some(Kind::Pdf),
             _ => None,
         }
     }
 
     /// The extensions of the files that can be opened (what `from_extension` knows), for the file dialog.
-    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "docx", "docm", "dotx", "dotm", "doc", "dot", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "dxf", "sfc", "p21", "jww", "geojson", "shp", "kml", "kmz", "gpx", "jhd", "jhb", "eml", "msg", "mbox", "lzh", "7z", "mdb", "accdb", "mde", "accde", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "dot"];
+    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "docx", "docm", "dotx", "dotm", "doc", "dot", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "dxf", "sfc", "p21", "jww", "geojson", "shp", "kml", "kmz", "gpx", "jhd", "jhb", "eml", "msg", "mbox", "lzh", "7z", "mdb", "accdb", "mde", "accde", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "dot", "xbrl"];
 
     /// The kind of document contained in `presentation`.
     pub fn of(presentation: &Presentation) -> Self {

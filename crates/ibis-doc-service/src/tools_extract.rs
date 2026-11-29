@@ -14,12 +14,12 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
     "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
     "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot",
+    "drawio", "dio", "dot", "xbrl",
 ];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
-    "jhd", "hanako", "jsd", "sanshiro", "drawio", "dio", "dot",
+    "jhd", "hanako", "jsd", "sanshiro", "drawio", "dio", "dot", "xbrl",
 ];
 
 const OFFICE_OUTPUT_EXTENSIONS: &[&str] = &["docx", "xlsx", "pptx"];
@@ -212,6 +212,8 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         ibis_formats::vsd::open_presentation(&data)
     } else if ibis_formats::diagram::is_diagram(&data) {
         ibis_formats::diagram::open_presentation(&data)
+    } else if ibis_formats::xbrl::is_xbrl(&data) {
+        ibis_formats::xbrl::open_workbook(&data)
     } else if ibis_formats::iwork::is_iwork(&data) {
         ibis_formats::iwork::open_iwork(&data)
     } else {

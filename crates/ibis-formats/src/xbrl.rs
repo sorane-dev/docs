@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! EDINET / XBRL (`.xbrl`) financial instance parser, KPI SVG chart, Markdown summary, and multi-sheet Workbook opener.
+
+use std::collections::BTreeMap;
+
+use roxmltree::Document;
+
+use crate::format_util::escape_xml;
+use crate::{Error, Opened};
+
+#[derive(Debug, Clone)]
+pub struct XbrlContext {
+    pub id: String,
+    pub entity: String,
+    pub period: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct XbrlFact {
+    pub concept: String,
+    pub ja_label: String,
+    pub category: &'static str,
+    pub context_ref: String,
+    pub unit_ref: String,
+    pub value: String,
+    pub numeric: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct XbrlSummary {
+    pub entity_name: String,
+    pub contexts: Vec<XbrlContext>,
+    pub facts: Vec<XbrlFact>,
+}
+
+pub fn is_xbrl(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    head.contains("<xbrl")
+        || head.contains("<xbrli:xbrl")
+        || head.contains("http://www.xbrl.org/2003/instance")
+        || head.contains("disclosure.edinet-fsa.go.jp")
+}
+
+fn edinet_ja_label(local: &str) -> (&'static str, &'static str) {
+    match local {
+        "Assets" | "TotalAssets" => ("総資産", "BS"),
+        "CurrentAssets" => ("流動資産", "BS"),
+        "NoncurrentAssets" => ("固定資産", "BS"),
+        "CashAndDeposits" => ("現金及び預金", "BS"),
+        "Liabilities" | "TotalLiabilities" => ("負債合計", "BS"),
+        "CurrentLiabilities" => ("流動負債", "BS"),
+        "NetAssets" => ("純資産合計", "BS"),
+        "ShareholdersEquity" => ("株主資本", "BS"),
+        "NetSales" | "Revenue" | "Revenues" => ("売上高", "PL"),
+        "CostOfSales" => ("売上原価", "PL"),
+        "GrossProfit" => ("売上総利益", "PL"),
+        "OperatingIncome" | "OperatingProfit" => ("営業利益", "PL"),
+        "OrdinaryIncome" => ("経常利益", "PL"),
+        "ProfitLoss" | "NetIncome" | "ProfitLossAttributableToOwnersOfParent" => ("当期純利益", "PL"),
+        "NetCashProvidedByUsedInOperatingActivities" => ("営業活動によるCF", "CF"),
+        "NetCashProvidedByUsedInInvestingActivities" => ("投資活動によるCF", "CF"),
+        "NetCashProvidedByUsedInFinancingActivities" => ("財務活動によるCF", "CF"),
+        "CompanyName" | "FilerNameInJapaneseDEI" => ("提出者名", "DEI"),
+        "EDINETCodeDEI" => ("EDINETコード", "DEI"),
+        "SecurityCodeDEI" => ("証券コード", "DEI"),
+        _ => ("", "その他"),
+    }
+}
+
+pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
+    if !is_xbrl(data) {
+        return Err(Error::new("Not an XBRL / EDINET instance document"));
+    }
+    let text = std::str::from_utf8(data).map_err(|_| Error::new("XBRL file is not valid UTF-8"))?;
+    let doc = Document::parse(text).map_err(|e| Error::new(format!("Invalid XBRL XML: {e}")))?;
+
+    let mut contexts = Vec::new();
+    let mut facts = Vec::new();
+    let mut entity_name = String::new();
+
+    for node in doc.descendants().filter(|n| n.is_element()) {
+        let local = node.tag_name().name();
+        if local == "context" {
+            let id = node.attribute("id").unwrap_or("").to_string();
+            let mut entity = String::new();
+            let mut instant = String::new();
+            let mut start = String::new();
+            let mut end = String::new();
+            for ch in node.descendants().filter(|n| n.is_element()) {
+                match ch.tag_name().name() {
+                    "identifier" => {
+                        if let Some(t) = ch.text() {
+                            entity = t.trim().to_string();
+                        }
+                    }
+                    "instant" => {
+                        if let Some(t) = ch.text() {
+                            instant = t.trim().to_string();
+                        }
+                    }
+                    "startDate" => {
+                        if let Some(t) = ch.text() {
+                            start = t.trim().to_string();
+                        }
+                    }
+                    "endDate" => {
+                        if let Some(t) = ch.text() {
+                            end = t.trim().to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let period = if !instant.is_empty() {
+                instant
+            } else if !start.is_empty() || !end.is_empty() {
+                format!("{start} .. {end}")
+            } else {
+                String::new()
+            };
+            if !id.is_empty() {
+                contexts.push(XbrlContext { id, entity, period });
+            }
+            continue;
+        }
+
+        if let Some(ctx_ref) = node.attribute("contextRef") {
+            let raw_val = node.text().unwrap_or("").trim();
+            if raw_val.is_empty() || raw_val.len() > 240 {
+                continue;
+            }
+            let (ja, cat) = edinet_ja_label(local);
+            let ja_label = if ja.is_empty() {
+                local.to_string()
+            } else {
+                ja.to_string()
+            };
+            if (local == "CompanyName" || local == "FilerNameInJapaneseDEI") && entity_name.is_empty() {
+                entity_name = raw_val.to_string();
+            }
+            let numeric = raw_val.replace(',', "").parse::<f64>().ok();
+            let unit_ref = node.attribute("unitRef").unwrap_or("").to_string();
+            facts.push(XbrlFact {
+                concept: local.to_string(),
+                ja_label,
+                category: cat,
+                context_ref: ctx_ref.to_string(),
+                unit_ref,
+                value: raw_val.to_string(),
+                numeric,
+            });
+        }
+    }
+
+    if entity_name.is_empty() {
+        entity_name = contexts
+            .first()
+            .map(|c| c.entity.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "EDINET XBRL".to_string());
+    }
+
+    Ok(XbrlSummary {
+        entity_name,
+        contexts,
+        facts,
+    })
+}
+
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_xbrl(data)?;
+    let mut kpis: Vec<(&XbrlFact, f64)> = s
+        .facts
+        .iter()
+        .filter_map(|f| f.numeric.filter(|v| v.is_finite() && *v != 0.0).map(|v| (f, v)))
+        .take(10)
+        .collect();
+    if kpis.is_empty() {
+        return Ok(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string());
+    }
+    kpis.truncate(10);
+    let max_abs = kpis.iter().map(|(_, v)| v.abs()).fold(1.0f64, f64::max);
+
+    let vw = 840.0;
+    let row_h = 34.0;
+    let vh = 70.0 + kpis.len() as f64 * row_h + 24.0;
+    let label_w = 240.0;
+    let bar_w = 430.0;
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"38\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[EDINET XBRL] {} ({} ファクト)</text>\n",
+        escape_xml(&s.entity_name),
+        s.facts.len()
+    );
+
+    for (i, (f, val)) in kpis.iter().enumerate() {
+        let y = 58.0 + i as f64 * row_h;
+        let w = (val.abs() / max_abs) * bar_w;
+        let fill = if *val >= 0.0 { "#2563eb" } else { "#dc2626" };
+        let lbl: String = f.ja_label.chars().take(20).collect();
+        out.push_str(&format!(
+            "<text x=\"16\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#0f172a\">{}</text>\n\
+             <rect x=\"{label_w:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"20\" rx=\"3\" fill=\"{fill}\" fill-opacity=\"0.85\"/>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" fill=\"#334155\">{:.0}</text>\n",
+            y + 14.0,
+            escape_xml(&lbl),
+            y,
+            w.max(3.0),
+            label_w + w.max(3.0) + 8.0,
+            y + 14.0,
+            val
+        ));
+    }
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_xbrl(data)?;
+    let mut out = format!("# {} — EDINET / XBRL 財務インスタンス\n\n", s.entity_name);
+    out.push_str(&format!("- **コンテキスト数:** {}\n- **抽出ファクト数:** {}\n\n", s.contexts.len(), s.facts.len()));
+
+    let mut by_cat: BTreeMap<&'static str, Vec<&XbrlFact>> = BTreeMap::new();
+    for f in &s.facts {
+        by_cat.entry(f.category).or_default().push(f);
+    }
+    for (cat, items) in by_cat {
+        out.push_str(&format!("## {cat}\n\n| 勘定科目 | タグ | コンテキスト | 値 | 単位 |\n| --- | --- | --- | ---: | --- |\n"));
+        for f in items.into_iter().take(60) {
+            out.push_str(&format!(
+                "| {} | `{}` | `{}` | {} | {} |\n",
+                f.ja_label.replace('|', "\\|"),
+                f.concept,
+                f.context_ref,
+                f.value.replace('|', "\\|"),
+                f.unit_ref
+            ));
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_xbrl(data)?;
+    let mut wb = String::new();
+
+    wb.push_str("<!-- xlsx-sheet {\"name\":\"主要財務指標\"} -->\n\n");
+    wb.push_str("| 区分 | 勘定科目 | コンテキスト | 数値 | 単位 |\n| --- | --- | --- | ---: | --- |\n");
+    let mut num_rows = 0usize;
+    for f in s.facts.iter().filter(|f| f.numeric.is_some()).take(200) {
+        num_rows += 1;
+        wb.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            f.category,
+            f.ja_label.replace('|', "\\|"),
+            f.context_ref.replace('|', "\\|"),
+            f.numeric.unwrap_or(0.0),
+            f.unit_ref
+        ));
+    }
+    if num_rows == 0 {
+        wb.push_str("| DEI | (数値ファクトなし) | | 0 | |\n");
+    } else {
+        let last = num_rows + 1;
+        wb.push_str(&format!("| 集計 | ファクト件数 / 合計 | | =SUM(D2:D{last}) | =COUNTA(B2:B{last}) |\n"));
+    }
+    wb.push('\n');
+
+    wb.push_str("<!-- xlsx-sheet {\"name\":\"コンテキスト\"} -->\n\n");
+    wb.push_str("| コンテキストID | エンティティ | 期間 |\n| --- | --- | --- |\n");
+    if s.contexts.is_empty() {
+        wb.push_str("| (なし) | | |\n");
+    } else {
+        for c in &s.contexts {
+            wb.push_str(&format!("| {} | {} | {} |\n", c.id, c.entity, c.period));
+        }
+    }
+    wb.push('\n');
+    Ok(wb)
+}
+
+pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
+    let wb_md = to_workbook_markdown(data)?;
+    crate::markdown::open_markdown_workbook(wb_md.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_edinet_xbrl_to_svg_markdown_and_xlsx() {
+        let xbrl = br#"<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:jppfs_cor="http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2024-11-01/jppfs_cor">
+  <xbrli:context id="CurrentYearInstant">
+    <xbrli:entity><xbrli:identifier scheme="http://disclosure.edinet-fsa.go.jp">E00001</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period>
+  </xbrli:context>
+  <jppfs_cor:Assets contextRef="CurrentYearInstant" unitRef="JPY">1500000000</jppfs_cor:Assets>
+  <jppfs_cor:NetAssets contextRef="CurrentYearInstant" unitRef="JPY">900000000</jppfs_cor:NetAssets>
+  <jppfs_cor:NetSales contextRef="CurrentYearInstant" unitRef="JPY">2400000000</jppfs_cor:NetSales>
+  <jppfs_cor:OperatingIncome contextRef="CurrentYearInstant" unitRef="JPY">320000000</jppfs_cor:OperatingIncome>
+</xbrli:xbrl>"#;
+        assert!(is_xbrl(xbrl));
+        let md = to_markdown(xbrl).unwrap();
+        assert!(md.contains("総資産"));
+        assert!(md.contains("売上高"));
+        assert!(to_svg(xbrl).unwrap().contains("営業利益"));
+        let wb = open_workbook(xbrl).unwrap();
+        let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
+        assert!(xlsx.starts_with(b"PK\x03\x04"));
+    }
+}
