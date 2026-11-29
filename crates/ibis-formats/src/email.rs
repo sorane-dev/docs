@@ -54,13 +54,44 @@ pub fn is_eml(data: &[u8]) -> bool {
     has_header
 }
 
+pub fn is_msg(data: &[u8]) -> bool {
+    if !data.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+        return false;
+    }
+    if let Ok(cfb) = ibis_ooxml::cfb::Reader::new(std::borrow::Cow::Borrowed(data))
+        && let Ok(dir) = cfb.directory()
+    {
+        return dir
+            .iter()
+            .any(|e| e.path.contains("__substg1.0_") || e.path.contains("__properties_version1.0"));
+    }
+    false
+}
+
+pub fn is_mbox(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(4096)];
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    text.starts_with("From ")
+        && (text.contains("\nFrom:") || text.contains("\nSubject:") || text.contains("\r\nSubject:"))
+}
+
+pub fn is_email(data: &[u8]) -> bool {
+    is_tnef(data) || is_eml(data) || is_msg(data) || is_mbox(data)
+}
+
 pub fn parse(data: &[u8]) -> Result<ParsedEmail, Error> {
     if is_tnef(data) {
         parse_tnef(data)
+    } else if is_msg(data) {
+        parse_msg(data)
+    } else if is_mbox(data) {
+        parse_mbox(data)
     } else if is_eml(data) {
         parse_eml(data)
     } else {
-        Err(Error::new("unsupported email format (expected TNEF winmail.dat or .eml)"))
+        Err(Error::new("unsupported email format (expected .eml, .msg, .mbox, or TNEF winmail.dat)"))
     }
 }
 
@@ -423,6 +454,150 @@ fn decode_rfc2047(input: &str) -> String {
     out
 }
 
+fn decode_mapi_string(bytes: &[u8], is_unicode: bool) -> String {
+    if is_unicode {
+        let mut units = Vec::with_capacity(bytes.len() / 2);
+        for chunk in bytes.chunks_exact(2) {
+            let u = u16::from_le_bytes([chunk[0], chunk[1]]);
+            if u == 0 {
+                break;
+            }
+            units.push(u);
+        }
+        String::from_utf16_lossy(&units).trim().to_string()
+    } else {
+        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+        crate::format_util::decode_text_auto(&bytes[..end]).trim().to_string()
+    }
+}
+
+fn parse_msg(data: &[u8]) -> Result<ParsedEmail, Error> {
+    let cfb = ibis_ooxml::cfb::Reader::new(std::borrow::Cow::Borrowed(data))
+        .map_err(|e| Error::new(format!("invalid Outlook .msg CFB: {e}")))?;
+    let dir = cfb.directory().map_err(|e| Error::new(format!("invalid .msg directory: {e}")))?;
+
+    let mut email = ParsedEmail::default();
+    let mut attach_names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut attach_bytes: std::collections::BTreeMap<String, Vec<u8>> = std::collections::BTreeMap::new();
+
+    for entry in dir {
+        if entry.is_storage {
+            continue;
+        }
+        let Ok(bytes) = cfb.stream_path_bounded(&entry.path, MAX_ATTACHMENT_BYTES) else {
+            continue;
+        };
+        let path = entry.path.as_str();
+        if let Some(att_prefix) = path.strip_prefix("__attach_version1.0_") {
+            if let Some((storage, leaf)) = att_prefix.split_once('/') {
+                match leaf {
+                    "__substg1.0_3707001F" => {
+                        attach_names.insert(storage.to_string(), decode_mapi_string(&bytes, true));
+                    }
+                    "__substg1.0_3707001E" => {
+                        attach_names.entry(storage.to_string()).or_insert_with(|| decode_mapi_string(&bytes, false));
+                    }
+                    "__substg1.0_3704001F" => {
+                        attach_names.entry(storage.to_string()).or_insert_with(|| decode_mapi_string(&bytes, true));
+                    }
+                    "__substg1.0_37010102" => {
+                        attach_bytes.insert(storage.to_string(), bytes);
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        match path {
+            "__substg1.0_0037001F" => email.subject = decode_mapi_string(&bytes, true),
+            "__substg1.0_0037001E" if email.subject.is_empty() => email.subject = decode_mapi_string(&bytes, false),
+            "__substg1.0_1000001F" => email.body = decode_mapi_string(&bytes, true),
+            "__substg1.0_1000001E" if email.body.is_empty() => email.body = decode_mapi_string(&bytes, false),
+            "__substg1.0_0C1A001F" => email.from = decode_mapi_string(&bytes, true),
+            "__substg1.0_0C1A001E" if email.from.is_empty() => email.from = decode_mapi_string(&bytes, false),
+            "__substg1.0_0E04001F" => email.to = decode_mapi_string(&bytes, true),
+            "__substg1.0_0E04001E" if email.to.is_empty() => email.to = decode_mapi_string(&bytes, false),
+            _ => {}
+        }
+    }
+
+    for (storage, bytes) in attach_bytes {
+        if email.attachments.len() >= MAX_ATTACHMENTS {
+            break;
+        }
+        let raw_name = attach_names
+            .remove(&storage)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("attachment-{}.bin", email.attachments.len() + 1));
+        if let Some(path) = sanitize_rel_path(&raw_name) {
+            email.attachments.push(ArchiveEntry { path, bytes });
+        }
+    }
+
+    if email.subject.is_empty() && email.body.is_empty() && email.attachments.is_empty() {
+        return Err(Error::new("Outlook .msg contained no readable MAPI properties"));
+    }
+    Ok(email)
+}
+
+fn parse_mbox(data: &[u8]) -> Result<ParsedEmail, Error> {
+    let text = crate::format_util::decode_text_auto(data);
+    let mut chunks: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for line in text.lines() {
+        if line.starts_with("From ") && !cur.is_empty() {
+            chunks.push(std::mem::take(&mut cur));
+            continue;
+        }
+        if !line.starts_with("From ") || !cur.is_empty() {
+            cur.push_str(line);
+            cur.push_str("\r\n");
+        }
+    }
+    if !cur.is_empty() {
+        chunks.push(cur);
+    }
+
+    let mut messages = Vec::new();
+    for chunk in chunks.iter().take(50) {
+        if let Ok(parsed) = parse_eml(chunk.as_bytes()) {
+            messages.push(parsed);
+        }
+    }
+    if messages.is_empty() {
+        return Err(Error::new("mbox archive contained no valid messages"));
+    }
+    if messages.len() == 1 {
+        return Ok(messages.into_iter().next().unwrap());
+    }
+
+    let mut combined = ParsedEmail {
+        subject: format!("MBOX Archive ({} messages)", messages.len()),
+        from: messages[0].from.clone(),
+        to: messages[0].to.clone(),
+        date: messages[0].date.clone(),
+        body: String::new(),
+        attachments: Vec::new(),
+    };
+    for (idx, msg) in messages.into_iter().enumerate() {
+        combined.body.push_str(&format!(
+            "### [{}] {}\n\n- **From:** {}\n- **Date:** {}\n\n{}\n\n",
+            idx + 1,
+            if msg.subject.is_empty() { "(No Subject)" } else { &msg.subject },
+            msg.from,
+            msg.date,
+            msg.body.trim()
+        ));
+        for att in msg.attachments {
+            if combined.attachments.len() < MAX_ATTACHMENTS {
+                combined.attachments.push(att);
+            }
+        }
+    }
+    Ok(combined)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,5 +657,47 @@ mod tests {
         let md = to_markdown(eml.as_bytes()).unwrap();
         assert!(md.contains("### Content: `data.csv`"));
         assert!(md.contains("a,b,c"));
+    }
+
+    #[test]
+    fn parses_outlook_msg_cfb_and_mbox() {
+        let to_u16 = |s: &str| -> Vec<u8> {
+            let mut v = Vec::new();
+            for u in s.encode_utf16() {
+                v.extend_from_slice(&u.to_le_bytes());
+            }
+            v.extend_from_slice(&[0, 0]);
+            v
+        };
+        let msg = ibis_ooxml::cfb::write(&[
+            ibis_ooxml::cfb::Item::stream("__substg1.0_0037001F", to_u16("見積依頼")),
+            ibis_ooxml::cfb::Item::stream("__substg1.0_0C1A001F", to_u16("担当者A")),
+            ibis_ooxml::cfb::Item::stream("__substg1.0_1000001F", to_u16("添付ファイルをご確認ください。")),
+            ibis_ooxml::cfb::Item::storage("__attach_version1.0_#00000000"),
+            ibis_ooxml::cfb::Item::stream("__attach_version1.0_#00000000/__substg1.0_3707001F", to_u16("spec.txt")),
+            ibis_ooxml::cfb::Item::stream("__attach_version1.0_#00000000/__substg1.0_37010102", b"spec body".to_vec()),
+        ]);
+        assert!(is_msg(&msg));
+        let parsed_msg = parse(&msg).unwrap();
+        assert_eq!(parsed_msg.subject, "見積依頼");
+        assert_eq!(parsed_msg.from, "担当者A");
+        assert_eq!(parsed_msg.attachments.len(), 1);
+        assert_eq!(parsed_msg.attachments[0].path, "spec.txt");
+
+        let mbox = concat!(
+            "From a@example.jp Mon Jan  1 00:00:00 2026\n",
+            "From: a@example.jp\n",
+            "Subject: Thread 1\n\n",
+            "First message\n",
+            "From b@example.jp Mon Jan  2 00:00:00 2026\n",
+            "From: b@example.jp\n",
+            "Subject: Thread 2\n\n",
+            "Second message\n",
+        );
+        assert!(is_mbox(mbox.as_bytes()));
+        let md = to_markdown(mbox.as_bytes()).unwrap();
+        assert!(md.contains("MBOX Archive (2 messages)"));
+        assert!(md.contains("Thread 1"));
+        assert!(md.contains("Thread 2"));
     }
 }

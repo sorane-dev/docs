@@ -316,7 +316,7 @@ pub fn open_progressive_with_options(
         }
 
         // 2D CAD・GIS・GTFS・CALS/EC・メール・アーカイブ・Access を Markdown 文書として開く（SVG 生成対応形式はプレビュー画像を先頭に埋め込む）
-        let (md_opt, svg_opt) = if crate::email::is_tnef(&data) || crate::email::is_eml(&data) {
+        let (md_opt, svg_opt) = if crate::email::is_email(&data) {
             (Some(crate::email::to_markdown(&data)?), None)
         } else if crate::etax::is_etax(&data) {
             (Some(crate::etax::to_markdown(&data)?), None)

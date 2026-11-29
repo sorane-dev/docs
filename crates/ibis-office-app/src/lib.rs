@@ -1006,8 +1006,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             return Ok(());
         }
         if matches!(format, "md" | "markdown")
-            && (ibis_formats::email::is_tnef(&raw_data)
-                || ibis_formats::email::is_eml(&raw_data)
+            && (ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
@@ -1030,7 +1029,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::archive::is_lzh(&raw_data)
                 || ibis_formats::archive::is_7z(&raw_data))
         {
-            let md = if ibis_formats::email::is_tnef(&raw_data) || ibis_formats::email::is_eml(&raw_data) {
+            let md = if ibis_formats::email::is_email(&raw_data) {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)

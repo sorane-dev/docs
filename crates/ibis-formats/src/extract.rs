@@ -142,7 +142,7 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::archive::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "archive", markdown, page_count: None });
     }
-    if matches!(ext.as_deref(), Some("eml" | "dat")) || crate::email::is_tnef(data) || crate::email::is_eml(data) {
+    if matches!(ext.as_deref(), Some("eml" | "msg" | "mbox" | "dat")) || crate::email::is_email(data) {
         let markdown = crate::email::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "email", markdown, page_count: None });
     }

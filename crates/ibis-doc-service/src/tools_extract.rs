@@ -13,7 +13,7 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown",
     "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
     "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
-    "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "dat",
+    "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "dot",
 ];
 
