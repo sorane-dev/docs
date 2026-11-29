@@ -8926,6 +8926,7 @@ fn genko_parts(header: &str) -> Vec<(i64, i64, i64, i64)> {
 
 #[test]
 fn genko_word_samples_are_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/k0063");
     use ibis_doc_model::{GenkoStyle, Rgb};
     // (file, style, chars, lines, colour)
     for (file, style, chars, lines, color) in [
@@ -8953,6 +8954,7 @@ fn genko_word_samples_are_read_and_kept() {
 
 #[test]
 fn genko_parts_are_those_of_words_drawing() {
+    ibis_test_support::require_private_fixtures!("test/k0063");
     // The shapes' places in Word's own files (`wps:wsp` in order) and the places the model draws, within a point (Word rounds its
     // positions to a grid of its own: a part of a point).
     for file in ["k0063/genkou-grid-a4-20x20.docx", "k0063/genkou-underline-a4-20x10.docx", "k0063/genkou-frame-a4-20x20.docx", "k0063/genkou-grid-a4-20x20-portrait-horizontal.docx"] {
@@ -8981,6 +8983,7 @@ fn genko_parts_are_those_of_words_drawing() {
 
 #[test]
 fn genko_changed_and_removed_in_the_header() {
+    ibis_test_support::require_private_fixtures!("test/k0063");
     use ibis_doc_model::{GenkoPaper, GenkoStyle, Rgb};
     let paper = GenkoPaper { style: GenkoStyle::Underline, chars: 20, lines: 10, color: Rgb(0xFF0000), paper: "A4".into() };
     let out = scenario("k0063/genkou-grid-a4-20x20.docx", &["word/header1.xml"], |_| vec![FlowCommand::SetGenko { genko: Some(paper.clone()) }]);
