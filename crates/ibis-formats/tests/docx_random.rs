@@ -225,6 +225,7 @@ fn run(data: &[u8], opened: &ibis_formats::Opened, seed: u64, out: Option<&std::
 #[test]
 #[ignore]
 fn random_edits() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let runs: u64 = std::env::var("IBIS_G4_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
     let only: Option<u64> = std::env::var("IBIS_G4_SEED").ok().and_then(|v| v.parse().ok());
     let out = std::env::var("IBIS_G4_OUT").ok().map(std::path::PathBuf::from);

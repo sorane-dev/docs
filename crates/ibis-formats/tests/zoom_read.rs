@@ -12,6 +12,7 @@ fn sample() -> Option<Vec<u8>> {
 
 #[test]
 fn zoom_objects_are_read() {
+    ibis_test_support::require_private_fixtures!("test/zoom-sample");
     let Some(data) = sample() else { return };
     let p = ibis_formats::read(&data).unwrap();
     assert_eq!(p.slides.len(), 7);
@@ -49,6 +50,7 @@ fn zoom_objects_are_read() {
 
 #[test]
 fn zoom_objects_survive_an_untouched_save() {
+    ibis_test_support::require_private_fixtures!("test/zoom-sample");
     let Some(data) = sample() else { return };
     let before = ibis_formats::read(&data).unwrap();
     let opened = ibis_formats::open(data).unwrap();
@@ -71,6 +73,7 @@ fn zoom_objects_survive_an_untouched_save() {
 /// draw) places it in the new position; a card left alone stays as it was.
 #[test]
 fn a_moved_zoom_card_is_moved_in_the_choice_and_the_fallback() {
+    ibis_test_support::require_private_fixtures!("test/zoom-sample");
     use ibis_doc_model::{Command, Document, EmuRect};
     let Some(data) = sample() else { return };
     let opened = ibis_formats::open(data).unwrap();
@@ -95,6 +98,7 @@ fn a_moved_zoom_card_is_moved_in_the_choice_and_the_fallback() {
 /// ibisOffice's own.
 #[test]
 fn return_to_parent_is_written_in_zm_pr() {
+    ibis_test_support::require_private_fixtures!("test/zoom-sample");
     use ibis_doc_model::{Command, Document};
     let Some(data) = sample() else { return };
     let opened = ibis_formats::open(data).unwrap();
@@ -149,6 +153,7 @@ fn zoom_xml(saved: &[u8], slide_part: &str, uri: &str) -> String {
 /// the written `mc:AlternateContent` is the structure of the one in PowerPoint's own file, and they read back as zooms.
 #[test]
 fn new_zoom_cards_are_written_as_powerpoint_writes_them() {
+    ibis_test_support::require_private_fixtures!("test/zoom-sample");
     use ibis_doc_model::{Command, Document, EmuRect, MediaFormat, Picture, Shape, ShapeKind, SlideLink, ZoomObject};
     let Some(data) = sample() else { return };
     let png = a_png(&data);

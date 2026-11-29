@@ -25,6 +25,7 @@ fn pptx_with(xml: &str) -> Vec<u8> {
 
 #[test]
 fn pie_explosion_of_series_and_points_is_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let xml = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:pieChart><c:ser><c:idx val="0"/><c:tx><c:v>S1</c:v></c:tx><c:explosion val="10"/><c:dPt><c:idx val="1"/><c:explosion val="30"/></c:dPt><c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>A</c:v></c:pt><c:pt idx="1"><c:v>B</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>"#;
     let data = pptx_with(xml);
     let opened = ibis_formats::open(data.clone()).unwrap();

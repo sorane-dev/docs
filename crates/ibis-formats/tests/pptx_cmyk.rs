@@ -68,6 +68,7 @@ fn an_older_extension_with_colour_entries_is_read_without_them() {
 /// them, read back, and taken away again; the file still opens as before.
 #[test]
 fn the_cmyk_mode_round_trips_in_a_document_and_a_workbook() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for (file, part, needle) in [("editing/docx-report.docx", "word/settings.xml", "ibis:cmyk"), ("editing/ibis-src.xlsx", "xl/workbook.xml", "1B15C0DE-0003")] {
         let bytes = std::fs::read(test_file(file)).expect("read");
         let opened = ibis_formats::open(bytes).expect("open");

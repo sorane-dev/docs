@@ -10,6 +10,7 @@ use ibis_formats::SaveOptions;
 
 #[test]
 fn gradient_with_three_unsorted_stops_saves_in_order_and_reads_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/xlsx-sales.xlsx");
     let opened = ibis_formats::open(std::fs::read(path).unwrap()).unwrap();
     let mut d = Document::new(opened.presentation.clone());

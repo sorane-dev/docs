@@ -21,6 +21,7 @@ fn slide_xml(saved: &[u8]) -> String {
 
 #[test]
 fn every_transition_of_the_gallery_and_each_option_is_written_and_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(std::fs::read(plan()).unwrap()).unwrap();
     let mut count = 0;
     for effect in EFFECTS {
@@ -50,6 +51,7 @@ fn every_transition_of_the_gallery_and_each_option_is_written_and_read_back() {
 /// slide's other settings change.
 #[test]
 fn a_crush_transition_is_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(std::fs::read(plan()).unwrap()).unwrap();
     let mut edited = opened.presentation.clone();
     edited.slides[0].transition = Some(Transition { duration: 2000, ..Transition::new("crush") });
@@ -63,6 +65,7 @@ fn a_crush_transition_is_read_and_kept() {
 
 #[test]
 fn catalogue_effects_are_written_as_behaviours_and_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::animation_preset::FILTER_PRESETS;
     let opened = ibis_formats::open(std::fs::read(plan()).unwrap()).unwrap();
     let shape = opened.presentation.slides[0].shapes[0].id;
@@ -119,6 +122,7 @@ fn catalogue_effects_are_written_as_behaviours_and_read_back() {
 /// behaviours, not as a fade, and written back the same.
 #[test]
 fn an_unknown_fly_in_is_kept_as_its_behaviours() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(std::fs::read(plan()).unwrap()).unwrap();
     let shape = opened.presentation.slides[0].shapes[0].id;
     let mut edited = opened.presentation.clone();

@@ -30,6 +30,7 @@ fn call(s: &mut Service, tool: &str, args: Value) -> Value {
 /// The page setup is read per section in points; a document of a header says its text.
 #[test]
 fn mcp_docx_get_page_setup_reads_the_paper_margins_and_headers() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_page_setup", &["docx-report.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "docx-report.docx");
@@ -48,6 +49,7 @@ fn mcp_docx_get_page_setup_reads_the_paper_margins_and_headers() {
 
 #[test]
 fn mcp_docx_list_tools_answer_on_a_document_without_such_things() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_lists", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -62,6 +64,7 @@ fn mcp_docx_list_tools_answer_on_a_document_without_such_things() {
 /// The paragraph's format as it shows, its list, links and fields; a style's own format; the document's properties.
 #[test]
 fn mcp_docx_get_paragraph_lists_styles_and_info_say_the_format_and_properties() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_format", &["docx-report.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "docx-report.docx");
@@ -96,6 +99,7 @@ fn check(s: &mut Service, dir: &Path, d: &str, tool: &str, args: Value, read: &d
 
 #[test]
 fn mcp_docx_stage_b_step_2_setters_are_read_back_undone_and_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_setters", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -145,6 +149,7 @@ fn mcp_docx_stage_b_step_2_setters_are_read_back_undone_and_saved() {
 /// Step 3: a list, and the rows, columns and format of a table. Each is read back, one undo takes it back, and it is still there after saving and opening again.
 #[test]
 fn mcp_docx_stage_b_step_3_lists_and_tables_are_read_back_undone_and_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_structure", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -192,6 +197,7 @@ fn mcp_docx_stage_b_step_3_lists_and_tables_are_read_back_undone_and_saved() {
 /// Step 4: a page break, a page number, a field, content controls, the header and footer, comments. Each is read back, one undo takes it back, and it is still there after saving and opening again.
 #[test]
 fn mcp_docx_stage_b_step_4_insertions_and_comments_are_read_back_undone_and_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_more", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -222,6 +228,7 @@ fn mcp_docx_stage_b_step_4_insertions_and_comments_are_read_back_undone_and_save
 /// Accepting and rejecting the tracked changes of a document that has an insertion and a deletion (`test/editing/docx-tracked-changes.docx`).
 #[test]
 fn mcp_docx_apply_revisions_accepts_and_rejects_tracked_changes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_revisions", &["docx-tracked-changes.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "docx-tracked-changes.docx");
@@ -242,6 +249,7 @@ fn mcp_docx_apply_revisions_accepts_and_rejects_tracked_changes() {
 /// While changes are tracked, the edit tools write tracked changes: they show in docx_list_revisions, are accepted or rejected, undone and saved.
 #[test]
 fn mcp_docx_edits_while_tracking_are_tracked_changes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_tracked", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -289,6 +297,7 @@ fn mcp_docx_edits_while_tracking_are_tracked_changes() {
 /// Step 5: text boxes and shapes, their properties, a picture's properties, the watermark. Each is read back, one undo takes it back, and it is still there after saving and opening again.
 #[test]
 fn mcp_docx_stage_b_step_5_shapes_pictures_and_watermark_are_read_back_undone_and_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_objects", &["autospace-letters.docx", "picture-120x60.png"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -333,6 +342,7 @@ fn mcp_docx_stage_b_step_5_shapes_pictures_and_watermark_are_read_back_undone_an
 /// Step 6: a chart, a table of contents, the wrap of a picture.
 #[test]
 fn mcp_docx_stage_b_step_6_chart_contents_and_wrap_are_read_back_undone_and_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("docx_b_layout", &["docx-report.docx", "picture-120x60.png"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     let d = open(&mut s, &dir, "docx-report.docx");

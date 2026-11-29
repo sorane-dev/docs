@@ -31,6 +31,7 @@ fn without_values(xml: &[u8]) -> String {
 
 #[test]
 fn changed_cell_rewrites_the_chart_cache_only() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = sales();
     let original = Package::open(data.clone()).unwrap().read(CHART).unwrap();
     assert!(!String::from_utf8_lossy(&original).contains("spPr><a:solidFill"), "the fixture's series have no fill of their own");

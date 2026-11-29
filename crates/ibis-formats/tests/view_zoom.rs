@@ -31,6 +31,7 @@ fn zoom_roundtrip(name: &str, to: u16) {
 
 #[test]
 fn a_documents_zoom_is_written_and_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     zoom_roundtrip("autospace-letters.docx", 175);
 }
 
@@ -39,6 +40,7 @@ fn a_documents_zoom_is_written_and_read_back() {
 /// on it is written as PowerPoint writes the zoom a user set (`varScale="0"` and the scale), the window fitted again as `varScale="1"`, and read as fitted anyway.
 #[test]
 fn a_presentation_is_opened_fitted_and_the_zoom_put_on_it_is_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("pptx-plan.pptx");
     let opened = ibis_formats::open(data.clone()).unwrap();
     assert_eq!(opened.presentation.view_zoom, None, "varScale=1, scale 119%: fitted");

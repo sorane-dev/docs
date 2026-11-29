@@ -84,6 +84,7 @@ fn mcp_bad_messages_are_answered_not_fatal() {
 
 #[test]
 fn mcp_a_document_is_edited_through_tools_call() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("call", &["autospace-letters.docx"]);
     let service = Service::new(&[dir.clone()], false, Limits::default());
     let call = |id: u64, name: &str, arguments: Value| request(id, "tools/call", json!({ "name": name, "arguments": arguments }));

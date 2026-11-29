@@ -18,6 +18,7 @@ fn entry(data: &[u8], part: &str) -> String {
 
 #[test]
 fn the_grid_and_guide_settings_are_read_and_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-footer-by-powerpoint.pptx");
     let opened = ibis_formats::open(data.clone()).unwrap();
     let read = opened.presentation.view_grid;
@@ -47,6 +48,7 @@ fn the_grid_and_guide_settings_are_read_and_written() {
 
 #[test]
 fn a_file_with_no_view_properties_gets_the_grid_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let opened = ibis_formats::open(data).unwrap();
     let mut presentation = opened.presentation.clone();
@@ -62,6 +64,7 @@ fn text_style(font: Option<&str>) -> TextStyle {
 
 #[test]
 fn the_default_shape_line_and_text_box_are_written_and_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let opened = ibis_formats::open(data).unwrap();
     let shape = ShapeDefault {

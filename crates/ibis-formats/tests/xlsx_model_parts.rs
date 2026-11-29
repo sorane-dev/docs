@@ -21,6 +21,7 @@ const PARTS: [(&str, &str, &str, &[u8]); 4] = [
 
 #[test]
 fn model_connection_and_query_parts_survive_an_edit_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let stock = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/xlsx-sales.xlsx")).unwrap();
     let mut package = ibis_ooxml::Package::open(stock).unwrap();
     for (name, content_type, relationship, bytes) in PARTS {

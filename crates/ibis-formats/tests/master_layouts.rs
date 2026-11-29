@@ -11,6 +11,7 @@ fn file(name: &str) -> Vec<u8> {
 
 #[test]
 fn a_layout_and_a_master_are_renamed() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let pages = master_page::pages(&data).unwrap();
     let renamed = master_page::rename_page(&data, &pages[2].part, "名前を変えた").unwrap();
@@ -23,6 +24,7 @@ fn a_layout_and_a_master_are_renamed() {
 
 #[test]
 fn a_layout_is_copied_after_itself_and_deleted_again() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let before = master_page::pages(&data).unwrap();
     let layouts = ibis_formats::open(data.clone()).unwrap().presentation.layouts.len();
@@ -47,6 +49,7 @@ fn a_layout_is_copied_after_itself_and_deleted_again() {
 
 #[test]
 fn a_layout_a_slide_follows_is_not_deleted() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let pages = master_page::pages(&data).unwrap();
     let used: Vec<_> = pages.iter().filter(|p| !p.master).filter(|p| master_page::layout_in_use(&data, &p.part).unwrap()).collect();

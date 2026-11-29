@@ -36,6 +36,7 @@ fn h1(p: &Presentation) -> CellValue {
 
 #[test]
 fn sheet_name_formula_survives_open_with_a_path() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, name) = book();
     let path = "/dir/Book.xlsx".to_string();
     let opened = ibis_calc::eval::convert::with_opening_file(Some(path), || ibis_formats::open(data)).unwrap();
@@ -44,6 +45,7 @@ fn sheet_name_formula_survives_open_with_a_path() {
 
 #[test]
 fn sheet_name_formula_keeps_its_cache_without_a_path() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, _) = book();
     let opened = ibis_calc::eval::convert::with_opening_file(None, || ibis_formats::open(data)).unwrap();
     assert_eq!(h1(&opened.presentation), CellValue::Text("CACHED".into()));

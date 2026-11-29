@@ -18,6 +18,7 @@ fn number(name: &str, cell: (u32, u32)) -> (f64, bool) {
 
 #[test]
 fn volatile_cells_are_calculated_again_on_open() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // 2026-11-12 (the file was saved on 2026-02-11, serial 46064).
     ibis_calc::eval::convert::set_today(46338 - 25569);
     // The volatile cell and the cell that depends on it are today's; a plain value stays.

@@ -82,6 +82,7 @@ impl T {
 
 #[test]
 fn mcp_xlsx_reads_of_stage_b_show_what_the_edit_tools_change() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_reads", &["xlsx-table.xlsx", "xlsx-formats.xlsx", "xlsx-print-titles.xlsx", "xlsx-sales.xlsx"]);
     // View, names, conditional formats, hidden columns and the format of a cell (colours as references).
     let f = t.open("xlsx-formats.xlsx");
@@ -138,6 +139,7 @@ fn format_of(t: &mut T, x: &str, sheet: &str, cell: &str, key: &str) -> Value {
 
 #[test]
 fn mcp_xlsx_borders_and_format_attributes_are_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_format", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "B2:C3", "values": [[1, 2], [3, 4]] }));
@@ -173,6 +175,7 @@ fn mcp_xlsx_borders_and_format_attributes_are_read_back() {
 
 #[test]
 fn mcp_xlsx_sheets_rows_columns_and_view_are_set_and_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_view", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_add_sheet", json!({ "document_id": x, "name": "Second" }));
@@ -213,6 +216,7 @@ fn mcp_xlsx_sheets_rows_columns_and_view_are_set_and_read() {
 
 #[test]
 fn mcp_xlsx_page_setup_protection_calculation_and_properties() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_book", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "A1:B3", "values": [[1, 2], [3, 4], [5, 6]] }));
@@ -262,6 +266,7 @@ fn cells(t: &mut T, x: &str, sheet: &str, range: &str) -> Value {
 
 #[test]
 fn mcp_xlsx_copy_move_replace_and_sheets() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_cells", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "A1:B2", "values": [["Apple pie", 2], ["apple", "=B1*10"]] }));
@@ -296,6 +301,7 @@ fn mcp_xlsx_copy_move_replace_and_sheets() {
 
 #[test]
 fn mcp_xlsx_names_validation_conditional_filter_table_links_comments() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_struct", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "A1:B6", "values": [["Item", "Qty"], ["a", 5], ["b", 1], ["a", 5], ["c", 9], ["b", 1]] }));
@@ -365,6 +371,7 @@ fn mcp_xlsx_names_validation_conditional_filter_table_links_comments() {
 
 #[test]
 fn mcp_xlsx_remove_duplicates_and_subtotals() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_rows", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "A1:B6", "values": [["Item", "Qty"], ["a", 5], ["b", 1], ["a", 5], ["c", 9], ["b", 1]] }));
@@ -386,6 +393,7 @@ fn mcp_xlsx_remove_duplicates_and_subtotals() {
 
 #[test]
 fn mcp_xlsx_charts_are_inserted_set_and_deleted() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_b_charts", &[]);
     let (x, sheet) = t.blank("blank.xlsx");
     t.call("xlsx_set_cells", json!({ "document_id": x, "sheet": sheet, "range": "A1:C4", "values": [["Month", "Sales", "Cost"], ["Apr", 10, 4], ["May", 12, 5], ["Jun", 9, 6]] }));

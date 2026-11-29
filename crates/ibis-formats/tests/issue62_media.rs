@@ -129,6 +129,7 @@ fn the_play_survives_a_change_of_the_animations_of_the_slide() {
 /// The file of the issue (PowerPoint's video and audio): read as clips, and an edit of the animations keeps their play.
 #[test]
 fn the_issue_file_keeps_its_media_play_when_an_animation_is_edited() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/github-issue/62/layout/layout_test.pptx");
     let Ok(data) = std::fs::read(&path) else { return };
     let opened = ibis_formats::open(data).unwrap();

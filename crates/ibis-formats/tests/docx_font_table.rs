@@ -49,6 +49,7 @@ fn docx_with_font_table() -> Vec<u8> {
 
 #[test]
 fn the_font_table_is_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(docx_with_font_table()).unwrap();
     let flow = opened.presentation.flow.as_deref().unwrap();
     let mincho = &flow.font_table["Mincho Test"];
@@ -60,6 +61,7 @@ fn the_font_table_is_read() {
 
 #[test]
 fn the_embedded_font_is_restored() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(docx_with_font_table()).unwrap();
     let fonts = &opened.presentation.fonts;
     assert_eq!(fonts.len(), 1);
@@ -70,6 +72,7 @@ fn the_embedded_font_is_restored() {
 
 #[test]
 fn saving_keeps_the_font_table_and_its_fonts() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = docx_with_font_table();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut d = Document::new(opened.presentation.clone());

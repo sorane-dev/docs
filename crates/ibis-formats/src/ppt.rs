@@ -2284,6 +2284,7 @@ mod tests {
 
     #[test]
     fn a_presentation_with_a_password_is_opened_with_it() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let plain = fixture("pptx-legacy.ppt");
         assert!(!is_encrypted(&plain));
         assert!(!cfb::stream(&plain, "Pictures").unwrap_or_default().is_empty(), "the pictures are in the Pictures stream");

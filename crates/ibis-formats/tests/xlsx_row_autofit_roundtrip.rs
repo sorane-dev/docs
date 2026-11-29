@@ -24,6 +24,7 @@ fn row_tag(bytes: &[u8], row: u32) -> String {
 
 #[test]
 fn a_fitted_row_has_ht_and_no_custom_height() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/xlsx-sales.xlsx");
     let opened = ibis_formats::open(std::fs::read(path).unwrap()).unwrap();
     let slide = opened.presentation.slides.iter().find(|s| s.name.as_deref() == Some("月次売上")).unwrap().id;

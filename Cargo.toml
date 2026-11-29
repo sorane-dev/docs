@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ibis-calc", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-office-pdf", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/ibis-ofd", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-pdf", "crates/j2k-rs", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-heic-web", "crates/ibis-imgdiff", "crates/ibis-formats", "crates/ibis-jtd", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/ibis-office-updater", "crates/ibis-appimage", "crates/ibis-office-app", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "crates/gpui-android", "crates/gpui-ios", "tools/ibis-bench", "tools/ibis-image-provenance-check", "crates/ibis-m-lang", "crates/ibis-odf", "crates/ibis-doc-service", "crates/ibis-mcp", "tools/ibis-font-subsetter"]
+members = ["crates/ibis-calc", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-office-pdf", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/ibis-ofd", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-pdf", "crates/j2k-rs", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-heic-web", "crates/ibis-imgdiff", "crates/ibis-formats", "crates/ibis-jtd", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/ibis-office-updater", "crates/ibis-appimage", "crates/ibis-office-app", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "crates/gpui-android", "crates/gpui-ios", "tools/ibis-bench", "tools/ibis-image-provenance-check", "crates/ibis-m-lang", "crates/ibis-odf", "crates/ibis-doc-service", "crates/ibis-mcp", "crates/ibis-test-support", "tools/ibis-font-subsetter"]
 # The GPUI forks under forks/ are separate packages patched in below, not members.
 exclude = ["forks"]
 
@@ -28,6 +28,7 @@ ibis-formats = { path = "crates/ibis-formats" }
 ibis-jtd = { path = "crates/ibis-jtd" }
 ibis-lawtext = { path = "crates/ibis-lawtext" }
 ibis-ooxml = { path = "crates/ibis-ooxml" }
+ibis-test-support = { path = "crates/ibis-test-support" }
 ibis-pdf = { path = "crates/ibis-pdf" }
 j2k-rs = { path = "crates/j2k-rs" }
 ibis-ofd = { path = "crates/ibis-ofd" }

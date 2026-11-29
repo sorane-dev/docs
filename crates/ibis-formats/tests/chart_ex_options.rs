@@ -23,6 +23,7 @@ fn open(file: &str) -> ibis_formats::Opened {
 
 #[test]
 fn a_waterfall_takes_another_point_as_a_total_and_saves_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-waterfall.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -48,6 +49,7 @@ fn a_waterfall_takes_another_point_as_a_total_and_saves_it() {
 
 #[test]
 fn a_histogram_takes_a_bin_width_and_saves_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-histogram.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -74,6 +76,7 @@ fn a_histogram_takes_a_bin_width_and_saves_it() {
 /// A histogram with a bin width, an underflow and an overflow bin set, for opening in Excel (`OFFICE_OUT`: a folder).
 #[test]
 fn a_histogram_with_every_bin_setting_is_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-histogram.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -100,6 +103,7 @@ fn a_histogram_with_every_bin_setting_is_written() {
 
 #[test]
 fn a_box_whisker_changes_display_and_quartile_settings_and_saves() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-boxwhisker.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -141,6 +145,7 @@ fn a_box_whisker_changes_display_and_quartile_settings_and_saves() {
 
 #[test]
 fn a_treemap_toggles_overlapping_parent_labels_and_saves() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-treemap.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -171,6 +176,7 @@ fn a_treemap_toggles_overlapping_parent_labels_and_saves() {
 
 #[test]
 fn a_funnel_changes_gap_width_and_saves() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-funnel.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -206,6 +212,7 @@ fn a_funnel_changes_gap_width_and_saves() {
 
 #[test]
 fn a_pareto_changes_gap_width_and_saves() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = open("xlsx-chartex-pareto.xlsx");
     let mut p = opened.presentation.clone();
     let chart = chart_of(&p);
@@ -241,6 +248,7 @@ fn a_pareto_changes_gap_width_and_saves() {
 
 #[test]
 fn a_chart_ex_changes_title_and_legend_and_saves() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::chart::{ChartText, ChartTitle, Legend, LegendPosition, Side};
 
     let opened = open("xlsx-chartex-waterfall.xlsx");

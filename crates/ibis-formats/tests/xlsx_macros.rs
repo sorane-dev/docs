@@ -36,6 +36,7 @@ fn types(data: &[u8]) -> String {
 
 #[test]
 fn an_edited_xlsm_keeps_its_macros() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = xlsm();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let saved = opened.source.save(&edited(&opened), SaveOptions::default()).unwrap();
@@ -49,6 +50,7 @@ fn an_edited_xlsm_keeps_its_macros() {
 
 #[test]
 fn an_xlsm_saved_as_a_template_is_the_macro_enabled_template() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(xlsm()).unwrap();
     let saved = opened.source.save_template(&edited(&opened), SaveOptions::default()).unwrap();
     let after = ibis_ooxml::Package::open(saved).unwrap();
@@ -58,6 +60,7 @@ fn an_xlsm_saved_as_a_template_is_the_macro_enabled_template() {
 
 #[test]
 fn an_xlsm_saved_without_macros_loses_them_and_nothing_else() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(xlsm()).unwrap();
     let saved = opened.source.save_without_macros(&edited(&opened), SaveOptions::default()).unwrap();
     let after = ibis_ooxml::Package::open(saved.clone()).unwrap();

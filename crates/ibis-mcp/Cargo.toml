@@ -21,4 +21,5 @@ libc = "0.2"
 tempfile = "3"
 
 [dev-dependencies]
+ibis-test-support.workspace = true
 tempfile = "3"

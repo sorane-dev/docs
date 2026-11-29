@@ -4770,6 +4770,7 @@ mod namespace_tests {
 
     #[test]
     fn a_document_without_settings_does_not_compress_punctuation() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         // characterSpacingControl's default is doNotCompress (ECMA-376 Part 1 17.15.1.18): Word's PDF of a document with no
         // settings part (test/github-issue/54/issue54-symbols.docx) keeps every bracket of （）〔〕 a full em.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -4787,6 +4788,7 @@ mod namespace_tests {
     /// model keeps the file's `w`.
     #[test]
     fn a_shape_outline_is_drawn_no_thinner_than_014_pt() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = std::fs::read(root.join("test/editing/docx-report.docx")).unwrap();
         let mut package = ibis_ooxml::Package::open(source).unwrap();
@@ -4822,6 +4824,7 @@ mod namespace_tests {
     /// only a paragraph style, give 0.
     #[test]
     fn a_tables_side_margins_are_108_only_with_a_default_table_style() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = std::fs::read(root.join("test/editing/docx-report.docx")).unwrap();
         let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -4853,6 +4856,7 @@ mod namespace_tests {
 
     #[test]
     fn story_references_require_relationship_namespace() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let source = std::fs::read(root.join("test/editing/docx-report.docx")).unwrap();
         let reference = crate::read_docx(&source).unwrap();
@@ -4878,6 +4882,7 @@ mod namespace_tests {
 
     #[test]
     fn inline_picture_extent_is_unqualified() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../test/editing/docx-paste-source.docx");
         let data = std::fs::read(path).unwrap();
@@ -4910,6 +4915,7 @@ mod namespace_tests {
     /// A Word picture's shadow and reflection (`pic:spPr/a:effectLst`) are read as a slide's picture's are (one reader of DrawingML effects).
     #[test]
     fn a_pictures_shadow_and_reflection_are_read_like_a_slides() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/docx-paste-source.docx");
         let data = crate::test_files::docx_with_picture_effects(&std::fs::read(path).unwrap());
         let flow = crate::read_docx(&data).unwrap().flow.unwrap();

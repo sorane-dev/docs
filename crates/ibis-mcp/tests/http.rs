@@ -118,6 +118,7 @@ fn http_the_handshake_the_tools_and_a_notification() {
 
 #[test]
 fn http_a_document_is_read_edited_and_saved_as_over_standard_input() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("http-call", &["autospace-letters.docx"]);
     let server = start(Service::new(std::slice::from_ref(&dir), false, Limits::default()), HttpConfig::default());
     let port = server.port;
@@ -184,6 +185,7 @@ fn http_the_rate_is_limited() {
 
 #[test]
 fn http_the_program_listens_on_the_loopback_only() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use std::process::{Command, Stdio};
     let dir = sandbox("http-bin", &[]);
     // A free port to ask for.

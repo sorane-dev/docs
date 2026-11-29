@@ -65,9 +65,12 @@ fn check(xlsx: bool) {
         assert!(doc.undo());assert_eq!(group(doc.presentation()),&retained);assert_eq!(opened.source.save(doc.presentation(),SaveOptions::default()).unwrap(),data);assert!(doc.redo());let redone=opened.source.save(doc.presentation(),SaveOptions::default()).unwrap();assert_eq!(group(&ibis_formats::read(&redone).unwrap()),&retained);assert_eq!(Package::open(redone).unwrap().read(part).unwrap(),original);
     }
 }
-#[test] fn pptx_of_pie_all_enum_values_presence_and_opaque_source_survive_edit_undo_save() {check(false);}
-#[test] fn xlsx_of_pie_all_enum_values_presence_and_opaque_source_survive_edit_undo_save() {check(true);}
+#[test] fn pptx_of_pie_all_enum_values_presence_and_opaque_source_survive_edit_undo_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");check(false);}
+#[test] fn xlsx_of_pie_all_enum_values_presence_and_opaque_source_survive_edit_undo_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");check(true);}
 #[test] fn changed_of_pie_settings_pptx_rejected_and_xlsx_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // 1. PPTX: ofPie edits are rejected
     let (data, _) = fixture(false, &chart_xml("<c:ofPieType val=\"pie\"/>"));
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -120,6 +123,7 @@ fn check(xlsx: bool) {
     assert!(r_xml.contains(r#"<c:splitType val="pos"/>"#));
 }
 #[test] fn retained_of_pie_does_not_advance_supported_palette_or_name() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let ofpie=chart_xml("<c:ofPieType val=\"pie\"/>");let source=ofpie.split("<c:plotArea>").nth(1).unwrap().split("</c:plotArea>").next().unwrap();let supported=source.replace("ofPieChart","barChart").replace("<c:ofPieType val=\"pie\"/>","<c:barDir val=\"col\"/>").replace("<c:idx val=\"0\"/>","").replace("<c:tx><c:v>S1</c:v></c:tx>","");
     for xlsx in [false,true] {
         let find=|p:Presentation|p.slides.iter().flat_map(|s|&s.shapes).find_map(|s|match &s.kind {ShapeKind::Chart(c)=>c.groups.iter().find(|g|matches!(g.kind,ChartType::Bar {..})).cloned(),_=>None}).unwrap();let pure=find(ibis_formats::read(&fixture(xlsx,&ofpie.replace(source,&supported)).0).unwrap());let mixed=find(ibis_formats::read(&fixture(xlsx,&ofpie.replace(source,&format!("{source}{supported}"))).0).unwrap());assert_eq!(pure,mixed);

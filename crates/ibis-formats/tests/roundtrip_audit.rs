@@ -28,6 +28,7 @@ fn files() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn what_is_not_understood_comes_through_an_edit() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut checked = 0;
     for path in files() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();

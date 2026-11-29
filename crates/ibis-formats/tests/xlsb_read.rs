@@ -59,6 +59,7 @@ fn a_binary_workbook_is_read() {
 /// note, an AutoFilter, and formulas that name another sheet.
 #[test]
 fn an_excel_binary_workbook_keeps_its_features() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsb-features.xlsb")).unwrap();
     let p = ibis_formats::read(&data).unwrap();
     let sheet = sheet_of_slide(&p.slides[0]).unwrap();

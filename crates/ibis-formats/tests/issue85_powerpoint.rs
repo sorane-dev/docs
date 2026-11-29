@@ -35,6 +35,7 @@ fn defined(layout: &Layout) -> usize {
 
 #[test]
 fn layouts_applied_after_blank_give_the_shapes_powerpoint_gives() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/github-issue/85");
     let (Ok(bytes), Ok(truth)) = (std::fs::read(dir.join("layouts-4x3.pptx")), std::fs::read_to_string(dir.join("layouts-4x3-powerpoint.tsv"))) else {
         eprintln!("skipped: test/github-issue/85 has no deck");

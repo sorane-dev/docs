@@ -48,3 +48,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dev-dependencies]
 datacraft-jet = "0.2"
+
+[dev-dependencies]
+ibis-test-support.workspace = true

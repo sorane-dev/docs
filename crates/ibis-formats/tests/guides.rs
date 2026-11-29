@@ -54,6 +54,7 @@ fn guides_of_a_layout_stay_when_the_page_is_edited_and_put_back() {
 
 #[test]
 fn guides_added_on_a_master_page_are_the_masters() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let pages = master_page::pages(&data).unwrap();
     let master = pages.iter().find(|p| p.master).unwrap();
@@ -80,6 +81,7 @@ fn guides_added_on_a_master_page_are_the_masters() {
 
 #[test]
 fn the_guides_of_the_normal_view_are_read_and_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-footer-by-powerpoint.pptx");
     let opened = ibis_formats::open(data.clone()).unwrap();
     assert!(opened.presentation.guides.is_empty());
@@ -124,6 +126,7 @@ fn the_guides_of_the_normal_view_are_read_and_written() {
 
 #[test]
 fn guides_in_the_extension_of_the_presentation_only_are_read_and_written_to_both() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // A deck of an older writer: the normal view's guides in `presentation.xml`.
     let data = file("editing/pptx-footer-by-powerpoint.pptx");
     let mut package = ibis_ooxml::Package::open(data).unwrap();
@@ -163,6 +166,7 @@ fn a_deck_with_guides_keeps_them_through_an_edit_and_a_save() {
 
 #[test]
 fn a_layout_carries_its_own_guides_and_its_masters() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // A deck whose layouts have guides of their own: kept in the layout, and none from the master.
     let opened = ibis_formats::open(file("benchmark/earnings-presentation.pptx")).unwrap();
     let first = &opened.presentation.layouts[0];

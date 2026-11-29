@@ -8,6 +8,7 @@ use ibis_doc_model::sheet_calc::{sheet_of_slide, BookView};
 
 #[test]
 fn the_list_formula_of_a_two_cell_rule_follows_each_cell() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/github-issue/284/list.xlsx");
     let Ok(data) = std::fs::read(&path) else { return };
     let opened = ibis_formats::open(data).unwrap();

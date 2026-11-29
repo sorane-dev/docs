@@ -31,6 +31,7 @@ fn reopen(bytes: Vec<u8>) -> ibis_formats::Opened {
 /// Hidden, saved, opened, shown again, saved, opened: the column is shown.
 #[test]
 fn a_column_shown_again_stays_shown_after_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (_, opened) = open();
     let slide = first_slide(&opened.presentation);
     let mut d = Document::new(opened.presentation.clone());
@@ -52,6 +53,7 @@ fn a_column_shown_again_stays_shown_after_saving() {
 /// A column fitted to its contents keeps the width in the saved file.
 #[test]
 fn a_fitted_column_width_is_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (_, opened) = open();
     let slide = first_slide(&opened.presentation);
     let mut d = Document::new(opened.presentation.clone());

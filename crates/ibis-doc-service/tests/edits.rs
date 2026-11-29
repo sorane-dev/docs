@@ -55,6 +55,7 @@ impl T {
 
 #[test]
 fn mcp_docx_edits_are_one_undo_step_each_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("docx_edits", &["autospace-letters.docx"]);
     let d = t.open("autospace-letters.docx");
     let first = t.call("docx_get_paragraph", json!({ "document_id": d, "paragraph": 0 }))["text"].as_str().unwrap().to_string();
@@ -109,6 +110,7 @@ fn mcp_docx_edits_are_one_undo_step_each_and_survive_saving() {
 
 #[test]
 fn mcp_xlsx_shared_format_and_clear_keep_separate_undo_steps() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_shared_format_clear", &[]);
     let bytes = ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap();
     std::fs::write(t.dir.join("blank.xlsx"), bytes).unwrap();
@@ -133,6 +135,7 @@ fn mcp_xlsx_shared_format_and_clear_keep_separate_undo_steps() {
 
 #[test]
 fn mcp_xlsx_formula_reads_respect_sheet_protection() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::sheet::{CellRange, SheetProtection};
     use ibis_doc_model::sheet_command::{CellEdit, CellInput, SheetCommand, StyleChange};
     use ibis_doc_model::{Command, Document};
@@ -178,6 +181,7 @@ fn mcp_xlsx_formula_reads_respect_sheet_protection() {
 
 #[test]
 fn mcp_xlsx_cell_inputs_use_shared_rules() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_cell_inputs", &[]);
     let bytes = ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap();
     std::fs::write(t.dir.join("blank.xlsx"), bytes).unwrap();
@@ -193,6 +197,7 @@ fn mcp_xlsx_cell_inputs_use_shared_rules() {
 
 #[test]
 fn mcp_xlsx_edits_calculate_format_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_edits", &["xlsx-sales.xlsx"]);
     let x = t.open("xlsx-sales.xlsx");
     let sheet = t.call("xlsx_list_sheets", json!({ "document_id": x }))["sheets"][0]["name"].as_str().unwrap().to_string();
@@ -250,6 +255,7 @@ fn mcp_xlsx_edits_calculate_format_and_survive_saving() {
 
 #[test]
 fn mcp_pptx_edits_are_one_undo_step_each_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_edits", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let slide = t.call("pptx_get_slide", json!({ "document_id": p, "slide": 1 }));
@@ -323,6 +329,7 @@ fn mcp_pptx_edits_are_one_undo_step_each_and_survive_saving() {
 /// #159 stage B: in a document `null` takes a direct format away (the styles decide again) and survives saving; a theme typeface is written as the theme's name with a warning.
 #[test]
 fn mcp_docx_null_takes_a_format_back_and_a_theme_typeface_is_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("docx_null", &["autospace-letters.docx"]);
     let d = t.open("autospace-letters.docx");
     let range = json!({ "from": { "paragraph": 0, "offset": 0 }, "to": { "paragraph": 0, "offset": 3 } });
@@ -345,6 +352,7 @@ fn mcp_docx_null_takes_a_format_back_and_a_theme_typeface_is_written() {
 
 #[test]
 fn canonical_docx_edits_replay_as_one_editor_draft() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_formats::Kind;
     use ibis_doc_model::Document;
 
@@ -390,6 +398,7 @@ fn canonical_docx_edits_replay_as_one_editor_draft() {
 
 #[test]
 fn canonical_pptx_edits_share_targets_and_keep_mcp_undo_per_call() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_formats::Kind;
     use ibis_doc_model::Document;
 
@@ -427,6 +436,7 @@ fn canonical_pptx_edits_share_targets_and_keep_mcp_undo_per_call() {
 
 #[test]
 fn workbook_active_sheet_is_a_draft_default_only() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::Document;
     use ibis_formats::Kind;
 
@@ -453,6 +463,7 @@ fn workbook_active_sheet_is_a_draft_default_only() {
 
 #[test]
 fn mcp_chart_links_to_another_sheet_after_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::ShapeKind;
     use ibis_formats::Kind;
 
@@ -496,6 +507,7 @@ fn mcp_chart_links_to_another_sheet_after_saving() {
 
 #[test]
 fn draft_chart_defaults_to_active_sheet_and_keeps_sparse_series() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Document, ShapeKind};
     use ibis_formats::{Kind, SaveOptions};
     use std::sync::Arc;
@@ -538,6 +550,7 @@ fn draft_chart_defaults_to_active_sheet_and_keeps_sparse_series() {
 
 #[test]
 fn mcp_machine_readability_pages_candidates_on_a_read_only_workbook() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("shared_readability", &[]);
     let bytes = ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap();
     std::fs::write(t.dir.join("blank.xlsx"), bytes).unwrap();
@@ -567,6 +580,7 @@ fn mcp_machine_readability_pages_candidates_on_a_read_only_workbook() {
 
 #[test]
 fn xlsx_formula_trace_follows_cross_sheet_ranges_and_pages_dependents() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("shared_formula_trace", &[]);
     let bytes = ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap();
     std::fs::write(t.dir.join("blank.xlsx"), bytes).unwrap();
@@ -591,6 +605,7 @@ fn xlsx_formula_trace_follows_cross_sheet_ranges_and_pages_dependents() {
 
 #[test]
 fn xlsx_formula_trace_in_a_draft_resolves_names_and_marks_volatile_formulas() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Command, Document, SheetCommand};
     use ibis_formats::Kind;
 
@@ -622,6 +637,7 @@ fn xlsx_formula_trace_in_a_draft_resolves_names_and_marks_volatile_formulas() {
 
 #[test]
 fn xlsx_sheet_rules_filter_and_page_in_file_and_draft() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::sheet::{CellRange, CfKind, CfRule, ConditionalFormat, Validation};
     use ibis_doc_model::{Command, Document, SheetCommand};
     use ibis_formats::{Kind, SaveOptions};
@@ -691,6 +707,7 @@ fn xlsx_sheet_rules_filter_and_page_in_file_and_draft() {
 
 #[test]
 fn xlsx_validation_edits_rebase_partial_rules_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::sheet::{CellRange, Validation};
     use ibis_doc_model::{Command, Document, SheetCommand};
     use ibis_formats::{Kind, SaveOptions};
@@ -755,6 +772,7 @@ fn xlsx_validation_edits_rebase_partial_rules_and_survive_saving() {
 /// #159 stage B, spreadsheets: rows and columns, sizes, merging, sorting, moving a sheet. Each is one undo step and is still there after saving.
 #[test]
 fn mcp_xlsx_stage_b_rows_columns_merge_sort_and_move_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("xlsx_stage_b", &["xlsx-sales.xlsx"]);
     let x = t.open("xlsx-sales.xlsx");
     let sheet = t.call("xlsx_list_sheets", json!({ "document_id": x }))["sheets"][0]["name"].as_str().unwrap().to_string();
@@ -806,6 +824,7 @@ fn mcp_xlsx_stage_b_rows_columns_merge_sort_and_move_survive_saving() {
 /// #159 stage B, documents: the text of a table cell, a paragraph style, the styles the document has.
 #[test]
 fn mcp_docx_stage_b_table_cells_and_paragraph_styles_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("docx_stage_b", &["autospace-letters.docx"]);
     let d = t.open("autospace-letters.docx");
     let styles = t.call("docx_list_styles", json!({ "document_id": d }));
@@ -836,6 +855,7 @@ fn mcp_docx_stage_b_table_cells_and_paragraph_styles_survive_saving() {
 /// #159 stage B, presentations: a text box added with its frame, a fill.
 #[test]
 fn mcp_pptx_stage_b_text_box_and_fill_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let before = t.call("pptx_get_slide", json!({ "document_id": p, "slide": 1 }))["shapes"].as_array().unwrap().len();
@@ -882,6 +902,7 @@ fn mcp_pptx_stage_b_text_box_and_fill_survive_saving() {
 /// #159, inserting: a paragraph before and after a body paragraph (with a style), and a picture in a paragraph. One undo step each, and saved and opened again.
 #[test]
 fn mcp_docx_insert_paragraph_and_picture_are_undoable_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("docx_insert", &["autospace-letters.docx"]);
     let d = t.open("autospace-letters.docx");
     let count = |t: &mut T, d: &str| t.call("docx_list_paragraphs", json!({ "document_id": d, "limit": 100000 }))["paragraphs"].as_array().unwrap().len();
@@ -944,6 +965,7 @@ fn mcp_docx_insert_paragraph_and_picture_are_undoable_and_survive_saving() {
 /// #159, inserting: a picture on a slide, with a frame, with one size and without; undo; saved and opened again.
 #[test]
 fn mcp_pptx_insert_picture_is_undoable_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_insert_picture", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shapes = |t: &mut T, d: &str| t.call("pptx_get_slide", json!({ "document_id": d, "slide": 1 }))["shapes"].as_array().unwrap().clone();
@@ -977,6 +999,7 @@ fn mcp_pptx_insert_picture_is_undoable_and_survives_saving() {
 /// #159: the hyperlink theme colours (`hyperlink`, `followed_hyperlink`) are taken for a docx text colour and an xlsx cell's colour and fill; one undo takes each back; they survive saving.
 #[test]
 fn mcp_hyperlink_theme_colours_are_taken_undone_once_and_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("hyperlink_theme", &["autospace-letters.docx", "xlsx-sales.xlsx"]);
     // docx
     let d = t.open("autospace-letters.docx");
@@ -1009,6 +1032,7 @@ fn mcp_hyperlink_theme_colours_are_taken_undone_once_and_survive_saving() {
 
 #[test]
 fn mcp_pptx_stage_b_line_order_and_properties_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b_line", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shape = t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "text_box", "frame": { "x": 40, "y": 60, "width": 220, "height": 40 }, "text": "line box" }))["shape"].as_u64().unwrap();
@@ -1043,6 +1067,7 @@ fn mcp_pptx_stage_b_line_order_and_properties_survive_saving() {
 
 #[test]
 fn mcp_pptx_stage_b_paragraph_and_text_frame_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b_text", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shape = t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "text_box", "frame": { "x": 40, "y": 60, "width": 220, "height": 80 }, "text": "one\ntwo" }))["shape"].as_u64().unwrap();
@@ -1061,6 +1086,7 @@ fn mcp_pptx_stage_b_paragraph_and_text_frame_survive_saving() {
 
 #[test]
 fn mcp_pptx_stage_b_copy_group_and_copy_slide_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b_copy", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let make = |t: &mut T, text: &str, x: f64| t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "text_box", "frame": { "x": x, "y": 60, "width": 80, "height": 30 }, "text": text }))["shape"].as_u64().unwrap();
@@ -1116,6 +1142,7 @@ fn mcp_pptx_stage_b_copy_group_and_copy_slide_survive_saving() {
 
 #[test]
 fn mcp_pptx_stage_b_slide_transition_and_document_settings_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b_slide", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     // Transition.
@@ -1146,6 +1173,7 @@ fn mcp_pptx_stage_b_slide_transition_and_document_settings_survive_saving() {
 
 #[test]
 fn mcp_pptx_stage_b_shapes_tables_fills_and_links_survive_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_stage_b_table", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let slide = |t: &mut T, doc: &str| t.call("pptx_get_slide", json!({ "document_id": doc, "slide": 1 }));
@@ -1184,6 +1212,7 @@ fn mcp_pptx_stage_b_shapes_tables_fills_and_links_survive_saving() {
 
 #[test]
 fn mcp_pptx_add_animation_is_one_undo_step_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_add_animation", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shape = t.call("pptx_get_slide", json!({ "document_id": p, "slide": 1 }))["shapes"][0]["shape_id"].as_u64().unwrap();
@@ -1207,6 +1236,7 @@ fn mcp_pptx_add_animation_is_one_undo_step_and_survives_saving() {
 
 #[test]
 fn mcp_pptx_add_comment_is_one_undo_step_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_add_comment", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let before = t.call("pptx_list_comments", json!({ "document_id": p, "slide": 1 }))["comments"].as_array().unwrap().len();
@@ -1230,6 +1260,7 @@ fn mcp_pptx_add_comment_is_one_undo_step_and_survives_saving() {
 
 #[test]
 fn mcp_pptx_align_shapes_is_one_undo_step() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_align", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let make = |t: &mut T, x: f64, w: f64| t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "text_box", "frame": { "x": x, "y": 200, "width": w, "height": 30 }, "text": "a" }))["shape"].as_u64().unwrap();
@@ -1248,6 +1279,7 @@ fn mcp_pptx_align_shapes_is_one_undo_step() {
 
 #[test]
 fn mcp_pptx_set_theme_changes_the_colours_that_follow_it_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_set_theme", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let star = t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "rect", "frame": { "x": 300, "y": 60, "width": 80, "height": 80 }, "text": "t" }))["shape"].as_u64().unwrap();
@@ -1270,6 +1302,7 @@ fn mcp_pptx_set_theme_changes_the_colours_that_follow_it_and_survives_saving() {
 
 #[test]
 fn mcp_pptx_set_theme_takes_the_theme_of_another_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_set_theme_file", &["pptx-plan.pptx"]);
     // A reference file with another theme: the plan with its accent 1 changed and a typeface set.
     let r = t.open("pptx-plan.pptx");
@@ -1299,6 +1332,7 @@ fn mcp_pptx_set_theme_takes_the_theme_of_another_file() {
 
 #[test]
 fn mcp_pptx_insert_connector_glues_to_shapes_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_insert_connector", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let mk = |t: &mut T, x: u32| t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "rect", "frame": { "x": x, "y": 300, "width": 80, "height": 40 } }))["shape"].as_u64().unwrap();
@@ -1322,6 +1356,7 @@ fn mcp_pptx_insert_connector_glues_to_shapes_and_survives_saving() {
 
 #[test]
 fn mcp_pptx_set_slide_properties_changes_the_layout() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_set_layout", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let layouts = t.call("pptx_list_layouts", json!({ "document_id": p }))["layouts"].as_array().unwrap().clone();
@@ -1348,6 +1383,7 @@ fn mcp_pptx_set_slide_properties_changes_the_layout() {
 
 #[test]
 fn mcp_pptx_set_chart_data_replaces_the_data_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_set_chart_data", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let chart = t.call("pptx_insert_chart", json!({ "document_id": p, "slide": 1, "kind": "column", "data": [["", "East", "West"], ["Q1", 10, 20], ["Q2", 30, 40]] }))["shape"].as_u64().unwrap();
@@ -1367,6 +1403,7 @@ fn mcp_pptx_set_chart_data_replaces_the_data_and_survives_saving() {
 
 #[test]
 fn mcp_pptx_insert_chart_is_one_undo_step_and_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_insert_chart", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let before = t.call("pptx_list_charts", json!({ "document_id": p, "slide": 1 }))["charts"].as_array().unwrap().len();
@@ -1394,6 +1431,7 @@ fn mcp_pptx_insert_chart_is_one_undo_step_and_survives_saving() {
 /// A text colour set as a theme colour is still a reference after saving (it is `a:schemeClr`, not `a:srgbClr`).
 #[test]
 fn mcp_pptx_run_colour_as_theme_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_run_theme_colour", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shape = t.call("pptx_insert_shape", json!({ "document_id": p, "slide": 1, "kind": "text_box", "frame": { "x": 40, "y": 60, "width": 200, "height": 30 }, "text": "theme text" }))["shape"].as_u64().unwrap();
@@ -1416,6 +1454,7 @@ fn mcp_pptx_run_colour_as_theme_survives_saving() {
 /// a group, and a shape of a group alone (#159). PowerPoint's own duplicate of G2, D and G3 keeps G2{G1{A,B},C}, D and G3{E,F}.
 #[test]
 fn mcp_pptx_copy_shape_with_groups_of_a_powerpoint_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("pptx_copy_nested_groups", &["pptx-nested-groups.pptx"]);
     let p = t.open("pptx-nested-groups.pptx");
     let slide = |t: &mut T| t.call("pptx_get_slide", json!({ "document_id": p, "slide": 1 }));
@@ -1449,6 +1488,7 @@ fn mcp_pptx_copy_shape_with_groups_of_a_powerpoint_file() {
 
 #[test]
 fn mcp_data_quality_and_proofread_tools_work_across_formats() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/doc-service-tests/quality_tools");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

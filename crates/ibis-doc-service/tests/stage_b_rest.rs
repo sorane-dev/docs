@@ -80,6 +80,7 @@ fn same(got: [f64; 4], want: [f64; 4], what: &str) {
 /// theme colours and typefaces are the file's, the colours the file does not change stay, the layouts and the slide's shapes (ids, texts, frames) stay.
 #[test]
 fn mcp_pptx_set_theme_takes_the_colours_and_typefaces_of_another_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_theme", &["pptx-plan.pptx", "pptx-theme-ref.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let before = t.call("pptx_get_theme", json!({ "document_id": p }));
@@ -114,6 +115,7 @@ fn mcp_pptx_set_theme_takes_the_colours_and_typefaces_of_another_file() {
 /// T2: the ways a theme from a file is refused: a path outside the allowed folders (`not_allowed_path`), a file that is not there (`file_not_found`), not a presentation (`unsupported_format`), and (not a refusal) `theme` together with `colors`: the colours given win over the file's.
 #[test]
 fn mcp_pptx_set_theme_refuses_what_cannot_be_a_theme_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_theme_errors", &["pptx-plan.pptx", "pptx-theme-ref.pptx", "picture-120x60.png"]);
     let p = t.open("pptx-plan.pptx");
     // A file that is there, outside the allowed folder (a path that is not there is `file_not_found` first).
@@ -146,6 +148,7 @@ fn two_rectangles(t: &mut T) -> (String, u64, u64) {
 /// move, and still follows after saving and opening the file again.
 #[test]
 fn mcp_pptx_connector_joins_two_shapes_and_follows_them() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_connector", &["pptx-plan.pptx"]);
     let (p, a, b) = two_rectangles(&mut t);
     let mut ids = Vec::new();
@@ -178,6 +181,7 @@ fn mcp_pptx_connector_joins_two_shapes_and_follows_them() {
 /// that is none (`invalid_argument`). One undo step for the one connector.
 #[test]
 fn mcp_pptx_connector_with_one_end_and_the_refusals() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_connector_errors", &["pptx-plan.pptx"]);
     let (p, a, b) = two_rectangles(&mut t);
     let id = t.call("pptx_insert_connector", json!({ "document_id": p, "slide": 1, "start": { "shape": a, "site": 3 }, "end": { "x": 450, "y": 130 } }))["shape"].as_u64().unwrap();
@@ -199,6 +203,7 @@ fn mcp_pptx_connector_with_one_end_and_the_refusals() {
 /// (layout, the title's frame, the subtitle's frame, the shapes added: their frames).
 #[test]
 fn mcp_pptx_set_slide_properties_changes_the_layout_as_powerpoint_does() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     type Frame = [f64; 4];
     let cases: [(&str, Frame, Frame, Vec<Frame>); 4] = [
         ("タイトルとコンテンツ", [66.0, 28.75, 828.0, 104.38], [66.0, 143.75, 828.0, 342.63], vec![]),
@@ -252,6 +257,7 @@ fn mcp_pptx_set_slide_properties_changes_the_layout_as_powerpoint_does() {
 /// layouts (`out_of_range`), a slide that is not there (`out_of_range`). One undo step takes the slide back to its first layout.
 #[test]
 fn mcp_pptx_set_slide_properties_layout_by_number_and_the_refusals() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_layout_errors", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let layouts = t.call("pptx_list_layouts", json!({ "document_id": p }))["layouts"].clone();
@@ -279,6 +285,7 @@ fn pptx_series(t: &mut T, doc: &str, shape: u64) -> Vec<(String, u64)> {
 /// themselves have no reading tool yet: the data survives saving is checked by those). One undo step per call; the refusals change nothing.
 #[test]
 fn mcp_pptx_set_chart_data_changes_the_data_and_keeps_the_rest() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_pptx_chart", &["pptx-plan.pptx"]);
     let p = t.open("pptx-plan.pptx");
     let shape = t.call("pptx_insert_chart", json!({ "document_id": p, "slide": 1, "kind": "column", "frame": { "x": 50, "y": 60, "width": 300, "height": 200 }, "title": "Sales", "legend": "bottom", "data": [["", "2025", "2026"], ["East", 10, 14], ["West", 7, 9]] }))["shape"].as_u64().unwrap();
@@ -315,6 +322,7 @@ fn mcp_pptx_set_chart_data_changes_the_data_and_keeps_the_rest() {
 /// number of series and the title (`docx_list_charts`).
 #[test]
 fn mcp_docx_set_chart_data_changes_the_data_and_keeps_the_rest() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut t = T::new("stage_b_rest_docx_chart", &["autospace-letters.docx"]);
     let d = t.open("autospace-letters.docx");
     t.call("docx_insert_chart", json!({ "document_id": d, "at": { "paragraph": 0, "offset": 0 }, "kind": "column", "title": "Sales", "legend": "bottom", "data": [["", "East", "West"], ["Q1", 10, 20], ["Q2", 30, 40]] }));

@@ -196,6 +196,7 @@ const BODY: &[&str] = &["word/document.xml"];
 
 #[test]
 fn every_paragraph_has_its_positions_mapped() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         let data = std::fs::read(path(file)).unwrap();
         let opened = ibis_formats::open(data).unwrap();
@@ -215,6 +216,7 @@ fn every_paragraph_has_its_positions_mapped() {
 // T1: typing.
 #[test]
 fn typing_in_a_paragraph() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         scenario(file, BODY, |doc| {
             let p = text_paragraph(doc, 4);
@@ -226,6 +228,7 @@ fn typing_in_a_paragraph() {
 // T1: typing into an empty paragraph (a run made from the paragraph mark).
 #[test]
 fn typing_in_an_empty_paragraph() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         scenario(file, BODY, |doc| {
             let p = paragraphs(doc).into_iter().find(|p| p.is_empty()).expect("an empty paragraph");
@@ -237,6 +240,7 @@ fn typing_in_an_empty_paragraph() {
 // T2: deleting.
 #[test]
 fn deleting_characters() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         scenario(file, BODY, |doc| {
             let p = text_paragraph(doc, 6);
@@ -248,6 +252,7 @@ fn deleting_characters() {
 // T2: deleting a paragraph's whole text.
 #[test]
 fn deleting_a_whole_paragraph_text() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     scenario(REPORT, BODY, |doc| {
         let p = text_paragraph(doc, 3);
         vec![FlowCommand::Delete { from: FlowPos::new(p.id, 0), to: FlowPos::new(p.id, p.len()) }]
@@ -257,6 +262,7 @@ fn deleting_a_whole_paragraph_text() {
 // T4: Enter splits a paragraph; Backspace at the start joins.
 #[test]
 fn splitting_and_joining_paragraphs() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         scenario(file, BODY, |doc| {
             let p = text_paragraph(doc, 6);
@@ -274,6 +280,7 @@ fn splitting_and_joining_paragraphs() {
 // paragraphs deleted.
 #[test]
 fn several_paragraphs() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     scenario(REPORT, BODY, |doc| {
         let p = text_paragraph(doc, 6);
         vec![FlowCommand::InsertText { at: FlowPos::new(p.id, 2), text: "一\n二\t三\u{b}四\n".into(), format: None }]
@@ -288,6 +295,7 @@ fn several_paragraphs() {
 // F3–F7, F10: character formatting.
 #[test]
 fn character_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let changes = [
         RunChange::Bold(true),
         RunChange::Italic(true),
@@ -337,6 +345,7 @@ fn character_formatting() {
 // F3 over paragraphs, then typing after it takes the formatting.
 #[test]
 fn bold_across_paragraphs_then_typing() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let out = scenario(REPORT, BODY, |doc| {
         let ps = body_paragraphs(doc);
         let i = (1..ps.len()).find(|&i| ps[i - 1].len() > 2 && ps[i].len() > 2).unwrap();
@@ -354,6 +363,7 @@ fn bold_across_paragraphs_then_typing() {
 // P1–P4, P8: paragraph formatting and styles.
 #[test]
 fn paragraph_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let changes = [
         ParaChange::Alignment(FlowAlign::Center),
         ParaChange::Alignment(FlowAlign::Right),
@@ -388,6 +398,7 @@ fn paragraph_formatting() {
 
 #[test]
 fn applying_a_heading_style() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         let data = std::fs::read(path(file)).unwrap();
         let opened = ibis_formats::open(data).unwrap();
@@ -405,6 +416,7 @@ fn applying_a_heading_style() {
 // The header and the footer.
 #[test]
 fn editing_the_header() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     if flow(&opened.presentation).header.is_empty() {
@@ -421,6 +433,7 @@ fn editing_the_header() {
 /// leaves the shape with the first part: it is not copied.
 #[test]
 fn splitting_keeps_floating_shapes_single() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let out = scenario(REPORT, BODY, |doc| {
         let p = body_paragraphs(doc)[0];
         vec![FlowCommand::InsertText { at: FlowPos::new(p.id, 1), text: "\n".into(), format: None }]
@@ -474,6 +487,7 @@ fn nth_split_target(doc: &FlowDocument, nth: usize) -> &FlowParagraph {
 // touched otherwise.
 #[test]
 fn para_ids_after_a_split_in_the_middle() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = std::fs::read(path(REPORT)).unwrap();
     let before = para_and_text_ids(&original);
     assert!(before.len() > 10);
@@ -507,6 +521,7 @@ fn para_ids_after_a_split_in_the_middle() {
 // paragraph has a new paraId and the textId 77777777.
 #[test]
 fn para_ids_after_a_split_at_the_end() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = std::fs::read(path(REPORT)).unwrap();
     let before = para_and_text_ids(&original);
     for nth in 0..8 {
@@ -529,6 +544,7 @@ fn para_ids_after_a_split_at_the_end() {
 // part is the new paragraph, the text keeps the paraId.
 #[test]
 fn para_ids_after_a_split_at_the_start() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let before = para_and_text_ids(&std::fs::read(path(REPORT)).unwrap());
     let out = scenario(REPORT, BODY, |doc| {
         let p = nth_split_target(doc, 1);
@@ -548,6 +564,7 @@ fn para_ids_after_a_split_at_the_start() {
 // new textId; the others are as they were.
 #[test]
 fn para_ids_after_a_join() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let before = para_and_text_ids(&std::fs::read(path(REPORT)).unwrap());
     let mut joined = 0;
     for skip in 0..3 {
@@ -580,6 +597,7 @@ fn para_ids_after_a_join() {
 // P5–P7: lists of the document's own definitions.
 #[test]
 fn list_items() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let numbering = flow(&opened.presentation).styles.numbering.clone();
@@ -606,6 +624,7 @@ fn list_items() {
 // P5: a list in a document with no lists (numbering.xml made).
 #[test]
 fn a_new_list() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [STATEMENT, REPORT] {
         let parts = ["word/document.xml", "word/numbering.xml", "[Content_Types].xml", "word/_rels/document.xml.rels"];
         let out = scenario(file, &parts, |doc| {
@@ -636,6 +655,7 @@ fn first_table(doc: &FlowDocument, rows: usize, cols: usize) -> &ibis_doc_model:
 // own (valid, used once) and the textId 77777777.
 #[test]
 fn para_ids_of_a_new_table_row_are_new() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let before = para_and_text_ids(&std::fs::read(path(REPORT)).unwrap());
     let out = scenario(REPORT, BODY, |doc| {
         let t = first_table(doc, 1, 1);
@@ -656,6 +676,7 @@ fn para_ids_of_a_new_table_row_are_new() {
 // B3: rows and columns inserted and deleted.
 #[test]
 fn table_rows_and_columns() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::TableEdit;
     let edits = [
         TableEdit::InsertRow { row: 0, below: true },
@@ -679,6 +700,7 @@ fn table_rows_and_columns() {
 // B3 + T1: a row added and typed into.
 #[test]
 fn typing_in_a_new_row() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::TableEdit;
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
@@ -708,6 +730,7 @@ fn typing_in_a_new_row() {
 // B7, B8, B5: cell shading, alignment, column width.
 #[test]
 fn table_cell_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{CellAnchor, TableEdit};
     let edits = [
         TableEdit::Shading { cells: vec![(0, 0), (0, 1)], color: Some(Rgb(0xdeeaf6)) },
@@ -728,6 +751,7 @@ fn table_cell_formatting() {
 // B1, B9: a new table typed into, and a table removed.
 #[test]
 fn inserting_and_deleting_tables() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         let out = scenario(file, BODY, |doc| {
             let p = text_paragraph(doc, 4);
@@ -758,6 +782,7 @@ fn a_png() -> Vec<u8> {
 // I1: a new picture inserted; I2: a picture resized; I3: a picture deleted.
 #[test]
 fn pictures() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let parts = ["word/document.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"];
     for file in [REPORT, STATEMENT] {
         let data = std::fs::read(path(file)).unwrap();
@@ -805,6 +830,7 @@ fn pictures() {
 
 #[test]
 fn picture_wrapping() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -894,6 +920,7 @@ fn picture_wrapping() {
 // S1, S2: paper orientation and size, margins.
 #[test]
 fn page_setup() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         let landscape = |doc: &FlowDocument| {
             let mut page = doc.page;
@@ -921,6 +948,7 @@ fn page_setup() {
 // S4: a section break (next page, continuous) after a paragraph, and removed.
 #[test]
 fn section_breaks() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::SectionBreak;
     for file in [REPORT, STATEMENT] {
         for kind in [SectionBreak::NextPage, SectionBreak::Continuous, SectionBreak::OddPage] {
@@ -947,6 +975,7 @@ fn section_breaks() {
 // it; a page number in an existing header.
 #[test]
 fn headers_and_page_numbers() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // The statement without its header and footer references (a document
     // that has none).
     let bare = {
@@ -997,6 +1026,7 @@ fn headers_and_page_numbers() {
 // removed.
 #[test]
 fn links() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::Link;
     let rels = ["word/document.xml", "word/_rels/document.xml.rels"];
     for file in [REPORT, STATEMENT] {
@@ -1029,6 +1059,7 @@ fn links() {
 
 #[test]
 fn a_table_of_contents_defines_its_styles() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{missing_toc_styles, toc_entries};
     for file in [REPORT, STATEMENT] {
         let out = scenario(file, &["word/document.xml", "word/styles.xml"], |doc| {
@@ -1113,6 +1144,7 @@ fn a_table_of_contents_with_custom_styles() {
 
 #[test]
 fn changing_a_style() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for file in [REPORT, STATEMENT] {
         scenario(file, &["word/styles.xml"], |doc| {
             let id = doc.styles.paragraph_style_named("heading 1").or(doc.styles.default_paragraph.as_deref()).unwrap().to_string();
@@ -1130,6 +1162,7 @@ fn changing_a_style() {
 
 #[test]
 fn restarting_and_continuing_numbering() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{Renumber, renumber};
     let parts = ["word/document.xml", "word/numbering.xml"];
     let mut ran = 0;
@@ -1156,6 +1189,7 @@ fn restarting_and_continuing_numbering() {
 
 #[test]
 fn header_rows_and_rows_kept_whole() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::TableEdit;
     for file in [REPORT, STATEMENT] {
         let data = std::fs::read(path(file)).unwrap();
@@ -1179,6 +1213,7 @@ fn header_rows_and_rows_kept_whole() {
 
 #[test]
 fn captions_and_cross_references() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{cross_reference, insert_caption, updated_fields};
     for file in [REPORT, STATEMENT] {
         let out = scenario(file, &["word/document.xml", "word/styles.xml"], |doc| {
@@ -1211,6 +1246,7 @@ fn report_with_complex_paragraph() -> Vec<u8> {
 // a footnote's mark and a field: they stay as they were.
 #[test]
 fn editing_around_complex_elements() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = report_with_complex_paragraph();
     let count = |xml: &str, tag: &str| xml.matches(tag).count();
     let tags = ["<w:commentRangeStart", "<w:commentRangeEnd", "<w:commentReference", "<w:ins ", "<w:del ", "<w:delText", "<w:footnoteReference", "<w:fldSimple"];
@@ -1259,6 +1295,7 @@ fn chained(doc: &FlowDocument, steps: Vec<Box<dyn Fn(&FlowDocument) -> Vec<FlowC
 // first numbered i, ii.
 #[test]
 fn sections_with_their_own_headers_and_numbers() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{link_part, sections, set_even_and_odd, set_section};
     use ibis_doc_model::{PartKind, SectionBreak};
     for file in [REPORT, STATEMENT] {
@@ -1314,6 +1351,7 @@ fn sections_with_their_own_headers_and_numbers() {
 // one removed, all made endnotes.
 #[test]
 fn footnotes_and_endnotes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{convert_notes, insert_note};
     let complex = report_with_complex_paragraph();
     let files: Vec<(&str, Vec<u8>)> = vec![(REPORT, std::fs::read(path(REPORT)).unwrap()), (STATEMENT, std::fs::read(path(STATEMENT)).unwrap()), ("complex", complex)];
@@ -1351,6 +1389,7 @@ fn footnotes_and_endnotes() {
 // H10: a comment on a word, an answer, resolved; then removed.
 #[test]
 fn comments_answers_and_resolving() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{CommentAuthor, add_comment, delete_comment, reply_comment, resolve_comment};
     let who = CommentAuthor { author: "Test".into(), initials: "T".into(), date: "2026-10-01T00:00:00Z".into() };
     let complex = report_with_complex_paragraph();
@@ -1390,6 +1429,7 @@ fn comments_answers_and_resolving() {
 // saved as w:ins, w:del and w:rPrChange; then accepted, or rejected.
 #[test]
 fn tracked_changes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::resolve_revisions;
     use ibis_doc_model::{Revision, RevisionKind};
     let complex = report_with_complex_paragraph();
@@ -1425,6 +1465,7 @@ fn tracked_changes() {
 // P9: changed shading/edges save without disturbing between/bar or other pPr.
 #[test]
 fn paragraph_decorations_preserve_unedited_properties() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package=ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let xml=String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
     let between=r#"<w:between w:val="dashed" w:sz="17" w:space="7" w:color="123456"/>"#;
@@ -1453,6 +1494,7 @@ fn paragraph_decorations_preserve_unedited_properties() {
 
 #[test]
 fn table_row_height_and_column_width() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for height in [ibis_doc_model::RowHeight::AtLeast(30*12700),ibis_doc_model::RowHeight::Exact(24*12700),ibis_doc_model::RowHeight::Auto] {
         scenario(REPORT,BODY,|doc| {
             let (index,table)=doc.body.iter().enumerate().find_map(|(i,b)|if let Block::Table(t)=b {Some((i,t))}else{None}).unwrap();
@@ -1468,6 +1510,7 @@ fn table_row_height_and_column_width() {
 
 #[test]
 fn cell_borders_and_diagonals() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package=ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let mut xml=ibis_ooxml::XmlDocument::parse(&package.read("word/document.xml").unwrap()).unwrap();
     let body=xml.child(xml.root_element().unwrap(),"body").unwrap();
@@ -1502,6 +1545,7 @@ fn cell_borders_and_diagonals() {
 
 #[test]
 fn horizontal_cell_merge_keeps_paragraph_xml() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package=ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let mut xml=ibis_ooxml::XmlDocument::parse(&package.read("word/document.xml").unwrap()).unwrap();
     let body=xml.child(xml.root_element().unwrap(),"body").unwrap();let tbl=xml.child(body,"tbl").unwrap();let tr=xml.child(tbl,"tr").unwrap();
@@ -1525,6 +1569,7 @@ fn horizontal_cell_merge_keeps_paragraph_xml() {
 
 #[test]
 fn merge_then_split_writes_new_cell_grid_width() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let out=scenario(REPORT,BODY,|doc| {
         let (index,t)=doc.body.iter().enumerate().find_map(|(i,b)|if let Block::Table(t)=b {Some((i,t))}else{None}).unwrap();
         let mut t=t.clone();let right=t.rows[0].cells.remove(1);t.rows[0].cells[0].blocks.extend(right.blocks);
@@ -1546,6 +1591,7 @@ fn merge_then_split_writes_new_cell_grid_width() {
 // Start from an actual ZIP containing old history, not a runtime-only revision.
 #[test]
 fn tracked_replacement_preserves_original_deletion_xml() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Revision, RevisionKind};
     let history = ibis_formats::test_files::ORIGINAL_DELETION_XML;
     let data = ibis_formats::test_files::docx_with_original_deletion_history(&std::fs::read(path(REPORT)).unwrap());
@@ -1570,6 +1616,7 @@ fn tracked_replacement_preserves_original_deletion_xml() {
 
 #[test]
 fn hidden_boundary_replacement_keeps_text_outside_old_deletion() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data=ibis_formats::test_files::docx_with_search_history_edges(&std::fs::read(path(REPORT)).unwrap());
     for (text,from,to) in [("X Ypq",3,5),("rsX Y",0,2)] {
         let out=scenario_data("hidden-history-boundary",data.clone(),BODY,|doc| {
@@ -1583,6 +1630,7 @@ fn hidden_boundary_replacement_keeps_text_outside_old_deletion() {
 
 #[test]
 fn original_history_adjacent_field_preserved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data=ibis_formats::test_files::docx_with_history_adjacent_field(&std::fs::read(path(REPORT)).unwrap());
     for operation in ["insert","format","delete"] {
         let out=scenario_data("history-adjacent-field",data.clone(),BODY,|doc| {
@@ -1605,6 +1653,7 @@ fn original_history_adjacent_field_preserved() {
 // Settings/comment-only changes must not be discarded by the unchanged-body fast path.
 #[test]
 fn source_only_settings_and_comments() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{CommentAuthor,add_comment,resolve_comment};
     let data=std::fs::read(path(REPORT)).unwrap();
     let tracked=scenario_data("track-only",data.clone(),&["word/settings.xml","word/_rels/document.xml.rels","[Content_Types].xml"],|d|vec![FlowCommand::SetTrackChanges(!d.track_changes)]);
@@ -1622,6 +1671,7 @@ fn source_only_settings_and_comments() {
 // part is repeated.
 #[test]
 fn comment_para_ids_after_a_split() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::flow_command::{add_comment, CommentAuthor};
     let data = std::fs::read(path(REPORT)).unwrap();
     let who = CommentAuthor { author: "Test".into(), initials: "T".into(), date: "2026-10-01T00:00:00Z".into() };
@@ -1657,6 +1707,7 @@ fn comment_para_ids_after_a_split() {
 
 #[test]
 fn note_part_links() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Link,FlowRunKind};use ibis_doc_model::flow_command::insert_note;
     let seed=scenario_data("note-link-base",std::fs::read(path(REPORT)).unwrap(),&["*"],|d|{let id=text_paragraph(d,12).id;chained(d,vec![Box::new(move|d|insert_note(d,FlowPos::new(id,3),false).unwrap().0),Box::new(|d|{let p=match &d.footnotes[0].blocks[0]{Block::Paragraph(p)=>p,_=>panic!("note paragraph")};vec![FlowCommand::InsertText{at:FlowPos::new(p.id,p.len()),text:"NoteLinkA".into(),format:None}]}),Box::new(move|d|insert_note(d,FlowPos::new(id,8),true).unwrap().0),Box::new(|d|{let p=match &d.endnotes[0].blocks[0]{Block::Paragraph(p)=>p,_=>panic!("note paragraph")};vec![FlowCommand::InsertText{at:FlowPos::new(p.id,p.len()),text:"NoteLinkB".into(),format:None}]})])});
     let linked=scenario_data("note-link-added",seed.saved,&["word/footnotes.xml","word/endnotes.xml","word/_rels/footnotes.xml.rels","word/_rels/endnotes.xml.rels"],|d|{[(&d.footnotes,"https://example.com/foot"),(&d.endnotes,"https://example.com/end")].into_iter().map(|(notes,url)|{let p=match &notes[0].blocks[0]{Block::Paragraph(p)=>p,_=>panic!("note paragraph")};FlowCommand::SetLink{from:FlowPos::new(p.id,2),to:FlowPos::new(p.id,11),link:Some(Link::Url(url.into()))}}).collect()});
@@ -1667,6 +1718,7 @@ fn note_part_links() {
 
 #[test]
 fn wordprocessing_shapes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let doc = flow(&opened.presentation);
@@ -1721,6 +1773,7 @@ fn wordprocessing_shapes() {
 
 #[test]
 fn caps_and_small_caps() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let doc = flow(&opened.presentation);
@@ -1770,6 +1823,7 @@ fn caps_and_small_caps() {
 
 #[test]
 fn hidden_text_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let doc = flow(&opened.presentation);
@@ -1801,6 +1855,7 @@ fn hidden_text_formatting() {
 
 #[test]
 fn floating_pictures_and_theme_shading() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let doc = flow(&opened.presentation);
@@ -1823,6 +1878,7 @@ fn floating_pictures_and_theme_shading() {
 
 #[test]
 fn two_color_shading_patterns() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package = ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
     let pattern_paragraph = r#"<w:p><w:pPr><w:shd w:val="horzStripe" w:color="FF0000" w:fill="0000FF"/></w:pPr><w:r><w:t>TwoColorPattern</w:t></w:r></w:p>"#;
@@ -1854,6 +1910,7 @@ fn two_color_shading_patterns() {
 // rewrites the run: on a run's rPr and in the defaults (rPrDefault).
 #[test]
 fn kerning_is_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let mut package = ibis_ooxml::Package::open(data).unwrap();
     let main = "word/document.xml";
@@ -1891,6 +1948,7 @@ fn kerning_is_read_and_kept() {
 
 #[test]
 fn art_page_borders_preserved_on_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package = ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
     let borders_tag = r#"<w:pgBorders w:offsetFrom="text"><w:top w:val="apples" w:sz="24" w:space="15" w:color="C00000"/><w:right w:val="apples" w:sz="24" w:space="15" w:color="C00000"/><w:bottom w:val="apples" w:sz="24" w:space="15" w:color="C00000"/><w:left w:val="apples" w:sz="24" w:space="15" w:color="C00000"/></w:pgBorders>"#;
@@ -1942,6 +2000,7 @@ fn art_page_borders_preserved_on_save() {
 
 #[test]
 fn page_borders_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2017,6 +2076,7 @@ fn page_borders_edit_and_save_reopen() {
 
 #[test]
 fn overflow_punct_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2085,6 +2145,7 @@ fn overflow_punct_edit_and_save_reopen() {
 
 #[test]
 fn auto_space_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2173,6 +2234,7 @@ fn auto_space_edit_and_save_reopen() {
 
 #[test]
 fn kinsoku_and_word_wrap_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2261,6 +2323,7 @@ fn kinsoku_and_word_wrap_edit_and_save_reopen() {
 
 #[test]
 fn suppress_auto_hyphens_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2335,6 +2398,7 @@ fn suppress_auto_hyphens_edit_and_save_reopen() {
 
 #[test]
 fn bidi_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2409,6 +2473,7 @@ fn bidi_edit_and_save_reopen() {
 
 #[test]
 fn snap_to_grid_edit_and_save_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2483,6 +2548,7 @@ fn snap_to_grid_edit_and_save_reopen() {
 
 #[test]
 fn test_doc_properties_and_document_fields() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{DocProperties, FlowPos, FlowRunKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -2548,6 +2614,7 @@ fn test_doc_properties_and_document_fields() {
 
 #[test]
 fn test_noteref_field() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{FlowPos, FlowRunKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -2590,6 +2657,7 @@ fn test_noteref_field() {
 
 #[test]
 fn test_cross_reference_targets_and_insertion() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{CrossReferenceKind, CrossReferenceType, FlowPos, FlowRunKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -2661,6 +2729,7 @@ fn test_cross_reference_targets_and_insertion() {
 
 #[test]
 fn test_styleref_field() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{FlowPos, FlowRunKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -2761,6 +2830,7 @@ fn test_styleref_field() {
 
 #[test]
 fn test_picture_alt_text() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -2876,6 +2946,7 @@ fn test_picture_alt_text() {
 
 #[test]
 fn test_cross_reference_relative_position_and_caption_text() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{CrossReferenceKind, CrossReferenceType, FlowPos, FlowRunKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -2984,6 +3055,7 @@ fn test_cross_reference_relative_position_and_caption_text() {
 
 #[test]
 fn test_picture_decorative() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -3110,6 +3182,7 @@ fn test_picture_decorative() {
 
 #[test]
 fn test_picture_name() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -3208,6 +3281,7 @@ fn test_picture_name() {
 
 #[test]
 fn test_mark_as_final_and_read_only() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -3290,6 +3364,7 @@ fn test_mark_as_final_and_read_only() {
 
 #[test]
 fn test_doc_grid_and_line_pitch() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -3370,6 +3445,7 @@ fn test_doc_grid_and_line_pitch() {
 
 #[test]
 fn test_char_unit_indents() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::ParaChange;
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -3461,6 +3537,7 @@ fn test_char_unit_indents() {
 
 #[test]
 fn test_insert_svg_picture() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -3526,6 +3603,7 @@ fn test_insert_svg_picture() {
 
 #[test]
 fn test_theme_color_text_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -3588,6 +3666,7 @@ fn test_theme_color_text_formatting() {
 
 #[test]
 fn test_if_and_compare_fields() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4073,6 +4152,7 @@ fn test_table_formula_field_calculation_and_update() {
 
 #[test]
 fn test_listnum_field_numbering_and_levels() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let file = "editing/docx-report.docx";
     let opened = ibis_formats::open(std::fs::read(path(file)).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4173,6 +4253,7 @@ fn test_listnum_field_numbering_and_levels() {
 
 #[test]
 fn test_quote_symbol_and_set_fields_update() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let file = "editing/docx-report.docx";
     let opened = ibis_formats::open(std::fs::read(path(file)).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4315,6 +4396,7 @@ fn test_quote_symbol_and_set_fields_update() {
 
 #[test]
 fn test_hyperlink_template_advance_fields_update() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let file = "editing/docx-report.docx";
     let opened = ibis_formats::open(std::fs::read(path(file)).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4433,6 +4515,7 @@ fn test_hyperlink_template_advance_fields_update() {
 
 #[test]
 fn test_nested_fields_and_info_update() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let file = "editing/docx-report.docx";
     let opened = ibis_formats::open(std::fs::read(path(file)).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4566,6 +4649,7 @@ fn test_nested_fields_and_info_update() {
 
 #[test]
 fn test_ask_and_fillin_fields_update() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let file = "editing/docx-report.docx";
     let opened = ibis_formats::open(std::fs::read(path(file)).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4664,6 +4748,7 @@ fn test_ask_and_fillin_fields_update() {
 
 #[test]
 fn test_autotext_and_citation_fields_update() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = ibis_doc_model::Document::new(opened.presentation.clone());
@@ -4748,6 +4833,7 @@ fn test_autotext_and_citation_fields_update() {
 
 #[test]
 fn test_checkbox_control_load_toggle_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4826,6 +4912,7 @@ fn test_checkbox_control_load_toggle_save() {
 
 #[test]
 fn test_dropdown_list_control_load_select_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -4986,6 +5073,7 @@ fn test_dropdown_list_control_load_select_save() {
 
 #[test]
 fn test_combo_box_control_load_select_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5118,6 +5206,7 @@ fn test_combo_box_control_load_select_save() {
 
 #[test]
 fn test_date_picker_control_load_step_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5261,6 +5350,7 @@ fn test_date_picker_control_load_step_save() {
 
 #[test]
 fn test_rich_text_control_load_edit_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5345,6 +5435,7 @@ fn test_rich_text_control_load_edit_save() {
 
 #[test]
 fn test_plain_text_control_load_edit_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5429,6 +5520,7 @@ fn test_plain_text_control_load_edit_save() {
 
 #[test]
 fn test_picture_content_control_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5507,6 +5599,7 @@ fn test_picture_content_control_roundtrip() {
 
 #[test]
 fn test_building_block_gallery_content_control_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5597,6 +5690,7 @@ fn test_building_block_gallery_content_control_roundtrip() {
 
 #[test]
 fn test_repeating_section_content_control_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5689,6 +5783,7 @@ fn test_repeating_section_content_control_roundtrip() {
 
 #[test]
 fn test_group_content_control_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -5778,6 +5873,7 @@ fn test_group_content_control_roundtrip() {
 
 #[test]
 fn test_document_view_mode_settings_save_and_reload() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -5854,6 +5950,7 @@ fn test_document_view_mode_settings_save_and_reload() {
 
 #[test]
 fn test_document_protection_settings_save_and_reload() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -5914,6 +6011,7 @@ fn test_document_protection_settings_save_and_reload() {
 
 #[test]
 fn test_formatting_and_comments_protection_save_and_reload() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -5988,6 +6086,7 @@ fn test_formatting_and_comments_protection_save_and_reload() {
 
 #[test]
 fn test_interaction_modes_and_persistence() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6030,6 +6129,7 @@ fn test_interaction_modes_and_persistence() {
 
 #[test]
 fn test_complex_script_font_formatting_and_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6092,6 +6192,7 @@ fn test_complex_script_font_formatting_and_roundtrip() {
 
 #[test]
 fn test_complex_script_size_and_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6152,6 +6253,7 @@ fn test_complex_script_size_and_roundtrip() {
 
 #[test]
 fn test_font_effects_outline_shadow_emboss_imprint_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6259,6 +6361,7 @@ fn text_box_of(doc: &FlowDocument, para: u32) -> Option<(usize, String, ibis_doc
 
 #[test]
 fn text_box_insert_and_edit() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6309,6 +6412,7 @@ fn text_box_insert_and_edit() {
 
 #[test]
 fn text_language_is_written_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let out = scenario(REPORT, BODY, |doc| {
         let p = text_paragraph(doc, 8);
         vec![
@@ -6324,6 +6428,7 @@ fn text_language_is_written_and_kept() {
 
 #[test]
 fn picture_bullets_are_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = ibis_formats::test_files::docx_with_picture_bullet(&std::fs::read(path(REPORT)).unwrap());
     let opened = ibis_formats::open(data.clone()).unwrap();
     let doc = flow(&opened.presentation);
@@ -6345,6 +6450,7 @@ fn picture_bullets_are_read_and_kept() {
 /// K0057: 図形の書式 > 回転 on a shape in a document: `SetShapeRotation` is written as the shape's `a:xfrm rot` (a new text box and a box read back from the file), and undone to the original file.
 #[test]
 fn shape_rotation_is_saved_in_the_xfrm() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6372,6 +6478,7 @@ fn shape_rotation_is_saved_in_the_xfrm() {
 
 #[test]
 fn text_box_geometry_and_text_format() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6417,6 +6524,7 @@ fn text_box_geometry_and_text_format() {
 
 #[test]
 fn text_box_text_effects_are_saved_as_w14_and_read_again() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{CharacterFormat, Color, Shadow};
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -6472,6 +6580,7 @@ fn text_box_text_effects_are_saved_as_w14_and_read_again() {
 
 #[test]
 fn blocks_moved_are_saved_in_their_new_order() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = ibis_formats::test_files::docx_with_outline(&std::fs::read(path(REPORT)).unwrap());
     // 章B (with its text) before 章A (with what is under it), as the outline's move does.
     let out = scenario_data("outline.docx", data, BODY, |doc| {
@@ -6488,6 +6597,7 @@ fn blocks_moved_are_saved_in_their_new_order() {
 
 #[test]
 fn drawn_shape_insert_and_style() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6540,6 +6650,7 @@ fn drawn_shape_insert_and_style() {
 
 #[test]
 fn connector_with_glue_is_written_read_and_released() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6593,6 +6704,7 @@ fn connector_with_glue_is_written_read_and_released() {
 
 #[test]
 fn text_box_characters_formatted_in_part() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6626,6 +6738,7 @@ fn text_box_characters_formatted_in_part() {
 
 #[test]
 fn text_box_runs_are_japanese_for_the_line_start_rules_unless_marked_otherwise() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // Word's 禁則 applies to East Asian text whatever language it is marked as; the shape text engine follows the run's language (a text box's 。 started a column
     // in `ibisOffice-087-tatechuyoko.docx`, whose runs have no `w:lang`).
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -6647,6 +6760,7 @@ fn text_box_runs_are_japanese_for_the_line_start_rules_unless_marked_otherwise()
 
 #[test]
 fn drawn_line_insert_and_stroke() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6688,6 +6802,7 @@ fn drawn_line_insert_and_stroke() {
 
 #[test]
 fn picture_corrections_brightness_contrast_recolor() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6734,6 +6849,7 @@ fn picture_corrections_brightness_contrast_recolor() {
 
 #[test]
 fn picture_corrections_extended_effects_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6797,6 +6913,7 @@ fn picture_corrections_extended_effects_save_and_reopen() {
 /// a damaged one) are counted, not skipped silently.
 #[test]
 fn unedited_save_keeps_every_part_of_every_test_docx() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     for dir in ["editing", "benchmark"] {
         fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -6835,6 +6952,7 @@ fn unedited_save_keeps_every_part_of_every_test_docx() {
 
 #[test]
 fn font_embedding_and_compatibility_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let outcome = scenario(REPORT, &["word/settings.xml"], |_| {
         vec![
             FlowCommand::SetFontEmbedding {
@@ -6868,6 +6986,7 @@ fn font_embedding_and_compatibility_save_and_reopen() {
 
 #[test]
 fn multiple_pages_and_book_fold_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::MultiplePages;
 
     // 1. Book Fold with 16 sheets
@@ -6927,6 +7046,7 @@ fn multiple_pages_and_book_fold_save_and_reopen() {
 
 #[test]
 fn crop_picture_to_shape_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -6996,6 +7116,7 @@ fn crop_picture_to_shape_save_and_reopen() {
 
 #[test]
 fn mail_merge_field_map_data_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -7054,6 +7175,7 @@ fn mail_merge_field_map_data_save_and_reopen() {
 
 #[test]
 fn test_opentype_features_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Ligatures, NumberForm, NumberSpacing};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -7126,6 +7248,7 @@ fn test_opentype_features_roundtrip() {
 
 #[test]
 fn test_legacy_form_fields_roundtrip_and_commands() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{FormFieldData, FormFieldKind};
 
     let data = std::fs::read(path(REPORT)).unwrap();
@@ -7283,6 +7406,7 @@ fn test_legacy_form_fields_roundtrip_and_commands() {
 
 #[test]
 fn attached_template_and_link_styles_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -7532,6 +7656,7 @@ fn collapsed_heading_save_and_reopen() {
 
 #[test]
 fn test_list_style_num_style_link_save_and_reopen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -7625,6 +7750,7 @@ fn test_list_style_num_style_link_save_and_reopen() {
 
 #[test]
 fn test_docx_theme_colors_and_retheme_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -7727,6 +7853,7 @@ fn test_docx_theme_colors_and_retheme_roundtrip() {
 
 #[test]
 fn test_docx_compatibility_mode_detection_and_convert() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -7771,6 +7898,7 @@ fn test_docx_compatibility_mode_detection_and_convert() {
 
 #[test]
 fn test_docx_wrap_polygon_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut pres = opened.presentation;
@@ -7844,6 +7972,7 @@ fn test_docx_wrap_polygon_roundtrip() {
 
 #[test]
 fn test_docx_master_and_subdocument_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut document = Document::new(opened.presentation);
@@ -7906,6 +8035,7 @@ fn test_docx_master_and_subdocument_roundtrip() {
 
 #[test]
 fn test_docx_ink_stroke_and_effects_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{
         Color, EmuSize, Fill, FormulaGeometry, Geometry, GeometryDef, GeometryPath, Glue,
         GradientStop, LineCap, LineJoin, PathFill, PathOp, Rgb, ShapeKind, Stroke,
@@ -8017,6 +8147,7 @@ fn test_docx_ink_stroke_and_effects_roundtrip() {
 
 #[test]
 fn test_docx_math_skewed_linear_frac_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::math::{FracKind, Math};
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
@@ -8074,6 +8205,7 @@ fn test_docx_math_skewed_linear_frac_roundtrip() {
 
 #[test]
 fn test_docx_wpg_group_and_ungroup_roundtrip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{EmuSize, Geometry, Rgb, ShapeGroup};
     let bytes = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
@@ -8322,6 +8454,7 @@ fn test_docx_format_conversions_txt_rtf_doc_html_odt_pdf() {
 /// spaces of a `w:t` without it).
 #[test]
 fn typed_spaces_are_saved_with_xml_space_preserve() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for (text, at_end, marker) in [(" lead", false, "> lead"), ("trail ", true, "trail <"), ("in  side", false, ">in  side")] {
         let data = std::fs::read(path(REPORT)).unwrap();
         let opened = ibis_formats::open(data).unwrap();
@@ -8340,6 +8473,7 @@ fn typed_spaces_are_saved_with_xml_space_preserve() {
 // A font change sets the Latin and hAnsi typefaces together (Word writes both): the model equals the model read back, and undo restores both.
 #[test]
 fn font_change_sets_h_ansi_and_roundtrips() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(path(REPORT)).unwrap();
     let opened = ibis_formats::open(data).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -8370,6 +8504,7 @@ fn font_change_sets_h_ansi_and_roundtrips() {
 // again it is the same, and the saved run still writes no hAnsi.
 #[test]
 fn run_with_ascii_only_keeps_the_styles_h_ansi() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package = ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let styles = String::from_utf8(package.read("word/styles.xml").unwrap()).unwrap();
     let from = styles.find("<w:rPrDefault><w:rPr><w:rFonts ").unwrap() + "<w:rPrDefault><w:rPr>".len();
@@ -8399,6 +8534,7 @@ fn run_with_ascii_only_keeps_the_styles_h_ansi() {
 // `w:hint="eastAsia"` is read into the run's style, kept when the run is edited, and written back: the saved file has it and reads back the same.
 #[test]
 fn rfonts_hint_is_read_kept_and_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package = ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
     let at = xml.rfind("<w:sectPr").unwrap();
@@ -8423,6 +8559,7 @@ fn rfonts_hint_is_read_kept_and_written() {
 // `w:softHyphen` is its own mark in the model and stays the element in the file, never a character of `w:t`.
 #[test]
 fn literal_soft_hyphen_and_softhyphen_element_survive_an_edit_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut package = ibis_ooxml::Package::open(std::fs::read(path(REPORT)).unwrap()).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
     let paragraph = "<w:p><w:r><w:t>a\u{ad}b</w:t><w:softHyphen/><w:t>c</w:t></w:r></w:p>";
@@ -8712,6 +8849,7 @@ fn saved_with_built_table(table: ibis_doc_model::FlowTable) -> Vec<u8> {
 // #222: a new table keeps its vertical merge: the cell that starts has `w:vMerge w:val="restart"`, the one that continues `w:vMerge`.
 #[test]
 fn a_new_tables_vertical_merge_is_written() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::VerticalMerge as M;
     let saved = saved_with_built_table(built_table(900_000, 3, 2, |r, c, cell| {
         if c == 0 {
@@ -8736,6 +8874,7 @@ fn a_new_tables_vertical_merge_is_written() {
 // #222: the six directions of a cell (`lrTbV`, `tbRl`, `tbRlV`, `btLr`, `tbLrV`; `lrTb` is the default) are told apart and written as they were read.
 #[test]
 fn a_new_tables_cell_directions_are_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::CellDirection as D;
     let all = [D::LrTb, D::TbRl, D::TbRlV, D::BtLr, D::LrTbV, D::TbLrV];
     let saved = saved_with_built_table(built_table(900_000, 1, 6, |_, c, cell| cell.direction = all[c]));
@@ -8857,6 +8996,7 @@ fn genko_changed_and_removed_in_the_header() {
 
 #[test]
 fn genko_in_a_document_without_a_header() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{GenkoPaper, GenkoStyle, Rgb};
     let paper = GenkoPaper { style: GenkoStyle::Grid, chars: 20, lines: 20, color: GenkoPaper::DEFAULT_COLOR, paper: "A4".into() };
     let out = scenario("editing/docx-index-basic.docx", &["*"], |d| {

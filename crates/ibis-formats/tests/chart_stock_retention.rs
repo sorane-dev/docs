@@ -79,6 +79,7 @@ fn chart_group(p: &Presentation) -> &ChartGroup {
 
 #[test]
 fn stock_chart_hlc_reading_and_retention() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, _part) = fixture(true, &stock_hlc_xml(false, true));
     let opened = ibis_formats::open(data.clone()).unwrap();
     let g = chart_group(&opened.presentation);
@@ -103,6 +104,7 @@ fn stock_chart_hlc_reading_and_retention() {
 
 #[test]
 fn stock_chart_ohlc_reading_and_retention() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, _part) = fixture(true, &stock_ohlc_xml(true, true, true));
     let opened = ibis_formats::open(data.clone()).unwrap();
     let g = chart_group(&opened.presentation);
@@ -126,6 +128,7 @@ fn stock_chart_ohlc_reading_and_retention() {
 
 #[test]
 fn stock_chart_settings_edit_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, part) = fixture(true, &stock_hlc_xml(false, true));
     let opened = ibis_formats::open(data).unwrap();
     let mut doc = Document::new(opened.presentation.clone());
@@ -187,6 +190,7 @@ fn get_chart(p: &Presentation) -> &ibis_doc_model::Chart {
 
 #[test]
 fn stock_chart_vhlc_reading_and_retention() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, _part) = fixture(true, &stock_vhlc_xml(false, true));
     let opened = ibis_formats::open(data.clone()).unwrap();
     let c = get_chart(&opened.presentation);
@@ -233,6 +237,7 @@ fn stock_chart_vhlc_reading_and_retention() {
 
 #[test]
 fn stock_chart_vohlc_reading_and_retention() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, _part) = fixture(true, &stock_vohlc_xml(true, true, true));
     let opened = ibis_formats::open(data.clone()).unwrap();
     let c = get_chart(&opened.presentation);
@@ -268,6 +273,7 @@ fn stock_chart_vohlc_reading_and_retention() {
 
 #[test]
 fn stock_chart_volume_settings_edit_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (data, part) = fixture(true, &stock_vhlc_xml(false, true));
     let opened = ibis_formats::open(data).unwrap();
     let mut doc = Document::new(opened.presentation.clone());

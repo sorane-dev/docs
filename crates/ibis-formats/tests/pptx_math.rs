@@ -19,6 +19,7 @@ fn fixture() -> Vec<u8> {
 
 #[test]
 fn a_formula_is_read_as_text_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = fixture();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let slide = &opened.presentation.slides[0];
@@ -36,6 +37,7 @@ fn a_formula_is_read_as_text_and_kept() {
 
 #[test]
 fn a_formula_stays_when_the_text_round_it_is_edited() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = fixture();
     let opened = ibis_formats::open(data).unwrap();
     let slide = &opened.presentation.slides[0];
@@ -51,6 +53,7 @@ fn a_formula_stays_when_the_text_round_it_is_edited() {
 
 #[test]
 fn a_formula_edited_in_its_text_is_read_again_and_saved_as_a_formula() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = fixture();
     let opened = ibis_formats::open(data).unwrap();
     let slide = &opened.presentation.slides[0];

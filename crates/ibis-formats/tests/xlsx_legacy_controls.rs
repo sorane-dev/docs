@@ -31,6 +31,7 @@ fn zip_text(bytes: &[u8], name: &str) -> String {
 
 #[test]
 fn reads_the_controls_that_only_the_vml_describes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let loaded = ibis_formats::open(fixture()).expect("open");
     let found = controls(&loaded.presentation);
     let kinds: Vec<ControlKind> = found.iter().map(|(_, c, _)| c.kind).collect();
@@ -55,6 +56,7 @@ fn reads_the_controls_that_only_the_vml_describes() {
 
 #[test]
 fn a_changed_state_is_written_to_the_vml_and_the_ctrl_prop_and_the_rest_is_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut loaded = ibis_formats::open(fixture()).expect("open");
     let id = controls(&loaded.presentation)[1].0.id;
     {
@@ -81,6 +83,7 @@ fn a_changed_state_is_written_to_the_vml_and_the_ctrl_prop_and_the_rest_is_kept(
 
 #[test]
 fn deleting_a_control_takes_its_shape_and_ctrl_prop_with_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let mut loaded = ibis_formats::open(fixture()).expect("open");
     let slide = &mut loaded.presentation.slides[0];
     let at = slide.shapes.iter().position(|s| matches!(&s.kind, ShapeKind::Control(c) if c.kind == ControlKind::CheckBox)).unwrap();

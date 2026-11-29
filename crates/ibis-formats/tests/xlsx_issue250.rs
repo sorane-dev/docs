@@ -20,6 +20,7 @@ fn show(v: &CellValue) -> String {
 
 #[test]
 fn the_results_of_is_test2_are_excels() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/github-issue/250/isTEST2.xlsx");
     let Ok(data) = std::fs::read(&path) else { return };
     let opened = ibis_formats::open(data).unwrap();

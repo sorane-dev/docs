@@ -7,6 +7,7 @@
 
 #[test]
 fn every_bullet_of_the_symbol_typefaces_is_a_character_with_a_glyph() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/docx-bullet-symbols.docx")).unwrap();
     let presentation = ibis_formats::read(&data).unwrap();
     let flow = presentation.flow.as_deref().unwrap();

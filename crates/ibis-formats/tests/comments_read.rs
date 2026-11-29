@@ -21,6 +21,7 @@ fn s(v: &str) -> String {
 
 #[test]
 fn threaded_comments_are_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let p = read("pptx-comments-modern.pptx");
     assert_eq!(
         summary(&p.slides[0]),
@@ -38,6 +39,7 @@ fn threaded_comments_are_read() {
 
 #[test]
 fn older_comments_are_read_with_their_answers() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let p = read("pptx-comments-legacy.pptx");
     assert_eq!(
         summary(&p.slides[0]),
@@ -51,6 +53,7 @@ fn older_comments_are_read_with_their_answers() {
 
 #[test]
 fn comments_stay_when_saved_untouched() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for name in ["pptx-comments-modern.pptx", "pptx-comments-legacy.pptx"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing").join(name);
         let data = std::fs::read(path).unwrap();

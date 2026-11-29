@@ -31,6 +31,7 @@ fn effects(bytes: &[u8]) -> Vec<(String, BTreeMap<String, String>)> {
 
 #[test]
 fn the_check_file_keeps_every_effect_and_option_when_written() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let Some(bytes) = file() else { return };
     let opened = ibis_formats::open(bytes.clone()).unwrap();
     let original: Vec<Option<Transition>> = opened.presentation.slides.iter().map(|s| s.transition.clone()).collect();

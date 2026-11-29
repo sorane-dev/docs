@@ -28,6 +28,7 @@ fn texts(p: &Presentation) -> Vec<Vec<String>> {
 
 #[test]
 fn an_odp_has_the_slides_texts_notes_and_pictures_of_its_pptx() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let odp = read("pptx-plan.odp");
     let original = read("pptx-plan.pptx");
     assert_eq!(odp.slides.len(), original.slides.len());
@@ -47,6 +48,7 @@ fn an_odp_has_the_slides_texts_notes_and_pictures_of_its_pptx() {
 /// The rich slide (groups, a turned shape, preset shapes, a freeform, a link in the text): the shapes are where they were.
 #[test]
 fn an_odp_keeps_the_shapes_where_they_were_and_the_links() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::SlideLink;
     let odp = read("pptx-legacy-rich.odp");
     let original = read("pptx-legacy-rich.pptx");
@@ -82,6 +84,7 @@ fn an_odp_keeps_the_shapes_where_they_were_and_the_links() {
 
 #[test]
 fn the_text_formatting_of_an_odp_is_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let odp = read("pptx-legacy-rich.odp");
     let original = read("pptx-legacy-rich.pptx");
     // The runs of slide 2's outline: bold, colour and size agree.
@@ -107,6 +110,7 @@ fn the_text_formatting_of_an_odp_is_kept() {
 /// The animations of the .pptx come through the .odp: the same effects, classes and starts, shape by shape.
 #[test]
 fn the_animations_of_an_odp_are_those_of_its_pptx() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let odp = read("slideshow-check.odp");
     let original = read("slideshow-check.pptx");
     assert_eq!(odp.slides.len(), original.slides.len());

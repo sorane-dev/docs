@@ -107,6 +107,7 @@ fn run() -> (usize, Vec<(String, String, &'static str, String)>) {
 
 #[test]
 fn every_file_round_trips_without_an_edit() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (checked, failures) = run();
     assert!(checked >= 20, "the public test files were found: {checked}");
     let new: Vec<String> = failures
@@ -119,6 +120,7 @@ fn every_file_round_trips_without_an_edit() {
 
 #[test]
 fn every_known_failure_still_fails() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (_, failures) = run();
     let mended: Vec<&str> = KNOWN.iter().filter(|(n, s, _)| !failures.iter().any(|(fn_, _, fs, _)| fn_ == n && fs == s)).map(|(n, _, _)| *n).collect();
     assert!(mended.is_empty(), "mended: take these out of KNOWN: {mended:?}");
@@ -127,6 +129,7 @@ fn every_known_failure_still_fails() {
 /// The comparison is not blind: a part changed by one byte is reported.
 #[test]
 fn a_changed_part_is_seen() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(root().join("editing/docx-report.docx")).unwrap();
     let mut package = ibis_ooxml::Package::open(data.clone()).unwrap();
     let mut xml = package.read("word/document.xml").unwrap().to_vec();

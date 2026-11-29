@@ -26,6 +26,7 @@ fn probe(p: &Presentation) -> &ibis_doc_model::TextBody {
 /// `a:buSzPts` is a size in points: 20 pt over 40 pt text is half the text's size.
 #[test]
 fn bullet_size_in_points_becomes_a_share_of_the_text() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let p = pptx_with(r#"<a:p><a:pPr marL="342900" indent="-342900"><a:buSzPts val="2000"/><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:rPr lang="en-US" sz="4000" b="1"/><a:t>Heading</a:t></a:r></a:p>"#);
     let bullet = probe(&p).paragraphs[0].bullet.as_ref().expect("a numbered bullet");
     assert_eq!(bullet.size, 50_000, "20 pt of 40 pt");
@@ -34,6 +35,7 @@ fn bullet_size_in_points_becomes_a_share_of_the_text() {
 /// A run of a single space between two others keeps its space.
 #[test]
 fn a_run_of_one_space_is_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let p = pptx_with(r#"<a:p><a:r><a:rPr lang="en-US"/><a:t>soon</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t> </a:t></a:r><a:r><a:rPr lang="en-US" b="1"/><a:t>as</a:t></a:r></a:p>"#);
     assert_eq!(probe(&p).paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect::<String>(), "soon as");
 }
