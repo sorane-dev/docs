@@ -12,7 +12,7 @@ report-profiling = []
 [dependencies]
 ibis-calc.workspace = true
 ibis-m-lang.workspace = true
-ruzstd = "0.8"
+ruzstd = "0.9"
 unicode-segmentation = "1"
 regex = "1"
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
