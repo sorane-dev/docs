@@ -412,6 +412,12 @@ impl<'a> Lexer<'a> {
             }
             _ => {
                 let word = self.read_word();
+                if word.is_empty() {
+                    // A delimiter that starts nothing here (a lone `>`, `)`, `{` or `}`): it is taken as a keyword of its own, so that the lexer
+                    // always moves on (an empty word would be read again and again by the dictionary and array loops, which never end).
+                    self.pos += 1;
+                    return Ok(Token::Keyword(vec![b]));
+                }
                 match word {
                     b"true" => Ok(Token::Obj(CosObj::Bool(true))),
                     b"false" => Ok(Token::Obj(CosObj::Bool(false))),
@@ -616,4 +622,18 @@ fn write_dict(dict: &CosDict, raw: &[u8], out: &mut Vec<u8>) {
         write_cos(v, raw, out);
     }
     out.extend_from_slice(b" >>");
+}
+
+#[cfg(test)]
+mod stray_delimiter_tests {
+    /// Each of these once kept the lexer on one byte for ever (a hang on opening the file).
+    #[test]
+    fn a_stray_delimiter_inside_a_dictionary_or_an_array_does_not_hang() {
+        for text in [&b"1 0 obj\n<</Type/Page/Rotate 0>\xff\nendobj\n"[..], b"1 0 obj\n<</A 1 ) /B 2>>\nendobj\n", b"1 0 obj\n[1 } 2 { 3]\nendobj\n", b"1 0 obj\n<</A [1 > 2]>>\nendobj\n", b"1 0 obj\n<</A 1>"] {
+            let _ = super::parse_indirect_object(text, 0, 0);
+        }
+        let (_, obj) = super::parse_indirect_object(b"1 0 obj\n<</A 1 ) /B 2>>\nendobj\n", 0, 0).unwrap();
+        let super::CosObj::Dict(dict) = obj else { panic!("a dictionary") };
+        assert!(matches!(dict.get(b"B"), Some(super::CosObj::Int(2))));
+    }
 }
