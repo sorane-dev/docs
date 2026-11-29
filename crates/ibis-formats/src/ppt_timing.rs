@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::ppt::{Rec, records};
+use crate::format_util::escape_xml as esc;
 
 const EXT_TIME_NODE: u16 = 0xF144;
 const TIME_NODE_ATOM: u16 = 0xF127;
@@ -43,9 +44,6 @@ fn f32_at(d: &[u8], at: usize) -> Option<f64> {
     Some(f64::from(f32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?)))
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// A value of a time variant record.
 #[derive(Clone, Debug, PartialEq)]

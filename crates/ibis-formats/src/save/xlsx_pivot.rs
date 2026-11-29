@@ -12,6 +12,7 @@ use ibis_ooxml::Package;
 
 use super::super::unsupported;
 use crate::Error;
+use crate::format_util::escape_xml as esc;
 
 const MAIN_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -22,9 +23,6 @@ const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spre
 const CT_CACHE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 const CT_RECORDS: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 fn range(r: ibis_doc_model::CellRange) -> String {
     format!("{}:{}", ibis_doc_model::cell_name(r.first_column, r.first_row), ibis_doc_model::cell_name(r.last_column, r.last_row))

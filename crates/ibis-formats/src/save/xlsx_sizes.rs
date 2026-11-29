@@ -7,6 +7,7 @@ use ibis_doc_model::{CellRange, EMU_PER_POINT, Emu, Sheet, cell_name};
 use ibis_ooxml::{NodeId, XmlDocument};
 
 use crate::Error;
+use crate::format_util::escape_xml as esc;
 
 fn prefix_of(doc: &XmlDocument, id: NodeId) -> String {
     doc.prefix(id).map(|p| format!("{p}:")).unwrap_or_default()
@@ -1739,9 +1740,6 @@ pub(crate) fn write_scenarios(doc: &mut XmlDocument, scenarios: Option<&ibis_doc
     Ok(())
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// スパークライン（`extLst/ext/x14:sparklineGroups`）の書き込み。
 pub(crate) fn write_sparklines(doc: &mut XmlDocument, sheet_name: &str, sparklines: &[ibis_doc_model::SparklineGroup]) -> Result<(), Error> {

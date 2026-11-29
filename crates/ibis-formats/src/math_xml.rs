@@ -5,6 +5,7 @@
 
 use ibis_doc_model::math::{FracKind, Math, stacked_by_default};
 use roxmltree::Node;
+use crate::format_util::escape_xml as esc;
 
 pub(crate) const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
@@ -200,9 +201,6 @@ fn with_ctrl_color(xml: String, color: ibis_doc_model::drawing::Rgb) -> String {
     }
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 fn run(text: &str, upright: bool, color: Option<ibis_doc_model::drawing::Rgb>) -> String {
     if text.is_empty() {
