@@ -29,6 +29,7 @@ pub struct SpellPanel {
 pub struct Issue {
     pub(crate) hit: Match,
     pub word: String,
+    pub(crate) rule_suggestions: Vec<String>,
 }
 
 /// The text of the body `hit` is in.
@@ -40,44 +41,105 @@ fn body_of(presentation: &Presentation, hit: Match) -> Option<&TextBody> {
     }
 }
 
-/// Every word of the presentation's texts not known, in reading order.
+/// Every word of the presentation's texts not known, plus grammar/proofread issues, in reading order.
 pub fn scan(presentation: &Presentation, ignored: &HashSet<String>, language: Option<&str>) -> Vec<Issue> {
-    let mut found = Vec::new();
-    let mut body = |slide, shape, cell, body: &TextBody| {
+    struct BlockEntry {
+        slide: ibis_doc_model::SlideId,
+        shape: ibis_doc_model::ShapeId,
+        cell: Option<(usize, usize)>,
+        text: String,
+        field_ranges: Vec<(usize, usize)>,
+    }
+
+    let mut entries = Vec::new();
+    let mut push_body = |slide, shape, cell, body: &TextBody| {
         let text = body.text();
-        for m in crate::spelling::check_by_settings(&text, language) {
-            if ignored.contains(&m.word) {
-                continue;
-            }
-            // A generated field (the date, the slide number) is not text to correct.
-            let (mut pos, mut field) = (0, false);
-            for p in &body.paragraphs {
-                for r in &p.runs {
-                    let next = pos + r.text.chars().count();
-                    field |= r.style.field.is_some() && pos < m.end && next > m.start;
-                    pos = next;
-                }
-                pos += 1;
-            }
-            if !field {
-                found.push(Issue { hit: Match { slide, shape, cell, start: m.start, end: m.end }, word: m.word });
-            }
+        if text.is_empty() {
+            return;
         }
+        let mut pos = 0;
+        let mut field_ranges = Vec::new();
+        for p in &body.paragraphs {
+            for r in &p.runs {
+                let next = pos + r.text.chars().count();
+                if r.style.field.is_some() {
+                    field_ranges.push((pos, next));
+                }
+                pos = next;
+            }
+            pos += 1;
+        }
+        entries.push(BlockEntry { slide, shape, cell, text, field_ranges });
     };
+
     for slide in &presentation.slides {
         for shape in &slide.shapes {
             if let Some(b) = shape.text_body() {
-                body(slide.id, shape.id, None, b);
+                push_body(slide.id, shape.id, None, b);
             }
             if let ShapeKind::Table(table) = &shape.kind {
                 for (row, r) in table.rows.iter().enumerate() {
                     for (column, cell) in r.cells.iter().enumerate().filter(|(_, c)| !c.merged) {
-                        body(slide.id, shape.id, Some((row, column)), &cell.text);
+                        push_body(slide.id, shape.id, Some((row, column)), &cell.text);
                     }
                 }
             }
         }
     }
+
+    let overlaps_field = |entry: &BlockEntry, start: usize, end: usize| -> bool {
+        entry.field_ranges.iter().any(|&(fs, fe)| fs < end && fe > start)
+    };
+
+    let mut found = Vec::new();
+    for entry in &entries {
+        for m in crate::spelling::check_by_settings(&entry.text, language) {
+            if ignored.contains(&m.word) || overlaps_field(entry, m.start, m.end) {
+                continue;
+            }
+            found.push(Issue {
+                hit: Match { slide: entry.slide, shape: entry.shape, cell: entry.cell, start: m.start, end: m.end },
+                word: m.word,
+                rule_suggestions: Vec::new(),
+            });
+        }
+        for g in crate::grammar::check_grammar(&entry.text) {
+            if ignored.contains(&g.text) || overlaps_field(entry, g.start, g.end) {
+                continue;
+            }
+            if found.iter().any(|i| i.hit.slide == entry.slide && i.hit.shape == entry.shape && i.hit.cell == entry.cell && i.hit.start == g.start && i.hit.end == g.end) {
+                continue;
+            }
+            found.push(Issue {
+                hit: Match { slide: entry.slide, shape: entry.shape, cell: entry.cell, start: g.start, end: g.end },
+                word: g.text,
+                rule_suggestions: g.suggestions,
+            });
+        }
+    }
+
+    let block_texts: Vec<&str> = entries.iter().map(|e| e.text.as_str()).collect();
+    let proofread = ibis_doc_model::doc_proofread::proofread_blocks(
+        &block_texts,
+        &ibis_doc_model::doc_proofread::ProofreadOptions::default(),
+    );
+    for f in proofread.findings {
+        let Some(entry) = entries.get(f.block_index) else {
+            continue;
+        };
+        if f.end == 0 || ignored.contains(&f.matched) || overlaps_field(entry, f.start, f.end) {
+            continue;
+        }
+        if found.iter().any(|i| i.hit.slide == entry.slide && i.hit.shape == entry.shape && i.hit.cell == entry.cell && i.hit.start == f.start && i.hit.end == f.end) {
+            continue;
+        }
+        found.push(Issue {
+            hit: Match { slide: entry.slide, shape: entry.shape, cell: entry.cell, start: f.start, end: f.end },
+            word: f.matched,
+            rule_suggestions: f.suggestion.into_iter().collect(),
+        });
+    }
+
     found
 }
 
@@ -115,7 +177,13 @@ impl SlideEditor {
             return cx.notify();
         };
         let hit = issue.hit;
-        let suggestions = body_of(self.presentation(), hit).map(|b| crate::spelling::suggestions(&b.text(), hit.start, hit.end, p.language.as_deref())).unwrap_or_default();
+        let suggestions = if !issue.rule_suggestions.is_empty() {
+            issue.rule_suggestions.clone()
+        } else {
+            body_of(self.presentation(), hit)
+                .map(|b| crate::spelling::suggestions(&b.text(), hit.start, hit.end, p.language.as_deref()))
+                .unwrap_or_default()
+        };
         self.select_slide(hit.slide, window, cx);
         match hit.cell {
             Some(cell) => self.begin_table_cell_edit(hit.shape, cell, window, cx),
