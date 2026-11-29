@@ -1008,6 +1008,8 @@ jtd.docx-exported	Wordに変換しました。途中の罫線、未対応の書�
 jtd.export-html	HTML（表示中の内容、途中の罫線を除く）
 jtd.html-exported	HTMLに変換しました。途中の罫線、未対応の書式や画像は含まれません。
 file.standard-read-only	Office 2007 の暗号化ファイルを読み取り専用で開きました。別名保存したコピーは新しい暗号化方式になり、編集できます。
+file.sqlite-export-existing	既存のSQLiteファイルには書き出せません。新しいファイル名を選んでください。
+file.database-workbook-save-as	データベースは上書きできません。編集中のシートは「名前を付けて保存」で別の .xlsx ファイルに保存してください。
 file.standard-source-protected	元の Office 2007 暗号化ファイルには保存できません。別の名前で保存してください。
 file.markdown-source-unrestored	元の形式に戻せなかった箇所が {count} 件あります（{locations}）
 file.standard-copy-saved	コピーを新しい暗号化方式で保存しました。元のファイルは変更されていません。

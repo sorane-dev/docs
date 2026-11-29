@@ -98,7 +98,7 @@ pub(crate) fn open_document_bytes_with_password(
     data: &[u8],
     password: Option<&str>,
 ) -> Result<Option<CommonOpen>, String> {
-    #[cfg(target_family = "wasm")]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     let _ = password;
     use ibis_formats::docx_convert::DocxConvertFormat;
     if let Some(opened) = ibis_formats::xmlss::try_open(data).map_err(|e| e.to_string())? {
@@ -184,13 +184,7 @@ pub(crate) fn open_document_bytes_with_password(
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if extension.is_some_and(ibis_formats::mdbx::is_mdbx_extension) {
         let (presentation, _) = ibis_formats::mdbx::open_mdbx_to_workbook(data, 5_000)?;
-        let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook).map_err(|e| e.to_string())?;
-        let opened = ibis_formats::open(blank).map_err(|e| e.to_string())?;
-        let xlsx_bytes = opened
-            .source
-            .save(&presentation, ibis_formats::SaveOptions::default())
-            .map_err(|e| e.to_string())?;
-        let opened = ibis_formats::open(xlsx_bytes).map_err(|e| e.to_string())?;
+        let opened = ibis_formats::open_imported_workbook(&presentation).map_err(|e| e.to_string())?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
     }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -247,13 +241,7 @@ fn open_db_workbook_bytes(
             err
         }
     })?;
-    let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook).map_err(|e| e.to_string())?;
-    let opened = ibis_formats::open(blank).map_err(|e| e.to_string())?;
-    let xlsx_bytes = opened
-        .source
-        .save(&presentation, ibis_formats::SaveOptions::default())
-        .map_err(|e| e.to_string())?;
-    ibis_formats::open(xlsx_bytes).map_err(|e| e.to_string())
+    ibis_formats::open_imported_workbook(&presentation).map_err(|e| e.to_string())
 }
 
 pub(crate) fn open_markdown_bytes(
