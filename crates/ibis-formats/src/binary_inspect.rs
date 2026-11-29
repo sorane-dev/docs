@@ -420,6 +420,32 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
         stream[sec_offset + 7],
     ]) as usize;
 
+    let format_filetime = |ft: u64| -> Option<String> {
+        const EPOCH_DIFF_SECS: u64 = 11_644_473_600;
+        let secs = ft / 10_000_000;
+        if secs <= EPOCH_DIFF_SECS {
+            return None;
+        }
+        let unix = secs - EPOCH_DIFF_SECS;
+        let days = (unix / 86_400) as i64;
+        let rem = unix % 86_400;
+        let hh = rem / 3_600;
+        let mm = (rem % 3_600) / 60;
+        let ss = rem % 60;
+        // Howard Hinnant civil-from-days algorithm (UTC)
+        let z = days + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let y = if m <= 2 { y + 1 } else { y };
+        Some(format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02} UTC"))
+    };
+
     let label_for_pid = |pid: u32| -> Option<&'static str> {
         match pid {
             2 => Some("Title"),
@@ -428,6 +454,11 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
             5 => Some("Keywords"),
             6 => Some("Comments"),
             8 => Some("LastSavedBy"),
+            12 => Some("Created"),
+            13 => Some("LastSaved"),
+            14 => Some("Pages/Manager"),
+            15 => Some("Words/Company"),
+            16 => Some("Chars"),
             18 => Some("Application"),
             _ => None,
         }
@@ -470,7 +501,29 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
             stream[val_off + 7],
         ]) as usize;
         let data_off = val_off + 8;
-        if vt == 30 && data_off + count <= stream.len() {
+        if vt == 3 && val_off + 8 <= stream.len() {
+            let num = i32::from_le_bytes([
+                stream[val_off + 4],
+                stream[val_off + 5],
+                stream[val_off + 6],
+                stream[val_off + 7],
+            ]);
+            out.push((label.to_string(), num.to_string()));
+        } else if vt == 64 && val_off + 12 <= stream.len() {
+            let ft = u64::from_le_bytes([
+                stream[val_off + 4],
+                stream[val_off + 5],
+                stream[val_off + 6],
+                stream[val_off + 7],
+                stream[val_off + 8],
+                stream[val_off + 9],
+                stream[val_off + 10],
+                stream[val_off + 11],
+            ]);
+            if let Some(ts) = format_filetime(ft) {
+                out.push((label.to_string(), ts));
+            }
+        } else if vt == 30 && data_off + count <= stream.len() {
             let raw = &stream[data_off..data_off + count];
             let trimmed = raw.split(|&b| b == 0).next().unwrap_or(raw);
             let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(trimmed);
@@ -509,10 +562,13 @@ pub fn inspect_container(data: &[u8]) -> Option<ContainerSummary> {
                 compressed_size: None,
             });
         }
-        let ole_properties = reader
+        let mut ole_properties = reader
             .stream_path_bounded("\u{5}SummaryInformation", 512 * 1024)
             .map(|b| decode_ole_summary_properties(&b))
             .unwrap_or_default();
+        if let Ok(doc_sum) = reader.stream_path_bounded("\u{5}DocumentSummaryInformation", 512 * 1024) {
+            ole_properties.extend(decode_ole_summary_properties(&doc_sum));
+        }
         return Some(ContainerSummary {
             container_kind: "CFB/OLE",
             entries,
@@ -1822,6 +1878,239 @@ pub fn execute_rescue(
     }
 }
 
+/// Format-specific structural record, chunk, or object entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StructuredRecord {
+    pub offset: usize,
+    pub len: usize,
+    pub kind: String,
+    pub detail: String,
+}
+
+fn walk_biff8_stream(stream: &[u8], out: &mut Vec<StructuredRecord>) {
+    let mut off = 0usize;
+    while off + 4 <= stream.len() && out.len() < 80 {
+        let rec_id = u16::from_le_bytes([stream[off], stream[off + 1]]);
+        let rec_len = u16::from_le_bytes([stream[off + 2], stream[off + 3]]) as usize;
+        let payload_start = off + 4;
+        let payload_end = payload_start.saturating_add(rec_len).min(stream.len());
+        let payload = &stream[payload_start..payload_end];
+
+        let (kind, detail) = match rec_id {
+            0x0809 => {
+                let stype = if payload.len() >= 4 {
+                    match u16::from_le_bytes([payload[2], payload[3]]) {
+                        0x0005 => "WorkbookGlobals",
+                        0x0010 => "Worksheet",
+                        0x0020 => "Chart",
+                        0x0040 => "Macro",
+                        other => {
+                            let _ = other;
+                            "Substream"
+                        }
+                    }
+                } else {
+                    "BOF"
+                };
+                ("BIFF8 BOF".to_string(), format!("{stype} ({rec_len} B)"))
+            }
+            0x000A => ("BIFF8 EOF".to_string(), "End of substream".to_string()),
+            0x0042 => {
+                let cp = if payload.len() >= 2 {
+                    u16::from_le_bytes([payload[0], payload[1]])
+                } else {
+                    0
+                };
+                ("CodePage".to_string(), format!("CP {cp}"))
+            }
+            0x0085 => {
+                let name = if payload.len() >= 8 {
+                    let cch = payload[6] as usize;
+                    let flags = payload[7];
+                    let raw = &payload[8..];
+                    if flags & 0x01 != 0 {
+                        let byte_len = (cch * 2).min(raw.len());
+                        let (cow, _, _) = encoding_rs::UTF_16LE.decode(&raw[..byte_len]);
+                        cow.into_owned()
+                    } else {
+                        let byte_len = cch.min(raw.len());
+                        String::from_utf8_lossy(&raw[..byte_len]).into_owned()
+                    }
+                } else {
+                    String::new()
+                };
+                ("BoundSheet".to_string(), format!("Sheet '{name}'"))
+            }
+            0x00FC => {
+                let unique = if payload.len() >= 8 {
+                    u32::from_le_bytes([payload[4], payload[5], payload[6], payload[7]])
+                } else {
+                    0
+                };
+                ("SST".to_string(), format!("{unique} unique strings ({rec_len} B)"))
+            }
+            0x00FD => ("LabelSst".to_string(), "Shared string cell".to_string()),
+            0x0203 => ("Number".to_string(), "IEEE754 numeric cell".to_string()),
+            0x0006 => ("Formula".to_string(), format!("Formula cell ({rec_len} B)")),
+            _ => (format!("Rec 0x{rec_id:04X}"), format!("{rec_len} B")),
+        };
+
+        out.push(StructuredRecord {
+            offset: off,
+            len: 4 + rec_len,
+            kind,
+            detail,
+        });
+        if payload_end <= off {
+            break;
+        }
+        off = payload_end;
+    }
+}
+
+fn walk_png_chunks(data: &[u8], out: &mut Vec<StructuredRecord>) {
+    if data.len() < 8 {
+        return;
+    }
+    let mut off = 8usize;
+    while off + 12 <= data.len() && out.len() < 80 {
+        let len = u32::from_be_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]) as usize;
+        let ctype = String::from_utf8_lossy(&data[off + 4..off + 8]).to_string();
+        let data_start = off + 8;
+        let data_end = data_start.saturating_add(len).min(data.len());
+        let detail = if ctype == "IHDR" && data_start + 13 <= data.len() {
+            let w = u32::from_be_bytes([
+                data[data_start],
+                data[data_start + 1],
+                data[data_start + 2],
+                data[data_start + 3],
+            ]);
+            let h = u32::from_be_bytes([
+                data[data_start + 4],
+                data[data_start + 5],
+                data[data_start + 6],
+                data[data_start + 7],
+            ]);
+            format!("{w}x{h} px, depth={}, color={}", data[data_start + 8], data[data_start + 9])
+        } else if ctype == "tEXt" {
+            let txt = String::from_utf8_lossy(&data[data_start..data_end]).replace('\0', " = ");
+            txt.chars().take(60).collect()
+        } else {
+            format!("{len} B")
+        };
+        out.push(StructuredRecord {
+            offset: off,
+            len: 12usize.saturating_add(len),
+            kind: format!("PNG {ctype}"),
+            detail,
+        });
+        if ctype == "IEND" {
+            break;
+        }
+        let next = data_end.saturating_add(4);
+        if next <= off {
+            break;
+        }
+        off = next;
+    }
+}
+
+fn walk_pdf_structure(data: &[u8], out: &mut Vec<StructuredRecord>) {
+    let scan = &data[..data.len().min(2 * 1024 * 1024)];
+    let text = String::from_utf8_lossy(scan);
+    for (kw, kind, detail) in [
+        ("/Type /Catalog", "PDF Catalog", "Document root object"),
+        ("/Type /Page", "PDF Page", "Page dictionary"),
+        ("/Encrypt", "PDF Encrypt", "Encrypted PDF dictionary"),
+        ("/JavaScript", "PDF JavaScript", "Embedded JavaScript action"),
+        ("/EmbeddedFile", "PDF EmbeddedFile", "Embedded file stream"),
+        ("xref", "PDF XRef", "Cross-reference table"),
+        ("startxref", "PDF StartXRef", "Trailer offset pointer"),
+    ] {
+        let mut start = 0usize;
+        while let Some(rel) = text[start..].find(kw) {
+            let pos = start + rel;
+            out.push(StructuredRecord {
+                offset: pos,
+                len: kw.len(),
+                kind: kind.to_string(),
+                detail: detail.to_string(),
+            });
+            if out.len() >= 80 {
+                return;
+            }
+            start = pos + kw.len();
+        }
+    }
+    out.sort_by_key(|r| r.offset);
+}
+
+fn walk_sqlite_schema(data: &[u8], out: &mut Vec<StructuredRecord>) {
+    if data.len() < 100 {
+        return;
+    }
+    let page_size_raw = u16::from_be_bytes([data[16], data[17]]);
+    let page_size = if page_size_raw == 1 { 65536 } else { page_size_raw as usize };
+    let enc = match u32::from_be_bytes([data[56], data[57], data[58], data[59]]) {
+        1 => "UTF-8",
+        2 => "UTF-16LE",
+        3 => "UTF-16BE",
+        _ => "Unknown",
+    };
+    out.push(StructuredRecord {
+        offset: 0,
+        len: 100,
+        kind: "SQLite Header".to_string(),
+        detail: format!("page_size={page_size}, encoding={enc}"),
+    });
+
+    let scan = &data[..data.len().min(512 * 1024)];
+    let text = String::from_utf8_lossy(scan);
+    for kw in ["CREATE TABLE", "CREATE INDEX", "CREATE VIEW"] {
+        let mut pos = 0usize;
+        while let Some(rel) = text[pos..].find(kw) {
+            let abs = pos + rel;
+            let snippet: String = text[abs..text.len().min(abs + 80)]
+                .chars()
+                .take_while(|&c| c != '\0' && c != '\n' && c != '\r')
+                .collect();
+            out.push(StructuredRecord {
+                offset: abs,
+                len: snippet.len(),
+                kind: "SQLite DDL".to_string(),
+                detail: snippet,
+            });
+            if out.len() >= 80 {
+                return;
+            }
+            pos = abs + kw.len();
+        }
+    }
+}
+
+/// Decode format-specific structural records/chunks (BIFF8, PNG, PDF, SQLite).
+pub fn decode_structured_records(data: &[u8], format: DetectedFormat) -> Vec<StructuredRecord> {
+    let mut out = Vec::new();
+    if data.starts_with(&[0x09, 0x08]) {
+        walk_biff8_stream(data, &mut out);
+        return out;
+    }
+    match format {
+        DetectedFormat::Png => walk_png_chunks(data, &mut out),
+        DetectedFormat::Pdf => walk_pdf_structure(data, &mut out),
+        DetectedFormat::Sqlite => walk_sqlite_schema(data, &mut out),
+        DetectedFormat::XlsBinary => {
+            if let Ok(wb) = extract_container_entry(data, "Workbook", 2 * 1024 * 1024)
+                .or_else(|_| extract_container_entry(data, "Book", 2 * 1024 * 1024))
+            {
+                walk_biff8_stream(&wb, &mut out);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1975,5 +2264,47 @@ mod tests {
         let utf8_res = execute_rescue(&sjis, &csv_sniff, RescueActionKind::ConvertToUtf8, "roster.csv").unwrap();
         assert_eq!(utf8_res.suggested_filename, "roster.utf8.csv");
         assert_eq!(String::from_utf8(utf8_res.bytes).unwrap(), "氏名,部署\n佐藤,開発\n");
+    }
+
+    #[test]
+    fn decodes_biff8_png_and_pdf_records() {
+        // BIFF8 BOF (0x0809, len=4, WorkbookGlobals) + BoundSheet (0x0085, "Sheet1") + EOF (0x000A)
+        let mut biff = Vec::new();
+        biff.extend_from_slice(&0x0809u16.to_le_bytes());
+        biff.extend_from_slice(&4u16.to_le_bytes());
+        biff.extend_from_slice(&[0x00, 0x06, 0x05, 0x00]);
+        biff.extend_from_slice(&0x0085u16.to_le_bytes());
+        biff.extend_from_slice(&14u16.to_le_bytes());
+        biff.extend_from_slice(&[0, 0, 0, 0, 0, 0, 6, 0]);
+        biff.extend_from_slice(b"Sheet1");
+        biff.extend_from_slice(&0x000Au16.to_le_bytes());
+        biff.extend_from_slice(&0u16.to_le_bytes());
+
+        let biff_recs = decode_structured_records(&biff, DetectedFormat::XlsBinary);
+        assert!(biff_recs.iter().any(|r| r.kind == "BIFF8 BOF" && r.detail.contains("WorkbookGlobals")));
+        assert!(biff_recs.iter().any(|r| r.kind == "BoundSheet" && r.detail.contains("Sheet1")));
+        assert!(biff_recs.iter().any(|r| r.kind == "BIFF8 EOF"));
+
+        // Minimal PNG with IHDR (16x8) + IEND
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&16u32.to_be_bytes());
+        png.extend_from_slice(&8u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&[0, 0, 0, 0]); // dummy CRC
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&[0, 0, 0, 0]);
+
+        let png_recs = decode_structured_records(&png, DetectedFormat::Png);
+        assert!(png_recs.iter().any(|r| r.kind == "PNG IHDR" && r.detail.contains("16x8")));
+        assert!(png_recs.iter().any(|r| r.kind == "PNG IEND"));
+
+        // Minimal PDF with Catalog + JavaScript
+        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /JavaScript 2 0 R >> endobj\nxref\n%%EOF";
+        let pdf_recs = decode_structured_records(pdf, DetectedFormat::Pdf);
+        assert!(pdf_recs.iter().any(|r| r.kind == "PDF Catalog"));
+        assert!(pdf_recs.iter().any(|r| r.kind == "PDF JavaScript"));
     }
 }

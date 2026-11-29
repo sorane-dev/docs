@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use ibis_formats::binary_inspect::{
     BinaryDiffResult, BinaryStats, ContainerSummary, EvaluatedSchemaField, ExtractedString,
     HexLineDetailed, MinimapBucket, RescueActionKind, RescueSuggestion, ScalarValues, SearchHit,
-    SniffResult, TextEncodingView, builtin_schema_for_format, compute_binary_stats,
-    compute_minimap, diff_binary, evaluate_schema_overlay, execute_rescue, extract_container_entry,
-    extract_strings, format_hexdump_cells, inspect_container, inspect_scalars, search_binary,
-    sniff_format, suggest_rescue_actions,
+    SniffResult, StructuredRecord, TextEncodingView, builtin_schema_for_format,
+    compute_binary_stats, compute_minimap, decode_structured_records, diff_binary,
+    evaluate_schema_overlay, execute_rescue, extract_container_entry, extract_strings,
+    format_hexdump_cells, inspect_container, inspect_scalars, search_binary, sniff_format,
+    suggest_rescue_actions,
 };
 
 const MAX_INSPECT_BYTES: usize = 4 * 1024 * 1024;
@@ -25,6 +26,7 @@ pub struct BinaryInspectView {
     pub stats: BinaryStats,
     pub minimap: Vec<MinimapBucket>,
     pub container: Option<ContainerSummary>,
+    pub records: Vec<StructuredRecord>,
     pub overlay: Vec<EvaluatedSchemaField>,
     pub hex_lines: Vec<HexLineDetailed>,
     pub scalars: ScalarValues,
@@ -66,6 +68,7 @@ pub fn inspect_file_for_panel(
     let container = inspect_container(bounded);
     let stats = compute_binary_stats(bounded, &sniff, container.as_ref());
     let minimap = compute_minimap(bounded, 40);
+    let records = decode_structured_records(bounded, sniff.format);
     let schema_specs = builtin_schema_for_format(sniff.format, bounded);
     let overlay = evaluate_schema_overlay(bounded, &schema_specs);
     let hex_lines = format_hexdump_cells(bounded, line_start, 256, encoding);
@@ -90,6 +93,7 @@ pub fn inspect_file_for_panel(
         stats,
         minimap,
         container,
+        records,
         overlay,
         hex_lines,
         scalars,

@@ -552,8 +552,9 @@ fn export_document(service: &mut Service, args: &Value) -> Result<Value, ToolErr
 fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     use ibis_formats::binary_inspect::{
         SchemaFieldSpec, TextEncodingView, builtin_schema_for_format, compute_binary_stats,
-        evaluate_schema_overlay, extract_container_entry, extract_strings, format_hexdump,
-        format_inspect_markdown, inspect_container, inspect_scalars, search_binary, sniff_format,
+        decode_structured_records, evaluate_schema_overlay, extract_container_entry,
+        extract_strings, format_hexdump, format_inspect_markdown, inspect_container,
+        inspect_scalars, search_binary, sniff_format, suggest_rescue_actions,
     };
 
     let located = paths::locate(
@@ -606,6 +607,12 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     let sniff = sniff_format(&target_bytes, filename);
     let container = inspect_container(&target_bytes);
     let stats = compute_binary_stats(&target_bytes, &sniff, container.as_ref());
+    let records = decode_structured_records(&target_bytes, sniff.format);
+    let rescue_actions = if entry_path.is_none() {
+        suggest_rescue_actions(&target_bytes, &sniff, filename)
+    } else {
+        Vec::new()
+    };
     let hexdump = format_hexdump(&target_bytes, offset, length, text_encoding);
     let scalars = inspect_scalars(&target_bytes[offset.min(target_bytes.len())..]);
     let strings = want_strings.then(|| extract_strings(&target_bytes, 4, 200));
@@ -635,6 +642,8 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         "sniff": sniff,
         "stats": stats,
         "container": container,
+        "records": records,
+        "rescue_actions": rescue_actions,
         "overlay": overlay,
         "search_hits": search_hits,
         "hexdump": hexdump,

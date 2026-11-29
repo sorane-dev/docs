@@ -4853,6 +4853,65 @@ impl SoraneWorkspace {
                                     ),
                             );
 
+                            if !view.records.is_empty() {
+                                let mut recbox = v_flex()
+                                    .gap(px(2.))
+                                    .py(px(4.))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "構造レコード / チャンク ({} 件 · クリックで移動)",
+                                                view.records.len()
+                                            )),
+                                    );
+                                for (idx, rec) in view.records.iter().take(24).enumerate() {
+                                    let rec_off = rec.offset;
+                                    recbox = recbox.child(
+                                        h_flex()
+                                            .id(SharedString::from(format!("ws-bin-rec:{idx}")))
+                                            .cursor_pointer()
+                                            .justify_between()
+                                            .gap(px(4.))
+                                            .rounded(px(3.))
+                                            .px(px(4.))
+                                            .py(px(2.))
+                                            .hover(|h| h.bg(theme.secondary))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.binary_offset = rec_off;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .font_family(mono.clone())
+                                                    .text_color(theme.primary)
+                                                    .child(format!("0x{:06X}", rec.offset)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(rec.kind.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(9.5))
+                                                    .font_family(mono.clone())
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(rec.detail.clone()),
+                                            ),
+                                    );
+                                }
+                                content = content.child(recbox);
+                            }
+
                             if !view.overlay.is_empty() {
                                 let mut obox = v_flex()
                                     .gap(px(2.))
