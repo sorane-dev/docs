@@ -18,16 +18,43 @@ extern "C" {
     static VERTICAL_FN: js_sys::Function;
 }
 
+fn is_css_generic_family(name: &str) -> bool {
+    matches!(
+        name,
+        "serif"
+            | "sans-serif"
+            | "monospace"
+            | "cursive"
+            | "fantasy"
+            | "system-ui"
+            | "ui-serif"
+            | "ui-sans-serif"
+            | "ui-monospace"
+            | "ui-rounded"
+            | "emoji"
+            | "math"
+            | "fangsong"
+    )
+}
+
 /// The CSS `font` shorthand for `font` at `size` logical pixels: the typefaces the document names and the browser's stand-ins (`Font::fallbacks`, the
-/// empty name that separates them left out), then `sans-serif`.
+/// empty name that separates them left out), then `sans-serif` unless a generic family is already in the list.
 pub fn css_font(font: &gpui_kit::Font, size: f32) -> String {
-    let families: Vec<String> = font.fallbacks.iter().flat_map(|f| f.fallback_list().iter()).filter(|n| !n.is_empty()).map(|n| format!("\"{}\"", n.replace('"', ""))).collect();
+    let raw: Vec<&str> = font.fallbacks.iter().flat_map(|f| f.fallback_list().iter()).map(String::as_str).filter(|n| !n.is_empty()).collect();
+    let has_generic = raw.iter().any(|n| is_css_generic_family(n));
+    let mut families: Vec<String> = raw
+        .into_iter()
+        .map(|n| if is_css_generic_family(n) { n.to_string() } else { format!("\"{}\"", n.replace('"', "")) })
+        .collect();
+    if !has_generic {
+        families.push("sans-serif".to_string());
+    }
     format!(
         "{} {} {}px {}",
         if font.style == gpui_kit::FontStyle::Italic { "italic" } else { "normal" },
         font.weight.0,
         size,
-        families.iter().map(String::as_str).chain(["sans-serif"]).collect::<Vec<_>>().join(", ")
+        families.join(", ")
     )
 }
 
