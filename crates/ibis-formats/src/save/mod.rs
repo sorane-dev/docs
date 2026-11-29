@@ -355,6 +355,11 @@ pub fn open_progressive_with_options(
                 Some(crate::model3d::to_markdown(&data)?),
                 crate::model3d::to_svg(&data).ok(),
             )
+        } else if crate::diagram::is_diagram(&data) {
+            (
+                Some(crate::diagram::to_markdown(&data)?),
+                crate::diagram::to_svg(&data).ok(),
+            )
         } else if crate::pim::is_pim_or_sig(&data) {
             (
                 Some(crate::pim::to_markdown(&data)?),

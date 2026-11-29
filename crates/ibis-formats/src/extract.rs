@@ -134,6 +134,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::pim::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "pim", markdown, page_count: None });
     }
+    if matches!(ext.as_deref(), Some("drawio" | "dio" | "dot")) || crate::diagram::is_diagram(data) {
+        let markdown = crate::diagram::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "diagram", markdown, page_count: None });
+    }
     if matches!(ext.as_deref(), Some("lzh" | "7z")) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
         let markdown = crate::archive::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "archive", markdown, page_count: None });
@@ -198,6 +202,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     }
     if matches!(ext.as_deref(), Some("ics" | "vcf" | "p7s")) || crate::pim::is_pim_or_sig(data) {
         return crate::pim::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("drawio" | "dio" | "dot")) || crate::diagram::is_diagram(data) {
+        return crate::diagram::to_svg(data).map(Some);
     }
     Ok(None)
 }

@@ -991,6 +991,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::model3d::to_svg(&raw_data)
             } else if ibis_formats::pim::is_pim_or_sig(&raw_data) {
                 ibis_formats::pim::to_svg(&raw_data)
+            } else if ibis_formats::diagram::is_diagram(&raw_data) {
+                ibis_formats::diagram::to_svg(&raw_data)
             } else if ibis_formats::just_legacy::is_hanako(&raw_data) {
                 ibis_formats::just_legacy::to_svg(&raw_data)
             } else {
@@ -1018,6 +1020,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::iwork::is_iwork(&raw_data)
                 || ibis_formats::model3d::is_model3d(&raw_data)
                 || ibis_formats::pim::is_pim_or_sig(&raw_data)
+                || ibis_formats::diagram::is_diagram(&raw_data)
                 || ibis_formats::cals_xml::is_cals_xml(&raw_data)
                 || ibis_formats::cad::is_cad(&raw_data)
                 || ibis_formats::gis::is_gis(&raw_data)
@@ -1053,6 +1056,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::model3d::to_markdown(&raw_data)
             } else if ibis_formats::pim::is_pim_or_sig(&raw_data) {
                 ibis_formats::pim::to_markdown(&raw_data)
+            } else if ibis_formats::diagram::is_diagram(&raw_data) {
+                ibis_formats::diagram::to_markdown(&raw_data)
             } else if ibis_formats::cals_xml::is_cals_xml(&raw_data) {
                 ibis_formats::cals_xml::to_markdown(&raw_data)
             } else if ibis_formats::cad::is_cad(&raw_data) {
