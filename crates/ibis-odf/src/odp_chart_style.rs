@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use roxmltree::{Document, Node};
+use crate::odp_text::esc;
 
 const CHART: &str = "urn:oasis:names:tc:opendocument:xmlns:chart:1.0";
 const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
@@ -60,9 +61,6 @@ fn rgb(v: &str) -> Option<String> {
     (v.len() == 6).then(|| v.to_ascii_uppercase())
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// `a:defRPr` (or `a:rPr`) of the text properties of a style.
 fn text_props(m: &Props, tag: &str, lang: bool) -> String {

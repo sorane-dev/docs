@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::xls_features::{CfGroup, Dv, Link, Note, NoteReader};
 use crate::xls_formula::{Context, column_letters, decompile};
 use crate::{Error, cfb};
+use crate::format_util::escape_xml as esc;
 
 /// Whether `data` is a compound file (an old Office file).
 pub fn is_xls(data: &[u8]) -> bool {
@@ -1230,18 +1231,6 @@ fn run_props_xml(book: &Book, ifnt: u16) -> String {
     format!("<a:rPr{a}>{fill}<a:latin typeface=\"{name}\"/><a:ea typeface=\"{name}\"/><a:cs typeface=\"{name}\"/></a:rPr>")
 }
 
-fn esc(s: &str) -> String {
-    s.chars()
-        .filter(|&c| c == '\t' || c == '\n' || c == '\r' || c >= ' ')
-        .map(|c| match c {
-            '&' => "&amp;".to_string(),
-            '<' => "&lt;".to_string(),
-            '>' => "&gt;".to_string(),
-            '"' => "&quot;".to_string(),
-            c => c.to_string(),
-        })
-        .collect()
-}
 
 fn error_text(code: u8) -> &'static str {
     match code {

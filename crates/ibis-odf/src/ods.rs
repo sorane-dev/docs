@@ -23,6 +23,7 @@ use roxmltree::{Document, Node};
 
 use ibis_formats::Error;
 use ibis_formats::odf::{MIMETYPE_LIMIT, XML_PART_LIMIT};
+use crate::odp_text::esc;
 
 const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const TABLE: &str = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
@@ -59,9 +60,6 @@ fn children<'a, 'i>(n: Node<'a, 'i>, ns: &'static str, local: &'static str) -> i
     n.children().filter(move |c| c.is_element() && c.tag_name().name() == local && c.tag_name().namespace() == Some(ns))
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 // ------------------------------------------------------------------ lengths
 
