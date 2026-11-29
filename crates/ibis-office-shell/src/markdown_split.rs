@@ -1942,11 +1942,6 @@ impl SlideEditor {
 
     /// True when this editor's open file represents a Japanese statute (Lawtext, e-Gov Law XML,
     /// or Lawtext-flavored Markdown).
-    #[cfg(target_family = "wasm")]
-    pub fn web_law_source_bytes(&self) -> Option<&[u8]> {
-        self.web.law_source.as_deref().map(Vec::as_slice)
-    }
-
     pub fn is_law_document(&self) -> bool {
         if self.kind() != ibis_formats::Kind::Document {
             return false;
