@@ -18,7 +18,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use std::sync::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -157,9 +157,9 @@ struct LoadedBackend {
 enum BackendImpl {
     AbrMemory(InMemoryAbrIndex),
     PostalMemory(InMemoryPostalIndex),
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     AbrSqlite(SqliteAbrIndex),
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     PostalSqlite(SqlitePostalIndex),
 }
 
@@ -372,7 +372,7 @@ impl ExternalReconcileRegistry {
         let loaded = slot.get_or_load().ok()?;
         match &loaded.backend {
             BackendImpl::AbrMemory(index) => index.lookup(address),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             BackendImpl::AbrSqlite(index) => index.lookup(address),
             _ => None,
         }
@@ -383,7 +383,7 @@ impl ExternalReconcileRegistry {
         let loaded = slot.get_or_load().ok()?;
         match &loaded.backend {
             BackendImpl::PostalMemory(index) => index.lookup(postal_code),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             BackendImpl::PostalSqlite(index) => index.lookup(postal_code),
             _ => None,
         }
@@ -503,7 +503,7 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 lookup_mode: "in-memory",
             })
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Parquet, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
             let index = InMemoryAbrIndex::from_parquet(path)?;
@@ -518,7 +518,7 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 lookup_mode: "in-memory",
             })
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         (ExternalDatasetKind::JapanPostUtfKenAll, ExternalDatasetFormat::Parquet, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
             let index = InMemoryPostalIndex::from_parquet(path)?;
@@ -533,7 +533,7 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 lookup_mode: "in-memory",
             })
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Sqlite, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
             let index = SqliteAbrIndex::open(path, spec.table_name.as_deref())?;
@@ -546,7 +546,7 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 lookup_mode: "sqlite-on-demand",
             })
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         (ExternalDatasetKind::JapanPostUtfKenAll, ExternalDatasetFormat::Sqlite, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
             let index = SqlitePostalIndex::open(path, spec.table_name.as_deref())?;
@@ -888,7 +888,7 @@ impl InMemoryAbrIndex {
         Ok(idx)
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn from_parquet(path: &Path) -> Result<Self, String> {
         let table = crate::query::read_parquet(path)?;
         let col_idx = |names: &[&str]| -> Option<usize> {
@@ -1088,7 +1088,7 @@ impl InMemoryPostalIndex {
         Ok(idx)
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn from_parquet(path: &Path) -> Result<Self, String> {
         let table = crate::query::read_parquet(path)?;
         let col_idx = |names: &[&str]| -> Option<usize> {
@@ -1128,7 +1128,7 @@ fn normalize_postal7(raw: &str) -> String {
         .collect()
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn cell_as_text(cell: &crate::CellValue) -> String {
     match cell {
         crate::CellValue::Text(s) => s.clone(),
@@ -1147,7 +1147,7 @@ fn cell_as_text(cell: &crate::CellValue) -> String {
 // On-demand SQLite Backends (Turso / turso_core)
 // ---------------------------------------------------------------------------
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 const PREFECTURES: &[&str] = &[
     "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県",
     "茨城県", "栃木県", "群馬県", "埼玉県", "千葉県", "東京都", "神奈川県",
@@ -1158,7 +1158,7 @@ const PREFECTURES: &[&str] = &[
     "熊本県", "大分県", "宮崎県", "鹿児島県", "沖縄県",
 ];
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn open_turso_readonly(path: &Path) -> Result<(Arc<turso_core::Database>, Arc<turso_core::Connection>), String> {
     let canon = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
     let path_str = canon.to_str().ok_or("SQLite path is not valid UTF-8")?;
@@ -1171,7 +1171,7 @@ fn open_turso_readonly(path: &Path) -> Result<(Arc<turso_core::Database>, Arc<tu
     Ok((db, conn))
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn pick_sqlite_table(path: &Path, requested: Option<&str>, preferred: &[&str]) -> Result<String, String> {
     let tables = crate::query::sqlite_tables(path)?;
     if let Some(req) = requested {
@@ -1191,7 +1191,7 @@ fn pick_sqlite_table(path: &Path, requested: Option<&str>, preferred: &[&str]) -
         .ok_or_else(|| "SQLite database has no user tables".to_owned())
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn turso_value_to_string(v: &turso_core::Value) -> String {
     match v {
         turso_core::Value::Text(t) => t.as_str().to_owned(),
@@ -1201,7 +1201,7 @@ fn turso_value_to_string(v: &turso_core::Value) -> String {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct SqliteAbrIndex {
     _db: Arc<turso_core::Database>,
     conn: Mutex<Arc<turso_core::Connection>>,
@@ -1218,7 +1218,7 @@ struct SqliteAbrIndex {
     cache: Mutex<HashMap<String, Arc<InMemoryAbrIndex>>>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl SqliteAbrIndex {
     fn open(path: &Path, table_name: Option<&str>) -> Result<Self, String> {
         let table = pick_sqlite_table(path, table_name, &["town", "abr_town"])?;
@@ -1331,7 +1331,7 @@ impl SqliteAbrIndex {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn extract_municipality_token(after_pref: &str) -> Option<&str> {
     // Handle optional `郡` prefix (e.g. `西多摩郡瑞穂町` -> `瑞穂町`)
     let s = if let Some(gun_pos) = after_pref.find('郡') {
@@ -1353,7 +1353,7 @@ fn extract_municipality_token(after_pref: &str) -> Option<&str> {
     None
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 struct SqlitePostalIndex {
     _db: Arc<turso_core::Database>,
     conn: Mutex<Arc<turso_core::Connection>>,
@@ -1365,7 +1365,7 @@ struct SqlitePostalIndex {
     col_town: Option<String>,
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 impl SqlitePostalIndex {
     fn open(path: &Path, table_name: Option<&str>) -> Result<Self, String> {
         let table = pick_sqlite_table(path, table_name, &["utf_ken_all", "postal", "zipcode"])?;
