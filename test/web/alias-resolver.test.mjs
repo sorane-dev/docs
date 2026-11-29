@@ -75,3 +75,350 @@ test('derivePersonBlindAlias produces identical blind key across Basic 4 Info va
   );
   assert.notEqual(v1.aliasKey, vOtherTenant.aliasKey);
 });
+
+import {
+  createSignedManifest,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
+  keyHashFromDid,
+} from '../../www/spot/delivery-envelope.js';
+import { buildChallengeHeaders } from '../../www/spot/delivery-client.js';
+import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
+import {
+  createMemoryDeliveryRelayStore,
+  dispatchDeliveryRelay,
+} from '../../worker/delivery-relay.js';
+import { createFirestoreDeliveryRelayStore } from '../../deploy/firebase/firestore-delivery-store.js';
+import { createSqliteDeliveryRelayStore } from '../../deploy/container/server.mjs';
+
+function createMockFirestoreForAliases() {
+  const cols = new Map();
+  const getCol = (name) => {
+    if (!cols.has(name)) cols.set(name, new Map());
+    return cols.get(name);
+  };
+  return {
+    collection(name) {
+      const store = getCol(name);
+      return {
+        doc(id) {
+          return {
+            async get() {
+              const data = store.get(id);
+              return { exists: data !== undefined, data: () => data };
+            },
+            async set(data) {
+              store.set(id, data);
+            },
+            async delete() {
+              store.delete(id);
+            },
+          };
+        },
+        where() {
+          return {
+            where() { return this; },
+            orderBy() { return this; },
+            async get() { return { docs: [] }; },
+          };
+        },
+      };
+    },
+  };
+}
+
+async function signTestJwt(claims, privateJwk, kid = 'k1') {
+  const header = { alg: 'ES256', typ: 'JWT', kid };
+  const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify(header)));
+  const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+  const privKey = await crypto.subtle.importKey(
+    'jwk',
+    privateJwk,
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign'],
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, new TextEncoder().encode(`${h}.${p}`)),
+  );
+  return `${h}.${p}.${base64UrlEncode(sig)}`;
+}
+
+test('Relay API /api/delivery/v1/aliases/* enforces trust levels, blind alias auth, and owner delete', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const alice = await generateSigningKeyPair();
+  const aliceEnc = await generateEncryptionKeyPair('#enc-1');
+  const bob = await generateSigningKeyPair();
+  const idpKey = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const aliceManifest = await createSignedManifest({
+    rootPrivateJwk: alice.privateJwk,
+    rootPublicJwk: alice.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const options = {
+    nowMs: () => nowSec * 1000,
+    tenantAuthTokens: { 'city-a': 'tenant-a-secret-token' },
+    oidcJwks: { keys: [{ ...idpKey.publicJwk, kid: 'k1', alg: 'ES256' }] },
+    fetchImpl: async (url) => {
+      if (url === 'https://api.github.com/user') {
+        return new Response(JSON.stringify({ id: 42, login: 'MasanorK', name: 'Masanori K' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+    verifyVcAttestation: async ({ aliasKey, attestation }) => {
+      if (aliasKey === 'corp:jp:7000012050002' && attestation.credential === 'valid-corp-vc') {
+        return { verifiedName: '国税庁', credentialDigest: 'a'.repeat(64) };
+      }
+      return null;
+    },
+  };
+
+  // 1. Reject self_asserted for corp:jp:* and github:*
+  const selfCorpRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'self_asserted',
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(selfCorpRes.status, 403);
+  assert.equal((await selfCorpRes.json()).error, 'corp_requires_attestation');
+
+  const selfGitRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'github:masanork',
+        trust_level: 'self_asserted',
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(selfGitRes.status, 403);
+  assert.equal((await selfGitRes.json()).error, 'idp_alias_requires_verification');
+
+  // 2. GitHub OAuth bind & public resolve (case-insensitive normalization)
+  const gitBindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'github',
+        access_token: 'gho_test_token',
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(gitBindRes.status, 200);
+  const gitBindJson = await gitBindRes.json();
+  assert.equal(gitBindJson.binding.alias_key, 'github:masanork');
+  assert.equal(gitBindJson.binding.trust_level, 'idp_verified');
+
+  const gitResolveRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/resolve?alias=github:MasanorK'),
+    store,
+    options,
+  );
+  assert.equal(gitResolveRes.status, 200);
+  const gitResolveJson = await gitResolveRes.json();
+  assert.equal(gitResolveJson.did, alice.did);
+  assert.equal(gitResolveJson.trust_level, 'idp_verified');
+  assert.equal(gitResolveJson.verified_name, 'Masanori K');
+
+  // 3. g-Biz ID OIDC bind for corp:jp:* and Google hd bind
+  const gbizJwt = await signTestJwt(
+    {
+      iss: 'https://gbizid.go.jp',
+      sub: 'gbiz-8000012010038',
+      aud: 'sorane-delivery',
+      name: 'デジタル庁',
+      iat: nowSec - 10,
+      exp: nowSec + 300,
+    },
+    idpKey.privateJwk,
+  );
+  const corpOidcRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'gbizid',
+        id_token: gbizJwt,
+        expected_audience: 'sorane-delivery',
+        accepted_issuers: ['https://gbizid.go.jp'],
+        alias_key: 'corp:jp:８００００-１２０１-００３８',
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(corpOidcRes.status, 200);
+  const corpResolveRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/resolve?alias=corp:jp:8000012010038'),
+    store,
+    options,
+  );
+  assert.equal(corpResolveRes.status, 200);
+  assert.equal((await corpResolveRes.json()).verified_name, 'デジタル庁');
+
+  // 4. VC-attested corporate number
+  const vcBindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:7000012050002',
+        trust_level: 'vc_attested',
+        attestation: { format: 'corp-registry', credential: 'valid-corp-vc' },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(vcBindRes.status, 200);
+  const vcResolveRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/resolve?alias=corp:jp:7000012050002'),
+    store,
+    options,
+  );
+  assert.equal(vcResolveRes.status, 200);
+  const vcResolveJson = await vcResolveRes.json();
+  assert.equal(vcResolveJson.trust_level, 'vc_attested');
+  assert.equal(vcResolveJson.verified_name, '国税庁');
+
+  // 5. Blind person alias requires tenant_id on bind and tenant auth on resolve
+  const blind = await derivePersonBlindAlias(
+    {
+      name: '山田花子',
+      birthDate: '平成2年3月4日',
+      address: '東京都新宿区西新宿2-8-1',
+      sex: '女',
+    },
+    'tenant-city-a-secret-pepper-256bit',
+  );
+  const blindBindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: blind.aliasKey,
+        tenant_id: 'city-a',
+        display_name: '住民窓口A',
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(blindBindRes.status, 200);
+
+  const blindUnauthRes = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blind.aliasKey)}`),
+    store,
+    options,
+  );
+  assert.equal(blindUnauthRes.status, 401);
+
+  const blindAuthRes = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blind.aliasKey)}`, {
+      headers: { authorization: 'Bearer tenant-a-secret-token' },
+    }),
+    store,
+    options,
+  );
+  assert.equal(blindAuthRes.status, 200);
+  assert.equal((await blindAuthRes.json()).did, alice.did);
+
+  // 6. DELETE /api/delivery/v1/aliases/bind requires root DID challenge & owner match
+  const relayFetch = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, options);
+  const bobHeaders = await buildChallengeHeaders(
+    bob.privateJwk,
+    bob.publicJwk,
+    'https://relay.example/api/delivery/v1',
+    relayFetch,
+  );
+  const badDeleteRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind?alias=github:masanork', {
+      method: 'DELETE',
+      headers: bobHeaders,
+    }),
+    store,
+    options,
+  );
+  assert.equal(badDeleteRes.status, 403);
+
+  const aliceHeaders = await buildChallengeHeaders(
+    alice.privateJwk,
+    alice.publicJwk,
+    'https://relay.example/api/delivery/v1',
+    relayFetch,
+  );
+  const okDeleteRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind?alias=github:masanork', {
+      method: 'DELETE',
+      headers: aliceHeaders,
+    }),
+    store,
+    options,
+  );
+  assert.equal(okDeleteRes.status, 200);
+
+  const afterDeleteRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/resolve?alias=github:masanork'),
+    store,
+    options,
+  );
+  assert.equal(afterDeleteRes.status, 404);
+});
+
+test('SQLite and Firestore DeliveryRelayStore adapters persist and delete alias bindings', async () => {
+  const sampleRecord = {
+    alias_key: 'corp:jp:8000012010038',
+    did: 'did:jwk:eyJrdHkiOiJFQyJ9',
+    key_hash: 'b'.repeat(64),
+    trust_level: 'idp_verified',
+    display_name: 'デジタル庁',
+    attestation: { kind: 'oidc', provider: 'gbizid', verified_at: 1700000000000 },
+    updated_at: 1700000000000,
+  };
+
+  const sqliteStore = createSqliteDeliveryRelayStore(':memory:');
+  try {
+    await sqliteStore.bindAlias(sampleRecord);
+    const loaded = await sqliteStore.getAliasBinding(sampleRecord.alias_key);
+    assert.deepEqual(loaded, sampleRecord);
+    assert.equal(await sqliteStore.deleteAliasBinding(sampleRecord.alias_key), true);
+    assert.equal(await sqliteStore.getAliasBinding(sampleRecord.alias_key), null);
+  } finally {
+    sqliteStore.close();
+  }
+
+  const fsStore = createFirestoreDeliveryRelayStore(createMockFirestoreForAliases());
+  await fsStore.bindAlias(sampleRecord);
+  const fsLoaded = await fsStore.getAliasBinding(sampleRecord.alias_key);
+  assert.deepEqual(fsLoaded, sampleRecord);
+  assert.equal(await fsStore.deleteAliasBinding(sampleRecord.alias_key), true);
+  assert.equal(await fsStore.getAliasBinding(sampleRecord.alias_key), null);
+});
+

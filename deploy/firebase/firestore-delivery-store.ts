@@ -5,6 +5,7 @@
 
 import type {
   AccountBindingRecord,
+  AliasBindingRecord,
   DeliveryEnvelopeInput,
   DeliveryRelayStore,
   DeliveryStoredEnvelope,
@@ -47,6 +48,7 @@ export function createFirestoreDeliveryRelayStore(
 ): DeliveryRelayStore {
   const manifestsCol = () => db.collection(`${prefix}manifests`);
   const accountsCol = () => db.collection(`${prefix}accounts`);
+  const aliasesCol = () => db.collection(`${prefix}aliases`);
   const challengesCol = () => db.collection(`${prefix}challenges`);
   const envelopesCol = (bucket: string) => db.collection(`${prefix}inbox_${bucket}`);
 
@@ -85,6 +87,27 @@ export function createFirestoreDeliveryRelayStore(
       if (!snap.exists) return null;
       const raw = snap.data()?.record_json;
       return typeof raw === 'string' ? (JSON.parse(raw) as AccountBindingRecord) : null;
+    },
+
+    async bindAlias(record) {
+      await aliasesCol().doc(encodeURIComponent(record.alias_key)).set({
+        record_json: JSON.stringify(record),
+      });
+    },
+
+    async getAliasBinding(aliasKey) {
+      const snap = await aliasesCol().doc(encodeURIComponent(aliasKey)).get();
+      if (!snap.exists) return null;
+      const raw = snap.data()?.record_json;
+      return typeof raw === 'string' ? (JSON.parse(raw) as AliasBindingRecord) : null;
+    },
+
+    async deleteAliasBinding(aliasKey) {
+      const ref = aliasesCol().doc(encodeURIComponent(aliasKey));
+      const snap = await ref.get();
+      if (!snap.exists) return false;
+      await ref.delete();
+      return true;
     },
 
     async putChallenge(nonce, recipientBucket, expiresAt) {

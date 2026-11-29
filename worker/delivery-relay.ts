@@ -13,6 +13,10 @@ import {
   type EndpointManifest,
 } from '../www/spot/delivery-verify.js';
 import {
+  corporateAliasKey,
+  type TrustLevel,
+} from '../www/spot/alias-normalization.js';
+import {
   fetchGitAccountProfile,
   type FetchLike,
   type GitProviderKind,
@@ -46,11 +50,36 @@ export interface AccountBindingRecord {
   updated_at: number;
 }
 
+export interface AliasAttestation {
+  kind: 'git_oauth' | 'oidc' | 'vc' | 'self_asserted';
+  provider?: string;
+  issuer?: string;
+  subject?: string;
+  format?: 'sd-jwt' | 'mdoc' | 'domain-linkage' | 'corp-registry' | 'jwt_vc';
+  verified_at: number;
+  credential_digest?: string;
+}
+
+export interface AliasBindingRecord {
+  alias_key: string;
+  did: string;
+  key_hash: string;
+  trust_level: TrustLevel;
+  display_name: string;
+  org_domain?: string;
+  tenant_id?: string;
+  attestation: AliasAttestation;
+  updated_at: number;
+}
+
 export interface DeliveryRelayStore {
   putManifest(keyHash: string, manifest: EndpointManifest): Promise<'stored' | 'stale_seq'>;
   getManifest(keyHash: string): Promise<EndpointManifest | null>;
   bindAccount(record: AccountBindingRecord): Promise<void>;
   getAccountBinding(subject: string): Promise<AccountBindingRecord | null>;
+  bindAlias(record: AliasBindingRecord): Promise<void>;
+  getAliasBinding(aliasKey: string): Promise<AliasBindingRecord | null>;
+  deleteAliasBinding(aliasKey: string): Promise<boolean>;
   putChallenge(nonce: string, recipientBucket: string, expiresAt: number): Promise<void>;
   consumeChallenge(nonce: string, recipientBucket: string, now: number): Promise<boolean>;
   putEnvelopes(
@@ -96,9 +125,61 @@ function randomNonceHex(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function normalizeAliasKeyInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('github:')) {
+    const login = trimmed.slice('github:'.length).trim().toLowerCase();
+    return /^[a-z0-9._-]{1,64}$/.test(login) ? `github:${login}` : null;
+  }
+  if (trimmed.startsWith('gitlab:')) {
+    const rest = trimmed.slice('gitlab:'.length).trim();
+    const colon = rest.indexOf(':');
+    if (colon <= 0) return null;
+    const host = rest.slice(0, colon).trim().toLowerCase();
+    const user = rest.slice(colon + 1).trim().toLowerCase();
+    if (!/^[a-z0-9.-]{1,120}$/.test(host) || !/^[a-z0-9._-]{1,64}$/.test(user)) return null;
+    return `gitlab:${host}:${user}`;
+  }
+  if (trimmed.startsWith('google:email:')) {
+    const email = trimmed.slice('google:email:'.length).trim().toLowerCase();
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? `google:email:${email}` : null;
+  }
+  if (trimmed.startsWith('google:hd:')) {
+    const domain = trimmed.slice('google:hd:'.length).trim().toLowerCase();
+    return /^[a-z0-9.-]{1,120}$/.test(domain) ? `google:hd:${domain}` : null;
+  }
+  if (trimmed.startsWith('corp:jp:')) {
+    const corpRaw = trimmed.slice('corp:jp:'.length).trim();
+    try {
+      return corporateAliasKey(corpRaw);
+    } catch {
+      return null;
+    }
+  }
+  if (trimmed.startsWith('person:blind:')) {
+    const hex = trimmed.slice('person:blind:'.length).trim().toLowerCase();
+    return HEX_SHA256_RE.test(hex) ? `person:blind:${hex}` : null;
+  }
+  if (/^[a-z][a-z0-9_-]{1,31}:[^\s]{1,200}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
 export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
   const manifests = new Map<string, EndpointManifest>();
   const accounts = new Map<string, AccountBindingRecord>();
+  const aliases = new Map<string, AliasBindingRecord>();
   const challenges = new Map<string, { bucket: string; expiresAt: number }>();
   const inboxes = new Map<string, Map<string, DeliveryStoredEnvelope>>();
 
@@ -119,6 +200,15 @@ export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
     },
     async getAccountBinding(subject) {
       return accounts.get(subject) ?? null;
+    },
+    async bindAlias(record) {
+      aliases.set(record.alias_key, record);
+    },
+    async getAliasBinding(aliasKey) {
+      return aliases.get(aliasKey) ?? null;
+    },
+    async deleteAliasBinding(aliasKey) {
+      return aliases.delete(aliasKey);
     },
     async putChallenge(nonce, recipientBucket, expiresAt) {
       challenges.set(nonce, { bucket: recipientBucket, expiresAt });
@@ -230,10 +320,24 @@ export function createMemoryBlobStore(): DeliveryBlobStore {
 
 const defaultBlobStore = createMemoryBlobStore();
 
+export interface DeliveryRelayOptions {
+  fetchImpl?: FetchLike;
+  nowMs?: () => number;
+  blobStore?: DeliveryBlobStore;
+  oidcJwks?: OidcJwks;
+  tenantAuthTokens?: Record<string, string>;
+  blindAliasReadToken?: string;
+  verifyVcAttestation?: (input: {
+    aliasKey: string;
+    did: string;
+    attestation: Record<string, unknown>;
+  }) => Promise<{ verifiedName?: string; orgDomain?: string; credentialDigest?: string } | null>;
+}
+
 export async function dispatchDeliveryRelay(
   request: Request,
   store: DeliveryRelayStore = defaultStore,
-  options: { fetchImpl?: FetchLike; nowMs?: () => number; blobStore?: DeliveryBlobStore; oidcJwks?: OidcJwks } = {},
+  options: DeliveryRelayOptions = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/delivery/v1/')) {
@@ -385,6 +489,23 @@ export async function dispatchDeliveryRelay(
       updated_at: nowMs,
     };
     await store.bindAccount(record);
+    const aliasKey = normalizeAliasKeyInput(profile.subject);
+    if (aliasKey) {
+      await store.bindAlias({
+        alias_key: aliasKey,
+        did: manifest.subject_did,
+        key_hash: keyHash,
+        trust_level: 'idp_verified',
+        display_name: profile.displayName,
+        attestation: {
+          kind: 'git_oauth',
+          provider: profile.provider,
+          subject: profile.subject,
+          verified_at: nowMs,
+        },
+        updated_at: nowMs,
+      });
+    }
     return jsonResponse({ ok: true, binding: record }, 200);
   }
 
@@ -458,6 +579,29 @@ export async function dispatchDeliveryRelay(
       updated_at: nowMs,
     };
     await store.bindAccount(record);
+    const oidcAliasKey = normalizeAliasKeyInput(
+      identity.provider === 'google' && identity.email
+        ? `google:email:${identity.email}`
+        : identity.subject,
+    );
+    if (oidcAliasKey) {
+      await store.bindAlias({
+        alias_key: oidcAliasKey,
+        did: manifest.subject_did,
+        key_hash: keyHash,
+        trust_level: 'idp_verified',
+        display_name: identity.displayName,
+        org_domain: identity.orgDomain,
+        attestation: {
+          kind: 'oidc',
+          provider: identity.provider,
+          issuer: identity.issuer,
+          subject: identity.subject,
+          verified_at: nowMs,
+        },
+        updated_at: nowMs,
+      });
+    }
     return jsonResponse({ ok: true, binding: record }, 200);
   }
 
@@ -468,6 +612,314 @@ export async function dispatchDeliveryRelay(
     if (!binding) return jsonResponse({ error: 'account_not_found' }, 404);
     const manifest = await store.getManifest(binding.key_hash);
     return jsonResponse({ binding, manifest }, 200);
+  }
+
+  if (url.pathname === '/api/delivery/v1/aliases/bind' && request.method === 'POST') {
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+
+    const manifest = body.manifest as EndpointManifest | undefined;
+    if (!manifest) {
+      return jsonResponse({ error: 'invalid_alias_bind_request' }, 400);
+    }
+
+    let keyHash: string;
+    try {
+      await verifySignedManifest(manifest, nowSec);
+      keyHash = await keyHashFromDid(manifest.subject_did);
+    } catch (err) {
+      return jsonResponse(
+        { error: 'invalid_manifest', detail: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+
+    const rawAlias = typeof body.alias_key === 'string' ? body.alias_key : '';
+    const requestedAliasKey = rawAlias ? normalizeAliasKeyInput(rawAlias) : null;
+    if (rawAlias && !requestedAliasKey) {
+      return jsonResponse({ error: 'invalid_alias_key' }, 400);
+    }
+
+    const tenantId = typeof body.tenant_id === 'string' && body.tenant_id.trim()
+      ? body.tenant_id.trim()
+      : undefined;
+    const requestedDisplayName = typeof body.display_name === 'string' ? body.display_name.trim() : '';
+    const requestedOrgDomain = typeof body.org_domain === 'string' && body.org_domain.trim()
+      ? body.org_domain.trim().toLowerCase()
+      : undefined;
+
+    let aliasKey = requestedAliasKey;
+    let trustLevel: TrustLevel;
+    let displayName = requestedDisplayName;
+    let orgDomain = requestedOrgDomain;
+    let attestation: AliasAttestation;
+
+    const provider = typeof body.provider === 'string' ? body.provider : '';
+    if (provider === 'github' || provider === 'gitlab') {
+      const accessToken = typeof body.access_token === 'string' ? body.access_token : '';
+      const host = typeof body.host === 'string' ? body.host : undefined;
+      if (!accessToken) {
+        return jsonResponse({ error: 'invalid_alias_bind_request' }, 400);
+      }
+      let profile;
+      try {
+        profile = await fetchGitAccountProfile(provider, accessToken, host, options.fetchImpl);
+      } catch (err) {
+        return jsonResponse(
+          { error: 'provider_auth_failed', detail: err instanceof Error ? err.message : String(err) },
+          401,
+        );
+      }
+      const derivedKey = normalizeAliasKeyInput(profile.subject);
+      if (!derivedKey || (aliasKey && aliasKey !== derivedKey)) {
+        return jsonResponse({ error: 'alias_key_mismatch' }, 403);
+      }
+      aliasKey = derivedKey;
+      trustLevel = 'idp_verified';
+      displayName = displayName || profile.displayName;
+      attestation = {
+        kind: 'git_oauth',
+        provider: profile.provider,
+        subject: profile.subject,
+        verified_at: nowMs,
+      };
+    } else if (provider === 'google' || provider === 'gbizid' || provider === 'digital-auth' || provider === 'oidc') {
+      const idToken = typeof body.id_token === 'string' ? body.id_token : '';
+      const expectedAudience = typeof body.expected_audience === 'string' ? body.expected_audience : '';
+      const expectedNonce = typeof body.expected_nonce === 'string' ? body.expected_nonce : undefined;
+      const jwksUri = typeof body.jwks_uri === 'string' ? body.jwks_uri : undefined;
+      const acceptedIssuers = Array.isArray(body.accepted_issuers)
+        ? body.accepted_issuers.filter((i): i is string => typeof i === 'string')
+        : undefined;
+      if (!idToken || !expectedAudience) {
+        return jsonResponse({ error: 'invalid_oidc_bind_request' }, 400);
+      }
+      let identity;
+      try {
+        identity = await verifyOidcIdToken(idToken, {
+          provider,
+          expectedAudience,
+          expectedNonce,
+          acceptedIssuers,
+          jwksUri,
+          jwks: options.oidcJwks,
+          fetchImpl: options.fetchImpl,
+          nowSec,
+        });
+      } catch (err) {
+        return jsonResponse(
+          { error: 'oidc_auth_failed', detail: err instanceof Error ? err.message : String(err) },
+          401,
+        );
+      }
+
+      if (aliasKey?.startsWith('google:hd:')) {
+        if (!identity.orgDomain || aliasKey !== `google:hd:${identity.orgDomain.toLowerCase()}`) {
+          return jsonResponse({ error: 'alias_key_mismatch' }, 403);
+        }
+      } else if (aliasKey?.startsWith('google:email:')) {
+        if (!identity.email || aliasKey !== `google:email:${identity.email.toLowerCase()}`) {
+          return jsonResponse({ error: 'alias_key_mismatch' }, 403);
+        }
+      } else if (aliasKey?.startsWith('corp:jp:')) {
+        if (provider !== 'gbizid' && provider !== 'digital-auth' && provider !== 'oidc') {
+          return jsonResponse({ error: 'corp_requires_attestation' }, 403);
+        }
+      } else if (!aliasKey) {
+        aliasKey = normalizeAliasKeyInput(
+          identity.provider === 'google' && identity.email
+            ? `google:email:${identity.email}`
+            : identity.subject,
+        );
+      }
+      if (!aliasKey) {
+        return jsonResponse({ error: 'invalid_alias_key' }, 400);
+      }
+      trustLevel = 'idp_verified';
+      displayName = displayName || identity.displayName;
+      orgDomain = orgDomain ?? identity.orgDomain;
+      attestation = {
+        kind: 'oidc',
+        provider: identity.provider,
+        issuer: identity.issuer,
+        subject: identity.subject,
+        verified_at: nowMs,
+      };
+    } else if (body.trust_level === 'vc_attested') {
+      if (!aliasKey) {
+        return jsonResponse({ error: 'invalid_alias_key' }, 400);
+      }
+      const rawAttestation = (body.attestation && typeof body.attestation === 'object')
+        ? (body.attestation as Record<string, unknown>)
+        : null;
+      const format = rawAttestation?.format;
+      if (
+        !rawAttestation
+        || (format !== 'sd-jwt' && format !== 'mdoc' && format !== 'domain-linkage' && format !== 'corp-registry' && format !== 'jwt_vc')
+      ) {
+        return jsonResponse({ error: 'invalid_vc_attestation' }, 400);
+      }
+      let credentialDigest = typeof rawAttestation.credential_digest === 'string'
+        ? rawAttestation.credential_digest.toLowerCase()
+        : undefined;
+      if (options.verifyVcAttestation) {
+        let vcResult;
+        try {
+          vcResult = await options.verifyVcAttestation({
+            aliasKey,
+            did: manifest.subject_did,
+            attestation: rawAttestation,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: 'vc_verification_failed', detail: err instanceof Error ? err.message : String(err) },
+            401,
+          );
+        }
+        if (!vcResult) {
+          return jsonResponse({ error: 'vc_verification_failed' }, 401);
+        }
+        displayName = displayName || vcResult.verifiedName || '';
+        orgDomain = orgDomain ?? vcResult.orgDomain;
+        credentialDigest = vcResult.credentialDigest ?? credentialDigest;
+      } else if (typeof rawAttestation.credential === 'string' && rawAttestation.credential.length > 0) {
+        credentialDigest = await sha256HexBytes(new TextEncoder().encode(rawAttestation.credential));
+      } else if (!credentialDigest || !HEX_SHA256_RE.test(credentialDigest)) {
+        return jsonResponse({ error: 'invalid_vc_attestation' }, 400);
+      }
+      trustLevel = 'vc_attested';
+      attestation = {
+        kind: 'vc',
+        format,
+        credential_digest: credentialDigest,
+        verified_at: nowMs,
+      };
+    } else {
+      if (!aliasKey) {
+        return jsonResponse({ error: 'invalid_alias_key' }, 400);
+      }
+      if (aliasKey.startsWith('corp:jp:')) {
+        return jsonResponse({ error: 'corp_requires_attestation' }, 403);
+      }
+      if (
+        aliasKey.startsWith('github:')
+        || aliasKey.startsWith('gitlab:')
+        || aliasKey.startsWith('google:')
+      ) {
+        return jsonResponse({ error: 'idp_alias_requires_verification' }, 403);
+      }
+      if (aliasKey.startsWith('person:blind:') && !tenantId) {
+        return jsonResponse({ error: 'blind_alias_requires_tenant_id' }, 400);
+      }
+      trustLevel = 'self_asserted';
+      attestation = {
+        kind: 'self_asserted',
+        verified_at: nowMs,
+      };
+    }
+
+    if (aliasKey.startsWith('person:blind:') && !tenantId) {
+      return jsonResponse({ error: 'blind_alias_requires_tenant_id' }, 400);
+    }
+
+    await store.putManifest(keyHash, manifest);
+    const record: AliasBindingRecord = {
+      alias_key: aliasKey,
+      did: manifest.subject_did,
+      key_hash: keyHash,
+      trust_level: trustLevel,
+      display_name: displayName || aliasKey,
+      ...(orgDomain ? { org_domain: orgDomain } : {}),
+      ...(tenantId ? { tenant_id: tenantId } : {}),
+      attestation,
+      updated_at: nowMs,
+    };
+    await store.bindAlias(record);
+    return jsonResponse({ ok: true, binding: record }, 200);
+  }
+
+  if (url.pathname === '/api/delivery/v1/aliases/bind' && request.method === 'DELETE') {
+    const auth = await verifyKeyChallenge(request, store, nowMs);
+    if (!auth.ok) return auth.response;
+
+    let rawAlias = url.searchParams.get('alias') ?? '';
+    if (!rawAlias) {
+      const body = await readJsonObject(request, 16 * 1024).catch((err) => {
+        if (err instanceof BodyTooLargeError) return 'too_large' as const;
+        throw err;
+      });
+      if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+      if (body && typeof body.alias_key === 'string') {
+        rawAlias = body.alias_key;
+      }
+    }
+    const aliasKey = normalizeAliasKeyInput(rawAlias);
+    if (!aliasKey) return jsonResponse({ error: 'invalid_alias_key' }, 400);
+
+    const existing = await store.getAliasBinding(aliasKey);
+    if (!existing) return jsonResponse({ error: 'alias_not_found' }, 404);
+    if (existing.did !== auth.did) {
+      return jsonResponse({ error: 'alias_owner_mismatch' }, 403);
+    }
+    await store.deleteAliasBinding(aliasKey);
+    return jsonResponse({ ok: true, alias_key: aliasKey, deleted: true }, 200);
+  }
+
+  if (url.pathname === '/api/delivery/v1/aliases/resolve' && request.method === 'GET') {
+    const rawAlias = url.searchParams.get('alias') ?? '';
+    const aliasKey = normalizeAliasKeyInput(rawAlias);
+    if (!aliasKey) return jsonResponse({ error: 'invalid_alias_key' }, 400);
+
+    const isBlind = aliasKey.startsWith('person:blind:');
+    const authHeader = request.headers.get('authorization') ?? '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const hasKeyChallenge = request.headers.has('x-delivery-did')
+      && request.headers.has('x-delivery-nonce')
+      && request.headers.has('x-delivery-sig');
+
+    if (isBlind && !bearer && !hasKeyChallenge) {
+      return jsonResponse({ error: 'blind_alias_requires_tenant_auth' }, 401);
+    }
+
+    const binding = await store.getAliasBinding(aliasKey);
+    if (isBlind) {
+      let authorized = false;
+      if (bearer) {
+        if (options.blindAliasReadToken && timingSafeEqualStr(bearer, options.blindAliasReadToken)) {
+          authorized = true;
+        } else if (binding?.tenant_id && options.tenantAuthTokens?.[binding.tenant_id]) {
+          authorized = timingSafeEqualStr(bearer, options.tenantAuthTokens[binding.tenant_id]);
+        }
+      } else if (hasKeyChallenge) {
+        const auth = await verifyKeyChallenge(request, store, nowMs);
+        if (!auth.ok) return auth.response;
+        if (binding && auth.did === binding.did) {
+          authorized = true;
+        }
+      }
+      if (!authorized) {
+        return jsonResponse({ error: 'blind_alias_requires_tenant_auth' }, 401);
+      }
+    }
+
+    if (!binding) return jsonResponse({ error: 'alias_not_found' }, 404);
+    const manifest = await store.getManifest(binding.key_hash);
+    return jsonResponse({
+      alias_key: binding.alias_key,
+      did: binding.did,
+      key_hash: binding.key_hash,
+      trust_level: binding.trust_level,
+      verified_name: binding.display_name,
+      org_domain: binding.org_domain,
+      tenant_id: binding.tenant_id,
+      attestation: binding.attestation,
+      updated_at: binding.updated_at,
+      manifest,
+    }, 200);
   }
 
   if (url.pathname === '/api/delivery/v1/submit' && request.method === 'POST') {

@@ -30,6 +30,10 @@ export function createSqliteDeliveryRelayStore(dbPath) {
       subject TEXT PRIMARY KEY,
       record_json TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS delivery_aliases (
+      alias_key TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS delivery_challenges (
       nonce TEXT PRIMARY KEY,
       recipient_bucket TEXT NOT NULL,
@@ -55,6 +59,12 @@ export function createSqliteDeliveryRelayStore(dbPath) {
     ON CONFLICT(subject) DO UPDATE SET record_json = excluded.record_json
   `);
   const stmtGetAccount = db.prepare('SELECT record_json FROM delivery_accounts WHERE subject = ? LIMIT 1');
+  const stmtUpsertAlias = db.prepare(`
+    INSERT INTO delivery_aliases (alias_key, record_json) VALUES (?, ?)
+    ON CONFLICT(alias_key) DO UPDATE SET record_json = excluded.record_json
+  `);
+  const stmtGetAlias = db.prepare('SELECT record_json FROM delivery_aliases WHERE alias_key = ? LIMIT 1');
+  const stmtDeleteAlias = db.prepare('DELETE FROM delivery_aliases WHERE alias_key = ?');
   const stmtUpsertChallenge = db.prepare(`
     INSERT INTO delivery_challenges (nonce, recipient_bucket, expires_at) VALUES (?, ?, ?)
     ON CONFLICT(nonce) DO UPDATE SET recipient_bucket = excluded.recipient_bucket, expires_at = excluded.expires_at
@@ -91,6 +101,17 @@ export function createSqliteDeliveryRelayStore(dbPath) {
     async getAccountBinding(subject) {
       const row = stmtGetAccount.get(subject);
       return row ? JSON.parse(String(row.record_json)) : null;
+    },
+    async bindAlias(record) {
+      stmtUpsertAlias.run(record.alias_key, JSON.stringify(record));
+    },
+    async getAliasBinding(aliasKey) {
+      const row = stmtGetAlias.get(aliasKey);
+      return row ? JSON.parse(String(row.record_json)) : null;
+    },
+    async deleteAliasBinding(aliasKey) {
+      const res = stmtDeleteAlias.run(aliasKey);
+      return Number(res.changes ?? 0) > 0;
     },
     async putChallenge(nonce, recipientBucket, expiresAt) {
       stmtUpsertChallenge.run(nonce, recipientBucket, expiresAt);

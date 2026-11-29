@@ -10,6 +10,7 @@ import {
 import {
   dispatchDeliveryRelay,
   type AccountBindingRecord,
+  type AliasBindingRecord,
   type DeliveryBlobStore,
   type DeliveryEnvelopeInput,
   type DeliveryRelayStore,
@@ -47,6 +48,10 @@ export class SpotTenantRelay extends DurableObject {
       );
       CREATE TABLE IF NOT EXISTS delivery_accounts (
         subject TEXT PRIMARY KEY,
+        record_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery_aliases (
+        alias_key TEXT PRIMARY KEY,
         record_json TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS delivery_challenges (
@@ -171,6 +176,35 @@ export class SpotTenantRelay extends DurableObject {
     return JSON.parse(String(rows[0].record_json)) as AccountBindingRecord;
   }
 
+  async bindDeliveryAlias(record: AliasBindingRecord): Promise<void> {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO delivery_aliases (alias_key, record_json) VALUES (?1, ?2)
+       ON CONFLICT(alias_key) DO UPDATE SET record_json = excluded.record_json`,
+      record.alias_key,
+      JSON.stringify(record),
+    );
+  }
+
+  async getDeliveryAliasBinding(aliasKey: string): Promise<AliasBindingRecord | null> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT record_json FROM delivery_aliases WHERE alias_key = ?1 LIMIT 1', aliasKey)
+      .toArray();
+    if (rows.length === 0) return null;
+    return JSON.parse(String(rows[0].record_json)) as AliasBindingRecord;
+  }
+
+  async deleteDeliveryAliasBinding(aliasKey: string): Promise<boolean> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT 1 FROM delivery_aliases WHERE alias_key = ?1 LIMIT 1', aliasKey)
+      .toArray();
+    if (rows.length === 0) return false;
+    this.ctx.storage.sql.exec('DELETE FROM delivery_aliases WHERE alias_key = ?1', aliasKey);
+    return true;
+  }
+
   async putDeliveryChallenge(nonce: string, recipientBucket: string, expiresAt: number): Promise<void> {
     this.ensureSchema();
     this.ctx.storage.sql.exec(
@@ -281,6 +315,7 @@ function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>):
 function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
   const bucketStub = (keyHash: string) => namespace.get(namespace.idFromName(`delivery:${keyHash}`));
   const accountStub = (subject: string) => namespace.get(namespace.idFromName(`account:${subject}`));
+  const aliasStub = (aliasKey: string) => namespace.get(namespace.idFromName(`alias:${aliasKey}`));
   return {
     putManifest(keyHash, manifest) {
       return bucketStub(keyHash).putDeliveryManifest(keyHash, manifest);
@@ -293,6 +328,15 @@ function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenant
     },
     getAccountBinding(subject) {
       return accountStub(subject).getDeliveryAccountBinding(subject);
+    },
+    bindAlias(record) {
+      return aliasStub(record.alias_key).bindDeliveryAlias(record);
+    },
+    getAliasBinding(aliasKey) {
+      return aliasStub(aliasKey).getDeliveryAliasBinding(aliasKey);
+    },
+    deleteAliasBinding(aliasKey) {
+      return aliasStub(aliasKey).deleteDeliveryAliasBinding(aliasKey);
     },
     putChallenge(nonce, recipientBucket, expiresAt) {
       return bucketStub(recipientBucket).putDeliveryChallenge(nonce, recipientBucket, expiresAt);
