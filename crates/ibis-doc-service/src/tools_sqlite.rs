@@ -20,7 +20,7 @@ pub const DESKTOP_TEXT_DATASET_LIMIT: u64 = 512 * 1024 * 1024;
 pub const DATASET_EXTENSIONS: &[&str] = &["csv", "parquet", "arrow", "ipc", "feather", "jsonl", "ndjson", "avro", "sqlite", "sqlite3", "db", "log", "syslog", "mdb", "accdb", "mde", "accde", "dbf", "bson", "edb", "sdb", "ost", "pst"];
 const EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db"];
 const JET_EXTENSIONS: &[&str] = &["mdb", "accdb", "mde", "accde"];
-const DB_WORKBOOK_EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db", "mdb", "accdb", "mde", "accde", "dbf"];
+const DB_WORKBOOK_EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db", "mdb", "accdb", "mde", "accde", "dbf", "mdbx"];
 const MDBX_EXTENSIONS: &[&str] = &["mdbx"];
 const XLSX_EXTENSIONS: &[&str] = &["xlsx"];
 const HTML_EXTENSIONS: &[&str] = &["html", "htm"];
@@ -949,7 +949,15 @@ fn export_db_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         .unwrap_or(5_000);
     let password = args.opt_str("password")?;
 
-    let (presentation, binding) = db_to_workbook_with_password(&path, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?;
+    let is_mdbx = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(ibis_formats::mdbx::is_mdbx_extension);
+    let (presentation, binding) = if is_mdbx {
+        ibis_formats::mdbx::mdbx_to_workbook_from_path(&path, max_rows_per_table).map_err(sqlite_error)?
+    } else {
+        db_to_workbook_with_password(&path, max_rows_per_table, password.as_deref()).map_err(sqlite_error)?
+    };
     let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook)
         .map_err(|e| ToolError::new("internal", e.to_string()))?;
     let opened = ibis_formats::open(blank)
@@ -1028,6 +1036,14 @@ fn export_db_web_app(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .unwrap_or(1_000);
     let overwrite = args.opt_bool("overwrite")?.unwrap_or(false);
     let password = args.opt_str("password")?;
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(ibis_formats::mdbx::is_mdbx_extension)
+    {
+        return ibis_formats::mdbx::export_mdbx_to_web_app(&path, &output, max_rows_per_table, overwrite)
+            .map_err(sqlite_error);
+    }
     db_export_web_app_with_password(&path, &output, max_rows_per_table, overwrite, password.as_deref()).map_err(sqlite_error)
 }
 
