@@ -20,24 +20,24 @@ fn sqlite_analysis_is_shared_and_read_only() {
         service
             .tools()
             .iter()
-            .any(|tool| tool.name == "sqlite_count_rows")
+            .any(|tool| tool.name == "app_get_sqlite_row_counts")
     );
     let tables = service
-        .call("sqlite_list_tables", &json!({"path":path}))
+        .call("app_list_sqlite_tables", &json!({"path":path}))
         .unwrap();
     assert_eq!(tables["tables"], json!(["binary_data", "empty", table]));
     let columns = service
-        .call("sqlite_describe_table", &json!({"path":path,"table":table}))
+        .call("app_get_sqlite_table_schema", &json!({"path":path,"table":table}))
         .unwrap();
     assert_eq!(columns["columns"][0]["name"], "code");
     assert_eq!(columns["columns"][0]["declared_type"], "TEXT");
     assert_eq!(columns["columns"][2]["name"], "remark");
 
     let args = json!({"table":table,"group_by":"remark","limit":1});
-    let selected = run_selected_sqlite_tool(&path, "sqlite_count_rows", args.clone()).unwrap();
+    let selected = run_selected_sqlite_tool(&path, "app_get_sqlite_row_counts", args.clone()).unwrap();
     let server = service
         .call(
-            "sqlite_count_rows",
+            "app_get_sqlite_row_counts",
             &json!({"path":path,"table":table,"group_by":"remark","limit":1}),
         )
         .unwrap();
@@ -46,7 +46,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
     assert_eq!(server["truncated"], true);
     let full = service
         .call(
-            "sqlite_count_rows",
+            "app_get_sqlite_row_counts",
             &json!({"path":path,"table":table,"group_by":"remark"}),
         )
         .unwrap();
@@ -56,7 +56,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
     );
     assert_eq!(full["truncated"], false);
     let total = service
-        .call("sqlite_count_rows", &json!({"path":path,"table":table}))
+        .call("app_get_sqlite_row_counts", &json!({"path":path,"table":table}))
         .unwrap();
     assert_eq!(total["count"], 3);
     let filters = json!([
@@ -66,7 +66,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
     ]);
     let grouped = service
         .call(
-            "sqlite_count_rows",
+            "app_get_sqlite_row_counts",
             &json!({
                 "path":path,"table":table,"group_by":"remark","filters":filters,
             }),
@@ -74,7 +74,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
         .unwrap();
     let assistant = run_selected_sqlite_tool(
         &path,
-        "sqlite_count_rows",
+        "app_get_sqlite_row_counts",
         json!({
             "table":table,"group_by":"remark","filters":filters,
         }),
@@ -85,14 +85,14 @@ fn sqlite_analysis_is_shared_and_read_only() {
     assert_eq!(grouped["filters"], filters);
     let only_null = service
         .call(
-            "sqlite_count_rows",
+            "app_get_sqlite_row_counts",
             &json!({
                 "path":path,"table":table,"filters":[{"column":"remark","operator":"is_null"}],
             }),
         )
         .unwrap();
     assert_eq!(only_null["count"], 1);
-    let literal = service.call("sqlite_count_rows", &json!({
+    let literal = service.call("app_get_sqlite_row_counts", &json!({
         "path":path,"table":table,"filters":[{"column":"remark","operator":"eq","value":"ok' OR 1=1"}],
     })).unwrap();
     assert_eq!(literal["count"], 0);
@@ -116,7 +116,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
     ] {
         let error = service
             .call(
-                "sqlite_count_rows",
+                "app_get_sqlite_row_counts",
                 &json!({
                     "path":path,"table":table,"filters":[filter],
                 }),
@@ -128,7 +128,7 @@ fn sqlite_analysis_is_shared_and_read_only() {
     assert!(
         service
             .call(
-                "sqlite_count_rows",
+                "app_get_sqlite_row_counts",
                 &json!({"path":path,"table":"empty","group_by":"missing"})
             )
             .is_err()
@@ -136,15 +136,15 @@ fn sqlite_analysis_is_shared_and_read_only() {
     assert!(
         service
             .call(
-                "sqlite_count_rows",
+                "app_get_sqlite_row_counts",
                 &json!({"path":path,"table":"sales_view"})
             )
             .is_err()
     );
-    assert!(run_selected_sqlite_tool(&path, "sqlite_list_tables", json!({"path":path})).is_err());
+    assert!(run_selected_sqlite_tool(&path, "app_list_sqlite_tables", json!({"path":path})).is_err());
     assert_eq!(
         Service::new(&[], true, Limits::default())
-            .call("sqlite_list_tables", &json!({"path":path}))
+            .call("app_list_sqlite_tables", &json!({"path":path}))
             .unwrap_err()
             .code,
         "not_allowed_path"
@@ -182,7 +182,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
     let params = json!(["001"]);
     let preview = call(
         &mut service,
-        "sqlite_query",
+        "app_get_sqlite_query_result",
         json!({
             "path":database,"sql":sql,"params":params,"limit":1,
         }),
@@ -202,24 +202,24 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
     ] {
         assert!(
             service
-                .call("sqlite_query", &json!({"path":database,"sql":sql}))
+                .call("app_get_sqlite_query_result", &json!({"path":database,"sql":sql}))
                 .is_err(),
             "{sql}"
         );
     }
     assert!(
         service
-            .call("sqlite_query", &json!({"path":database,"sql":"SELECT ?"}))
+            .call("app_get_sqlite_query_result", &json!({"path":database,"sql":"SELECT ?"}))
             .is_err()
     );
-    assert!(service.call("sqlite_query_to_table", &json!({
+    assert!(service.call("xlsx_insert_sqlite_query_table", &json!({
         "path":database,"sql":"WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10001) SELECT x FROM n",
         "document_id":id,"destination_sheet":sheet,"anchor":"A1"
     })).unwrap_err().code == "result_too_large");
 
     let exported = call(
         &mut service,
-        "sqlite_query_to_table",
+        "xlsx_insert_sqlite_query_table",
         json!({
             "path":database,"sql":sql,"params":params,"document_id":id,"destination_sheet":sheet,"anchor":"A1",
         }),
@@ -232,7 +232,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         json!({"document_id":id,"table":exported["table"]}),
     );
     assert_eq!(definition["definition"]["input_schema"]["sales \"2026\""]["code"], "TEXT");
-    assert!(service.call("sqlite_query_to_table", &json!({
+    assert!(service.call("xlsx_insert_sqlite_query_table", &json!({
         "path":database,"sql":sql,"params":params,"document_id":id,"destination_sheet":sheet,"anchor":"A1",
     })).is_err());
     let pivot_args = json!({
@@ -241,9 +241,9 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
     });
     let mut args = pivot_args.clone();
     args["document_id"] = id.clone();
-    let pivot = call(&mut service, "xlsx_create_pivot", args.clone());
+    let pivot = call(&mut service, "xlsx_insert_pivot_table", args.clone());
     assert_eq!(pivot["pivot"], "PivotTable1");
-    assert!(service.call("xlsx_create_pivot", &args).is_err());
+    assert!(service.call("xlsx_insert_pivot_table", &args).is_err());
     let list_args = json!({"document_id":id,"sheet":sheet});
     let listed = call(&mut service, "xlsx_list_pivots", list_args.clone());
     assert_eq!(
@@ -277,7 +277,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
     let before_refresh = call(&mut service, "xlsx_list_pivots", list_args.clone());
     assert_eq!(before_refresh["pivots"], listed["pivots"]);
     let error = service
-        .call("xlsx_refresh_pivot", &refresh_args)
+        .call("xlsx_refresh_pivot_table", &refresh_args)
         .unwrap_err();
     assert_eq!(error.code, "destination_occupied");
     assert_eq!(
@@ -295,7 +295,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         "xlsx_clear_cells",
         json!({"document_id":id,"sheet":sheet,"range":blocker,"what":"contents"}),
     );
-    let refreshed = call(&mut service, "xlsx_refresh_pivot", refresh_args.clone());
+    let refreshed = call(&mut service, "xlsx_refresh_pivot_table", refresh_args.clone());
     assert_ne!(refreshed["range"], pivot["range"]);
     assert_eq!(refreshed["updated_charts"], 0);
     assert_eq!(
@@ -304,7 +304,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
     );
     // Undoing the refresh gives the pivot back as it was (the document's state differs by the cell edits made since).
     assert_eq!(call(&mut service, "xlsx_list_pivots", list_args)["pivots"], listed["pivots"]);
-    call(&mut service, "xlsx_refresh_pivot", refresh_args);
+    call(&mut service, "xlsx_refresh_pivot_table", refresh_args);
     let saved = dir.join("saved.xlsx");
     call(
         &mut service,
@@ -354,7 +354,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         Kind::Workbook,
         &mut draft,
         context(),
-        "xlsx_create_pivot",
+        "xlsx_insert_pivot_table",
         pivot_args,
     )
     .unwrap();
@@ -416,7 +416,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         Kind::Workbook,
         &mut draft,
         context(),
-        "xlsx_refresh_pivot",
+        "xlsx_refresh_pivot_table",
         json!({"pivot":"PivotTable1"}),
     )
     .unwrap();
@@ -444,7 +444,7 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
         {"source":csv,"alias":"labels"},
     ]});
     let schema_args = json!({"datasets": args["datasets"]});
-    let schema = service.call("sqlite_describe_datasets", &schema_args).unwrap();
+    let schema = service.call("app_get_sqlite_dataset_schema", &schema_args).unwrap();
     assert_eq!(schema, json!({"datasets":[
         {"alias":"facts","format":"sqlite","table":"sales \"2026\"","columns":[
             {"name":"code","sql_type":"DYNAMIC"},
@@ -462,15 +462,15 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
         {"source":"2","alias":"labels"},
     ]});
     assert_eq!(
-        run_selected_datasets_tool(&selected, "sqlite_describe_datasets", numbered.clone()).unwrap(),
+        run_selected_datasets_tool(&selected, "app_get_sqlite_dataset_schema", numbered.clone()).unwrap(),
         schema
     );
-    assert!(run_selected_datasets_tool(&selected, "sqlite_describe_datasets", schema_args.clone()).is_err());
+    assert!(run_selected_datasets_tool(&selected, "app_get_sqlite_dataset_schema", schema_args.clone()).is_err());
     let mut invalid = numbered;
     invalid["datasets"][0]["source"] = json!("3");
-    assert!(run_selected_datasets_tool(&selected, "sqlite_describe_datasets", invalid).is_err());
-    assert!(Service::new(&[], true, Limits::default()).call("sqlite_describe_datasets", &schema_args).is_err());
-    let mcp = service.call("sqlite_query", &args).unwrap();
+    assert!(run_selected_datasets_tool(&selected, "app_get_sqlite_dataset_schema", invalid).is_err());
+    assert!(Service::new(&[], true, Limits::default()).call("app_get_sqlite_dataset_schema", &schema_args).is_err());
+    let mcp = service.call("app_get_sqlite_query_result", &args).unwrap();
     assert_eq!(
         mcp["rows"],
         json!([["001", "", null], ["002", "窓口", "ok"]])
@@ -480,16 +480,16 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
         {"source":"2","alias":"labels"},
     ]});
     assert_eq!(
-        run_selected_datasets_tool(&selected, "sqlite_query", assistant_args).unwrap(),
+        run_selected_datasets_tool(&selected, "app_get_sqlite_query_result", assistant_args).unwrap(),
         mcp
     );
-    assert!(run_selected_datasets_tool(&selected, "sqlite_query", args.clone()).is_err());
+    assert!(run_selected_datasets_tool(&selected, "app_get_sqlite_query_result", args.clone()).is_err());
     let mut invalid = args.clone();
     invalid["datasets"][1]["alias"] = json!("FACTS");
-    assert!(service.call("sqlite_query", &invalid).is_err());
+    assert!(service.call("app_get_sqlite_query_result", &invalid).is_err());
     assert!(
         Service::new(&[], true, Limits::default())
-            .call("sqlite_query", &args)
+            .call("app_get_sqlite_query_result", &args)
             .is_err()
     );
     let workbook = dir.join("analysis.xlsx");
@@ -511,9 +511,9 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
     output["document_id"] = id.clone();
     output["destination_sheet"] = sheet.clone();
     output["anchor"] = json!("A1");
-    let table = writer.call("sqlite_query_to_table", &output).unwrap();
+    let table = writer.call("xlsx_insert_sqlite_query_table", &output).unwrap();
     assert_eq!(table["range"], "A1:C3");
-    let pivot = writer.call("xlsx_create_pivot", &json!({
+    let pivot = writer.call("xlsx_insert_pivot_table", &json!({
         "document_id": id, "sheet":sheet, "destination_sheet":sheet, "anchor":"E1",
         "table":table["table"], "rows":["label"],"values":[{"field":"code","aggregate":"count"}],
     })).unwrap();
@@ -545,14 +545,14 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
     assert!(
         writer
             .call(
-                "sqlite_refresh_query_table",
+                "xlsx_refresh_query_table",
                 &json!({
                     "document_id":reopened,"table":table["table"],"sources":[csv,database],
                 })
             )
             .is_err()
     );
-    let refreshed = writer.call("sqlite_refresh_query_table", &args).unwrap();
+    let refreshed = writer.call("xlsx_refresh_query_table", &args).unwrap();
     assert_eq!(refreshed["range"], "A1:C2");
     assert_eq!(refreshed["updated_pivots"], 1);
     assert_eq!(
@@ -666,7 +666,7 @@ fn sqlite_queries_join_registered_csv_and_sqlite_datasets() {
         .unwrap();
     assert_eq!(
         writer
-            .call("sqlite_refresh_query_table", &args)
+            .call("xlsx_refresh_query_table", &args)
             .unwrap_err()
             .code,
         "destination_occupied"
@@ -699,7 +699,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     for anchor in ["A1", "G1"] {
         call(
             &mut service,
-            "sqlite_query_to_table",
+            "xlsx_insert_sqlite_query_table",
             json!({
                 "sql":"SELECT code, category, CASE category WHEN 'old' THEN 12000 ELSE 6000 END AS cases FROM monthly ORDER BY code",
                 "datasets":[{"source":csv,"alias":"monthly"}],
@@ -709,7 +709,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     }
     call(
         &mut service,
-        "xlsx_create_pivot",
+        "xlsx_insert_pivot_table",
         json!({
             "document_id":id,"sheet":sheet,"destination_sheet":sheet,"anchor":"A8",
             "table":"QueryResult1","rows":["category"],"values":[{"field":"code","aggregate":"count"}],
@@ -746,7 +746,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     refresh["preview"] = json!(true);
     let blocked = call(
         &mut service,
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         refresh.clone(),
     );
     assert_eq!(blocked["blocked"], true);
@@ -764,7 +764,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     assert!(commands.is_empty());
     refresh["preview"] = json!(false);
     let failed = service
-        .call("sqlite_refresh_query_reports", &refresh)
+        .call("xlsx_refresh_query_reports", &refresh)
         .unwrap_err();
     assert_eq!(failed.code, "query_check_failed");
     assert!(failed.message.contains("QueryResult2"));
@@ -783,7 +783,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
         json!({"document_id":id,"sheet":sheet,"range":"G4","values":"Keep"}),
     );
     let error = service
-        .call("sqlite_refresh_query_reports", &refresh)
+        .call("xlsx_refresh_query_reports", &refresh)
         .unwrap_err();
     assert_eq!(error.code, "destination_occupied");
     assert!(error.message.contains("QueryResult2"));
@@ -807,7 +807,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     refresh["preview"] = json!(true);
     let compared = call(
         &mut service,
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         refresh.clone(),
     );
     for report in compared["reports"].as_array().unwrap() {
@@ -822,7 +822,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     let mut invalid = refresh.clone();
     invalid["metrics"][1]["column"] = json!("category");
     let error = service
-        .call("sqlite_refresh_query_reports", &invalid)
+        .call("xlsx_refresh_query_reports", &invalid)
         .unwrap_err();
     assert_eq!(error.code, "invalid_argument");
     assert!(error.message.contains("finite numeric values"));
@@ -831,7 +831,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     refresh["preview"] = json!(true);
     let preview = call(
         &mut service,
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         refresh.clone(),
     );
     assert_eq!(preview["preview"], true);
@@ -851,7 +851,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
     refresh["preview"] = json!(false);
     let updated = call(
         &mut service,
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         refresh.clone(),
     );
     assert_eq!(updated["reports"][0]["range"], "A1:C1");
@@ -879,7 +879,7 @@ fn sqlite_batch_refresh_previews_and_commits_zero_rows_atomically() {
 
     call(
         &mut service,
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         refresh.clone(),
     );
     let empty = dir.join("empty.xlsx");
@@ -950,20 +950,20 @@ fn parquet_query_report_preserves_projection_and_filter_after_reopen() {
         "sql": "SELECT * FROM facts ORDER BY code",
         "datasets": [{"source":source,"alias":"facts","columns":columns}],
     });
-    let query = call("sqlite_query", args.clone());
+    let query = call("app_get_sqlite_query_result", args.clone());
     assert_eq!(query["columns"], columns);
     assert_eq!(query["rows"], json!([[0, "00"], [1, "01"]]));
     let filter = json!({"amount":{"gte":1,"lt":2}, "code":"01"});
     let mut report = args;
     report["datasets"][0]["where"] = filter.clone();
     assert_eq!(
-        call("sqlite_query", report.clone())["rows"],
+        call("app_get_sqlite_query_result", report.clone())["rows"],
         json!([[1, "01"]])
     );
     report["document_id"] = id.clone();
     report["destination_sheet"] = sheet;
     report["anchor"] = json!("A1");
-    let name = call("sqlite_query_to_table", report)["table"].clone();
+    let name = call("xlsx_insert_sqlite_query_table", report)["table"].clone();
     let saved = dir.join("saved.xlsx");
     call("app_save_document", json!({"document_id":id,"path":saved}));
     call("app_close_document", json!({"document_id":id}));
@@ -972,7 +972,7 @@ fn parquet_query_report_preserves_projection_and_filter_after_reopen() {
     assert_eq!(reports["reports"][0]["sources"][0]["columns"], columns);
     assert_eq!(reports["reports"][0]["sources"][0]["where"], filter);
     let preview = call(
-        "sqlite_refresh_query_reports",
+        "xlsx_refresh_query_reports",
         json!({
             "document_id":id,"bindings":{"source.parquet":source},"preview":true,
         }),
@@ -980,7 +980,7 @@ fn parquet_query_report_preserves_projection_and_filter_after_reopen() {
     assert_eq!(preview["reports"][0]["rows"], 1);
     assert_eq!(preview["dirty"], false);
     let refreshed = call(
-        "sqlite_refresh_query_table",
+        "xlsx_refresh_query_table",
         json!({
             "document_id":id,"table":name,"sources":[source],
         }),
@@ -996,7 +996,7 @@ fn parquet_text_lists_can_be_expanded_in_turso_without_duplicating_amounts() {
     let source = dir.join("source.parquet");
     std::fs::write(&source, include_bytes!("fixtures/query-text-lists.parquet")).unwrap();
     let mut service = Service::new(&[dir.clone()], true, Limits::default());
-    let mut query = |sql| service.call("sqlite_query", &json!({
+    let mut query = |sql| service.call("app_get_sqlite_query_result", &json!({
         "sql":sql,
         "datasets":[{"source":source,"alias":"facts","columns":["tags","code","amount"]}]
     })).unwrap()["rows"].clone();
@@ -1035,7 +1035,7 @@ fn arrow_ipc_and_parquet_join_and_refresh_from_a_saved_report() {
             {"source":lookup,"alias":"labels","columns":["labels","code"]},
         ],
     });
-    let schema = call("sqlite_describe_datasets", json!({"datasets":[
+    let schema = call("app_get_sqlite_dataset_schema", json!({"datasets":[
         {"source":facts,"alias":"facts","columns":["amount","code"],"where":{"amount":{"gte":100}}},
         {"source":lookup,"alias":"labels","columns":["labels","code"]},
         {"source":stream,"alias":"stream","columns":["code"]},
@@ -1049,21 +1049,21 @@ fn arrow_ipc_and_parquet_join_and_refresh_from_a_saved_report() {
         ]},
         {"alias":"stream","format":"arrow_ipc","columns":[{"name":"code","sql_type":"TEXT"}]},
     ]}));
-    assert_eq!(call("sqlite_query", args.clone())["rows"], json!([
+    assert_eq!(call("app_get_sqlite_query_result", args.clone())["rows"], json!([
         ["001",100,"[\"甲\",null,\"甲\"]","integer"],
         ["002",200,"[]","integer"],
         ["003",300,null,"integer"],
     ]));
     let mut nested = args.clone();
     nested["sql"] = json!("SELECT j.key, j.value FROM labels l CROSS JOIN json_each(l.labels) j WHERE l.code = '001' ORDER BY j.key");
-    assert_eq!(call("sqlite_query", nested)["rows"], json!([[0,"甲"],[1,null],[2,"甲"]]));
+    assert_eq!(call("app_get_sqlite_query_result", nested)["rows"], json!([[0,"甲"],[1,null],[2,"甲"]]));
 
     let id = call("app_open_document", json!({"path":workbook}))["document_id"].clone();
     let sheet = call("xlsx_list_sheets", json!({"document_id":id}))["sheets"][0]["name"].clone();
     args["document_id"] = id.clone();
     args["destination_sheet"] = sheet;
     args["anchor"] = json!("A1");
-    call("sqlite_query_to_table", args);
+    call("xlsx_insert_sqlite_query_table", args);
     let saved = dir.join("saved.xlsx");
     call("app_save_document", json!({"document_id":id,"path":saved}));
     call("app_close_document", json!({"document_id":id}));
@@ -1071,7 +1071,7 @@ fn arrow_ipc_and_parquet_join_and_refresh_from_a_saved_report() {
     let reports = call("xlsx_list_query_reports", json!({"document_id":id}));
     assert_eq!(reports["reports"][0]["sources"][1]["kind"], "arrow_ipc");
     assert_eq!(reports["reports"][0]["sources"][1]["columns"], json!(["labels","code"]));
-    let refreshed = call("sqlite_refresh_query_reports", json!({
+    let refreshed = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"bindings":{"facts.parquet":facts,"lookup.feather":stream},
     }));
     assert_eq!(refreshed["reports"][0]["rows"], 3);
@@ -1096,7 +1096,7 @@ fn disk_staged_arrow_reports_share_a_batch_after_reopening() {
         ("A1", "SELECT count(*) AS n FROM facts"),
         ("D1", "SELECT count(*) AS n FROM facts f WHERE EXISTS (SELECT 1 FROM json_each(f.labels) j WHERE j.value = '甲')"),
     ] {
-        call("sqlite_query_to_table", json!({
+        call("xlsx_insert_sqlite_query_table", json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,
             "datasets":[{"source":file,"alias":"facts","columns":["labels","code"]}],
         }));
@@ -1106,30 +1106,30 @@ fn disk_staged_arrow_reports_share_a_batch_after_reopening() {
     call("app_close_document", json!({"document_id":id}));
     let id = call("app_open_document", json!({"path":saved}))["document_id"].clone();
     for path in [&file, &stream] {
-        let baseline = call("sqlite_refresh_query_reports", json!({
+        let baseline = call("xlsx_refresh_query_reports", json!({
             "document_id":id,"bindings":{"input.feather":path},"preview":true,
             "metrics":[{"table":"QueryResult1","column":"n"},{"table":"QueryResult2","column":"n"}],
         }));
-        let staged = call("sqlite_refresh_query_reports", json!({
+        let staged = call("xlsx_refresh_query_reports", json!({
             "document_id":id,"bindings":{"input.feather":path},"preview":true,"arrow_disk":true,
             "metrics":[{"table":"QueryResult1","column":"n"},{"table":"QueryResult2","column":"n"}],
         }));
         assert_eq!(baseline["reports"], staged["reports"]);
         assert_eq!(staged["reports"].as_array().unwrap().len(), 2);
     }
-    let applied = call("sqlite_refresh_query_reports", json!({
+    let applied = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"bindings":{"input.feather":stream},"arrow_disk":true,
     }));
     assert_eq!(applied["reports"].as_array().unwrap().len(), 2);
     assert_eq!(applied["dirty"], true);
     std::fs::write(&stream, include_bytes!("fixtures/query-large-lookup.ipc")).unwrap();
-    let preview = call("sqlite_refresh_query_reports", json!({
+    let preview = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"bindings":{"input.feather":stream},"preview":true,
         "metrics":[{"table":"QueryResult1","column":"n"}],
     }));
     assert_eq!(preview["reports"][0]["metrics"][0]["current"].as_f64(), Some(50_001.0));
     std::fs::remove_file(&stream).unwrap();
-    let applied = call("sqlite_refresh_query_reports", json!({
+    let applied = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"snapshot_id":preview["snapshot_id"],
     }));
     assert_eq!(applied["preview"], false);
@@ -1138,11 +1138,11 @@ fn disk_staged_arrow_reports_share_a_batch_after_reopening() {
     assert_eq!(call("xlsx_get_cells", json!({
         "document_id":id,"sheet":sheet,"range":"A2",
     }))["rows"][0][0].as_f64(), Some(50_001.0));
-    let stale = call("sqlite_refresh_query_reports", json!({
+    let stale = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"bindings":{"input.feather":file},"preview":true,
     }));
     call("xlsx_set_cells", json!({"document_id":id,"sheet":sheet,"range":"B20","values":"changed"}));
-    let error = service.call("sqlite_refresh_query_reports", &json!({
+    let error = service.call("xlsx_refresh_query_reports", &json!({
         "document_id":id,"snapshot_id":stale["snapshot_id"],
     })).unwrap_err();
     assert!(error.message.contains("Workbook changed"));
@@ -1167,7 +1167,7 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
         {"source":lines,"alias":"labels","columns":["code","labels","late"]},
         {"source":avro,"alias":"facts","columns":["amount","code"]},
     ]);
-    let schema = call("sqlite_describe_datasets", json!({"datasets": sources}));
+    let schema = call("app_get_sqlite_dataset_schema", json!({"datasets": sources}));
     assert_eq!(schema, json!({"datasets":[
         {"alias":"labels","format":"json_lines","columns":[
             {"name":"code","sql_type":"TEXT"},{"name":"labels","sql_type":"TEXT"},
@@ -1177,12 +1177,12 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
             {"name":"amount","sql_type":"INTEGER"},{"name":"code","sql_type":"TEXT"},
         ]},
     ]}));
-    let preview = call("sqlite_query", json!({
+    let preview = call("app_get_sqlite_query_result", json!({
         "datasets":sources,
         "sql":"SELECT f.code, f.amount, j.key, j.value, l.late FROM facts f JOIN labels l USING(code) LEFT JOIN json_each(l.labels) j ON true ORDER BY f.code, j.key",
     }));
     assert_eq!(preview["rows"], json!([["001",5,0,"a",null],["001",5,1,null,null],["002",null,null,null,1]]));
-    let sparse = call("sqlite_query", json!({
+    let sparse = call("app_get_sqlite_query_result", json!({
         "datasets":[{"source":lines,"alias":"labels"}],
         "sql":"SELECT code, late, labels FROM labels ORDER BY code",
     }));
@@ -1190,7 +1190,7 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
     let id = call("app_open_document", json!({"path":blank}))["document_id"].clone();
     let sheet = call("xlsx_list_sheets", json!({"document_id":id}))["sheets"][0]["name"].clone();
     for (anchor, sql) in [("A1","SELECT count(*) AS n FROM labels"), ("D1","SELECT sum(amount) AS n FROM facts")] {
-        call("sqlite_query_to_table", json!({
+        call("xlsx_insert_sqlite_query_table", json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,"datasets":sources,
         }));
     }
@@ -1200,7 +1200,7 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
     let id = call("app_open_document", json!({"path":saved}))["document_id"].clone();
 
     std::fs::write(&avro, include_bytes!("fixtures/query-large-observations.avro")).unwrap();
-    assert_eq!(call("sqlite_query", json!({
+    assert_eq!(call("app_get_sqlite_query_result", json!({
         "datasets":[sources[1].clone()],"sql":"SELECT count(*), sum(amount) FROM facts",
     }))["rows"], json!([[50_001,250_005]]));
     let mut writer = std::io::BufWriter::new(std::fs::File::create(&lines).unwrap());
@@ -1209,7 +1209,7 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
     }
     writer.flush().unwrap();
     drop(writer);
-    let preview = call("sqlite_refresh_query_reports", json!({
+    let preview = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"preview":true,"bindings":{"lookup.ndjson":lines,"observations.avro":avro},
         "metrics":[{"table":"QueryResult1","column":"n"},{"table":"QueryResult2","column":"n"}],
     }));
@@ -1217,7 +1217,7 @@ fn json_lines_and_avro_stream_into_shared_report_snapshots() {
     assert_eq!(preview["reports"][1]["metrics"][0]["current"].as_f64(), Some(250_005.0));
     std::fs::remove_file(lines).unwrap();
     std::fs::remove_file(avro).unwrap();
-    let applied = call("sqlite_refresh_query_reports", json!({"document_id":id,"snapshot_id":preview["snapshot_id"]}));
+    let applied = call("xlsx_refresh_query_reports", json!({"document_id":id,"snapshot_id":preview["snapshot_id"]}));
     assert_eq!(applied["reports"], preview["reports"]);
     for (range, number) in [("A2",50_001.0),("D2",250_005.0)] {
         let cell = call("xlsx_get_cells", json!({"document_id":id,"sheet":sheet,"range":range}));
@@ -1243,7 +1243,7 @@ fn query_report_warns_about_changed_input_schema_and_applies_the_reviewed_baseli
     let mut call = |name, args| service.call(name, &args).unwrap();
     let id = call("app_open_document", json!({"path":workbook}))["document_id"].clone();
     let sheet = call("xlsx_list_sheets", json!({"document_id":id}))["sheets"][0]["name"].clone();
-    let table = call("sqlite_query_to_table", json!({
+    let table = call("xlsx_insert_sqlite_query_table", json!({
         "document_id":id,"destination_sheet":sheet,"anchor":"A1",
         "sql":"SELECT count(*) AS matches FROM facts JOIN labels USING (code)",
         "datasets":[{"source":facts,"alias":"facts"},{"source":labels,"alias":"labels"}],
@@ -1259,7 +1259,7 @@ fn query_report_warns_about_changed_input_schema_and_applies_the_reviewed_baseli
         "document_id":id, "bindings":{"facts.jsonl":next,"labels.csv":labels}, "preview":true,
         "metrics":[{"table":table,"column":"matches"}],
     });
-    let preview = call("sqlite_refresh_query_reports", preview_args.clone());
+    let preview = call("xlsx_refresh_query_reports", preview_args.clone());
     assert_eq!(preview["blocked"], false);
     let changes = json!([
         {"source":"facts","column":"code","previous":"TEXT","current":"INTEGER"},
@@ -1277,7 +1277,7 @@ fn query_report_warns_about_changed_input_schema_and_applies_the_reviewed_baseli
 
     // Both result rows and the new schema must come from the reviewed snapshot.
     std::fs::write(&next, "{\"code\":\"001\"}\n").unwrap();
-    let applied = call("sqlite_refresh_query_reports", json!({
+    let applied = call("xlsx_refresh_query_reports", json!({
         "document_id":id,"snapshot_id":preview["snapshot_id"],
     }));
     assert_eq!(applied["reports"][0]["schema_changes"], changes);
@@ -1285,7 +1285,7 @@ fn query_report_warns_about_changed_input_schema_and_applies_the_reviewed_baseli
     assert_eq!(updated["definition"]["input_schema"]["facts"], json!({"code":"INTEGER","extra":"TEXT"}));
 
     std::fs::write(&next, "{\"code\":1,\"extra\":\"north\"}\n").unwrap();
-    let unchanged = call("sqlite_refresh_query_reports", preview_args);
+    let unchanged = call("xlsx_refresh_query_reports", preview_args);
     assert!(unchanged["reports"][0]["schema_changes"].is_null());
     assert_eq!(unchanged["reports"][0]["metrics"][0]["previous"], 0.0);
     call("app_undo_document", json!({"document_id":id}));
@@ -1340,7 +1340,7 @@ fn query_report_check_blocks_unmatched_keys_in_service_and_assistant() {
     let call = |service: &mut Service, tool, args| service.call(tool, &args).unwrap();
     let id = call(&mut service, "app_open_document", json!({"path":workbook}))["document_id"].clone();
     let sheet = call(&mut service, "xlsx_list_sheets", json!({"document_id":id}))["sheets"][0]["name"].clone();
-    let table = call(&mut service, "sqlite_query_to_table", json!({
+    let table = call(&mut service, "xlsx_insert_sqlite_query_table", json!({
         "document_id":id, "destination_sheet":sheet, "anchor":"A1",
         "sql":"SELECT count(*) AS matches FROM facts JOIN labels USING (code)",
         "datasets":[{"source":facts,"alias":"facts"},{"source":labels,"alias":"labels"}],
@@ -1378,7 +1378,7 @@ LIMIT 20";
     ] {
         std::fs::write(&facts, facts_json).unwrap();
         std::fs::write(&labels, labels_csv).unwrap();
-        let preview = call(&mut service, "sqlite_refresh_query_reports", json!({
+        let preview = call(&mut service, "xlsx_refresh_query_reports", json!({
             "document_id":id,"bindings":path_bindings,"preview":true,
         }));
         assert_eq!(preview["blocked"], true);
@@ -1399,14 +1399,14 @@ LIMIT 20";
             json!(ibis_doc_service::trial_selected_report_checks(&selected, &trial_definition).unwrap()),
             preview["reports"][0]["checks"],
         );
-        let diagnostics = call(&mut service, "sqlite_query", json!({
+        let diagnostics = call(&mut service, "app_get_sqlite_query_result", json!({
             "sql":diagnostics_sql,"limit":20,
             "datasets":[{"source":facts,"alias":"facts"},{"source":labels,"alias":"labels"}],
         }));
         assert_eq!(diagnostics["columns"], json!(["unmatched_key","key_type","occurrences"]));
         assert_eq!(diagnostics["rows"], json!([expected_key]));
         let assistant_diagnostics = ibis_doc_service::run_selected_datasets_tool(
-            &selected, "sqlite_query", json!({
+            &selected, "app_get_sqlite_query_result", json!({
                 "sql":diagnostics_sql,"limit":20,
                 "datasets":[{"source":"1","alias":"facts"},{"source":"2","alias":"labels"}],
             }),
@@ -1416,7 +1416,7 @@ LIMIT 20";
             .stage(&mut draft, DraftToolContext::default()).unwrap();
         assert_eq!(assistant_preview["reports"], preview["reports"]);
         assert!(commands.is_empty());
-        assert_eq!(service.call("sqlite_refresh_query_reports", &json!({
+        assert_eq!(service.call("xlsx_refresh_query_reports", &json!({
             "document_id":id,"bindings":path_bindings,
         })).unwrap_err().code, "query_check_failed");
         assert_eq!(assistant_batch(&draft, false)
@@ -1430,7 +1430,7 @@ LIMIT 20";
     // The repaired inputs join successfully and contain two matches.
     std::fs::write(&facts, "{\"code\":\"001\"}\n{\"code\":\"002\"}\n").unwrap();
     std::fs::write(&labels, "code,label\n001,North\n002,South\n").unwrap();
-    let preview = call(&mut service, "sqlite_refresh_query_reports", json!({
+    let preview = call(&mut service, "xlsx_refresh_query_reports", json!({
         "document_id":id,"bindings":path_bindings,"preview":true,
     }));
     assert_eq!(preview["blocked"], false);
@@ -1439,7 +1439,7 @@ LIMIT 20";
     let (assistant, commands) = assistant_batch(&draft, false)
         .stage(&mut draft, DraftToolContext::default()).unwrap();
     assert!(!commands.is_empty());
-    let applied = call(&mut service, "sqlite_refresh_query_reports", json!({
+    let applied = call(&mut service, "xlsx_refresh_query_reports", json!({
         "document_id":id,"snapshot_id":preview["snapshot_id"],
     }));
     assert_eq!(assistant["reports"], applied["reports"]);
@@ -1501,7 +1501,7 @@ fn selected_json_lines_recover_into_a_refreshable_preview() {
         "datasets":[{"source":"1","alias":"input","recover":true}],
     });
     let files = [path];
-    let result = run_selected_datasets_tool(&files, "sqlite_query", args.clone()).unwrap();
+    let result = run_selected_datasets_tool(&files, "app_get_sqlite_query_result", args.clone()).unwrap();
     assert_eq!(result["columns"], json!(["_jsonl_line", "_jsonl_error", "event", "id", "late_field"]));
     let rows = result["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 5);
@@ -1514,7 +1514,7 @@ fn selected_json_lines_recover_into_a_refreshable_preview() {
 
     let mut strict = args.clone();
     strict["datasets"][0]["recover"] = json!(false);
-    assert!(run_selected_datasets_tool(&files, "sqlite_query", strict).is_err());
+    assert!(run_selected_datasets_tool(&files, "app_get_sqlite_query_result", strict).is_err());
 
     let opened = ibis_formats::open(ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap()).unwrap();
     let mut draft = ibis_doc_model::Document::new(opened.presentation);
@@ -1619,12 +1619,12 @@ fn saved_report_selectors_bind_typed_values_and_apply_the_preview() {
             control("code", 1, "text", "J1:K2")
         ])),
     ] {
-        service.call("sqlite_query_to_table", &json!({
+        service.call("xlsx_insert_sqlite_query_table", &json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,"params":params,
             "datasets":[{"source":source,"alias":"src"}],"parameter_controls":controls,
         })).unwrap();
     }
-    let preview = |service: &mut Service, values| service.call("sqlite_refresh_query_reports", &json!({
+    let preview = |service: &mut Service, values| service.call("xlsx_refresh_query_reports", &json!({
         "document_id":id,"bindings":{"values.csv":source},"parameter_values":values,"preview":true,
     }));
     assert!(preview(&mut service, json!({"code":1})).unwrap_err().to_string().contains("Wrong type"));
@@ -1635,7 +1635,7 @@ fn saved_report_selectors_bind_typed_values_and_apply_the_preview() {
     let fixed = json!({"document_id":id,"table":"QueryResult2"});
     assert_eq!(service.call("xlsx_list_query_reports", &main).unwrap()["definition"]["params"], json!(["001",8]));
     assert!(!reviewed["snapshot_id"].is_null());
-    service.call("sqlite_refresh_query_reports", &json!({"document_id":id,"snapshot_id":reviewed["snapshot_id"]})).unwrap();
+    service.call("xlsx_refresh_query_reports", &json!({"document_id":id,"snapshot_id":reviewed["snapshot_id"]})).unwrap();
     assert_eq!(service.call("xlsx_list_query_reports", &main).unwrap()["definition"]["params"], json!(["001",9]));
     assert_eq!(service.call("xlsx_list_query_reports", &fixed).unwrap()["definition"]["params"], json!(["001"]));
     let rows = service.call("xlsx_get_cells", &json!({"document_id":id,"sheet":sheet,"range":"A2:B2"})).unwrap();
@@ -1680,7 +1680,7 @@ fn json_lines_errors_only_range_survives_save_and_refresh() {
     unfiltered.as_object_mut().unwrap().remove("destination_sheet");
     unfiltered.as_object_mut().unwrap().remove("anchor");
     unfiltered["params"] = json!([100_003, null, 0, 1]);
-    let result = ibis_doc_service::run_selected_datasets_tool(&files, "sqlite_query", unfiltered).unwrap();
+    let result = ibis_doc_service::run_selected_datasets_tool(&files, "app_get_sqlite_query_result", unfiltered).unwrap();
     assert_eq!(result["rows"].as_array().unwrap().len(), 1);
     assert_eq!(result["rows"][0][0], 100_003);
 
@@ -1808,10 +1808,10 @@ fn json_lines_range_pushdown_matches_full_dataset_sql() {
             "sql":JSON_LINES_RANGE_SQL, "params":params,
             "datasets":[{"source":"1","alias":"input","paths":["/event","/value"]}],
         });
-        let actual = run_selected_datasets_tool(&files, "sqlite_query", args.clone()).unwrap();
+        let actual = run_selected_datasets_tool(&files, "app_get_sqlite_query_result", args.clone()).unwrap();
         // A spelling outside the generated template retains the normal SQL path.
         args["sql"] = json!(format!("{JSON_LINES_RANGE_SQL} "));
-        let expected = run_selected_datasets_tool(&files, "sqlite_query", args).unwrap();
+        let expected = run_selected_datasets_tool(&files, "app_get_sqlite_query_result", args).unwrap();
         assert_eq!(actual["columns"], expected["columns"]);
         assert_eq!(actual["rows"], expected["rows"]);
         assert_eq!(actual["truncated"], expected["truncated"]);
@@ -1867,7 +1867,7 @@ fn saved_report_comparison_persists_with_generic_columns() {
     let mut service = Service::new(&[dir.path().to_owned()], false, Limits::default());
     let id = service.call("app_open_document", &json!({"path":blank})).unwrap()["document_id"].clone();
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
-    service.call("sqlite_query_to_table", &json!({
+    service.call("xlsx_insert_sqlite_query_table", &json!({
         "document_id":id,"destination_sheet":sheet,"anchor":"C4",
         "sql":"SELECT sku, caption, CAST(revenue AS INTEGER) AS revenue FROM sales ORDER BY sku",
         "datasets":[{"source":source,"alias":"sales"}],
@@ -1955,7 +1955,7 @@ fn jet_query_to_table_and_refresh_reports() {
 
     let created = service
         .call(
-            "sqlite_query_to_table",
+            "xlsx_insert_sqlite_query_table",
             &json!({
                 "document_id": id,
                 "destination_sheet": sheet,
@@ -1969,7 +1969,7 @@ fn jet_query_to_table_and_refresh_reports() {
 
     let refreshed = service
         .call(
-            "sqlite_refresh_query_reports",
+            "xlsx_refresh_query_reports",
             &json!({
                 "document_id": id,
                 "tables": [table_name],

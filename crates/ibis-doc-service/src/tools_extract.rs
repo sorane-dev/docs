@@ -29,7 +29,7 @@ const MAX_CHARS_LIMIT: usize = 120_000;
 
 const TOOLS: &[Tool] = &[
     Tool {
-        name: "doc_extract_markdown",
+        name: "app_get_document_markdown",
         description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, BIM/GIS (.ifc/.gml/.kml/.kmz/.gpx), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
         access: Access::Read,
         returns_content: true,
@@ -55,7 +55,7 @@ const TOOLS: &[Tool] = &[
         run: extract_markdown,
     },
     Tool {
-        name: "doc_convert_to_office",
+        name: "app_export_office_file",
         description: "Convert an extended format (.mpp/.mpx/MSPDI .xml -> .xlsx, .idml/.pub/.vsd/.key -> .pptx, .numbers -> .xlsx, .pages -> .docx, etc.) into a native OOXML file.",
         access: Access::File,
         returns_content: false,
@@ -77,7 +77,7 @@ const TOOLS: &[Tool] = &[
         run: convert_to_office,
     },
     Tool {
-        name: "doc_inspect_structured",
+        name: "app_get_document_structure",
         description: "Inspect a procurement or engineering file (IFC, MS Project, iWork, 3D mesh, or any extractable format) and return structured JSON metadata and items.",
         access: Access::Read,
         returns_content: true,
@@ -411,7 +411,7 @@ mod tests {
         let mut service = Service::new(&[dir.path().to_path_buf()], false, crate::Limits::default());
         let extracted = service
             .call(
-                "doc_extract_markdown",
+                "app_get_document_markdown",
                 &json!({ "path": ifc_path.to_str().unwrap() }),
             )
             .unwrap();
@@ -420,7 +420,7 @@ mod tests {
 
         let ifc_struct = service
             .call(
-                "doc_inspect_structured",
+                "app_get_document_structure",
                 &json!({ "path": ifc_path.to_str().unwrap() }),
             )
             .unwrap();
@@ -429,7 +429,7 @@ mod tests {
 
         let proj_struct = service
             .call(
-                "doc_inspect_structured",
+                "app_get_document_structure",
                 &json!({ "path": mspdi_path.to_str().unwrap() }),
             )
             .unwrap();
@@ -438,7 +438,7 @@ mod tests {
 
         let converted = service
             .call(
-                "doc_convert_to_office",
+                "app_export_office_file",
                 &json!({
                     "path": mspdi_path.to_str().unwrap(),
                     "output_path": xlsx_out.to_str().unwrap(),

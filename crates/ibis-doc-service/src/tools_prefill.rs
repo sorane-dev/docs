@@ -21,7 +21,7 @@ use crate::{Service, ToolError};
 
 pub(crate) fn tool() -> Tool {
     Tool {
-        name: "xlsx_preview_prefill",
+        name: "xlsx_get_prefill_preview",
         description: "Preview explicit field-to-named-cell mappings from structured data. Returns existing and proposed values without editing the workbook.",
         access: Access::Read,
         returns_content: true,
@@ -66,7 +66,7 @@ fn schema(apply: bool) -> Value {
         &["document_id", "sheet", "format", "source", "mappings"],
     );
     if apply {
-        schema["properties"]["preview_id"] = string("The ID returned by xlsx_preview_prefill.");
+        schema["properties"]["preview_id"] = string("The ID returned by xlsx_get_prefill_preview.");
         schema["properties"]["targets"] = json!({
             "type":"array", "items":{"type":"string"}, "minItems":1, "maxItems":100, "uniqueItems":true
         });

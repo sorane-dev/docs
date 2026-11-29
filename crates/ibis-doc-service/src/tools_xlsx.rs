@@ -73,7 +73,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: list_sheet_rules,
         },
         Tool {
-            name: "xlsx_trace_formula",
+            name: "xlsx_get_formula_trace",
             description: "Trace direct, statically resolvable formula precedents or dependents of one cell across visible worksheets in this workbook.",
             access: Access::Read,
             returns_content: true,
@@ -87,7 +87,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: trace_formula,
         },
         Tool {
-            name: "xlsx_check_machine_readability",
+            name: "xlsx_find_machine_readability_issues",
             description: "Find structural review candidates such as merged cells, hidden rows or columns, formulas, and platform-dependent or private-use characters.",
             access: Access::Read,
             returns_content: true,
@@ -100,7 +100,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: check_machine_readability,
         },
         Tool {
-            name: "xlsx_check_data_quality",
+            name: "xlsx_find_data_quality_issues",
             description: "Scan worksheet text cells for invisible/control characters, whitespace/NFC hygiene issues, variant spelling clusters, and optional format validation (postal, phone, email, corporate-number).",
             access: Access::Read,
             returns_content: true,
@@ -541,7 +541,7 @@ pub(crate) fn edit_tools() -> Vec<Tool> {
         crate::tools_sqlite::SET_QUERY_REPORT_COMPARISON,
         SET_CELLS, CLEAR_CELLS, SET_FORMAT, crate::tools_chart::tool(), crate::tools_pivot::CREATE_PIVOT, crate::tools_pivot::REFRESH_PIVOT,
         Tool {
-            name: "xlsx_set_validation",
+            name: "xlsx_set_range_validation",
             description: "Set an input validation rule for an A1 range, replacing existing validation only in that range.",
             access: Access::Edit,
             returns_content: false,

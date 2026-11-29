@@ -40,7 +40,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "pptx_get_table", description: "The cells of a table shape: its column widths and row heights (points) and the text, fill and span of each cell.", access: Access::Read, returns_content: true, schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1.")), ("shape", integer("The table's shape_id."))], &["document_id", "slide", "shape"]), run: get_table },
         Tool { name: "pptx_get_notes", description: "The speaker notes of a slide.", access: Access::Read, returns_content: true, schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1."))], &["document_id", "slide"]), run: get_notes },
         Tool {
-            name: "pptx_proofread",
+            name: "pptx_find_proofreading_issues",
             description: "Run offline Japanese rule-based proofreading and consistency checks across presentation slides.",
             access: Access::Read,
             returns_content: true,

@@ -1042,7 +1042,7 @@ mod tests {
             ibis_doc_service::Service::new(&[], true, ibis_doc_service::Limits::default());
         let result = service
             .call(
-                "presentation_compare",
+                "app_get_wallet_presentation_diagnostics",
                 &json!({
                     "format": "sd-jwt",
                     "direct_post_body": received_body,
@@ -1053,7 +1053,7 @@ mod tests {
                     "audience": "https://verifier.example.org",
                 }),
             )
-            .expect("presentation_compare accepts direct_post wire body");
+            .expect("app_get_wallet_presentation_diagnostics accepts direct_post wire body");
 
         assert_eq!(result["vp_token_credential_id"], json!("pid_cred"));
         assert_eq!(result["state_matches"], json!(true));

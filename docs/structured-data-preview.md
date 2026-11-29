@@ -188,7 +188,7 @@ target/debug/examples/prefill_preview \
   test/fixtures/structured-preview/prefill-sd-jwt.json
 ```
 
-MCPでは `app_open_document` の後に、`xlsx_preview_prefill` へ
+MCPでは `app_open_document` の後に、`xlsx_get_prefill_preview` へ
 `document_id`、`sheet`、`format`、`source`（ファイルの内容）、
 `mappings`（転記元パスと転記先の名前）を渡します。元の値と候補を返す
 読み取り専用ツールです。保護されたシート、数式、結合セル、非表示の

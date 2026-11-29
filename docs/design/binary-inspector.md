@@ -28,4 +28,4 @@
    - 右ドック（またはインスペクタ）に「バイナリ解析」ビュー／タブを統合し、コンテナツリー・Hex ダンプ・Data Inspector・正体推定結果を表示する。
 
 3. **Layer 3: AI / MCP 連携（`crates/ibis-doc-service`）**
-   - `app_inspect_binary` ツールとして、未知ファイルや拡張子不一致ファイルの正体推定・コンテナ一覧・Hex スライス・Strings 抽出を AI アシスタント／MCP から利用可能にする。
+   - `app_get_binary_profile` ツールとして、未知ファイルや拡張子不一致ファイルの正体推定・コンテナ一覧・Hex スライス・Strings 抽出を AI アシスタント／MCP から利用可能にする。

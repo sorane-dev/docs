@@ -21,7 +21,7 @@ const MAX_CELLS: usize = 100_000;
 const AGGREGATIONS: &[&str] = &["sum", "count", "countNums", "average", "min", "max"];
 
 pub(crate) const CREATE_PIVOT: Tool = Tool {
-    name: "xlsx_create_pivot",
+    name: "xlsx_insert_pivot_table",
     description: "Create an Excel PivotTable at a blank location. Supply either a source range with headers or a named Excel table. Count counts nonblank values.",
     access: Access::Edit,
     returns_content: false,
@@ -91,7 +91,7 @@ pub(crate) const LIST_PIVOTS: Tool = Tool {
 };
 
 pub(crate) const REFRESH_PIVOT: Tool = Tool {
-    name: "xlsx_refresh_pivot",
+    name: "xlsx_refresh_pivot_table",
     description: "Rebuild an existing PivotTable from its current workbook table or range while preserving its field configuration.",
     access: Access::Edit,
     returns_content: false,

@@ -28,12 +28,12 @@ def mcp_compare(args):
         {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
         {"id": 2, "method": "tools/list"},
         {"id": 3, "method": "tools/call", "params": {
-            "name": "presentation_compare", "arguments": args,
+            "name": "app_get_wallet_presentation_diagnostics", "arguments": args,
         }},
     ]
     messages = "".join(json.dumps({"jsonrpc": "2.0", **req}) + "\n" for req in requests)
     _, listed, response = map(json.loads, run("ibisOffice-mcp", "--read-only", input_text=messages).splitlines())
-    assert "presentation_compare" in {tool["name"] for tool in listed["result"]["tools"]}
+    assert "app_get_wallet_presentation_diagnostics" in {tool["name"] for tool in listed["result"]["tools"]}
     result = response["result"]
     return result
 
@@ -73,7 +73,7 @@ for format_name, token in [
     ("mdoc", "81" * 100 + "f6"),
     ("mdoc", "5bffffffffffffffff"),
 ]:
-    params = {"name": "presentation_compare", "arguments": {
+    params = {"name": "app_get_wallet_presentation_diagnostics", "arguments": {
         "format": format_name, "token": token, "expected_paths": [],
     }}
     messages = [
