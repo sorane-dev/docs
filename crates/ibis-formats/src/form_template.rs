@@ -421,6 +421,10 @@ fn rendered_values(
                 .ok_or_else(invalid)?;
             let value = if kind == "nonnegative-integer" {
                 values[id].as_u64().map(|value| value.to_string())
+            } else if kind == "number" {
+                // A number is shown with its Excel number format code (`format`, General when absent), as `FieldSpec` does.
+                let spec = FieldSpec::from_json(field).map_err(|_| invalid())?;
+                values[id].as_str().and_then(|value| spec.shown(value).ok())
             } else {
                 values[id].as_str().and_then(|value| display(kind, value))
             }
