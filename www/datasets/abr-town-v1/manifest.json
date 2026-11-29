@@ -1,0 +1,41 @@
+{
+  "dataset": "abr-town",
+  "format_version": 1,
+  "snapshot_date": "2026-11-28",
+  "source": {
+    "filename": "abr.zip",
+    "bytes": 11548574,
+    "sha256": "a41b0389f8674127472270409d0aef3c0b69ada6906954c88d47647bbaa04cd2",
+    "url": "https://data.address-br.digital.go.jp/mt_town/mt_town_all.csv.zip",
+    "attribution": "デジタル庁の町字マスターを soraneDocs が加工して作成",
+    "terms_url": "https://www.digital.go.jp/policies/base_registry_address_tos"
+  },
+  "rows": 727402,
+  "columns": [
+    "lg_code",
+    "machiaza_id",
+    "machiaza_type",
+    "pref",
+    "county",
+    "city",
+    "ward",
+    "oaza_cho",
+    "chome",
+    "koaza",
+    "machiaza_dist",
+    "status_flg",
+    "efct_date",
+    "ablt_date"
+  ],
+  "csv": {
+    "filename": "town.csv",
+    "bytes": 58291356,
+    "sha256": "270f73461975ed2dd65786c8922796a8223d6f5286b5fbe9c15c3f4061fc26aa"
+  },
+  "asset": {
+    "filename": "town.csv.gz",
+    "bytes": 5790396,
+    "sha256": "a95972b899b8485e733a9e2291990411f05cca9810ed6269251e40f9479897a3",
+    "compression": "gzip"
+  }
+}

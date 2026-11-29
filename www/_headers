@@ -9,3 +9,10 @@
   Cache-Control: no-cache, no-store, must-revalidate
   Content-Type: application/javascript; charset=utf-8
   Service-Worker-Allowed: /
+
+/datasets/abr-town-v1/town.csv.gz
+  Content-Type: application/gzip
+  Cache-Control: public, max-age=3600, no-transform
+
+/datasets/abr-town-v1/manifest.json
+  Cache-Control: no-cache

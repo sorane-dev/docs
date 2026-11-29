@@ -104,6 +104,8 @@
       ],
       links: [
         { label: '公式サイト', url: 'https://sorane.dev/' },
+        { label: '住所データセット', url: '/datasets/' },
+
         { label: 'プライバシー', url: 'https://sorane.dev/privacy' },
         { label: 'ライセンス', url: './license.md' },
         { label: 'GitHub', url: 'https://github.com/sorane-dev/docs' },

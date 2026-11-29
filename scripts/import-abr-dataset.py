@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import gzip
 import hashlib
 import io
 import json
@@ -65,7 +66,7 @@ def file_info(path):
     return {"filename": path.name, "bytes": path.stat().st_size, "sha256": digest.hexdigest()}
 
 
-def build_dataset(source_path, output, snapshot_date, source_url):
+def build_dataset(source_path, output, snapshot_date, source_url, compression):
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as workspace:
         stage = Path(workspace) / "dataset"
@@ -82,10 +83,16 @@ def build_dataset(source_path, output, snapshot_date, source_url):
                 rows += 1
         if not rows:
             raise ValueError("ABR CSV has no town records")
-        compressed = stage / "town.csv.zst"
-        with compressed.open("wb") as target:
-            subprocess.run(["zstd", "-q", "-12", "-T1", "--check", "-c", csv_path],
-                           stdout=target, check=True)
+        if compression == "gzip":
+            compressed = stage / "town.csv.gz"
+            with csv_path.open("rb") as source, compressed.open("wb") as target:
+                with gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as zipped:
+                    shutil.copyfileobj(source, zipped)
+        else:
+            compressed = stage / "town.csv.zst"
+            with compressed.open("wb") as target:
+                subprocess.run(["zstd", "-q", "-12", "-T1", "--check", "-c", csv_path],
+                               stdout=target, check=True)
         manifest = {
             "dataset": "abr-town",
             "format_version": 1,
@@ -93,12 +100,13 @@ def build_dataset(source_path, output, snapshot_date, source_url):
             "source": {
                 **file_info(source_path),
                 "url": source_url,
-                "attribution": "デジタル庁のアドレス・ベース・レジストリを加工して作成",
+                "attribution": "デジタル庁の町字マスターを soraneDocs が加工して作成",
+                "terms_url": "https://www.digital.go.jp/policies/base_registry_address_tos",
             },
             "rows": rows,
             "columns": COLUMNS,
             "csv": file_info(csv_path),
-            "asset": {**file_info(compressed), "compression": "zstd"},
+            "asset": {**file_info(compressed), "compression": compression},
         }
         (stage / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -119,9 +127,10 @@ def main():
     parser.add_argument("output", type=Path, help="new directory for the distribution files")
     parser.add_argument("--snapshot-date", type=date.fromisoformat, required=True)
     parser.add_argument("--source-url", default=SOURCE_URL)
+    parser.add_argument("--compression", choices=("zstd", "gzip"), default="zstd")
     args = parser.parse_args()
     try:
-        manifest = build_dataset(args.source, args.output, args.snapshot_date, args.source_url)
+        manifest = build_dataset(args.source, args.output, args.snapshot_date, args.source_url, args.compression)
     except (ValueError, OSError, csv.Error, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")
     print(f'{manifest["rows"]:,} rows, {manifest["asset"]["bytes"]:,} compressed bytes')
