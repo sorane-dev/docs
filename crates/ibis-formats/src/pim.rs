@@ -50,15 +50,7 @@ fn unfold_ical_lines(text: &str) -> Vec<String> {
     lines
 }
 
-fn decode_text_auto(data: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(data) {
-        return s.to_string();
-    }
-    if data.windows(3).any(|w| w == b"\x1b$B" || w == b"\x1b(B" || w == b"\x1b$@") {
-        return encoding_rs::ISO_2022_JP.decode(data).0.into_owned();
-    }
-    encoding_rs::SHIFT_JIS.decode(data).0.into_owned()
-}
+use crate::format_util::{decode_text_auto, escape_xml};
 
 fn parse_ics(data: &[u8]) -> Vec<CalEvent> {
     let text = decode_text_auto(data);
@@ -154,13 +146,6 @@ fn scan_der_cns(der: &[u8]) -> Vec<String> {
         i += 1;
     }
     cns
-}
-
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Renders an `.ics` or `.vcf` card SVG preview.

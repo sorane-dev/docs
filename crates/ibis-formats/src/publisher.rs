@@ -202,12 +202,7 @@ pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
     })
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// Renders a page-card SVG preview of extracted Microsoft Publisher stories and embedded images.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {

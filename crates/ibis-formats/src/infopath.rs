@@ -497,12 +497,7 @@ pub fn inspect_infopath(data: &[u8]) -> Result<InfoPathSummary, Error> {
     })
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// Renders an InfoPath form or template as a visual form-card SVG preview.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {

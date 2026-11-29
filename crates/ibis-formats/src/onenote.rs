@@ -162,12 +162,7 @@ pub fn inspect_onenote(data: &[u8]) -> Result<OneNoteSummary, Error> {
     })
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// Renders a OneNote note-card SVG preview.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {

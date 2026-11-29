@@ -329,7 +329,7 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
                                     let idx_comp = idx_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(0);
                                     let idx_off = idx_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
                                         + idx_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                                    let mut read_idx = |k: usize| -> Option<usize> {
+                                    let read_idx = |k: usize| -> Option<usize> {
                                         match idx_comp {
                                             5123 => {
                                                 let o = idx_off + k * 2;

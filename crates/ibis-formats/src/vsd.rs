@@ -121,12 +121,7 @@ pub fn inspect_vsd(data: &[u8]) -> Result<VsdSummary, Error> {
     })
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// Renders a Visio node-grid SVG preview of extracted shape labels.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {

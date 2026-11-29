@@ -163,6 +163,45 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
     })
 }
 
+/// Renders an extended/engineering/DTP/GIS/CAD/BIM/PIM/3D format to SVG if supported.
+pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    let ext = extension.map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
+        return crate::ifc::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
+        return crate::citygml::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("idml")) || crate::idml::is_idml(data) {
+        return crate::idml::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("mpp" | "mpx" | "mspdi")) || crate::ms_project::is_ms_project(data) {
+        return crate::ms_project::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("xsn")) || crate::infopath::is_infopath(data) {
+        return crate::infopath::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("pub")) || crate::publisher::is_publisher(data) {
+        return crate::publisher::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
+        return crate::gis::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("vsd")) || crate::vsd::is_vsd(data) {
+        return crate::vsd::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("one" | "onepkg" | "onetoc2")) || crate::onenote::is_onenote(data) {
+        return crate::onenote::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("stl" | "obj" | "glb")) || crate::model3d::is_model3d(data) {
+        return crate::model3d::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("ics" | "vcf" | "p7s")) || crate::pim::is_pim_or_sig(data) {
+        return crate::pim::to_svg(data).map(Some);
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

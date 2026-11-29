@@ -302,12 +302,7 @@ fn parse_spread_layout(doc: &Document<'_>, name: String) -> IdmlSpreadLayout {
     IdmlSpreadLayout { name, pages, frames }
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// Renders spread page layouts and text frame previews as an SVG diagram.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {

@@ -162,6 +162,7 @@ pub mod onenote;
 pub mod iwork;
 pub mod model3d;
 pub mod pim;
+mod format_util;
 pub mod repair;
 pub use repair::{RepairLogEntry, RepairLogLevel, RepairMode, RepairReport, RepairedWorkbook, RepairedDocument, repair_workbook, repair_document};
 pub mod chart_template;

@@ -609,12 +609,7 @@ fn ifc_shape_style(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 fn iso_project(x: f64, y: f64, z: f64) -> (f64, f64) {
     ((x - y) * 0.8660254, (x + y) * 0.5 - z)

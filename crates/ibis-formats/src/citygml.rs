@@ -236,12 +236,7 @@ fn feature_style(kind: &str, height: Option<f64>) -> (&'static str, &'static str
     }
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
+use crate::format_util::escape_xml;
 
 /// CityGML の 2D フットプリントを高さ・地物種別で色分けしたベクター SVG として出力する。
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
