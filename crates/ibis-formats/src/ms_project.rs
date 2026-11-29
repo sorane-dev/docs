@@ -694,13 +694,14 @@ pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
     let s = inspect_ms_project(data)?;
     let mut wb = String::new();
 
-    // Sheet 1: WBS Tasks
+    // Sheet 1: WBS Tasks (with live Excel formulas for duration days, status, and totals)
     wb.push_str("<!-- xlsx-sheet {\"name\":\"WBSタスク\"} -->\n\n");
-    wb.push_str("| ID | 階層 | タスク名 | 開始日 | 終了日 | 進捗(%) | 種別 |\n| ---: | ---: | --- | --- | --- | ---: | --- |\n");
+    wb.push_str("| ID | 階層 | タスク名 | 開始日 | 終了日 | 日数 | 進捗(%) | ステータス | 種別 |\n| ---: | ---: | --- | --- | --- | ---: | ---: | --- | --- |\n");
     if s.tasks.is_empty() {
-        wb.push_str("| 1 | 1 | (タスクデータなし) | | | 0 | タスク |\n");
+        wb.push_str("| 1 | 1 | (タスクデータなし) | | | =IF(AND(D2<>\"\",E2<>\"\"),DATEVALUE(E2)-DATEVALUE(D2)+1,0) | 0 | =IF(G2>=100,\"完了\",IF(G2>0,\"進行中\",\"未着手\")) | タスク |\n");
     } else {
-        for t in &s.tasks {
+        for (idx, t) in s.tasks.iter().enumerate() {
+            let row = idx + 2;
             let kind = if t.milestone {
                 "マイルストーン"
             } else if t.summary {
@@ -709,7 +710,7 @@ pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
                 "タスク"
             };
             wb.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                "| {} | {} | {} | {} | {} | =IF(AND(D{row}<>\"\",E{row}<>\"\"),DATEVALUE(E{row})-DATEVALUE(D{row})+1,0) | {} | =IF(G{row}>=100,\"完了\",IF(G{row}>0,\"進行中\",\"未着手\")) | {} |\n",
                 t.id,
                 t.outline_level,
                 t.name.replace('|', "\\|"),
@@ -719,6 +720,10 @@ pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
                 kind
             ));
         }
+        let last_row = s.tasks.len() + 1;
+        wb.push_str(&format!(
+            "| | | 合計 / 平均 | | | =SUM(F2:F{last_row}) | =AVERAGE(G2:G{last_row}) | =COUNTA(C2:C{last_row}) | サマリ行 |\n"
+        ));
     }
     wb.push('\n');
 
