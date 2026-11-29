@@ -36,6 +36,10 @@ export class SpotTenantRelay extends DurableObject {
         received_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_envelopes_received_at ON envelopes(received_at);
+      CREATE TABLE IF NOT EXISTS auth_nonces (
+        nonce TEXT PRIMARY KEY,
+        expires_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS tenant_meta (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         read_token_hash TEXT NOT NULL,
@@ -93,6 +97,18 @@ export class SpotTenantRelay extends DurableObject {
       .toArray();
     if (rows.length === 0) return null;
     return String(rows[0].read_token_hash);
+  }
+
+  async consumeNonce(nonce: string, expiresAt: number, now: number): Promise<boolean> {
+    this.ensureSchema();
+    // Runs without awaits, so the DO input gate makes check-and-insert atomic.
+    this.ctx.storage.sql.exec('DELETE FROM auth_nonces WHERE expires_at <= ?1', now);
+    const seen = this.ctx.storage.sql
+      .exec('SELECT 1 FROM auth_nonces WHERE nonce = ?1 LIMIT 1', nonce)
+      .toArray();
+    if (seen.length > 0) return false;
+    this.ctx.storage.sql.exec('INSERT INTO auth_nonces (nonce, expires_at) VALUES (?1, ?2)', nonce, expiresAt);
+    return true;
   }
 
   async putBatch(
@@ -296,6 +312,10 @@ function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>):
     async getReadTokenHash(tenantId) {
       const stub = namespace.get(namespace.idFromName(tenantId));
       return stub.getReadTokenHash();
+    },
+    async consumeNonce(tenantId, nonce, expiresAt, now) {
+      const stub = namespace.get(namespace.idFromName(tenantId));
+      return stub.consumeNonce(nonce, expiresAt, now);
     },
   };
 }

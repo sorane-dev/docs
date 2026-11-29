@@ -92,9 +92,53 @@ Worker 側はテナント別 Durable Object（`SpotTenantRelay` / SQLite スト�
 
 | エンドポイント | 用途 | リクエスト / レスポンス |
 | :--- | :--- | :--- |
-| `POST /api/relay/v1/tenants` | テナント閲覧保護登録 | `{ tenant_id, read_token_hash }` → `201`（重複は `409`） |
+| `POST /api/relay/v1/tenants` | （廃止）名前ベースのテナント登録 | 常に `410 tenant_registration_retired`。テナントは署名公開鍵から導出するため登録不要（§3.4） |
 | `POST /api/relay/v1/submit` | 単発・バッチ提出 | `{ tenant_id, items: [{ envelope_id, form_id, envelope }] }` → `200 { accepted, duplicates }` |
-| `GET /api/relay/v1/inbox` | 受付側の回収 | `?tenant_id=...&since=...`（登録済みテナントは `Bearer <read_token>` 必須）→ `{ tenant_id, items: [...] }` |
+| `GET /api/relay/v1/inbox` | 受付側の回収 | `?tenant_id=...&since=...`。**認証必須**: テナント署名（§3.4）、運用者トークン `Bearer <SPOT_RELAY_READ_TOKEN>`、または移行期間中の旧テナント閲覧トークンのいずれか → `{ tenant_id, items: [...] }`。未認証は常に `401` |
+
+`POST /api/relay/v1/submit` は避難者（匿名）が使うため認証しない。封筒はテナントの受付公開鍵で暗号化済みで、リレーは中身を読めない。
+
+### 3.4 Inbox の署名認証（非対称鍵）
+以前は「未登録テナントの Inbox は `SPOT_RELAY_READ_TOKEN` 未設定なら誰でも読める」「未登録テナント名は誰でも先取り登録できる」という穴があった。現在は受付側が持つ**署名鍵ペア**で Inbox 閲覧を認証する。実装は `www/spot/relay-auth.ts`（クライアント・Worker 共通）。
+
+- **鍵の分離**: 封筒復号用の ECDH P-256 鍵とは別に、署名専用の鍵ペアを生成する（同じ鍵を ECDH と署名に使い回さない）。受付鍵 JSON（`sorane.spot.receiver.v2`）に `private_jwk`（復号）と `signing_key`（署名）を並べて保存する。
+- **アルゴリズム**: 既定は **Ed25519**（WebCrypto、Cloudflare Workers・主要ブラウザ・Node.js で利用可）。WebCrypto Ed25519 非対応ブラウザでは **ES256（ECDSA P-256 / SHA-256、署名は IEEE P1363 形式）** にフォールバックする。
+- **テナント ID**: `tenant_id = "k1." + base64url(SHA-256("sorane.spot.tenant.v1" ‖ 0x00 ‖ alg ‖ 0x00 ‖ raw_public_key))`（46 文字）。秘密鍵の保持者以外は同じ ID の Inbox を読めないため、登録も先取りも不要になる。`alg` を含めるので、アルゴリズムを差し替えた鍵の取り違えも起きない。人間向けの名前はマニフェストの `tenant_label` に入れる。
+- **リクエストヘッダー**:
+
+  | ヘッダー | 内容 |
+  | :--- | :--- |
+  | `x-spot-alg` | `Ed25519` / `ES256`（将来 `ML-DSA-65` など） |
+  | `x-spot-key` | base64url の生公開鍵（Ed25519: 32 B、ES256: 65 B 非圧縮点） |
+  | `x-spot-timestamp` | UNIX 秒 |
+  | `x-spot-nonce` | base64url 16〜64 文字の乱数 |
+  | `x-spot-signature` | 下記正規化文字列への署名（base64url） |
+
+- **正規化文字列**（`\n` 区切り）:
+  ```text
+  sorane.spot.relay.sig.v1
+  <alg>
+  <tenant_id>
+  <METHOD>
+  <path + query（送信した URL そのまま。since 等も署名対象）>
+  <timestamp>
+  <nonce>
+  <base64url(SHA-256(body))（ボディなしは空文字）>
+  ```
+- **Worker の検証順**: `alg` が登録済み → 公開鍵長 → `hash(alg, pubkey) == tenant_id` → 時刻ずれ ±300 秒以内 → nonce 形式 → 署名検証 → nonce をテナント DO の `auth_nonces` テーブルに記録（TTL 600 秒、既出なら `401 replayed_nonce`）。失敗時は `401 { error: "unauthorized", reason }`。
+- **運用者トークン**: `SPOT_RELAY_READ_TOKEN`（Worker secret）は全テナント共通の管理用オーバーライドとしてだけ残す。未設定でも未認証の閲覧は許可しない。
+
+#### 移行（既存テナント）
+- `k1.` 形式でない既存テナントのうち、旧 `POST /tenants` で閲覧トークンを登録済みのものは、そのトークンで引き続き閲覧できる。`SPOT_RELAY_LEGACY_TOKEN_SUNSET`（ISO-8601 日時）を設定すると、その時刻以降は旧トークンを拒否する（不正な値は拒否側に倒す）。未設定のあいだは移行期間として受け付ける。
+- 未登録の旧テナント（`demo-city` など）は運用者トークンでしか読めない。
+- 旧テナントの利用者は「新規テナント発行」で署名鍵ベースのテナントを作り直し、新しいフォーム URL を配布する。テナント ID が変わると封筒の AAD（`tenant_id` を含む）も変わるため、旧テナント宛ての封筒は旧 ID のまま旧トークンか運用者トークンで回収する。
+- 新しい名前ベースのテナント登録は受け付けない（`410`）。`k1.` 形式のテナントには旧トークンを使えない。
+
+#### PQC への道筋
+- `x-spot-alg` とアルゴリズム登録表（`SPOT_SIGNATURE_ALGORITHMS`）で暗号方式を差し替えられる。ML-DSA（FIPS 204）が WebCrypto（または Wasm 実装）で使えるようになったら、`ML-DSA-65` を登録するだけでワイヤ形式は変わらない。
+- 移行期はハイブリッド `Ed25519+ML-DSA-65`（公開鍵・署名を連結し、両方の検証を必須にする合成署名）を推奨する。`alg` がテナント ID に含まれるので、PQC 鍵のテナントは別 ID になり、古典鍵のテナントへのダウングレードは起きない。
+- ML-DSA-65 の公開鍵は約 1.9 KB、署名は約 3.3 KB なので、HTTP ヘッダーのサイズ上限に注意が要る。ヘッダーに収まらない場合は、署名と公開鍵をボディに載せる POST 版の Inbox エンドポイントを追加する（正規化文字列にはすでにボディハッシュ欄がある）。
+- 封筒の暗号化（ECDH-ES）は別途 ML-KEM / X25519MLKEM768 ハイブリッドへの移行を検討する（ハーベスト・ナウ・ディクリプト・レイター対策は暗号化側のほうが優先度が高い）。
 
 ---
 

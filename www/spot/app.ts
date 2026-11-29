@@ -11,11 +11,16 @@ import {
   buildCompactShareableFormUrl,
   decodeCompressedManifestParam,
   decodeManifestParam,
-  generateReadToken,
   type SpotFormManifest,
   type SpotReceiverBundle,
 } from './tenant-setup.js';
 import { initDeliveryPanel } from './delivery-ui.js';
+import {
+  generateSpotSigningKey,
+  signSpotRequest,
+  spotTenantIdForKey,
+  type SpotSigningKey,
+} from './relay-auth.js';
 
 interface FormField {
   id: string;
@@ -56,6 +61,17 @@ interface QueuedEnvelope {
 const DB_NAME = 'sorane-spot-poc';
 const STORE_QUEUE = 'envelopes';
 const KEY_STORAGE = 'sorane.spot.poc.demo-keys.v1';
+const signingKeyStorage = (tenantId: string) => `sorane.spot.signing-key.${tenantId}`;
+
+function loadSigningKey(tenantId: string): SpotSigningKey | null {
+  const saved = localStorage.getItem(signingKeyStorage(tenantId));
+  if (!saved) return null;
+  try {
+    return JSON.parse(saved) as SpotSigningKey;
+  } catch {
+    return null;
+  }
+}
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -143,7 +159,7 @@ async function main(): Promise<void> {
 
   document.getElementById('form-title')!.textContent = manifest.title;
   document.getElementById('form-meta')!.textContent =
-    `tenant: ${manifest.tenant_id} / form: ${manifest.form_id} v${manifest.version}`;
+    `tenant: ${manifest.tenant_label ? `${manifest.tenant_label} (${manifest.tenant_id})` : manifest.tenant_id} / form: ${manifest.form_id} v${manifest.version}`;
   const relayInput = document.getElementById('relay-override') as HTMLInputElement;
   relayInput.value = manifest.relay_url;
 
@@ -302,6 +318,13 @@ async function main(): Promise<void> {
       if (!bundle.private_jwk) return;
       demoKeys = { publicJwk: demoKeys.publicJwk, privateJwk: bundle.private_jwk };
       localStorage.setItem(KEY_STORAGE, JSON.stringify(demoKeys));
+      if (bundle.signing_key) {
+        // Only accept a signing key that actually owns the bundle's tenant.
+        const derived = await spotTenantIdForKey(bundle.signing_key);
+        if (derived === bundle.tenant_id) {
+          localStorage.setItem(signingKeyStorage(derived), JSON.stringify(bundle.signing_key));
+        }
+      }
       if (bundle.read_token) {
         inboxTokenInput.value = bundle.read_token;
         localStorage.setItem(`sorane.spot.read-token.${bundle.tenant_id || manifest.tenant_id}`, bundle.read_token);
@@ -314,12 +337,21 @@ async function main(): Promise<void> {
   document.getElementById('btn-fetch-inbox')!.addEventListener('click', async () => {
     const url = `${manifest.inbox_url ?? '/api/relay/v1/inbox'}?tenant_id=${encodeURIComponent(manifest.tenant_id)}`;
     const token = inboxTokenInput.value.trim();
-    const headers: Record<string, string> = {};
-    if (token) headers.authorization = `Bearer ${token}`;
+    const signingKey = loadSigningKey(manifest.tenant_id);
+    let headers: Record<string, string> = {};
+    if (signingKey) {
+      // Sign the exact URL being fetched (path + query) with the tenant's signing key.
+      headers = await signSpotRequest(signingKey, 'GET', new URL(url, location.href));
+    } else if (token) {
+      // Legacy tenants (registered read token) or operator override token.
+      headers.authorization = `Bearer ${token}`;
+    }
     const res = await fetch(url, { headers });
     if (!res.ok) {
       document.getElementById('inbox-list')!.textContent =
-        res.status === 401 ? '閲覧トークンが必要です（または一致しません）。' : `取得に失敗しました (${res.status})`;
+        res.status === 401
+          ? 'このテナントの署名鍵（受付鍵 JSON）または閲覧トークンが必要です（または一致しません）。'
+          : `取得に失敗しました (${res.status})`;
       return;
     }
     const data = (await res.json()) as { items: Array<{ envelope: string }> };
@@ -453,32 +485,24 @@ async function main(): Promise<void> {
 
   document.getElementById('btn-issue-tenant')!.addEventListener('click', async () => {
     const statusEl = document.getElementById('setup-status')!;
-    const tenantId = (document.getElementById('setup-tenant') as HTMLInputElement).value.trim();
+    const tenantLabel = (document.getElementById('setup-tenant') as HTMLInputElement).value.trim();
     const formId = (document.getElementById('setup-form') as HTMLInputElement).value.trim();
     const title = (document.getElementById('setup-title') as HTMLInputElement).value.trim() || '避難所受付票';
     try {
       const fields = JSON.parse(setupFieldsEl.value) as SpotFormManifest['fields'];
-      const kid = `${tenantId}-${formId}-${new Date().toISOString().slice(0, 10)}`;
+      // Separate keys: ECDH P-256 for envelope encryption, Ed25519 (or
+      // ECDSA P-256 fallback) for relay inbox auth. tenant_id is derived from
+      // the signing public key, so no registration is needed and nobody can
+      // claim it first.
+      const signingKey = await generateSpotSigningKey();
+      const tenantId = await spotTenantIdForKey(signingKey);
+      const kid = `${tenantId.slice(0, 11)}-${formId}-${new Date().toISOString().slice(0, 10)}`;
       const pair = await generateRecipientKeyPair(kid);
-      const { readToken, readTokenHash } = await generateReadToken();
-
-      const regRes = await fetch('/api/relay/v1/tenants', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ tenant_id: tenantId, read_token_hash: readTokenHash }),
-      });
-      if (regRes.status === 409) {
-        statusEl.textContent = `テナント "${tenantId}" はすでに登録済みです。別の tenant_id を指定してください。`;
-        return;
-      }
-      if (!regRes.ok) {
-        statusEl.textContent = `リレー登録エラー (${regRes.status})`;
-        return;
-      }
 
       issuedManifest = {
         schema: 'sorane.spot.form.v1',
         tenant_id: tenantId,
+        ...(tenantLabel ? { tenant_label: tenantLabel } : {}),
         form_id: formId,
         version: '1.1.0',
         title,
@@ -488,14 +512,15 @@ async function main(): Promise<void> {
         fields,
       };
       issuedBundle = {
-        schema: 'sorane.spot.receiver.v1',
+        schema: 'sorane.spot.receiver.v2',
         tenant_id: tenantId,
+        ...(tenantLabel ? { tenant_label: tenantLabel } : {}),
         form_id: formId,
         version: '1.1.0',
-        read_token: readToken,
         private_jwk: pair.privateJwk,
+        signing_key: signingKey,
       };
-      localStorage.setItem(`sorane.spot.read-token.${tenantId}`, readToken);
+      localStorage.setItem(signingKeyStorage(tenantId), JSON.stringify(signingKey));
 
       const shareUrl = await buildCompactShareableFormUrl(location.origin, location.pathname, issuedManifest);
       (document.getElementById('setup-share-url') as HTMLInputElement).value = shareUrl;
@@ -506,7 +531,7 @@ async function main(): Promise<void> {
         qrEl.textContent = 'URL が長いため QR 化できませんでした（URL コピーまたはマニフェスト JSON をご利用ください）。';
       }
       document.getElementById('setup-output')!.classList.remove('hidden');
-      statusEl.textContent = `登録完了: "${tenantId}"（Inbox は閲覧トークンで保護されました）。下の受付鍵・トークン JSON を保存してください。`;
+      statusEl.textContent = `発行完了: ${tenantLabel || 'テナント'}（ID: ${tenantId}、署名方式: ${signingKey.alg}）。Inbox はこのテナントの署名鍵でのみ閲覧できます。下の受付鍵 JSON（復号鍵・署名鍵）を必ず保存してください。`;
     } catch (error) {
       statusEl.textContent = `生成エラー: ${error instanceof Error ? error.message : String(error)}`;
     }

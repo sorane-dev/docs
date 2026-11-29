@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { BodyTooLargeError, readJsonObject } from './request-body.js';
+import {
+  KEY_TENANT_RE,
+  MAX_CLOCK_SKEW_SECONDS,
+  SPOT_AUTH_HEADERS,
+  verifySpotRequestSignature,
+} from '../www/spot/relay-auth.js';
 // Generic, schema-less, multi-tenant zero-knowledge relay for Spot encrypted form envelopes.
+//
+// Inbox reads are authenticated by a signature from the tenant's signing key
+// (tenant_id = k1.<hash of the public key>, see www/spot/relay-auth.ts).
+// SPOT_RELAY_READ_TOKEN is an operator override, and per-tenant read tokens
+// registered before the signature scheme keep working for legacy tenants
+// until SPOT_RELAY_LEGACY_TOKEN_SUNSET.
 
 export interface SpotRelayItemInput {
   envelope_id: string;
@@ -21,11 +33,25 @@ export interface SpotRelayStore {
   list(tenantId: string, since: number): Promise<SpotRelayStoredItem[]>;
   registerTenant(tenantId: string, readTokenHash: string, now: number): Promise<'created' | 'conflict'>;
   getReadTokenHash(tenantId: string): Promise<string | null>;
+  /**
+   * Records a signature nonce. Returns false when the nonce was already seen
+   * (and has not expired), i.e. the request is a replay.
+   */
+  consumeNonce(tenantId: string, nonce: string, expiresAt: number, now: number): Promise<boolean>;
 }
 
 export interface SpotRelayEnv {
+  /** Operator/admin override bearer token; reads any tenant's inbox. */
   SPOT_RELAY_READ_TOKEN?: string;
+  /**
+   * ISO-8601 date/time after which per-tenant legacy read tokens (registered
+   * via POST /tenants before signature auth) are rejected. Unset = still accepted.
+   */
+  SPOT_RELAY_LEGACY_TOKEN_SUNSET?: string;
 }
+
+/** Nonces are remembered for twice the allowed skew so a replay can never outlive them. */
+export const NONCE_TTL_MS = 2 * MAX_CLOCK_SKEW_SECONDS * 1000;
 
 const TENANT_OR_FORM_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
@@ -35,7 +61,11 @@ const MAX_ENVELOPE_CHARS = 16_384;
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-allow-headers': 'content-type, authorization',
+  'access-control-allow-headers': [
+    'content-type',
+    'authorization',
+    ...Object.values(SPOT_AUTH_HEADERS),
+  ].join(', '),
   'cache-control': 'no-store',
 };
 
@@ -55,6 +85,14 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function legacyTokensAllowed(env: SpotRelayEnv, now: number): boolean {
+  const sunset = env.SPOT_RELAY_LEGACY_TOKEN_SUNSET;
+  if (!sunset) return true;
+  const at = Date.parse(sunset);
+  // A malformed value fails closed.
+  return Number.isFinite(at) && now < at;
+}
+
 function timingSafeEqualHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -67,6 +105,7 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 export function createMemoryRelayStore(): SpotRelayStore {
   const byTenant = new Map<string, Map<string, SpotRelayStoredItem>>();
   const tenantHashes = new Map<string, string>();
+  const nonces = new Map<string, number>();
   return {
     async putBatch(tenantId, items, now) {
       let bucket = byTenant.get(tenantId);
@@ -105,6 +144,15 @@ export function createMemoryRelayStore(): SpotRelayStore {
     async getReadTokenHash(tenantId) {
       return tenantHashes.get(tenantId) ?? null;
     },
+    async consumeNonce(tenantId, nonce, expiresAt, now) {
+      for (const [key, exp] of nonces) {
+        if (exp <= now) nonces.delete(key);
+      }
+      const key = `${tenantId}\n${nonce}`;
+      if (nonces.has(key)) return false;
+      nonces.set(key, expiresAt);
+      return true;
+    },
   };
 }
 
@@ -132,20 +180,13 @@ export async function dispatchSpotRelay(
     if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
     if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
 
-    const tenantId = typeof body.tenant_id === 'string' ? body.tenant_id : '';
-    const readTokenHash = typeof body.read_token_hash === 'string' ? body.read_token_hash.toLowerCase() : '';
-    if (!TENANT_OR_FORM_RE.test(tenantId)) {
-      return jsonResponse({ error: 'invalid_tenant_id' }, 400);
-    }
-    if (!HEX_SHA256_RE.test(readTokenHash)) {
-      return jsonResponse({ error: 'invalid_read_token_hash' }, 400);
-    }
-
-    const outcome = await store.registerTenant(tenantId, readTokenHash, Date.now());
-    if (outcome === 'conflict') {
-      return jsonResponse({ error: 'tenant_already_registered' }, 409);
-    }
-    return jsonResponse({ ok: true, tenant_id: tenantId }, 201);
+    // Registering a tenant name + read token let anyone claim an unregistered
+    // tenant first. Tenants are now identified by their signing public key
+    // (k1.<hash>), which needs no registration and cannot be squatted.
+    return jsonResponse({
+      error: 'tenant_registration_retired',
+      detail: 'Use a signing key; tenant_id = k1.<base64url(SHA-256(domain || alg || public_key))>.',
+    }, 410);
   }
 
   if (url.pathname === '/api/relay/v1/submit' && request.method === 'POST') {
@@ -193,22 +234,45 @@ export async function dispatchSpotRelay(
       return jsonResponse({ error: 'invalid_tenant_id' }, 400);
     }
 
-    const tenantHash = await store.getReadTokenHash(tenantId);
     const auth = request.headers.get('authorization') ?? '';
     const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    const now = Date.now();
 
-    if (tenantHash) {
-      if (!bearer) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+    let authorized = false;
+    if (request.headers.has(SPOT_AUTH_HEADERS.signature)) {
+      // Signature auth: only possible for key-derived tenants.
+      if (!KEY_TENANT_RE.test(tenantId)) {
+        return jsonResponse({ error: 'unauthorized', reason: 'tenant_not_key_derived' }, 401);
       }
+      const check = await verifySpotRequestSignature(
+        request.headers,
+        tenantId,
+        request.method,
+        url.pathname + url.search,
+        null,
+        now,
+      );
+      if (!check.ok) {
+        return jsonResponse({ error: 'unauthorized', reason: check.error }, 401);
+      }
+      if (!(await store.consumeNonce(tenantId, check.nonce!, now + NONCE_TTL_MS, now))) {
+        return jsonResponse({ error: 'unauthorized', reason: 'replayed_nonce' }, 401);
+      }
+      authorized = true;
+    } else if (bearer) {
       const suppliedHash = await sha256Hex(bearer);
-      if (!timingSafeEqualHex(suppliedHash, tenantHash)) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+      if (env.SPOT_RELAY_READ_TOKEN) {
+        const adminHash = await sha256Hex(env.SPOT_RELAY_READ_TOKEN);
+        if (timingSafeEqualHex(suppliedHash, adminHash)) authorized = true;
       }
-    } else if (env.SPOT_RELAY_READ_TOKEN) {
-      if (bearer !== env.SPOT_RELAY_READ_TOKEN) {
-        return jsonResponse({ error: 'unauthorized' }, 401);
+      if (!authorized && !KEY_TENANT_RE.test(tenantId) && legacyTokensAllowed(env, now)) {
+        // Legacy per-tenant read token registered before signature auth.
+        const tenantHash = await store.getReadTokenHash(tenantId);
+        if (tenantHash && timingSafeEqualHex(suppliedHash, tenantHash)) authorized = true;
       }
+    }
+    if (!authorized) {
+      return jsonResponse({ error: 'unauthorized' }, 401);
     }
 
     const sinceParam = Number(url.searchParams.get('since') ?? '0');
