@@ -720,3 +720,70 @@ export async function decryptBlobBytes(
   return plainBytes;
 }
 
+export interface EmbeddedVerifiableCredential {
+  format: 'sd-jwt' | 'mdoc' | 'jwt_vc';
+  credential: string;
+  issuer_did?: string;
+}
+
+export interface DeliveryDocumentPayload {
+  markdown?: string;
+  blob_ref?: DeliveryBlobRef;
+  verifiable_credentials?: EmbeddedVerifiableCredential[];
+}
+
+export async function verifyEmbeddedSdJwtHolderBinding(
+  sdJwtCompact: string,
+  expectedSenderDid: string,
+  issuerPublicJwk?: P256Jwk,
+): Promise<{
+  claims: Record<string, unknown>;
+  holderDid: string | null;
+  issuerVerified: boolean;
+}> {
+  const issuerJwt = sdJwtCompact.split('~')[0];
+  const parts = issuerJwt.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Malformed SD-JWT compact string');
+  }
+  const [headerPart, payloadPart, sigPart] = parts;
+  const header = JSON.parse(new TextDecoder().decode(base64UrlDecode(headerPart))) as { alg?: string };
+  const claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(payloadPart))) as Record<string, unknown>;
+
+  let issuerVerified = false;
+  if (issuerPublicJwk) {
+    if (header.alg !== 'ES256') {
+      throw new Error(`Unsupported SD-JWT alg: ${String(header.alg)}`);
+    }
+    const key = await crypto.subtle.importKey(
+      'jwk',
+      canonicalPublicP256Jwk(issuerPublicJwk),
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    const ok = await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      toArrayBuffer(base64UrlDecode(sigPart)),
+      toArrayBuffer(new TextEncoder().encode(`${headerPart}.${payloadPart}`)),
+    );
+    if (!ok) {
+      throw new Error('SD-JWT issuer signature verification failed');
+    }
+    issuerVerified = true;
+  }
+
+  let holderDid: string | null = null;
+  const cnf = claims.cnf as { jwk?: P256Jwk } | undefined;
+  if (cnf?.jwk) {
+    holderDid = didJwkFromPublicJwk(cnf.jwk);
+    if (holderDid !== expectedSenderDid) {
+      throw new Error(`VC holder-binding mismatch: credential bound to ${holderDid}, COSE sender is ${expectedSenderDid}`);
+    }
+  }
+
+  return { claims, holderDid, issuerVerified };
+}
+
+

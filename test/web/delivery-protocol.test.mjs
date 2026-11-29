@@ -13,8 +13,10 @@ import {
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  verifyEmbeddedSdJwtHolderBinding,
   verifySignedManifest,
 } from '../../www/spot/delivery-envelope.js';
+import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
 import {
   buildChallengeHeaders,
   collectInboxFromRelays,
@@ -890,6 +892,98 @@ test('Ad-hoc Dead Drops (github-drop, gitlab-drop, googledrive-drop) sustain del
   });
   assert.equal(opened.payload.body, '災害時迂回配送テスト');
 });
+
+test('Phase 3B: Delivery bridge embeds SD-JWT VC, verifies holder-binding, and saves decrypted doc to Google Drive Vault', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const relayFetch = async (url, init) => dispatchDeliveryRelay(new Request(url, init), store);
+
+  const issuer = await generateSigningKeyPair();
+  const sender = await generateSigningKeyPair();
+  const thief = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#p3b-enc');
+
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://docs.sorane.dev/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  const keyHash = await keyHashFromDid(recipient.did);
+  await dispatchDeliveryRelay(
+    new Request(`https://docs.sorane.dev/api/delivery/v1/manifests/${keyHash}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(manifest),
+    }),
+    store,
+  );
+
+  // Issue ES256 SD-JWT VC bound to sender.publicJwk (cnf.jwk)
+  const signSdJwt = async (claims) => {
+    const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'ES256', typ: 'vc+sd-jwt' })));
+    const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const privKey = await crypto.subtle.importKey('jwk', issuer.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${base64UrlEncode(sig)}~`;
+  };
+  const senderVc = await signSdJwt({
+    iss: issuer.did,
+    sub: sender.did,
+    vct: 'urn:sorane:identity:resident',
+    cnf: { jwk: sender.publicJwk },
+  });
+
+  const savedToDrive = [];
+  const mockGoogleVault = {
+    async saveFile(file) {
+      savedToDrive.push(file);
+      return { id: 'drive-file-99', name: file.name };
+    },
+  };
+
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://docs.sorane.dev/api/delivery/v1',
+    googleVault: mockGoogleVault,
+    fetchImpl: relayFetch,
+  });
+
+  const md = `---\ntitle: 罹災証明申請\nrecipient_did: "${recipient.did}"\n---\n申請本文`;
+  const sendRes = await bridge.sendVaultDocument({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientDidOrSubject: recipient.did,
+    docId: 'risai-001',
+    markdownText: md,
+    verifiableCredentials: [{ format: 'sd-jwt', credential: senderVc, issuer_did: issuer.did }],
+  });
+  assert.equal(sendRes.succeeded.length, 1);
+
+  const recvRes = await bridge.receiveToVault({
+    relays: manifest.relays,
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    encPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recipient.did,
+    issuerPublicJwks: { [issuer.did]: issuer.publicJwk },
+    saveToGoogleDrive: true,
+  });
+  assert.equal(recvRes.received.length, 1);
+  assert.equal(recvRes.received[0].verifiedVcs.length, 1);
+  assert.equal(recvRes.received[0].verifiedVcs[0].issuerVerified, true);
+  assert.equal(recvRes.received[0].verifiedVcs[0].holderDid, sender.did);
+  assert.equal(savedToDrive.length, 1);
+  assert.equal(savedToDrive[0].name, 'risai-001.md');
+  assert.equal(savedToDrive[0].content, md);
+
+  // Stolen VC (bound to sender, sent inside thief's COSE envelope) must fail holder-binding check
+  await assert.rejects(
+    () => verifyEmbeddedSdJwtHolderBinding(senderVc, thief.did, issuer.publicJwk),
+    /holder-binding mismatch/i,
+  );
+});
+
 
 
 
