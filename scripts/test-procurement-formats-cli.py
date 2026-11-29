@@ -200,7 +200,131 @@ def main() -> int:
         jsd_text = md_jsd.read_text(encoding="utf-8")
         assert "予算表" in jsd_text and "令和8年度予算" in jsd_text and "`B1`" in jsd_text
 
-    print("All P0-P3 procurement format CLI regression checks passed (7/7).")
+        # 8. e-Tax XML (.xtx) -> md
+        etax = td / "tax.xtx"
+        etax.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<DATA xmlns="http://xml.e-tax.nta.go.jp/XSD/hojin">'
+            "<IT><NOZEISHA_NM>テスト株式会社</NOZEISHA_NM></IT>"
+            "<HOZ600 VR=\"9.0\"><HOJIN_ZEI>100000</HOJIN_ZEI></HOZ600></DATA>\n",
+            encoding="utf-8",
+        )
+        md_etax = run_cli(binary, etax, "md", out).read_text(encoding="utf-8")
+        assert "納税者氏名・名称" in md_etax and "法人税額" in md_etax
+
+        # 9. CityGML / PLATEAU (.gml) -> svg + md
+        gml = td / "plateau.gml"
+        gml.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<core:CityModel xmlns:core="http://www.opengis.net/citygml/2.0" xmlns:bldg="http://www.opengis.net/citygml/building/2.0" xmlns:gml="http://www.opengis.net/gml">'
+            "<core:cityObjectMember><bldg:Building gml:id=\"b1\"><gml:name>庁舎</gml:name><bldg:measuredHeight>42.0</bldg:measuredHeight>"
+            "<bldg:lod0FootPrint><gml:Polygon><gml:exterior><gml:LinearRing><gml:posList>"
+            "35.681 139.751 0 35.681 139.752 0 35.682 139.752 0 35.681 139.751 0"
+            "</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon></bldg:lod0FootPrint></bldg:Building></core:cityObjectMember></core:CityModel>\n",
+            encoding="utf-8",
+        )
+        svg_gml = run_cli(binary, gml, "svg", out).read_text(encoding="utf-8")
+        assert "<polygon" in svg_gml and "擬似 3D" in svg_gml
+        assert "庁舎" in run_cli(binary, gml, "md", out).read_text(encoding="utf-8")
+
+        # 10. BIM/CIM IFC (.ifc) -> svg + md
+        ifc = td / "model.ifc"
+        ifc.write_text(
+            "ISO-10303-21;\nHEADER;\nFILE_SCHEMA(('IFC4'));\nENDSEC;\nDATA;\n"
+            "#1=IFCPROJECT('01',$,'庁舎BIM',$,$,$,$,$,$);\n"
+            "#2=IFCBUILDINGSTOREY('02',$,'1F',$,$,$,$,$,$,0.0);\n"
+            "#3=IFCCARTESIANPOINT((0.0,0.0,0.0));\n#4=IFCAXIS2PLACEMENT3D(#3,$,$);\n#5=IFCLOCALPLACEMENT($,#4);\n"
+            "#6=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,8.0,0.3);\n#7=IFCEXTRUDEDAREASOLID(#6,$,$,3.0);\n"
+            "#8=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#7));\n#9=IFCPRODUCTDEFINITIONSHAPE($,$,(#8));\n"
+            "#10=IFCWALL('03',$,'Wall-A',$,$,#5,#9,$);\n#11=IFCRELCONTAINEDINSPATIALSTRUCTURE('04',$,$,$,(#10),#2);\n"
+            "ENDSEC;\nEND-ISO-10303-21;\n",
+            encoding="utf-8",
+        )
+        svg_ifc = run_cli(binary, ifc, "svg", out).read_text(encoding="utf-8")
+        assert "階別平面図: 1F" in svg_ifc and "アイソメトリック" in svg_ifc
+        assert "庁舎BIM" in run_cli(binary, ifc, "md", out).read_text(encoding="utf-8")
+
+        # 11. Adobe InDesign IDML (.idml) -> svg + md + pptx
+        idml = td / "koho.idml"
+        with zipfile.ZipFile(idml, "w") as zf:
+            zf.writestr("mimetype", "application/vnd.adobe.indesign-idml-package")
+            zf.writestr(
+                "designmap.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="19.0" Name="koho.indd" StoryList="u1"><idPkg:Spread src="Spreads/Spread_u2.xml"/><idPkg:Story src="Stories/Story_u1.xml"/></Document>',
+            )
+            zf.writestr(
+                "Spreads/Spread_u2.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Spread Self="u2"><Page Self="p1" GeometricBounds="0 0 842 595" ItemTransform="1 0 0 1 0 0"/><TextFrame Self="tf1" ParentStory="u1" GeometricBounds="40 40 160 400" ItemTransform="1 0 0 1 0 0"/></Spread></idPkg:Spread>',
+            )
+            zf.writestr(
+                "Stories/Story_u1.xml",
+                '<?xml version="1.0" encoding="UTF-8"?><idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Story Self="u1"><ParagraphStyleRange><CharacterStyleRange><Content>広報テスト</Content></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>',
+            )
+        assert "広報テスト" in run_cli(binary, idml, "svg", out).read_text(encoding="utf-8")
+        assert "広報テスト" in run_cli(binary, idml, "md", out).read_text(encoding="utf-8")
+        pptx_idml = out / "koho.pptx"
+        subprocess.run([str(binary), str(idml), "--export", "pptx", "--out-dir", str(out)], check=True, capture_output=True)
+        assert pptx_idml.exists() and pptx_idml.read_bytes()[:4] == b"PK\x03\x04"
+
+        # 12. Microsoft Project MSPDI XML -> svg + md + xlsx
+        proj = td / "schedule.xml"
+        proj.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?><Project xmlns="http://schemas.microsoft.com/project">'
+            "<Title>改修工程</Title><Tasks><Task><UID>1</UID><ID>1</ID><Name>基本設計</Name>"
+            "<Start>2026-04-01T08:00:00</Start><Finish>2026-04-20T17:00:00</Finish><PercentComplete>75</PercentComplete></Task></Tasks></Project>",
+            encoding="utf-8",
+        )
+        assert "[Gantt] 改修工程" in run_cli(binary, proj, "svg", out).read_text(encoding="utf-8")
+        assert "改修工程" in run_cli(binary, proj, "md", out).read_text(encoding="utf-8")
+        xlsx_proj = out / "schedule.xlsx"
+        subprocess.run([str(binary), str(proj), "--export", "xlsx", "--out-dir", str(out)], check=True, capture_output=True)
+        assert xlsx_proj.exists() and xlsx_proj.read_bytes()[:4] == b"PK\x03\x04"
+
+        # 13. Microsoft InfoPath Form XML -> svg + md
+        ip = td / "form.xml"
+        ip.write_text(
+            '<?xml version="1.0" encoding="UTF-8"?><?mso-infoPathSolution solutionVersion="1.0" name="申請書"?><myFields><applicant>職員A</applicant></myFields>',
+            encoding="utf-8",
+        )
+        assert "[InfoPath Form]" in run_cli(binary, ip, "svg", out).read_text(encoding="utf-8")
+        assert "職員A" in run_cli(binary, ip, "md", out).read_text(encoding="utf-8")
+
+        # 14. Legacy Visio (.vsd CFB) -> svg + md
+        vsd = td / "net.vsd"
+        vsd_stream = b"Visio (TM) Drawing\r\n\x00\x00\x00\x00\x00\x00\x0b\x00" + "ルータA\x00L2SW\x00".encode("utf-16le")
+        vsd.write_bytes(build_minimal_cfb([("VisioDocument", vsd_stream)]))
+        assert "[Visio VSD]" in run_cli(binary, vsd, "svg", out).read_text(encoding="utf-8")
+        assert "ルータA" in run_cli(binary, vsd, "md", out).read_text(encoding="utf-8")
+
+        # 15. Microsoft OneNote (.one) -> svg + md
+        one = td / "notes.one"
+        one_guid = bytes([0xE4, 0x52, 0x5C, 0x7B, 0x8C, 0xD8, 0xA7, 0x4D, 0xAE, 0xB1, 0x53, 0x78, 0xD0, 0x29, 0x96, 0xD3])
+        one.write_bytes(one_guid + b"\x00" * (1024 - 16) + "議事録テスト\r議題1\r".encode("utf-16le"))
+        assert "[OneNote]" in run_cli(binary, one, "svg", out).read_text(encoding="utf-8")
+        assert "議事録テスト" in run_cli(binary, one, "md", out).read_text(encoding="utf-8")
+
+        # 16. Shapefile + sibling DBF & KML -> svg + md
+        shp = bytearray(128)
+        struct.pack_into(">I", shp, 0, 9994)
+        struct.pack_into("<I", shp, 28, 1000)
+        struct.pack_into("<I", shp, 32, 1)
+        struct.pack_into(">II", shp, 100, 1, 10)
+        struct.pack_into("<I", shp, 108, 1)
+        struct.pack_into("<dd", shp, 112, 139.75, 35.68)
+        (td / "pts.shp").write_bytes(bytes(shp))
+        dbf = bytearray(76)
+        dbf[0] = 0x03
+        struct.pack_into("<IHH", dbf, 4, 1, 65, 11)
+        dbf[32:36] = b"NAME"
+        dbf[43] = ord("C")
+        dbf[48] = 10
+        dbf[64] = 0x0D
+        dbf[65:76] = b" Tokyo     "
+        (td / "pts.dbf").write_bytes(bytes(dbf))
+        assert "Tokyo" in run_cli(binary, td / "pts.shp", "svg", out).read_text(encoding="utf-8")
+        assert "Tokyo" in run_cli(binary, td / "pts.shp", "md", out).read_text(encoding="utf-8")
+
+    print("All procurement & extended format CLI regression checks passed (16/16).")
     return 0
 
 

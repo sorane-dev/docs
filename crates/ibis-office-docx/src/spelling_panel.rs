@@ -43,46 +43,56 @@ pub(crate) struct Issue {
     pub(crate) rule_suggestions: Vec<String>,
 }
 
-/// Every word not known or grammar issue in the document, in reading order.
+/// Every word not known or grammar/proofread issue in the document, in reading order.
 pub(crate) fn scan(view: &crate::flow_layout::MarkupView, doc: &FlowDocument, ignored: &HashSet<String>) -> Vec<Issue> {
-    let mut found = Vec::new();
-    for (para, chars) in paragraphs(view, doc, SearchScope::All) {
-        if chars.is_empty() {
-            continue;
-        }
-        let text: String = chars.iter().map(|(_, c)| *c).collect();
-        // The text marked 校正しない (`w:noProof`) is not checked.
-        let no_proof: Vec<(usize, usize)> = flow_command::paragraph(doc, para)
-            .map(|p| {
-                let mut at = 0;
-                let mut out = Vec::new();
-                for r in &p.runs {
-                    if r.format.no_proof == Some(true) {
-                        out.push((at, at + r.len()));
+    struct ParaEntry {
+        para: u32,
+        chars: Vec<(usize, char)>,
+        text: String,
+        no_proof: Vec<(usize, usize)>,
+    }
+
+    let entries: Vec<ParaEntry> = paragraphs(view, doc, SearchScope::All)
+        .into_iter()
+        .filter(|(_, chars)| !chars.is_empty())
+        .map(|(para, chars)| {
+            let text: String = chars.iter().map(|(_, c)| *c).collect();
+            let no_proof: Vec<(usize, usize)> = flow_command::paragraph(doc, para)
+                .map(|p| {
+                    let mut at = 0;
+                    let mut out = Vec::new();
+                    for r in &p.runs {
+                        if r.format.no_proof == Some(true) {
+                            out.push((at, at + r.len()));
+                        }
+                        at += r.len();
                     }
-                    at += r.len();
-                }
-                out
-            })
-            .unwrap_or_default();
+                    out
+                })
+                .unwrap_or_default();
+            ParaEntry { para, chars, text, no_proof }
+        })
+        .collect();
 
-        let is_no_proof = |char_idx: usize| -> bool {
-            if char_idx >= chars.len() {
-                return false;
-            }
-            let offset = chars[char_idx].0;
-            no_proof.iter().any(|&(a, b)| (a..b).contains(&offset))
-        };
+    let is_no_proof = |entry: &ParaEntry, char_idx: usize| -> bool {
+        if char_idx >= entry.chars.len() {
+            return false;
+        }
+        let offset = entry.chars[char_idx].0;
+        entry.no_proof.iter().any(|&(a, b)| (a..b).contains(&offset))
+    };
 
+    let mut found = Vec::new();
+    for entry in &entries {
         // 1. スペルチェック (Spelling)
-        for m in crate::spelling::check_by_settings(&text, None) {
-            if m.end == 0 || m.end > chars.len() || ignored.contains(&m.word) || is_no_proof(m.start) {
+        for m in crate::spelling::check_by_settings(&entry.text, None) {
+            if m.end == 0 || m.end > entry.chars.len() || ignored.contains(&m.word) || is_no_proof(entry, m.start) {
                 continue;
             }
             found.push(Issue {
-                para,
-                start: chars[m.start].0,
-                end: chars[m.end - 1].0 + 1,
+                para: entry.para,
+                start: entry.chars[m.start].0,
+                end: entry.chars[m.end - 1].0 + 1,
                 word: m.word,
                 kind: IssueKind::Spelling,
                 rule_suggestions: Vec::new(),
@@ -90,18 +100,17 @@ pub(crate) fn scan(view: &crate::flow_layout::MarkupView, doc: &FlowDocument, ig
         }
 
         // 2. 文法チェック (Grammar)
-        for g in crate::grammar::check_grammar(&text) {
-            if g.end == 0 || g.end > chars.len() || ignored.contains(&g.text) || is_no_proof(g.start) {
+        for g in crate::grammar::check_grammar(&entry.text) {
+            if g.end == 0 || g.end > entry.chars.len() || ignored.contains(&g.text) || is_no_proof(entry, g.start) {
                 continue;
             }
-            let para_start = chars[g.start].0;
-            let para_end = chars[g.end - 1].0 + 1;
-            // スペルミスと重複していればスペル側を優先
-            if found.iter().any(|i| i.para == para && i.start == para_start && i.end == para_end) {
+            let para_start = entry.chars[g.start].0;
+            let para_end = entry.chars[g.end - 1].0 + 1;
+            if found.iter().any(|i| i.para == entry.para && i.start == para_start && i.end == para_end) {
                 continue;
             }
             found.push(Issue {
-                para,
+                para: entry.para,
                 start: para_start,
                 end: para_end,
                 word: g.text,
@@ -110,6 +119,35 @@ pub(crate) fn scan(view: &crate::flow_layout::MarkupView, doc: &FlowDocument, ig
             });
         }
     }
+
+    // 3. 日本語文章校正・表記ゆれ (Phase 2 doc_proofread)
+    let block_texts: Vec<&str> = entries.iter().map(|e| e.text.as_str()).collect();
+    let proofread = ibis_doc_model::doc_proofread::proofread_blocks(
+        &block_texts,
+        &ibis_doc_model::doc_proofread::ProofreadOptions::default(),
+    );
+    for f in proofread.findings {
+        let Some(entry) = entries.get(f.block_index) else {
+            continue;
+        };
+        if f.end == 0 || f.end > entry.chars.len() || ignored.contains(&f.matched) || is_no_proof(entry, f.start) {
+            continue;
+        }
+        let para_start = entry.chars[f.start].0;
+        let para_end = entry.chars[f.end - 1].0 + 1;
+        if found.iter().any(|i| i.para == entry.para && i.start == para_start && i.end == para_end) {
+            continue;
+        }
+        found.push(Issue {
+            para: entry.para,
+            start: para_start,
+            end: para_end,
+            word: f.matched,
+            kind: IssueKind::Grammar,
+            rule_suggestions: f.suggestion.into_iter().collect(),
+        });
+    }
+
     found.sort_by_key(|i| (i.para, i.start));
     found
 }

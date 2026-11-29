@@ -25,6 +25,7 @@ pub mod connector;
 pub mod cover;
 pub mod data_cleanse;
 pub mod date_field;
+pub mod doc_proofread;
 pub mod japanese_date_review;
 pub mod eq_field;
 pub mod field_format;

@@ -193,6 +193,83 @@ pub fn extract(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     }
 }
 
+pub(crate) fn append_entry_previews(md: &mut String, entries: &[ArchiveEntry]) {
+    use base64::Engine as _;
+
+    const MAX_IMAGE_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
+    const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
+    const MAX_IMAGE_PREVIEWS: usize = 6;
+    const MAX_TEXT_PREVIEWS: usize = 4;
+    const MAX_TEXT_CHARS: usize = 1500;
+
+    let mut image_count = 0usize;
+    let mut text_count = 0usize;
+
+    for entry in entries {
+        let lower = entry.path.to_ascii_lowercase();
+        let image_mime = if lower.ends_with(".png") {
+            Some("image/png")
+        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            Some("image/jpeg")
+        } else if lower.ends_with(".gif") {
+            Some("image/gif")
+        } else if lower.ends_with(".webp") {
+            Some("image/webp")
+        } else if lower.ends_with(".svg") {
+            Some("image/svg+xml")
+        } else {
+            None
+        };
+
+        if let Some(mime) = image_mime {
+            if image_count < MAX_IMAGE_PREVIEWS && !entry.bytes.is_empty() && entry.bytes.len() <= MAX_IMAGE_PREVIEW_BYTES {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&entry.bytes);
+                md.push_str(&format!(
+                    "\n### Preview: `{}`\n\n![{}](data:{};base64,{})\n",
+                    entry.path,
+                    entry.path,
+                    mime,
+                    encoded
+                ));
+                image_count += 1;
+            }
+            continue;
+        }
+
+        let is_text_like = lower.ends_with(".txt")
+            || lower.ends_with(".md")
+            || lower.ends_with(".csv")
+            || lower.ends_with(".tsv")
+            || lower.ends_with(".json")
+            || lower.ends_with(".xml")
+            || lower.ends_with(".ics")
+            || lower.ends_with(".vcf")
+            || lower.ends_with(".log")
+            || lower.ends_with(".ini")
+            || lower.ends_with(".yaml")
+            || lower.ends_with(".yml");
+
+        if is_text_like && text_count < MAX_TEXT_PREVIEWS && !entry.bytes.is_empty() && entry.bytes.len() <= MAX_TEXT_PREVIEW_BYTES {
+            let text = String::from_utf8_lossy(&entry.bytes);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let mut preview: String = trimmed.chars().take(MAX_TEXT_CHARS).collect();
+                if trimmed.chars().count() > MAX_TEXT_CHARS {
+                    preview.push_str("\n... (truncated)");
+                }
+                let lang = lower.rsplit('.').next().unwrap_or("");
+                md.push_str(&format!(
+                    "\n### Content: `{}`\n\n```{}\n{}\n```\n",
+                    entry.path,
+                    lang,
+                    preview
+                ));
+                text_count += 1;
+            }
+        }
+    }
+}
+
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     let kind = if is_lzh(data) {
         "LZH"
@@ -215,6 +292,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
             entry.bytes.len()
         ));
     }
+    append_entry_previews(&mut md, &entries);
     Ok(md)
 }
 
@@ -248,13 +326,17 @@ mod tests {
     fn extracts_zip_and_renders_markdown() {
         let mut w = ibis_ooxml::zip::Writer::new();
         w.add("docs/hello.txt", ibis_ooxml::zip::EntryMeta::default(), b"hello").unwrap();
+        w.add("img/icon.svg", ibis_ooxml::zip::EntryMeta::default(), b"<svg/>").unwrap();
         let bytes = w.finish().unwrap();
         let entries = extract(&bytes).unwrap();
-        assert_eq!(entries.len(), 1);
+        assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].path, "docs/hello.txt");
         assert_eq!(entries[0].bytes, b"hello");
         let md = to_markdown(&bytes).unwrap();
         assert!(md.contains("docs/hello.txt"));
+        assert!(md.contains("### Content: `docs/hello.txt`"));
+        assert!(md.contains("hello"));
+        assert!(md.contains("data:image/svg+xml;base64,PHN2Zy8+"));
     }
 
     #[test]

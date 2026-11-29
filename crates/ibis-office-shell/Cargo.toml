@@ -35,6 +35,8 @@ serde_json = "1"
 moxcms = "0.8"
 # The glyphs of a font embedded in a pasted PDF (pdf_picture.rs). Already in the tree (MIT OR Apache-2.0).
 ttf-parser = "0.25"
+# Offline/Wasm English spell checking (Apache-2.0).
+harper-core = { version = "3.2", default-features = false }
 
 # The same declarations as ibis-office-app's (the app's `export` feature turns this one's on): the headless renderer
 # (headless.rs), the pictures put on and read from the clipboard (native_shape_clipboard.rs, svg_pdf.rs, svg_emf.rs,

@@ -100,6 +100,9 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
         md.push_str(parsed.body.trim());
         md.push('\n');
     }
+    if !parsed.attachments.is_empty() {
+        crate::archive::append_entry_previews(&mut md, &parsed.attachments);
+    }
     Ok(md)
 }
 
@@ -476,5 +479,8 @@ mod tests {
         assert_eq!(parsed.attachments.len(), 1);
         assert_eq!(parsed.attachments[0].path, "data.csv");
         assert_eq!(parsed.attachments[0].bytes, b"a,b,c\n");
+        let md = to_markdown(eml.as_bytes()).unwrap();
+        assert!(md.contains("### Content: `data.csv`"));
+        assert!(md.contains("a,b,c"));
     }
 }

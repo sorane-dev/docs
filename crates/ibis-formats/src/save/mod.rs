@@ -206,6 +206,11 @@ pub fn open_progressive_with_options(
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
+    if crate::iwork::is_iwork(&data) {
+        let opened = crate::iwork::open_iwork(&data)?;
+        crate::progress::fraction(1.0);
+        return Ok((opened, None));
+    }
     if crate::is_jtd(&data) {
         return Err(Error::new(crate::JTD_MESSAGE));
     }
@@ -344,6 +349,16 @@ pub fn open_progressive_with_options(
             (
                 Some(crate::onenote::to_markdown(&data)?),
                 crate::onenote::to_svg(&data).ok(),
+            )
+        } else if crate::model3d::is_model3d(&data) {
+            (
+                Some(crate::model3d::to_markdown(&data)?),
+                crate::model3d::to_svg(&data).ok(),
+            )
+        } else if crate::pim::is_pim_or_sig(&data) {
+            (
+                Some(crate::pim::to_markdown(&data)?),
+                crate::pim::to_svg(&data).ok(),
             )
         } else if crate::publisher::is_publisher(&data) {
             (
