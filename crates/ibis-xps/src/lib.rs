@@ -3,6 +3,7 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Native XPS / OpenXPS (ECMA-388) container parser and [`ibis_pdf::scene::PageScene`] builder.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ibis_ooxml::zip::Archive;
@@ -14,6 +15,9 @@ use roxmltree::{Document as XmlDoc, Node};
 
 const PT_PER_XPS_PX: f32 = 72.0 / 96.0;
 const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// The most pages a package may list. A document sequence may name one fixed document many times and a fixed document one
+/// page many times, so a package of a few KB could otherwise list millions of pages.
+const MAX_PAGES: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(String);
@@ -74,6 +78,9 @@ impl XpsContainer {
         let fdseq_dir = parent_dir(&fdseq_path);
 
         let mut pages = Vec::new();
+        // Each fixed document and each page part is read (and parsed) once, however many times it is named.
+        let mut page_sizes: HashMap<String, (Option<f32>, Option<f32>)> = HashMap::new();
+        let mut doc_pages: HashMap<String, Vec<XpsPageRef>> = HashMap::new();
         for doc_ref in fdseq_doc
             .descendants()
             .filter(|n| is_tag(*n, "DocumentReference"))
@@ -82,6 +89,14 @@ impl XpsContainer {
                 continue;
             };
             let fdoc_path = resolve_path(fdseq_dir, src)?;
+            if let Some(cached) = doc_pages.get(&fdoc_path) {
+                if pages.len() + cached.len() > MAX_PAGES {
+                    return Err(Error::new(format!("XPS lists more than {MAX_PAGES} pages")));
+                }
+                pages.extend(cached.iter().cloned());
+                continue;
+            }
+            let mut this_doc = Vec::new();
             let fdoc_xml = read_entry_utf8(&archive, &fdoc_path)?;
             let fdoc_doc =
                 XmlDoc::parse(&fdoc_xml).map_err(|e| Error::new(format!("{fdoc_path}: {e}")))?;
@@ -104,24 +119,36 @@ impl XpsContainer {
                     .and_then(|s| s.parse::<f32>().ok())
                     .unwrap_or(1122.5);
 
-                if let Ok(page_xml) = read_entry_utf8(&archive, &page_path)
-                    && let Ok(page_doc) = XmlDoc::parse(&page_xml)
-                {
-                    let root = page_doc.root_element();
-                    if let Some(w) = root.attribute("Width").and_then(|s| s.parse::<f32>().ok()) {
-                        width_px = w;
+                let (w, h) = *page_sizes.entry(page_path.clone()).or_insert_with(|| {
+                    match read_entry_utf8(&archive, &page_path).ok().as_deref().map(XmlDoc::parse) {
+                        Some(Ok(page_doc)) => {
+                            let root = page_doc.root_element();
+                            (
+                                root.attribute("Width").and_then(|s| s.parse::<f32>().ok()),
+                                root.attribute("Height").and_then(|s| s.parse::<f32>().ok()),
+                            )
+                        }
+                        _ => (None, None),
                     }
-                    if let Some(h) = root.attribute("Height").and_then(|s| s.parse::<f32>().ok()) {
-                        height_px = h;
-                    }
+                });
+                if let Some(w) = w {
+                    width_px = w;
+                }
+                if let Some(h) = h {
+                    height_px = h;
                 }
 
-                pages.push(XpsPageRef {
+                if pages.len() + this_doc.len() >= MAX_PAGES {
+                    return Err(Error::new(format!("XPS lists more than {MAX_PAGES} pages")));
+                }
+                this_doc.push(XpsPageRef {
                     path: page_path,
                     width_px,
                     height_px,
                 });
             }
+            pages.extend(this_doc.iter().cloned());
+            doc_pages.insert(fdoc_path, this_doc);
         }
 
         let signature_count = archive

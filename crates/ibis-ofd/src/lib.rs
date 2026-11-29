@@ -22,6 +22,8 @@ pub use signature::{
 
 const PT_PER_MM: f32 = 72.0 / 25.4;
 const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// The most pages a document may list (a document of a few KB could otherwise name one page part millions of times).
+const MAX_PAGES: usize = 100_000;
 const MAX_DELTA_REPEAT: usize = 10_000;
 
 /// Errors returned when reading or interpreting an OFD package.
@@ -143,6 +145,9 @@ impl OfdContainer {
                     continue;
                 };
                 let path = resolve_path(doc_dir, base_loc)?;
+                if pages.len() >= MAX_PAGES {
+                    return Err(Error::new(format!("OFD lists more than {MAX_PAGES} pages")));
+                }
                 pages.push(OfdPageRef {
                     path,
                     box_mm: default_box_mm,
@@ -151,11 +156,15 @@ impl OfdContainer {
         }
 
         // Resolve per-page Area overrides lazily or upfront; upfront keeps PageInfo accurate.
+        // Each page part is read (and parsed) once, however many pages name it.
+        let mut areas: HashMap<String, Option<[f32; 4]>> = HashMap::new();
         for page in &mut pages {
-            if let Ok(page_xml) = read_entry_utf8(&archive, &page.path)
-                && let Ok(page_doc) = XmlDoc::parse(&page_xml)
-                && let Some(area) = parse_page_area(page_doc.root_element())
-            {
+            let area = *areas.entry(page.path.clone()).or_insert_with(|| {
+                let page_xml = read_entry_utf8(&archive, &page.path).ok()?;
+                let page_doc = XmlDoc::parse(&page_xml).ok()?;
+                parse_page_area(page_doc.root_element())
+            });
+            if let Some(area) = area {
                 page.box_mm = area;
             }
         }
