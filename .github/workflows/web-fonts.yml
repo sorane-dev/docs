@@ -167,7 +167,7 @@ jobs:
           path: ci-wasm/
           if-no-files-found: error
           retention-days: 14
-      - name: Exercise HTML downloads in Chrome
+      - name: Exercise HTML downloads and MDBX in Chrome
         run: |
           export IBIS_CHROME_PATH="$(command -v google-chrome)"
           python3 -m http.server 8794 --bind 127.0.0.1 --directory www > /tmp/ibis-html-www.log 2>&1 &
@@ -177,6 +177,7 @@ jobs:
           npm run test:html-browser
           npm run test:office-html-browser
           npm run test:pwa-offline
+          npm run test:mdbx-browser
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

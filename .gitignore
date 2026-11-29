@@ -26,3 +26,5 @@ __pycache__/
 /worker-configuration.d.ts
 
 /www/font-coverage.js
+
+/www/access-app/generated/

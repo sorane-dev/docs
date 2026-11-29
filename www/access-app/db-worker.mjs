@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import sqlite3InitModule from './generated/index.mjs';
+import { unzipSync, zipSync } from './generated/fflate.mjs';
+
+const SQLITE_PART = 'db/database.sqlite';
+const LIMIT = 32 * 1024 * 1024;
+let sqlite, capi, wasm, storage;
+const ready = Promise.all([
+  sqlite3InitModule(),
+  new Promise((resolve, reject) => {
+    const request = indexedDB.open('sorane-mdbx', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('copies');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }),
+]).then(([module, database]) => {
+  sqlite = module;
+  ({ capi, wasm } = module);
+  storage = database;
+});
+ready.catch(() => {});
+let current;
+
+function snapshot(key, next, expected) {
+  return new Promise((resolve, reject) => {
+    const tx = storage.transaction('copies', next ? 'readwrite' : 'readonly');
+    const copies = tx.objectStore('copies');
+    const request = copies.get(key);
+    let conflict = false;
+    request.onsuccess = () => {
+      if (!next) return;
+      if ((request.result?.revision ?? 0) !== expected) {
+        conflict = true;
+        tx.abort();
+      } else {
+        copies.put(next, key);
+      }
+    };
+    tx.oncomplete = () => resolve(request.result);
+    tx.onabort = () => reject(conflict ? new Error('別のタブで変更されました。再読み込みしてください。') : tx.error);
+  });
+}
+
+function openDatabase(bytes) {
+  if (!bytes?.length || bytes.length > LIMIT) throw new Error('SQLiteのサイズが対応範囲外です。');
+  const db = new sqlite.oo1.DB();
+  try {
+    const pointer = capi.sqlite3_malloc(bytes.length);
+    if (!pointer) throw new Error('SQLite用メモリーを確保できませんでした。');
+    wasm.heap8u().set(bytes, pointer);
+    const flags = capi.SQLITE_DESERIALIZE_FREEONCLOSE | capi.SQLITE_DESERIALIZE_RESIZEABLE;
+    db.checkRc(capi.sqlite3_deserialize(db.pointer, 'main', pointer, bytes.length, bytes.length, flags));
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA journal_mode=MEMORY;');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function jsonPart(parts, name, optional = false) {
+  if (!Object.hasOwn(parts, name) && optional) return null;
+  const bytes = parts[name];
+  if (!bytes || bytes.length > 2 * 1024 * 1024) throw new Error('パッケージの設計情報が対応範囲外です。');
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+}
+
+function packageParts(bytes) {
+  if (bytes.byteLength < 22 || bytes.byteLength > LIMIT) throw new Error('パッケージのサイズが対応範囲外です（上限32 MiB）。');
+  let expanded = 0;
+  const names = new Set();
+  const parts = unzipSync(new Uint8Array(bytes), { filter: ({ name, originalSize, size, compression }) => {
+    expanded += originalSize;
+    if (names.size >= 512 || expanded > LIMIT || names.has(name) ||
+      (compression === 0 && size !== originalSize) ||
+      name.split('/').some(part => !part || part === '.' || part === '..' || part === '__proto__') ||
+      name.includes('\\')) throw new Error('パッケージの構造が対応範囲外です。');
+    names.add(name);
+    return true;
+  } });
+  const manifest = jsonPart(parts, 'db/manifest.json');
+  if (manifest?.format !== 'mdbx' || manifest.version !== 1 || !Object.hasOwn(parts, '[Content_Types].xml') ||
+      !Object.hasOwn(parts, SQLITE_PART)) throw new Error('soraneDocsのMDBX v1を選んでください。');
+  return { parts, manifest, design: jsonPart(parts, 'access/design.json', true) };
+}
+
+const ident = name => '"' + name.replaceAll('"', '""') + '"';
+const looseIdentifier = name => typeof name === 'string' ? name.replace(/^\[([^\]]+)\]$/, '$1').toLowerCase() : '';
+
+function inspect(db, design) {
+  const tables = db.selectObjects("SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name LIMIT 65");
+  if (!tables.length || tables.length > 64) throw new Error('テーブル数が対応範囲外です。');
+  for (const table of tables) {
+    table.columns = db.selectObjects('SELECT * FROM pragma_table_xinfo(?) ORDER BY cid', [table.name]);
+    const primary = table.columns.filter(column => column.pk);
+    table.key = primary.length === 1 ? primary[0].name : null;
+    const binding = Array.isArray(design?.forms) && design.forms.find(form =>
+      form?.object_type === 'Form' && looseIdentifier(form.layout?.record_source) === looseIdentifier(table.name) &&
+      Array.isArray(form.controls));
+    const controls = binding ? binding.controls.filter(control =>
+      ['textbox', 'combobox', 'checkbox'].includes(String(control?.type).toLowerCase()) && control.layout?.visible !== false) : [];
+    table.caption = typeof binding?.layout?.caption === 'string' ? binding.layout.caption : table.name;
+    table.fields = table.columns.filter(column => !column.hidden && !/blob/i.test(column.type) &&
+      !(primary.length === 1 && column.pk && !table.wr && /^integer$/i.test(column.type)))
+      .map(column => ({ ...column, label: column.name }));
+    const order = new Map(controls.map((control, index) => [looseIdentifier(control.layout?.control_source), { control, index }]));
+    for (const field of table.fields) {
+      const bound = order.get(looseIdentifier(field.name))?.control;
+      if (typeof bound?.layout?.caption === 'string' && bound.layout.caption) field.label = bound.layout.caption;
+    }
+    table.fields.sort((a, b) => (order.get(looseIdentifier(a.name))?.index ?? Infinity) - (order.get(looseIdentifier(b.name))?.index ?? Infinity));
+    table.foreign = db.selectObjects('SELECT * FROM pragma_foreign_key_list(?)', [table.name]);
+  }
+  return tables;
+}
+
+async function handle({ op, bytes, table: tableName, search, offset, values, rowKey }) {
+  if (op === 'open') {
+    const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
+    const { parts, manifest, design } = packageParts(bytes);
+    const saved = await snapshot(key);
+    const db = openDatabase(saved?.bytes ?? parts[SQLITE_PART]);
+    try {
+      const tables = inspect(db, design);
+      current?.db.close();
+      current = { key, db, parts, tables, revision: saved?.revision ?? 0 };
+      return { title: typeof manifest.title === 'string' ? manifest.title : null, tables };
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+  if (!current) throw new Error('先にMDBXを開いてください。');
+  const { db, key, tables, parts, revision } = current;
+  if (op === 'export') return zipSync({ ...parts, [SQLITE_PART]: capi.sqlite3_js_db_export(db) });
+  const table = tables.find(entry => entry.name === tableName);
+  if (!table) throw new Error('テーブルが見つかりません。');
+  const target = ident(table.name);
+  if (op === 'list') {
+    const visible = table.columns.filter(column => !column.hidden);
+    const columns = visible.map(column => ident(column.name));
+    const and = search && columns.length ? ' WHERE ' + columns.map(column => `instr(CAST(${column} AS TEXT), ?) > 0`).join(' OR ') : '';
+    const params = and ? columns.map(() => search) : [];
+    const rows = db.selectArrays(`SELECT ${columns.join(',')} FROM ${target}${and} ORDER BY ${table.key ? ident(table.key) : '1'} LIMIT 51 OFFSET ?`, [...params, offset])
+      .map(values => Object.fromEntries(visible.map((column, index) => [column.name, values[index]])));
+    const choices = {};
+    for (const field of table.fields) {
+      const link = table.foreign.find(relation => relation.from === field.name && table.foreign.filter(other => other.id === relation.id).length === 1);
+      const parent = link && tables.find(candidate => looseIdentifier(candidate.name) === looseIdentifier(link.table));
+      const parentKey = parent?.columns.find(column => looseIdentifier(column.name) === looseIdentifier(link.to ?? parent.key));
+      if (!parentKey) continue;
+      const label = parent.columns.find(column => !column.hidden && /text|char|clob/i.test(column.type)) ?? parentKey;
+      const options = db.selectObjects(`SELECT ${ident(parentKey.name)} AS value, ${ident(label.name)} AS label FROM ${ident(parent.name)} ORDER BY 2 LIMIT 501`);
+      if (options.length <= 500) Object.defineProperty(choices, field.name, { value: options, enumerable: true });
+    }
+    return { rows: rows.slice(0, 50), more: rows.length > 50, choices };
+  }
+  if (op !== 'save') throw new Error('未対応の操作です。');
+  const edit = rowKey !== undefined;
+  const fields = table.fields.filter(field => Object.hasOwn(values, field.name) && (!edit || !field.pk));
+  if (!fields.length || (edit && !table.key)) throw new Error('この行には保存できません。');
+  const previous = capi.sqlite3_js_db_export(db);
+  const params = fields.map(field => values[field.name]);
+  db.exec('BEGIN');
+  try {
+    if (edit) {
+      db.exec({ sql: `UPDATE ${target} SET ${fields.map(field => ident(field.name) + '=?').join(',')} WHERE ${ident(table.key)}=?`,
+        bind: [...params, rowKey] });
+      if (db.changes() !== 1) throw new Error('更新する行が見つかりません。');
+    } else {
+      db.exec({ sql: `INSERT INTO ${target} (${fields.map(field => ident(field.name)).join(',')}) VALUES (${fields.map(() => '?').join(',')})`, bind: params });
+    }
+    db.exec('COMMIT');
+    const edited = capi.sqlite3_js_db_export(db);
+    if (edited.length + Object.entries(parts).reduce((sum, [name, data]) => sum + (name === SQLITE_PART ? 0 : data.length), 0) > LIMIT) {
+      throw new Error('編集後のパッケージが32 MiBを超えます。');
+    }
+    await snapshot(key, { revision: revision + 1, bytes: edited }, revision);
+    current.revision++;
+  } catch (error) {
+    db.close();
+    current.db = openDatabase(previous);
+    throw error;
+  }
+}
+
+let queue = Promise.resolve();
+self.onmessage = ({ data }) => {
+  queue = queue.then(async () => {
+    try {
+      await ready;
+      self.postMessage({ id: data.id, value: await handle(data) });
+    }
+    catch (error) { self.postMessage({ id: data.id, error: error.message }); }
+  });
+};
