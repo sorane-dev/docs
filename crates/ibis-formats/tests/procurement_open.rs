@@ -261,3 +261,46 @@ fn roundtrips_converted_ooxml_for_project_idml_pub_vsd() {
     let reopened_vsd = open(vsd_pptx).expect("reopen vsd pptx");
     assert_eq!(Kind::of(&reopened_vsd.presentation), Kind::Presentation);
 }
+
+#[test]
+fn fuzz_mutated_and_random_inputs_never_panic() {
+    let prefixes: &[&[u8]] = &[
+        b"",
+        b"PK\x03\x04",
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
+        b"glTF\x02\x00\x00\x00",
+        b"ISO-10303-21;",
+        b"<?xml version=\"1.0\"?>",
+        b"solid fuzz\n",
+        b"BEGIN:VCALENDAR\r\n",
+        b"BEGIN:VCARD\r\n",
+        b"\x37\x7A\xBC\xAF\x27\x1C",
+        b"\x16\x00-lh5-",
+        b"\x78\x9f\x3e\x22\x00\x00",
+        b"MPX,",
+        b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02",
+    ];
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next_byte = || -> u8 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed & 0xFF) as u8
+    };
+
+    for iter in 0..224 {
+        let prefix = prefixes[iter % prefixes.len()];
+        let extra_len = (iter * 17) % 256;
+        let mut buf = prefix.to_vec();
+        for _ in 0..extra_len {
+            buf.push(next_byte());
+        }
+        let _ = open(buf.clone());
+        let _ = ibis_formats::extract::extract_to_markdown(None, &buf);
+        let _ = ibis_formats::model3d::to_svg(&buf);
+        let _ = ibis_formats::iwork::inspect_iwork(&buf);
+        let _ = ibis_formats::pim::to_markdown(&buf);
+        let _ = ibis_formats::vsd::to_markdown(&buf);
+        let _ = ibis_formats::ms_project::to_markdown(&buf);
+    }
+}
