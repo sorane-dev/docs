@@ -4,7 +4,7 @@ const cacheName = 'sorane-corporate-v1';
 const root = new URL('./datasets/corporate-v1/', import.meta.url);
 const key = new URL('./datasets/corporate-registration', import.meta.url);
 const header = 'X-Corporate-Manifest';
-const types = ['numbers', 'names', 'name_ids'] as const;
+const types = ['numbers', 'names', 'name_ids', 'addresses', 'address_ids'] as const;
 
 type Part = { filename: string; bytes: number; sha256: string };
 type Manifest = {
@@ -12,7 +12,7 @@ type Manifest = {
   format_version: 1;
   snapshot_date: string;
   rows: number;
-  assets: Record<typeof types[number], Part>;
+  assets: Record<'numbers' | 'names' | 'name_ids', Part> & Partial<Record<'addresses' | 'address_ids', Part>>;
 };
 
 function manifestOf(value: Manifest): Manifest {
@@ -21,8 +21,12 @@ function manifestOf(value: Manifest): Manifest {
       !/^\d{4}-\d{2}-\d{2}$/.test(value.snapshot_date)) {
     throw new Error('対応していない法人データセットです');
   }
+  if (Boolean(value.assets?.addresses) !== Boolean(value.assets?.address_ids)) {
+    throw new Error('所在地の配布情報が不完全です');
+  }
   for (const type of types) {
     const asset = value.assets?.[type];
+    if (!asset && (type === 'addresses' || type === 'address_ids')) continue;
     if (!asset || asset.filename !== `${type.replace('_','-')}.zst` ||
         !/^[0-9a-f]{64}$/.test(asset.sha256) || !Number.isSafeInteger(asset.bytes) ||
         asset.bytes <= 0 || asset.bytes > (type === 'numbers' ? 2 : 24) * 1024 * 1024) {
@@ -45,15 +49,22 @@ export async function corporateRegistrationStatus() {
   return response ? cachedManifest(response) : undefined;
 }
 
-export async function loadCorporateRegistration(): Promise<[Uint8Array, Uint8Array, Uint8Array] | undefined> {
+export async function loadCorporateRegistration(): Promise<[
+  Uint8Array, Uint8Array, Uint8Array, Uint8Array, Uint8Array
+] | undefined> {
   const response = await lookup();
   if (!response) return undefined;
   const { assets } = cachedManifest(response);
   const bytes = new Uint8Array(await response.arrayBuffer());
-  const endNumbers = assets.numbers.bytes;
-  const endNames = endNumbers + assets.names.bytes;
-  if (bytes.length !== endNames + assets.name_ids.bytes) throw new Error('法人データセットのサイズが一致しません');
-  return [bytes.subarray(0, endNumbers), bytes.subarray(endNumbers, endNames), bytes.subarray(endNames)];
+  let offset = 0;
+  const take = (type: typeof types[number]) => {
+    const start = offset;
+    offset += assets[type]?.bytes ?? 0;
+    return bytes.subarray(start, offset);
+  };
+  const bundle = [take('numbers'), take('names'), take('name_ids'), take('addresses'), take('address_ids')] as const;
+  if (bytes.length !== offset) throw new Error('法人データセットのサイズが一致しません');
+  return [...bundle];
 }
 
 async function fetchPart(name: string) {
@@ -67,6 +78,7 @@ export async function registerCorporate() {
   const parts: ArrayBuffer[] = [];
   for (const type of types) {
     const asset = manifest.assets[type];
+    if (!asset) continue;
     const buffer = await (await fetchPart(asset.filename)).arrayBuffer();
     if (buffer.byteLength !== asset.bytes) throw new Error('法人データセットのサイズが一致しません');
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));

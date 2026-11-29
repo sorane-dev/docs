@@ -15,10 +15,12 @@ pub(super) struct CorporateSource {
     names: Vec<u8>,
     name_ids: Vec<u8>,
     index: OnceLock<Option<Vec<u64>>>,
-    dictionary: OnceLock<Option<NameDictionary>>,
+    dictionary: OnceLock<Option<TextDictionary>>,
+    addresses: Option<(Vec<u8>, Vec<u8>)>,
+    address_dictionary: OnceLock<Option<TextDictionary>>,
 }
 
-struct NameDictionary {
+struct TextDictionary {
     names: Vec<u8>,
     name_ids: Vec<u8>,
     checkpoints: Vec<(usize, Vec<u8>)>,
@@ -33,11 +35,28 @@ impl ReconcileDatasets {
         names: Vec<u8>,
         name_ids: Vec<u8>,
     ) -> Result<(), &'static str> {
+        self.register_corporate_with_addresses_v1(numbers, names, name_ids, None)
+    }
+
+    /// Register the v1 bundle with its optional address dictionary and rank map.
+    pub fn register_corporate_with_addresses_v1(
+        &mut self,
+        numbers: Vec<u8>,
+        names: Vec<u8>,
+        name_ids: Vec<u8>,
+        addresses: Option<(Vec<u8>, Vec<u8>)>,
+    ) -> Result<(), &'static str> {
         for (asset, limit) in [
             (&numbers, 2 << 20),
             (&names, 24 << 20),
             (&name_ids, 24 << 20),
-        ] {
+        ]
+        .into_iter()
+        .chain(
+            addresses
+                .iter()
+                .flat_map(|(text, ids)| [(text, 24 << 20), (ids, 24 << 20)]),
+        ) {
             if asset.len() > limit || !asset.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
                 return Err("invalid corporate dataset asset");
             }
@@ -48,6 +67,8 @@ impl ReconcileDatasets {
             name_ids,
             index: OnceLock::new(),
             dictionary: OnceLock::new(),
+            addresses,
+            address_dictionary: OnceLock::new(),
         }));
         Ok(())
     }
@@ -57,20 +78,31 @@ impl ReconcileDatasets {
         Some(source.rank(number).is_some_and(|rank| rank.is_ok()))
     }
 
+    pub fn registered_corporate_address(&self, number: &str) -> Option<String> {
+        let source = self.corporate.as_ref()?;
+        let (text, ids) = source.addresses.as_ref()?;
+        let position = source.rank(number)?.ok()?;
+        let dictionary = source
+            .address_dictionary
+            .get_or_init(|| TextDictionary::load(text, ids, source.index.get()?.as_ref()?.len()))
+            .as_ref()?;
+        dictionary.text_at(position)
+    }
+
     pub fn registered_corporate_name(&self, number: &str) -> Option<String> {
         let source = self.corporate.as_ref()?;
         let position = source.rank(number)?.ok()?;
         let dictionary = source
             .dictionary
             .get_or_init(|| {
-                NameDictionary::load(
+                TextDictionary::load(
                     &source.names,
                     &source.name_ids,
                     source.index.get()?.as_ref()?.len(),
                 )
             })
             .as_ref()?;
-        dictionary.name_at(position)
+        dictionary.text_at(position)
     }
 }
 
@@ -99,7 +131,7 @@ impl CorporateSource {
     }
 }
 
-impl NameDictionary {
+impl TextDictionary {
     fn load(names: &[u8], name_ids: &[u8], rows: usize) -> Option<Self> {
         let names = decompress(names, 96 << 20)?;
         let name_ids = decompress(name_ids, rows * 3)?;
@@ -125,7 +157,7 @@ impl NameDictionary {
         })
     }
 
-    fn name_at(&self, position: usize) -> Option<String> {
+    fn text_at(&self, position: usize) -> Option<String> {
         let rows = self.name_ids.len() / 3;
         let id = u32::from_le_bytes([
             *self.name_ids.get(position)?,
@@ -223,8 +255,16 @@ mod tests {
         names.extend_from_slice(name);
         let compress = |bytes: &[u8]| compress_to_vec(bytes, CompressionLevel::Uncompressed);
         let mut registry = ReconcileDatasets::default();
+        let address = "北海道札幌市中央区旭ケ丘３丁目５番１０号".as_bytes();
+        let mut addresses = vec![0, address.len() as u8];
+        addresses.extend_from_slice(address);
         registry
-            .register_corporate_v1(compress(&numbers), compress(&names), compress(&[0; 6]))
+            .register_corporate_with_addresses_v1(
+                compress(&numbers),
+                compress(&names),
+                compress(&[0; 6]),
+                Some((compress(&addresses), compress(&[0; 6]))),
+            )
             .unwrap();
         let presentation = Presentation::new();
         let book = BookView::new(&presentation).with_reconcile_datasets(Arc::new(registry));
@@ -248,6 +288,24 @@ mod tests {
         assert_eq!(
             eval(r#"SORANE.FIELDMATCH(1010001028939,"有限会社北栄","corporate-name")"#),
             CellValue::Number(0.0)
+        );
+        assert_eq!(
+            eval(
+                r#"SORANE.FIELDMATCH(1010001028939,"北海道札幌市中央区旭ケ丘3-5-10","corporate-address")"#
+            ),
+            CellValue::Number(2.0),
+        );
+        assert_eq!(
+            eval(
+                r#"SORANE.FIELDMATCH(1010001028939,"北海道札幌市中央区旭ケ丘3-5-11","corporate-address")"#
+            ),
+            CellValue::Number(0.0),
+        );
+        assert_eq!(
+            eval(
+                r#"SORANE.FIELDMATCH(7010001065919,"北海道札幌市中央区旭ケ丘3-5-10","corporate-address")"#
+            ),
+            CellValue::Error(CellError::NA),
         );
     }
 }

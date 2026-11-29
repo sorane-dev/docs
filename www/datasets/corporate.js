@@ -18,7 +18,7 @@ async function update(task) {
   try {
     const current = await corporateRegistrationStatus();
     const label = current
-      ? `登録済み · ${current.snapshot_date} · ${current.rows.toLocaleString('ja-JP')}件`
+      ? `登録済み · ${current.snapshot_date} · ${current.rows.toLocaleString('ja-JP')}件${current.assets.addresses ? ' · 所在地あり' : ' · 所在地は更新で追加'}`
       : '未登録';
     status.textContent = error ? `${error} · ${label}` : label;
     remove.disabled = !current;

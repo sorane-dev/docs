@@ -68,32 +68,7 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             if mode.eq_ignore_ascii_case("name") {
                 super::name_match::compare(left, right, wildcard, |c| ctx.book.name_variant_cluster(c))
             } else {
-                let left_norm = normalized_address(left, &fixed_addresses[0]);
-                let right_norm = normalized_address(right, &fixed_addresses[1]);
-                left_norm.as_deref().zip(right_norm.as_deref()).and_then(|(left_addr, right_addr)| {
-                    let heuristic = compare_addresses(left_addr, right_addr, wildcard);
-                    if heuristic != Some(0) || left_addr.chars().chain(right_addr.chars()).any(wildcard) {
-                        return heuristic;
-                    }
-                    let pair = ctx.book.reconcile_address(left_addr).zip(ctx.book.reconcile_address(right_addr));
-                    match pair {
-                        Some((left_rec, right_rec))
-                            if left_rec.town_key == right_rec.town_key
-                                && left_rec.residual == right_rec.residual =>
-                        {
-                            Some(1)
-                        }
-                        _ => {
-                            // User-registered ABR/postal files, including 〒 prefix enrichment.
-                            if let (Some(left_raw), Some(right_raw)) = (text_value(left), text_value(right)) {
-                                compare_addresses_external(ctx.book, left_raw, right_raw, wildcard)
-                                    .or(heuristic)
-                            } else {
-                                heuristic
-                            }
-                        }
-                    }
-                })
+                match_addresses(ctx.book, text_value(left).unwrap_or(""), text_value(right).unwrap_or(""), &fixed_addresses, wildcard)
             }
         } else if values.len() > 3 {
             return err(CellError::Value);
@@ -116,6 +91,11 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
                 } else {
                     Some(2)
                 }
+            })
+        } else if mode.eq_ignore_ascii_case("corporate-address") {
+            super::identifier_match::corporate_number(left).zip(text_value(right)).and_then(|(number, supplied)| {
+                let official = ctx.book.registered_corporate_address(&number)?;
+                match_addresses(ctx.book, &official, supplied, &[None, None], is_default_wildcard)
             })
         } else if mode.eq_ignore_ascii_case("corporate-name") {
             corporate_name_match(ctx.book, left, right)
@@ -267,10 +247,30 @@ fn stable_text(value: &Value) -> Option<&str> {
     }
 }
 
-fn normalized_address<'a>(value: &Value, fixed: &'a Option<Option<String>>) -> Option<Cow<'a, str>> {
+fn address_with_fixed<'a>(text: &'a str, fixed: &'a Option<Option<String>>) -> Option<Cow<'a, str>> {
     match fixed {
-        Some(address) => address.as_deref().map(Cow::Borrowed),
-        None => address_key(text_value(value)?).map(Cow::Owned),
+        Some(key) => key.as_deref().map(Cow::Borrowed),
+        None => address_key(text).map(Cow::Owned),
+    }
+}
+
+fn match_addresses(
+    book: &dyn crate::eval::Book,
+    left: &str,
+    right: &str,
+    fixed: &[Option<Option<String>>; 2],
+    wildcard: impl Fn(char) -> bool + Copy,
+) -> Option<u8> {
+    let left_norm = address_with_fixed(left, &fixed[0])?;
+    let right_norm = address_with_fixed(right, &fixed[1])?;
+    let heuristic = compare_addresses(&left_norm, &right_norm, wildcard);
+    if heuristic != Some(0) || left_norm.chars().chain(right_norm.chars()).any(wildcard) {
+        return heuristic;
+    }
+    let pair = book.reconcile_address(&left_norm).zip(book.reconcile_address(&right_norm));
+    match pair {
+        Some((a, b)) if a.town_key == b.town_key && a.residual == b.residual => Some(1),
+        _ => compare_addresses_external(book, left, right, wildcard).or(heuristic),
     }
 }
 

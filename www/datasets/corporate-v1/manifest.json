@@ -18,6 +18,16 @@
       "filename": "name-ids.zst",
       "bytes": 15110990,
       "sha256": "5ef80f3ecf7a23b9e8fc9965eff57831629a20588fb58ae6a9772554373b9a1a"
+    },
+    "addresses": {
+      "filename": "addresses.zst",
+      "bytes": 15794008,
+      "sha256": "fe4360d414ab613164d754df5bda2809e44f7663a0163fb4d004bdb9f981cd47"
+    },
+    "address_ids": {
+      "filename": "address-ids.zst",
+      "bytes": 12086201,
+      "sha256": "2d42e1755ae88eaaec2fb753d11f06ff355534498aa660bfd0ae746f3a35830c"
     }
   },
   "source": {

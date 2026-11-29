@@ -134,6 +134,9 @@ pub trait Book {
     fn corporate_number_is_listed(&self, _number: &str) -> Option<bool> {
         None
     }
+    fn registered_corporate_address(&self, _number: &str) -> Option<String> {
+        None
+    }
     fn registered_corporate_name(&self, _number: &str) -> Option<String> {
         None
     }

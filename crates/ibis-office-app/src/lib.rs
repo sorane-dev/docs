@@ -1897,9 +1897,14 @@ mod web {
     }
 
     #[wasm_bindgen]
-    pub fn set_corporate_dataset(numbers: Vec<u8>, names: Vec<u8>, name_ids: Vec<u8>) -> Result<(), JsValue> {
+    pub fn set_corporate_dataset(numbers: Vec<u8>, names: Vec<u8>, name_ids: Vec<u8>, addresses: Vec<u8>, address_ids: Vec<u8>) -> Result<(), JsValue> {
         ibis_doc_model::reconcile_datasets::update_current(|datasets| {
-            datasets.register_corporate_v1(numbers, names, name_ids)
+            let addresses = if addresses.is_empty() && address_ids.is_empty() {
+                None
+            } else {
+                Some((addresses, address_ids))
+            };
+            datasets.register_corporate_with_addresses_v1(numbers, names, name_ids, addresses)
         }).map_err(JsValue::from_str)
     }
 

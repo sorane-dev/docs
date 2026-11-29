@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Docs v1 corporate number and trade-name dataset from NTA Unicode CSV."""
+"""Build the Docs v1 corporate number, trade-name, and address dataset from NTA Unicode CSV."""
 
 import argparse
 import csv
@@ -18,6 +18,10 @@ def varint(value):
         yield (value & 127) | 128
         value >>= 7
     yield value
+
+
+def escape(text):
+    return text.replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n").encode()
 
 
 def read_records(archive_path):
@@ -39,7 +43,8 @@ def read_records(archive_path):
                     check = 9 - sum(int(d) * (1 + i % 2) for i, d in enumerate(reversed(number[1:]))) % 9
                     if int(number[0]) != check or body in records:
                         raise ValueError("invalid checksum or duplicate corporate number")
-                    records[body] = row[6].replace("\\", "\\\\").replace("\t", "\\t").replace("\r", "\\r").replace("\n", "\\n").encode()
+                    address = row[16] or "".join(row[9:12])
+                    records[body] = (escape(row[6]), escape(address))
     if not records:
         raise ValueError("no public corporate records in archive")
     return records
@@ -55,28 +60,34 @@ def file_info(path):
 
 def build(archive, output, snapshot):
     records = read_records(archive)
-    sorted_names = sorted(set(records.values()))
-    ids = {name: i for i, name in enumerate(sorted_names)}
+    ordered = sorted(records)
     offsets = bytearray()
-    lanes = [bytearray() for _ in range(3)]
     previous = 0
-    for number in sorted(records):
+    for number in ordered:
         offsets.extend(varint(number - previous))
         previous = number
-        for lane, byte in zip(lanes, ids[records[number]].to_bytes(3, "little")):
-            lane.append(byte)
+
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         stage = Path(temp) / "dataset"
         stage.mkdir()
-        names = Path(temp) / "names"
-        previous = b""
-        with names.open("wb") as stream:
-            for name in sorted_names:
-                prefix = next((i for i, pair in enumerate(zip(previous, name)) if pair[0] != pair[1]), min(len(previous), len(name)))
-                stream.write(bytes(varint(prefix)) + bytes(varint(len(name) - prefix)) + name[prefix:])
-                previous = name
-        parts = {"numbers": offsets, "names": names, "name_ids": b"".join(lanes)}
+        parts = {"numbers": offsets}
+        for column, text_key, ids_key in [(0, "names", "name_ids"), (1, "addresses", "address_ids")]:
+            text_path = Path(temp) / text_key
+            texts = sorted({record[column] for record in records.values()})
+            ids = {text: index for index, text in enumerate(texts)}
+            lanes = [bytearray() for _ in range(3)]
+            for number in ordered:
+                for lane, byte in zip(lanes, ids[records[number][column]].to_bytes(3, "little")):
+                    lane.append(byte)
+            previous = b""
+            with text_path.open("wb") as stream:
+                for text in texts:
+                    prefix = next((i for i, pair in enumerate(zip(previous, text)) if pair[0] != pair[1]), min(len(previous), len(text)))
+                    stream.write(bytes(varint(prefix)) + bytes(varint(len(text) - prefix)) + text[prefix:])
+                    previous = text
+            parts[text_key] = text_path
+            parts[ids_key] = b"".join(lanes)
         assets = {}
         for key, value in parts.items():
             args = ["zstd", "-q", "-19", "-T1", "-c"]

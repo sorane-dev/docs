@@ -232,6 +232,10 @@ impl Book for BookView<'_> {
         self.reconciliation.as_ref()?.corporate_number_is_listed(number)
     }
 
+    fn registered_corporate_address(&self, number: &str) -> Option<String> {
+        self.reconciliation.as_ref()?.registered_corporate_address(number)
+    }
+
     fn registered_corporate_name(&self, number: &str) -> Option<String> {
         self.reconciliation.as_ref()?.registered_corporate_name(number)
     }
