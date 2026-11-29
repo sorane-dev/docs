@@ -1,0 +1,479 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Stateless Google OAuth (OIDC + PKCE) + Google Drive soraneDocs Vault + Gemini API proxy.
+// Stores OAuth access_token and id_token inside an AES-256-GCM encrypted HttpOnly cookie
+// so credentials are never exposed to browser JavaScript.
+
+import { base64UrlDecodeBytes, base64UrlEncodeBytes } from '../www/spot/delivery-verify.js';
+import type { FetchLike } from './git-provider.js';
+import {
+  GOOGLE_OIDC_PRESET,
+  buildOidcAuthorizeUrl,
+  verifyOidcIdToken,
+  type OidcJwks,
+} from './oidc-provider.js';
+import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
+
+export interface GoogleVaultEnv {
+  GOOGLE_OAUTH_CLIENT_ID?: string;
+  GOOGLE_OAUTH_CLIENT_SECRET?: string;
+  GOOGLE_SESSION_SECRET?: string;
+  GITHUB_SESSION_SECRET?: string;
+}
+
+export interface GoogleSessionPayload {
+  accessToken: string;
+  idToken?: string;
+  email: string;
+  displayName: string;
+  orgDomain?: string;
+  vaultFolderId: string | null;
+  iat: number;
+  exp: number;
+}
+
+interface GoogleStatePayload {
+  state: string;
+  nonce: string;
+  codeVerifier: string;
+  redirectAfter: string;
+  iat: number;
+}
+
+const SESSION_COOKIE = 'sorane_google_session';
+const STATE_COOKIE = 'sorane_google_state';
+const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
+const MAX_DRIVE_UPLOAD_BYTES = 8 * 1024 * 1024;
+const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
+const DRIVE_API = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
+const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
+const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{1,80}$/;
+const SAFE_FILE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+function parseCookies(header: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function cookieFlags(request: Request): string {
+  const isHttps = new URL(request.url).protocol === 'https:';
+  return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+}
+
+async function deriveCookieKey(secret: string): Promise<CryptoKey> {
+  const raw = new TextEncoder().encode(secret);
+  const digest = await crypto.subtle.digest('SHA-256', raw);
+  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function sealCookie(secret: string, payload: unknown): Promise<string> {
+  const key = await deriveCookieKey(secret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const pt = new TextEncoder().encode(JSON.stringify(payload));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt));
+  return `${base64UrlEncodeBytes(iv)}.${base64UrlEncodeBytes(ct)}`;
+}
+
+async function unsealCookie<T>(secret: string, token: string | undefined): Promise<T | null> {
+  if (!token) return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  try {
+    const iv = base64UrlDecodeBytes(token.slice(0, dot));
+    const ct = base64UrlDecodeBytes(token.slice(dot + 1));
+    const key = await deriveCookieKey(secret);
+    const ivCopy = new Uint8Array(iv.byteLength);
+    ivCopy.set(iv);
+    const ctCopy = new Uint8Array(ct.byteLength);
+    ctCopy.set(ct);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: ivCopy.buffer }, key, ctCopy.buffer);
+    return JSON.parse(new TextDecoder().decode(pt)) as T;
+  } catch {
+    return null;
+  }
+}
+
+function randomBase64Url(byteLen = 24): string {
+  return base64UrlEncodeBytes(crypto.getRandomValues(new Uint8Array(byteLen)));
+}
+
+async function pkceChallengeS256(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  return base64UrlEncodeBytes(new Uint8Array(digest));
+}
+
+function getSessionSecret(env: GoogleVaultEnv): string {
+  return env.GOOGLE_SESSION_SECRET || env.GITHUB_SESSION_SECRET || '';
+}
+
+function isConfigured(env: GoogleVaultEnv): boolean {
+  return Boolean(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET && getSessionSecret(env));
+}
+
+function safeRedirectPath(raw: string | null): string {
+  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return '/';
+  return raw;
+}
+
+export async function dispatchGoogleVault(
+  request: Request,
+  env: GoogleVaultEnv = {},
+  options: { fetchImpl?: FetchLike; oidcJwks?: OidcJwks; nowSec?: () => number } = {},
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (!url.pathname.startsWith('/api/google/')) {
+    return null;
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const nowSec = options.nowSec ? options.nowSec() : Math.floor(Date.now() / 1000);
+  const secret = getSessionSecret(env);
+
+  if (url.pathname === '/api/google/auth/login' && request.method === 'GET') {
+    if (!isConfigured(env)) {
+      return json({ error: 'google_oauth_not_configured' }, 503);
+    }
+    const state = randomBase64Url(16);
+    const nonce = randomBase64Url(16);
+    const codeVerifier = randomBase64Url(32);
+    const codeChallenge = await pkceChallengeS256(codeVerifier);
+    const includeGemini = url.searchParams.get('include_gemini') === '1';
+    const hostedDomain = url.searchParams.get('hd') ?? undefined;
+    const redirectAfter = safeRedirectPath(url.searchParams.get('redirect'));
+
+    const scopes = [
+      'openid',
+      'email',
+      'profile',
+      'https://www.googleapis.com/auth/drive.file',
+    ];
+    if (includeGemini) {
+      scopes.push('https://www.googleapis.com/auth/generative-language.retriever');
+    }
+
+    const redirectUri = `${url.origin}/api/google/auth/callback`;
+    const authUrl = buildOidcAuthorizeUrl(GOOGLE_OIDC_PRESET, {
+      clientId: env.GOOGLE_OAUTH_CLIENT_ID!,
+      redirectUri,
+      state,
+      nonce,
+      scope: scopes.join(' '),
+      codeChallenge,
+      hostedDomain,
+    });
+
+    const sealedState = await sealCookie(secret, {
+      state,
+      nonce,
+      codeVerifier,
+      redirectAfter,
+      iat: nowSec,
+    } satisfies GoogleStatePayload);
+
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: authUrl,
+        'Set-Cookie': `${STATE_COOKIE}=${sealedState}; Max-Age=600; ${cookieFlags(request)}`,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  if (url.pathname === '/api/google/auth/callback' && request.method === 'GET') {
+    if (!isConfigured(env)) {
+      return json({ error: 'google_oauth_not_configured' }, 503);
+    }
+    const code = url.searchParams.get('code') ?? '';
+    const state = url.searchParams.get('state') ?? '';
+    const cookies = parseCookies(request.headers.get('cookie'));
+    const savedState = await unsealCookie<GoogleStatePayload>(secret, cookies[STATE_COOKIE]);
+    if (!savedState || !code || !state || savedState.state !== state || nowSec - savedState.iat > 600) {
+      return json({ error: 'invalid_oauth_state' }, 400);
+    }
+
+    const redirectUri = `${url.origin}/api/google/auth/callback`;
+    const tokenRes = await fetchImpl(GOOGLE_OIDC_PRESET.tokenEndpoint, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams({
+        client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
+        client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
+        code,
+        code_verifier: savedState.codeVerifier,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      return json({ error: 'google_token_exchange_failed' }, 401);
+    }
+    const tokenJson = (await tokenRes.json()) as Record<string, unknown>;
+    const accessToken = typeof tokenJson.access_token === 'string' ? tokenJson.access_token : '';
+    const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
+    if (!accessToken || !idToken) {
+      return json({ error: 'missing_google_tokens' }, 401);
+    }
+
+    let identity;
+    try {
+      identity = await verifyOidcIdToken(idToken, {
+        provider: 'google',
+        expectedAudience: env.GOOGLE_OAUTH_CLIENT_ID!,
+        expectedNonce: savedState.nonce,
+        jwks: options.oidcJwks,
+        fetchImpl,
+        nowSec,
+      });
+    } catch (err) {
+      return json(
+        { error: 'google_id_token_invalid', detail: err instanceof Error ? err.message : String(err) },
+        401,
+      );
+    }
+
+    const session: GoogleSessionPayload = {
+      accessToken,
+      idToken,
+      email: identity.email ?? identity.username,
+      displayName: identity.displayName,
+      orgDomain: identity.orgDomain,
+      vaultFolderId: null,
+      iat: nowSec,
+      exp: nowSec + SESSION_MAX_AGE,
+    };
+    const sealedSession = await sealCookie(secret, session);
+    const headers = new Headers({
+      Location: savedState.redirectAfter,
+      'Cache-Control': 'no-store',
+    });
+    headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealedSession}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+    headers.append('Set-Cookie', `${STATE_COOKIE}=; Max-Age=0; ${cookieFlags(request)}`);
+    return new Response(null, { status: 302, headers });
+  }
+
+  if (url.pathname === '/api/google/auth/logout' && request.method === 'POST') {
+    return json(
+      { ok: true },
+      200,
+      { 'Set-Cookie': `${SESSION_COOKIE}=; Max-Age=0; ${cookieFlags(request)}` },
+    );
+  }
+
+  const cookies = parseCookies(request.headers.get('cookie'));
+  const session = secret
+    ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
+    : null;
+  const activeSession = session && session.exp > nowSec ? session : null;
+
+  if (url.pathname === '/api/google/auth/session' && request.method === 'GET') {
+    if (!activeSession) {
+      return json({ authenticated: false, configured: isConfigured(env) });
+    }
+    return json({
+      authenticated: true,
+      configured: isConfigured(env),
+      email: activeSession.email,
+      display_name: activeSession.displayName,
+      org_domain: activeSession.orgDomain ?? null,
+      vault_folder_id: activeSession.vaultFolderId,
+      has_id_token: Boolean(activeSession.idToken),
+    });
+  }
+
+  if (!activeSession) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+
+  if (url.pathname === '/api/google/drive/vault/init' && request.method === 'POST') {
+    const body = await readJsonObject(request, 4 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
+    const folderName = typeof body?.folder_name === 'string' && body.folder_name.trim()
+      ? body.folder_name.trim().slice(0, 64)
+      : 'soraneDocs';
+
+    const query = `name = '${folderName.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const searchUrl = `${DRIVE_API}/files?q=${encodeURIComponent(query)}&fields=files(id,name)&pageSize=1`;
+    const searchRes = await fetchImpl(searchUrl, {
+      headers: { authorization: `Bearer ${activeSession.accessToken}` },
+    });
+    if (!searchRes.ok) {
+      return json({ error: 'drive_search_failed', status: searchRes.status }, 502);
+    }
+    const searchData = (await searchRes.json()) as { files?: Array<{ id: string; name: string }> };
+    let folderId = searchData.files?.[0]?.id ?? '';
+
+    if (!folderId) {
+      const createRes = await fetchImpl(`${DRIVE_API}/files`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${activeSession.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          name: folderName,
+          mimeType: 'application/vnd.google-apps.folder',
+        }),
+      });
+      if (!createRes.ok) {
+        return json({ error: 'drive_create_folder_failed', status: createRes.status }, 502);
+      }
+      const created = (await createRes.json()) as { id?: string };
+      folderId = created.id ?? '';
+    }
+
+    const updatedSession: GoogleSessionPayload = { ...activeSession, vaultFolderId: folderId };
+    const sealed = await sealCookie(secret, updatedSession);
+    return json(
+      { ok: true, folder_id: folderId, folder_name: folderName },
+      200,
+      { 'Set-Cookie': `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}` },
+    );
+  }
+
+  if (url.pathname === '/api/google/drive/files' && request.method === 'GET') {
+    const folderId = url.searchParams.get('folder_id') ?? activeSession.vaultFolderId ?? '';
+    if (!SAFE_FILE_ID_RE.test(folderId)) {
+      return json({ error: 'vault_not_initialized' }, 400);
+    }
+    const q = `'${folderId}' in parents and trashed = false`;
+    const listUrl = `${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name,mimeType,modifiedTime,size)&orderBy=modifiedTime desc`;
+    const res = await fetchImpl(listUrl, {
+      headers: { authorization: `Bearer ${activeSession.accessToken}` },
+    });
+    if (!res.ok) return json({ error: 'drive_list_failed', status: res.status }, 502);
+    return json(await res.json(), 200);
+  }
+
+  if (url.pathname === '/api/google/drive/file' && request.method === 'GET') {
+    const fileId = url.searchParams.get('id') ?? '';
+    if (!SAFE_FILE_ID_RE.test(fileId)) {
+      return json({ error: 'invalid_file_id' }, 400);
+    }
+    const res = await fetchImpl(`${DRIVE_API}/files/${fileId}?alt=media`, {
+      headers: { authorization: `Bearer ${activeSession.accessToken}` },
+    });
+    if (!res.ok) return json({ error: 'drive_read_failed', status: res.status }, res.status === 404 ? 404 : 502);
+    const bytes = await readBody(res as unknown as Request, MAX_DRIVE_UPLOAD_BYTES)
+      .catch((err) => (err instanceof BodyTooLargeError ? 'too_large' as const : null));
+    if (bytes === 'too_large') return json({ error: 'file_too_large' }, 413);
+    if (!bytes) return json({ error: 'drive_read_failed' }, 502);
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        'content-type': res.headers.get('content-type') ?? 'application/octet-stream',
+        'cache-control': 'no-store',
+      },
+    });
+  }
+
+  if (url.pathname === '/api/google/drive/file' && request.method === 'PUT') {
+    const fileId = url.searchParams.get('id') ?? '';
+    const fileName = url.searchParams.get('name') ?? '';
+    const folderId = url.searchParams.get('folder_id') ?? activeSession.vaultFolderId ?? '';
+    const mimeType = url.searchParams.get('mime_type') ?? 'application/octet-stream';
+
+    const rawBytes = await readBody(request, MAX_DRIVE_UPLOAD_BYTES).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (rawBytes === 'too_large') return json({ error: 'payload_too_large' }, 413);
+
+    if (fileId) {
+      if (!SAFE_FILE_ID_RE.test(fileId)) return json({ error: 'invalid_file_id' }, 400);
+      const patchRes = await fetchImpl(`${DRIVE_UPLOAD_API}/files/${fileId}?uploadType=media`, {
+        method: 'PATCH',
+        headers: {
+          authorization: `Bearer ${activeSession.accessToken}`,
+          'content-type': mimeType,
+        },
+        body: rawBytes,
+      });
+      if (!patchRes.ok) return json({ error: 'drive_update_failed', status: patchRes.status }, 502);
+      return json(await patchRes.json(), 200);
+    }
+
+    if (!fileName || !SAFE_FILE_ID_RE.test(folderId)) {
+      return json({ error: 'missing_name_or_vault_folder' }, 400);
+    }
+
+    const boundary = `sorane_${randomBase64Url(12)}`;
+    const metadataPart = JSON.stringify({ name: fileName, parents: [folderId], mimeType });
+    const encoder = new TextEncoder();
+    const head = encoder.encode(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadataPart}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    );
+    const tail = encoder.encode(`\r\n--${boundary}--`);
+    const bodyBytes = new Uint8Array(head.length + rawBytes.byteLength + tail.length);
+    bodyBytes.set(head, 0);
+    bodyBytes.set(new Uint8Array(rawBytes), head.length);
+    bodyBytes.set(tail, head.length + rawBytes.byteLength);
+
+    const createRes = await fetchImpl(`${DRIVE_UPLOAD_API}/files?uploadType=multipart`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${activeSession.accessToken}`,
+        'content-type': `multipart/related; boundary=${boundary}`,
+      },
+      body: bodyBytes.buffer,
+    });
+    if (!createRes.ok) return json({ error: 'drive_upload_failed', status: createRes.status }, 502);
+    return json(await createRes.json(), 201);
+  }
+
+  if (url.pathname === '/api/google/gemini/generate' && request.method === 'POST') {
+    const body = await readJsonObject(request, MAX_GEMINI_REQ_BYTES).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
+    if (!body) return json({ error: 'invalid_json' }, 400);
+
+    const model = typeof body.model === 'string' ? body.model : 'gemini-2.5-flash';
+    if (!SAFE_MODEL_RE.test(model)) {
+      return json({ error: 'invalid_model_name' }, 400);
+    }
+    const payload = body.request;
+    if (!payload || typeof payload !== 'object') {
+      return json({ error: 'missing_gemini_request' }, 400);
+    }
+
+    const geminiRes = await fetchImpl(`${GEMINI_API}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${activeSession.accessToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    const text = await geminiRes.text();
+    return new Response(text, {
+      status: geminiRes.status,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    });
+  }
+
+  return json({ error: 'not_found' }, 404);
+}

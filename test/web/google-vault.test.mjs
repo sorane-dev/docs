@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { dispatchGoogleVault } from '../../worker/google-vault.js';
+import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
+
+function extractCookiesFromSetCookie(headers) {
+  const cookies = [];
+  for (const [k, v] of headers.entries()) {
+    if (k.toLowerCase() === 'set-cookie') {
+      const pair = v.split(';')[0];
+      if (!pair.endsWith('=')) cookies.push(pair);
+    }
+  }
+  return cookies.join('; ');
+}
+
+test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy flow', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'chromebook-client.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'google-secret-xyz',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+
+  // Generate RS256 JWKS for mock Google OIDC
+  const rsaPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-kid-1';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+
+  const signJwt = async (claims) => {
+    const headerPart = base64UrlEncode(
+      new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-kid-1' })),
+    );
+    const payloadPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const input = new TextEncoder().encode(`${headerPart}.${payloadPart}`);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, input));
+    return `${headerPart}.${payloadPart}.${base64UrlEncode(sig)}`;
+  };
+
+  // 1. Login redirects to accounts.google.com with PKCE + drive.file + gemini + hd
+  const loginRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/auth/login?include_gemini=1&hd=city.example.lg.jp'),
+    env,
+  );
+  assert.equal(loginRes.status, 302);
+  const loc = new URL(loginRes.headers.get('location'));
+  assert.equal(loc.hostname, 'accounts.google.com');
+  assert.equal(loc.searchParams.get('code_challenge_method'), 'S256');
+  assert.equal(loc.searchParams.get('hd'), 'city.example.lg.jp');
+  assert.ok(loc.searchParams.get('scope').includes('drive.file'));
+  assert.ok(loc.searchParams.get('scope').includes('generative-language.retriever'));
+  const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+  assert.ok(stateCookie.includes('sorane_google_state='));
+
+  const stateParam = loc.searchParams.get('state');
+  const nonceParam = loc.searchParams.get('nonce');
+
+  // Mock Google Token, Drive, and Gemini APIs
+  const driveFiles = new Map();
+  let folderCreated = false;
+
+  const mockFetch = async (url, init) => {
+    const u = new URL(url);
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const idToken = await signJwt({
+        iss: 'https://accounts.google.com',
+        aud: env.GOOGLE_OAUTH_CLIENT_ID,
+        sub: '11223344',
+        email: 'tanaka@city.example.lg.jp',
+        email_verified: true,
+        hd: 'city.example.lg.jp',
+        name: '田中 職員',
+        nonce: nonceParam,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      });
+      return new Response(JSON.stringify({ access_token: 'g-access-tok', id_token: idToken }), { status: 200 });
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && (!init?.method || init.method === 'GET')) {
+      assert.equal(init?.headers?.authorization, 'Bearer g-access-tok');
+      const q = u.searchParams.get('q') ?? '';
+      if (q.includes('application/vnd.google-apps.folder')) {
+        return new Response(JSON.stringify({ files: folderCreated ? [{ id: 'folder-1', name: 'soraneDocs' }] : [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ files: Array.from(driveFiles.values()) }), { status: 200 });
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files' && init?.method === 'POST') {
+      folderCreated = true;
+      return new Response(JSON.stringify({ id: 'folder-1', name: 'soraneDocs' }), { status: 200 });
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname === '/upload/drive/v3/files' && init?.method === 'POST') {
+      driveFiles.set('file-1', { id: 'file-1', name: 'roster.md', mimeType: 'text/markdown', size: '18' });
+      return new Response(JSON.stringify({ id: 'file-1', name: 'roster.md' }), { status: 200 });
+    }
+    if (u.hostname === 'www.googleapis.com' && u.pathname === '/drive/v3/files/file-1') {
+      return new Response('# 避難者名簿', { status: 200, headers: { 'content-type': 'text/markdown' } });
+    }
+    if (u.hostname === 'generativelanguage.googleapis.com' && u.pathname === '/v1beta/models/gemini-2.5-flash:generateContent') {
+      assert.equal(init?.headers?.authorization, 'Bearer g-access-tok');
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '要約完了' }] } }] }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // 2. Callback verifies state + ID Token and sets encrypted HttpOnly session cookie
+  const cbRes = await dispatchGoogleVault(
+    new Request(`https://ibis.sorane.dev/api/google/auth/callback?code=auth-code-1&state=${encodeURIComponent(stateParam)}`, {
+      headers: { cookie: stateCookie },
+    }),
+    env,
+    { fetchImpl: mockFetch, oidcJwks: jwks },
+  );
+  assert.equal(cbRes.status, 302);
+  let sessionCookie = extractCookiesFromSetCookie(cbRes.headers);
+  assert.ok(sessionCookie.includes('sorane_google_session='));
+
+  // 3. Session info never exposes accessToken or idToken
+  const sessRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/auth/session', {
+      headers: { cookie: sessionCookie },
+    }),
+    env,
+  );
+  assert.equal(sessRes.status, 200);
+  const sessText = await sessRes.text();
+  assert.ok(!sessText.includes('g-access-tok'));
+  const sessJson = JSON.parse(sessText);
+  assert.equal(sessJson.authenticated, true);
+  assert.equal(sessJson.email, 'tanaka@city.example.lg.jp');
+  assert.equal(sessJson.org_domain, 'city.example.lg.jp');
+
+  // 4. Initialize soraneDocs folder on Google Drive
+  const initRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/drive/vault/init', {
+      method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ folder_name: 'soraneDocs' }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(initRes.status, 200);
+  const initJson = await initRes.json();
+  assert.equal(initJson.folder_id, 'folder-1');
+  sessionCookie = extractCookiesFromSetCookie(initRes.headers);
+
+  // 5. Upload, list, and read file in Google Drive soraneDocs vault
+  const putRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/drive/file?name=roster.md&mime_type=text%2Fmarkdown', {
+      method: 'PUT',
+      headers: { cookie: sessionCookie },
+      body: '# 避難者名簿',
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(putRes.status, 201);
+
+  const listRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/drive/files', {
+      headers: { cookie: sessionCookie },
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(listRes.status, 200);
+  const listJson = await listRes.json();
+  assert.equal(listJson.files.length, 1);
+  assert.equal(listJson.files[0].name, 'roster.md');
+
+  const getRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/drive/file?id=file-1', {
+      headers: { cookie: sessionCookie },
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(getRes.status, 200);
+  assert.equal(await getRes.text(), '# 避難者名簿');
+
+  // 6. Gemini API proxy uses session Bearer token and rejects invalid model path
+  const geminiRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/generate', {
+      method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-2.5-flash',
+        request: { contents: [{ parts: [{ text: '要約して' }] }] },
+      }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(geminiRes.status, 200);
+  const geminiJson = await geminiRes.json();
+  assert.equal(geminiJson.candidates[0].content.parts[0].text, '要約完了');
+
+  const badModelRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/generate', {
+      method: 'POST',
+      headers: { cookie: sessionCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: '../evil', request: {} }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(badModelRes.status, 400);
+});
