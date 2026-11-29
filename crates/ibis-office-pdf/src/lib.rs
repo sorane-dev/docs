@@ -187,11 +187,21 @@ impl PdfViewerState {
 
     /// Whether any page has a character that can be picked: the pages are read in order until one is found, and the answer is remembered (a
     /// scanned document of images has none: its Select all and Find stay grey).
+    /// On mobile, avoid synchronously interpreting every page during UI menu/bar builds; check cached pages and page 0 only.
     pub fn has_text(&mut self) -> bool {
         if let Some(found) = self.text_found {
             return found;
         }
-        let found = (0..self.pages.len()).any(|page| !self.text_index(page).text_index.chars.is_empty());
+        if self.scene_cache.values().any(|s| !s.text_index.chars.is_empty()) {
+            self.text_found = Some(true);
+            return true;
+        }
+        let limit = if cfg!(any(target_os = "android", target_os = "ios")) {
+            self.pages.len().min(1)
+        } else {
+            self.pages.len()
+        };
+        let found = (0..limit).any(|page| !self.text_index(page).text_index.chars.is_empty());
         self.text_found = Some(found);
         found
     }
@@ -289,12 +299,35 @@ impl PdfViewerState {
         let scene = match &self.source {
             ViewerSource::Empty => return Err(ibis_pdf::Error::new("empty pdf viewer")),
             ViewerSource::Pdf(container) => {
-                let mut guard = container.lock().expect("pdf container lock poisoned");
-                Arc::new(interpret_page_scene_with_font_resolver(
-                    &mut guard,
-                    page_index,
-                    self.font_resolver.as_ref(),
-                )?)
+                #[cfg(target_os = "android")]
+                {
+                    let container = Arc::clone(container);
+                    let font_resolver = self.font_resolver.clone();
+                    let scene = std::thread::Builder::new()
+                        .name("pdf-interpret".into())
+                        .stack_size(8 * 1024 * 1024)
+                        .spawn(move || {
+                            let mut guard = container.lock().expect("pdf container lock poisoned");
+                            interpret_page_scene_with_font_resolver(
+                                &mut guard,
+                                page_index,
+                                font_resolver.as_ref(),
+                            )
+                        })
+                        .map_err(|e| ibis_pdf::Error::new(format!("failed to spawn pdf worker: {e}")))?
+                        .join()
+                        .map_err(|_| ibis_pdf::Error::new("pdf page interpretation panicked"))??;
+                    Arc::new(scene)
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let mut guard = container.lock().expect("pdf container lock poisoned");
+                    Arc::new(interpret_page_scene_with_font_resolver(
+                        &mut guard,
+                        page_index,
+                        self.font_resolver.as_ref(),
+                    )?)
+                }
             }
             ViewerSource::Ofd(ofd) => Arc::new(
                 ofd.interpret_page_scene(page_index)
@@ -311,6 +344,9 @@ impl PdfViewerState {
                     .map_err(|e| ibis_pdf::Error::new(e.to_string()))?,
             ),
         };
+        if !scene.text_index.chars.is_empty() {
+            self.text_found = Some(true);
+        }
         let max_cached = if self.is_xdw() || self.is_vsdx() || cfg!(any(target_os = "android", target_os = "ios", target_family = "wasm")) {
             4
         } else {
