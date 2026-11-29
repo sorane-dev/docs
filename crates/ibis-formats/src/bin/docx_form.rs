@@ -14,34 +14,24 @@ fn read_value(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
     )?)
 }
 
-fn generate(
-    command: &std::ffi::OsStr,
-    template: &Path,
-    definition: &Path,
-    record: &Path,
-) -> Result<(Vec<u8>, Vec<form_template::Truncation>), Box<dyn Error>> {
-    let definition = read_value(definition)?;
-    let record = read_value(record)?;
-    if command == "check-html" || command == "fill-html" {
-        let (document, diagnostics) = form_template::fill_html_with_diagnostics(
-            &fs::read_to_string(template)?,
-            &definition,
-            &record,
-        )?;
-        Ok((document.into_bytes(), diagnostics))
-    } else if command == "check-md" || command == "fill-md" {
-        Ok(form_template::fill_markdown_with_diagnostics(
-            &fs::read(template)?,
-            &definition,
-            &record,
-        )?)
+/// The fields of the record longer than their `maxChars`: for an HTML layout only the ones it prints.
+fn too_long(command: &str, template: &Path, definition: &serde_json::Value, record: &serde_json::Value) -> Result<Vec<form_template::TooLong>, Box<dyn Error>> {
+    Ok(if command.ends_with("-html") {
+        form_template::html_too_long_fields(&fs::read_to_string(template)?, definition, record)?
     } else {
-        Ok(form_template::fill_with_diagnostics(
-            &fs::read(template)?,
-            &definition,
-            &record,
-        )?)
-    }
+        form_template::too_long_fields(definition, record)?
+    })
+}
+
+/// The filled document; refused (nothing is cut) when a field is longer than its `maxChars`.
+fn generate(command: &str, template: &Path, definition: &serde_json::Value, record: &serde_json::Value) -> Result<Vec<u8>, Box<dyn Error>> {
+    Ok(if command.ends_with("-html") {
+        form_template::fill_html(&fs::read_to_string(template)?, definition, record)?.into_bytes()
+    } else if command.ends_with("-md") {
+        form_template::fill_markdown(&fs::read(template)?, definition, record)?
+    } else {
+        form_template::fill(&fs::read(template)?, definition, record)?
+    })
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -95,14 +85,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string_pretty(&fields)?);
         }
         [command, template, definition, record] if command == "check" || command == "check-html" || command == "check-md" => {
-            let (_, diagnostics) = generate(command, Path::new(template), Path::new(definition), Path::new(record))?;
-            print_diagnostics(&diagnostics)?;
+            let command = command.to_str().unwrap_or_default();
+            let (definition, record) = (read_value(Path::new(definition))?, read_value(Path::new(record))?);
+            let fields = too_long(command, Path::new(template), &definition, &record)?;
+            print_too_long(&fields)?;
+            if !fields.is_empty() {
+                return Err("the record has fields longer than maxChars; it cannot be filled".into());
+            }
+            // The rest of what a fill checks (the template, its hash and its fields).
+            generate(command, Path::new(template), &definition, &record)?;
         }
         [command, template, definition, record, output] if command == "fill" || command == "fill-html" || command == "fill-md" => {
-            let (document, diagnostics) = generate(command, Path::new(template), Path::new(definition), Path::new(record))?;
-            for item in diagnostics {
-                eprintln!("Truncated {} from {} to {} characters", item.field_id, item.actual_chars, item.max_chars);
-            }
+            let command = command.to_str().unwrap_or_default();
+            let document = generate(command, Path::new(template), &read_value(Path::new(definition))?, &read_value(Path::new(record))?)?;
             fs::OpenOptions::new().write(true).create_new(true).open(output)?.write_all(&document)?;
         }
         _ => return Err("usage: docx_form export-md|compile-md INPUT OUTPUT | docx_form inspect|inspect-md TEMPLATE | docx_form check|check-html|check-md TEMPLATE FORM RECORD | docx_form fill|fill-html|fill-md TEMPLATE FORM RECORD OUTPUT | docx_form preview-html-claims LAYOUT FORM RECORD MAPPING | docx_form review-html-claims LAYOUT FORM RECORD MAPPING OUTPUT | docx_form inspect-pdf|check-pdf|fill-pdf …".into()),
@@ -123,18 +118,6 @@ fn review_html(preview: &serde_json::Value) -> Result<String, Box<dyn Error>> {
     let claim_download = STANDARD.encode(claims.as_bytes());
     let claims = escape_html(&claims);
     let print_preview = escape_html(html);
-    let mut warnings = String::new();
-    if let Some(truncations) = preview["truncations"].as_array().filter(|items| !items.is_empty()) {
-        warnings.push_str("<aside><h2>紙面で切り詰められた欄</h2><ul>");
-        for item in truncations {
-            let field = escape_html(item["fieldId"].as_str().unwrap_or_default());
-            warnings.push_str(&format!(
-                "<li><code>{field}</code>（{}文字、上限{}文字）</li>",
-                item["actualChars"], item["maxChars"],
-            ));
-        }
-        warnings.push_str("</ul></aside>");
-    }
     Ok(format!(r#"<!doctype html>
 <html lang="ja">
 <meta charset="utf-8">
@@ -157,7 +140,6 @@ fn review_html(preview: &serde_json::Value) -> Result<String, Box<dyn Error>> {
 </style>
 <main>
   <h1>帳票とクレームの確認</h1>
-  {warnings}
   <div class="panels">
     <section>
       <h2>紙面プレビュー</h2>
@@ -174,21 +156,13 @@ fn review_html(preview: &serde_json::Value) -> Result<String, Box<dyn Error>> {
 "#))
 }
 
-fn print_diagnostics(diagnostics: &[form_template::Truncation]) -> Result<(), Box<dyn Error>> {
-    let warnings: Vec<_> = diagnostics
+/// `{"tooLong": [{fieldId, chars, maxChars}]}` on standard output (no values, only IDs and counts).
+fn print_too_long(fields: &[form_template::TooLong]) -> Result<(), Box<dyn Error>> {
+    let fields: Vec<_> = fields
         .iter()
-        .map(|item| {
-            serde_json::json!({
-                "fieldId": item.field_id,
-                "actualChars": item.actual_chars,
-                "maxChars": item.max_chars
-            })
-        })
+        .map(|item| serde_json::json!({ "fieldId": item.field_id, "chars": item.chars, "maxChars": item.max_chars }))
         .collect();
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({"truncations": warnings}))?
-    );
+    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "tooLong": fields }))?);
     Ok(())
 }
 
@@ -206,10 +180,18 @@ fn pdf_command(args: &[std::ffi::OsString]) -> Option<Result<(), Box<dyn Error>>
             }
             ("check-pdf", [template, definition, record, font, validator]) |
             ("fill-pdf", [template, definition, record, font, validator, _]) => {
-                let (document, diagnostics) = form_template::pdf::fill_validated(
+                let (definition, record) = (read_value(Path::new(definition))?, read_value(Path::new(record))?);
+                if command == "check-pdf" {
+                    let fields = form_template::too_long_fields(&definition, &record)?;
+                    print_too_long(&fields)?;
+                    if !fields.is_empty() {
+                        return Err("the record has fields longer than maxChars; it cannot be filled".into());
+                    }
+                }
+                let document = form_template::pdf::fill_validated(
                     Path::new(template),
-                    &read_value(Path::new(definition))?,
-                    &read_value(Path::new(record))?,
+                    &definition,
+                    &record,
                     fs::read(font)?,
                     Path::new(validator),
                 )?;
@@ -220,11 +202,6 @@ fn pdf_command(args: &[std::ffi::OsString]) -> Option<Result<(), Box<dyn Error>>
                     )?;
                     file.write_all(&document)?;
                     file.persist_noclobber(output)?;
-                    for item in diagnostics {
-                        eprintln!("Truncated {} from {} to {} characters", item.field_id, item.actual_chars, item.max_chars);
-                    }
-                } else {
-                    print_diagnostics(&diagnostics)?;
                 }
             }
             _ => return Err("usage: docx_form inspect-pdf TEMPLATE | docx_form check-pdf TEMPLATE FORM RECORD FONT VERAPDF | docx_form fill-pdf TEMPLATE FORM RECORD FONT VERAPDF OUTPUT".into()),

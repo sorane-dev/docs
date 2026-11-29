@@ -19,7 +19,7 @@ use krilla::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Truncation, rendered_values};
+use super::rendered_values;
 use crate::pdfa_validation;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -39,7 +39,7 @@ pub fn fill_validated(
     record: &Value,
     font: Vec<u8>,
     validator: &Path,
-) -> Result<(Vec<u8>, Vec<Truncation>)> {
+) -> Result<Vec<u8>> {
     let bytes = std::fs::read(template)?;
     let digest = format!("{:x}", Sha256::digest(&bytes));
     if definition["templateSha256"].as_str() != Some(digest.as_str()) {
@@ -48,7 +48,7 @@ pub fn fill_validated(
     // Validate the exact bytes we are about to use, even if the template is replaced.
     validate(&bytes, validator, "Input template")?;
     let result = merge(bytes, definition, record, font)?;
-    validate(&result.0, validator, "Filled PDF")?;
+    validate(&result, validator, "Filled PDF")?;
     Ok(result)
 }
 
@@ -79,7 +79,7 @@ fn merge(
     definition: &Value,
     record: &Value,
     font_bytes: Vec<u8>,
-) -> Result<(Vec<u8>, Vec<Truncation>)> {
+) -> Result<Vec<u8>> {
     let mut pdf = open(bytes)?;
     let fields = acroform::text_fields(&mut pdf)?;
     let values = rendered_values(definition, record)?;
@@ -191,11 +191,7 @@ fn merge(
         field.set_text(&mut pdf, &values[&name].text, field_ids)?;
     }
 
-    let warnings = values
-        .iter()
-        .filter_map(|(id, value)| value.truncation(id))
-        .collect();
-    Ok((pdf.save(SaveMode::Incremental)?, warnings))
+    Ok(pdf.save(SaveMode::Incremental)?)
 }
 
 fn draw_widget(

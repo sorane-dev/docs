@@ -22,14 +22,15 @@ use std::{
 #[cfg(not(target_family = "wasm"))]
 use ibis_doc_model::FlowDocument;
 #[cfg(not(target_family = "wasm"))]
-use ibis_formats::form_template::{self, Truncation};
+use ibis_formats::form_template::{self, TooLong};
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
 pub(crate) struct FormCheckState {
     definition: Option<PathBuf>,
     record: Option<PathBuf>,
-    result: Option<(Arc<FlowDocument>, Result<Vec<Truncation>, String>)>,
+    /// The fields longer than their `maxChars` (the record is refused while there are any), or why the check could not be made.
+    result: Option<(Arc<FlowDocument>, Result<Vec<TooLong>, String>)>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -140,9 +141,13 @@ impl SlideEditor {
                 .map_err(|_| text("docx.student-record.form-parse-error").to_string())?;
             let record = form_template::parse_input(&read(record)?, yaml(record))
                 .map_err(|_| text("docx.student-record.form-parse-error").to_string())?;
-            form_template::fill_with_diagnostics(&self.current_bytes()?, &definition, &record)
-                .map(|(_, diagnostics)| diagnostics)
-                .map_err(|error| error.to_string())
+            // A record with a field over its maxChars is refused when it is written, so the fields are listed (each one leads to its
+            // place in the template) rather than the fill's single error.
+            let too_long = form_template::too_long_fields(&definition, &record).map_err(|error| error.to_string())?;
+            if too_long.is_empty() {
+                form_template::fill(&self.current_bytes()?, &definition, &record).map_err(|error| error.to_string())?;
+            }
+            Ok(too_long)
         })();
         if let Some(state) = self.doc_state_mut() {
             state.student_form_check.result = Some((document, result));
@@ -210,12 +215,18 @@ impl SlideEditor {
                         )
                     }
                     Ok(items) => {
+                        body = body.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xb3261e))
+                                .child(text("docx.student-record.form-refused")),
+                        );
                         for (index, item) in items.iter().enumerate() {
                             let label = crate::shell::i18n::format(
                                 "docx.student-record.form-warning",
                                 &[
                                     ("field", &item.field_id),
-                                    ("actual", &item.actual_chars.to_string()),
+                                    ("actual", &item.chars.to_string()),
                                     ("max", &item.max_chars.to_string()),
                                 ],
                             );
@@ -351,9 +362,9 @@ pub(crate) fn scenario_form_preflight_pane() {
         let (_, result) = state.result.as_ref().expect("preflight result");
         assert_eq!(
             result.as_ref().unwrap(),
-            &[Truncation {
+            &[TooLong {
                 field_id: "grades.6.remarks".into(),
-                actual_chars: 225,
+                chars: 225,
                 max_chars: 160,
             }]
         );

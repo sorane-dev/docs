@@ -362,12 +362,25 @@ pub fn parse_input(text: &str, yaml: bool) -> Result<Value, Error> {
     }
 }
 
-/// One field whose formatted value was cut to its configured limit.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Truncation {
+/// A field whose shown text is longer than its `maxChars`. The record is refused: a value is never cut short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooLong {
     pub field_id: String,
-    pub actual_chars: usize,
+    /// The characters of the shown text (grapheme clusters, line breaks not counted).
+    pub chars: usize,
     pub max_chars: usize,
+}
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} ({} characters, maxChars {})", self.field_id, self.chars, self.max_chars)
+    }
+}
+
+/// The error a fill gives when fields are longer than their `maxChars`.
+fn too_long_error(fields: &[TooLong]) -> Error {
+    let list: Vec<String> = fields.iter().map(ToString::to_string).collect();
+    Error::new(format!("Fields longer than maxChars: {}", list.join(", ")))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -375,21 +388,38 @@ pub mod pdf;
 
 struct RenderedValue {
     text: String,
-    lengths: Option<(usize, usize)>,
+    /// `(chars, maxChars)` when the shown text is longer than the field allows.
+    too_long: Option<(usize, usize)>,
 }
 
 impl RenderedValue {
-    fn truncation(&self, field_id: &str) -> Option<Truncation> {
-        let (actual_chars, max_chars) = self.lengths?;
-        Some(Truncation {
-            field_id: field_id.to_owned(),
-            actual_chars,
-            max_chars,
-        })
+    fn too_long(&self, field_id: &str) -> Option<TooLong> {
+        let (chars, max_chars) = self.too_long?;
+        Some(TooLong { field_id: field_id.to_owned(), chars, max_chars })
     }
 }
 
-fn rendered_values(
+/// The values of a record as the form shows them; refused when a field is longer than its `maxChars`.
+fn rendered_values(definition: &Value, data: &Value) -> Result<BTreeMap<String, RenderedValue>, Error> {
+    let values = checked_values(definition, data)?;
+    let too_long: Vec<_> = values.iter().filter_map(|(id, value)| value.too_long(id)).collect();
+    if too_long.is_empty() { Ok(values) } else { Err(too_long_error(&too_long)) }
+}
+
+/// The fields of a record whose shown text is longer than their `maxChars` (empty when the record can be written). The values are
+/// checked as a fill checks them, so a value of the wrong type is an error here too.
+pub fn too_long_fields(definition: &Value, data: &Value) -> Result<Vec<TooLong>, Error> {
+    Ok(checked_values(definition, data)?.iter().filter_map(|(id, value)| value.too_long(id)).collect())
+}
+
+/// [`too_long_fields`] for the fields an HTML layout prints (a field the layout does not use is not looked at).
+pub fn html_too_long_fields(layout: &str, definition: &Value, data: &Value) -> Result<Vec<TooLong>, Error> {
+    let values = checked_values(definition, data)?;
+    let used = html_fields(layout, &values)?;
+    Ok(used.iter().filter_map(|id| values[*id].too_long(id)).collect())
+}
+
+fn checked_values(
     definition: &Value,
     data: &Value,
 ) -> Result<BTreeMap<String, RenderedValue>, Error> {
@@ -436,7 +466,7 @@ fn rendered_values(
             .ok_or_else(invalid)?;
             let mut rendered = RenderedValue {
                 text: value,
-                lengths: None,
+                too_long: None,
             };
             if let Some(limit) = field.get("maxChars") {
                 let limit = limit
@@ -444,10 +474,11 @@ fn rendered_values(
                     .and_then(|n| usize::try_from(n).ok())
                     .filter(|n| *n > 0)
                     .ok_or_else(|| Error::new(format!("Invalid maxChars: {id}")))?;
-                let mut graphemes = rendered.text.grapheme_indices(true);
-                if let Some((cut, _)) = graphemes.nth(limit) {
-                    rendered.lengths = Some((limit + 1 + graphemes.count(), limit));
-                    rendered.text.truncate(cut);
+                // What is counted is what a reader sees: a base character with its combining marks or variation selector is one; line
+                // breaks are not counted.
+                let chars = rendered.text.graphemes(true).filter(|g| !matches!(*g, "\n" | "\r" | "\r\n")).count();
+                if chars > limit {
+                    rendered.too_long = Some((chars, limit));
                 }
             }
             Ok((id.clone(), rendered))
@@ -455,19 +486,10 @@ fn rendered_values(
         .collect()
 }
 
-/// Fill text placeholders in a trusted HTML print layout. Markers belong in text nodes.
+/// Fill text placeholders in a trusted HTML print layout. Markers belong in text nodes. Refused when a field the layout prints is
+/// longer than its `maxChars`.
 pub fn fill_html(layout: &str, definition: &Value, data: &Value) -> Result<String, Error> {
-    fill_html_with_diagnostics(layout, definition, data).map(|(document, _)| document)
-}
-
-/// Assembles an HTML layout and reports truncations for the fields it uses.
-pub fn fill_html_with_diagnostics(
-    layout: &str,
-    definition: &Value,
-    data: &Value,
-) -> Result<(String, Vec<Truncation>), Error> {
-    let (document, diagnostics, _) = render_html(layout, definition, data)?;
-    Ok((document, diagnostics))
+    render_html(layout, definition, data).map(|(document, _)| document)
 }
 
 /// Preview an HTML print form together with unsigned, typed claim candidates.
@@ -486,7 +508,8 @@ pub fn preview_html_claims(
         .as_object()
         .filter(|claims| !claims.is_empty())
         .ok_or_else(|| Error::new("Missing claim mappings"))?;
-    let (html, truncations, printed) = render_html(layout, definition, record)?;
+    let shown = checked_values(definition, record)?;
+    let printed = html_fields(layout, &shown)?;
     let mut values = BTreeMap::new();
     let data = record["data"]
         .as_object()
@@ -529,11 +552,11 @@ pub fn preview_html_claims(
                 field_name()
             )));
         }
-        if let Some(item) = truncations.iter().find(|item| item.field_id == field) {
+        if let Some(item) = shown[field].too_long(field) {
             return Err(Error::new(format!(
-                "Claim field is truncated in the print layout: {} ({} characters, limit {})",
+                "Claim field is longer than maxChars: {} ({} characters, limit {})",
                 field_name(),
-                item.actual_chars,
+                item.chars,
                 item.max_chars
             )));
         }
@@ -546,60 +569,46 @@ pub fn preview_html_claims(
         }
         claims.insert(claim.clone(), value.clone());
     }
-    let truncations: Vec<_> = truncations
-        .into_iter()
-        .map(|item| {
-            serde_json::json!({
-                "fieldId": item.field_id,
-                "actualChars": item.actual_chars,
-                "maxChars": item.max_chars,
-            })
-        })
-        .collect();
-    Ok(serde_json::json!({ "html": html, "claims": claims, "truncations": truncations }))
+    let (html, _) = render_html(layout, definition, record)?;
+    Ok(serde_json::json!({ "html": html, "claims": claims }))
 }
 
-fn render_html<'a>(
-    layout: &'a str,
-    definition: &Value,
-    data: &Value,
-) -> Result<(String, Vec<Truncation>, BTreeSet<&'a str>), Error> {
-    let values = rendered_values(definition, data)?;
+/// The field IDs an HTML layout prints; an unknown or unclosed marker is an error.
+fn html_fields<'a>(layout: &'a str, values: &BTreeMap<String, RenderedValue>) -> Result<BTreeSet<&'a str>, Error> {
     let mut used = BTreeSet::new();
+    let mut tail = layout;
+    while let Some((_, field)) = tail.split_once("{{") {
+        let (id, after) = field.split_once("}}").ok_or_else(|| Error::new("Unclosed HTML form field"))?;
+        if !values.contains_key(id.trim()) {
+            return Err(Error::new(format!("Unknown HTML form field: {id}")));
+        }
+        used.insert(id.trim());
+        tail = after;
+    }
+    Ok(used)
+}
+
+fn render_html<'a>(layout: &'a str, definition: &Value, data: &Value) -> Result<(String, BTreeSet<&'a str>), Error> {
+    let values = checked_values(definition, data)?;
+    let used = html_fields(layout, &values)?;
+    let too_long: Vec<_> = used.iter().filter_map(|id| values[*id].too_long(id)).collect();
+    if !too_long.is_empty() {
+        return Err(too_long_error(&too_long));
+    }
     let mut result = String::with_capacity(layout.len());
     let mut tail = layout;
     while let Some((before, field)) = tail.split_once("{{") {
-        let (id, after) = field
-            .split_once("}}")
-            .ok_or_else(|| Error::new("Unclosed HTML form field"))?;
-        let value = values
-            .get(id.trim())
-            .ok_or_else(|| Error::new(format!("Unknown HTML form field: {id}")))?;
+        let (id, after) = field.split_once("}}").ok_or_else(|| Error::new("Unclosed HTML form field"))?;
         result.push_str(before);
-        used.insert(id.trim());
-        result.push_str(&escape_text(&value.text));
+        result.push_str(&escape_text(&values[id.trim()].text));
         tail = after;
     }
     result.push_str(tail);
-    let diagnostics = used
-        .iter()
-        .copied()
-        .filter_map(|id| values[id].truncation(id))
-        .collect();
-    Ok((result, diagnostics, used))
+    Ok((result, used))
 }
 
-/// Merge a text form definition and versioned record into DOCX.
+/// Merge a text form definition and versioned record into DOCX. Refused when a field is longer than its `maxChars`.
 pub fn fill(bytes: &[u8], definition: &Value, data: &Value) -> Result<Vec<u8>, Error> {
-    fill_with_diagnostics(bytes, definition, data).map(|(document, _)| document)
-}
-
-/// Assembles a DOCX and reports one truncation per affected field.
-pub fn fill_with_diagnostics(
-    bytes: &[u8],
-    definition: &Value,
-    data: &Value,
-) -> Result<(Vec<u8>, Vec<Truncation>), Error> {
     let values = rendered_values(definition, data)?;
     verify_template_hash(bytes, &definition["templateSha256"], "DOCX")?;
     fill_docx_values(bytes, values)
@@ -610,12 +619,12 @@ pub fn inspect_markdown(bytes: &[u8]) -> Result<BTreeMap<String, usize>, Error> 
     inspect(&crate::markdown::import_markdown_to_docx_bytes(bytes)?)
 }
 
-/// Fill a versioned Markdown template and return a DOCX and its truncation diagnostics.
-pub fn fill_markdown_with_diagnostics(
+/// Fill a versioned Markdown template and return a DOCX. Refused when a field is longer than its `maxChars`.
+pub fn fill_markdown(
     bytes: &[u8],
     definition: &Value,
     data: &Value,
-) -> Result<(Vec<u8>, Vec<Truncation>), Error> {
+) -> Result<Vec<u8>, Error> {
     let values = rendered_values(definition, data)?;
     verify_template_hash(bytes, &definition["markdownTemplateSha256"], "Markdown")?;
     let docx = crate::markdown::import_markdown_to_docx_bytes(bytes)?;
@@ -634,7 +643,7 @@ fn verify_template_hash(bytes: &[u8], expected: &Value, format: &str) -> Result<
 fn fill_docx_values(
     bytes: &[u8],
     values: BTreeMap<String, RenderedValue>,
-) -> Result<(Vec<u8>, Vec<Truncation>), Error> {
+) -> Result<Vec<u8>, Error> {
     let (archive, mut xml) = package(bytes)?;
     let document = Document::parse(&xml).map_err(|e| Error::new(e.to_string()))?;
     let fields = fields(&document)?;
@@ -677,10 +686,5 @@ fn fill_docx_values(
         };
         result.map_err(|e| Error::new(e.to_string()))?;
     }
-    let document = output.finish().map_err(|e| Error::new(e.to_string()))?;
-    let diagnostics = values
-        .iter()
-        .filter_map(|(id, value)| value.truncation(id))
-        .collect();
-    Ok((document, diagnostics))
+    output.finish().map_err(|e| Error::new(e.to_string()))
 }
