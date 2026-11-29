@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// DID Name Resolution Step 3:
+// Local Vault TOFU address-book cache + one-click reconciliation (FIELDMATCH / ABR / Corporate Number)
+// to AliasKey resolution & manifest pinning.
+
+import {
+  corporateAliasKey,
+  derivePersonBlindAlias,
+  isValidCorporateNumber,
+  normalizeAddress,
+  normalizeJapaneseOrgName,
+  type Basic4InfoInput,
+  type TrustLevel,
+} from './alias-resolver.js';
+import {
+  verifySignedManifest,
+  type EndpointManifest,
+} from './delivery-verify.js';
+import type { FetchLike } from './delivery-client.js';
+
+export interface AliasVaultEntry {
+  aliasKey: string;
+  did: string;
+  manifest: EndpointManifest;
+  trustLevel: TrustLevel;
+  verifiedName: string;
+  orgDomain?: string;
+  cachedAt: number;
+  pinned: boolean;
+  source: 'relay' | 'reconcile' | 'manual';
+}
+
+export interface AliasVaultStore {
+  get(aliasKey: string): AliasVaultEntry | null;
+  pin(entry: AliasVaultEntry): void;
+  list(): AliasVaultEntry[];
+  remove(aliasKey: string): boolean;
+}
+
+export interface ReconcileCandidateInput {
+  corporateNumber?: string;
+  orgName?: string;
+  address?: string;
+  basic4Info?: Basic4InfoInput;
+  tenantPepper?: Uint8Array | string;
+}
+
+const DEFAULT_STORAGE_KEY = 'sorane.delivery.aliasVault.v1';
+
+export function createAliasVaultStore(
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+  storageKey = DEFAULT_STORAGE_KEY,
+): AliasVaultStore {
+  const targetStorage = storage === undefined
+    ? (typeof localStorage !== 'undefined' ? localStorage : null)
+    : storage;
+
+  const entries = new Map<string, AliasVaultEntry>();
+
+  if (targetStorage) {
+    try {
+      const raw = targetStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as AliasVaultEntry[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.aliasKey === 'string' && typeof item.did === 'string' && item.manifest) {
+              entries.set(item.aliasKey, item);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage entries
+    }
+  }
+
+  const persist = (): void => {
+    if (!targetStorage) return;
+    try {
+      targetStorage.setItem(storageKey, JSON.stringify(Array.from(entries.values())));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  return {
+    get(aliasKey) {
+      return entries.get(aliasKey) ?? null;
+    },
+    pin(entry) {
+      entries.set(entry.aliasKey, entry);
+      persist();
+    },
+    list() {
+      return Array.from(entries.values()).sort((a, b) => b.cachedAt - a.cachedAt);
+    },
+    remove(aliasKey) {
+      const deleted = entries.delete(aliasKey);
+      if (deleted) persist();
+      return deleted;
+    },
+  };
+}
+
+export function normalizeQueryToAliasKey(rawQuery: string): string | null {
+  const q = rawQuery.trim();
+  if (!q || q.startsWith('did:jwk:')) return null;
+
+  if (q.startsWith('github:')) {
+    const login = q.slice('github:'.length).trim().toLowerCase();
+    return login ? `github:${login}` : null;
+  }
+  if (q.startsWith('gitlab:')) {
+    const rest = q.slice('gitlab:'.length).trim();
+    const colon = rest.indexOf(':');
+    if (colon <= 0) return null;
+    const host = rest.slice(0, colon).trim().toLowerCase();
+    const user = rest.slice(colon + 1).trim().toLowerCase();
+    return host && user ? `gitlab:${host}:${user}` : null;
+  }
+  if (q.startsWith('google:email:')) {
+    const email = q.slice('google:email:'.length).trim().toLowerCase();
+    return email.includes('@') ? `google:email:${email}` : null;
+  }
+  if (q.startsWith('google:hd:')) {
+    const domain = q.slice('google:hd:'.length).trim().toLowerCase();
+    return domain ? `google:hd:${domain}` : null;
+  }
+  if (q.startsWith('corp:jp:')) {
+    const num = q.slice('corp:jp:'.length).trim();
+    return isValidCorporateNumber(num) ? corporateAliasKey(num) : null;
+  }
+  if (q.startsWith('person:blind:')) {
+    const hex = q.slice('person:blind:'.length).trim().toLowerCase();
+    return /^[a-f0-9]{64}$/.test(hex) ? `person:blind:${hex}` : null;
+  }
+
+  // Raw 13-digit Japanese corporate number (with fullwidth/hyphens allowed)
+  if (isValidCorporateNumber(q)) {
+    return corporateAliasKey(q);
+  }
+
+  // Plain email address -> google:email:<email>
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(q)) {
+    return `google:email:${q.toLowerCase()}`;
+  }
+
+  // @username or github.com/username -> github:<username>
+  if (q.startsWith('@') && q.length > 1) {
+    return `github:${q.slice(1).trim().toLowerCase()}`;
+  }
+  const ghUrlMatch = q.match(/^https?:\/\/github\.com\/([a-z0-9._-]+)\/?$/i);
+  if (ghUrlMatch) {
+    return `github:${ghUrlMatch[1].toLowerCase()}`;
+  }
+
+  return q;
+}
+
+export async function resolveAliasWithVaultCache(
+  rawQuery: string,
+  options: {
+    vault?: AliasVaultStore;
+    relayUrls?: string[];
+    fetchImpl?: FetchLike;
+    tenantReadToken?: string;
+    forceRefresh?: boolean;
+    nowMs?: () => number;
+    source?: 'relay' | 'reconcile' | 'manual';
+  } = {},
+): Promise<(AliasVaultEntry & { fromCache: boolean }) | null> {
+  const aliasKey = normalizeQueryToAliasKey(rawQuery);
+  if (!aliasKey) return null;
+
+  const vault = options.vault;
+  if (vault && !options.forceRefresh) {
+    const cached = vault.get(aliasKey);
+    if (cached) {
+      return { ...cached, fromCache: true };
+    }
+  }
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const relayUrls = (options.relayUrls && options.relayUrls.length > 0)
+    ? options.relayUrls
+    : ['/api/delivery/v1'];
+  const nowMs = options.nowMs ? options.nowMs() : Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+
+  for (const baseRaw of relayUrls) {
+    const base = baseRaw.replace(/\/+$/g, '');
+    try {
+      const headers: Record<string, string> = {};
+      if (options.tenantReadToken) {
+        headers.authorization = `Bearer ${options.tenantReadToken}`;
+      }
+      const res = await fetchImpl(`${base}/aliases/resolve?alias=${encodeURIComponent(aliasKey)}`, {
+        headers,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          alias_key?: string;
+          did?: string;
+          trust_level?: TrustLevel;
+          verified_name?: string;
+          org_domain?: string;
+          manifest?: EndpointManifest;
+        };
+        if (data.manifest && data.did) {
+          await verifySignedManifest(data.manifest, nowSec);
+          if (data.manifest.subject_did !== data.did) {
+            throw new Error('Alias DID does not match manifest subject_did');
+          }
+          const entry: AliasVaultEntry = {
+            aliasKey: data.alias_key ?? aliasKey,
+            did: data.did,
+            manifest: data.manifest,
+            trustLevel: data.trust_level ?? 'self_asserted',
+            verifiedName: data.verified_name ?? aliasKey,
+            orgDomain: data.org_domain,
+            cachedAt: nowMs,
+            pinned: true,
+            source: options.source ?? 'relay',
+          };
+          vault?.pin(entry);
+          return { ...entry, fromCache: false };
+        }
+      }
+
+      // Legacy fallback for relays that only implement /accounts?subject=...
+      if (res.status === 404 && !aliasKey.startsWith('person:blind:') && !aliasKey.startsWith('corp:jp:')) {
+        const accRes = await fetchImpl(`${base}/accounts?subject=${encodeURIComponent(aliasKey)}`);
+        if (accRes.ok) {
+          const accData = (await accRes.json()) as {
+            binding?: { did?: string; display_name?: string; org_domain?: string };
+            manifest?: EndpointManifest;
+          };
+          if (accData.manifest) {
+            await verifySignedManifest(accData.manifest, nowSec);
+            const entry: AliasVaultEntry = {
+              aliasKey,
+              did: accData.manifest.subject_did,
+              manifest: accData.manifest,
+              trustLevel: 'idp_verified',
+              verifiedName: accData.binding?.display_name ?? aliasKey,
+              orgDomain: accData.binding?.org_domain,
+              cachedAt: nowMs,
+              pinned: true,
+              source: options.source ?? 'relay',
+            };
+            vault?.pin(entry);
+            return { ...entry, fromCache: false };
+          }
+        }
+      }
+    } catch {
+      // Try next relay mirror
+    }
+  }
+
+  return null;
+}
+
+export async function resolveReconcileCandidateToAlias(
+  candidate: ReconcileCandidateInput,
+  options: {
+    vault?: AliasVaultStore;
+    relayUrls?: string[];
+    fetchImpl?: FetchLike;
+    tenantReadToken?: string;
+    forceRefresh?: boolean;
+    nowMs?: () => number;
+  } = {},
+): Promise<{
+  aliasKey: string;
+  normalizedLabel: string;
+  normalizedAddress?: string;
+  resolved: (AliasVaultEntry & { fromCache: boolean }) | null;
+}> {
+  const normalizedAddress = candidate.address ? normalizeAddress(candidate.address) : undefined;
+
+  if (candidate.corporateNumber) {
+    const aliasKey = corporateAliasKey(candidate.corporateNumber);
+    const normalizedLabel = candidate.orgName
+      ? normalizeJapaneseOrgName(candidate.orgName)
+      : aliasKey;
+    const resolved = await resolveAliasWithVaultCache(aliasKey, {
+      ...options,
+      source: 'reconcile',
+    });
+    return { aliasKey, normalizedLabel, normalizedAddress, resolved };
+  }
+
+  if (candidate.basic4Info && candidate.tenantPepper) {
+    const { aliasKey, normalized } = await derivePersonBlindAlias(
+      candidate.basic4Info,
+      candidate.tenantPepper,
+    );
+    const resolved = await resolveAliasWithVaultCache(aliasKey, {
+      ...options,
+      source: 'reconcile',
+    });
+    return {
+      aliasKey,
+      normalizedLabel: normalized.name,
+      normalizedAddress: normalized.address,
+      resolved,
+    };
+  }
+
+  throw new Error('Reconcile candidate must include corporateNumber or (basic4Info + tenantPepper)');
+}
+
+export function formatTrustBadgeLabel(trustLevel: TrustLevel): string {
+  switch (trustLevel) {
+    case 'vc_attested':
+      return '公的VC検証済';
+    case 'idp_verified':
+      return 'IdP検証済';
+    case 'self_asserted':
+      return '自己署名・要注意';
+  }
+}

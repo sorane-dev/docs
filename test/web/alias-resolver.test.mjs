@@ -422,3 +422,117 @@ test('SQLite and Firestore DeliveryRelayStore adapters persist and delete alias 
   assert.equal(await fsStore.getAliasBinding(sampleRecord.alias_key), null);
 });
 
+import {
+  createAliasVaultStore,
+  formatTrustBadgeLabel,
+  normalizeQueryToAliasKey,
+  resolveAliasWithVaultCache,
+} from '../../www/spot/alias-vault.js';
+import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
+
+test('AliasVaultStore TOFU cache resolves offline after initial Relay/reconcile pin', async () => {
+  assert.equal(normalizeQueryToAliasKey('８００００-１２０１-００３８'), 'corp:jp:8000012010038');
+  assert.equal(normalizeQueryToAliasKey('Tanaka@City.LG.JP'), 'google:email:tanaka@city.lg.jp');
+  assert.equal(normalizeQueryToAliasKey('@MasanorK'), 'github:masanork');
+  assert.equal(normalizeQueryToAliasKey('https://github.com/MasanorK'), 'github:masanork');
+  assert.equal(formatTrustBadgeLabel('vc_attested'), '公的VC検証済');
+  assert.equal(formatTrustBadgeLabel('idp_verified'), 'IdP検証済');
+  assert.equal(formatTrustBadgeLabel('self_asserted'), '自己署名・要注意');
+
+  const store = createMemoryDeliveryRelayStore();
+  const agency = await generateSigningKeyPair();
+  const agencyEnc = await generateEncryptionKeyPair('#enc-1');
+  const idpKey = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const agencyManifest = await createSignedManifest({
+    rootPrivateJwk: agency.privateJwk,
+    rootPublicJwk: agency.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: agencyEnc.id, publicKeyJwk: agencyEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const gbizJwt = await signTestJwt(
+    {
+      iss: 'https://gbizid.go.jp',
+      sub: 'gbiz-8000012010038',
+      aud: 'sorane-delivery',
+      name: 'デジタル庁',
+      iat: nowSec - 10,
+      exp: nowSec + 300,
+    },
+    idpKey.privateJwk,
+  );
+
+  const relayOptions = {
+    nowMs: () => nowSec * 1000,
+    oidcJwks: { keys: [{ ...idpKey.publicJwk, kid: 'k1', alg: 'ES256' }] },
+  };
+  const bindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'gbizid',
+        id_token: gbizJwt,
+        expected_audience: 'sorane-delivery',
+        accepted_issuers: ['https://gbizid.go.jp'],
+        alias_key: 'corp:jp:8000012010038',
+        manifest: agencyManifest,
+      }),
+    }),
+    store,
+    relayOptions,
+  );
+  assert.equal(bindRes.status, 200);
+
+  // In-memory Storage mock for localStorage persistence test
+  const backing = new Map();
+  const mockStorage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => backing.set(k, v),
+  };
+
+  let relayOnline = true;
+  const flakyFetch = async (url, init) => {
+    if (!relayOnline) {
+      throw new Error('Disaster: relay unreachable');
+    }
+    return dispatchDeliveryRelay(new Request(url, init), store, relayOptions);
+  };
+
+  const vault1 = createAliasVaultStore(mockStorage);
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl: flakyFetch,
+    aliasVault: vault1,
+  });
+
+  // One-click reconcile resolution pins corp:jp:8000012010038 into Vault
+  const rec = await bridge.resolveFromReconcile({
+    corporateNumber: '８００００-１２０１-００３８',
+    orgName: '（株）デジタル庁',
+    address: '東京都千代田区紀尾井町一丁目３番',
+  });
+  assert.equal(rec.aliasKey, 'corp:jp:8000012010038');
+  assert.equal(rec.normalizedAddress, '東京都千代田区紀尾井町1-3');
+  assert.equal(rec.resolved?.did, agency.did);
+  assert.equal(rec.resolved?.fromCache, false);
+  assert.equal(rec.resolved?.trustLevel, 'idp_verified');
+
+  // Simulate disaster (relay offline) and reload Vault from persisted mockStorage
+  relayOnline = false;
+  const vault2 = createAliasVaultStore(mockStorage);
+  const cached = await resolveAliasWithVaultCache('80000-1201-0038', {
+    vault: vault2,
+    relayUrls: ['https://relay.example/api/delivery/v1'],
+    fetchImpl: flakyFetch,
+  });
+  assert.ok(cached);
+  assert.equal(cached.fromCache, true);
+  assert.equal(cached.did, agency.did);
+  assert.equal(cached.verifiedName, 'デジタル庁');
+});
+
+

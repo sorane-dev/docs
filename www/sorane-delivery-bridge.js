@@ -14,18 +14,26 @@ import {
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
 } from './spot/delivery-client.js';
+import {
+  createAliasVaultStore,
+  resolveAliasWithVaultCache,
+  resolveReconcileCandidateToAlias,
+} from './spot/alias-vault.js';
 
 export function createDeliveryBridge(options = {}) {
   const deliveryBaseUrl = (options.deliveryBaseUrl ?? '/api/delivery/v1').replace(/\/+$/g, '');
   const fetchImpl = options.fetchImpl ?? fetch;
   const googleVault = options.googleVault ?? (typeof window !== 'undefined' ? window.soraneGoogleVault : null);
+  const aliasVault = options.aliasVault ?? createAliasVaultStore();
 
   return {
+    aliasVault,
+
     extractRecipientDid(markdownText) {
       return extractRecipientDidFromDocument(markdownText, 'markdown');
     },
 
-    async resolveRecipient(didOrSubject, extraRelays = []) {
+    async resolveRecipient(didOrSubject, extraRelays = [], resolveOptions = {}) {
       if (didOrSubject.startsWith('did:jwk:')) {
         const keyHash = await keyHashFromDid(didOrSubject);
         const candidates = [deliveryBaseUrl, ...extraRelays.map((u) => u.replace(/\/+$/g, ''))];
@@ -42,13 +50,37 @@ export function createDeliveryBridge(options = {}) {
         throw new Error(`Manifest not found for ${didOrSubject}`);
       }
 
-      const res = await fetchImpl(`${deliveryBaseUrl}/accounts?subject=${encodeURIComponent(didOrSubject)}`);
-      if (!res.ok) {
-        throw new Error(`Account not found: ${didOrSubject} (${res.status})`);
+      const relayUrls = [deliveryBaseUrl, ...extraRelays.map((u) => u.replace(/\/+$/g, ''))];
+      const resolved = await resolveAliasWithVaultCache(didOrSubject, {
+        vault: aliasVault,
+        relayUrls,
+        fetchImpl,
+        tenantReadToken: resolveOptions.tenantReadToken,
+        forceRefresh: resolveOptions.forceRefresh,
+      });
+      if (resolved) {
+        return {
+          manifest: resolved.manifest,
+          orgDomain: resolved.orgDomain,
+          trustLevel: resolved.trustLevel,
+          verifiedName: resolved.verifiedName,
+          aliasKey: resolved.aliasKey,
+          fromCache: resolved.fromCache,
+        };
       }
-      const data = await res.json();
-      if (!data.manifest) throw new Error(`No manifest bound to ${didOrSubject}`);
-      return { manifest: data.manifest, orgDomain: data.binding?.org_domain };
+
+      throw new Error(`Account or alias not found: ${didOrSubject}`);
+    },
+
+    async resolveFromReconcile(candidate, extraRelays = [], resolveOptions = {}) {
+      const relayUrls = [deliveryBaseUrl, ...extraRelays.map((u) => u.replace(/\/+$/g, ''))];
+      return resolveReconcileCandidateToAlias(candidate, {
+        vault: aliasVault,
+        relayUrls,
+        fetchImpl,
+        tenantReadToken: resolveOptions.tenantReadToken,
+        forceRefresh: resolveOptions.forceRefresh,
+      });
     },
 
     async sendVaultDocument({

@@ -18,6 +18,12 @@ import {
   type P256Jwk,
   type RelayEndpoint,
 } from './delivery-envelope.js';
+import {
+  createAliasVaultStore,
+  formatTrustBadgeLabel,
+  resolveAliasWithVaultCache,
+} from './alias-vault.js';
+import type { TrustLevel } from './alias-resolver.js';
 
 interface DeliveryIdentityState {
   rootDid: string;
@@ -226,15 +232,22 @@ export function initDeliveryPanel(): void {
     }
   });
 
+  const aliasVault = createAliasVaultStore();
+
   byId<HTMLButtonElement>('btn-delivery-resolve-recipient').addEventListener('click', async () => {
     const query = recipientInput.value.trim();
     if (!query) return;
     const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const relayUrls = relays
+      .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+      .map((r) => r.url);
 
     try {
       let manifest: EndpointManifest | null = null;
       let orgDomain: string | undefined;
+      let trustLevel: TrustLevel | undefined;
+      let verifiedName: string | undefined;
+      let fromCache = false;
       if (query.startsWith('did:jwk:')) {
         const keyHash = await keyHashFromDid(query);
         for (const relay of relays) {
@@ -249,14 +262,16 @@ export function initDeliveryPanel(): void {
           }
         }
       } else {
-        const res = await fetch(`${primary}/accounts?subject=${encodeURIComponent(query)}`);
-        if (res.ok) {
-          const data = (await res.json()) as {
-            binding?: { org_domain?: string };
-            manifest?: EndpointManifest;
-          };
-          manifest = data.manifest ?? null;
-          orgDomain = data.binding?.org_domain;
+        const resolved = await resolveAliasWithVaultCache(query, {
+          vault: aliasVault,
+          relayUrls: relayUrls.length > 0 ? relayUrls : ['/api/delivery/v1'],
+        });
+        if (resolved) {
+          manifest = resolved.manifest;
+          orgDomain = resolved.orgDomain;
+          trustLevel = resolved.trustLevel;
+          verifiedName = resolved.verifiedName;
+          fromCache = resolved.fromCache;
         }
       }
 
@@ -266,8 +281,11 @@ export function initDeliveryPanel(): void {
       }
       resolvedRecipientManifest = manifest;
       docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${manifest.subject_did}"\n---\nここに文書本文を入力します。`;
-      const orgBadge = orgDomain ? ` / 検証済み組織ドメイン: ${orgDomain}` : '';
-      sendStatus.textContent = `宛先解決完了 (${manifest.relays.length} リレー${orgBadge})。文書の recipient_did に反映しました。`;
+      const trustBadge = trustLevel ? ` [${formatTrustBadgeLabel(trustLevel)}]` : '';
+      const nameBadge = verifiedName ? ` ${verifiedName}` : '';
+      const orgBadge = orgDomain ? ` / 組織ドメイン: ${orgDomain}` : '';
+      const cacheBadge = fromCache ? ' (ローカルVaultキャッシュ)' : '';
+      sendStatus.textContent = `宛先解決完了${trustBadge}${nameBadge} (${manifest.relays.length} リレー${orgBadge})${cacheBadge}。文書の recipient_did に反映しました。`;
     } catch (err) {
       sendStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
