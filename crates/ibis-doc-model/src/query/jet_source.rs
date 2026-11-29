@@ -807,9 +807,9 @@ pub fn jet_migration_markdown(path: &Path) -> Result<String, String> {
     let _ = writeln!(md, "| Date/Time | `REAL` (OLE serial) | Date / DateTime | `DATETIME` |");
     let _ = writeln!(md, "| Yes/No | `INTEGER` (0/1) | Checkbox (Boolean) | `BOOL` |");
     let _ = writeln!(md, "| MultiValue / Attachment | `TEXT` (JSON array) | Text / Drive link | `ARRAY<STRING>` |\n");
-    let _ = writeln!(md, "- Export tables & views to SQLite: `jet_export_sqlite`");
-    let _ = writeln!(md, "- Export query results to `.xlsx` (Google Sheets): `sqlite_query_to_table`");
-    let _ = writeln!(md, "- Extract VBA for Apps Script translation: `jet_inspect_vba`");
+    let _ = writeln!(md, "- Export tables & views to SQLite: `app_export_jet_sqlite`");
+    let _ = writeln!(md, "- Export query results to `.xlsx` (Google Sheets): `xlsx_insert_sqlite_query_table`");
+    let _ = writeln!(md, "- Extract VBA for Apps Script translation: `app_get_jet_vba`");
 
     Ok(md)
 }
@@ -2161,7 +2161,7 @@ pub fn jet_export_sqlite_with_password(
             if !params.is_empty() {
                 skipped_views.push(json!({
                     "name": qdef.name,
-                    "error": "Parameterized query cannot be materialized as a SQLite VIEW; use sqlite_parameterized_sql from jet_inspect_schema / jet_export_bundle",
+                    "error": "Parameterized query cannot be materialized as a SQLite VIEW; use sqlite_parameterized_sql from app_get_jet_schema / app_export_jet_bundle",
                 }));
                 continue;
             }

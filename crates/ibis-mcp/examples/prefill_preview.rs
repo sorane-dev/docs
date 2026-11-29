@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             params["document_id"] =
                 service.call("app_open_document", &json!({"path":workbook}))?["document_id"]
                     .clone();
-            service.call("xlsx_preview_prefill", &params)?
+            service.call("xlsx_get_prefill_preview", &params)?
         }
         [flag, review, output, targets @ ..] if flag == "--apply" && !targets.is_empty() => {
             let output = Path::new(output);

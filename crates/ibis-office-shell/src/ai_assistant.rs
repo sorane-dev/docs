@@ -318,12 +318,12 @@ fn prepare_assistant_sqlite(
 ) -> impl FnOnce() -> Result<SqliteToolResult, ibis_doc_service::ToolError> + use<> {
     let args = serde_json::from_str(arguments)
         .map_err(|error| ibis_doc_service::ToolError::invalid(error.to_string()));
-    let definition = if name == "sqlite_refresh_query_table" {
+    let definition = if name == "xlsx_refresh_query_table" {
         args.as_ref().map_err(Clone::clone).and_then(|args|
             ibis_doc_service::query_report_definition(presentation, args)
         ).map(Some)
     } else { Ok(None) };
-    let batch = if name == "sqlite_refresh_query_reports" {
+    let batch = if name == "xlsx_refresh_query_reports" {
         args.as_ref().map_err(Clone::clone).and_then(|args|
             ibis_doc_service::batch_query_report_definitions(presentation, args)
         ).map(Some)
@@ -367,19 +367,19 @@ fn stage_assistant_sqlite(
 fn assistant_sqlite_available(name: &str, has_sqlite: bool) -> bool {
     has_sqlite || matches!(
         name,
-        "sqlite_describe_datasets"
-            | "sqlite_query"
-            | "sqlite_query_to_table"
-            | "sqlite_refresh_query_table"
-            | "sqlite_refresh_query_reports"
-            | "jet_inspect_schema"
-            | "jet_migration_markdown"
-            | "jet_inspect_vba"
-            | "jet_transpile_vba"
-            | "jet_inspect_form"
-            | "jet_export_bundle"
-            | "jet_verify_sqlite"
-            | "dbf_inspect_schema"
+        "app_get_sqlite_dataset_schema"
+            | "app_get_sqlite_query_result"
+            | "xlsx_insert_sqlite_query_table"
+            | "xlsx_refresh_query_table"
+            | "xlsx_refresh_query_reports"
+            | "app_get_jet_schema"
+            | "app_get_jet_migration_markdown"
+            | "app_get_jet_vba"
+            | "app_get_jet_vba_javascript"
+            | "app_get_jet_form"
+            | "app_export_jet_bundle"
+            | "app_get_jet_sqlite_verification"
+            | "app_get_dbf_schema"
     )
 }
 
@@ -389,7 +389,7 @@ fn append_assistant_analysis_context(paths: &[std::path::PathBuf], content: &mut
         "source": (index + 1).to_string(),
         "filename": path.file_name().unwrap_or_default().to_string_lossy(),
     })).collect();
-    content.push_str(&format!("\n\nSelected analysis files (data): {}. Use sqlite_describe_datasets with the same datasets array to inspect unfamiliar sources before writing SQL. Standalone SQLite tools use the first selected SQLite file.", json!(files)));
+    content.push_str(&format!("\n\nSelected analysis files (data): {}. Use app_get_sqlite_dataset_schema with the same datasets array to inspect unfamiliar sources before writing SQL. Standalone SQLite tools use the first selected SQLite file.", json!(files)));
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3000,7 +3000,7 @@ impl SlideEditor {
                          Use the provided tools to inspect the workbook and apply edits or formatting. \
                          Workbook edits are staged for user review. Describe them as proposed changes. \
                          Always inspect relevant cells with xlsx_get_cells before modifying existing data. \
-                         For charts, inspect the headers and a small sample, then use xlsx_create_chart with a chart kind and full cell ranges to keep the chart linked to the workbook. \
+                         For charts, inspect the headers and a small sample, then use xlsx_insert_linked_chart with a chart kind and full cell ranges to keep the chart linked to the workbook. \
                          For SD-JWT Verifiable Credentials (VC) tasks, use inspect_vc_bindings, apply_vc_template, infer_vc_schema, bind_vc_claim, issue_vc_preview, parse_vc_token, and prepare_oid4vp_presentation, and clearly explain mandatory claims (claim.*, e.g. vct, iss) vs selective-disclosure claims (sd.* with disclose.* toggles) and OID4VP Key Binding (aud/nonce). \
                          Respond concisely in the user's language."
                     }
@@ -3363,13 +3363,13 @@ impl SlideEditor {
                                         Ok((value, commands)) => {
                                             let label = if commands.is_empty() {
                                                 format!("✓ {name}")
-                                            } else if name == "sqlite_refresh_query_reports" {
+                                            } else if name == "xlsx_refresh_query_reports" {
                                                 let count = value["reports"].as_array().map_or(0, Vec::len);
                                                 format!("クエリ表を一括更新（{count}件）")
                                             } else {
                                                 let sheet = value["sheet"].as_str().unwrap_or("");
                                                 let range = value["range"].as_str().unwrap_or("");
-                                                if name == "sqlite_refresh_query_table" {
+                                                if name == "xlsx_refresh_query_table" {
                                                     format!("クエリ表を更新（{sheet}!{range}）")
                                                 } else {
                                                     format!("SQLの結果を表に出力（{sheet}!{range}）")
@@ -4328,7 +4328,7 @@ impl SlideEditor {
         let result = (|| {
             let arguments = serde_json::from_str(args)
                 .map_err(|error| ibis_doc_service::ToolError::invalid(error.to_string()))?;
-            if name == "xlsx_create_chart" && !turn.private_chart_source {
+            if name == "xlsx_insert_linked_chart" && !turn.private_chart_source {
                 let source = match &turn.source {
                     Some(source) => source.with_private_chart_cache(),
                     None => {
@@ -4363,15 +4363,15 @@ impl SlideEditor {
                     turn.selection = None;
                     turn.navigate = true;
                 }
-                let label = if name == "xlsx_create_chart" {
+                let label = if name == "xlsx_insert_linked_chart" {
                     let sheet = value["destination_sheet"].as_str().unwrap_or("");
                     let anchor = value["anchor"].as_str().unwrap_or("");
                     format!("グラフを追加（{sheet}!{anchor}）")
-                } else if name == "xlsx_create_pivot" {
+                } else if name == "xlsx_insert_pivot_table" {
                     let sheet = value["sheet"].as_str().unwrap_or("");
                     let range = value["range"].as_str().unwrap_or("");
                     format!("ピボットテーブルを追加（{sheet}!{range}）")
-                } else if name == "xlsx_refresh_pivot" {
+                } else if name == "xlsx_refresh_pivot_table" {
                     let pivot = value["pivot"].as_str().unwrap_or("");
                     format!("ピボットテーブルを更新（{pivot}）")
                 } else {

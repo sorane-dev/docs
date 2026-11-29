@@ -1976,7 +1976,7 @@ pub(crate) fn report_comparison_scenario() {
     let mut service = ibis_doc_service::Service::new(&[dir.path().to_owned()], false, ibis_doc_service::Limits::default());
     let id = service.call("app_open_document", &json!({"path":blank})).unwrap()["document_id"].clone();
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
-    service.call("sqlite_query_to_table", &json!({
+    service.call("xlsx_insert_sqlite_query_table", &json!({
         "document_id":id,"destination_sheet":sheet,"anchor":"C4",
         "sql":"SELECT sku, label, CAST(revenue AS INTEGER) AS revenue FROM sales ORDER BY sku",
         "datasets":[{"source":old,"alias":"sales"}],
@@ -2054,13 +2054,13 @@ pub(crate) fn report_precision_scenario() {
         ("F1", "SELECT id AS key, CAST(ROUND(currency * 100) AS INTEGER) AS amount FROM src ORDER BY id"),
         ("I1", "SELECT id AS key, CAST(metric AS REAL) AS amount FROM src ORDER BY id"),
     ] {
-        service.call("sqlite_query_to_table", &json!({
+        service.call("xlsx_insert_sqlite_query_table", &json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,
             "datasets":[{"source":old,"alias":"src"}],
         })).unwrap();
     }
     for (column, anchor, title) in [("B", "A6", "Minor units"), ("C", "H6", "Fractional"), ("D", "A22", "Mismatch")] {
-        service.call("xlsx_create_chart", &json!({
+        service.call("xlsx_insert_linked_chart", &json!({
             "document_id":id,"sheet":sheet,"destination_sheet":sheet,"anchor":anchor,"kind":"column","title":title,
             "domain_range":"A2:A2","series":[{"values_range":format!("{column}2:{column}2"),"name_cell":format!("{column}1")}],
         })).unwrap();
@@ -2141,7 +2141,7 @@ pub(crate) fn report_rate_scenario() {
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
     let sql = "SELECT sku, CAST(NULLIF(orders,'') AS INTEGER) AS orders, CAST(NULLIF(visits,'') AS INTEGER) AS visits FROM src";
     for (anchor, query) in [("C4", format!("{sql} ORDER BY sku")), ("I4", format!("{sql} WHERE sku IN ('M','Z') ORDER BY sku"))] {
-        let result = service.call("sqlite_query_to_table", &json!({
+        let result = service.call("xlsx_insert_sqlite_query_table", &json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":query,
             "datasets":[{"source":old,"alias":"src"}],
         })).unwrap();
@@ -2226,7 +2226,7 @@ pub(crate) fn report_average_scenario() {
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
     let sql = "SELECT group_id, CAST(NULLIF(total,'') AS REAL) AS total, CAST(NULLIF(samples,'') AS REAL) AS samples FROM src";
     for (anchor, query) in [("C4", format!("{sql} ORDER BY group_id")), ("I4", format!("{sql} WHERE group_id IN ('M','Z') ORDER BY group_id"))] {
-        let result = service.call("sqlite_query_to_table", &json!({
+        let result = service.call("xlsx_insert_sqlite_query_table", &json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":query,
             "datasets":[{"source":old,"alias":"src"}],
         })).unwrap();
@@ -2391,7 +2391,7 @@ pub(crate) fn report_quotient_remainder_scenario(rate: bool) {
     let mut service = ibis_doc_service::Service::new(&[dir.path().to_owned()], false, ibis_doc_service::Limits::default());
     let id = service.call("app_open_document", &json!({"path":blank})).unwrap()["document_id"].clone();
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
-    let result = service.call("sqlite_query_to_table", &json!({
+    let result = service.call("xlsx_insert_sqlite_query_table", &json!({
         "document_id":id,"destination_sheet":sheet,"anchor":"C4",
         "sql":"SELECT sku, CAST(amount AS INTEGER) AS amount, CAST(weight AS INTEGER) AS weight FROM src ORDER BY sku",
         "datasets":[{"source":old,"alias":"src"}],

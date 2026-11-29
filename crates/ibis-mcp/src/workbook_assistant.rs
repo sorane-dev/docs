@@ -117,7 +117,7 @@ fn inspect(
     for sheet in sheets.iter().take(24) {
         let name = &sheet["name"];
         let checks = service.call(
-            "xlsx_check_machine_readability",
+            "xlsx_find_machine_readability_issues",
             &json!({"document_id":document_id,"sheet":name,"limit":100}),
         )?;
         let candidates = checks["findings"]

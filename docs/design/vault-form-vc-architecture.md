@@ -31,7 +31,7 @@
 | --- | --- | --- |
 | **VC 暗号・形式エンジン** | 純 Rust ES256 署名/検証、SD-JWT VC (RFC 9901)、ISO mDOC、OID4VP 要求パース、KB-JWT (`kb+jwt`) 生成、`claim.*`/`sd.*`/`disclose.*` バインディング、スキーマ推論 | `crates/ibis-doc-model/src/sd_jwt*.rs` |
 | **XLSX UI パネル** | SD-JWT 生成・開示トグルパネル、構造化データからの差分レビュー付きプレフィルパネル | `crates/ibis-office-xlsx/src/sd_jwt_panel.rs`, `prefill_panel.rs`, `prefill_copy.rs` |
-| **プレフィル＆検証サービス** | `xlsx_preview_prefill` / `xlsx_apply_prefill`、`presentation_compare`（DCQL / `direct_post` 比較） | `crates/ibis-doc-service/src/tools_prefill.rs`, `tools_wallet.rs`, `wallet_dcql.rs` |
+| **プレフィル＆検証サービス** | `xlsx_get_prefill_preview` / `xlsx_apply_prefill`、`app_get_wallet_presentation_diagnostics`（DCQL / `direct_post` 比較） | `crates/ibis-doc-service/src/tools_prefill.rs`, `tools_wallet.rs`, `wallet_dcql.rs` |
 | **多形式フォーム＆構造化閲覧** | DOCX / Markdown (`{{form:*}}`) / HTML / PDF/A-2b フォーム差し込み＆クレーム抽出、`.sd-jwt`/`.mdoc`/`.json`/`.yaml` の構造化プレビュー | `crates/ibis-formats/src/bin/docx_form.rs`, `structured_preview.rs` |
 | **Vault / OKF / AI** | `SoraneWorkspace`（2 ペイン分割・タブ・バックリンク・ローカルグラフ）、Turso SQLite インデックス、OKF v0.3 パーサ、AI アシスタント VC ツール群 | `crates/sorane-workspace/`, `crates/ibis-office-shell/src/folder_context/{vault_db,markdown_index}.rs`, `crates/ibis-formats/src/okf.rs`, `crates/ibis-office-shell/src/ai_tools.rs` |
 
@@ -410,7 +410,7 @@ CREATE INDEX IF NOT EXISTS idx_form_def_sha ON form_definitions(template_sha256)
 2. **証明して発行する（Issue / Issuer）** — 証明書・修了証・社内証明を発行する立場
    - フォーム記入内容から SD-JWT VC（`.sd-jwt`）または ISO mDOC（`.mdoc`）を生成・保存。将来的には OID4VCI Credential Offer（QR / URI）生成へ接続。
 3. **受け取って検証する（Verify / Verifier）** — 提出された証明を確認・集計する立場
-   - 単一ファイルの検証（構造化プレビュー）およびフォルダ内一括検証（`presentation_compare` 統合 → 署名・ダイジェスト・有効期限・DCQL 過不足一覧 → SQLite / Excel テーブル / `FIELDMATCH` へ取り込み）。
+   - 単一ファイルの検証（構造化プレビュー）およびフォルダ内一括検証（`app_get_wallet_presentation_diagnostics` 統合 → 署名・ダイジェスト・有効期限・DCQL 過不足一覧 → SQLite / Excel テーブル / `FIELDMATCH` へ取り込み）。
 
 ### 7.2 暗号・鍵管理・時刻の是正（デモ脱却）
 
@@ -473,7 +473,7 @@ CREATE INDEX IF NOT EXISTS idx_form_def_sha ON form_definitions(template_sha256)
 
 - **主な変更対象**:
   - `crates/ibis-formats/src/bin/docx_form.rs` のコアロジックをライブラリ化し、DOCX コンテンツコントロール・Markdown `{{form:*}}`・PDF/A-2b AcroForm を同じ **Form Assist** UI に接続。
-  - **受領検証ダッシュボード（Verifier モード）**: フォルダ内の `.sd-jwt` / `.mdoc` / フォーム提出物を `presentation_compare` で一括検証し、既存の Turso/SQLite（`tools_sqlite.rs`）・Excel テーブル・`FIELDMATCH` へそのまま展開。
+  - **受領検証ダッシュボード（Verifier モード）**: フォルダ内の `.sd-jwt` / `.mdoc` / フォーム提出物を `app_get_wallet_presentation_diagnostics` で一括検証し、既存の Turso/SQLite（`tools_sqlite.rs`）・Excel テーブル・`FIELDMATCH` へそのまま展開。
 
 ### Phase 4：Web 版（GitHub Vault）・モバイル連携・制度ユースケース（就労証明書等）展開
 > **ゴール**: デスクトップ版で確立したモデルを Web・モバイル・実務制度へ広げる。

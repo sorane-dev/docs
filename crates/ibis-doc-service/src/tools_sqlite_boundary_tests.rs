@@ -83,7 +83,7 @@ fn report_preview_shares_one_session_and_apply_opens_none() {
             ("D1", "SELECT count(*) AS n FROM facts WHERE amount = 0"),
         ] {
             call(
-                "sqlite_query_to_table",
+                "xlsx_insert_sqlite_query_table",
                 json!({
                     "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,
                     "datasets":[{"source":seed,"alias":"facts","columns":["code","amount"]}],
@@ -93,7 +93,7 @@ fn report_preview_shares_one_session_and_apply_opens_none() {
         for (source, expected) in [(seed, [1.0, 1.0]), (&input, [50_001.0, 7_143.0])] {
             SESSION_PREPARATIONS.with(|opens| opens.set(0));
             let preview = call(
-                "sqlite_refresh_query_reports",
+                "xlsx_refresh_query_reports",
                 json!({
                     "document_id":id,"preview":true,
                     "bindings":{seed.file_name().unwrap().to_str().unwrap():source},
@@ -108,7 +108,7 @@ fn report_preview_shares_one_session_and_apply_opens_none() {
                 std::fs::remove_file(source).unwrap();
             }
             let applied = call(
-                "sqlite_refresh_query_reports",
+                "xlsx_refresh_query_reports",
                 json!({
                     "document_id":id,"snapshot_id":preview["snapshot_id"],
                 }),

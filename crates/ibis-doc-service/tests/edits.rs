@@ -162,9 +162,9 @@ fn mcp_xlsx_formula_reads_respect_sheet_protection() {
     assert_eq!(formulas["rows"], json!([[3.0, "=2+3"]]));
     let hidden = t.call("xlsx_find_text", json!({"document_id":x,"sheet":sheet,"query":"B1-2","search_formulas":true}));
     assert_eq!(hidden["matches"], json!([]));
-    let trace = t.call("xlsx_trace_formula", json!({"document_id":x,"sheet":sheet,"cell":"A1","direction":"precedents"}));
+    let trace = t.call("xlsx_get_formula_trace", json!({"document_id":x,"sheet":sheet,"cell":"A1","direction":"precedents"}));
     assert_eq!(trace["references"], json!([]));
-    let dependents = t.call("xlsx_trace_formula", json!({"document_id":x,"sheet":sheet,"cell":"B1","direction":"dependents"}));
+    let dependents = t.call("xlsx_get_formula_trace", json!({"document_id":x,"sheet":sheet,"cell":"B1","direction":"dependents"}));
     assert_eq!(dependents["references"], json!([]));
     let visible = t.call("xlsx_find_text", json!({"document_id":x,"sheet":sheet,"query":"2+3","search_formulas":true}));
     assert_eq!(visible["matches"][0]["formula"], "=2+3");
@@ -360,7 +360,7 @@ fn canonical_docx_edits_replay_as_one_editor_draft() {
     for (name, args) in [
         ("docx_insert_text", json!({ "at": {"paragraph":0,"offset":0}, "text": "draft" })),
         ("docx_set_paragraph_text", json!({ "paragraph":0, "text": "revised" })),
-        ("docx_set_paragraph_format", json!({ "paragraph":0, "align": "center" })),
+        ("docx_set_paragraph_alignment", json!({ "paragraph":0, "align": "center" })),
         ("docx_insert_table", json!({ "at":{"paragraph":0,"offset":7}, "rows":1,"columns":1,"cells":[["table text"]] })),
     ] {
         let (planned, edits) = ibis_doc_service::run_draft_tool(Kind::Document, &mut draft, Default::default(), name, args.clone()).unwrap();
@@ -469,8 +469,8 @@ fn mcp_chart_links_to_another_sheet_after_saving() {
     });
     let mut missing = args.clone();
     missing.as_object_mut().unwrap().remove("destination_sheet");
-    assert_eq!(t.err("xlsx_create_chart", missing), "invalid_argument");
-    let result = t.call("xlsx_create_chart", args);
+    assert_eq!(t.err("xlsx_insert_linked_chart", missing), "invalid_argument");
+    let result = t.call("xlsx_insert_linked_chart", args);
     assert_eq!(result["destination_sheet"], "Report");
     assert!(result["shape_id"].is_number());
 
@@ -520,8 +520,8 @@ fn draft_chart_defaults_to_active_sheet_and_keeps_sparse_series() {
     });
     let mut invalid = args.clone();
     invalid["series"][0]["values_range"] = json!("B2:B3");
-    assert_eq!(run(Kind::Workbook, &mut draft, context(), "xlsx_create_chart", invalid).unwrap_err().code, "invalid_argument");
-    let (_, commands) = run(Kind::Workbook, &mut draft, context(), "xlsx_create_chart", args).unwrap();
+    assert_eq!(run(Kind::Workbook, &mut draft, context(), "xlsx_insert_linked_chart", invalid).unwrap_err().code, "invalid_argument");
+    let (_, commands) = run(Kind::Workbook, &mut draft, context(), "xlsx_insert_linked_chart", args).unwrap();
     assert_eq!(commands.len(), 1);
     let shape = draft.presentation().slides[0].shapes.last().unwrap();
     assert!(chart_source.has_new_chart(shape.id));
@@ -550,7 +550,7 @@ fn mcp_machine_readability_pages_candidates_on_a_read_only_workbook() {
     t.call("app_save_document", json!({"document_id":id,"path":path}));
     t.s = Service::new(&[t.dir.clone()], true, Limits::default());
     let id = t.open("candidates.xlsx");
-    let name = "xlsx_check_machine_readability";
+    let name = "xlsx_find_machine_readability_issues";
     let page = t.call(name, json!({"document_id":id,"limit":1}));
     assert_eq!(page["count"], 3);
     assert_eq!(page["next_offset"], 1);
@@ -576,7 +576,7 @@ fn xlsx_formula_trace_follows_cross_sheet_ranges_and_pages_dependents() {
     t.call("xlsx_set_cells", json!({"document_id":id,"sheet":data,"range":"A1:A3","values":[[1],[2],[3]]}));
     t.call("xlsx_set_cells", json!({"document_id":id,"sheet":data,"range":"B1","values":"=A2*2"}));
     t.call("xlsx_set_cells", json!({"document_id":id,"sheet":"Report","range":"A1:B1","values":[[format!("=SUM({}!$A$1:$A$3)+B1", ibis_formats::quote_sheet(&data)), 8]]}));
-    let tool = "xlsx_trace_formula";
+    let tool = "xlsx_get_formula_trace";
     let read = t.call(tool, json!({"document_id":id,"sheet":"Report","cell":"$A$1","direction":"precedents"}));
     assert_eq!(read["cell"], "A1");
     assert_eq!(read["references"], json!([{"sheet":data,"range":"A1:A3"},{"sheet":"Report","range":"B1"}]));
@@ -610,11 +610,11 @@ fn xlsx_formula_trace_in_a_draft_resolves_names_and_marks_volatile_formulas() {
     let run = ibis_doc_service::run_draft_tool;
     run(Kind::Workbook, &mut draft, context(), "xlsx_set_cells",
         json!({"range":"A1:A2","values":[["=SUM(Totals)"],["=INDIRECT(\"B2\")"]]})).unwrap();
-    let (named, edits) = run(Kind::Workbook, &mut draft, context(), "xlsx_trace_formula",
+    let (named, edits) = run(Kind::Workbook, &mut draft, context(), "xlsx_get_formula_trace",
         json!({"cell":"A1","direction":"precedents"})).unwrap();
     assert!(edits.is_empty());
     assert_eq!(named["references"], json!([{"sheet":sheet,"range":"B2:B3"}]));
-    let (dynamic, _) = run(Kind::Workbook, &mut draft, context(), "xlsx_trace_formula",
+    let (dynamic, _) = run(Kind::Workbook, &mut draft, context(), "xlsx_get_formula_trace",
         json!({"cell":"A2","direction":"precedents"})).unwrap();
     assert_eq!(dynamic["volatile"], true);
     assert_eq!(dynamic["references"], json!([]));
@@ -718,7 +718,7 @@ fn xlsx_validation_edits_rebase_partial_rules_and_survive_saving() {
         ..Default::default()
     };
     let run = ibis_doc_service::run_draft_tool;
-    let (_, edits) = run(Kind::Workbook, &mut draft, context(), "xlsx_set_validation",
+    let (_, edits) = run(Kind::Workbook, &mut draft, context(), "xlsx_set_range_validation",
         json!({"range":"A1","type":"list","formula1":"\"Open,Closed\""})).unwrap();
     assert_eq!(edits.len(), 1);
     let list = "xlsx_list_sheet_rules";
@@ -730,7 +730,7 @@ fn xlsx_validation_edits_rebase_partial_rules_and_survive_saving() {
     let bytes = opened.source.save(draft.presentation(), SaveOptions::default()).unwrap();
     std::fs::write(t.dir.join("rules.xlsx"), bytes).unwrap();
     let id = t.open("rules.xlsx");
-    let set = "xlsx_set_validation";
+    let set = "xlsx_set_range_validation";
     assert_eq!(t.err(set, json!({"document_id":id,"sheet":sheet,"range":"A2","type":"whole","formula1":"1"})), "invalid_argument");
     assert_eq!(t.err(set, json!({"document_id":id,"sheet":sheet,"range":"A2","type":"custom","formula1":"="})), "invalid_argument");
     assert_eq!(t.err(set, json!({"document_id":id,"sheet":sheet,"range":"ZZZZZZZZZZ1","type":"custom","formula1":"=TRUE"})), "invalid_argument");
@@ -1477,14 +1477,14 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
         }),
     );
     let qres = t.call(
-        "xlsx_check_data_quality",
+        "xlsx_find_data_quality_issues",
         json!({"document_id": xid, "sheet": sheet}),
     );
     assert_eq!(qres["hygiene_changes"].as_array().unwrap().len(), 1);
     assert_eq!(qres["variant_groups"].as_array().unwrap().len(), 1);
 
     let fres = t.call(
-        "xlsx_check_data_quality",
+        "xlsx_find_data_quality_issues",
         json!({"document_id": xid, "sheet": sheet, "range": "B1:B3", "format_kind": "postal"}),
     );
     assert_eq!(fres["format_issues"].as_array().unwrap().len(), 2);
@@ -1497,7 +1497,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
         "docx_insert_paragraph",
         json!({"document_id": did, "paragraph": 0, "text": "まず最初にサーバーを見れるか確認します。サーバは2台です。"}),
     );
-    let dres = t.call("docx_proofread", json!({"document_id": did}));
+    let dres = t.call("docx_find_proofreading_issues", json!({"document_id": did}));
     let d_rules: Vec<&str> = dres["findings"]
         .as_array()
         .unwrap()
@@ -1521,7 +1521,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
             "text": "「括弧が閉じていません。"
         }),
     );
-    let pres = t.call("pptx_proofread", json!({"document_id": pid, "slide": 1}));
+    let pres = t.call("pptx_find_proofreading_issues", json!({"document_id": pid, "slide": 1}));
     let p_rules: Vec<&str> = pres["findings"]
         .as_array()
         .unwrap()
@@ -1533,7 +1533,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
     // 4. Binary inspection: app_inspect_binary (extension mismatch + stats + CFB container drilldown)
     let fake_xls = b"<html><body><table><tr><td>1</td></tr></table></body></html>";
     std::fs::write(t.dir.join("mismatch.xls"), fake_xls).unwrap();
-    let bres = t.call("app_inspect_binary", json!({"path": "mismatch.xls", "extract_strings": true}));
+    let bres = t.call("app_get_binary_profile", json!({"path": "mismatch.xls", "extract_strings": true}));
     assert_eq!(bres["sniff"]["format"], "html");
     assert_eq!(bres["sniff"]["extension_mismatch"], true);
     assert!(bres["stats"]["entropy"].as_f64().unwrap() > 0.0);
@@ -1541,7 +1541,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
     assert!(!bres["strings"].as_array().unwrap().is_empty());
 
     let inner_res = t.call(
-        "app_inspect_binary",
+        "app_get_binary_profile",
         json!({
             "path": "q.docx",
             "entry_path": "word/document.xml",
@@ -1560,7 +1560,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
     std::fs::write(t.dir.join("v1.bin"), b"MAGIC_0001_DATA").unwrap();
     std::fs::write(t.dir.join("v2.bin"), b"MAGIC_0002_DATA").unwrap();
     let diff_res = t.call(
-        "app_diff_binary",
+        "app_find_binary_differences",
         json!({"path_a": "v1.bin", "path_b": "v2.bin"}),
     );
     assert_eq!(diff_res["diff"]["total_diff_bytes"], 1);
@@ -1568,7 +1568,7 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
 
     // 6. Binary rescue: app_rescue_binary (HTML-disguised .xls -> UTF-8 CSV)
     let rescue_res = t.call(
-        "app_rescue_binary",
+        "app_export_rescued_binary",
         json!({"path": "mismatch.xls", "action": "html_table_to_csv"}),
     );
     assert!(rescue_res["out_path"].as_str().unwrap().ends_with("mismatch.rescued.csv"));

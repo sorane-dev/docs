@@ -12,7 +12,7 @@ use crate::{Service, ToolError};
 
 pub(crate) fn tools() -> [Tool; 1] {
     [Tool {
-        name: "presentation_compare",
+        name: "app_get_wallet_presentation_diagnostics",
         description: "Compare one SD-JWT or mdoc presentation against explicit attribute paths or a supported DCQL query. Returns diagnostics, not a trust decision or claim values.",
         access: Access::Read,
         returns_content: true,
@@ -268,5 +268,5 @@ fn compare(args: &Value) -> Result<Value, ToolError> {
 
 pub fn run_cli(args: &Value) -> Result<Value, ToolError> {
     let mut service = Service::new(&[], true, Default::default());
-    service.call("presentation_compare", args)
+    service.call("app_get_wallet_presentation_diagnostics", args)
 }

@@ -23,7 +23,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "app_get_version", description: "The version of ibisOffice this server runs.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: get_version },
         Tool { name: "app_list_documents", description: "The documents that are open.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: list_documents },
         Tool {
-            name: "app_inspect_binary",
+            name: "app_get_binary_profile",
             description: "Sniff actual file format & text encoding from bytes, compute Shannon entropy & byte profile, detect extension mismatch/anomalies, inspect CFB/OLE or ZIP container entries (or drill into a specific entry_path), search hex/text, evaluate schema overlays, and return hex dump / scalar / string / Markdown brief.",
             access: Access::Read,
             returns_content: true,
@@ -45,7 +45,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: inspect_binary,
         },
         Tool {
-            name: "app_diff_binary",
+            name: "app_find_binary_differences",
             description: "Compare two files (or two inner CFB/ZIP entries) byte-by-byte and return differing runs with surrounding hex context and a Markdown brief.",
             access: Access::Read,
             returns_content: true,
@@ -60,7 +60,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: diff_binary_tool,
         },
         Tool {
-            name: "app_rescue_binary",
+            name: "app_export_rescued_binary",
             description: "Rescue or normalize a mismatched, legacy-encoded, or container file (fix extension, convert Shift-JIS/UTF-16 to UTF-8, extract HTML table to UTF-8 CSV, or extract readable container text) and write the rescued file.",
             access: Access::File,
             returns_content: false,

@@ -15,7 +15,7 @@ use crate::{Service, ToolError};
 
 pub(crate) fn tool() -> Tool {
     Tool {
-        name: "xlsx_create_chart",
+        name: "xlsx_insert_linked_chart",
         description: "Create an editable chart linked to worksheet cells. Supply a table with headers or explicit series, and a destination worksheet and anchor cell.",
         access: Access::Edit,
         returns_content: false,

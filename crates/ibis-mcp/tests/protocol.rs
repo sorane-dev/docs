@@ -138,25 +138,25 @@ fn mcp_sqlite_queries_are_available_in_read_only_mode() {
     let answers = talk(service, &[
         request(1, "tools/list", json!({})),
         request(2, "tools/call", json!({
-            "name": "sqlite_count_rows",
+            "name": "app_get_sqlite_row_counts",
             "arguments": {"path": path, "table": "sales \"2026\"", "group_by": "remark", "filters": [{"column":"remark","operator":"is_null"}]},
         })),
         request(3, "tools/call", json!({
-            "name":"sqlite_query",
+            "name":"app_get_sqlite_query_result",
             "arguments":{"path":path,"sql":"SELECT ? AS label","params":["分析"]},
         })),
         request(4, "tools/call", json!({
-            "name":"sqlite_describe_datasets",
+            "name":"app_get_sqlite_dataset_schema",
             "arguments":{"datasets":[{"source":csv,"alias":"labels"}]},
         })),
     ]);
     let tools = answers[0]["result"]["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|tool| tool["name"] == "sqlite_count_rows" && tool["annotations"]["readOnlyHint"] == true));
-    assert!(tools.iter().any(|tool| tool["name"] == "sqlite_query" && tool["annotations"]["readOnlyHint"] == true));
+    assert!(tools.iter().any(|tool| tool["name"] == "app_get_sqlite_row_counts" && tool["annotations"]["readOnlyHint"] == true));
+    assert!(tools.iter().any(|tool| tool["name"] == "app_get_sqlite_query_result" && tool["annotations"]["readOnlyHint"] == true));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "sqlite_describe_datasets" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_sqlite_dataset_schema" && tool["annotations"]["readOnlyHint"] == true
     }));
-    assert!(!tools.iter().any(|tool| tool["name"] == "sqlite_query_to_table" || tool["name"] == "xlsx_create_pivot"));
+    assert!(!tools.iter().any(|tool| tool["name"] == "xlsx_insert_sqlite_query_table" || tool["name"] == "xlsx_insert_pivot_table"));
     let result = &answers[1]["result"];
     assert_eq!(result["isError"], false);
     assert!(result["_meta"]["io.ibisoffice/untrusted-content"].is_string());
@@ -186,52 +186,52 @@ fn mcp_jet_inspect_schema_is_available_in_read_only_mode() {
     let answers = talk(service, &[
         request(1, "tools/list", json!({})),
         request(2, "tools/call", json!({
-            "name": "jet_inspect_schema",
+            "name": "app_get_jet_schema",
             "arguments": {"path": bad_mdb},
         })),
     ]);
     let tools = answers[0]["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_inspect_schema" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_jet_schema" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_migration_markdown" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_jet_migration_markdown" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_inspect_vba" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_jet_vba" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_inspect_form" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_jet_form" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_export_bundle" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_export_jet_bundle" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "jet_verify_sqlite" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_jet_sqlite_verification" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "ese_inspect_schema" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_ese_schema" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "pst_list_folders" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_list_pst_folders" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "dbf_inspect_schema" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_dbf_schema" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "legacy_xml_inspect" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_legacy_xml_structure" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "fixed_width_preview" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_fixed_width_rows" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "bson_inspect_schema" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_bson_schema" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "tensor_inspect" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_tensor_info" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(!tools.iter().any(|tool| {
-        matches!(tool["name"].as_str(), Some("sqlite_execute" | "jet_export_sqlite" | "jet_export_attachments" | "jet_export_html" | "jet_export_reports_html" | "db_export_xlsx" | "db_export_web_app" | "db_export_mdbx" | "sqlite_sync_from_xlsx" | "dbf_export_sqlite" | "fixed_width_export_sqlite" | "bson_export_sqlite" | "ese_export_sqlite" | "pst_export_sqlite"))
+        matches!(tool["name"].as_str(), Some("app_apply_sqlite_statements" | "app_export_jet_sqlite" | "app_export_jet_attachments" | "app_export_jet_html" | "app_export_jet_reports_html" | "app_export_database_xlsx" | "app_export_database_web_app" | "app_export_database_mdbx" | "app_apply_xlsx_to_sqlite" | "app_export_dbf_sqlite" | "app_export_fixed_width_sqlite" | "app_export_bson_sqlite" | "app_export_ese_sqlite" | "app_export_pst_sqlite"))
     }));
     assert_eq!(answers[1]["result"]["isError"], true);
 }
@@ -248,21 +248,21 @@ fn mcp_doc_extract_markdown_is_available_in_read_only_mode() {
     let answers = talk(service, &[
         request(1, "tools/list", json!({})),
         request(2, "tools/call", json!({
-            "name": "doc_extract_markdown",
+            "name": "app_get_document_markdown",
             "arguments": {"path": md_path, "offset": 0, "max_chars": 9},
         })),
         request(3, "tools/call", json!({
-            "name": "doc_extract_markdown",
+            "name": "app_get_document_markdown",
             "arguments": {"path": md_path, "offset": 9, "max_chars": 100},
         })),
         request(4, "tools/call", json!({
-            "name": "doc_extract_markdown",
+            "name": "app_get_document_markdown",
             "arguments": {"path": csv_path},
         })),
     ]);
     let tools = answers[0]["result"]["tools"].as_array().unwrap();
     assert!(tools.iter().any(|tool| {
-        tool["name"] == "doc_extract_markdown" && tool["annotations"]["readOnlyHint"] == true
+        tool["name"] == "app_get_document_markdown" && tool["annotations"]["readOnlyHint"] == true
     }));
 
     let page1 = &answers[1]["result"];

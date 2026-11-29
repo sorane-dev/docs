@@ -121,7 +121,7 @@ mod desktop {
                 format!("SELECT count(*) AS n FROM facts WHERE code = '001' AND amount < {index}")
             };
             let result = call(
-                "sqlite_query_to_table",
+                "xlsx_insert_sqlite_query_table",
                 json!({
                     "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":sql,
                     "datasets":datasets,
@@ -153,7 +153,7 @@ mod desktop {
                     .collect::<Vec<_>>();
                 let start = Instant::now();
                 let preview = call(
-                    "sqlite_refresh_query_reports",
+                    "xlsx_refresh_query_reports",
                     json!({
                         "document_id":id,"preview":true,"tables":tables,"metrics":metrics,
                         "bindings":bindings,
@@ -163,7 +163,7 @@ mod desktop {
                 assert!(preview["snapshot_id"].is_string());
                 let start = Instant::now();
                 let apply = call(
-                    "sqlite_refresh_query_reports",
+                    "xlsx_refresh_query_reports",
                     json!({
                         "document_id":id,"snapshot_id":preview["snapshot_id"],
                     }),

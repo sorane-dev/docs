@@ -37,7 +37,7 @@ const REPORT_DEFINITION_BYTES: usize = 32 * 1024;
 
 const TOOLS: &[Tool] = &[
     Tool {
-        name: "sqlite_list_tables",
+        name: "app_list_sqlite_tables",
         description: "List ordinary tables in a standalone SQLite database.",
         access: Access::Read,
         returns_content: true,
@@ -45,7 +45,7 @@ const TOOLS: &[Tool] = &[
         run: list_tables,
     },
     Tool {
-        name: "sqlite_describe_table",
+        name: "app_get_sqlite_table_schema",
         description: "Inspect the column names, declared types, nullability flags and primary key of a SQLite table.",
         access: Access::Read,
         returns_content: true,
@@ -53,7 +53,7 @@ const TOOLS: &[Tool] = &[
         run: describe_table,
     },
     Tool {
-        name: "jet_inspect_schema",
+        name: "app_get_jet_schema",
         description: "Inspect tables, columns, indexes, relationships, saved query SQL, forms, and VBA module names in a Microsoft Access (.mdb/.accdb) database.",
         access: Access::Read,
         returns_content: true,
@@ -64,7 +64,7 @@ const TOOLS: &[Tool] = &[
         run: inspect_jet_schema,
     },
     Tool {
-        name: "jet_migration_markdown",
+        name: "app_get_jet_migration_markdown",
         description: "Generate a Markdown migration specification with a Mermaid erDiagram, saved query SQL, and form/VBA inventory for a Microsoft Access (.mdb/.accdb) database.",
         access: Access::Read,
         returns_content: true,
@@ -72,7 +72,7 @@ const TOOLS: &[Tool] = &[
         run: migration_markdown_jet,
     },
     Tool {
-        name: "jet_inspect_vba",
+        name: "app_get_jet_vba",
         description: "Extract VBA module source code from a Microsoft Access (.mdb/.accdb) database for migration to Apps Script or modern workflows.",
         access: Access::Read,
         returns_content: true,
@@ -83,18 +83,18 @@ const TOOLS: &[Tool] = &[
         run: inspect_jet_vba,
     },
     Tool {
-        name: "jet_inspect_form",
+        name: "app_get_jet_form",
         description: "Inspect form or report properties and bound controls in a Microsoft Access (.mdb/.accdb) database.",
         access: Access::Read,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
-            ("form", string("Exact form or report name from jet_inspect_schema.")),
+            ("form", string("Exact form or report name from app_get_jet_schema.")),
         ], &[PATH, "form"]),
         run: inspect_jet_form,
     },
     Tool {
-        name: "jet_export_bundle",
+        name: "app_export_jet_bundle",
         description: "Dump a machine-readable reverse-engineering JSON bundle of a Microsoft Access (.mdb/.accdb) database in 'metadata', 'code', or 'full' mode.",
         access: Access::Read,
         returns_content: true,
@@ -107,7 +107,7 @@ const TOOLS: &[Tool] = &[
         run: export_jet_bundle,
     },
     Tool {
-        name: "jet_verify_sqlite",
+        name: "app_get_jet_sqlite_verification",
         description: "Verify an exported SQLite database against its source Access (.mdb/.accdb) database (row counts, primary keys, foreign keys, and view execution).",
         access: Access::Read,
         returns_content: true,
@@ -118,34 +118,34 @@ const TOOLS: &[Tool] = &[
         run: verify_jet_sqlite,
     },
     Tool {
-        name: "jet_export_sqlite",
+        name: "app_export_jet_sqlite",
         description: "Materialize user tables from a Microsoft Access (.mdb/.accdb) database into a standalone SQLite file via Turso for fast repeated querying.",
         access: Access::Edit,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
             ("output", string("Destination .sqlite, .sqlite3, or .db file path under an allowed folder.")),
-            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from jet_inspect_schema.")})),
+            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from app_get_jet_schema.")})),
             ("overwrite", boolean("Overwrite an existing output file (default false).")),
             ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
         run: export_jet_sqlite,
     },
     Tool {
-        name: "jet_export_attachments",
+        name: "app_export_jet_attachments",
         description: "Export Access Attachment and Binary/OLE column payloads to an output directory along with manifest.json.",
         access: Access::Edit,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
             ("output_dir", string("Destination directory path under an allowed folder.")),
-            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from jet_inspect_schema.")})),
+            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from app_get_jet_schema.")})),
             ("overwrite", boolean("Overwrite existing exported files (default false).")),
         ], &[PATH, "output_dir"]),
         run: export_jet_attachments,
     },
     Tool {
-        name: "jet_export_html",
+        name: "app_export_jet_html",
         description: "Generate a self-contained interactive HTML explorer (schema, relationships, data browser, form wireframes, queries, macros, VBA) for an Access database.",
         access: Access::Edit,
         returns_content: true,
@@ -159,7 +159,7 @@ const TOOLS: &[Tool] = &[
         run: export_jet_html,
     },
     Tool {
-        name: "db_export_xlsx",
+        name: "app_export_database_xlsx",
         description: "Export a SQLite (.sqlite/.sqlite3/.db), Access (.mdb/.accdb), or dBase (.dbf) database into a multi-sheet .xlsx workbook (_Schema + one sheet per table) for viewing and editing in soraneDocs.",
         access: Access::Edit,
         returns_content: true,
@@ -173,7 +173,7 @@ const TOOLS: &[Tool] = &[
         run: export_db_xlsx,
     },
     Tool {
-        name: "sqlite_sync_from_xlsx",
+        name: "app_apply_xlsx_to_sqlite",
         description: "Diff edited worksheet(s) in an .xlsx workbook against a SQLite database (by primary key or _rowid_) and commit inserts and updates atomically. Rows missing from the workbook are preserved by default.",
         access: Access::Edit,
         returns_content: true,
@@ -186,7 +186,7 @@ const TOOLS: &[Tool] = &[
         run: sync_sqlite_from_xlsx,
     },
     Tool {
-        name: "db_export_web_app",
+        name: "app_export_database_web_app",
         description: "Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS with Datasheet/Form views, FK dropdowns, localStorage persistence, and SQLite patch SQL export) from a SQLite, Access, or dBase database.",
         access: Access::Edit,
         returns_content: true,
@@ -200,7 +200,7 @@ const TOOLS: &[Tool] = &[
         run: export_db_web_app,
     },
     Tool {
-        name: "db_export_mdbx",
+        name: "app_export_database_mdbx",
         description: "Package a SQLite (.sqlite/.sqlite3/.db) or Access (.mdb/.accdb) database into an OPC-compliant .mdbx container (ZIP with [Content_Types].xml, _rels/.rels, db/database.sqlite, db/manifest.json, and Access design assets).",
         access: Access::Edit,
         returns_content: true,
@@ -213,7 +213,7 @@ const TOOLS: &[Tool] = &[
         run: export_db_mdbx,
     },
     Tool {
-        name: "jet_export_reports_html",
+        name: "app_export_jet_reports_html",
         description: "Generate a printable @media print HTML report template from Access forms/reports with bound record data.",
         access: Access::Edit,
         returns_content: true,
@@ -228,7 +228,7 @@ const TOOLS: &[Tool] = &[
         run: export_jet_reports_html,
     },
     Tool {
-        name: "jet_transpile_vba",
+        name: "app_get_jet_vba_javascript",
         description: "Transpile Access VBA modules (.mdb/.accdb) into annotated JavaScript and SQLite SQL hints.",
         access: Access::Read,
         returns_content: true,
@@ -240,7 +240,7 @@ const TOOLS: &[Tool] = &[
         run: transpile_jet_vba,
     },
     Tool {
-        name: "ese_inspect_schema",
+        name: "app_get_ese_schema",
         description: "Inspect tables and column schemas in an ESE / JET Blue (.edb, .sdb, .dat) database.",
         access: Access::Read,
         returns_content: true,
@@ -248,20 +248,20 @@ const TOOLS: &[Tool] = &[
         run: inspect_ese_schema,
     },
     Tool {
-        name: "ese_export_sqlite",
+        name: "app_export_ese_sqlite",
         description: "Materialize tables from an ESE / JET Blue (.edb, .sdb, .dat) database into a standalone SQLite file via Turso.",
         access: Access::Edit,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to a local .edb, .sdb, or .dat file under an allowed folder.")),
             ("output", string("Destination .sqlite, .sqlite3, or .db file path under an allowed folder.")),
-            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from ese_inspect_schema.")})),
+            ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from app_get_ese_schema.")})),
             ("overwrite", boolean("Overwrite an existing output file (default false).")),
         ], &[PATH, "output"]),
         run: export_ese_sqlite,
     },
     Tool {
-        name: "pst_list_folders",
+        name: "app_list_pst_folders",
         description: "List folder hierarchy and item counts in an Outlook (.ost/.pst) file. Use 'folders' or 'messages' as table in datasets.",
         access: Access::Read,
         returns_content: true,
@@ -269,7 +269,7 @@ const TOOLS: &[Tool] = &[
         run: list_pst_folders,
     },
     Tool {
-        name: "pst_export_sqlite",
+        name: "app_export_pst_sqlite",
         description: "Materialize Outlook (.ost/.pst) 'folders' and 'messages' tables into a standalone SQLite file via Turso for fast repeated querying.",
         access: Access::Edit,
         returns_content: true,
@@ -282,7 +282,7 @@ const TOOLS: &[Tool] = &[
         run: export_pst_sqlite,
     },
     Tool {
-        name: "dbf_inspect_schema",
+        name: "app_get_dbf_schema",
         description: "Inspect field definitions, record count, and character encoding in a dBase / FoxPro (.dbf) file.",
         access: Access::Read,
         returns_content: true,
@@ -290,7 +290,7 @@ const TOOLS: &[Tool] = &[
         run: inspect_dbf_schema,
     },
     Tool {
-        name: "dbf_export_sqlite",
+        name: "app_export_dbf_sqlite",
         description: "Materialize a dBase / FoxPro (.dbf) file into a standalone SQLite file via Turso for fast repeated querying.",
         access: Access::Edit,
         returns_content: true,
@@ -303,7 +303,7 @@ const TOOLS: &[Tool] = &[
         run: export_dbf_sqlite,
     },
     Tool {
-        name: "legacy_xml_inspect",
+        name: "app_get_legacy_xml_structure",
         description: "Inspect Lotus Notes DXL (.dxl) or FileMaker DDR / fmresultset (.xml) exports into structured JSON.",
         access: Access::Read,
         returns_content: true,
@@ -311,7 +311,7 @@ const TOOLS: &[Tool] = &[
         run: inspect_legacy_xml,
     },
     Tool {
-        name: "fixed_width_preview",
+        name: "app_get_fixed_width_rows",
         description: "Preview rows from a fixed-width record file (.dat/.txt/.zengin) using byte-width field definitions and Shift-JIS or UTF-8 decoding.",
         access: Access::Read,
         returns_content: true,
@@ -329,7 +329,7 @@ const TOOLS: &[Tool] = &[
         run: preview_fixed_width,
     },
     Tool {
-        name: "fixed_width_export_sqlite",
+        name: "app_export_fixed_width_sqlite",
         description: "Materialize a fixed-width record file (.dat/.txt/.zengin) into a standalone SQLite file via Turso using byte-width field definitions.",
         access: Access::Edit,
         returns_content: true,
@@ -349,7 +349,7 @@ const TOOLS: &[Tool] = &[
         run: export_fixed_width_sqlite,
     },
     Tool {
-        name: "sqlite_execute",
+        name: "app_apply_sqlite_statements",
         description: "Execute one or more SQLite INSERT, UPDATE, DELETE, or DDL statements in a transaction against a local SQLite file via Turso.",
         access: Access::Edit,
         returns_content: true,
@@ -366,7 +366,7 @@ const TOOLS: &[Tool] = &[
         run: execute_sqlite,
     },
     Tool {
-        name: "bson_inspect_schema",
+        name: "app_get_bson_schema",
         description: "Inspect inferred fields and document count in a MongoDB BSON (.bson) dump file.",
         access: Access::Read,
         returns_content: true,
@@ -374,7 +374,7 @@ const TOOLS: &[Tool] = &[
         run: inspect_bson_schema,
     },
     Tool {
-        name: "bson_export_sqlite",
+        name: "app_export_bson_sqlite",
         description: "Materialize a MongoDB BSON (.bson) dump into a standalone SQLite file via Turso for fast repeated querying.",
         access: Access::Edit,
         returns_content: true,
@@ -387,7 +387,7 @@ const TOOLS: &[Tool] = &[
         run: export_bson_sqlite,
     },
     Tool {
-        name: "tensor_inspect",
+        name: "app_get_tensor_info",
         description: "Inspect tensor shapes, dtypes, and metadata in NumPy (.npy/.npz) or SafeTensors (.safetensors) files.",
         access: Access::Read,
         returns_content: true,
@@ -395,15 +395,15 @@ const TOOLS: &[Tool] = &[
         run: inspect_tensor,
     },
     Tool {
-        name: "sqlite_describe_datasets",
-        description: "Inspect SQL column names and storage types before writing a query. Use the same datasets array as sqlite_query. Returns schema without rows.",
+        name: "app_get_sqlite_dataset_schema",
+        description: "Inspect SQL column names and storage types before writing a query. Use the same datasets array as app_get_sqlite_query_result. Returns schema without rows.",
         access: Access::Read,
         returns_content: true,
         schema: &|| object(&[datasets_property()], &["datasets"]),
         run: describe_datasets,
     },
     Tool {
-        name: "sqlite_query",
+        name: "app_get_sqlite_query_result",
         description: "Run one read-only SQLite SELECT (including WITH) and preview its result. Increase limit for a larger preview.",
         access: Access::Read,
         returns_content: true,
@@ -418,7 +418,7 @@ const TOOLS: &[Tool] = &[
         run: query,
     },
     Tool {
-        name: "sqlite_query_to_table",
+        name: "xlsx_insert_sqlite_query_table",
         description: "Run one read-only SQLite SELECT and write its complete result to a new Excel table at a blank destination. Refuses results above the export limit.",
         access: Access::Edit,
         returns_content: true,
@@ -445,7 +445,7 @@ const TOOLS: &[Tool] = &[
         run: query_to_table,
     },
     Tool {
-        name: "sqlite_refresh_query_table",
+        name: "xlsx_refresh_query_table",
         description: "Re-run the saved query after binding its source files in order, replace the table, and refresh its linked pivots and charts in one edit. Returns input schema changes as warnings.",
         access: Access::Edit,
         returns_content: false,
@@ -466,7 +466,7 @@ const TOOLS: &[Tool] = &[
         run: refresh_query_table,
     },
     Tool {
-        name: "sqlite_refresh_query_reports",
+        name: "xlsx_refresh_query_reports",
         description: "Preview or atomically refresh workbook query reports from shared file bindings. Preview reports row counts and input schema changes and checks for overlap without editing.",
         access: Access::Edit,
         returns_content: true,
@@ -514,7 +514,7 @@ const TOOLS: &[Tool] = &[
         run: refresh_query_reports,
     },
     Tool {
-        name: "sqlite_count_rows",
+        name: "app_get_sqlite_row_counts",
         description: "Count SQLite table rows with optional filters and grouping by one column. NULL forms its own group. Grouped results are sorted by descending count.",
         access: Access::Read,
         returns_content: true,
@@ -645,7 +645,7 @@ fn source_path() -> (&'static str, Value) {
 }
 
 fn table_name() -> (&'static str, Value) {
-    ("table", string("Exact table name from sqlite_list_tables."))
+    ("table", string("Exact table name from app_list_sqlite_tables."))
 }
 
 fn database(service: &Service, args: &Value) -> Result<PathBuf, ToolError> {

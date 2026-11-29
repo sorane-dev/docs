@@ -47,35 +47,37 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 
 ## ツール
 
+sorane 独自ツールの名前は上流の命名規則にそろえて変更しました。新旧の対応は [mcp-tool-renames.md](mcp-tool-renames.md) にあります。
+
 `app_open_document` でファイルを開くと `document_id` が返り、ほかのツールに渡します。読んで、編集して、`app_save_document` で保存します。長さの単位はポイントです。ツールの 1 回の呼び出しが、元に戻す 1 回分です。
 
 | 区分 | ツール |
 |---|---|
-| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`doc_extract_markdown`（PDF・一太郎・HWP・WPD・UOF・EPUB・ODF・Office の Markdown 抽出） |
-| Word（.docx） | 読む：`docx_get_outline`、`docx_get_text`（Markdown またはプレーンテキスト）、`docx_list_paragraphs`、`docx_get_paragraph`、`docx_list_tables`、`docx_find_text`。編集：`docx_insert_text`、`docx_delete_text`、`docx_replace_text`、`docx_set_paragraph_text`、`docx_set_paragraph_format`、`docx_set_run_format`、`docx_insert_table` |
-| Excel（.xlsx） | 読む：`xlsx_list_sheets`、`xlsx_get_used_range`、`xlsx_get_cells`、`xlsx_find_text`、`xlsx_check_machine_readability`、`xlsx_trace_formula`、`xlsx_list_sheet_rules`、`xlsx_list_pivots`、`xlsx_list_query_reports`。編集：`xlsx_set_cells`（`=` に続けて数式を指定）、`xlsx_clear_cells`、`xlsx_set_format`、`xlsx_add_sheet`、`xlsx_delete_sheet`、`xlsx_rename_sheet`、`xlsx_calculate_workbook`、`xlsx_create_chart`、`xlsx_set_validation`、`xlsx_clear_validation`、`xlsx_create_pivot`、`xlsx_refresh_pivot`、`xlsx_set_query_report_checks` |
-| SQLite（.sqlite、.sqlite3、.db）、Access（.mdb、.accdb）、OPC DB（.mdbx）、dBase（.dbf）、固定長（.dat、.txt）、BSON（.bson）、テンソル（.npy、.npz、.safetensors）、ESE（.edb、.sdb）、Outlook（.ost、.pst）およびレガシー XML（.dxl、.xml） | 読む：`sqlite_list_tables`、`sqlite_describe_table`、`sqlite_describe_datasets`、`sqlite_count_rows`、`sqlite_query`、`jet_inspect_schema`、`jet_migration_markdown`、`jet_inspect_vba`、`jet_transpile_vba`、`jet_inspect_form`、`jet_export_bundle`、`jet_verify_sqlite`、`dbf_inspect_schema`、`fixed_width_preview`、`bson_inspect_schema`、`tensor_inspect`、`ese_inspect_schema`、`pst_list_folders`、`legacy_xml_inspect`。編集・書き出し：`sqlite_execute`、`jet_export_sqlite`、`jet_export_attachments`、`jet_export_html`、`jet_export_reports_html`、`db_export_xlsx`、`db_export_web_app`、`db_export_mdbx`、`sqlite_sync_from_xlsx`、`dbf_export_sqlite`、`fixed_width_export_sqlite`、`bson_export_sqlite`、`ese_export_sqlite`、`pst_export_sqlite`、`sqlite_query_to_table`、`sqlite_refresh_query_table`、`sqlite_refresh_query_reports` |
+| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`app_get_document_markdown`（PDF・一太郎・HWP・WPD・UOF・EPUB・ODF・Office の Markdown 抽出） |
+| Word（.docx） | 読む：`docx_get_outline`、`docx_get_text`（Markdown またはプレーンテキスト）、`docx_list_paragraphs`、`docx_get_paragraph`、`docx_list_tables`、`docx_find_text`。編集：`docx_insert_text`、`docx_delete_text`、`docx_replace_text`、`docx_set_paragraph_text`、`docx_set_paragraph_format`, `docx_set_paragraph_alignment`、`docx_set_run_format`、`docx_insert_table` |
+| Excel（.xlsx） | 読む：`xlsx_list_sheets`、`xlsx_get_used_range`、`xlsx_get_cells`、`xlsx_find_text`、`xlsx_find_machine_readability_issues`、`xlsx_get_formula_trace`、`xlsx_list_sheet_rules`、`xlsx_list_pivots`、`xlsx_list_query_reports`。編集：`xlsx_set_cells`（`=` に続けて数式を指定）、`xlsx_clear_cells`、`xlsx_set_format`、`xlsx_add_sheet`、`xlsx_delete_sheet`、`xlsx_rename_sheet`、`xlsx_calculate_workbook`、`xlsx_insert_linked_chart`、`xlsx_set_validation`, `xlsx_set_range_validation`、`xlsx_clear_validation`、`xlsx_insert_pivot_table`、`xlsx_refresh_pivot_table`、`xlsx_set_query_report_checks` |
+| SQLite（.sqlite、.sqlite3、.db）、Access（.mdb、.accdb）、OPC DB（.mdbx）、dBase（.dbf）、固定長（.dat、.txt）、BSON（.bson）、テンソル（.npy、.npz、.safetensors）、ESE（.edb、.sdb）、Outlook（.ost、.pst）およびレガシー XML（.dxl、.xml） | 読む：`app_list_sqlite_tables`、`app_get_sqlite_table_schema`、`app_get_sqlite_dataset_schema`、`app_get_sqlite_row_counts`、`app_get_sqlite_query_result`、`app_get_jet_schema`、`app_get_jet_migration_markdown`、`app_get_jet_vba`、`app_get_jet_vba_javascript`、`app_get_jet_form`、`app_export_jet_bundle`、`app_get_jet_sqlite_verification`、`app_get_dbf_schema`、`app_get_fixed_width_rows`、`app_get_bson_schema`、`app_get_tensor_info`、`app_get_ese_schema`、`app_list_pst_folders`、`app_get_legacy_xml_structure`。編集・書き出し：`app_apply_sqlite_statements`、`app_export_jet_sqlite`、`app_export_jet_attachments`、`app_export_jet_html`、`app_export_jet_reports_html`、`app_export_database_xlsx`、`app_export_database_web_app`、`app_export_database_mdbx`、`app_apply_xlsx_to_sqlite`、`app_export_dbf_sqlite`、`app_export_fixed_width_sqlite`、`app_export_bson_sqlite`、`app_export_ese_sqlite`、`app_export_pst_sqlite`、`xlsx_insert_sqlite_query_table`、`xlsx_refresh_query_table`、`xlsx_refresh_query_reports` |
 | PowerPoint（.pptx） | 読む：`pptx_list_slides`、`pptx_get_slide`、`pptx_get_shape_text`、`pptx_get_notes`、`pptx_list_layouts`。編集：`pptx_set_shape_text`、`pptx_replace_text`、`pptx_set_run_format`、`pptx_set_notes`、`pptx_add_slide`、`pptx_delete_slide`、`pptx_move_slide`、`pptx_set_frame`、`pptx_delete_shape` |
 
-`xlsx_create_chart` は、元データの `sheet` と、配置先の `destination_sheet`・`anchor`（例 `F2`）を指定します。見出しを含む `range` または明示的な `series` を渡せます。作成したグラフは元のセルを参照します。
+`xlsx_insert_linked_chart` は、元データの `sheet` と、配置先の `destination_sheet`・`anchor`（例 `F2`）を指定します。見出しを含む `range` または明示的な `series` を渡せます。作成したグラフは元のセルを参照します。
 
-`xlsx_check_machine_readability` は、機械可読性の確認候補をシート名・種類・A1範囲で返します。`sheet` を省略すると非表示設定のない全シートを調べます。続きは `next_offset` を `offset` に渡して取得します。
+`xlsx_find_machine_readability_issues` は、機械可読性の確認候補をシート名・種類・A1範囲で返します。`sheet` を省略すると非表示設定のない全シートを調べます。続きは `next_offset` を `offset` に渡して取得します。
 
-`xlsx_trace_formula` は対象の `sheet` と1セルの `cell`（A1形式）を受け取り、`direction` に `precedents`（参照元）または `dependents`（参照先）を指定します。表示されるシート・数式を対象に、静的に解決できる直接参照をシート名と範囲で返します。`INDIRECT` などで実行時に決まる参照や外部ブック参照は対象外です。続きは `next_offset` を `offset` に渡します。
+`xlsx_get_formula_trace` は対象の `sheet` と1セルの `cell`（A1形式）を受け取り、`direction` に `precedents`（参照元）または `dependents`（参照先）を指定します。表示されるシート・数式を対象に、静的に解決できる直接参照をシート名と範囲で返します。`INDIRECT` などで実行時に決まる参照や外部ブック参照は対象外です。続きは `next_offset` を `offset` に渡します。
 
 `xlsx_list_sheet_rules` はシートの入力規則と条件付き書式を一覧にします。`range` に A1 形式の範囲を指定すると、重なるルールを絞り込めます。各ルールは適用範囲をすべて返します。`kind` には `validation` または `conditional_formatting` を指定でき、続きは `next_offset` を `offset` に渡します。条件付き書式は条件と評価優先順位を返します。カラースケールやデータバーなどの表示ルールは種類を確認できます。
 
-`xlsx_set_validation` は A1 形式の `range` 内の入力規則を置き換えます。`type` が `list` の場合、`formula1` に `"未着手,完了"` のような引用符付きの選択肢、同じシートの範囲参照、または定義名を指定します。`whole`（整数）と `decimal`（小数）では `formula1` と `formula2` に下限と上限を指定し、両端を含みます。`custom` では `formula1` に条件式を指定します。相対参照の起点は範囲の左上セルです。`xlsx_clear_validation` はセルの内容を維持したまま、指定範囲の入力規則を解除します。
+`xlsx_set_range_validation` は A1 形式の `range` 内の入力規則を置き換えます。`type` が `list` の場合、`formula1` に `"未着手,完了"` のような引用符付きの選択肢、同じシートの範囲参照、または定義名を指定します。`whole`（整数）と `decimal`（小数）では `formula1` と `formula2` に下限と上限を指定し、両端を含みます。`custom` では `formula1` に条件式を指定します。相対参照の起点は範囲の左上セルです。`xlsx_clear_validation` はセルの内容を維持したまま、指定範囲の入力規則を解除します。
 
-`sqlite_list_tables` は、許可フォルダ内の単独で開ける SQLite ファイルを `path` に指定してテーブルを一覧にします。取得したテーブル名を `table` に渡すと、`sqlite_describe_table` で列の宣言型や主キーを確認でき、`sqlite_count_rows` で件数を集計できます。`group_by` には列名を指定でき、NULL も一つのグループになります。`limit` は返すグループ数の上限です（既定25、最大100）。すべてのグループが返ったかは `truncated` で確認できます。デスクトップの表計算アシスタントでは、パネルで SQLite ファイルを選ぶと同じ操作を会話から使えます。
+`app_list_sqlite_tables` は、許可フォルダ内の単独で開ける SQLite ファイルを `path` に指定してテーブルを一覧にします。取得したテーブル名を `table` に渡すと、`app_get_sqlite_table_schema` で列の宣言型や主キーを確認でき、`app_get_sqlite_row_counts` で件数を集計できます。`group_by` には列名を指定でき、NULL も一つのグループになります。`limit` は返すグループ数の上限です（既定25、最大100）。すべてのグループが返ったかは `truncated` で確認できます。デスクトップの表計算アシスタントでは、パネルで SQLite ファイルを選ぶと同じ操作を会話から使えます。
 
-`sqlite_count_rows` の `filters` には最大16個の条件を指定でき、すべてに一致する行を集計します。各条件に `column` と `operator` を指定します。`eq`、`ne`、`lt`、`le`、`gt`、`ge` では文字列または数値の `value` を渡します。`is_null` と `is_not_null` では `value` を省略します。比較には SQLite の型と NULL の規則が適用され、結果には使用した条件が含まれます。
+`app_get_sqlite_row_counts` の `filters` には最大16個の条件を指定でき、すべてに一致する行を集計します。各条件に `column` と `operator` を指定します。`eq`、`ne`、`lt`、`le`、`gt`、`ge` では文字列または数値の `value` を渡します。`is_null` と `is_not_null` では `value` を省略します。比較には SQLite の型と NULL の規則が適用され、結果には使用した条件が含まれます。
 
-`sqlite_query` は単一の `SELECT` または `WITH … SELECT` と、任意の位置パラメータ `params` を受け付けます。SQL、パラメータ、列名、行、打ち切りフラグ `truncated` を返します。プレビューは既定50行、最大1,000行で、応答サイズにも上限があります。クエリ実行の上限は3秒です。
+`app_get_sqlite_query_result` は単一の `SELECT` または `WITH … SELECT` と、任意の位置パラメータ `params` を受け付けます。SQL、パラメータ、列名、行、打ち切りフラグ `truncated` を返します。プレビューは既定50行、最大1,000行で、応答サイズにも上限があります。クエリ実行の上限は3秒です。
 
-CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite のテーブルを一緒に調べるには、`sqlite_query` または `sqlite_query_to_table` に `datasets` を渡します。各要素にファイルの `source` とSQLで使うテーブル名 `alias` を指定し、SQLiteの場合は元の `table` 名も渡します。この形式では `path` を省略します。例えばSQLiteの表を `facts`、CSVを `labels` として登録し、`SELECT * FROM facts JOIN labels USING (code)` と書けます。内蔵アシスタントでは複数ファイルをまとめて選び、`source` に選択順のファイル番号を使います。
+CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite のテーブルを一緒に調べるには、`app_get_sqlite_query_result` または `xlsx_insert_sqlite_query_table` に `datasets` を渡します。各要素にファイルの `source` とSQLで使うテーブル名 `alias` を指定し、SQLiteの場合は元の `table` 名も渡します。この形式では `path` を省略します。例えばSQLiteの表を `facts`、CSVを `labels` として登録し、`SELECT * FROM facts JOIN labels USING (code)` と書けます。内蔵アシスタントでは複数ファイルをまとめて選び、`source` に選択順のファイル番号を使います。
 
-SQLを書く前に、同じ `datasets` を `sqlite_describe_datasets` に渡すと、別名・形式・SQLから見える列名と格納型を確認できます。列順は読み込み時の列選択と一致します。CSV列は `TEXT`、SQLite列は行ごとに格納型が変わり得るため `DYNAMIC` と返します。SQLiteの宣言型とキーは `sqlite_describe_table` で確認できます。JSON Linesは最大32 MiBを走査して型を推定します。データ行は返しません。
+SQLを書く前に、同じ `datasets` を `app_get_sqlite_dataset_schema` に渡すと、別名・形式・SQLから見える列名と格納型を確認できます。列順は読み込み時の列選択と一致します。CSV列は `TEXT`、SQLite列は行ごとに格納型が変わり得るため `DYNAMIC` と返します。SQLiteの宣言型とキーは `app_get_sqlite_table_schema` で確認できます。JSON Linesは最大32 MiBを走査して型を推定します。データ行は返しません。
 
 Parquet では `columns` に読み込む列の正確な名前を順番に指定できます（例 `["code", "amount"]`）。選ばなかった列は、入れ子列も含め、入力セル数の上限を適用する前に読み飛ばします。省略すると全列を読み込みます。列の選択はクエリ帳票に保存し、更新時にも使います。
 
@@ -93,17 +95,17 @@ Parquet の `where` には、最大16列の条件を指定できます。値を�
 
 CSVはカンマ区切り、先頭行が見出しで、値を文字列として扱うため先頭ゼロと空文字が残ります。ParquetとSQLiteのNULLは保持します。既存リーダーの精度を超える整数はエラーになります。最大8件、合計10万セルまでを、呼び出しごとにメモリ上のデータベースに取り込みます。
 
-同じSQLとパラメータを `sqlite_query_to_table` に渡し、出力先の `document_id`、`destination_sheet`、左上セル `anchor` を指定すると、空いている場所に名前付きのExcelテーブルができます。出力上限は10,000行、100,000セル、4 MiBです。結果全体が収まる場合に表を作ります。空欄や重複する列名にはSQLで別名を付け、大きな整数は必要に応じて文字列に変換してください。
+同じSQLとパラメータを `xlsx_insert_sqlite_query_table` に渡し、出力先の `document_id`、`destination_sheet`、左上セル `anchor` を指定すると、空いている場所に名前付きのExcelテーブルができます。出力上限は10,000行、100,000セル、4 MiBです。結果全体が収まる場合に表を作ります。空欄や重複する列名にはSQLで別名を付け、大きな整数は必要に応じて文字列に変換してください。
 
-`xlsx_create_pivot` では元の `sheet` と返された `table` 名、または見出し付きの `range` を指定できます。配置先は `destination_sheet` と `anchor`、行・列フィールドは `rows` と `columns` で指定します。`values` には `{"field":"業務ID","aggregate":"count"}` のようにフィールド名と集計方法を渡します。レコード件数を数えるには空欄のないID列を使います。内蔵アシスタントでは表出力とピボット作成を確認用の下書きに積みます。出力した表には実行時点の結果が入ります。
+`xlsx_insert_pivot_table` では元の `sheet` と返された `table` 名、または見出し付きの `range` を指定できます。配置先は `destination_sheet` と `anchor`、行・列フィールドは `rows` と `columns` で指定します。`values` には `{"field":"業務ID","aggregate":"count"}` のようにフィールド名と集計方法を渡します。レコード件数を数えるには空欄のないID列を使います。内蔵アシスタントでは表出力とピボット作成を確認用の下書きに積みます。出力した表には実行時点の結果が入ります。
 
-`xlsx_list_pivots` は `sheet` 上のピボットの配置範囲、参照元、フィールド構成を返します。続きは `next_offset` を使います。`xlsx_refresh_pivot` に `sheet` と `pivot` 名を指定すると、ブック内の元データから再集計し、連動するピボットグラフも更新します。更新後の範囲が既存のデータに重なる場合は処理を中止します。
+`xlsx_list_pivots` は `sheet` 上のピボットの配置範囲、参照元、フィールド構成を返します。続きは `next_offset` を使います。`xlsx_refresh_pivot_table` に `sheet` と `pivot` 名を指定すると、ブック内の元データから再集計し、連動するピボットグラフも更新します。更新後の範囲が既存のデータに重なる場合は処理を中止します。
 
-`sqlite_query_to_table` で作成した表には、SQL・パラメータ・元ファイルの名前と形式をブック内に記録します。`xlsx_list_query_reports` で更新できる表と元ファイルの順序を調べられます。`table` を指定すると保存済みの定義を確認できます。`sqlite_refresh_query_table` には `document_id`、`table`、保存時の順序に合わせた `sources` を渡します。MCPでは許可フォルダ内のファイル、内蔵アシスタントでは選択したファイルの番号を指定します。更新には毎回、元ファイルの明示的な指定が必要です。
+`xlsx_insert_sqlite_query_table` で作成した表には、SQL・パラメータ・元ファイルの名前と形式をブック内に記録します。`xlsx_list_query_reports` で更新できる表と元ファイルの順序を調べられます。`table` を指定すると保存済みの定義を確認できます。`xlsx_refresh_query_table` には `document_id`、`table`、保存時の順序に合わせた `sources` を渡します。MCPでは許可フォルダ内のファイル、内蔵アシスタントでは選択したファイルの番号を指定します。更新には毎回、元ファイルの明示的な指定が必要です。
 
 更新は表のデータをその場で入れ替え、テーブル名を参照するピボットと連動グラフを更新します。すべてまとめて取り消せます。正常に0件になった場合は、見出しを残して前回の明細を消去します。見出しが変わった場合や更新範囲に別のデータがある場合は中止します。内蔵アシスタントでは下書きで確認できます。
 
-`sqlite_refresh_query_reports` は、複数のレポートを一括で確認・更新します。`bindings` で保存時のファイル名に今回のファイルを割り当てます。例えばMCPでは `{"monthly.csv":"/data/next.csv"}`、内蔵アシスタントではパスの代わりに選択したファイル番号を指定します。同じ保存名を参照するレポートは割り当てを共有します。`tables` を省略すると全件が対象になり、1回に更新できるのは12件までです。`preview: true` でブックを変更せずに更新前後の行数と配置の衝突を確認できます。適用時にクエリを再実行し、すべてを一度に取り消せる形で反映します。途中で失敗した場合は対象の表名を返し、ブックへの反映を中止します。
+`xlsx_refresh_query_reports` は、複数のレポートを一括で確認・更新します。`bindings` で保存時のファイル名に今回のファイルを割り当てます。例えばMCPでは `{"monthly.csv":"/data/next.csv"}`、内蔵アシスタントではパスの代わりに選択したファイル番号を指定します。同じ保存名を参照するレポートは割り当てを共有します。`tables` を省略すると全件が対象になり、1回に更新できるのは12件までです。`preview: true` でブックを変更せずに更新前後の行数と配置の衝突を確認できます。適用時にクエリを再実行し、すべてを一度に取り消せる形で反映します。途中で失敗した場合は対象の表名を返し、ブックへの反映を中止します。
 
 帳票にはSQLが使った入力の列名と型を保存します。個別更新と一括更新の結果に `schema_changes`（代表20件まで）と `schema_change_count`（全件数）が出る場合があります。列の追加・削除・型変更は警告として扱い、既存のSQLと検証チェックが通れば更新できます。比較基準は適用が成功したときだけ更新され、既存帳票では最初に適用できた入力が基準になります。スタンドアロンSQLiteでは通常テーブルの宣言型、登録式のデータセットではSQLへ渡す列と型を比較します。帳票定義の保存上限に収まらない場合は、更新時に `input_schema_status: "unavailable"` を返します。
 
@@ -121,7 +123,7 @@ FROM facts AS f
 WHERE NOT EXISTS (SELECT 1 FROM labels AS l WHERE l.code = f.code)
 ```
 
-チェックで更新が止まったら、`sqlite_query` に次のSQLと `limit: 20` を渡します。`datasets` には更新時と同じファイルを指定し、別名・列指定・絞り込みは保存済み帳票にそろえます。未一致の明細をキーとSQLiteの格納型ごとに集計できます。
+チェックで更新が止まったら、`app_get_sqlite_query_result` に次のSQLと `limit: 20` を渡します。`datasets` には更新時と同じファイルを指定し、別名・列指定・絞り込みは保存済み帳票にそろえます。未一致の明細をキーとSQLiteの格納型ごとに集計できます。
 
 ```sql
 SELECT f.code AS unmatched_key, typeof(f.code) AS key_type, count(*) AS occurrences

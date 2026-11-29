@@ -50,7 +50,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: find_text,
         },
         Tool {
-            name: "docx_proofread",
+            name: "docx_find_proofreading_issues",
             description: "Run offline Japanese rule-based proofreading and consistency checks (punctuation/style mixing, variant spellings, bracket mismatches, redundancies, and text hygiene) across body paragraphs.",
             access: Access::Read,
             returns_content: true,
@@ -301,7 +301,7 @@ pub(crate) fn edit_tools() -> Vec<Tool> {
             run: set_paragraph_text,
         },
         Tool {
-            name: "docx_set_paragraph_format",
+            name: "docx_set_paragraph_alignment",
             description: "Set the alignment or named style of a body paragraph.",
             access: Access::Edit,
             returns_content: false,

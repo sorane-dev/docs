@@ -46,7 +46,7 @@ with subprocess.Popen(
                     entry["source_path"] = prefix + entry["source_path"] + suffix
             args = {"document_id": doc, "sheet": settings["sheet"], "format": format_name,
                     "source": source.read_text(encoding="utf-8"), "mappings": mappings}
-            report = call("xlsx_preview_prefill", args)
+            report = call("xlsx_get_prefill_preview", args)
             assert report["credential_trust"] == trust, report
             changes = report["changes"]
             assert [row["cell"] for row in changes] == ["B4", "B5", "B6", "B7"], changes
@@ -76,7 +76,7 @@ with subprocess.Popen(
                 }, error=True)
                 assert denied["error"]["message"] == "unknown tool xlsx_apply_prefill", denied
             duplicate = {**args, "mappings": [mappings[1], mappings[1]]}
-            call("xlsx_preview_prefill", duplicate, error=True)
+            call("xlsx_get_prefill_preview", duplicate, error=True)
         cells = call("xlsx_get_cells", {"document_id": doc, "sheet": settings["sheet"], "range": "B4:B7"})
         assert cells["rows"] == [[None]] * 4, cells
     finally:
