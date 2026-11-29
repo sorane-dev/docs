@@ -41,6 +41,7 @@ mod thesaurus_panel;
 mod word_count;
 mod date_review;
 mod variant_review;
+mod reconcile_datasets;
 mod data_cleanse_panel;
 mod variant_pup_fonts;
 mod quick_analysis;

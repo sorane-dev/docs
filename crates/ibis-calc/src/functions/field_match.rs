@@ -68,17 +68,30 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             if mode.eq_ignore_ascii_case("name") {
                 super::name_match::compare(left, right, wildcard, |c| ctx.book.name_variant_cluster(c))
             } else {
-                let left = normalized_address(left, &fixed_addresses[0]);
-                let right = normalized_address(right, &fixed_addresses[1]);
-                left.as_deref().zip(right.as_deref()).and_then(|(left, right)| {
-                    let heuristic = compare_addresses(left, right, wildcard);
-                    if heuristic != Some(0) || left.chars().chain(right.chars()).any(wildcard) {
+                let left_norm = normalized_address(left, &fixed_addresses[0]);
+                let right_norm = normalized_address(right, &fixed_addresses[1]);
+                left_norm.as_deref().zip(right_norm.as_deref()).and_then(|(left_addr, right_addr)| {
+                    let heuristic = compare_addresses(left_addr, right_addr, wildcard);
+                    if heuristic != Some(0) || left_addr.chars().chain(right_addr.chars()).any(wildcard) {
                         return heuristic;
                     }
-                    let pair = ctx.book.reconcile_address(left).zip(ctx.book.reconcile_address(right));
+                    let pair = ctx.book.reconcile_address(left_addr).zip(ctx.book.reconcile_address(right_addr));
                     match pair {
-                        Some((left, right)) if left.town_key == right.town_key && left.residual == right.residual => Some(1),
-                        _ => heuristic,
+                        Some((left_rec, right_rec))
+                            if left_rec.town_key == right_rec.town_key
+                                && left_rec.residual == right_rec.residual =>
+                        {
+                            Some(1)
+                        }
+                        _ => {
+                            // User-registered ABR/postal files, including 〒 prefix enrichment.
+                            if let (Some(left_raw), Some(right_raw)) = (text_value(left), text_value(right)) {
+                                compare_addresses_external(ctx.book, left_raw, right_raw, wildcard)
+                                    .or(heuristic)
+                            } else {
+                                heuristic
+                            }
+                        }
                     }
                 })
             }
@@ -287,6 +300,116 @@ fn compare_addresses(left: &str, right: &str, wildcard: impl Fn(char) -> bool + 
         }
     }
     Some(u8::from(shared_letter))
+}
+
+fn compare_addresses_external(
+    book: &dyn crate::eval::Book,
+    left_raw: &str,
+    right_raw: &str,
+    wildcard: impl Fn(char) -> bool + Copy,
+) -> Option<u8> {
+    if left_raw.chars().any(wildcard) || right_raw.chars().any(wildcard) {
+        return None;
+    }
+    let left_lu = lookup_address_with_postal(book, left_raw)?;
+    let right_lu = lookup_address_with_postal(book, right_raw)?;
+    if left_lu.lasdec_code != right_lu.lasdec_code || left_lu.machiaza_id != right_lu.machiaza_id {
+        return Some(0);
+    }
+    let left_rem = normalize_remainder(&left_lu.remainder);
+    let right_rem = normalize_remainder(&right_lu.remainder);
+    Some(u8::from(left_rem == right_rem))
+}
+
+fn lookup_address_with_postal(book: &dyn crate::eval::Book, raw: &str) -> Option<crate::eval::AddressLookup> {
+    let trimmed = raw.trim();
+    if let Some((postal, rest)) = strip_leading_postal_code(trimmed) {
+        let rest_trimmed = rest.trim();
+        if !rest_trimmed.is_empty()
+            && let Some(lu) = book.address_lookup(rest_trimmed)
+        {
+            return Some(lu);
+        }
+        if let Some(pl) = book.postal_lookup(&postal) {
+            let combined = format!("{}{}", pl.address_prefix, rest_trimmed);
+            if let Some(lu) = book.address_lookup(&combined) {
+                return Some(lu);
+            }
+        }
+        return None;
+    }
+    book.address_lookup(trimmed)
+}
+
+fn strip_leading_postal_code(text: &str) -> Option<(String, &str)> {
+    let rest = text.trim_start();
+    let rest = rest.strip_prefix('〒').map(str::trim_start).unwrap_or(rest);
+    let mut digits = String::with_capacity(7);
+    let mut byte_end = 0;
+    for (idx, ch) in rest.char_indices() {
+        let folded = fold_ascii_width(ch);
+        if folded.is_ascii_digit() {
+            digits.push(folded);
+            byte_end = idx + ch.len_utf8();
+            if digits.len() == 7 {
+                break;
+            }
+        } else if digits.len() == 3 && matches!(folded, '-' | '‐' | '‑' | '−' | 'ー') {
+            byte_end = idx + ch.len_utf8();
+        } else {
+            return None;
+        }
+    }
+    if digits.len() == 7 {
+        Some((digits, &rest[byte_end..]))
+    } else {
+        None
+    }
+}
+
+fn normalize_remainder(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let folded: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '０'..='９' | '－' => fold_ascii_width(c),
+            '‐' | '‑' | '−' => '-',
+            _ => c,
+        })
+        .collect();
+    static LABELED_REM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A\s*([0-9〇零一二三四五六七八九十百千]+)丁目\s*([0-9〇零一二三四五六七八九十百千]+)番\s*([0-9〇零一二三四五六七八九十百千]+)号\s*\z")
+            .expect("valid labeled remainder pattern")
+    });
+    static LABELED_BLOCK_LOT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A\s*([0-9〇零一二三四五六七八九十百千]+)番(?:地)?\s*([0-9〇零一二三四五六七八九十百千]+)号\s*\z")
+            .expect("valid labeled block-lot remainder pattern")
+    });
+    static HYPHEN_REM: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A\s*([0-9]+)\s*-\s*([0-9]+)\s*-\s*([0-9]+)\s*\z").expect("valid hyphen remainder pattern")
+    });
+    static HYPHEN_TWO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\A\s*([0-9]+)\s*-\s*([0-9]+)\s*\z").expect("valid 2-part hyphen remainder pattern")
+    });
+    if let Some(caps) = LABELED_REM.captures(&folded).or_else(|| HYPHEN_REM.captures(&folded))
+        && let (Some(c), Some(b), Some(l)) = (
+            address_number(&caps[1]),
+            address_number(&caps[2]),
+            address_number(&caps[3]),
+        )
+    {
+        return format!("{c}-{b}-{l}");
+    }
+    if let Some(caps) = LABELED_BLOCK_LOT.captures(&folded).or_else(|| HYPHEN_TWO.captures(&folded))
+        && let (Some(b), Some(l)) = (address_number(&caps[1]), address_number(&caps[2]))
+    {
+        return format!("{b}-{l}");
+    }
+    // Collapse whitespace around hyphens for building/room suffixes as well.
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn address_parts(key: &str) -> (&str, &str) {
