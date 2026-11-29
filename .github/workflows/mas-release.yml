@@ -41,7 +41,7 @@ concurrency:
 jobs:
   mas-build:
     name: macOS App Store (arm64)
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 90
     outputs:
       marketing_version: ${{ steps.version.outputs.marketing_version }}
@@ -65,8 +65,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: mas-macos-arm64-${{ hashFiles('Cargo.lock') }}
-          restore-keys: mas-macos-arm64-
+          key: mas-macos-arm64-xcode27-${{ hashFiles('Cargo.lock') }}
+          restore-keys: mas-macos-arm64-xcode27-
 
       - name: Import Apple signing certificates and provisioning profile
         id: signing
