@@ -38,7 +38,15 @@ fn parse(text: &str) -> Name<'_> {
     }
 }
 
-pub(super) fn compare(left: &Value, right: &Value, wildcard: impl Fn(char) -> bool, cluster: impl Fn(char) -> Option<u32>) -> Option<u8> {
+/// `cluster`: a character's variant cluster; `confusable`: whether two different characters are often confused. Either
+/// makes a fuzzy match (1), never an exact one.
+pub(super) fn compare(
+    left: &Value,
+    right: &Value,
+    wildcard: impl Fn(char) -> bool,
+    cluster: impl Fn(char) -> Option<u32>,
+    confusable: impl Fn(char, char) -> bool,
+) -> Option<u8> {
     let (Value::Text(left), Value::Text(right)) = (left, right) else {
         return None;
     };
@@ -50,7 +58,7 @@ pub(super) fn compare(left: &Value, right: &Value, wildcard: impl Fn(char) -> bo
     }
     let left = parse(&left);
     let right = parse(&right);
-    let compare = |a: &str, b: &str| compare_spelling(a, b, &wildcard, &cluster);
+    let compare = |a: &str, b: &str| compare_spelling(a, b, &wildcard, &cluster, &confusable);
     let align = |a: &Name<'_>, b: &Name<'_>, a_old: bool, b_old: bool| {
         let form = |name: &Name<'_>, old| match (old, name.old, name.parts) {
             (true, Some(surname), Some((_, given))) => (format!("{surname}{given}"), Some(surname.chars().count())),
@@ -85,7 +93,13 @@ pub(super) fn compare(left: &Value, right: &Value, wildcard: impl Fn(char) -> bo
     Some(0)
 }
 
-fn compare_spelling(a: &str, b: &str, wildcard: &impl Fn(char) -> bool, cluster: &impl Fn(char) -> Option<u32>) -> u8 {
+fn compare_spelling(
+    a: &str,
+    b: &str,
+    wildcard: &impl Fn(char) -> bool,
+    cluster: &impl Fn(char) -> Option<u32>,
+    confusable: &impl Fn(char, char) -> bool,
+) -> u8 {
     if a.chars().count() != b.chars().count() {
         return 0;
     }
@@ -97,7 +111,7 @@ fn compare_spelling(a: &str, b: &str, wildcard: &impl Fn(char) -> bool, cluster:
             (true, false) if b.is_alphabetic() => uncertain = true,
             (false, true) if a.is_alphabetic() => uncertain = true,
             (false, false) if a == b => evidence |= a.is_alphabetic(),
-            (false, false) if cluster(a).is_some_and(|id| cluster(b) == Some(id)) => {
+            (false, false) if cluster(a).is_some_and(|id| cluster(b) == Some(id)) || confusable(a, b) => {
                 evidence = true;
                 uncertain = true;
             }

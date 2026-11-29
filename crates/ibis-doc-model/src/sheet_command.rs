@@ -2583,6 +2583,10 @@ impl ibis_calc::eval::Book for SheetBook<'_> {
         crate::variant_clusters::active()?.cluster_index(character)
     }
 
+    fn name_confusable(&self, a: char, b: char) -> bool {
+        crate::variant_clusters::confusable(a, b)
+    }
+
     fn sheet_count(&self) -> usize {
         1
     }

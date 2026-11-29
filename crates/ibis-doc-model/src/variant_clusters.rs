@@ -3,10 +3,11 @@
 //! Read-only cluster lookup over a bitmap and contiguous membership arrays.
 //! Cluster membership is not evidence of a direct relation or safe replacement.
 use std::{
+    collections::HashSet,
     io::Read,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, OnceLock, RwLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
 };
 
@@ -97,6 +98,63 @@ pub fn reset_to_embedded() -> u64 {
 /// How many times the dictionary in use was replaced since the start (0: the bundled one, never replaced).
 pub fn generation() -> u64 {
     slot().generation.load(Ordering::SeqCst)
+}
+
+/// Pairs of different characters that are often confused (GJS `confusables.zst`, `ibis-variant-pairs/1+zstd`): 通用字 such as
+/// 斉/斎 and 佑/祐, 分化字 such as 岩/巖, look-alikes such as 玉/王, and Unicode's kSpecializedSemanticVariant and
+/// kSpoofingVariant. They are not variants (not in one cluster), but a name comparison treats them as a fuzzy match.
+/// The same list goes with both editions, so the bundled one serves a downloaded dictionary too.
+const CONFUSABLES: &[u8] = include_bytes!("../resources/gjs-variant-confusables.zst");
+static CONFUSABLE_PAIRS: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+static LIFTED: Mutex<Option<(u64, Arc<HashSet<(u32, u32)>>)>> = Mutex::new(None);
+
+/// Decode `ibis-variant-pairs/1` (after zstd): `u32 count, u32 0`, then `count` × `(u32 a, u32 b, u32 kind)`, little-endian.
+pub fn decode_pairs(zst: &[u8]) -> Option<Vec<(u32, u32)>> {
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(zst).ok()?;
+    let mut raw = Vec::new();
+    decoder.read_to_end(&mut raw).ok()?;
+    let u32_at = |i: usize| raw.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let count = u32_at(0)? as usize;
+    if raw.len() != 8 + count * 12 {
+        return None;
+    }
+    (0..count).map(|i| Some((u32_at(8 + i * 12)?, u32_at(12 + i * 12)?))).collect()
+}
+
+/// The bundled pairs of often-confused characters (code points, `a < b`).
+pub fn confusable_pairs() -> &'static [(u32, u32)] {
+    CONFUSABLE_PAIRS.get_or_init(|| decode_pairs(CONFUSABLES).unwrap_or_default())
+}
+
+/// A character's key in the dictionary in use: its cluster (above the code points), or itself.
+fn key(dict: Option<&VariantClusters>, c: u32) -> u32 {
+    char::from_u32(c).and_then(|c| dict?.cluster_index(c)).map_or(c, |g| 0x110000 + g)
+}
+
+/// Whether `a` and `b` are often confused (not the same character, not variants of each other). The pairs are lifted to
+/// clusters of the dictionary in use, so 斉/斎 also covers 齊/齋 (variants of 斉 and of 斎).
+pub fn confusable(a: char, b: char) -> bool {
+    let dict = active();
+    let generation = generation();
+    let set = {
+        let mut lifted = LIFTED.lock().unwrap_or_else(|e| e.into_inner());
+        match &*lifted {
+            Some((g, set)) if *g == generation => set.clone(),
+            _ => {
+                let set: HashSet<(u32, u32)> = confusable_pairs()
+                    .iter()
+                    .map(|&(x, y)| (key(dict.as_deref(), x), key(dict.as_deref(), y)))
+                    .filter(|(x, y)| x != y)
+                    .map(|(x, y)| (x.min(y), x.max(y)))
+                    .collect();
+                let set = Arc::new(set);
+                *lifted = Some((generation, set.clone()));
+                set
+            }
+        }
+    };
+    let (x, y) = (key(dict.as_deref(), a as u32), key(dict.as_deref(), b as u32));
+    x != y && set.contains(&(x.min(y), x.max(y)))
 }
 
 #[derive(Debug)]
@@ -285,8 +343,8 @@ mod tests {
             return;
         }
         let dict = embedded().expect("default gjs dictionary");
-        // The GJS basic edition (dict20261129c; no share-alike sources). The full edition is downloaded with セットアップ.
-        assert_eq!(dict.len(), 21_814);
+        // The GJS basic edition (dict20261129d; no share-alike sources). The full edition is downloaded with セットアップ.
+        assert_eq!(dict.len(), 21_819);
         let high = dict.cluster_index('高').expect("高 in bundled gjs dictionary");
         assert_eq!(dict.cluster_index('髙'), Some(high));
         // Pairs GJS added in dict20261128 (none of the redistributable sources had them).
@@ -294,16 +352,24 @@ mod tests {
             assert_eq!(dict.cluster_index(a), dict.cluster_index(b), "{a} and {b}");
             assert!(dict.cluster_index(a).is_some(), "{a} in bundled gjs dictionary");
         }
-        // Different characters (通用字・分化字 in GJS's interchangeable.csv), kept apart since dict20261128b/c.
-        for (a, b) in [('鎚', '槌'), ('椎', '槌'), ('佑', '祐'), ('個', '箇'), ('岩', '巖')] {
+        // Different characters (通用字・分化字), kept apart since dict20261128b/c, but often confused: a fuzzy match.
+        for (a, b) in [('鎚', '槌'), ('椎', '槌'), ('佑', '祐'), ('個', '箇'), ('岩', '巖'), ('斉', '斎')] {
             assert_ne!(dict.cluster_index(a), dict.cluster_index(b), "{a} and {b}");
+            assert!(confusable(a, b) && confusable(b, a), "{a} and {b} are often confused");
         }
+        // Lifted to clusters: 齊 is a variant of 斉, 齋 of 斎. Variants and the same character are not "confused".
+        assert!(confusable('齊', '齋'));
+        assert!(confusable('玉', '王'));
+        assert!(!confusable('髙', '高') && !confusable('高', '高') && !confusable('高', '山'));
         let book = crate::Presentation::empty(crate::geometry::EmuSize::WIDESCREEN);
         let view = crate::sheet_calc::BookView::new(&book);
         for (formula, rank) in [
             (r#"IBIS.FIELDMATCH("塚本花子","塚本花子","name")"#, 1.0),
             (r#"IBIS.FIELDMATCH("塚本花子","塚本花子","name")"#, 2.0),
             (r#"IBIS.FIELDMATCH("髙橋花子","高橋花子","name")"#, 1.0),
+            (r#"IBIS.FIELDMATCH("斉藤花子","斎藤花子","name")"#, 1.0),
+            (r#"IBIS.FIELDMATCH("佑介","祐介","name")"#, 1.0),
+            (r#"IBIS.FIELDMATCH("斉藤花子","佐藤花子","name")"#, 0.0),
         ] {
             assert_eq!(
                 ibis_calc::recalc::evaluate(&view, (0, 0, 0), formula),

@@ -218,6 +218,10 @@ impl Book for BookView<'_> {
         crate::variant_clusters::active()?.cluster_index(character)
     }
 
+    fn name_confusable(&self, a: char, b: char) -> bool {
+        crate::variant_clusters::confusable(a, b)
+    }
+
     fn sheet_count(&self) -> usize {
         self.real_sheets
     }

@@ -37,6 +37,9 @@ impl Book for Sheet {
     fn name_variant_cluster(&self, c: char) -> Option<u32> {
         matches!(c, '髙' | '高').then_some(1)
     }
+    fn name_confusable(&self, a: char, b: char) -> bool {
+        matches!((a, b), ('斉', '斎') | ('斎', '斉'))
+    }
     fn date1904(&self) -> bool {
         self.date1904
     }
@@ -191,6 +194,9 @@ fn names_distinguish_exact_spelling_from_possible_matches() {
     for (args, expected) in [
         (r#""山田　花子","山田花子","name""#, 2.0),
         (r#""髙橋 花子","高橋花子","name""#, 1.0),
+        // 混同されやすい字 (異体字ではない) も曖昧一致
+        (r#""斉藤 花子","斎藤 花子","name""#, 1.0),
+        (r#""斉藤花子","佐藤花子","name""#, 0.0),
         (r#""田中（旧姓：山田）花子","山田花子","name""#, 1.0),
         (r#""田中・旧姓山田 花子","山田花子","name""#, 1.0),
         (r#""田中（旧姓：山田）花子","佐藤 (旧姓 山田) 花子","name""#, 1.0),

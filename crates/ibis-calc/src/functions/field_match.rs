@@ -51,7 +51,9 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             let [_, _, _, left_kana, right_kana] = values else {
                 return err(CellError::Value);
             };
-            let name = super::name_match::compare(left, right, is_default_wildcard, |c| ctx.book.name_variant_cluster(c));
+            let name = super::name_match::compare(left, right, is_default_wildcard, |c| ctx.book.name_variant_cluster(c), |a, b| {
+                ctx.book.name_confusable(a, b)
+            });
             let kana = super::kana_match::compare_optional(left_kana, right_kana);
             name.zip(kana).map(|(name, kana)| name.min(kana))
         } else if values.len() > 4 {
@@ -65,7 +67,9 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             let extra: HashSet<char> = extra.chars().collect();
             let wildcard = |c| is_wildcard(c, &extra);
             if mode.eq_ignore_ascii_case("name") {
-                super::name_match::compare(left, right, wildcard, |c| ctx.book.name_variant_cluster(c))
+                super::name_match::compare(left, right, wildcard, |c| ctx.book.name_variant_cluster(c), |a, b| {
+                    ctx.book.name_confusable(a, b)
+                })
             } else {
                 let left = normalized_address(left, &fixed_addresses[0]);
                 let right = normalized_address(right, &fixed_addresses[1]);

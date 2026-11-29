@@ -107,6 +107,11 @@ pub trait Book {
     fn name_variant_cluster(&self, _character: char) -> Option<u32> {
         None
     }
+    /// Whether two different characters, not variants of each other, are often confused (斉/斎, 佑/祐, 玉/王): the name
+    /// comparison treats them as a fuzzy match, as it does variants.
+    fn name_confusable(&self, _a: char, _b: char) -> bool {
+        false
+    }
     fn date1904(&self) -> bool {
         false
     }

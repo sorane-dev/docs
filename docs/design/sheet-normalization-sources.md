@@ -28,10 +28,10 @@ soroe は調査対象として参照した。soroe のコード、辞書、テ�
 異体字クラスタは GJS（Masanori Kusunoki が公開データから再構築し、ibisOffice に CLA に沿って提供）が配布する。
 版は2つで、ibisOffice はライセンス条件に合わせて扱いを分ける。
 
-| 版 | 収録（dict20261129c） | ライセンス | ibisOffice での扱い |
+| 版 | 収録（dict20261129d） | ライセンス | ibisOffice での扱い |
 | --- | --- | --- | --- |
-| 基本版 | 21,814 文字・8,477 クラスタ（zstd 108,916 B） | Unicode-3.0 AND BSD-3-Clause AND Apache-2.0 AND MIT AND CC0-1.0。告示・通達類は著作権法第13条 | `crates/ibis-doc-model/resources/gjs-variant-clusters.zst` として同梱 |
-| 完全版 | 34,311 文字・9,657 クラスタ（zstd 170,055 B） | CC BY-SA 2.1 JP（IPA「MJ縮退マップ」を含む） | 同梱しない。ヘルプ > セットアップで利用者が選んだときだけ取得 |
+| 基本版 | 21,819 文字・8,476 クラスタ（zstd 109,038 B） | Unicode-3.0 AND BSD-3-Clause AND Apache-2.0 AND MIT AND CC0-1.0。告示・通達類は著作権法第13条 | `crates/ibis-doc-model/resources/gjs-variant-clusters.zst` として同梱 |
+| 完全版 | 34,312 文字・9,657 クラスタ（zstd 170,136 B） | CC BY-SA 2.1 JP（IPA「MJ縮退マップ」を含む） | 同梱しない。ヘルプ > セットアップで利用者が選んだときだけ取得 |
 
 - 基本版の出典: Unicode Unihan、Mozc（BSD-3-Clause、「別字」区分は除外）、OpenCC（Apache-2.0）、
   国文学研究資料館 国書データベース異体字リスト（MIT、他の資料と一致する組のみ）、常用漢字表の康熙字典体（告示）、
@@ -40,6 +40,8 @@ soroe は調査対象として参照した。soroe のコード、辞書、テ�
 - 完全版は GJS の Pages（<https://moji.sorane.dev/datasets/variant-clusters/>）から、NOTICE（IPA の帰属表示・加工内容・ライセンス）と一緒に配る。
   アプリは読むだけで改変しないので、プログラムに CC BY-SA の継承条件は及ばない。フォント（IPAmj明朝など）と同じ扱い。
 - 照合で「髙」と「高」のように同じクラスタに属する別の文字を曖昧一致として扱う。
+- 異体字ではないが混同されやすい字（斉/斎・佑/祐・玉/王 など。GJS の `confusables.zst`、Unicode-3.0 AND CC0-1.0）も曖昧一致とする。
+  `crates/ibis-doc-model/resources/gjs-variant-confusables.zst` として同梱し（両方の版で同じ）、使用中の辞書のクラスタに引き上げて判定する（斉/斎 から 齊/齋 も拾う）。
   クラスタ所属が示すのは確認候補であり、同一人物や安全な置換を示すものではない。異体字セレクタを含むシーケンスは対象外。
 
 ### 完全版の取得と差し替え
