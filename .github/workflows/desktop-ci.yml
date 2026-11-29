@@ -134,6 +134,9 @@ jobs:
           done
       - name: Test offline image Content Credentials
         run: cargo test --locked -p ibis-office-shell --lib --no-default-features image_provenance
+      - name: Test ShareGPT JSONL record warnings
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p ibis-formats --test structured_preview sharegpt_index_flags_the_same_empty_response_as_the_summary -- --exact
       - name: Test Office theme selection in document color pickers
         if: matrix.platform == 'macos-arm64'
         run: cargo test --locked -p ibis-office-app --test scenarios -- shell::office_theme_color_picker_tracks_preset

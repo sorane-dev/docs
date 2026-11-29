@@ -221,6 +221,33 @@ fn detects_and_validates_ai_sft_and_rlhf_datasets_across_json_and_jsonl() {
 }
 
 #[test]
+fn sharegpt_index_flags_the_same_empty_response_as_the_summary() {
+    use structured_preview::{PreviewBlock, ValueKind};
+
+    let input = br#"{"conversations":[{"from":"human","value":"Question"},{"from":"gpt","value":"  "}]}
+
+{"conversations":[{"from":"human","value":""},{"from":"assistant","value":"Answer"}]}"#;
+    let preview = structured_preview::read("jsonl", input).unwrap();
+    assert_eq!(preview.summary.warnings.len(), 1);
+    assert!(preview.summary.warnings[0].contains("1 record(s) have empty assistant"));
+    let rows = preview
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            PreviewBlock::Table { title: Some(title), rows, .. }
+                if title.starts_with("Record Index") => Some(rows),
+            _ => None,
+        })
+        .expect("multi-record JSONL should have a record index");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][0].text, "L1");
+    assert_eq!(rows[0][3].text, "WARN: empty assistant");
+    assert!(matches!(rows[0][3].kind, ValueKind::Boolean));
+    assert_eq!(rows[1][0].text, "L3");
+    assert_eq!(rows[1][3].text, "OK");
+}
+
+#[test]
 fn detects_character_cards_personas_prompt_specs_evals_and_trajectories() {
     use structured_preview::PreviewBlock;
 
