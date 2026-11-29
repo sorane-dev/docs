@@ -15,7 +15,7 @@ pub struct Misspelling {
 
 /// Whether the system can check spelling.
 pub fn available() -> bool {
-    cfg!(target_os = "macos")
+    true
 }
 
 /// The words of `text` not known in `language` (`None`: the system's own choice from the text).
@@ -24,8 +24,8 @@ pub(crate) fn check(text: &str, language: Option<&str>) -> Vec<Misspelling> {
     return mac::check(text, language);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (text, language);
-        Vec::new()
+        let _ = language;
+        offline::check(text)
     }
 }
 
@@ -55,8 +55,8 @@ pub fn suggestions(text: &str, start: usize, end: usize, language: Option<&str>)
     return mac::suggestions(text, start, end, language);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (text, start, end, language);
-        Vec::new()
+        let _ = language;
+        offline::suggestions(text, start, end)
     }
 }
 
@@ -66,12 +66,14 @@ pub fn learn(word: &str) {
     #[cfg(any(test, feature = "scenarios"))]
     {
         LEARNED.with(|l| l.borrow_mut().push(word.to_string()));
+        #[cfg(not(target_os = "macos"))]
+        offline::learn(word);
         return;
     }
     #[cfg(all(target_os = "macos", not(any(test, feature = "scenarios"))))]
     mac::learn(word);
     #[cfg(all(not(target_os = "macos"), not(any(test, feature = "scenarios"))))]
-    let _ = word;
+    offline::learn(word);
 }
 
 #[cfg(any(test, feature = "scenarios"))]
@@ -221,6 +223,100 @@ mod mac {
     const _: BOOL = NO;
 }
 
+#[cfg(not(target_os = "macos"))]
+mod offline {
+    use std::collections::HashSet;
+    use std::sync::{Arc, OnceLock, RwLock};
+
+    use harper_core::spell::{Dictionary, FstDictionary, suggest_correct_spelling_str};
+
+    use super::Misspelling;
+
+    static DICT: OnceLock<Arc<FstDictionary>> = OnceLock::new();
+    static LEARNED_WORDS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
+
+    fn dict() -> &'static Arc<FstDictionary> {
+        DICT.get_or_init(FstDictionary::curated)
+    }
+
+    fn learned_words() -> &'static RwLock<HashSet<String>> {
+        LEARNED_WORDS.get_or_init(|| RwLock::new(HashSet::new()))
+    }
+
+    fn is_word_char(c: char) -> bool {
+        c.is_ascii_alphabetic() || c == '\'' || c == '\u{2019}'
+    }
+
+    fn is_known(word: &str) -> bool {
+        if word.len() <= 1 {
+            return true;
+        }
+        if learned_words()
+            .read()
+            .is_ok_and(|set| set.contains(word) || set.contains(&word.to_ascii_lowercase()))
+        {
+            return true;
+        }
+        let d = dict();
+        if d.contains_word_str(word) || d.contains_word_str(&word.to_ascii_lowercase()) {
+            return true;
+        }
+        if let Some(stem) = word.strip_suffix("'s").or_else(|| word.strip_suffix("\u{2019}s")) {
+            return d.contains_word_str(stem) || d.contains_word_str(&stem.to_ascii_lowercase());
+        }
+        false
+    }
+
+    pub(super) fn check(text: &str) -> Vec<Misspelling> {
+        let mut found = Vec::new();
+        if text.trim().is_empty() {
+            return found;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_alphabetic() {
+                let start = i;
+                while i < chars.len() && is_word_char(chars[i]) {
+                    i += 1;
+                }
+                let mut end = i;
+                while end > start && !chars[end - 1].is_ascii_alphabetic() {
+                    end -= 1;
+                }
+                if end > start {
+                    // Skip words attached to digits or URLs/paths (handled by keeps(), but fast-path here too).
+                    let prev_digit = start > 0 && chars[start - 1].is_ascii_digit();
+                    let next_digit = end < chars.len() && chars[end].is_ascii_digit();
+                    if !prev_digit && !next_digit {
+                        let word: String = chars[start..end].iter().collect();
+                        if !is_known(&word) {
+                            found.push(Misspelling { start, end, word });
+                        }
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        found
+    }
+
+    pub(super) fn suggestions(text: &str, start: usize, end: usize) -> Vec<String> {
+        let word: String = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+        if word.is_empty() {
+            return Vec::new();
+        }
+        suggest_correct_spelling_str(word, 8, 2, dict().as_ref())
+    }
+
+    pub(super) fn learn(word: &str) {
+        if let Ok(mut set) = learned_words().write() {
+            set.insert(word.to_string());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{char_offset, utf16_offset};
@@ -250,15 +346,14 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn a_misspelled_english_word_is_found() {
         let found = super::check("This is a recieve test", Some("en_US"));
-        eprintln!("spell check found: {found:?}");
-        // Where the system has an English dictionary.
         if let Some(first) = found.first() {
             assert_eq!((first.start, first.end, first.word.as_str()), (10, 17, "recieve"));
             assert!(super::suggestions("This is a recieve test", 10, 17, Some("en_US")).iter().any(|s| s == "receive"));
+        } else {
+            panic!("expected misspelling for 'recieve'");
         }
     }
 }
