@@ -436,32 +436,33 @@ fn iso_proj(p: [f64; 3]) -> (f64, f64) {
     ((p[0] - p[1]) * 0.8660254, (p[0] + p[1]) * 0.5 - p[2])
 }
 
-/// Renders a shaded 3D isometric wireframe/mesh SVG preview.
-pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    const MAX_SVG_TRIANGLES: usize = 4000;
-    let s = inspect_model3d(data)?;
-    let finite_tris: Vec<[ [f64; 3]; 3 ]> = s
-        .triangles
-        .iter()
-        .copied()
-        .filter(|tri| tri.iter().all(|p| p.iter().all(|v| v.is_finite())))
-        .collect();
-    if finite_tris.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
-    }
-
-    let step = (finite_tris.len() / MAX_SVG_TRIANGLES).max(1);
-    let sampled: Vec<[ [f64; 3]; 3 ]> = finite_tris.into_iter().step_by(step).take(MAX_SVG_TRIANGLES).collect();
+fn render_mesh_panel<F>(
+    out: &mut String,
+    tris: &[[[f64; 3]; 3]],
+    base_color: Option<[u8; 3]>,
+    label: &str,
+    px: f64,
+    py: f64,
+    pw: f64,
+    ph: f64,
+    proj: F,
+) where
+    F: Fn([f64; 3]) -> (f64, f64),
+{
+    out.push_str(&format!(
+        "<rect x=\"{px:.1}\" y=\"{py:.1}\" width=\"{pw:.1}\" height=\"{ph:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#cbd5e1\" stroke-width=\"1\"/>\n\
+         <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"11\" font-weight=\"bold\" fill=\"#334155\">{label}</text>\n",
+        px + 10.0,
+        py + 18.0
+    ));
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for tri in &sampled {
+    for tri in tris {
         for &p in tri {
-            let (ix, iy) = iso_proj(p);
+            let (ix, iy) = proj(p);
             min_x = min_x.min(ix);
             min_y = min_y.min(iy);
             max_x = max_x.max(ix);
@@ -470,36 +471,17 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     }
     let dx = (max_x - min_x).max(1e-6);
     let dy = (max_y - min_y).max(1e-6);
-    let vw = 760.0;
-    let vh = 520.0;
-    let header_h = 44.0;
-    let scale = ((vw - 60.0) / dx).min((vh - header_h - 40.0) / dy);
-    let ox = (vw - dx * scale) * 0.5;
-    let oy = header_h + (vh - header_h - dy * scale) * 0.5;
+    let inner_top = py + 24.0;
+    let inner_h = ph - 34.0;
+    let inner_w = pw - 24.0;
+    let scale = (inner_w / dx).min(inner_h / dy);
+    let ox = px + 12.0 + (inner_w - dx * scale) * 0.5;
+    let oy = inner_top + (inner_h - dy * scale) * 0.5;
 
-    let mut sorted = sampled;
-    sorted.sort_by(|a, b| {
-        let da = (a[0][0] + a[0][1] + a[1][0] + a[1][1] + a[2][0] + a[2][1]) / 6.0
-            + (a[0][2] + a[1][2] + a[2][2]) / 3.0;
-        let db = (b[0][0] + b[0][1] + b[1][0] + b[1][1] + b[2][0] + b[2][1]) / 6.0
-            + (b[0][2] + b[1][2] + b[2][2]) / 3.0;
-        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[3D Mesh] {} ({} 面 / {} 頂点)</text>\n",
-        s.format_label,
-        s.face_count,
-        s.vertex_count
-    );
-
-    for tri in &sorted {
+    for tri in tris {
         let mut pts = String::new();
         for (i, &p) in tri.iter().enumerate() {
-            let (ix, iy) = iso_proj(p);
+            let (ix, iy) = proj(p);
             let sx = (ix - min_x) * scale + ox;
             let sy = (iy - min_y) * scale + oy;
             if i > 0 {
@@ -507,7 +489,6 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
             }
             pts.push_str(&format!("{sx:.1},{sy:.1}"));
         }
-        // Simple directional shading from face normal
         let ux = tri[1][0] - tri[0][0];
         let uy = tri[1][1] - tri[0][1];
         let uz = tri[1][2] - tri[0][2];
@@ -519,7 +500,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         let nz = ux * vy - uy * vx;
         let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
         let light = ((nx * 0.4 + ny * 0.3 + nz * 0.85) / len).abs().clamp(0.2, 1.0);
-        let fill = if let Some([br, bg, bb]) = s.base_color {
+        let fill = if let Some([br, bg, bb]) = base_color {
             let f = 0.45 + 0.55 * light;
             format!(
                 "#{:02x}{:02x}{:02x}",
@@ -532,9 +513,71 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
             format!("#{shade:02x}{:02x}{:02x}", shade.saturating_add(10), 245u8)
         };
         out.push_str(&format!(
-            "<polygon points=\"{pts}\" fill=\"{fill}\" fill-opacity=\"0.85\" stroke=\"#334155\" stroke-width=\"0.6\"/>\n"
+            "<polygon points=\"{pts}\" fill=\"{fill}\" fill-opacity=\"0.85\" stroke=\"#334155\" stroke-width=\"0.55\"/>\n"
         ));
     }
+}
+
+/// Renders a 2x2 Quad-View (Top, 3D Isometric, Front, Side) engineering SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    const MAX_SVG_TRIANGLES: usize = 1200;
+    let s = inspect_model3d(data)?;
+    let finite_tris: Vec<[[f64; 3]; 3]> = s
+        .triangles
+        .iter()
+        .copied()
+        .filter(|tri| tri.iter().all(|p| p.iter().all(|v| v.is_finite())))
+        .collect();
+    if finite_tris.is_empty() {
+        return Ok(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
+        );
+    }
+
+    let step = (finite_tris.len() / MAX_SVG_TRIANGLES).max(1);
+    let mut sorted: Vec<[[f64; 3]; 3]> = finite_tris
+        .into_iter()
+        .step_by(step)
+        .take(MAX_SVG_TRIANGLES)
+        .collect();
+    sorted.sort_by(|a, b| {
+        let da = (a[0][0] + a[0][1] + a[1][0] + a[1][1] + a[2][0] + a[2][1]) / 6.0
+            + (a[0][2] + a[1][2] + a[2][2]) / 3.0;
+        let db = (b[0][0] + b[0][1] + b[1][0] + b[1][1] + b[2][0] + b[2][1]) / 6.0
+            + (b[0][2] + b[1][2] + b[2][2]) / 3.0;
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let vw = 900.0;
+    let vh = 640.0;
+    let dim_text = if s.min_xyz[0].is_finite() {
+        format!(
+            " | 寸法 {:.2} × {:.2} × {:.2}",
+            s.max_xyz[0] - s.min_xyz[0],
+            s.max_xyz[1] - s.min_xyz[1],
+            s.max_xyz[2] - s.min_xyz[2]
+        )
+    } else {
+        String::new()
+    };
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#f1f5f9\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[3D Mesh] {} ({} 面 / {} 頂点{})</text>\n",
+        s.format_label,
+        s.face_count,
+        s.vertex_count,
+        dim_text
+    );
+
+    let pw = 426.0;
+    let ph = 282.0;
+    render_mesh_panel(&mut out, &sorted, s.base_color, "上面図 (Top XY)", 16.0, 48.0, pw, ph, |p| (p[0], -p[1]));
+    render_mesh_panel(&mut out, &sorted, s.base_color, "アイソメ図 (3D Isometric)", 458.0, 48.0, pw, ph, iso_proj);
+    render_mesh_panel(&mut out, &sorted, s.base_color, "正面図 (Front XZ)", 16.0, 342.0, pw, ph, |p| (p[0], -p[2]));
+    render_mesh_panel(&mut out, &sorted, s.base_color, "側面図 (Side YZ)", 458.0, 342.0, pw, ph, |p| (p[1], -p[2]));
 
     out.push_str("</svg>\n");
     Ok(out)
