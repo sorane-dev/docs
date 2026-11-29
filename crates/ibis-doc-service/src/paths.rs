@@ -191,20 +191,48 @@ pub fn canonical_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The sum of the uncompressed sizes the zip's central directory says (what opening the file would expand to), or `None` for what is not a zip.
+/// ZIP64 archives (whose counts, offsets and sizes are in the ZIP64 records) and archives with bytes before them (a self-extracting stub) are read too,
+/// so that neither is a way around the expansion limit; an entry whose size cannot be read counts as the largest.
 pub fn expanded_size(data: &[u8]) -> Option<u64> {
-    let u16_at = |at: usize| data.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
-    let u32_at = |at: usize| data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64);
+    let u16_at = |at: usize| at.checked_add(2).and_then(|e| data.get(at..e)).map(|b| u16::from_le_bytes([b[0], b[1]]) as u64);
+    let u32_at = |at: usize| at.checked_add(4).and_then(|e| data.get(at..e)).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64);
+    let u64_at = |at: usize| at.checked_add(8).and_then(|e| data.get(at..e)).map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])));
+    let sig_at = |at: usize, sig: [u8; 4]| at.checked_add(4).and_then(|e| data.get(at..e)) == Some(&sig[..]);
     let search_from = data.len().checked_sub(22)?;
-    let end = (search_from.saturating_sub(65535)..=search_from).rev().find(|&i| data.get(i..i + 4) == Some(&[0x50, 0x4b, 0x05, 0x06][..]))?;
-    let count = u16_at(end + 10)?;
-    let mut at = u32_at(end + 16)? as usize;
+    let end = (search_from.saturating_sub(65535)..=search_from).rev().find(|&i| sig_at(i, [0x50, 0x4b, 0x05, 0x06]))?;
+    let (mut count, mut cd_size, mut cd_offset, mut record) = (u16_at(end + 10)?, u32_at(end + 12)?, u32_at(end + 16)?, end as u64);
+    // The ZIP64 end record, found by its locator just before the end record.
+    if (count == 0xFFFF || cd_size == 0xFFFF_FFFF || cd_offset == 0xFFFF_FFFF) && let Some(locator) = end.checked_sub(20).filter(|&l| sig_at(l, [0x50, 0x4b, 0x06, 0x07])) {
+        let stated = u64_at(locator + 8).and_then(|o| usize::try_from(o).ok());
+        let zip64 = stated.filter(|&o| sig_at(o, [0x50, 0x4b, 0x06, 0x06])).or_else(|| locator.checked_sub(56).filter(|&o| sig_at(o, [0x50, 0x4b, 0x06, 0x06])))?;
+        (count, cd_size, cd_offset, record) = (u64_at(zip64 + 32)?, u64_at(zip64 + 40)?, u64_at(zip64 + 48)?, zip64 as u64);
+    }
+    // Where the directory is: as the offset says, or (bytes before the archive) as far before the end record as its size.
+    let central = |at: u64| usize::try_from(at).ok().filter(|&at| sig_at(at, [0x50, 0x4b, 0x01, 0x02]));
+    let mut at = central(cd_offset).or_else(|| record.checked_sub(cd_size).and_then(central))?;
     let mut total = 0u64;
     for _ in 0..count {
-        if data.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02][..]) {
+        if !sig_at(at, [0x50, 0x4b, 0x01, 0x02]) {
             return None;
         }
-        total = total.saturating_add(u32_at(at + 24)?);
-        at += 46 + u16_at(at + 28)? + u16_at(at + 30)? + u16_at(at + 32)?;
+        let (name, extra, comment) = (u16_at(at + 28)? as usize, u16_at(at + 30)? as usize, u16_at(at + 32)? as usize);
+        let mut size = u32_at(at + 24)?;
+        if size == 0xFFFF_FFFF {
+            // The real size is the first value of the ZIP64 extra field (id 1).
+            size = u64::MAX;
+            let mut field = at.checked_add(46 + name)?;
+            let fields_end = field.checked_add(extra)?;
+            while field.checked_add(4).is_some_and(|f| f <= fields_end) {
+                let (id, len) = (u16_at(field)?, u16_at(field + 2)? as usize);
+                if id == 1 && len >= 8 {
+                    size = u64_at(field + 4).unwrap_or(u64::MAX);
+                    break;
+                }
+                field = field.checked_add(4 + len)?;
+            }
+        }
+        total = total.saturating_add(size);
+        at = at.checked_add(46)?.checked_add(name)?.checked_add(extra)?.checked_add(comment)?;
     }
     Some(total)
 }
@@ -212,6 +240,72 @@ pub fn expanded_size(data: &[u8]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::strip_extended_prefix as strip;
+
+    /// A one-entry stored zip whose entry says `size` (ZIP64 when `zip64`), after `prefix` bytes.
+    fn zip(prefix: usize, size: u64, zip64: bool) -> Vec<u8> {
+        let mut out = vec![0u8; prefix];
+        let local = out.len() as u64;
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&[0; 22]);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.push(b'a');
+        let cd = out.len() as u64;
+        out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(&0u32.to_le_bytes()); // compressed
+        out.extend_from_slice(&(if zip64 { 0xFFFF_FFFF } else { size as u32 }).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // name
+        out.extend_from_slice(&(if zip64 { 12u16 } else { 0 }).to_le_bytes()); // extra
+        out.extend_from_slice(&[0; 10]); // comment, disk, attributes
+        out.extend_from_slice(&(local as u32).to_le_bytes());
+        out.push(b'a');
+        if zip64 {
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&8u16.to_le_bytes());
+            out.extend_from_slice(&size.to_le_bytes());
+        }
+        let cd_size = out.len() as u64 - cd;
+        // The offsets are written as if there were no prefix (a self-extracting stub).
+        let cd_offset = cd - prefix as u64;
+        if zip64 {
+            let record = out.len() as u64;
+            out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+            out.extend_from_slice(&44u64.to_le_bytes());
+            out.extend_from_slice(&[0; 4]);
+            out.extend_from_slice(&[0; 8]);
+            out.extend_from_slice(&1u64.to_le_bytes());
+            out.extend_from_slice(&1u64.to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0]);
+            out.extend_from_slice(&(record - prefix as u64).to_le_bytes());
+            out.extend_from_slice(&1u32.to_le_bytes());
+        }
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+        let n: u16 = if zip64 { 0xFFFF } else { 1 };
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&n.to_le_bytes());
+        out.extend_from_slice(&(if zip64 { 0xFFFF_FFFF } else { cd_size as u32 }).to_le_bytes());
+        out.extend_from_slice(&(if zip64 { 0xFFFF_FFFF } else { cd_offset as u32 }).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn the_expanded_size_is_read_from_plain_zip64_and_prefixed_archives() {
+        assert_eq!(super::expanded_size(&zip(0, 1234, false)), Some(1234));
+        assert_eq!(super::expanded_size(&zip(0, 50 << 30, true)), Some(50 << 30));
+        assert_eq!(super::expanded_size(&zip(100, 1234, false)), Some(1234));
+        assert_eq!(super::expanded_size(&zip(100, 50 << 30, true)), Some(50 << 30));
+        assert_eq!(super::expanded_size(b"not a zip at all, just some bytes here"), None);
+        // A broken directory does not panic.
+        let mut broken = zip(0, 1, false);
+        let n = broken.len();
+        broken[n - 6..n - 2].copy_from_slice(&u32::MAX.to_le_bytes());
+        broken[n - 12..n - 10].copy_from_slice(&u16::MAX.to_le_bytes());
+        let _ = super::expanded_size(&broken);
+    }
 
     #[test]
     fn the_extended_length_prefix_of_windows_is_not_shown() {
