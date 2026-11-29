@@ -856,6 +856,327 @@ pub fn jet_inspect_vba(path: &Path, module: Option<&str>) -> Result<serde_json::
     Ok(json!({ "modules": modules }))
 }
 
+fn split_vba_args(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut depth = 0usize;
+    let chars: Vec<char> = args.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            in_str = !in_str;
+            cur.push(c);
+        } else if !in_str {
+            if c == '(' {
+                depth += 1;
+                cur.push(c);
+            } else if c == ')' {
+                depth = depth.saturating_sub(1);
+                cur.push(c);
+            } else if c == ',' && depth == 0 {
+                out.push(cur.trim().to_string());
+                cur.clear();
+                i += 1;
+                continue;
+            } else {
+                cur.push(c);
+            }
+        } else {
+            cur.push(c);
+        }
+        i += 1;
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur.trim().to_string());
+    }
+    out
+}
+
+fn strip_vba_quotes(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn rewrite_vba_expr(expr: &str, sql_queries: &mut Vec<String>) -> String {
+    let mut out = expr.replace("Me!", "formState.").replace("Me.", "formState.");
+    // Replace string concatenation ` & ` with ` + `
+    out = out.replace(" & ", " + ");
+
+    for (func, sql_agg) in [
+        ("DLookup(", None),
+        ("DCount(", Some("COUNT")),
+        ("DSum(", Some("SUM")),
+    ] {
+        while let Some(start) = out.find(func) {
+            let after = &out[start + func.len()..];
+            let mut depth = 1usize;
+            let mut in_str = false;
+            let mut end_rel = None;
+            for (idx, ch) in after.char_indices() {
+                if ch == '"' {
+                    in_str = !in_str;
+                } else if !in_str {
+                    if ch == '(' {
+                        depth += 1;
+                    } else if ch == ')' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end_rel = Some(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+            let Some(end_idx) = end_rel else {
+                break;
+            };
+            let inner = &after[..end_idx];
+            let args = split_vba_args(inner);
+            let field = args.first().map(|s| strip_vba_quotes(s)).unwrap_or_else(|| "*".to_string());
+            let domain = args.get(1).map(|s| strip_vba_quotes(s)).unwrap_or_default();
+            let criteria = args.get(2).map(|s| strip_vba_quotes(s)).unwrap_or_default();
+            if !domain.is_empty() {
+                let select_part = match sql_agg {
+                    Some(agg) => format!("{agg}({field})"),
+                    None => field.clone(),
+                };
+                let where_part = if criteria.is_empty() {
+                    String::new()
+                } else {
+                    format!(" WHERE {criteria}")
+                };
+                let limit_part = if sql_agg.is_none() { " LIMIT 1" } else { "" };
+                sql_queries.push(format!("SELECT {select_part} FROM \"{domain}\"{where_part}{limit_part}"));
+            }
+            let js_method = match sql_agg {
+                Some("COUNT") => "dcount",
+                Some("SUM") => "dsum",
+                _ => "dlookup",
+            };
+            let replacement = format!("await db.{js_method}({inner})");
+            out = format!("{}{}{}", &out[..start], replacement, &after[end_idx + 1..]);
+        }
+    }
+    out
+}
+
+fn rewrite_vba_condition(cond: &str, sql_queries: &mut Vec<String>) -> String {
+    let rewritten = rewrite_vba_expr(cond, sql_queries);
+    rewritten
+        .replace(" <> ", " !== ")
+        .replace(" = ", " === ")
+        .replace(" And ", " && ")
+        .replace(" Or ", " || ")
+        .replace("Not ", "!")
+}
+
+fn clean_vba_params(params: &str) -> String {
+    if params.trim().is_empty() {
+        return String::new();
+    }
+    split_vba_args(params)
+        .into_iter()
+        .map(|p| {
+            let p = p
+                .trim()
+                .strip_prefix("ByVal ")
+                .or_else(|| p.trim().strip_prefix("ByRef "))
+                .unwrap_or(p.trim());
+            p.split(" As ").next().unwrap_or(p).trim().to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Transpile a VBA module source string into an annotated JavaScript / SQLite prototype.
+pub fn transpile_vba_source_to_js(source: &str) -> serde_json::Value {
+    let mut js_lines: Vec<String> = Vec::new();
+    let mut sql_queries: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut indent: usize = 0;
+
+    for raw in source.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            js_lines.push(String::new());
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let pad = "  ".repeat(indent);
+
+        if let Some(comment) = trimmed.strip_prefix('\'') {
+            js_lines.push(format!("{pad}//{}", comment));
+            continue;
+        }
+        if lower.starts_with("rem ") {
+            js_lines.push(format!("{pad}// {}", &trimmed[4..]));
+            continue;
+        }
+        if lower.starts_with("option ") {
+            js_lines.push(format!("{pad}// {trimmed}"));
+            continue;
+        }
+        if lower == "end sub" || lower == "end function" || lower == "end if" {
+            indent = indent.saturating_sub(1);
+            let pad = "  ".repeat(indent);
+            js_lines.push(format!("{pad}}}"));
+            continue;
+        }
+        if lower == "else" {
+            let pad = "  ".repeat(indent.saturating_sub(1));
+            js_lines.push(format!("{pad}}} else {{"));
+            continue;
+        }
+        if lower.starts_with("elseif ") && lower.ends_with(" then") {
+            let cond = &trimmed[7..trimmed.len() - 5];
+            let pad = "  ".repeat(indent.saturating_sub(1));
+            let js_cond = rewrite_vba_condition(cond.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}}} else if ({js_cond}) {{"));
+            continue;
+        }
+        if lower.starts_with("if ") && lower.ends_with(" then") {
+            let cond = &trimmed[3..trimmed.len() - 5];
+            let js_cond = rewrite_vba_condition(cond.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}if ({js_cond}) {{"));
+            indent += 1;
+            continue;
+        }
+        if lower.starts_with("for ") && lower.contains(" to ") {
+            if let Some(eq_pos) = trimmed.find('=')
+                && let Some(to_pos) = lower.find(" to ")
+            {
+                let var = trimmed[4..eq_pos].trim();
+                let start_expr = trimmed[eq_pos + 1..to_pos].trim();
+                let end_expr = trimmed[to_pos + 4..].trim();
+                js_lines.push(format!(
+                    "{pad}for (let {var} = {start_expr}; {var} <= {end_expr}; {var}++) {{"
+                ));
+                indent += 1;
+                continue;
+            }
+        }
+        if lower == "next" || lower.starts_with("next ") {
+            indent = indent.saturating_sub(1);
+            let pad = "  ".repeat(indent);
+            js_lines.push(format!("{pad}}}"));
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("Private Sub ")
+            .or_else(|| trimmed.strip_prefix("Public Sub "))
+            .or_else(|| trimmed.strip_prefix("Sub "))
+            .or_else(|| trimmed.strip_prefix("Private Function "))
+            .or_else(|| trimmed.strip_prefix("Public Function "))
+            .or_else(|| trimmed.strip_prefix("Function "))
+        {
+            if let Some(open) = rest.find('(')
+                && let Some(close) = rest.rfind(')')
+            {
+                let name = rest[..open].trim();
+                let params = clean_vba_params(&rest[open + 1..close]);
+                js_lines.push(format!("{pad}async function {name}({params}) {{"));
+                indent += 1;
+                continue;
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("Dim ") {
+            let var = rest.split(" As ").next().unwrap_or(rest).trim();
+            js_lines.push(format!("{pad}let {var};"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("DoCmd.RunSQL ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            let stripped = strip_vba_quotes(rest.trim());
+            if rest.trim().starts_with('"') {
+                sql_queries.push(stripped);
+            }
+            js_lines.push(format!("{pad}await db.runSql({arg});"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("DoCmd.OpenForm ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}openForm({arg});"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("DoCmd.OpenReport ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}openReport({arg});"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("MsgBox ") {
+            let arg = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}alert({arg});"));
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Set ") {
+            let expr = rewrite_vba_expr(rest.trim(), &mut sql_queries);
+            js_lines.push(format!("{pad}const {expr};"));
+            continue;
+        }
+        if trimmed.contains('=') {
+            let expr = rewrite_vba_expr(trimmed, &mut sql_queries);
+            js_lines.push(format!("{pad}{expr};"));
+            continue;
+        }
+        notes.push(format!("Unconverted VBA statement preserved as comment: {trimmed}"));
+        js_lines.push(format!("{pad}// TODO(VBA): {trimmed}"));
+    }
+
+    json!({
+        "js_code": js_lines.join("\n"),
+        "sql_queries": sql_queries,
+        "notes": notes,
+    })
+}
+
+/// Extract VBA modules from an Access database and transpile them into JS + SQLite SQL hints.
+pub fn jet_transpile_vba(
+    path: &Path,
+    module: Option<&str>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut reader = open_jet_with_password(path, password)?;
+    let project = match read_vba_project(&mut reader) {
+        Ok(proj) => proj,
+        Err(jetdb::FileError::ModuleNotFound { .. }) => {
+            return Ok(json!({ "modules": [], "module_count": 0 }));
+        }
+        Err(error) => return Err(format!("Failed to read VBA project: {error}")),
+    };
+    let mut modules = Vec::new();
+    for m in project.modules {
+        if let Some(target) = module
+            && m.name != target
+        {
+            continue;
+        }
+        let transpiled = transpile_vba_source_to_js(&m.source);
+        modules.push(json!({
+            "name": m.name,
+            "module_type": format!("{:?}", m.module_type),
+            "source": m.source,
+            "js_code": transpiled["js_code"],
+            "sql_queries": transpiled["sql_queries"],
+            "notes": transpiled["notes"],
+        }));
+    }
+    if let Some(target) = module
+        && modules.is_empty()
+    {
+        return Err(format!("VBA module not found: {target}"));
+    }
+    Ok(json!({
+        "module_count": modules.len(),
+        "modules": modules,
+    }))
+}
+
 fn encode_blob_properties(
     props: &[jetdb::BlobProperty],
 ) -> (Vec<serde_json::Value>, serde_json::Map<String, serde_json::Value>) {
@@ -2737,6 +3058,34 @@ mod tests {
         assert_eq!(layout["height_px"], json!(24.0));
         assert_eq!(layout["tab_index"], json!(2));
         assert_eq!(layout["expression"], json!("=Sum([Amount])"));
+    }
+
+    #[test]
+    fn transpiles_vba_to_js_and_sqlite_hints() {
+        let vba = r#"
+' Sample Access handler
+Private Sub btnCalc_Click(ByVal orderId As Long)
+    Dim total As Double
+    total = DSum("Amount", "OrderLines", "OrderId = 1")
+    If total > 0 Then
+        DoCmd.RunSQL "UPDATE Orders SET Status = 'OK' WHERE Id = 1"
+        MsgBox "Total: " & total
+    Else
+        DoCmd.OpenForm "EmptyOrderForm"
+    End If
+End Sub
+"#;
+        let out = transpile_vba_source_to_js(vba);
+        let js = out["js_code"].as_str().unwrap();
+        assert!(js.contains("async function btnCalc_Click(orderId) {"));
+        assert!(js.contains("let total;"));
+        assert!(js.contains("await db.dsum(\"Amount\", \"OrderLines\", \"OrderId = 1\")"));
+        assert!(js.contains("await db.runSql(\"UPDATE Orders SET Status = 'OK' WHERE Id = 1\");"));
+        assert!(js.contains("alert(\"Total: \" + total);"));
+        assert!(js.contains("openForm(\"EmptyOrderForm\");"));
+        let sqls = out["sql_queries"].as_array().unwrap();
+        assert_eq!(sqls.len(), 2);
+        assert!(sqls[0].as_str().unwrap().contains("SELECT SUM(Amount) FROM \"OrderLines\""));
     }
 }
 

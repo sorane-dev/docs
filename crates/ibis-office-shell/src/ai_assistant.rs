@@ -375,6 +375,7 @@ fn assistant_sqlite_available(name: &str, has_sqlite: bool) -> bool {
             | "jet_inspect_schema"
             | "jet_migration_markdown"
             | "jet_inspect_vba"
+            | "jet_transpile_vba"
             | "jet_inspect_form"
             | "jet_export_bundle"
             | "jet_verify_sqlite"

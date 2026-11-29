@@ -7,15 +7,16 @@
 //! metadata (`db/manifest.json`) and optional Access reverse-engineered
 //! design assets (`access/design.json`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ibis_doc_model::Presentation;
+use ibis_doc_model::{CellValue, Presentation, ShapeKind, Sheet};
 use ibis_doc_model::query::{
     DbWorkbookBinding, JetBundleMode, append_access_design_sheets, db_export_web_app,
-    db_to_workbook, is_jet_extension, is_sqlite_extension, jet_export_bundle_with_password,
-    jet_export_sqlite_with_password, sqlite_tables, sync_workbook_to_sqlite,
-    workbook_to_sqlite_file,
+    db_to_workbook, is_jet_extension, is_sqlite_extension, jet_export_attachments,
+    jet_export_bundle_with_password, jet_export_sqlite_with_password, sqlite_tables,
+    sync_workbook_to_sqlite, workbook_to_sqlite_file,
 };
 use ibis_ooxml::zip::{Archive as ZipArchive, EntryMeta, Writer as ZipWriter};
 use serde_json::{Value, json};
@@ -74,6 +75,16 @@ pub fn build_mdbx_bytes(
     source_backend: &str,
     tables: &[String],
 ) -> Result<Vec<u8>, String> {
+    build_mdbx_bytes_with_media(sqlite_bytes, design_json, source_backend, tables, &[])
+}
+
+pub fn build_mdbx_bytes_with_media(
+    sqlite_bytes: &[u8],
+    design_json: Option<&Value>,
+    source_backend: &str,
+    tables: &[String],
+    media_entries: &[(String, Vec<u8>)],
+) -> Result<Vec<u8>, String> {
     let meta = EntryMeta::new();
     let mut writer = ZipWriter::new();
 
@@ -92,6 +103,7 @@ pub fn build_mdbx_bytes(
         "source_backend": source_backend,
         "tables": tables,
         "has_access_design": design_json.is_some(),
+        "media_count": media_entries.len(),
         "created_by": "soraneDocs",
     });
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
@@ -110,6 +122,18 @@ pub fn build_mdbx_bytes(
             .map_err(|e| e.to_string())?;
     }
 
+    for (name, bytes) in media_entries {
+        let normalized = name.trim_start_matches('/');
+        let entry_name = if normalized.starts_with("media/") {
+            normalized.to_string()
+        } else {
+            format!("media/{normalized}")
+        };
+        writer
+            .add(&entry_name, meta, bytes)
+            .map_err(|e| e.to_string())?;
+    }
+
     writer.finish().map_err(|e| e.to_string())
 }
 
@@ -119,10 +143,21 @@ pub fn write_mdbx_from_sqlite(
     design_json: Option<&Value>,
     source_backend: &str,
 ) -> Result<Value, String> {
+    write_mdbx_from_sqlite_with_media(sqlite_path, mdbx_path, design_json, source_backend, &[])
+}
+
+pub fn write_mdbx_from_sqlite_with_media(
+    sqlite_path: &Path,
+    mdbx_path: &Path,
+    design_json: Option<&Value>,
+    source_backend: &str,
+    media_entries: &[(String, Vec<u8>)],
+) -> Result<Value, String> {
     let tables = sqlite_tables(sqlite_path)?;
     let sqlite_bytes = std::fs::read(sqlite_path)
         .map_err(|e| format!("Failed to read SQLite database: {e}"))?;
-    let mdbx_bytes = build_mdbx_bytes(&sqlite_bytes, design_json, source_backend, &tables)?;
+    let mdbx_bytes =
+        build_mdbx_bytes_with_media(&sqlite_bytes, design_json, source_backend, &tables, media_entries)?;
     if let Some(parent) = mdbx_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create parent directory: {e}"))?;
@@ -136,8 +171,32 @@ pub fn write_mdbx_from_sqlite(
         "table_count": tables.len(),
         "tables": tables,
         "has_access_design": design_json.is_some(),
+        "media_count": media_entries.len(),
         "bytes": mdbx_bytes.len(),
     }))
+}
+
+fn collect_media_dir_entries(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_media_dir_entries(root, &path, out)?;
+        } else if path.is_file()
+            && let Ok(rel) = path.strip_prefix(root)
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            out.push((format!("media/{rel_str}"), bytes));
+        }
+    }
+    Ok(())
 }
 
 /// Export a `.sqlite`/`.sqlite3`/`.db` or Access `.mdb`/`.accdb` database into an OPC `.mdbx` package.
@@ -182,7 +241,19 @@ pub fn export_to_mdbx(
             password,
         )
         .ok();
-        let res = write_mdbx_from_sqlite(&tmp_sqlite, mdbx_path, design.as_ref(), "jet");
+        let att_dir = temp_sqlite_path("jet_att");
+        let mut media_entries = Vec::new();
+        if jet_export_attachments(source_path, &att_dir, None, true).is_ok() {
+            let _ = collect_media_dir_entries(&att_dir, &att_dir, &mut media_entries);
+        }
+        let _ = std::fs::remove_dir_all(&att_dir);
+        let res = write_mdbx_from_sqlite_with_media(
+            &tmp_sqlite,
+            mdbx_path,
+            design.as_ref(),
+            "jet",
+            &media_entries,
+        );
         let _ = std::fs::remove_file(&tmp_sqlite);
         return res;
     }
@@ -298,9 +369,187 @@ pub fn export_mdbx_to_web_app(
     res
 }
 
+fn cell_display_string(cell: &ibis_doc_model::SheetCell) -> String {
+    match &cell.value {
+        CellValue::Text(s) => s.clone(),
+        CellValue::Number(n) => {
+            if !cell.text.is_empty() {
+                cell.text.clone()
+            } else if n.fract() == 0.0 {
+                format!("{}", *n as i64)
+            } else {
+                n.to_string()
+            }
+        }
+        CellValue::Bool(b) => b.to_string(),
+        CellValue::Empty => String::new(),
+        CellValue::Error(e) => e.to_string(),
+    }
+}
+
+fn find_sheet_by_name<'a>(presentation: &'a Presentation, target: &str) -> Option<&'a Sheet> {
+    let wb = presentation.workbook.as_ref()?;
+    let ws = wb
+        .sheets
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(target))?;
+    if let Some(slide_id) = ws.slide {
+        if let Some(slide) = presentation.slides.iter().find(|s| s.id == slide_id) {
+            for shape in &slide.shapes {
+                if let ShapeKind::Sheet(sheet) = &shape.kind {
+                    return Some(sheet.as_ref());
+                }
+            }
+        }
+    }
+    ws.hidden.as_deref()
+}
+
+fn extract_sheet_table(sheet: &Sheet) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut grid: BTreeMap<u32, BTreeMap<u32, String>> = BTreeMap::new();
+    for cell in &sheet.cells {
+        grid.entry(cell.row)
+            .or_default()
+            .insert(cell.column, cell_display_string(cell));
+    }
+    let Some(header_row) = grid.get(&0) else {
+        return (Vec::new(), Vec::new());
+    };
+    let max_col = header_row.keys().copied().max().unwrap_or(0) as usize + 1;
+    let mut headers = vec![String::new(); max_col];
+    for (&col, val) in header_row {
+        headers[col as usize] = val.trim().to_string();
+    }
+    let mut rows = Vec::new();
+    for (&row_idx, cols) in &grid {
+        if row_idx == 0 {
+            continue;
+        }
+        let mut row = vec![String::new(); max_col];
+        for (&col, val) in cols {
+            if (col as usize) < max_col {
+                row[col as usize] = val.clone();
+            }
+        }
+        if row.iter().any(|c| !c.trim().is_empty()) {
+            rows.push(row);
+        }
+    }
+    (headers, rows)
+}
+
+fn col_index(headers: &[String], candidates: &[&str], fallback: usize) -> usize {
+    for cand in candidates {
+        if let Some(pos) = headers.iter().position(|h| h.eq_ignore_ascii_case(cand)) {
+            return pos;
+        }
+    }
+    fallback
+}
+
+fn merge_design_sheets_into_json(design_json: &mut Option<Value>, presentation: &Presentation) {
+    let mut ensure_obj = |updater: &mut dyn FnMut(&mut serde_json::Map<String, Value>)| {
+        let root = design_json.get_or_insert_with(|| json!({}));
+        if let Some(obj) = root.as_object_mut() {
+            updater(obj);
+        }
+    };
+
+    if let Some(sheet) = find_sheet_by_name(presentation, "_Queries") {
+        let (headers, rows) = extract_sheet_table(sheet);
+        if !headers.is_empty() {
+            let i_name = col_index(&headers, &["name"], 0);
+            let i_kind = col_index(&headers, &["kind", "type"], 1);
+            let i_sql = col_index(&headers, &["sql"], 2);
+            let queries: Vec<Value> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let name = r.get(i_name).map(|s| s.trim()).unwrap_or("");
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let kind = r.get(i_kind).map(|s| s.trim()).unwrap_or("select");
+                    let sql = r.get(i_sql).map(|s| s.as_str()).unwrap_or("");
+                    Some(json!({ "name": name, "kind": kind, "sql": sql }))
+                })
+                .collect();
+            ensure_obj(&mut |obj| {
+                obj.insert("queries".to_string(), Value::Array(queries.clone()));
+            });
+        }
+    }
+
+    if let Some(sheet) = find_sheet_by_name(presentation, "_Forms") {
+        let (headers, rows) = extract_sheet_table(sheet);
+        if !headers.is_empty() {
+            let i_name = col_index(&headers, &["name"], 0);
+            let i_type = col_index(&headers, &["type", "kind"], 1);
+            let forms: Vec<Value> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let name = r.get(i_name).map(|s| s.trim()).unwrap_or("");
+                    if name.is_empty() {
+                        return None;
+                    }
+                    let ty = r.get(i_type).map(|s| s.trim()).unwrap_or("Form/Report");
+                    Some(json!({ "name": name, "type": ty }))
+                })
+                .collect();
+            ensure_obj(&mut |obj| {
+                obj.insert("forms".to_string(), Value::Array(forms.clone()));
+            });
+        }
+    }
+
+    if let Some(sheet) = find_sheet_by_name(presentation, "_VBA") {
+        let (headers, rows) = extract_sheet_table(sheet);
+        if !headers.is_empty() {
+            let i_name = col_index(&headers, &["module", "name"], 0);
+            let i_kind = col_index(&headers, &["kind", "module_type", "type"], 1);
+            let i_code = col_index(&headers, &["source", "code"], 3);
+            ensure_obj(&mut |obj| {
+                let existing_modules = obj
+                    .get("vba_modules")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let modules: Vec<Value> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let name = r.get(i_name).map(|s| s.trim()).unwrap_or("");
+                        if name.is_empty() {
+                            return None;
+                        }
+                        let kind = r.get(i_kind).map(|s| s.trim()).unwrap_or("Standard");
+                        let sheet_code = r.get(i_code).map(|s| s.as_str()).unwrap_or("");
+                        let prev_code = existing_modules
+                            .iter()
+                            .find(|m| m.get("name").and_then(|v| v.as_str()) == Some(name))
+                            .and_then(|m| m.get("code").and_then(|v| v.as_str()));
+                        let final_code = if let Some(prev) = prev_code
+                            && prev.chars().take(4_000).collect::<String>() == sheet_code
+                        {
+                            prev.to_string()
+                        } else {
+                            sheet_code.to_string()
+                        };
+                        Some(json!({
+                            "name": name,
+                            "module_type": kind,
+                            "code": final_code,
+                        }))
+                    })
+                    .collect();
+                obj.insert("vba_modules".to_string(), Value::Array(modules));
+            });
+        }
+    }
+}
+
 /// Save an edited `Presentation` (`Kind::Workbook`) to an `.mdbx` OPC file.
-/// - If `mdbx_path` already exists, diffs edits against its embedded SQLite database via `sync_workbook_to_sqlite`.
-/// - Else if `access_source_path` is an Access database, converts it to SQLite + design JSON and applies edits.
+/// - If `mdbx_path` already exists, diffs edits against its embedded SQLite database via `sync_workbook_to_sqlite`,
+///   preserves `media/*` entries, and writes back edits to `_Queries`/`_Forms`/`_VBA` sheets into `access/design.json`.
+/// - Else if `access_source_path` is an Access database, converts it to SQLite + design JSON + attachments and applies edits.
 /// - Otherwise exports the workbook sheets into a fresh SQLite database and packages it as `.mdbx`.
 pub fn save_workbook_to_mdbx(
     mdbx_path: &Path,
@@ -311,6 +560,7 @@ pub fn save_workbook_to_mdbx(
     let mut design_json: Option<Value> = None;
     let source_backend: String;
     let mut sync_summary: Option<Value> = None;
+    let mut media_entries: Vec<(String, Vec<u8>)> = Vec::new();
 
     if mdbx_path.is_file() {
         let existing_bytes = std::fs::read(mdbx_path)
@@ -324,6 +574,14 @@ pub fn save_workbook_to_mdbx(
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|m| m.get("source_backend").and_then(|v| v.as_str()).map(str::to_string))
             .unwrap_or_else(|| "sqlite".to_string());
+        for entry in archive.entries() {
+            if entry.name.starts_with("media/")
+                && entry.size as usize <= MAX_ENTRY_BYTES
+                && let Ok(bytes) = archive.read(entry)
+            {
+                media_entries.push((entry.name.clone(), bytes));
+            }
+        }
 
         std::fs::write(&tmp_sqlite, &sqlite_bytes)
             .map_err(|e| format!("Failed to stage SQLite from .mdbx: {e}"))?;
@@ -340,6 +598,11 @@ pub fn save_workbook_to_mdbx(
             return Err(err);
         }
         design_json = jet_export_bundle_with_password(src_path, JetBundleMode::Code, 0, None).ok();
+        let att_dir = temp_sqlite_path("save_att");
+        if jet_export_attachments(src_path, &att_dir, None, true).is_ok() {
+            let _ = collect_media_dir_entries(&att_dir, &att_dir, &mut media_entries);
+        }
+        let _ = std::fs::remove_dir_all(&att_dir);
         sync_summary = sync_workbook_to_sqlite(&tmp_sqlite, presentation, None).ok();
     } else {
         source_backend = "workbook".to_string();
@@ -349,11 +612,14 @@ pub fn save_workbook_to_mdbx(
         }
     }
 
-    let mut report = write_mdbx_from_sqlite(
+    merge_design_sheets_into_json(&mut design_json, presentation);
+
+    let mut report = write_mdbx_from_sqlite_with_media(
         &tmp_sqlite,
         mdbx_path,
         design_json.as_ref(),
         &source_backend,
+        &media_entries,
     );
     let _ = std::fs::remove_file(&tmp_sqlite);
     if let (Ok(obj), Some(sync)) = (&mut report, sync_summary) {
@@ -542,5 +808,104 @@ mod tests {
         let _ = std::fs::remove_file(&src_sqlite);
         let _ = std::fs::remove_file(&mdbx_path);
         let _ = std::fs::remove_file(&out_sqlite);
+    }
+
+    #[test]
+    fn mdbx_preserves_media_and_writes_back_design_sheets() {
+        let src_sqlite = temp_file("media_src", "sqlite");
+        let mdbx_path = temp_file("media_pkg", "mdbx");
+        let _ = std::fs::remove_file(&src_sqlite);
+        let _ = std::fs::remove_file(&mdbx_path);
+
+        sqlite_execute(
+            &src_sqlite,
+            &[
+                ("CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT)", &[]),
+                ("INSERT INTO docs (id, title) VALUES (1, 'Spec')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let design = json!({
+            "forms": [{"name": "DocForm", "type": "Form"}],
+            "vba_modules": [{"name": "modDocs", "module_type": "Standard", "code": "Sub Init()\nEnd Sub"}],
+            "queries": [{"name": "qDocs", "kind": "select", "sql": "SELECT * FROM docs"}],
+        });
+        let media = vec![("media/docs/1_spec.txt".to_string(), b"hello attachment".to_vec())];
+        let write_info = write_mdbx_from_sqlite_with_media(
+            &src_sqlite,
+            &mdbx_path,
+            Some(&design),
+            "jet",
+            &media,
+        )
+        .unwrap();
+        assert_eq!(write_info["media_count"], 1);
+
+        let bytes = std::fs::read(&mdbx_path).unwrap();
+        let (mut pres, manifest) = open_mdbx_to_workbook(&bytes, 100).unwrap();
+        assert_eq!(manifest["media_count"], 1);
+
+        // Edit _Queries SQL and _VBA code in presentation.slides
+        let queries_slide = pres
+            .workbook
+            .as_ref()
+            .unwrap()
+            .sheets
+            .iter()
+            .find(|s| s.name == "_Queries")
+            .and_then(|s| s.slide);
+        let vba_slide = pres
+            .workbook
+            .as_ref()
+            .unwrap()
+            .sheets
+            .iter()
+            .find(|s| s.name == "_VBA")
+            .and_then(|s| s.slide);
+        for slide in &mut pres.slides {
+            for shape in &mut slide.shapes {
+                if let ShapeKind::Sheet(sh_arc) = &mut shape.kind {
+                    if Some(slide.id) == queries_slide {
+                        let mut sh = (**sh_arc).clone();
+                        if let Some(cell) = sh.cells.iter_mut().find(|c| c.row == 1 && c.column == 2) {
+                            cell.value = CellValue::Text("SELECT id, title FROM docs ORDER BY id".to_string());
+                            cell.text = "SELECT id, title FROM docs ORDER BY id".to_string();
+                        }
+                        *sh_arc = Arc::new(sh);
+                    } else if Some(slide.id) == vba_slide {
+                        let mut sh = (**sh_arc).clone();
+                        if let Some(cell) = sh.cells.iter_mut().find(|c| c.row == 1 && c.column == 3) {
+                            cell.value = CellValue::Text("Sub Init()\n  MsgBox \"Updated\"\nEnd Sub".to_string());
+                            cell.text = "Sub Init()\n  MsgBox \"Updated\"\nEnd Sub".to_string();
+                        }
+                        *sh_arc = Arc::new(sh);
+                    }
+                }
+            }
+        }
+
+        let save_report = save_workbook_to_mdbx(&mdbx_path, &pres, None).unwrap();
+        assert_eq!(save_report["media_count"], 1);
+
+        let updated_bytes = std::fs::read(&mdbx_path).unwrap();
+        let archive = ZipArchive::new(Arc::from(updated_bytes)).unwrap();
+        let media_bytes = read_entry(&archive, "media/docs/1_spec.txt").unwrap().unwrap();
+        assert_eq!(media_bytes, b"hello attachment");
+
+        let design_bytes = read_entry(&archive, PART_ACCESS_DESIGN).unwrap().unwrap();
+        let updated_design: Value = serde_json::from_slice(&design_bytes).unwrap();
+        assert_eq!(
+            updated_design["queries"][0]["sql"],
+            "SELECT id, title FROM docs ORDER BY id"
+        );
+        assert_eq!(
+            updated_design["vba_modules"][0]["code"],
+            "Sub Init()\n  MsgBox \"Updated\"\nEnd Sub"
+        );
+
+        let _ = std::fs::remove_file(&src_sqlite);
+        let _ = std::fs::remove_file(&mdbx_path);
     }
 }
