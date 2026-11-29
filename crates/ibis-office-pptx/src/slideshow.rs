@@ -1769,7 +1769,7 @@ impl SlideEditor {
             let transition_ms = show.came_from.and_then(|id| self.presentation().slide(id)).and_then(|_| slide.transition.as_ref()).map_or(0, ibis_doc_model::Transition::played_ms) as f32;
             show.anim_at.unwrap_or_else(|| clock.as_ref().map_or(0.0, |(_, at)| (at.elapsed().as_secs_f32() * 1000.0 - transition_ms).max(0.0)))
         };
-        let page_layers = |slide: &ibis_doc_model::Slide, zoomed_scale: f32, backdrop: bool, all_shapes: bool, cache_paint: bool| {
+        let page_layers = |slide: &ibis_doc_model::Slide, zoomed_scale: f32, backdrop: bool, all_shapes: bool| {
             set_theme_colors(&self.presentation().theme_colors);
             // The slide coming in plays its animations; the one before is
             // shown as it was left (all played).
@@ -1781,7 +1781,7 @@ impl SlideEditor {
                 .size_full()
                 .overflow_hidden()
                 .when(backdrop, |d| d.bg(white()).child(slide_backdrop(slide, zoomed_scale, &self.resources)))
-                .children(animated_shapes_timed(slide, size, zoomed_scale, step, show.played, &show.triggered_played, Some((if slide.id == current_id && !all_shapes { elapsed } else { f32::MAX }, &animating)), cache_paint, |shape| {
+                .children(animated_shapes_timed(slide, size, zoomed_scale, step, show.played, &show.triggered_played, Some((if slide.id == current_id && !all_shapes { elapsed } else { f32::MAX }, &animating)), |shape| {
 
                     if let ShapeKind::Picture(pic) = &shape.kind {
                         if let Some(ref clip) = pic.clip {
@@ -1801,29 +1801,8 @@ impl SlideEditor {
                     shape_element(shape, shape.frame, zoomed_scale, &self.resources, None)
                 }))
         };
-        let page_at = |slide: &ibis_doc_model::Slide, zoomed_scale: f32| page_layers(slide, zoomed_scale, true, false, true);
+        let page_at = |slide: &ibis_doc_model::Slide, zoomed_scale: f32| page_layers(slide, zoomed_scale, true, false);
         let page = |slide: &ibis_doc_model::Slide| page_at(slide, zoomed_scale);
-        let slide_offscreen = |id: OffscreenId, s: &ibis_doc_model::Slide, backdrop: bool| {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            let is_current = s.id == current_id;
-            (
-                s.id,
-                if is_current { show.step } else { usize::MAX },
-                if is_current { show.played } else { 0 },
-                show.changes,
-                if is_current { show.anim_at.map(f32::to_bits) } else { None },
-                zoomed_scale.to_bits(),
-                zw.to_bits(),
-                zh.to_bits(),
-                backdrop,
-            )
-                .hash(&mut hasher);
-            div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(
-                offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, backdrop, false, false)))
-                    .cached(hasher.finish()),
-            )
-        };
         let before = show.came_from.and_then(|id| self.presentation().slide(id));
         let transition = slide.transition.as_ref().filter(|t| t.played_ms() > 0);
         // A ズーム being played: the card's rectangle grows into the slide (or the slide shrinks into it), the slide that is
@@ -1923,7 +1902,7 @@ impl SlideEditor {
                             // plain mix of the two; the same through black).
                             let shown = if !through_black || new_shown { slide } else { old };
                             let fade_id = OffscreenId(0x5312);
-                            let texture = slide_offscreen(fade_id, shown, true);
+                            let texture = div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(fade_id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(shown, zoomed_scale, true, false))));
                             let base = div().absolute().top_0().left_0().size_full();
                             let base = if through_black { base.bg(black()) } else { base.child(page(old)) };
                             base.child(texture)
@@ -1943,50 +1922,31 @@ impl SlideEditor {
                         // カット through black: a black screen for the transition's length.
                         TransitionPlan::BlackScreen => div().absolute().top_0().left_0().size_full().bg(black()).into_any_element(),
                         TransitionPlan::Scaled { old: old_look, new: new_look, new_on_top } => {
-                            let (old_id, new_id) = (OffscreenId(0x531b), OffscreenId(0x531c));
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .overflow_hidden()
-                                .child(slide_offscreen(old_id, old, true))
-                                .child(slide_offscreen(new_id, slide, true))
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let draw_look = |window: &mut Window, id: OffscreenId, look: Option<(f64, f64)>| {
-                                                let (k, alpha) = match look {
-                                                    Some((k, a)) => (k.max(0.001) as f32, a.clamp(0.0, 1.0) as f32),
-                                                    None => (1.0, 1.0),
-                                                };
-                                                let (w, h) = (zw * k, zh * k);
-                                                let frame = Bounds {
-                                                    origin: gpui_kit::point(bounds.origin.x + px((zw - w) / 2.0), bounds.origin.y + px((zh - h) / 2.0)),
-                                                    size: gpui_kit::size(px(w), px(h)),
-                                                };
-                                                window.paint_textured_quad(id, frame, Transform3D::identity(), alpha, 1.0, [0.0, 0.0, 1.0, 1.0], false);
-                                            };
-                                            if new_on_top {
-                                                draw_look(window, old_id, old_look);
-                                                draw_look(window, new_id, new_look);
-                                            } else {
-                                                draw_look(window, new_id, new_look);
-                                                draw_look(window, old_id, old_look);
-                                            }
-                                        },
-                                    )
+                            // Each slide at its size about the middle, clipped to the show's frame.
+                            let sized = |s: &ibis_doc_model::Slide, (k, alpha): (f64, f64)| {
+                                let k = k.max(0.001) as f32;
+                                let (w, h) = (zw * k, zh * k);
+                                div()
                                     .absolute()
-                                    .size_full(),
-                                )
-                                .into_any_element()
+                                    .left(px((zw - w) / 2.0))
+                                    .top(px((zh - h) / 2.0))
+                                    .w(px(w))
+                                    .h(px(h))
+                                    .overflow_hidden()
+                                    .opacity(alpha.clamp(0.0, 1.0) as f32)
+                                    .child(page_at(s, zoomed_scale * k))
+                            };
+                            let old_el = old_look.map_or_else(|| page(old).into_any_element(), |l| sized(old, l).into_any_element());
+                            let new_el = new_look.map_or_else(|| page(slide).into_any_element(), |l| sized(slide, l).into_any_element());
+                            let mut stack = div().absolute().top_0().left_0().size_full().overflow_hidden();
+                            stack = if new_on_top { stack.child(old_el).child(new_el) } else { stack.child(new_el).child(old_el) };
+                            stack.into_any_element()
                         }
                         // ニュース速報: the old slide stands whole; the new one is painted once to a texture and drawn grown out of the middle,
                         // turned about it, at its opacity as a whole (see `plan`).
                         TransitionPlan::Spin { scale, turn, opacity } => {
                             let spin_id = OffscreenId(0x5323);
-                            let texture = slide_offscreen(spin_id, slide, true);
+                            let texture = div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(spin_id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(slide, zoomed_scale, true, false))));
                             div()
                                 .absolute()
                                 .top_0()
@@ -2020,7 +1980,7 @@ impl SlideEditor {
                         // first shows the old slide whole again, so that the new slide laid over it at `k` adds to the dimmed old one.
                         TransitionPlan::Dolly { old: old_look, new: new_look, new_on_top, additive, backdrop } => {
                             let (old_id, new_id) = (OffscreenId(0x5324), OffscreenId(0x5325));
-                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| slide_offscreen(id, s, true);
+                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, true, false))));
                             div()
                                 .absolute()
                                 .top_0()
@@ -2075,7 +2035,7 @@ impl SlideEditor {
                             };
                             // The slide keeps its size; it is seen through a hole that shrinks (old) or grows (new), measured on PowerPoint's frames.
                             let pieces = ibis_doc_model::transition_plan::soft_masked_pieces(k);
-                            let texture = slide_offscreen(id, scaling, true);
+                            let texture = div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(scaling, zoomed_scale, true, false))));
                             div()
                                 .absolute()
                                 .top_0()
@@ -2150,12 +2110,8 @@ impl SlideEditor {
                             // Black behind the cube, the box, the flip, the gallery and the switch (as in PowerPoint's video), white behind the others.
                             let dark_background = !content_only && rigid.map_or(matches!(kind, Turn3dKind::Cube | Turn3dKind::Box | Turn3dKind::Flip | Turn3dKind::Gallery | Turn3dKind::Ripple | Turn3dKind::Crush | Turn3dKind::Fracture | Turn3dKind::Checker | Turn3dKind::Honeycomb | Turn3dKind::Glitter { .. } | Turn3dKind::Shred { .. } | Turn3dKind::Vortex | Turn3dKind::Doors { .. }), turn3d::Rigid::dark_background);
                             let (old_id, new_id, white_id) = (OffscreenId(0x5301), OffscreenId(0x5302), OffscreenId(0x5303));
-                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| slide_offscreen(id, s, !content_only);
-                            let white_key = {
-                                use std::hash::{Hash, Hasher};
-                                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                                (zw.to_bits(), zh.to_bits()).hash(&mut hasher);
-                                hasher.finish()
+                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| {
+                                div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, !content_only, false))))
                             };
                             // Behind the cards of rotate and orbit: the slide's own background (the new one's from the middle of the turn).
                             let behind = if content_only && q < 0.5 { old } else { slide };
@@ -2192,7 +2148,7 @@ impl SlideEditor {
                                 .when(content_only && backdrop_mix.is_none(), |d| d.child(div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(slide_backdrop(behind, zoomed_scale, &self.resources))))
                                 .child(texture(old_id, old))
                                 .child(texture(new_id, slide))
-                                .child(div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(white_id, div().w(px(zw)).h(px(zh)).bg(white())).cached(white_key)))
+                                .child(div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(white_id, div().w(px(zw)).h(px(zh)).bg(white()))))
                                 .child(
                                     canvas(
                                         |_, _, _| (),
@@ -2225,78 +2181,29 @@ impl SlideEditor {
                         }
                         TransitionPlan::Flip { old: old_share, new: new_share } => {
                             // The slide seen as a strip about the vertical middle (the turn's edge-on view), on black.
-                            let (shown_slide, share, id) = if old_share > 0.0 {
-                                (old, old_share as f32, OffscreenId(0x5315))
-                            } else {
-                                (slide, new_share as f32, OffscreenId(0x5316))
-                            };
-                            let w = zw * share;
-                            let texture = slide_offscreen(id, shown_slide, true);
+                            let (shown_slide, share) = if old_share > 0.0 { (old, old_share) } else { (slide, new_share) };
+                            let w = zw * share as f32;
                             div()
                                 .absolute()
                                 .top_0()
                                 .left_0()
                                 .size_full()
                                 .bg(black())
-                                .child(texture)
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let frame = Bounds {
-                                                origin: gpui_kit::point(bounds.origin.x + px((zw - w) / 2.0), bounds.origin.y),
-                                                size: gpui_kit::size(px(w), px(zh)),
-                                            };
-                                            window.paint_textured_quad(id, frame, Transform3D::identity(), 1.0, 1.0, [0.0, 0.0, 1.0, 1.0], false);
-                                        },
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                )
+                                .child(div().absolute().left(px((zw - w) / 2.0)).top_0().w(px(w)).h(px(zh)).overflow_hidden().child(div().absolute().left(px(-(zw - w) / 2.0)).top_0().w(px(zw)).h(px(zh)).child(page(shown_slide))))
                                 .into_any_element()
                         }
                         TransitionPlan::Slide { from, old_to, new_on_top } => {
-                            let (old_id, new_id) = (OffscreenId(0x5317), OffscreenId(0x5318));
-                            let (ox, oy) = (old_to.0 as f32 * zw * q, old_to.1 as f32 * zh * q);
-                            let (nx, ny) = (from.0 as f32 * zw * (1.0 - q), from.1 as f32 * zh * (1.0 - q));
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .overflow_hidden()
-                                .child(slide_offscreen(old_id, old, true))
-                                .child(slide_offscreen(new_id, slide, true))
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let draw_at = |window: &mut Window, id: OffscreenId, dx: f32, dy: f32| {
-                                                let frame = Bounds {
-                                                    origin: gpui_kit::point(bounds.origin.x + px(dx), bounds.origin.y + px(dy)),
-                                                    size: gpui_kit::size(px(zw), px(zh)),
-                                                };
-                                                window.paint_textured_quad(id, frame, Transform3D::identity(), 1.0, 1.0, [0.0, 0.0, 1.0, 1.0], false);
-                                            };
-                                            if new_on_top {
-                                                draw_at(window, old_id, ox, oy);
-                                                draw_at(window, new_id, nx, ny);
-                                            } else {
-                                                draw_at(window, new_id, nx, ny);
-                                                draw_at(window, old_id, ox, oy);
-                                            }
-                                        },
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                )
-                                .into_any_element()
+                            let moved = |s: &ibis_doc_model::Slide, (fx, fy): (f64, f64), k: f32| page(s).left(px(fx as f32 * zw * k)).top(px(fy as f32 * zh * k));
+                            let (new_page, old_page) = (moved(slide, from, 1.0 - q), moved(old, old_to, q));
+                            let mut stack = div().absolute().top_0().left_0().size_full();
+                            stack = if new_on_top { stack.child(old_page).child(new_page) } else { stack.child(new_page).child(old_page) };
+                            stack.into_any_element()
                         }
                         TransitionPlan::StripMix { strips, backdrop, scale } => {
                             // Both slides are painted once to a texture; each vertical strip of them is drawn over a flat backdrop at its own
                             // weights (as a texture's opacity is the slide's as a whole, not each of its elements').
                             let (old_id, new_id) = (OffscreenId(0x5313), OffscreenId(0x5314));
-                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| slide_offscreen(id, s, true);
+                            let texture = |id: OffscreenId, s: &ibis_doc_model::Slide| div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, true, false))));
                             let grey = backdrop as f32;
                             div()
                                 .absolute()
@@ -2338,7 +2245,7 @@ impl SlideEditor {
                             // opacity (a soft edge). Opacity on the slide's own elements would apply to each of them (the paper and its
                             // fill both, which lightens the band); a texture's is the slide's as a whole.
                             let new_id = OffscreenId(0x5311);
-                            let texture = slide_offscreen(new_id, slide, true);
+                            let texture = div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(offscreen(new_id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(slide, zoomed_scale, true, false))));
                             div()
                                 .absolute()
                                 .top_0()
@@ -2364,34 +2271,22 @@ impl SlideEditor {
                         }
                         TransitionPlan::Windows(rects) => {
                             // The new slide shows through the windows, over the old one.
-                            let (old_id, new_id) = (OffscreenId(0x5319), OffscreenId(0x531a));
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .child(slide_offscreen(old_id, old, true))
-                                .child(slide_offscreen(new_id, slide, true))
-                                .child(
-                                    canvas(
-                                        |_, _, _| (),
-                                        move |bounds, _, window, _| {
-                                            let full = Bounds { origin: bounds.origin, size: gpui_kit::size(px(zw), px(zh)) };
-                                            window.paint_textured_quad(old_id, full, Transform3D::identity(), 1.0, 1.0, [0.0, 0.0, 1.0, 1.0], false);
-                                            for r in &rects {
-                                                let frame = Bounds {
-                                                    origin: gpui_kit::point(bounds.origin.x + px(r[0] as f32 * zw), bounds.origin.y + px(r[1] as f32 * zh)),
-                                                    size: gpui_kit::size(px((r[2] - r[0]) as f32 * zw), px((r[3] - r[1]) as f32 * zh)),
-                                                };
-                                                let uv = [r[0] as f32, r[1] as f32, (r[2] - r[0]) as f32, (r[3] - r[1]) as f32];
-                                                window.paint_textured_quad(new_id, frame, Transform3D::identity(), 1.0, 1.0, uv, false);
-                                            }
-                                        },
-                                    )
-                                    .absolute()
-                                    .size_full(),
-                                )
-                                .into_any_element()
+                            let mut stack = div().absolute().top_0().left_0().size_full().child(page(old));
+                            for r in rects {
+                                let (rx, ry) = (r[0] as f32 * zw, r[1] as f32 * zh);
+                                let (rw, rh) = ((r[2] - r[0]) as f32 * zw, (r[3] - r[1]) as f32 * zh);
+                                stack = stack.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(rx))
+                                        .top(px(ry))
+                                        .w(px(rw))
+                                        .h(px(rh))
+                                        .overflow_hidden()
+                                        .child(div().absolute().left(px(-rx)).top(px(-ry)).w(px(zw)).h(px(zh)).child(page(slide))),
+                                );
+                            }
+                            stack.into_any_element()
                         }
                     }
                 }
@@ -2426,8 +2321,6 @@ impl SlideEditor {
         .size_full();
         // The text of this slide and the next is rasterized ahead, at each subpixel position, once (the first frames of the show): an
         // entrance animation moves it smoothly and would rasterize a glyph at a new position in nearly every frame (issue 128).
-        // On native platforms glyph rasterization is fast and prewarming 16 subpixel variants synchronously causes a frame-0 hitch.
-        #[cfg(target_family = "wasm")]
         let prewarm: Vec<AnyElement> = {
             let presentation = self.presentation();
             let index = presentation.slide_index(current_id).unwrap_or(0);
@@ -2436,14 +2329,12 @@ impl SlideEditor {
             [Some(slide), next]
                 .into_iter()
                 .flatten()
-                .filter(|s| !s.animations.is_empty() && done.insert(s.id))
+                .filter(|s| done.insert(s.id))
                 .map(|s| {
-                    crate::glyph_prewarm::GlyphPrewarm::new(div().absolute().top_0().left_0().size_full().opacity(0.0).child(page_layers(s, zoomed_scale, false, true, false))).into_any_element()
+                    crate::glyph_prewarm::GlyphPrewarm::new(div().absolute().top_0().left_0().size_full().opacity(0.0).child(page_layers(s, zoomed_scale, false, true))).into_any_element()
                 })
                 .collect()
         };
-        #[cfg(not(target_family = "wasm"))]
-        let prewarm: Vec<AnyElement> = Vec::new();
         Some(
             root.child(
                 div()
@@ -2460,6 +2351,7 @@ impl SlideEditor {
                             .w(px(zw))
                             .h(px(zh))
                             .children(prewarm)
+                            .children(before.filter(|_| transition.is_some()).map(page))
                             .child(shown)
                             .child(ink_canvas),
                     ),
@@ -3193,7 +3085,7 @@ pub(crate) fn animated_shapes<'a>(
     triggered_played: &'a [usize],
     element: impl Fn(&ibis_doc_model::Shape) -> AnyElement + 'a,
 ) -> impl Iterator<Item = AnyElement> + 'a {
-    animated_shapes_timed(slide, size, scale, step, played, triggered_played, None, false, element)
+    animated_shapes_timed(slide, size, scale, step, played, triggered_played, None, element)
 }
 
 /// What a frame of the slide show knows of time: the milliseconds since the group of effects began, and a flag the drawing
@@ -3210,29 +3102,9 @@ pub(crate) fn animated_shapes_timed<'a>(
     played: usize,
     triggered_played: &'a [usize],
     clock: PlayClock<'a>,
-    cache_paint: bool,
     element: impl Fn(&ibis_doc_model::Shape) -> AnyElement + 'a,
 ) -> impl Iterator<Item = AnyElement> + 'a {
-    thread_local! {
-        static GROUPS_CACHE: std::cell::RefCell<Option<((ibis_doc_model::SlideId, usize), std::rc::Rc<Vec<AnimationGroup>>)>> = const { std::cell::RefCell::new(None) };
-        static CHARS_CACHE: std::cell::RefCell<std::collections::HashMap<(ibis_doc_model::SlideId, ibis_doc_model::ShapeId, usize), (ibis_doc_model::Shape, Vec<(Target, ibis_doc_model::Shape)>)>> = std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    let groups = if clock.is_some() {
-        GROUPS_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let key = (slide.id, slide.animations.len());
-            if let Some((k, g)) = cache.as_ref() {
-                if *k == key {
-                    return g.clone();
-                }
-            }
-            let g = std::rc::Rc::new(animation_groups(&slide.animations));
-            *cache = Some((key, g.clone()));
-            g
-        })
-    } else {
-        std::rc::Rc::new(animation_groups(&slide.animations))
-    };
+    let groups = animation_groups(&slide.animations);
     let step = step.min(groups.len());
     slide.shown_shapes().flat_map(move |shape| {
         // SmartArt diagram frame itself draws nothing
@@ -3265,7 +3137,7 @@ pub(crate) fn animated_shapes_timed<'a>(
                 } else {
                     Target::Whole
                 };
-                return vec![animated_view(slide, shape, target, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
+                return vec![animated_view(slide, shape, target, (size, scale, step, played, triggered_played, clock), &groups, &element)];
             }
         }
         let paragraphs = animated_paragraphs(slide, shape.id);
@@ -3276,52 +3148,30 @@ pub(crate) fn animated_shapes_timed<'a>(
                 let bg_shape = chart_element_view(shape, -1, -1);
                 let mut views = Vec::new();
                 if has_bg_anim {
-                    views.push(animated_view(slide, &bg_shape, Target::ChartElement { series_idx: -1, category_idx: -1 }, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
+                    views.push(animated_view(slide, &bg_shape, Target::ChartElement { series_idx: -1, category_idx: -1 }, (size, scale, step, played, triggered_played, clock), &groups, &element));
                 } else {
-                    views.push(animated_view(slide, &bg_shape, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
+                    views.push(animated_view(slide, &bg_shape, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element));
                 }
                 for &(s_idx, c_idx) in &chart_parts {
                     if s_idx == -1 && c_idx == -1 {
                         continue;
                     }
                     let part_shape = chart_element_view(shape, s_idx, c_idx);
-                    views.push(animated_view(slide, &part_shape, Target::ChartElement { series_idx: s_idx, category_idx: c_idx }, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
+                    views.push(animated_view(slide, &part_shape, Target::ChartElement { series_idx: s_idx, category_idx: c_idx }, (size, scale, step, played, triggered_played, clock), &groups, &element));
                 }
                 return views;
             }
             let parts = animated_parts(slide, shape);
             if parts.is_empty() {
-                return vec![animated_view(slide, shape, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
-            }
-            if clock.is_some() {
-                return CHARS_CACHE.with(|cache| {
-                    let mut cache = cache.borrow_mut();
-                    if cache.len() > 256 {
-                        cache.clear();
-                    }
-                    let key = (slide.id, shape.id, slide.animations.len());
-                    let (base, unit_shapes) = cache.entry(key).or_insert_with(|| {
-                        let base = chars_view(shape, &|c| parts.iter().any(|(_, (first, last))| (*first..=*last).contains(&c)), false);
-                        let unit_shapes = parts
-                            .iter()
-                            .map(|(target, (first, last))| (target.clone(), chars_view(shape, &|c| !(*first..=*last).contains(&c), true)))
-                            .collect();
-                        (base, unit_shapes)
-                    });
-                    let mut views = vec![animated_view(slide, base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
-                    for (target, only) in unit_shapes {
-                        views.push(animated_view(slide, only, target.clone(), (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
-                    }
-                    views
-                });
+                return vec![animated_view(slide, shape, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
             }
             // The text taken in parts (characters, words, letters): the shape with those characters transparent, and each part over
             // it, alone, with its own effects.
             let base = chars_view(shape, &|c| parts.iter().any(|(_, (first, last))| (*first..=*last).contains(&c)), false);
-            let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
+            let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
             for (target, (first, last)) in parts {
                 let only = chars_view(shape, &|c| !(first..=last).contains(&c), true);
-                views.push(animated_view(slide, &only, target, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
+                views.push(animated_view(slide, &only, target, (size, scale, step, played, triggered_played, clock), &groups, &element));
             }
             return views;
         }
@@ -3329,10 +3179,10 @@ pub(crate) fn animated_shapes_timed<'a>(
         // with those paragraphs transparent, and each of them over it, alone,
         // with its own effects.
         let base = paragraph_view(shape, &|i| paragraphs.contains(&i), false);
-        let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
+        let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
         for &i in &paragraphs {
             let only = paragraph_view(shape, &|j| j != i, true);
-            views.push(animated_view(slide, &only, Target::Paragraph(i), (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
+            views.push(animated_view(slide, &only, Target::Paragraph(i), (size, scale, step, played, triggered_played, clock), &groups, &element));
         }
         views
     })
@@ -3669,25 +3519,13 @@ fn animated_view(
     slide: &ibis_doc_model::Slide,
     shape: &ibis_doc_model::Shape,
     target: Target,
-    (size, scale, step, played, triggered_played, clock, cache_paint): (ibis_doc_model::EmuSize, f32, usize, usize, &[usize], PlayClock<'_>, bool),
+    (size, scale, step, played, triggered_played, clock): (ibis_doc_model::EmuSize, f32, usize, usize, &[usize], PlayClock<'_>),
     groups: &[AnimationGroup],
     element: &dyn Fn(&ibis_doc_model::Shape) -> AnyElement,
 ) -> AnyElement {
     {
         let mine: Vec<usize> = slide.animations.iter().enumerate().filter(|(i, a)| target.moves(*i, a, shape.id)).map(|(i, _)| i).collect();
-        let can_cache_paint = cache_paint && clock.is_some() && !matches!(shape.kind, ibis_doc_model::ShapeKind::Picture(_));
-        let paint_cache_id = ((slide.id.0 as u64) << 32) ^ ((shape.id.0 as u64).wrapping_mul(2_654_435_761) ^ target.key() as u64);
-        let paint_cache_key = || {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            (slide.id, shape.id, target.key(), played, step, triggered_played, scale.to_bits()).hash(&mut hasher);
-            hasher.finish()
-        };
         if mine.is_empty() {
-            if can_cache_paint {
-                let inner = div().absolute().top_0().left_0().size_full().child(element(shape));
-                return div().absolute().top_0().left_0().size_full().child(gpui_kit::cached_paint(paint_cache_id, paint_cache_key(), inner)).into_any_element();
-            }
             return element(shape);
         }
         let (w, h) = (size.width as f32 * scale, size.height as f32 * scale);
@@ -3838,10 +3676,7 @@ fn animated_view(
                 }
             }
             let (m, reveal, styles) = state(ms);
-            if m.opacity <= 0.0 && reveal.is_none() {
-                return div().into_any_element();
-            }
-            if reveal.is_some() || m.grow != (1.0, 1.0) || m.turn != 0.0 {
+            if reveal.is_some() || m.grow != (1.0, 1.0) {
                 // Resized or uncovered: the shape and its text are painted once, as they are at their own size (nothing is laid out
                 // again at the new size), and that picture is what is scaled (a negative factor turns it over, as the turn effect's
                 // middle does), turned and shown through windows. A resize of the text's frame would break its lines.
@@ -3849,13 +3684,15 @@ fn animated_view(
                     return div().absolute().top_0().left_0().size_full().into_any_element();
                 }
                 let flat = ShapeMotion { turn: 0.0, grow: (1.0, 1.0), ..m };
-                let (shown, shear) = if styles.is_empty() {
-                    (std::borrow::Cow::Borrowed(shape), 0.0f32)
-                } else {
-                    let (s, sh) = styled_shape(shape, flat, &styles);
-                    (std::borrow::Cow::Owned(s), sh)
-                };
+                let (shown, shear) = styled_shape(shape, flat, &styles);
                 let id = OffscreenId(0x6000_0000 | ((shape.id.0 as u32).wrapping_mul(2_654_435_761) ^ target.key() as u32) & 0x0FFF_FFFF);
+                let picture = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(w))
+                    .h(px(h))
+                    .child(offscreen(id, div().relative().w(px(w)).h(px(h)).child(crate::render::shape_view::with_shear(shear, || element(&shown)))));
                 // The windows, as fractions of the picture (the slide's size); the frame's own fractions are those of the shape.
                 // What the line draws outside the frame (half its width) is part of the shape: the windows at the frame's own edges reach it, as the
                 // shape's whole look is what a filter uncovers (PowerPoint's first frame of a blinds exit has the line whole; clipped to the frame it
@@ -3864,43 +3701,6 @@ fn animated_view(
                     ibis_doc_model::ShapeKind::Auto(auto) => auto.stroke.as_ref().map_or(0.0, |st| st.width as f32 * scale / 2.0),
                     _ => 0.0,
                 };
-                let diag = frame.2.hypot(frame.3) * 0.5;
-                let rot_margin = if shape.rotation != 0 { (diag - frame.2.min(frame.3) * 0.5).max(0.0) } else { 0.0 };
-                let margin = (ink * 2.0 + 8.0 + rot_margin).ceil();
-                let bx = (frame.0 - margin).floor().max(0.0);
-                let by = (frame.1 - margin).floor().max(0.0);
-                let bx1 = (frame.0 + frame.2 + margin).ceil().min(w);
-                let by1 = (frame.1 + frame.3 + margin).ceil().min(h);
-                let bw = (bx1 - bx).max(1.0);
-                let bh = (by1 - by).max(1.0);
-                let inner = div()
-                    .relative()
-                    .w(px(bw))
-                    .h(px(bh))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(-bx))
-                            .top(px(-by))
-                            .w(px(w))
-                            .h(px(h))
-                            .child(crate::render::shape_view::with_shear(shear, || element(&shown))),
-                    );
-                let mut off = offscreen(id, inner);
-                if styles.is_empty() && shear == 0.0 {
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    (shape.id, target.key(), played, step, triggered_played, scale.to_bits(), bx.to_bits(), by.to_bits(), bw.to_bits(), bh.to_bits()).hash(&mut hasher);
-                    off = off.cached(hasher.finish());
-                }
-                let picture = div()
-                    .absolute()
-                    .left(px(bx))
-                    .top(px(by))
-                    .w(px(bw))
-                    .h(px(bh))
-                    .child(off);
                 let windows: Vec<([f32; 4], f32)> = match &reveal {
                     None => vec![([0.0, 0.0, 1.0, 1.0], 1.0)],
                     Some(rects) => rects
@@ -3929,15 +3729,8 @@ fn animated_view(
                             let o = bounds.origin;
                             let transform = Transform3D::translate(-f32::from(o.x), -f32::from(o.y), 0.0).then(local).then(Transform3D::translate(f32::from(o.x), f32::from(o.y), 0.0));
                             for (r, level) in &windows {
-                                let rx0 = (r[0] * w).max(bx);
-                                let ry0 = (r[1] * h).max(by);
-                                let rx1 = (r[2] * w).min(bx + bw);
-                                let ry1 = (r[3] * h).min(by + bh);
-                                if rx1 > rx0 && ry1 > ry0 {
-                                    let quad = Bounds { origin: gpui_kit::point(o.x + px(rx0), o.y + px(ry0)), size: gpui_kit::size(px(rx1 - rx0), px(ry1 - ry0)) };
-                                    let uv = [(rx0 - bx) / bw, (ry0 - by) / bh, (rx1 - rx0) / bw, (ry1 - ry0) / bh];
-                                    window.paint_textured_quad(id, quad, transform, opacity * level, 1.0, uv, false);
-                                }
+                                let quad = Bounds { origin: gpui_kit::point(o.x + px(r[0] * w), o.y + px(r[1] * h)), size: gpui_kit::size(px((r[2] - r[0]) * w), px((r[3] - r[1]) * h)) };
+                                window.paint_textured_quad(id, quad, transform, opacity * level, 1.0, [r[0], r[1], r[2] - r[0], r[3] - r[1]], false);
                             }
                         },
                     )
@@ -3945,14 +3738,6 @@ fn animated_view(
                     .size_full(),
                 );
                 return place(holder, ShapeMotion { opacity: 1.0, ..m }).into_any_element();
-            }
-            if m.turn == 0.0 && styles.is_empty() {
-                let inner = div().absolute().top_0().left_0().size_full().child(element(shape));
-                if can_cache_paint && m.dx == 0.0 && m.dy == 0.0 {
-                    let holder = div().absolute().top_0().left_0().size_full().child(gpui_kit::cached_paint(paint_cache_id, paint_cache_key(), inner).opacity(m.opacity));
-                    return place(holder, ShapeMotion { opacity: 1.0, ..m }).into_any_element();
-                }
-                return place(inner, ShapeMotion { opacity: m.opacity, ..m }).into_any_element();
             }
             let (shown, shear) = styled_shape(shape, m, &styles);
             let element = |s: &ibis_doc_model::Shape| crate::render::shape_view::with_shear(shear, || element(s));
