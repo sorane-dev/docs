@@ -197,9 +197,45 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
-/// Opens a legacy Visio `.vsd` file as a [`crate::Opened`] Presentation.
+fn render_vsd_page_svg(version: &str, stream_count: usize, page_idx: usize, total_pages: usize, labels: &[String]) -> String {
+    let vw = 760.0;
+    let vh = 480.0;
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[Visio VSD] {} ({} streams, Page {}/{})</text>\n",
+        escape_xml(version),
+        stream_count,
+        page_idx + 1,
+        total_pages
+    );
+    let cols = 3usize;
+    let cell_w = 220.0;
+    let cell_h = 74.0;
+    let gap_x = 24.0;
+    let gap_y = 22.0;
+    for (i, lbl) in labels.iter().enumerate() {
+        let r = i / cols;
+        let c = i % cols;
+        let x = 28.0 + c as f64 * (cell_w + gap_x);
+        let y = 56.0 + r as f64 * (cell_h + gap_y);
+        let snippet: String = lbl.replace('\n', " ").chars().take(26).collect();
+        out.push_str(&format!(
+            "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{cell_w:.1}\" height=\"{cell_h:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#2563eb\" stroke-width=\"1.4\"/>\n\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"12\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
+            x + cell_w * 0.5,
+            y + cell_h * 0.5 + 4.0,
+            escape_xml(&snippet)
+        ));
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// Opens a legacy Visio `.vsd` file as a [`crate::Opened`] Presentation (multi-slide when > 12 shapes).
 pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
-    let svg = to_svg(data)?;
+    let summary = inspect_vsd(data)?;
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
     let slide_size = opened.presentation.slide_size;
     let frame = ibis_doc_model::EmuRect {
@@ -208,22 +244,59 @@ pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
         width: slide_size.width,
         height: slide_size.height,
     };
+    let md_notes = to_markdown(data).ok();
     let mut next_id = 1000u64;
-    if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
-        || {
-            let id = next_id;
-            next_id += 1;
-            ibis_doc_model::ShapeId(id)
-        },
-        svg.as_bytes(),
-        frame,
-    ) {
-        if !shapes.is_empty() {
-            if let Some(slide) = opened.presentation.slides.first_mut() {
-                slide.shapes = shapes;
-                if let Ok(md) = to_markdown(data) {
-                    slide.notes = md;
-                }
+
+    if summary.labels.len() <= 12 {
+        let svg = to_svg(data)?;
+        if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
+            || {
+                let id = next_id;
+                next_id += 1;
+                ibis_doc_model::ShapeId(id)
+            },
+            svg.as_bytes(),
+            frame,
+        ) && !shapes.is_empty()
+            && let Some(slide) = opened.presentation.slides.first_mut()
+        {
+            slide.shapes = shapes;
+            if let Some(md) = md_notes {
+                slide.notes = md;
+            }
+        }
+        return Ok(opened);
+    }
+
+    let chunks: Vec<&[String]> = summary.labels.chunks(12).take(16).collect();
+    let total_pages = chunks.len();
+    let template = opened.presentation.slides.first().cloned();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        if idx > 0
+            && let Some(mut cloned) = template.clone()
+        {
+            cloned.id = ibis_doc_model::SlideId(256 + idx as u64);
+            cloned.shapes.clear();
+            cloned.notes.clear();
+            opened.presentation.slides.push(cloned);
+        }
+        let svg = render_vsd_page_svg(&summary.format_version, summary.stream_count, idx, total_pages, chunk);
+        if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
+            || {
+                let id = next_id;
+                next_id += 1;
+                ibis_doc_model::ShapeId(id)
+            },
+            svg.as_bytes(),
+            frame,
+        ) && !shapes.is_empty()
+            && let Some(slide) = opened.presentation.slides.get_mut(idx)
+        {
+            slide.shapes = shapes;
+            if idx == 0
+                && let Some(md) = &md_notes
+            {
+                slide.notes = md.clone();
             }
         }
     }

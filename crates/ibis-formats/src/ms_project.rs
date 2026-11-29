@@ -349,8 +349,30 @@ fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
             };
             let upper = entry.path.to_ascii_uppercase();
             if upper.contains("TBKNDTASK") && upper.contains("VAR2DATA") {
-                for s in extract_utf16le_strings(&bytes, 2) {
-                    if task_names.len() < 200 && !task_names.contains(&s) {
+                let mut found = extract_utf16le_strings(&bytes, 2);
+                if found.is_empty() {
+                    // Fallback for ANSI / ASCII-encoded Var2Data in older MPP files
+                    let mut cur = Vec::new();
+                    for &b in &bytes {
+                        if (0x20..=0x7E).contains(&b) {
+                            cur.push(b);
+                        } else {
+                            if cur.len() >= 3 {
+                                if let Ok(s) = std::str::from_utf8(&cur) {
+                                    found.push(s.trim().to_string());
+                                }
+                            }
+                            cur.clear();
+                        }
+                    }
+                    if cur.len() >= 3 {
+                        if let Ok(s) = std::str::from_utf8(&cur) {
+                            found.push(s.trim().to_string());
+                        }
+                    }
+                }
+                for s in found {
+                    if task_names.len() < 200 && !s.is_empty() && !task_names.contains(&s) {
                         task_names.push(s);
                     }
                 }
@@ -381,9 +403,9 @@ fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
 
     let mut tasks = Vec::new();
     for (idx, name) in task_names.into_iter().enumerate() {
-        let (start, finish) = match date_pairs.get(idx) {
-            Some((s, f)) => (Some(s.to_string()), Some(f.to_string())),
-            None => (None, None),
+        let (start, finish, milestone) = match date_pairs.get(idx) {
+            Some((s, f)) => (Some(s.to_string()), Some(f.to_string()), s == f),
+            None => (None, None, false),
         };
         let id = idx as u32 + 1;
         tasks.push(ProjectTask {
@@ -394,7 +416,7 @@ fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
             start,
             finish,
             percent_complete: 0,
-            milestone: false,
+            milestone,
             summary: false,
         });
     }
