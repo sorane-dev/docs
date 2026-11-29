@@ -561,7 +561,126 @@ fn render_single_spread_svg(
     out
 }
 
-/// Opens an IDML package as a [`crate::Opened`] Presentation with native vector shapes (1 spread per slide).
+fn build_native_spread_shapes(
+    spread: &IdmlSpreadLayout,
+    story_map: &std::collections::HashMap<&str, &str>,
+    slide_size: ibis_doc_model::EmuSize,
+    next_id: &mut u64,
+) -> Vec<ibis_doc_model::Shape> {
+    use ibis_doc_model::{
+        AutoShape, Color, EmuRect, Fill, Geometry, Rgb, Shape, ShapeId, ShapeKind, Stroke,
+        TextBody, TextStyle,
+    };
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in &spread.pages {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x + p.w);
+        max_y = max_y.max(p.y + p.h);
+    }
+    for f in &spread.frames {
+        min_x = min_x.min(f.x);
+        min_y = min_y.min(f.y);
+        max_x = max_x.max(f.x + f.w);
+        max_y = max_y.max(f.y + f.h);
+    }
+    if !min_x.is_finite() {
+        return Vec::new();
+    }
+
+    let dx = (max_x - min_x).max(1.0);
+    let dy = (max_y - min_y).max(1.0);
+    let pad_emu = 300_000.0;
+    let avail_w = (slide_size.width as f64 - pad_emu * 2.0).max(1.0);
+    let avail_h = (slide_size.height as f64 - pad_emu * 2.0).max(1.0);
+    let scale = (avail_w / dx).min(avail_h / dy);
+    let ox = (slide_size.width as f64 - dx * scale) * 0.5;
+    let oy = (slide_size.height as f64 - dy * scale) * 0.5;
+
+    let to_emu_rect = |x: f64, y: f64, w: f64, h: f64| EmuRect {
+        x: (ox + (x - min_x) * scale).round() as i64,
+        y: (oy + (y - min_y) * scale).round() as i64,
+        width: (w * scale).round().max(10_000.0) as i64,
+        height: (h * scale).round().max(10_000.0) as i64,
+    };
+
+    let mut shapes = Vec::new();
+    for p in &spread.pages {
+        let id = *next_id;
+        *next_id += 1;
+        shapes.push(Shape {
+            id: ShapeId(id),
+            frame: to_emu_rect(p.x, p.y, p.w, p.h),
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            kind: ShapeKind::Auto(AutoShape {
+                geometry: Geometry::Rect,
+                fill: Fill::Solid(Color::opaque(Rgb(0xFFFFFF))),
+                stroke: Some(Stroke::solid(Color::opaque(Rgb(0x475569)), 12700)),
+                text: None,
+                text_box_pictures: Vec::new(),
+                tilt: None,
+                shadow: None,
+                glow: None,
+                inner_shadow: None,
+                soft_edge: None,
+                reflection: None,
+                bevel: None,
+            }),
+            floating: None,
+        });
+    }
+
+    for f in &spread.frames {
+        let id = *next_id;
+        *next_id += 1;
+        let is_text = f.kind == "TextFrame";
+        let text_body = if is_text {
+            f.parent_story
+                .as_deref()
+                .and_then(|sid| story_map.get(sid))
+                .map(|txt| {
+                    let mut tb = TextBody::plain(txt, TextStyle::default());
+                    tb.wrap = true;
+                    tb
+                })
+        } else {
+            None
+        };
+        let fill_rgb = if is_text { Rgb(0xEFF6FF) } else { Rgb(0xF1F5F9) };
+        let stroke_rgb = if is_text { Rgb(0x2563EB) } else { Rgb(0x64748B) };
+        shapes.push(Shape {
+            id: ShapeId(id),
+            frame: to_emu_rect(f.x, f.y, f.w, f.h),
+            rotation: 0,
+            flip_h: false,
+            flip_v: false,
+            kind: ShapeKind::Auto(AutoShape {
+                geometry: Geometry::Rect,
+                fill: Fill::Solid(Color::opaque(fill_rgb)),
+                stroke: Some(Stroke::solid(Color::opaque(stroke_rgb), 12700)),
+                text: text_body,
+                text_box_pictures: Vec::new(),
+                tilt: None,
+                shadow: None,
+                glow: None,
+                inner_shadow: None,
+                soft_edge: None,
+                reflection: None,
+                bevel: None,
+            }),
+            floating: None,
+        });
+    }
+    shapes
+}
+
+/// Opens an IDML package as a [`crate::Opened`] Presentation with native editable shapes (1 spread per slide).
 pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
     let summary = inspect_idml(data)?;
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
@@ -616,16 +735,22 @@ pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
                 opened.presentation.slides.push(cloned);
             }
         }
-        let svg = render_single_spread_svg(doc_title, spread, &story_map);
-        if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
-            || {
-                let id = next_id;
-                next_id += 1;
-                ibis_doc_model::ShapeId(id)
-            },
-            svg.as_bytes(),
-            frame,
-        ) && !shapes.is_empty()
+        let mut shapes = build_native_spread_shapes(spread, &story_map, slide_size, &mut next_id);
+        if shapes.is_empty() {
+            let svg = render_single_spread_svg(doc_title, spread, &story_map);
+            if let Ok(svg_shapes) = crate::svg_convert::convert_svg_to_shapes(
+                || {
+                    let id = next_id;
+                    next_id += 1;
+                    ibis_doc_model::ShapeId(id)
+                },
+                svg.as_bytes(),
+                frame,
+            ) {
+                shapes = svg_shapes;
+            }
+        }
+        if !shapes.is_empty()
             && let Some(slide) = opened.presentation.slides.get_mut(idx)
         {
             slide.shapes = shapes;
