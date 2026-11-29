@@ -459,7 +459,7 @@ impl SlideEditor {
             return Err(crate::i18n::text("file.modify-locked-no-overwrite").to_string());
         }
         let saving_original = self.path.as_deref().is_some_and(|old| same_file(old, &path));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && ibis_formats::mdbx::is_mdbx_extension(ext)
         {
@@ -500,7 +500,7 @@ impl SlideEditor {
             self.is_repaired = false;
             return Ok(());
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if let Some(ext) = path.extension().and_then(|e| e.to_str())
             && ibis_doc_model::query::is_sqlite_extension(ext)
         {

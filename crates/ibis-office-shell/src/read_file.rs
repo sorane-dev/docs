@@ -181,7 +181,7 @@ pub(crate) fn open_document_bytes_with_password(
             }
         }
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if extension.is_some_and(ibis_formats::mdbx::is_mdbx_extension) {
         let (presentation, _) = ibis_formats::mdbx::open_mdbx_to_workbook(data, 5_000)?;
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook).map_err(|e| e.to_string())?;
@@ -193,7 +193,7 @@ pub(crate) fn open_document_bytes_with_password(
         let opened = ibis_formats::open(xlsx_bytes).map_err(|e| e.to_string())?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
     }
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     if let Some(ext) = extension.filter(|ext| ibis_doc_model::query::is_db_workbook_extension(ext)) {
         let opened = open_db_workbook_bytes(name, ext, base_dir, data, password)?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
@@ -209,7 +209,7 @@ pub(crate) fn open_document_bytes_with_password(
     Ok(None)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn open_db_workbook_bytes(
     name: &str,
     ext: &str,

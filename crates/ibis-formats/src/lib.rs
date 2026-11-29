@@ -145,7 +145,7 @@ pub mod email;
 pub mod cals_xml;
 pub mod cad;
 pub mod access;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod mdbx;
 pub mod gis;
 pub mod gtfs;
