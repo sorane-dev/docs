@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { dispatchGitHubVault, type GitHubVaultEnv } from './github-vault';
 import { dispatchGoogleVault, type GoogleVaultEnv } from './google-vault';
+import { redirectLegacyHost } from './legacy-redirect';
 import { serveBrotliWasm } from './wasm-delivery';
 import { serveServiceWorker } from './sw-headers';
 import { dispatchVcDirectPost } from './vc-direct-post';
 
 export default {
   async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+    const legacyRedirect = redirectLegacyHost(request);
+    if (legacyRedirect) return legacyRedirect;
     const swResponse = await serveServiceWorker(request, env.ASSETS);
     if (swResponse) return swResponse;
     const wasmResponse = await serveBrotliWasm(request, env.ASSETS);

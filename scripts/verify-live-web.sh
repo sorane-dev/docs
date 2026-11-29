@@ -18,13 +18,16 @@ verify_asset() {
 }
 
 manifest=pkg/ibis_office_app_bg.manifest.json
-for origin in https://docs.sorane.dev https://ibis.sorane.dev; do
-  verify_asset "$origin" manifest.webmanifest
-  verify_asset "$origin" "$manifest"
-  if [[ -f www/loader-manifest.json ]]; then
-    verify_asset "$origin" loader-manifest.json
-  fi
-done
+verify_asset https://docs.sorane.dev manifest.webmanifest
+verify_asset https://docs.sorane.dev "$manifest"
+if [[ -f www/loader-manifest.json ]]; then
+  verify_asset https://docs.sorane.dev loader-manifest.json
+fi
+redirect_headers=$(curl --silent --show-error --head --max-time 25 https://ibis.sorane.dev/)
+if ! grep -qi '^location: https://docs\.sorane\.dev/' <<<"$redirect_headers"; then
+  echo "::error::Expected https://ibis.sorane.dev/ to redirect to https://docs.sorane.dev/"
+  exit 1
+fi
 
 chunks=$(jq -er '.chunks | if length > 0 then .[].file else error("No WASM chunks") end' "www/$manifest")
 while IFS= read -r chunk; do
