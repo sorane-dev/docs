@@ -319,6 +319,34 @@ fn summarize_jsonl_record(val: &Value) -> (String, String, String, ValueKind) {
                     },
                 );
             }
+            AiDatasetKind::SftShareGpt => {
+                let turns = val
+                    .get("conversations")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let first_human = turns
+                    .iter()
+                    .find(|turn| turn.get("from").and_then(Value::as_str) == Some("human"))
+                    .or_else(|| turns.first());
+                let preview = extract_text(first_human.and_then(|turn| turn.get("value")));
+                let empty = turns.iter().any(|turn| {
+                    is_empty_sharegpt_response(
+                        turn.get("from").and_then(Value::as_str).unwrap_or_default(),
+                        &extract_text(turn.get("value")),
+                    )
+                });
+                let (status, kind) = if empty {
+                    ("WARN: empty assistant", ValueKind::Boolean)
+                } else {
+                    ("OK", ValueKind::String)
+                };
+                return (
+                    snippet(&preview),
+                    format!("{} turns", turns.len()),
+                    status.into(),
+                    kind,
+                );
+            }
             AiDatasetKind::RlhfDpo => {
                 let prompt = extract_text(val.get("prompt"));
                 let chosen = format_preference_side(val.get("chosen"));
@@ -431,7 +459,7 @@ fn build_ai_dataset_preview(
                         total_turns += 1;
                         total_chars += text.chars().count();
                         *role_counts.entry(role.clone()).or_default() += 1;
-                        if matches!(role.as_str(), "gpt" | "assistant") && text.trim().is_empty() {
+                        if is_empty_sharegpt_response(&role, &text) {
                             empty_responses += 1;
                         }
                     }
@@ -856,6 +884,10 @@ fn build_ai_dataset_preview(
         warnings,
     );
     (summary, blocks)
+}
+
+fn is_empty_sharegpt_response(role: &str, text: &str) -> bool {
+    matches!(role, "gpt" | "assistant") && text.trim().is_empty()
 }
 
 fn extract_text(v: Option<&Value>) -> String {
