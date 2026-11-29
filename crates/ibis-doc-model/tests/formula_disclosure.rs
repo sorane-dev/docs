@@ -22,6 +22,9 @@ const REVIEWED: &[&str] = &[
     "ibis-doc-service/src/tools_xlsx_read.rs",
     // Copying goes through `Sheet::copy_of`; moving keeps the formula in the cell; replacing text skips cells that have a formula.
     "ibis-doc-service/src/tools_xlsx_struct.rs",
+    // Whether a cell has a formula (pivot source cells, prefill targets); a defined name's formula (the workbook's).
+    "ibis-doc-service/src/tools_pivot.rs",
+    "ibis-doc-service/src/tools_prefill.rs",
     "ibis-office-xlsx/src/autosum.rs",
     "ibis-office-xlsx/src/cell_edit.rs",
     "ibis-office-xlsx/src/chart_insert.rs",
@@ -34,6 +37,9 @@ const REVIEWED: &[&str] = &[
     "ibis-office-xlsx/src/conditional_edit.rs",
     "ibis-office-xlsx/src/conditional.rs",
     "ibis-office-xlsx/src/context_menu.rs",
+    // Skips cells that have a formula.
+    "ibis-office-xlsx/src/data_cleanse_panel.rs",
+    "ibis-office-xlsx/src/date_review.rs",
     "ibis-office-xlsx/src/dialog_hooks.rs",
     "ibis-office-xlsx/src/error_check.rs",
     "ibis-office-xlsx/src/fill.rs",
