@@ -124,6 +124,7 @@ pub enum RightPanelKind {
     Backlinks,
     Outline,
     Proofread,
+    Compare,
     Binary,
     Graph,
     FormAssist,
@@ -164,6 +165,7 @@ pub struct TabEntry<E> {
     pub path: Option<PathBuf>,
     pub title: String,
     pub kind: Kind,
+    pub is_law: bool,
     pub pinned: bool,
     pub last_used_seq: u64,
     pub toolbar_override: Option<bool>,
@@ -173,7 +175,11 @@ pub struct TabEntry<E> {
 
 impl<E> TabEntry<E> {
     pub fn display_badge(&self) -> &'static str {
-        badge_for_path_and_kind(self.path.as_deref(), self.kind)
+        if self.is_law {
+            "LAW"
+        } else {
+            badge_for_path_and_kind(self.path.as_deref(), self.kind)
+        }
     }
 }
 
@@ -587,6 +593,7 @@ mod tests {
             path: path.map(PathBuf::from),
             title: format!("tab-{id}"),
             kind: Kind::Document,
+            is_law: false,
             pinned: false,
             last_used_seq: seq,
             toolbar_override: None,
@@ -701,6 +708,14 @@ mod tests {
         assert_eq!(badge_for_path_and_kind(Some(Path::new("spec.docx")), Kind::Document), "DOC");
         assert_eq!(badge_for_path_and_kind(Some(Path::new("slides.pptx")), Kind::Presentation), "PPT");
         assert_eq!(badge_for_path_and_kind(Some(Path::new("data.xlsx")), Kind::Workbook), "XLS");
+    }
+
+    #[test]
+    fn display_badge_uses_law_flag_for_markdown_notes() {
+        let mut entry = tab(0, Some("Untitled.md"), 1, false);
+        assert_eq!(entry.display_badge(), "MD");
+        entry.is_law = true;
+        assert_eq!(entry.display_badge(), "LAW");
     }
 
     #[test]

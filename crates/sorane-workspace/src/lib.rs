@@ -11,6 +11,7 @@ use gpui_kit::*;
 use ibis_office_shell::window_editors::{WindowSetup, WorkspaceWindowFactory};
 
 pub mod binary_panel;
+pub mod compare;
 pub mod form_assist;
 pub mod github;
 pub mod local_graph;
