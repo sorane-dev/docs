@@ -49,6 +49,18 @@ pub(crate) fn tools() -> Vec<Tool> {
             schema: &|| object(&[document_id(), ("query", string("The text to find.")), ("match_case", boolean("Match upper and lower case (default false).")), ("limit", integer("The most places."))], &["document_id", "query"]),
             run: find_text,
         },
+        Tool {
+            name: "docx_proofread",
+            description: "Run offline Japanese rule-based proofreading and consistency checks (punctuation/style mixing, variant spellings, bracket mismatches, redundancies, and text hygiene) across body paragraphs.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[
+                document_id(),
+                ("offset", integer("First finding to return (0-based).")),
+                ("limit", integer("Maximum findings per page (default 100, maximum 200).")),
+            ], &["document_id"]),
+            run: proofread_document,
+        },
     ]
 }
 
@@ -864,4 +876,61 @@ fn insert_picture(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     let size = ibis_doc_model::EmuSize::new((w * 12700.0).round() as i64, (h * 12700.0).round() as i64);
     execute(open, vec![Command::Flow(FlowCommand::InsertPicture { at, media, size })])?;
     Ok(edited(id, open, json!({ "width": w, "height": h }), Vec::new()))
+}
+
+fn proofread_document(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_doc_model::data_cleanse::CleanseSeverity;
+    use ibis_doc_model::doc_proofread::{ProofreadOptions, proofread_blocks};
+
+    let offset = args.opt_usize("offset")?.unwrap_or(0);
+    let limit = args.opt_usize("limit")?.unwrap_or(100).clamp(1, 200);
+    let open = service.tool_document(args.str_arg("document_id")?)?;
+    let flow = flow_of(open)?;
+
+    let mut para_texts: Vec<(usize, String)> = Vec::new();
+    let mut para_idx = 0usize;
+    for block in &flow.body {
+        if let Block::Paragraph(p) = block {
+            let text = paragraph_text(p);
+            if !text.is_empty() {
+                para_texts.push((para_idx, text));
+            }
+            para_idx += 1;
+        }
+    }
+
+    let refs: Vec<&str> = para_texts.iter().map(|(_, s)| s.as_str()).collect();
+    let report = proofread_blocks(&refs, &ProofreadOptions::default());
+    let total = report.findings.len();
+    let items: Vec<Value> = report
+        .findings
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|f| {
+            let paragraph = para_texts.get(f.block_index).map_or(f.block_index, |(p, _)| *p);
+            let severity = match f.severity {
+                CleanseSeverity::Info => "info",
+                CleanseSeverity::Warning => "warning",
+                CleanseSeverity::Error => "error",
+            };
+            json!({
+                "paragraph": paragraph,
+                "start": f.start,
+                "end": f.end,
+                "rule_id": f.rule_id,
+                "severity": severity,
+                "matched": f.matched,
+                "suggestion": f.suggestion,
+                "message": f.message,
+            })
+        })
+        .collect();
+
+    let next = offset.saturating_add(items.len());
+    let mut result = json!({ "count": total, "findings": items });
+    if next < total {
+        result["next_offset"] = json!(next);
+    }
+    Ok(result)
 }

@@ -39,6 +39,19 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "pptx_list_animations", description: "The animations of a slide in order: shape, class (entrance, emphasis, exit, path, media), look, start (on_click, with_previous, after_previous), delay and duration (seconds), and PowerPoint's preset id and subtype.", access: Access::Read, returns_content: true, schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1."))], &["document_id", "slide"]), run: list_animations },
         Tool { name: "pptx_get_table", description: "The cells of a table shape: its column widths and row heights (points) and the text, fill and span of each cell.", access: Access::Read, returns_content: true, schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1.")), ("shape", integer("The table's shape_id."))], &["document_id", "slide", "shape"]), run: get_table },
         Tool { name: "pptx_get_notes", description: "The speaker notes of a slide.", access: Access::Read, returns_content: true, schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1."))], &["document_id", "slide"]), run: get_notes },
+        Tool {
+            name: "pptx_proofread",
+            description: "Run offline Japanese rule-based proofreading and consistency checks across presentation slides.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[
+                document_id(),
+                ("slide", integer("Optional 1-based slide number. Omit to scan all slides.")),
+                ("offset", integer("First finding to return (0-based).")),
+                ("limit", integer("Maximum findings per page (default 100, maximum 200).")),
+            ], &["document_id"]),
+            run: proofread_presentation,
+        },
     ]
 }
 
@@ -836,4 +849,85 @@ fn insert_picture(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     let shape = Shape::new(shape_n, EmuRect::new(emu(x), emu(y), emu(w), emu(h)), ShapeKind::Picture(shape_picture));
     let index = slide_at(presentation_of(open)?, number)?.shapes.len();
     pptx_edit(service, id, vec![Command::InsertShape { slide, shapes: vec![(index, shape)] }, Command::SetAspectLocked { slide, shape: shape_n, locked: true }], json!({ "shape": shape_n.0, "x": x, "y": y, "width": w, "height": h }))
+}
+
+fn proofread_presentation(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_doc_model::data_cleanse::CleanseSeverity;
+    use ibis_doc_model::doc_proofread::{ProofreadOptions, proofread_blocks};
+
+    let slide_num = args.opt_usize("slide")?;
+    let offset = args.opt_usize("offset")?.unwrap_or(0);
+    let limit = args.opt_usize("limit")?.unwrap_or(100).clamp(1, 200);
+    let open = service.tool_document(args.str_arg("document_id")?)?;
+    let presentation = presentation_of(open)?;
+
+    struct SlideBlock {
+        slide_number: usize,
+        shape_id: u64,
+        cell: Option<(usize, usize)>,
+        text: String,
+    }
+
+    let mut blocks = Vec::new();
+    let slides: Vec<(usize, &Slide)> = match slide_num {
+        Some(n) => vec![(n, slide_at(presentation, n)?)],
+        None => presentation.slides.iter().enumerate().map(|(i, s)| (i + 1, s)).collect(),
+    };
+    for (num, slide) in slides {
+        for shape in &slide.shapes {
+            if let Some(body) = shape.text_body() {
+                let text = body_text(body);
+                if !text.is_empty() {
+                    blocks.push(SlideBlock { slide_number: num, shape_id: shape.id.0, cell: None, text });
+                }
+            }
+            if let ShapeKind::Table(table) = &shape.kind {
+                for (r_idx, row) in table.rows.iter().enumerate() {
+                    for (c_idx, cell) in row.cells.iter().enumerate().filter(|(_, c)| !c.merged) {
+                        let text = body_text(&cell.text);
+                        if !text.is_empty() {
+                            blocks.push(SlideBlock { slide_number: num, shape_id: shape.id.0, cell: Some((r_idx, c_idx)), text });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let refs: Vec<&str> = blocks.iter().map(|b| b.text.as_str()).collect();
+    let report = proofread_blocks(&refs, &ProofreadOptions::default());
+    let total = report.findings.len();
+    let items: Vec<Value> = report
+        .findings
+        .into_iter()
+        .skip(offset)
+        .take(limit)
+        .map(|f| {
+            let meta = blocks.get(f.block_index);
+            let severity = match f.severity {
+                CleanseSeverity::Info => "info",
+                CleanseSeverity::Warning => "warning",
+                CleanseSeverity::Error => "error",
+            };
+            json!({
+                "slide": meta.map(|m| m.slide_number),
+                "shape": meta.map(|m| m.shape_id),
+                "cell": meta.and_then(|m| m.cell),
+                "start": f.start,
+                "end": f.end,
+                "rule_id": f.rule_id,
+                "severity": severity,
+                "matched": f.matched,
+                "suggestion": f.suggestion,
+                "message": f.message,
+            })
+        })
+        .collect();
+
+    let next = offset.saturating_add(items.len());
+    let mut result = json!({ "count": total, "findings": items });
+    if next < total {
+        result["next_offset"] = json!(next);
+    }
+    Ok(result)
 }
