@@ -55,6 +55,12 @@ pub struct TableInfo {
     pub columns: Vec<String>,
 }
 
+/// A source-specific town identifier and the part of the address it did not resolve.
+pub struct ReconciledAddress {
+    pub town_key: u64,
+    pub residual: String,
+}
+
 pub trait Book {
     fn sheet_count(&self) -> usize;
     fn sheet_name(&self, sheet: usize) -> &str;
@@ -105,6 +111,10 @@ pub trait Book {
     }
     /// Optional character cluster used by the name comparison function.
     fn name_variant_cluster(&self, _character: char) -> Option<u32> {
+        None
+    }
+    /// Resolve an address using the optional reference dataset.
+    fn reconcile_address(&self, _address: &str) -> Option<ReconciledAddress> {
         None
     }
     fn date1904(&self) -> bool {

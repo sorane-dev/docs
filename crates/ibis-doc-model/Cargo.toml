@@ -13,6 +13,8 @@ report-profiling = []
 ibis-calc.workspace = true
 ibis-m-lang.workspace = true
 ruzstd = "0.9"
+csv = "1.4"
+flate2 = "1.1"
 unicode-segmentation = "1"
 regex = "1"
 serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }

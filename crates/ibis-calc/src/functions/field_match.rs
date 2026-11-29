@@ -70,7 +70,17 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
             } else {
                 let left = normalized_address(left, &fixed_addresses[0]);
                 let right = normalized_address(right, &fixed_addresses[1]);
-                left.as_deref().zip(right.as_deref()).and_then(|(left, right)| compare_addresses(left, right, wildcard))
+                left.as_deref().zip(right.as_deref()).and_then(|(left, right)| {
+                    let heuristic = compare_addresses(left, right, wildcard);
+                    if heuristic != Some(0) || left.chars().chain(right.chars()).any(wildcard) {
+                        return heuristic;
+                    }
+                    let pair = ctx.book.reconcile_address(left).zip(ctx.book.reconcile_address(right));
+                    match pair {
+                        Some((left, right)) if left.town_key == right.town_key && left.residual == right.residual => Some(1),
+                        _ => heuristic,
+                    }
+                })
             }
         } else if values.len() > 3 {
             return err(CellError::Value);
@@ -338,7 +348,7 @@ fn address_key(text: &str) -> Option<String> {
     Some(folded)
 }
 
-fn address_number(text: &str) -> Option<String> {
+pub(crate) fn address_number(text: &str) -> Option<String> {
     if text.bytes().all(|b| b.is_ascii_digit()) {
         return Some(text.to_owned());
     }

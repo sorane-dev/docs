@@ -1,10 +1,11 @@
+import { abrRegistrationManifest, readAbrRegistration, removeAbrRegistration, saveAbrRegistration } from '../abr-registration.js';
+
 const urls = new URL('./abr-town-v1/', import.meta.url);
 const register = document.querySelector('#register');
 const remove = document.querySelector('#remove');
 const search = document.querySelector('#search');
 const status = document.querySelector('#status');
 const result = document.querySelector('#result');
-const storageKey = new URL('./abr-town-registration', import.meta.url);
 let current;
 let busy = false;
 
@@ -66,16 +67,13 @@ register.addEventListener('click', () => action('全国版を取得中…', asyn
   validateManifest(manifest);
   const buffer = await (await fetchResource('town.csv.gz')).arrayBuffer();
   await verify(buffer, manifest.asset);
-  const cache = await caches.open('sorane-abr-town-v1');
-  await cache.put(storageKey, new Response(buffer, {
-    headers: { 'X-ABR-Manifest': encodeURIComponent(JSON.stringify(manifest)) },
-  }));
+  await saveAbrRegistration(buffer, manifest);
   current = manifest;
   result.textContent = '';
 }));
 
 remove.addEventListener('click', () => action('登録解除中…', async () => {
-  await (await caches.open('sorane-abr-town-v1')).delete(storageKey);
+  await removeAbrRegistration();
   current = undefined;
   result.textContent = '';
 }));
@@ -100,9 +98,9 @@ function* csvRows(text) {
 const normalize = value => value.normalize('NFKC').replace(/\s+/g, '');
 
 async function lookup(input) {
-  const stored = await (await caches.open('sorane-abr-town-v1')).match(storageKey);
+  const stored = await readAbrRegistration();
   if (!stored) throw new Error('先に全国版を登録してください');
-  const manifest = JSON.parse(decodeURIComponent(stored.headers.get('X-ABR-Manifest')));
+  const manifest = abrRegistrationManifest(stored);
   validateManifest(manifest);
   const stream = stored.body.pipeThrough(new DecompressionStream('gzip'));
   const chunks = [];
@@ -155,9 +153,9 @@ document.querySelector('#lookup').addEventListener('submit', async event => {
 });
 
 await action('登録状態を確認中…', async () => {
-  const stored = await (await caches.open('sorane-abr-town-v1')).match(storageKey);
+  const stored = await readAbrRegistration();
   if (!stored) return;
-  const manifest = JSON.parse(decodeURIComponent(stored.headers.get('X-ABR-Manifest')));
+  const manifest = abrRegistrationManifest(stored);
   validateManifest(manifest);
   current = manifest;
 });

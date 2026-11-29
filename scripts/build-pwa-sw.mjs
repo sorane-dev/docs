@@ -43,6 +43,7 @@ const shell = [
   './boot.js',
   './brand.js',
   './main.js',
+  './abr-registration.js',
   './build-info.js',
   './wasm-loader.js',
   './chunked-fetch.js',

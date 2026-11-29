@@ -21,6 +21,11 @@ mod field_match;
 mod financial;
 mod groupby;
 mod identifier_match;
+/// Parse a numeral in the chome field of an address reference dataset.
+pub fn address_chome_number(text: &str) -> Option<String> {
+    field_match::address_number(text.strip_suffix("丁目")?.trim()).filter(|part| !part.is_empty())
+}
+
 pub use identifier_match::{is_valid_email_text, normalize_corporate_number_text};
 mod info;
 mod json;

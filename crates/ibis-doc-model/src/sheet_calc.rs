@@ -17,6 +17,7 @@ pub struct BookView<'a> {
     sheets: Vec<BookSheet<'a>>,
     /// How many of `sheets` are the book's own.
     real_sheets: usize,
+    reconciliation: Option<std::sync::Arc<crate::reconcile_datasets::ReconcileDatasets>>,
     names: &'a [DefinedName],
     date1904: bool,
     compatibility_version: u32,
@@ -86,7 +87,13 @@ impl<'a> BookView<'a> {
         };
         let compatibility_version = presentation.workbook.as_deref().and_then(|w| w.compatibility_version).unwrap_or(1);
         let calc_index = presentation.workbook.as_deref().map(|wb| wb.calc_index.clone());
-        Self { sheets, real_sheets, names, date1904, compatibility_version, iterate, max_iterations, max_change, calc_index }
+        Self { sheets, real_sheets, reconciliation: crate::reconcile_datasets::current(), names, date1904, compatibility_version, iterate, max_iterations, max_change, calc_index }
+    }
+
+    /// Supply reference datasets for this calculation view.
+    pub fn with_reconcile_datasets(mut self, datasets: std::sync::Arc<crate::reconcile_datasets::ReconcileDatasets>) -> Self {
+        self.reconciliation = Some(datasets);
+        self
     }
 
     /// The index of the sheet on `slide`.
@@ -221,6 +228,10 @@ impl BookView<'_> {
 }
 
 impl Book for BookView<'_> {
+    fn reconcile_address(&self, address: &str) -> Option<ibis_calc::eval::ReconciledAddress> {
+        self.reconciliation.as_ref()?.resolve_address(address)
+    }
+
     fn name_variant_cluster(&self, character: char) -> Option<u32> {
         crate::variant_clusters::embedded()?.cluster_index(character)
     }

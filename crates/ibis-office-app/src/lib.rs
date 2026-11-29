@@ -1888,6 +1888,15 @@ mod web {
         APPLICATION.with(|app| app.borrow().as_ref().map(|handle| handle.update(f)))
     }
 
+    /// Register the cached ABR dataset before opening the first workbook.
+    #[wasm_bindgen]
+    pub fn set_abr_town_dataset(gzip: Vec<u8>, snapshot: String) -> Result<(), JsValue> {
+        let mut datasets = ibis_doc_model::reconcile_datasets::ReconcileDatasets::default();
+        datasets.register_abr_town_v1(gzip, snapshot).map_err(JsValue::from_str)?;
+        ibis_doc_model::reconcile_datasets::set_current(Some(Arc::new(datasets)));
+        Ok(())
+    }
+
     /// Configure the Web start view items and right-hand panel from JSON.
     /// If the editor window is already open, triggers a re-render so updated
     /// items appear immediately.

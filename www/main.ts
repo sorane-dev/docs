@@ -8,6 +8,7 @@ import init, {
   set_embed_options,
   set_font_prompt,
   set_start_view_config,
+  set_abr_town_dataset,
   set_host_mode,
   host_load,
   host_set_read_only,
@@ -20,6 +21,7 @@ import init, {
   hydrate_web_vault_file,
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
+import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
 import { APP_VERSION } from './build-info.js';
 import { loadChunkedWasm, readManifest, type ChunkedEnv, type Manifest } from './chunked-fetch.js';
 import { SubsetLoader, subsetsOf, type BlockStore } from './subset-fetch.js';
@@ -1265,6 +1267,20 @@ if (!('gpu' in navigator)) {
         pendingVaultContents.push({ relPath, content });
       }
     };
+    if (topLevel && !hostLoader) {
+      try {
+        const registered = await readAbrRegistration();
+        if (registered) {
+          const manifest = abrRegistrationManifest(registered);
+          if (manifest.dataset === 'abr-town' && manifest.format_version === 1 &&
+              manifest.asset?.compression === 'gzip' && manifest.asset.bytes <= 16 * 1024 * 1024) {
+            set_abr_town_dataset(new Uint8Array(await registered.arrayBuffer()), manifest.snapshot_date);
+          }
+        }
+      } catch (error) {
+        console.warn('Could not load the registered ABR dataset', error);
+      }
+    }
     await run(base, file?.name, file?.bytes);
     installLocalFileDrop();
     status?.remove();
