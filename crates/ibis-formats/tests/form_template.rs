@@ -96,10 +96,15 @@ fn rejects_a_flat_key_that_duplicates_a_nested_value() {
 }
 
 #[test]
-fn yaml_matches_json_and_limits_visible_graphemes_in_both_outputs() {
+fn yaml_matches_json_and_refuses_over_the_visible_grapheme_limit_in_both_outputs() {
     let (mut definition, mut data) = inputs();
     definition["fields"]["pupil.name"] = json!({"type": "text", "maxChars": 2});
     data["data"]["pupil.name"] = json!("か\u{3099}嵜\u{e0100}余分");
+    // Over the limit: both outputs refuse the record instead of cutting it.
+    assert!(form_template::fill(TEMPLATE, &definition, &data).is_err());
+    assert!(form_template::fill_html("<p>{{pupil.name}}</p>", &definition, &data).is_err());
+    // Two visible characters (each with a combining mark or a variation selector) are within maxChars 2 and are written whole.
+    data["data"]["pupil.name"] = json!("か\u{3099}嵜\u{e0100}");
     let result = form_template::fill(TEMPLATE, &definition, &data).unwrap();
     let flow = read_docx(&result).unwrap().flow.unwrap();
     assert_eq!(
@@ -110,7 +115,6 @@ fn yaml_matches_json_and_limits_visible_graphemes_in_both_outputs() {
         form_template::fill_html("<p>{{pupil.name}}</p>", &definition, &data).unwrap(),
         "<p>か\u{3099}嵜\u{e0100}</p>"
     );
-    assert_eq!(data["data"]["pupil.name"], "か\u{3099}嵜\u{e0100}余分");
 
     let yaml = include_str!("../../../test/fixtures/docx-form/full-school-record/record-b.yaml");
     let json = include_str!("../../../test/fixtures/docx-form/full-school-record/record-b.json");
@@ -139,31 +143,34 @@ fn preflight_reports_limits_for_used_fields_without_exposing_values() {
     definition["fields"]["nextSchool"] = json!({"type": "text", "maxChars": 2});
     data["data"]["pupil.name"] = json!("嵜\u{e0100}か\u{3099}余分");
     data["data"]["nextSchool"] = json!("山中学校");
-    let (html, diagnostics) = form_template::fill_html_with_diagnostics(
-        "<p>{{pupil.name}}</p><p>{{pupil.name}}</p>",
-        &definition,
-        &data,
-    )
-    .unwrap();
+    let layout = "<p>{{pupil.name}}</p><p>{{pupil.name}}</p>";
+    // A variation selector and a combining mark belong to the character before them: the name is 4 characters, not 6.
     assert_eq!(
-        html,
-        "<p>嵜\u{e0100}か\u{3099}</p><p>嵜\u{e0100}か\u{3099}</p>"
-    );
-    assert_eq!(
-        diagnostics,
-        [form_template::Truncation {
+        form_template::html_too_long_fields(layout, &definition, &data).unwrap(),
+        [form_template::TooLong {
             field_id: "pupil.name".into(),
-            actual_chars: 4,
+            chars: 4,
             max_chars: 2,
         }]
     );
-    let (_, diagnostics) =
-        form_template::fill_with_diagnostics(TEMPLATE, &definition, &data).unwrap();
-    assert_eq!(diagnostics.len(), 2);
+    let error = form_template::fill_html(layout, &definition, &data).unwrap_err().to_string();
+    assert!(error.contains("pupil.name (4 characters, maxChars 2)"), "{error}");
+    assert!(!error.contains("嵜"), "the error does not show the value: {error}");
+    assert_eq!(form_template::too_long_fields(&definition, &data).unwrap().len(), 2);
+    assert!(form_template::fill(TEMPLATE, &definition, &data).is_err());
+    // At the limit is allowed, and line breaks are not counted.
+    data["data"]["pupil.name"] = json!("嵜\u{e0100}\nか\u{3099}");
+    data["data"]["nextSchool"] = json!("山中");
+    assert!(form_template::too_long_fields(&definition, &data).unwrap().is_empty());
+    assert_eq!(
+        form_template::fill_html(layout, &definition, &data).unwrap(),
+        "<p>嵜\u{e0100}\nか\u{3099}</p><p>嵜\u{e0100}\nか\u{3099}</p>"
+    );
+    assert!(form_template::fill(TEMPLATE, &definition, &data).is_ok());
 }
 
 #[test]
-fn municipal_notice_fixture_reports_only_the_overlong_note() {
+fn municipal_notice_fixture_refuses_only_the_overlong_note() {
     const LAYOUT: &str =
         include_str!("../../../test/fixtures/docx-form/enrollment-notice/layout.html");
     let definition = form_template::parse_input(
@@ -176,13 +183,16 @@ fn municipal_notice_fixture_reports_only_the_overlong_note() {
         true,
     )
     .unwrap();
-    let (html, diagnostics) =
-        form_template::fill_html_with_diagnostics(LAYOUT, &definition, &data).unwrap();
+    let too_long = form_template::html_too_long_fields(LAYOUT, &definition, &data).unwrap();
+    assert_eq!(too_long.len(), 1);
+    assert_eq!(too_long[0].field_id, "notice.note");
+    assert_eq!(too_long[0].max_chars, 40);
+    assert!(form_template::fill_html(LAYOUT, &definition, &data).is_err());
+    let mut data = data;
+    data["data"]["notice"]["note"] = json!("入学説明会の日程は、後日学校からお知らせします。");
+    let html = form_template::fill_html(LAYOUT, &definition, &data).unwrap();
     assert!(html.contains("架空市立みずき中学校"));
-    assert_eq!(diagnostics.len(), 1);
-    assert_eq!(diagnostics[0].field_id, "notice.note");
-    assert_eq!(diagnostics[0].max_chars, 40);
-    assert!(!html.contains("後日学校からお知らせします。"));
+    assert!(html.contains("後日学校からお知らせします。"));
 }
 
 #[test]
@@ -216,7 +226,7 @@ fn tagged_fields_map_to_their_first_body_occurrence() {
 }
 
 #[test]
-fn saved_template_snapshot_reports_the_warning_at_the_sixth_grade_remarks() {
+fn saved_template_snapshot_refuses_the_overlong_sixth_grade_remarks() {
     const DOCX: &[u8] =
         include_bytes!("../../../test/fixtures/docx-form/full-school-record/template.docx");
     let opened = ibis_formats::open(DOCX).unwrap();
@@ -236,16 +246,17 @@ fn saved_template_snapshot_reports_the_warning_at_the_sixth_grade_remarks() {
     )
     .unwrap();
     data["data"]["grades"]["6"]["remarks"] = json!("図書委員会の活動を振り返った。".repeat(15));
-    let (_, warnings) =
-        form_template::fill_with_diagnostics(&template, &definition, &data).unwrap();
+    let warnings = form_template::too_long_fields(&definition, &data).unwrap();
     assert_eq!(
         warnings,
-        [form_template::Truncation {
+        [form_template::TooLong {
             field_id: "grades.6.remarks".into(),
-            actual_chars: 225,
+            chars: 225,
             max_chars: 160,
         }]
     );
+    let error = form_template::fill(&template, &definition, &data).unwrap_err().to_string();
+    assert!(error.contains("grades.6.remarks (225 characters, maxChars 160)"), "{error}");
     let flow = opened.presentation.flow.unwrap();
     let target = form_template::field_positions(&flow)[&warnings[0].field_id];
     let paragraph = ibis_doc_model::flow_command::paragraph(&flow, target.para).unwrap();
@@ -299,16 +310,15 @@ fn detailed_school_record_round_trips_through_markdown() {
     let record = form_template::parse_input(
         include_str!("../../../test/fixtures/docx-form/full-school-record/record-b.yaml"), true,
     ).unwrap();
-    let (expected, expected_warnings) = form_template::fill_with_diagnostics(original, &definition, &record).unwrap();
+    let expected = form_template::fill(original, &definition, &record).unwrap();
     let fill = |template: &str, definition: &Value| {
-        form_template::fill_markdown_with_diagnostics(template.as_bytes(), definition, &record)
+        form_template::fill_markdown(template.as_bytes(), definition, &record)
     };
     assert!(fill(&markdown, &definition).is_err());
     definition["markdownTemplateSha256"] =
         json!(format!("{:x}", Sha256::digest(markdown.as_bytes())));
     assert!(fill(&format!("{markdown}\n"), &definition).is_err());
-    let (actual, actual_warnings) = fill(&markdown, &definition).unwrap();
-    assert_eq!(actual_warnings, expected_warnings);
+    let actual = fill(&markdown, &definition).unwrap();
     let expected = read_docx(&expected).unwrap().flow.unwrap();
     let actual = read_docx(&actual).unwrap().flow.unwrap();
     let table_text = |flow: &ibis_doc_model::FlowDocument| {

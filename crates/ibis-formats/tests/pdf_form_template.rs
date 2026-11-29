@@ -173,10 +173,7 @@ fn cli_fills_each_widget_with_a_validated_appearance() {
         std::fs::write(&font, FONT).unwrap();
         "Academy"
     };
-    let expected = format!("{sample}\nA123456")
-        .chars()
-        .take(8)
-        .collect::<String>();
+    // A value over maxChars is refused, not cut: the check names the field and no file is written.
     std::fs::write(&record, format!("form:\n  id: school\n  version: 1\ndata:\n  student:\n    name: \"{sample}\\nA123456\"\n")).unwrap();
 
     let run = |mode, output: Option<&Path>| {
@@ -191,13 +188,26 @@ fn cli_fills_each_widget_with_a_validated_appearance() {
         command.output().unwrap()
     };
     let result = run("check-pdf", None);
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["tooLong"][0]["fieldId"], "student.name");
+    assert_eq!(report["tooLong"][0]["maxChars"], 8);
+    let refused = directory.path().join("refused.pdf");
+    let result = run("fill-pdf", Some(&refused));
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("longer than maxChars"));
+    assert!(!refused.exists());
+
+    let expected = format!("{sample}\n");
+    std::fs::write(&record, format!("form:\n  id: school\n  version: 1\ndata:\n  student:\n    name: \"{sample}\\n\"\n")).unwrap();
+    let result = run("check-pdf", None);
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(report["truncations"][0]["fieldId"], "student.name");
+    assert_eq!(report["tooLong"], json!([]));
 
     let result = run("fill-pdf", Some(&output));
     assert!(

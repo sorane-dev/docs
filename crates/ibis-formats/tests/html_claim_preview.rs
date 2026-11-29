@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-use ibis_formats::form_template::{fill_html_with_diagnostics, preview_html_claims};
+use ibis_formats::form_template::{fill_html, html_too_long_fields, preview_html_claims};
 use serde_json::json;
 
 #[test]
@@ -30,12 +30,18 @@ fn previews_printed_claims_with_original_types() {
         "claims": {"training": "course.title", "completion_date": "completed", "number": "serial", "hours": "hours"}
     });
     let layout = "<p>{{course.title}} {{completed}} {{serial}} {{hours}} {{note}}</p>";
+    // A printed field over its maxChars (note: 3 characters, limit 2) refuses the preview and the fill; nothing is cut.
+    let too_long = html_too_long_fields(layout, &definition, &record).unwrap();
+    assert_eq!(too_long.len(), 1);
+    assert_eq!((too_long[0].field_id.as_str(), too_long[0].chars, too_long[0].max_chars), ("note", 3, 2));
+    assert!(fill_html(layout, &definition, &record).unwrap_err().to_string().contains("note (3 characters, maxChars 2)"));
+    assert!(preview_html_claims(layout, &definition, &record, &mapping).is_err());
+    record["data"]["note"] = json!("備考");
     let preview = preview_html_claims(layout, &definition, &record, &mapping).unwrap();
-    let (html, diagnostics) = fill_html_with_diagnostics(layout, &definition, &record).unwrap();
+    let html = fill_html(layout, &definition, &record).unwrap();
     assert_eq!(html, "<p>安全研修 令和8年4月1日 00123 3 備考</p>");
     assert_eq!(preview["html"], html);
-    assert_eq!(diagnostics[0].field_id, "note");
-    assert_eq!(preview["truncations"][0]["fieldId"], "note");
+    assert!(preview.get("truncations").is_none());
     assert_eq!(
         preview["claims"],
         json!({"training": "安全研修", "completion_date": "2026-04-01", "number": "00123", "hours": 3})
@@ -85,7 +91,7 @@ fn previews_printed_claims_with_original_types() {
         assert!(output.status.success(), "{output:?}");
         let page = std::fs::read_to_string(dir.path().join("review.html")).unwrap();
         assert!(page.contains("sandbox srcdoc=\"&lt;p&gt;安全研修 令和8年4月1日 00123"));
-        assert!(page.contains("note</code>（3文字、上限2文字）"));
+        assert!(!page.contains("<aside>"));
         let encoded = page
             .split_once("data:application/json;base64,")
             .unwrap()

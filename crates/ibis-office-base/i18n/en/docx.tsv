@@ -2403,8 +2403,9 @@ docx.student-record.form-preflight	Form character limits
 docx.student-record.form-definition	Choose form definition…
 docx.student-record.form-data	Choose record data…
 docx.student-record.form-check	Check character limits
-docx.student-record.form-warning	{field}  {actual} → {max} characters
-docx.student-record.form-clear	No fields will be truncated.
+docx.student-record.form-warning	{field}  {actual} characters (limit {max})
+docx.student-record.form-clear	Every field is within its character limit.
+docx.student-record.form-refused	Some fields are over their character limit, so this record cannot be written. Select a field to check the record or the limit.
 docx.student-record.form-stale	The document has changed. Run the check again.
 docx.student-record.form-read-error	Could not read the selected file.
 docx.student-record.form-parse-error	Check the format of the form definition or record data.

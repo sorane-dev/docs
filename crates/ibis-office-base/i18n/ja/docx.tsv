@@ -2394,8 +2394,9 @@ docx.student-record.form-preflight	フォームの字数チェック
 docx.student-record.form-definition	フォーム定義を選択…
 docx.student-record.form-data	個別データを選択…
 docx.student-record.form-check	字数を確認
-docx.student-record.form-warning	{field}　{actual}字 → {max}字
-docx.student-record.form-clear	切り詰められる欄はありません。
+docx.student-record.form-warning	{field}　{actual}字（上限 {max}字）
+docx.student-record.form-clear	すべての欄が字数の上限内です。
+docx.student-record.form-refused	字数の上限を超える欄があるため、このデータでは出力できません。欄を選んで、個別データか上限を確認してください。
 docx.student-record.form-stale	文書が変更されました。もう一度検査してください。
 docx.student-record.form-read-error	選択したファイルを読み込めませんでした。
 docx.student-record.form-parse-error	フォーム定義または個別データの形式を確認してください。
