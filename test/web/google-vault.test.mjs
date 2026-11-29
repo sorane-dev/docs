@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dispatchGoogleVault } from '../../worker/google-vault.js';
+import { createGoogleVaultClient } from '../../www/sorane-google-vault.js';
 import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
 
 function extractCookiesFromSetCookie(headers) {
@@ -218,3 +219,36 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   );
   assert.equal(badModelRes.status, 400);
 });
+
+test('createGoogleVaultClient integrates with /api/google/* endpoints cleanly', async () => {
+  const client = createGoogleVaultClient(async (path, init) => {
+    if (path === '/api/google/auth/session') {
+      return new Response(JSON.stringify({ authenticated: true, email: 'u@example.lg.jp', vault_folder_id: 'f1' }), { status: 200 });
+    }
+    if (path === '/api/google/drive/files?folder_id=f1') {
+      return new Response(JSON.stringify({ files: [{ id: 'd1', name: 'note.md' }] }), { status: 200 });
+    }
+    if (path === '/api/google/drive/file?id=d1') {
+      return new Response('# Hello Drive Vault', { status: 200 });
+    }
+    if (path === '/api/google/gemini/generate') {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      assert.equal(body.model, 'gemini-2.5-flash');
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  });
+
+  assert.equal(
+    client.buildLoginUrl({ includeGemini: true, hostedDomain: 'example.lg.jp' }),
+    '/api/google/auth/login?include_gemini=1&hd=example.lg.jp',
+  );
+  const sess = await client.getSession();
+  assert.equal(sess.email, 'u@example.lg.jp');
+  const list = await client.listFiles('f1');
+  assert.equal(list.files[0].name, 'note.md');
+  assert.equal(await client.readFileText('d1'), '# Hello Drive Vault');
+  const gem = await client.generateWithGemini('テスト');
+  assert.equal(gem.ok, true);
+});
+
