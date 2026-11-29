@@ -547,7 +547,7 @@ use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
 use crate::binary_panel::{diff_files_for_panel, inspect_file_for_panel};
 use crate::outline::{OutlineTarget, extract_outline};
-use crate::proofread::extract_proofread_items;
+use crate::proofread::{apply_proofread_suggestion, extract_proofread_items};
 use ibis_formats::binary_inspect::{ByteKind, TextEncodingView};
 use crate::quick_switcher::QuickSwitcherState;
 use crate::session::{
@@ -4037,12 +4037,69 @@ impl SoraneWorkspace {
                         );
                     }
                     Some(items) => {
+                        let fixable_count = items.iter().filter(|i| i.suggestion.is_some()).count();
+                        let fixable_items: Vec<_> = items
+                            .iter()
+                            .filter(|i| i.suggestion.is_some())
+                            .cloned()
+                            .collect();
+                        let ed_for_all = active_editor.clone();
+                        content = content.child(
+                            h_flex()
+                                .justify_between()
+                                .items_center()
+                                .pb(px(4.))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("{} 件の指摘", items.len())),
+                                )
+                                .when(fixable_count > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .id("ws-proofread-apply-all")
+                                            .cursor_pointer()
+                                            .rounded(px(4.))
+                                            .px(px(6.))
+                                            .py(px(2.))
+                                            .bg(theme.primary)
+                                            .text_size(px(10.))
+                                            .text_color(theme.primary_foreground)
+                                            .child(format!("すべて修正 ({fixable_count})"))
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                if let Some(editor) = &ed_for_all {
+                                                    let items_to_apply = fixable_items.clone();
+                                                    editor.update(cx, |ed, cx| {
+                                                        for item in &items_to_apply {
+                                                            if let Some(cmd) =
+                                                                apply_proofread_suggestion(
+                                                                    ed.presentation(),
+                                                                    item,
+                                                                )
+                                                            {
+                                                                ed.execute(vec![cmd], cx);
+                                                            }
+                                                        }
+                                                    });
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                }),
+                        );
+
                         for (idx, item) in items.into_iter().enumerate() {
                             let target = item.target.clone();
                             let title = match &item.suggestion {
                                 Some(s) => format!("{} → {}", item.matched, s),
                                 None => item.matched.clone(),
                             };
+                            let has_fix = item.suggestion.is_some();
+                            let item_for_fix = item.clone();
+                            let ed_for_item = active_editor.clone();
                             content = content.child(
                                 v_flex()
                                     .id(SharedString::from(format!("ws-proofread:{idx}")))
@@ -4071,7 +4128,45 @@ impl SoraneWorkspace {
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .truncate()
                                                     .child(title),
-                                            ),
+                                            )
+                                            .when(has_fix, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id(SharedString::from(format!(
+                                                            "ws-proofread-fix:{idx}"
+                                                        )))
+                                                        .cursor_pointer()
+                                                        .rounded(px(4.))
+                                                        .px(px(5.))
+                                                        .py(px(1.))
+                                                        .bg(theme.primary.opacity(0.15))
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme.primary)
+                                                        .hover(|h| h.bg(theme.primary.opacity(0.28)))
+                                                        .child("修正")
+                                                        .on_click(cx.listener(
+                                                            move |_, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                if let Some(editor) = &ed_for_item {
+                                                                    let item_clone =
+                                                                        item_for_fix.clone();
+                                                                    editor.update(cx, |ed, cx| {
+                                                                        if let Some(cmd) =
+                                                                            apply_proofread_suggestion(
+                                                                                ed.presentation(),
+                                                                                &item_clone,
+                                                                            )
+                                                                        {
+                                                                            ed.execute(vec![cmd], cx);
+                                                                        }
+                                                                    });
+                                                                    cx.notify();
+                                                                }
+                                                            },
+                                                        )),
+                                                )
+                                            }),
                                     )
                                     .child(
                                         div()
