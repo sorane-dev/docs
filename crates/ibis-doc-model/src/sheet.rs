@@ -2264,7 +2264,7 @@ impl Sheet {
                 xs[idx]
             } else {
                 let last = xs.last().copied().unwrap_or(0);
-                last + (idx - xs.len().saturating_sub(1)) as i64 * self.default_column
+                last.saturating_add(((idx - xs.len().saturating_sub(1)) as i64).saturating_mul(self.default_column))
             }
         };
         let y_at = |idx: usize| -> Emu {
@@ -2272,14 +2272,14 @@ impl Sheet {
                 ys[idx]
             } else {
                 let last = ys.last().copied().unwrap_or(0);
-                last + (idx - ys.len().saturating_sub(1)) as i64 * self.default_row
+                last.saturating_add(((idx - ys.len().saturating_sub(1)) as i64).saturating_mul(self.default_row))
             }
         };
         let x0 = x_at(col);
         let x1 = x_at(col + 1);
         let y0 = y_at(r);
         let y1 = y_at(r + 1);
-        crate::geometry::EmuRect::new(x0, y0, (x1 - x0).max(1), (y1 - y0).max(1))
+        crate::geometry::EmuRect::new(x0, y0, x1.saturating_sub(x0).max(1), y1.saturating_sub(y0).max(1))
     }
 
     /// The picture in cell `(column, row)`, if any.
@@ -2290,10 +2290,11 @@ impl Sheet {
 
 fn offsets(sizes: &[Emu]) -> Vec<Emu> {
     let mut out = Vec::with_capacity(sizes.len() + 1);
-    let mut at = 0;
+    let mut at: Emu = 0;
     out.push(0);
     for size in sizes {
-        at += size;
+        // Saturating: a reader's huge row or column (a corrupt file) does not overflow the edges.
+        at = at.saturating_add(*size);
         out.push(at);
     }
     out

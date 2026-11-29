@@ -214,8 +214,9 @@ fn run_format(rpr: Node, theme: &Theme) -> RunFormat {
         f.lang_east_asia = wattr(l, "eastAsia").map(str::to_string);
         f.lang_bidi = wattr(l, "bidi").map(str::to_string);
     }
-    f.size = wval(rpr, "sz").and_then(|v| v.parse::<u32>().ok()).map(|sz| sz * 50);
-    f.cs_size = wval(rpr, "szCs").and_then(|v| v.parse::<u32>().ok()).map(|sz| sz * 50);
+    // Word keeps sizes up to 1638 pt (`w:sz` 3276 half-points); a larger one is read as that, not multiplied past u32.
+    f.size = wval(rpr, "sz").and_then(|v| v.parse::<u32>().ok()).map(|sz| sz.min(3276) * 50);
+    f.cs_size = wval(rpr, "szCs").and_then(|v| v.parse::<u32>().ok()).map(|sz| sz.min(3276) * 50);
     f.bold = toggle(rpr, "b");
     f.italic = toggle(rpr, "i");
     if let Some(u) = child(rpr, "u") {
@@ -1267,7 +1268,7 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
                     // Its size is its runs' (`w:rPr/w:sz` inside the `m:r`), the paragraph's when they say none.
                     let mut format = RunFormat::default();
                     if let Some(sz) = node.descendants().filter(|d| d.is_element() && d.tag_name().name() == "rPr").find_map(|r| wval(r, "sz")).and_then(|v| v.parse::<u32>().ok()) {
-                        format.size = Some(sz * 50);
+                        format.size = Some(sz.min(3276) * 50);
                     }
                     let style = self.styles.run_format(base, None, &format).style();
                     let math = crate::math_xml::read_math(node);
