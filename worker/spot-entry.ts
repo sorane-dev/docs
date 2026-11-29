@@ -7,6 +7,14 @@ import {
   type SpotRelayStore,
   type SpotRelayStoredItem,
 } from './spot-relay';
+import {
+  dispatchDeliveryRelay,
+  type AccountBindingRecord,
+  type DeliveryEnvelopeInput,
+  type DeliveryRelayStore,
+  type DeliveryStoredEnvelope,
+} from './delivery-relay';
+import type { EndpointManifest } from '../www/spot/delivery-verify';
 
 interface SpotEntryEnv extends SpotRelayEnv {
   ASSETS: Fetcher;
@@ -31,6 +39,27 @@ export class SpotTenantRelay extends DurableObject {
         read_token_hash TEXT NOT NULL,
         created_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS delivery_manifests (
+        key_hash TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        manifest_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery_accounts (
+        subject TEXT PRIMARY KEY,
+        record_json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery_challenges (
+        nonce TEXT PRIMARY KEY,
+        recipient_bucket TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery_envelopes (
+        envelope_id TEXT PRIMARY KEY,
+        recipient_bucket TEXT NOT NULL,
+        envelope TEXT NOT NULL,
+        received_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_delivery_envelopes_received_at ON delivery_envelopes(received_at);
     `);
     this.initialized = true;
   }
@@ -109,6 +138,143 @@ export class SpotTenantRelay extends DurableObject {
       received_at: Number(row.received_at),
     }));
   }
+
+  // --- Distributed Document Delivery v2 DO SQLite methods ---
+
+  async putDeliveryManifest(keyHash: string, manifest: EndpointManifest): Promise<'stored' | 'stale_seq'> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT seq FROM delivery_manifests WHERE key_hash = ?1 LIMIT 1', keyHash)
+      .toArray();
+    if (rows.length > 0 && manifest.seq <= Number(rows[0].seq)) {
+      return 'stale_seq';
+    }
+    this.ctx.storage.sql.exec(
+      `INSERT INTO delivery_manifests (key_hash, seq, manifest_json) VALUES (?1, ?2, ?3)
+       ON CONFLICT(key_hash) DO UPDATE SET seq = excluded.seq, manifest_json = excluded.manifest_json`,
+      keyHash,
+      manifest.seq,
+      JSON.stringify(manifest),
+    );
+    return 'stored';
+  }
+
+  async getDeliveryManifest(keyHash: string): Promise<EndpointManifest | null> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT manifest_json FROM delivery_manifests WHERE key_hash = ?1 LIMIT 1', keyHash)
+      .toArray();
+    if (rows.length === 0) return null;
+    return JSON.parse(String(rows[0].manifest_json)) as EndpointManifest;
+  }
+
+  async bindDeliveryAccount(record: AccountBindingRecord): Promise<void> {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO delivery_accounts (subject, record_json) VALUES (?1, ?2)
+       ON CONFLICT(subject) DO UPDATE SET record_json = excluded.record_json`,
+      record.subject,
+      JSON.stringify(record),
+    );
+  }
+
+  async getDeliveryAccountBinding(subject: string): Promise<AccountBindingRecord | null> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT record_json FROM delivery_accounts WHERE subject = ?1 LIMIT 1', subject)
+      .toArray();
+    if (rows.length === 0) return null;
+    return JSON.parse(String(rows[0].record_json)) as AccountBindingRecord;
+  }
+
+  async putDeliveryChallenge(nonce: string, recipientBucket: string, expiresAt: number): Promise<void> {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO delivery_challenges (nonce, recipient_bucket, expires_at) VALUES (?1, ?2, ?3)
+       ON CONFLICT(nonce) DO UPDATE SET recipient_bucket = excluded.recipient_bucket, expires_at = excluded.expires_at`,
+      nonce,
+      recipientBucket,
+      expiresAt,
+    );
+  }
+
+  async consumeDeliveryChallenge(nonce: string, recipientBucket: string, now: number): Promise<boolean> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec('SELECT recipient_bucket, expires_at FROM delivery_challenges WHERE nonce = ?1 LIMIT 1', nonce)
+      .toArray();
+    if (rows.length === 0) return false;
+    this.ctx.storage.sql.exec('DELETE FROM delivery_challenges WHERE nonce = ?1', nonce);
+    return String(rows[0].recipient_bucket) === recipientBucket && Number(rows[0].expires_at) > now;
+  }
+
+  async putDeliveryEnvelopes(
+    recipientBucket: string,
+    items: DeliveryEnvelopeInput[],
+    now: number,
+  ): Promise<{ accepted: string[]; duplicates: string[] }> {
+    this.ensureSchema();
+    const accepted: string[] = [];
+    const duplicates: string[] = [];
+    for (const item of items) {
+      const existing = this.ctx.storage.sql
+        .exec('SELECT 1 FROM delivery_envelopes WHERE envelope_id = ?1 LIMIT 1', item.envelope_id)
+        .toArray();
+      if (existing.length > 0) {
+        duplicates.push(item.envelope_id);
+        continue;
+      }
+      this.ctx.storage.sql.exec(
+        'INSERT INTO delivery_envelopes (envelope_id, recipient_bucket, envelope, received_at) VALUES (?1, ?2, ?3, ?4)',
+        item.envelope_id,
+        recipientBucket,
+        item.envelope,
+        now,
+      );
+      accepted.push(item.envelope_id);
+    }
+    return { accepted, duplicates };
+  }
+
+  async listDeliveryInbox(recipientBucket: string, since: number): Promise<DeliveryStoredEnvelope[]> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec(
+        'SELECT envelope_id, recipient_bucket, envelope, received_at FROM delivery_envelopes WHERE recipient_bucket = ?1 AND received_at >= ?2 ORDER BY received_at ASC',
+        recipientBucket,
+        since,
+      )
+      .toArray();
+    return rows.map((row) => ({
+      envelope_id: String(row.envelope_id),
+      recipient_bucket: String(row.recipient_bucket),
+      envelope: String(row.envelope),
+      received_at: Number(row.received_at),
+    }));
+  }
+
+  async ackDeliveryEnvelopes(recipientBucket: string, envelopeIds: string[]): Promise<number> {
+    this.ensureSchema();
+    let removed = 0;
+    for (const id of envelopeIds) {
+      const existing = this.ctx.storage.sql
+        .exec(
+          'SELECT 1 FROM delivery_envelopes WHERE envelope_id = ?1 AND recipient_bucket = ?2 LIMIT 1',
+          id,
+          recipientBucket,
+        )
+        .toArray();
+      if (existing.length > 0) {
+        this.ctx.storage.sql.exec(
+          'DELETE FROM delivery_envelopes WHERE envelope_id = ?1 AND recipient_bucket = ?2',
+          id,
+          recipientBucket,
+        );
+        removed++;
+      }
+    }
+    return removed;
+  }
 }
 
 function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
@@ -132,11 +298,50 @@ function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>):
   };
 }
 
+function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
+  const bucketStub = (keyHash: string) => namespace.get(namespace.idFromName(`delivery:${keyHash}`));
+  const accountStub = (subject: string) => namespace.get(namespace.idFromName(`account:${subject}`));
+  return {
+    putManifest(keyHash, manifest) {
+      return bucketStub(keyHash).putDeliveryManifest(keyHash, manifest);
+    },
+    getManifest(keyHash) {
+      return bucketStub(keyHash).getDeliveryManifest(keyHash);
+    },
+    bindAccount(record) {
+      return accountStub(record.subject).bindDeliveryAccount(record);
+    },
+    getAccountBinding(subject) {
+      return accountStub(subject).getDeliveryAccountBinding(subject);
+    },
+    putChallenge(nonce, recipientBucket, expiresAt) {
+      return bucketStub(recipientBucket).putDeliveryChallenge(nonce, recipientBucket, expiresAt);
+    },
+    consumeChallenge(nonce, recipientBucket, now) {
+      return bucketStub(recipientBucket).consumeDeliveryChallenge(nonce, recipientBucket, now);
+    },
+    putEnvelopes(recipientBucket, items, now) {
+      return bucketStub(recipientBucket).putDeliveryEnvelopes(recipientBucket, items, now);
+    },
+    listInbox(recipientBucket, since) {
+      return bucketStub(recipientBucket).listDeliveryInbox(recipientBucket, since);
+    },
+    ackEnvelopes(recipientBucket, envelopeIds) {
+      return bucketStub(recipientBucket).ackDeliveryEnvelopes(recipientBucket, envelopeIds);
+    },
+  };
+}
+
 export default {
   async fetch(request: Request, env: SpotEntryEnv): Promise<Response> {
-    const store = env.SPOT_RELAY_DO ? createDurableStore(env.SPOT_RELAY_DO) : undefined;
-    const relayResponse = await dispatchSpotRelay(request, env, store);
+    const spotStore = env.SPOT_RELAY_DO ? createDurableStore(env.SPOT_RELAY_DO) : undefined;
+    const relayResponse = await dispatchSpotRelay(request, env, spotStore);
     if (relayResponse) return relayResponse;
+
+    const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore);
+    if (deliveryResponse) return deliveryResponse;
+
     return env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler<SpotEntryEnv>;

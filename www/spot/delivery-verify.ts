@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Runtime-neutral verification module for Distributed Document Delivery v2.
+// Compatible with both Browser DOM and Cloudflare Workers TypeScript environments.
+
+export interface P256PublicJwk {
+  kty: 'EC';
+  crv: 'P-256';
+  x: string;
+  y: string;
+  kid?: string;
+}
+
+export interface RelayEndpoint {
+  priority: number;
+  url: string;
+  provider: 'cloudflare' | 'firebase' | 'github-drop' | 'gitlab-drop' | 'govcloud' | 'custom';
+}
+
+export interface ManifestEncryptionKey {
+  id: string;
+  publicKeyJwk: P256PublicJwk;
+}
+
+export interface EndpointManifest {
+  schema: 'sorane.delivery.manifest.v2';
+  subject_did: string;
+  seq: number;
+  updated_at: number;
+  expires_at: number;
+  encryption_keys: ManifestEncryptionKey[];
+  relays: RelayEndpoint[];
+  proof: string;
+}
+
+type CborValue =
+  | number
+  | string
+  | Uint8Array
+  | CborValue[]
+  | Map<number | string, CborValue>;
+
+const COSE_SIGN1_TAG = 18;
+const ALG_ES256 = -7;
+
+function toBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+export function base64UrlEncodeBytes(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function base64UrlDecodeBytes(text: string): Uint8Array {
+  const padded = text.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((text.length + 3) % 4);
+  const binary = atob(padded);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function concat(chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((sum, c) => sum + c.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+function encodeHeader(major: number, len: number): Uint8Array {
+  const mt = major << 5;
+  if (len < 24) return new Uint8Array([mt | len]);
+  if (len <= 0xff) return new Uint8Array([mt | 24, len]);
+  if (len <= 0xffff) return new Uint8Array([mt | 25, len >> 8, len & 0xff]);
+  return new Uint8Array([
+    mt | 26,
+    (len >>> 24) & 0xff,
+    (len >>> 16) & 0xff,
+    (len >>> 8) & 0xff,
+    len & 0xff,
+  ]);
+}
+
+function encodeCbor(value: CborValue): Uint8Array {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value)) throw new Error('CBOR floats are not supported');
+    if (value >= 0) return encodeHeader(0, value);
+    return encodeHeader(1, -1 - value);
+  }
+  if (typeof value === 'string') {
+    const utf8 = new TextEncoder().encode(value);
+    return concat([encodeHeader(3, utf8.length), utf8]);
+  }
+  if (value instanceof Uint8Array) {
+    return concat([encodeHeader(2, value.length), value]);
+  }
+  if (Array.isArray(value)) {
+    return concat([encodeHeader(4, value.length), ...value.map((item) => encodeCbor(item))]);
+  }
+  if (value instanceof Map) {
+    const parts: Uint8Array[] = [encodeHeader(5, value.size)];
+    for (const [k, v] of value.entries()) {
+      parts.push(encodeCbor(k), encodeCbor(v));
+    }
+    return concat(parts);
+  }
+  throw new Error('Unsupported CBOR value');
+}
+
+function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: number; tag?: number } {
+  if (offset >= buf.length) throw new Error('Unexpected end of CBOR');
+  const first = buf[offset];
+  const major = first >> 5;
+  const ai = first & 0x1f;
+  let pos = offset + 1;
+  let arg = ai;
+  if (ai === 24) {
+    arg = buf[pos++];
+  } else if (ai === 25) {
+    arg = (buf[pos] << 8) | buf[pos + 1];
+    pos += 2;
+  } else if (ai === 26) {
+    arg = ((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0;
+    pos += 4;
+  } else if (ai >= 27) {
+    throw new Error(`Unsupported CBOR additional info: ${ai}`);
+  }
+
+  switch (major) {
+    case 0:
+      return { value: arg, next: pos };
+    case 1:
+      return { value: -1 - arg, next: pos };
+    case 2: {
+      const end = pos + arg;
+      if (end > buf.length) throw new Error('CBOR byte string out of bounds');
+      return { value: buf.slice(pos, end), next: end };
+    }
+    case 3: {
+      const end = pos + arg;
+      if (end > buf.length) throw new Error('CBOR text string out of bounds');
+      return { value: new TextDecoder().decode(buf.slice(pos, end)), next: end };
+    }
+    case 4: {
+      const arr: unknown[] = [];
+      for (let i = 0; i < arg; i++) {
+        const item = decodeCborAt(buf, pos);
+        arr.push(item.value);
+        pos = item.next;
+      }
+      return { value: arr, next: pos };
+    }
+    case 5: {
+      const map = new Map<number | string, unknown>();
+      for (let i = 0; i < arg; i++) {
+        const k = decodeCborAt(buf, pos);
+        const v = decodeCborAt(buf, k.next);
+        map.set(k.value as number | string, v.value);
+        pos = v.next;
+      }
+      return { value: map, next: pos };
+    }
+    case 6: {
+      const inner = decodeCborAt(buf, pos);
+      return { value: inner.value, next: inner.next, tag: arg };
+    }
+    default:
+      throw new Error(`Unsupported CBOR major type: ${major}`);
+  }
+}
+
+export function canonicalPublicP256Jwk(jwk: { kty?: string; crv?: string; x?: string; y?: string }): P256PublicJwk {
+  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
+    throw new Error('Invalid P-256 JWK');
+  }
+  return {
+    crv: 'P-256',
+    kty: 'EC',
+    x: jwk.x,
+    y: jwk.y,
+  };
+}
+
+export function didJwkFromPublicJwk(publicJwk: P256PublicJwk): string {
+  const canonical = canonicalPublicP256Jwk(publicJwk);
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical));
+  return `did:jwk:${base64UrlEncodeBytes(bytes)}`;
+}
+
+export function publicJwkFromDidJwk(did: string): P256PublicJwk {
+  if (!did.startsWith('did:jwk:')) {
+    throw new Error(`Unsupported DID method (expected did:jwk): ${did}`);
+  }
+  const encoded = did.slice('did:jwk:'.length).split('#')[0];
+  const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecodeBytes(encoded))) as P256PublicJwk;
+  return canonicalPublicP256Jwk(parsed);
+}
+
+export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', toBuffer(bytes)));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function keyHashFromDid(did: string): Promise<string> {
+  const canonical = canonicalPublicP256Jwk(publicJwkFromDidJwk(did));
+  return sha256HexBytes(new TextEncoder().encode(JSON.stringify(canonical)));
+}
+
+export async function verifyCoseSign1(
+  coseBytes: Uint8Array,
+  signingPublicJwk: P256PublicJwk,
+  externalAad: Uint8Array = new Uint8Array(0),
+): Promise<{
+  payload: Uint8Array;
+  kid: string | null;
+  unprotected: Map<number | string, unknown>;
+}> {
+  const decoded = decodeCborAt(coseBytes, 0);
+  if (decoded.tag !== COSE_SIGN1_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 4) {
+    throw new Error('Invalid COSE_Sign1 structure');
+  }
+  const [protectedBytes, unprotected, payloadBytes, signature] = decoded.value;
+  if (
+    !(protectedBytes instanceof Uint8Array)
+    || !(unprotected instanceof Map)
+    || !(payloadBytes instanceof Uint8Array)
+    || !(signature instanceof Uint8Array)
+  ) {
+    throw new Error('Malformed COSE_Sign1 fields');
+  }
+  const protectedMap = decodeCborAt(protectedBytes, 0).value;
+  if (!(protectedMap instanceof Map) || protectedMap.get(1) !== ALG_ES256) {
+    throw new Error('Unsupported COSE_Sign1 algorithm');
+  }
+  const rawKid = protectedMap.get(4);
+  const kid = rawKid instanceof Uint8Array ? new TextDecoder().decode(rawKid) : null;
+
+  const publicKey = await crypto.subtle.importKey(
+    'jwk',
+    canonicalPublicP256Jwk(signingPublicJwk),
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['verify'],
+  );
+  const toBeSigned = encodeCbor(['Signature1', protectedBytes, externalAad, payloadBytes]);
+  const ok = await crypto.subtle.verify(
+    { name: 'ECDSA', hash: 'SHA-256' },
+    publicKey,
+    toBuffer(signature),
+    toBuffer(toBeSigned),
+  );
+  if (!ok) {
+    throw new Error('COSE_Sign1 signature verification failed');
+  }
+  return { payload: payloadBytes, kid, unprotected };
+}
+
+export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, 'proof'>): Uint8Array {
+  const ordered = {
+    schema: manifest.schema,
+    subject_did: manifest.subject_did,
+    seq: manifest.seq,
+    updated_at: manifest.updated_at,
+    expires_at: manifest.expires_at,
+    encryption_keys: manifest.encryption_keys.map((k) => ({
+      id: k.id,
+      publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
+    })),
+    relays: manifest.relays.map((r) => ({
+      priority: r.priority,
+      url: r.url,
+      provider: r.provider,
+    })),
+  };
+  return new TextEncoder().encode(JSON.stringify(ordered));
+}
+
+export async function verifySignedManifest(
+  manifest: EndpointManifest,
+  now = Math.floor(Date.now() / 1000),
+): Promise<EndpointManifest> {
+  if (manifest.schema !== 'sorane.delivery.manifest.v2') {
+    throw new Error('Invalid manifest schema');
+  }
+  if (!Number.isInteger(manifest.seq) || manifest.seq < 1) {
+    throw new Error('Invalid manifest seq');
+  }
+  if (manifest.expires_at <= now) {
+    throw new Error('Manifest has expired');
+  }
+  if (!Array.isArray(manifest.encryption_keys) || manifest.encryption_keys.length === 0) {
+    throw new Error('Manifest has no encryption keys');
+  }
+  const rootPublicJwk = publicJwkFromDidJwk(manifest.subject_did);
+  const { proof, ...body } = manifest;
+  const verified = await verifyCoseSign1(base64UrlDecodeBytes(proof), rootPublicJwk);
+  const expectedBytes = canonicalManifestPayloadBytes(body);
+  if (
+    verified.payload.length !== expectedBytes.length
+    || verified.payload.some((b, i) => b !== expectedBytes[i])
+  ) {
+    throw new Error('Manifest payload mismatch');
+  }
+  return manifest;
+}

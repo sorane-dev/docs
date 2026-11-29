@@ -3,14 +3,14 @@
 // Uses only Web Standard APIs (Request/Response/crypto.subtle) so it runs identically
 // on Cloudflare Workers, Firebase Cloud Functions, or Government Cloud containers.
 
-import { base64UrlDecode } from '../www/spot/cose-envelope.js';
 import {
+  base64UrlDecodeBytes,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
   verifySignedManifest,
   type EndpointManifest,
-} from '../www/spot/delivery-envelope.js';
+} from '../www/spot/delivery-verify.js';
 import {
   fetchGitAccountProfile,
   type FetchLike,
@@ -183,7 +183,7 @@ async function verifyKeyChallenge(
   }
 
   try {
-    const verified = await verifyCoseSign1(base64UrlDecode(sigB64), pubJwk);
+    const verified = await verifyCoseSign1(base64UrlDecodeBytes(sigB64), pubJwk);
     const signedText = new TextDecoder().decode(verified.payload);
     if (signedText !== `${nonce}:${bucket}`) {
       return { ok: false, response: jsonResponse({ error: 'challenge_payload_mismatch' }, 401) };

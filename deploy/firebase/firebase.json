@@ -1,0 +1,17 @@
+{
+  "functions": [
+    {
+      "source": ".",
+      "codebase": "sorane-delivery-relay"
+    }
+  ],
+  "hosting": {
+    "public": "../../www/spot",
+    "rewrites": [
+      {
+        "source": "/api/delivery/**",
+        "function": "deliveryRelay"
+      }
+    ]
+  }
+}
