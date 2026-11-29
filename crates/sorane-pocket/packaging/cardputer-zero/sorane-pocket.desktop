@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=soranePocket
+Comment=Lightweight 320x170 document viewer & Markdown editor for Cardputer Zero
+Exec=/usr/bin/sorane-pocket
+Icon=sorane-pocket
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=false
