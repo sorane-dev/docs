@@ -191,6 +191,8 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         ibis_formats::idml::open_presentation(&data)
     } else if ibis_formats::publisher::is_publisher(&data) {
         ibis_formats::publisher::open_presentation(&data)
+    } else if ibis_formats::vsd::is_vsd(&data) {
+        ibis_formats::vsd::open_presentation(&data)
     } else if ibis_formats::iwork::is_iwork(&data) {
         ibis_formats::iwork::open_iwork(&data)
     } else {

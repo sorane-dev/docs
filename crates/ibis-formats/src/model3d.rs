@@ -218,6 +218,16 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
                         }
                     }
                 }
+                if let Some(meshes) = val.get("meshes").and_then(|v| v.as_array()) {
+                    for m in meshes.iter().take(30) {
+                        if let Some(name) = m.get("name").and_then(|v| v.as_str()) {
+                            let s = name.to_string();
+                            if !object_names.contains(&s) {
+                                object_names.push(s);
+                            }
+                        }
+                    }
+                }
                 if let Some(accessors) = val.get("accessors").and_then(|v| v.as_array()) {
                     for acc in accessors {
                         let ty = acc.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -406,5 +416,29 @@ mod tests {
         assert!(is_model3d(stl.as_bytes()));
         let md = to_markdown(stl.as_bytes()).expect("stl md");
         assert!(md.contains("ASCII STL"));
+    }
+
+    #[test]
+    fn parses_binary_glb_json_chunk() {
+        let json_str = r#"{"asset":{"version":"2.0"},"meshes":[{"name":"Bracket","primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"count":24,"type":"VEC3","min":[0,0,0],"max":[10,5,3]},{"count":36,"type":"SCALAR"}]}"#;
+        let mut json_bytes = json_str.as_bytes().to_vec();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let total_len = (12 + 8 + json_bytes.len()) as u32;
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&total_len.to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // JSON
+        glb.extend_from_slice(&json_bytes);
+
+        assert!(is_model3d(&glb));
+        let s = inspect_model3d(&glb).expect("inspect glb");
+        assert!(s.format_label.contains("glTF"));
+        assert_eq!(s.vertex_count, 24);
+        assert_eq!(s.face_count, 12);
+        assert!(s.object_names.iter().any(|n| n == "Bracket"));
     }
 }
