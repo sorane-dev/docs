@@ -123,7 +123,7 @@ jobs:
           cargo test --locked -p ibis-office-app --test scenarios -- shell::sqlite_bounded_workbook_save_as
       - name: Verify variant input and save round trips
         if: matrix.platform == 'macos-arm64'
-        run: cargo test --locked -p ibis-office-app --test scenarios -- xlsx::variant_input_roundtrip shell::variant_input_docx_pptx_roundtrip
+        run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- xlsx::variant_input_roundtrip shell::variant_input_docx_pptx_roundtrip
       - name: Test Visio preview
         run: cargo test --locked -p ibis-vsdx
       - name: Test Visio viewer search
