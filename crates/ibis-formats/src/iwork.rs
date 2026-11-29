@@ -119,6 +119,13 @@ fn decompress_snappy_raw(src: &[u8], max_out: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The most one part of a package (`Metadata/Properties.plist`, an `.iwa`) may expand to, the most the Quick Look preview
+/// may, and all the parts read together: a package of a few hundred KB could otherwise expand to gigabytes (each entry
+/// may declare up to 4 GiB).
+const MAX_PART_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PREVIEW_BYTES: usize = 128 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
 fn decompress_iwa(data: &[u8]) -> Vec<u8> {
     const MAX_IWA_OUT: usize = 8 * 1024 * 1024;
     let mut out = Vec::new();
@@ -263,7 +270,9 @@ pub fn inspect_iwork(data: &[u8]) -> Result<IworkSummary, Error> {
     };
 
     let mut extracted_texts = Vec::new();
-    if let Ok(Some(props)) = archive.read("Metadata/Properties.plist") {
+    let mut remaining = MAX_TOTAL_BYTES;
+    if let Ok(Some(props)) = archive.read_bounded("Metadata/Properties.plist", MAX_PART_BYTES) {
+        remaining -= props.len();
         extracted_texts.extend(extract_ascii_and_utf8_runs(&props));
     }
     for name in &names {
@@ -271,7 +280,9 @@ pub fn inspect_iwork(data: &[u8]) -> Result<IworkSummary, Error> {
             break;
         }
         if name.ends_with(".iwa") {
-            if let Ok(Some(bytes)) = archive.read(name) {
+            // A part that is too large (or past what the package may still expand to) is skipped like a broken one.
+            if let Ok(Some(bytes)) = archive.read_bounded(name, MAX_PART_BYTES.min(remaining)) {
+                remaining -= bytes.len();
                 let decompressed = decompress_iwa(&bytes);
                 for t in extract_ascii_and_utf8_runs(&decompressed) {
                     if extracted_texts.len() >= 80 {
@@ -296,7 +307,7 @@ pub fn inspect_iwork(data: &[u8]) -> Result<IworkSummary, Error> {
 /// Opens an Apple iWork package: prefers `QuickLook/Preview.pdf` as `Kind::Pdf`, falling back to Markdown.
 pub fn open_iwork(data: &[u8]) -> Result<Opened, Error> {
     let archive = Archive::new(data)?;
-    if let Ok(Some(pdf_bytes)) = archive.read("QuickLook/Preview.pdf") {
+    if let Ok(Some(pdf_bytes)) = archive.read_bounded("QuickLook/Preview.pdf", MAX_PREVIEW_BYTES) {
         if pdf_bytes.starts_with(b"%PDF-") {
             return crate::save::open(pdf_bytes);
         }
