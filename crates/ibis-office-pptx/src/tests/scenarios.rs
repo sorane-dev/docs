@@ -16220,6 +16220,8 @@ mod issue88_90;
 mod issue215_217;
 #[path="anim_timing_20261115.rs"]
 mod anim_timing_20261115;
+#[path="slideshow_cached_paint.rs"]
+mod slideshow_cached_paint;
 #[path = "k0071_transition_timing.rs"]
 mod k0071_transition_timing;
 #[path="anim_fix2_20261115.rs"]
@@ -16640,6 +16642,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(issue88_90::all());
     all.extend(issue215_217::all());
     all.extend(anim_timing_20261115::all());
+    all.extend(slideshow_cached_paint::all());
     all.extend(anim_fix2_20261115::all());
     all.extend(issue220::all());
     all.extend(k0034_audit::all());

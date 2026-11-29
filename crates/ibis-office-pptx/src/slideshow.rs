@@ -1769,7 +1769,7 @@ impl SlideEditor {
             let transition_ms = show.came_from.and_then(|id| self.presentation().slide(id)).and_then(|_| slide.transition.as_ref()).map_or(0, ibis_doc_model::Transition::played_ms) as f32;
             show.anim_at.unwrap_or_else(|| clock.as_ref().map_or(0.0, |(_, at)| (at.elapsed().as_secs_f32() * 1000.0 - transition_ms).max(0.0)))
         };
-        let page_layers = |slide: &ibis_doc_model::Slide, zoomed_scale: f32, backdrop: bool, all_shapes: bool| {
+        let page_layers = |slide: &ibis_doc_model::Slide, zoomed_scale: f32, backdrop: bool, all_shapes: bool, cache_paint: bool| {
             set_theme_colors(&self.presentation().theme_colors);
             // The slide coming in plays its animations; the one before is
             // shown as it was left (all played).
@@ -1781,7 +1781,7 @@ impl SlideEditor {
                 .size_full()
                 .overflow_hidden()
                 .when(backdrop, |d| d.bg(white()).child(slide_backdrop(slide, zoomed_scale, &self.resources)))
-                .children(animated_shapes_timed(slide, size, zoomed_scale, step, show.played, &show.triggered_played, Some((if slide.id == current_id && !all_shapes { elapsed } else { f32::MAX }, &animating)), |shape| {
+                .children(animated_shapes_timed(slide, size, zoomed_scale, step, show.played, &show.triggered_played, Some((if slide.id == current_id && !all_shapes { elapsed } else { f32::MAX }, &animating)), cache_paint, |shape| {
 
                     if let ShapeKind::Picture(pic) = &shape.kind {
                         if let Some(ref clip) = pic.clip {
@@ -1801,7 +1801,7 @@ impl SlideEditor {
                     shape_element(shape, shape.frame, zoomed_scale, &self.resources, None)
                 }))
         };
-        let page_at = |slide: &ibis_doc_model::Slide, zoomed_scale: f32| page_layers(slide, zoomed_scale, true, false);
+        let page_at = |slide: &ibis_doc_model::Slide, zoomed_scale: f32| page_layers(slide, zoomed_scale, true, false, true);
         let page = |slide: &ibis_doc_model::Slide| page_at(slide, zoomed_scale);
         let slide_offscreen = |id: OffscreenId, s: &ibis_doc_model::Slide, backdrop: bool| {
             use std::hash::{Hash, Hasher};
@@ -1820,7 +1820,7 @@ impl SlideEditor {
             )
                 .hash(&mut hasher);
             div().absolute().top_0().left_0().w(px(zw)).h(px(zh)).child(
-                offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, backdrop, false)))
+                offscreen(id, div().relative().w(px(zw)).h(px(zh)).child(page_layers(s, zoomed_scale, backdrop, false, false)))
                     .cached(hasher.finish()),
             )
         };
@@ -2438,7 +2438,7 @@ impl SlideEditor {
                 .flatten()
                 .filter(|s| !s.animations.is_empty() && done.insert(s.id))
                 .map(|s| {
-                    crate::glyph_prewarm::GlyphPrewarm::new(div().absolute().top_0().left_0().size_full().opacity(0.0).child(page_layers(s, zoomed_scale, false, true))).into_any_element()
+                    crate::glyph_prewarm::GlyphPrewarm::new(div().absolute().top_0().left_0().size_full().opacity(0.0).child(page_layers(s, zoomed_scale, false, true, false))).into_any_element()
                 })
                 .collect()
         };
@@ -3193,7 +3193,7 @@ pub(crate) fn animated_shapes<'a>(
     triggered_played: &'a [usize],
     element: impl Fn(&ibis_doc_model::Shape) -> AnyElement + 'a,
 ) -> impl Iterator<Item = AnyElement> + 'a {
-    animated_shapes_timed(slide, size, scale, step, played, triggered_played, None, element)
+    animated_shapes_timed(slide, size, scale, step, played, triggered_played, None, false, element)
 }
 
 /// What a frame of the slide show knows of time: the milliseconds since the group of effects began, and a flag the drawing
@@ -3210,6 +3210,7 @@ pub(crate) fn animated_shapes_timed<'a>(
     played: usize,
     triggered_played: &'a [usize],
     clock: PlayClock<'a>,
+    cache_paint: bool,
     element: impl Fn(&ibis_doc_model::Shape) -> AnyElement + 'a,
 ) -> impl Iterator<Item = AnyElement> + 'a {
     thread_local! {
@@ -3264,7 +3265,7 @@ pub(crate) fn animated_shapes_timed<'a>(
                 } else {
                     Target::Whole
                 };
-                return vec![animated_view(slide, shape, target, (size, scale, step, played, triggered_played, clock), &groups, &element)];
+                return vec![animated_view(slide, shape, target, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
             }
         }
         let paragraphs = animated_paragraphs(slide, shape.id);
@@ -3275,22 +3276,22 @@ pub(crate) fn animated_shapes_timed<'a>(
                 let bg_shape = chart_element_view(shape, -1, -1);
                 let mut views = Vec::new();
                 if has_bg_anim {
-                    views.push(animated_view(slide, &bg_shape, Target::ChartElement { series_idx: -1, category_idx: -1 }, (size, scale, step, played, triggered_played, clock), &groups, &element));
+                    views.push(animated_view(slide, &bg_shape, Target::ChartElement { series_idx: -1, category_idx: -1 }, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
                 } else {
-                    views.push(animated_view(slide, &bg_shape, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element));
+                    views.push(animated_view(slide, &bg_shape, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
                 }
                 for &(s_idx, c_idx) in &chart_parts {
                     if s_idx == -1 && c_idx == -1 {
                         continue;
                     }
                     let part_shape = chart_element_view(shape, s_idx, c_idx);
-                    views.push(animated_view(slide, &part_shape, Target::ChartElement { series_idx: s_idx, category_idx: c_idx }, (size, scale, step, played, triggered_played, clock), &groups, &element));
+                    views.push(animated_view(slide, &part_shape, Target::ChartElement { series_idx: s_idx, category_idx: c_idx }, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
                 }
                 return views;
             }
             let parts = animated_parts(slide, shape);
             if parts.is_empty() {
-                return vec![animated_view(slide, shape, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
+                return vec![animated_view(slide, shape, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
             }
             if clock.is_some() {
                 return CHARS_CACHE.with(|cache| {
@@ -3307,9 +3308,9 @@ pub(crate) fn animated_shapes_timed<'a>(
                             .collect();
                         (base, unit_shapes)
                     });
-                    let mut views = vec![animated_view(slide, base, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
+                    let mut views = vec![animated_view(slide, base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
                     for (target, only) in unit_shapes {
-                        views.push(animated_view(slide, only, target.clone(), (size, scale, step, played, triggered_played, clock), &groups, &element));
+                        views.push(animated_view(slide, only, target.clone(), (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
                     }
                     views
                 });
@@ -3317,10 +3318,10 @@ pub(crate) fn animated_shapes_timed<'a>(
             // The text taken in parts (characters, words, letters): the shape with those characters transparent, and each part over
             // it, alone, with its own effects.
             let base = chars_view(shape, &|c| parts.iter().any(|(_, (first, last))| (*first..=*last).contains(&c)), false);
-            let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
+            let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
             for (target, (first, last)) in parts {
                 let only = chars_view(shape, &|c| !(first..=last).contains(&c), true);
-                views.push(animated_view(slide, &only, target, (size, scale, step, played, triggered_played, clock), &groups, &element));
+                views.push(animated_view(slide, &only, target, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
             }
             return views;
         }
@@ -3328,10 +3329,10 @@ pub(crate) fn animated_shapes_timed<'a>(
         // with those paragraphs transparent, and each of them over it, alone,
         // with its own effects.
         let base = paragraph_view(shape, &|i| paragraphs.contains(&i), false);
-        let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock), &groups, &element)];
+        let mut views = vec![animated_view(slide, &base, Target::Whole, (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element)];
         for &i in &paragraphs {
             let only = paragraph_view(shape, &|j| j != i, true);
-            views.push(animated_view(slide, &only, Target::Paragraph(i), (size, scale, step, played, triggered_played, clock), &groups, &element));
+            views.push(animated_view(slide, &only, Target::Paragraph(i), (size, scale, step, played, triggered_played, clock, cache_paint), &groups, &element));
         }
         views
     })
@@ -3668,13 +3669,13 @@ fn animated_view(
     slide: &ibis_doc_model::Slide,
     shape: &ibis_doc_model::Shape,
     target: Target,
-    (size, scale, step, played, triggered_played, clock): (ibis_doc_model::EmuSize, f32, usize, usize, &[usize], PlayClock<'_>),
+    (size, scale, step, played, triggered_played, clock, cache_paint): (ibis_doc_model::EmuSize, f32, usize, usize, &[usize], PlayClock<'_>, bool),
     groups: &[AnimationGroup],
     element: &dyn Fn(&ibis_doc_model::Shape) -> AnyElement,
 ) -> AnyElement {
     {
         let mine: Vec<usize> = slide.animations.iter().enumerate().filter(|(i, a)| target.moves(*i, a, shape.id)).map(|(i, _)| i).collect();
-        let can_cache_paint = clock.is_some() && !matches!(shape.kind, ibis_doc_model::ShapeKind::Picture(_));
+        let can_cache_paint = cache_paint && clock.is_some() && !matches!(shape.kind, ibis_doc_model::ShapeKind::Picture(_));
         let paint_cache_id = ((slide.id.0 as u64) << 32) ^ ((shape.id.0 as u64).wrapping_mul(2_654_435_761) ^ target.key() as u64);
         let paint_cache_key = || {
             use std::hash::{Hash, Hasher};
@@ -3684,7 +3685,8 @@ fn animated_view(
         };
         if mine.is_empty() {
             if can_cache_paint {
-                return gpui_kit::cached_paint(paint_cache_id, paint_cache_key(), div().absolute().top_0().left_0().size_full().child(element(shape))).into_any_element();
+                let inner = div().absolute().top_0().left_0().size_full().child(element(shape));
+                return div().absolute().top_0().left_0().size_full().child(gpui_kit::cached_paint(paint_cache_id, paint_cache_key(), inner)).into_any_element();
             }
             return element(shape);
         }
@@ -3946,7 +3948,7 @@ fn animated_view(
             }
             if m.turn == 0.0 && styles.is_empty() {
                 let inner = div().absolute().top_0().left_0().size_full().child(element(shape));
-                if can_cache_paint {
+                if can_cache_paint && m.dx == 0.0 && m.dy == 0.0 {
                     let holder = div().absolute().top_0().left_0().size_full().child(gpui_kit::cached_paint(paint_cache_id, paint_cache_key(), inner).opacity(m.opacity));
                     return place(holder, ShapeMotion { opacity: 1.0, ..m }).into_any_element();
                 }
