@@ -31,6 +31,7 @@ pub mod eq_field;
 pub mod field_format;
 pub mod drawing;
 pub mod error_check;
+pub mod external_reconcile;
 pub mod flow;
 pub mod flow_command;
 pub mod data_table;

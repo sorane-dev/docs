@@ -3278,3 +3278,22 @@ query.report-quotient-subtotal-name	Name only ({count}): {total} {unit}
 query.report-quotient-subtotal-both	Both conditions ({count}): {total} {unit}
 query.report-chart-preview-on-sheet	The sheet shows proposed charts. Select a bar to see its proposed source cells.
 query.report-chart-preview-evidence	Proposed chart evidence
+xlsx.reconcile-datasets.title	External Reconcile Datasets…
+xlsx.reconcile-datasets.explanation	Register external ABR town or Japan Post utf_ken_all datasets (CSV, Parquet, or SQLite) for SORANE.FIELDMATCH. Files are loaded lazily on first lookup.
+xlsx.reconcile-datasets.abr-title	Address Base Registry (ABR town)
+xlsx.reconcile-datasets.postal-title	Japan Post Postal Codes (utf_ken_all)
+xlsx.reconcile-datasets.not-registered	Not registered
+xlsx.reconcile-datasets.registered-lazy	Registered (lazy load on first lookup)
+xlsx.reconcile-datasets.loaded	Loaded
+xlsx.reconcile-datasets.records	records
+xlsx.reconcile-datasets.error	Load error
+xlsx.reconcile-datasets.source	Source
+xlsx.reconcile-datasets.path	Path
+xlsx.reconcile-datasets.version	Version
+xlsx.reconcile-datasets.url	Source URL
+xlsx.reconcile-datasets.license	License
+xlsx.reconcile-datasets.sha-pending	Computed on first load
+xlsx.reconcile-datasets.select-file	Select File…
+xlsx.reconcile-datasets.unregister	Unregister
+xlsx.reconcile-datasets.registered-msg	Dataset registered (will load on first lookup).
+xlsx.reconcile-datasets.unregistered-msg	Dataset unregistered.

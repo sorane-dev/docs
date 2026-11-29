@@ -244,6 +244,14 @@ impl Book for BookView<'_> {
         crate::variant_clusters::embedded()?.cluster_index(character)
     }
 
+    fn address_lookup(&self, address: &str) -> Option<ibis_calc::eval::AddressLookup> {
+        crate::external_reconcile::ExternalReconcileRegistry::global().address_lookup(address)
+    }
+
+    fn postal_lookup(&self, postal_code: &str) -> Option<ibis_calc::eval::PostalLookup> {
+        crate::external_reconcile::ExternalReconcileRegistry::global().postal_lookup(postal_code)
+    }
+
     fn sheet_count(&self) -> usize {
         self.real_sheets
     }

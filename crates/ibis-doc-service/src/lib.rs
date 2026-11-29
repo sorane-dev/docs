@@ -49,6 +49,8 @@ pub use service::{DraftToolContext, Limits, Service, run_draft_tool};
 pub use tools_xlsx::WorkbookToolContext;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod tools_reconcile;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tools_sqlite;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub use tools_sqlite::{DATASET_EXTENSIONS, DESKTOP_TEXT_DATASET_LIMIT, JSON_LINES_RANGE_SQL, ReportParameterControl, ReportParameterKind, SqliteReportBatch, SqliteTableExport, report_parameter_controls, batch_query_report_definitions, is_sqlite, prepare_selected_datasets_export, prepare_selected_json_lines_preview, prepare_selected_query_refresh, prepare_selected_report_batch, query_report_definition, prepare_selected_sqlite_export, run_selected_datasets_tool, run_selected_sqlite_tool, sqlite_tools, trial_selected_report_checks};

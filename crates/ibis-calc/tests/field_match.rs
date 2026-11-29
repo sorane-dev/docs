@@ -618,3 +618,93 @@ fn ibis_prefix_aliases_remain_compatible() {
         (CellValue::Number(1.0), false),
     );
 }
+
+#[test]
+fn external_address_and_postal_lookup_reconcile_prefecture_and_postal_prefixes() {
+    use ibis_calc::eval::{AddressLookup, PostalLookup};
+
+    struct ExternalSheet;
+
+    impl Book for ExternalSheet {
+        fn sheet_count(&self) -> usize {
+            1
+        }
+        fn sheet_name(&self, _: usize) -> &str {
+            "Sheet1"
+        }
+        fn value(&self, _: usize, _: u32, _: u32) -> CellValue {
+            CellValue::Empty
+        }
+        fn formula(&self, _: usize, _: u32, _: u32) -> Option<&str> {
+            None
+        }
+        fn for_each_cell(&self, _: usize, _: (u32, u32, u32, u32), _: &mut dyn FnMut(u32, u32, &CellValue)) {}
+        fn extent(&self, _: usize) -> (u32, u32) {
+            (1, 1)
+        }
+        fn defined_name(&self, _: &str, _: Option<usize>) -> Option<String> {
+            None
+        }
+        fn address_lookup(&self, address: &str) -> Option<AddressLookup> {
+            let trimmed = address.trim();
+            for prefix in ["東京都千代田区霞が関", "千代田区霞が関", "東京都千代田区霞ヶ関"] {
+                if let Some(rem) = trimmed.strip_prefix(prefix) {
+                    return Some(AddressLookup {
+                        lasdec_code: "131016".into(),
+                        machiaza_id: "0001000".into(),
+                        remainder: rem.trim().into(),
+                    });
+                }
+            }
+            if let Some(rem) = trimmed.strip_prefix("東京都千代田区永田町") {
+                return Some(AddressLookup {
+                    lasdec_code: "131016".into(),
+                    machiaza_id: "0002000".into(),
+                    remainder: rem.trim().into(),
+                });
+            }
+            None
+        }
+        fn postal_lookup(&self, postal_code: &str) -> Option<PostalLookup> {
+            (postal_code == "1000013").then(|| PostalLookup {
+                postal_code: "1000013".into(),
+                lasdec_code: "131016".into(),
+                address_prefix: "東京都千代田区霞が関".into(),
+            })
+        }
+    }
+
+    let sheet = ExternalSheet;
+    assert_eq!(
+        evaluate(
+            &sheet,
+            (0, 0, 0),
+            r#"SORANE.FIELDMATCH("東京都千代田区霞が関二丁目1番2号","千代田区霞が関2-1-2","address")"#,
+        ),
+        (CellValue::Number(1.0), false)
+    );
+    assert_eq!(
+        evaluate(
+            &sheet,
+            (0, 0, 0),
+            r#"SORANE.FIELDMATCH("〒100-0013 2-1-2","東京都千代田区霞が関二丁目１番２号","address")"#,
+        ),
+        (CellValue::Number(1.0), false)
+    );
+    assert_eq!(
+        evaluate(
+            &sheet,
+            (0, 0, 0),
+            r#"SORANE.FIELDMATCH("東京都千代田区霞が関2-1-2","千代田区霞が関2-1-3","address")"#,
+        ),
+        (CellValue::Number(0.0), false)
+    );
+    assert_eq!(
+        evaluate(
+            &sheet,
+            (0, 0, 0),
+            r#"SORANE.FIELDMATCH("東京都千代田区霞が関2-1-2","東京都千代田区永田町2-1-2","address")"#,
+        ),
+        (CellValue::Number(0.0), false)
+    );
+}

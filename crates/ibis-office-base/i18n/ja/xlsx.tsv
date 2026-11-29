@@ -3275,3 +3275,22 @@ query.report-quotient-subtotal-name	名前のみ（{count}件） {total} {unit}
 query.report-quotient-subtotal-both	両方（{count}件） {total} {unit}
 query.report-chart-preview-on-sheet	シートに更新候補の図を表示中です。棒を選ぶと候補の根拠セルが表示されます。
 query.report-chart-preview-evidence	更新候補の図の根拠
+xlsx.reconcile-datasets.title	外部名寄せデータセット…
+xlsx.reconcile-datasets.explanation	SORANE.FIELDMATCH で参照する外部データセット（ABR town / 日本郵便 utf_ken_all の CSV・Parquet・SQLite）を登録します。登録時は読み込まず、初回参照時に遅延読込します。
+xlsx.reconcile-datasets.abr-title	アドレス・ベース・レジストリ（ABR town）
+xlsx.reconcile-datasets.postal-title	日本郵便 郵便番号データ（utf_ken_all）
+xlsx.reconcile-datasets.not-registered	未登録
+xlsx.reconcile-datasets.registered-lazy	登録済み（初回参照時に遅延読込）
+xlsx.reconcile-datasets.loaded	読込済み
+xlsx.reconcile-datasets.records	件
+xlsx.reconcile-datasets.error	読込エラー
+xlsx.reconcile-datasets.source	出典
+xlsx.reconcile-datasets.path	パス
+xlsx.reconcile-datasets.version	版
+xlsx.reconcile-datasets.url	出典 URL
+xlsx.reconcile-datasets.license	ライセンス
+xlsx.reconcile-datasets.sha-pending	初回読込時に算出
+xlsx.reconcile-datasets.select-file	ファイルを選択…
+xlsx.reconcile-datasets.unregister	登録解除
+xlsx.reconcile-datasets.registered-msg	データセットを登録しました（初回参照時に読み込まれます）。
+xlsx.reconcile-datasets.unregistered-msg	データセットの登録を解除しました。

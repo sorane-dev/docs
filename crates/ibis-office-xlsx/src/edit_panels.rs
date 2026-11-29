@@ -60,6 +60,7 @@ pub struct EditPanels {
     pub(crate) word_count: Option<super::word_count::WordCountPanel>,
     pub(crate) date_review: Option<super::date_review::DateReviewPanel>,
     pub(crate) variant_review: Option<super::variant_review::VariantReviewPanel>,
+    pub(crate) reconcile_datasets: Option<super::reconcile_datasets::ReconcileDatasetsPanel>,
     pub(crate) data_cleanse: Option<super::data_cleanse_panel::DataCleansePanel>,
     /// ツール > 辞書 / 校閲 > 類義語辞典.
     pub(crate) thesaurus: Option<super::thesaurus_panel::SheetThesaurusPanel>,
@@ -204,6 +205,7 @@ impl EditPanels {
         self.word_count = None;
         self.date_review = None;
         self.variant_review = None;
+        self.reconcile_datasets = None;
         self.data_cleanse = None;
         self.thesaurus = None;
         self.data_table = None;
@@ -292,6 +294,7 @@ impl crate::shell::editor::SlideEditor {
             .or_else(|| self.function_panel(cx).map(|panel| panel.modeless_named("function_panel")))
             .or_else(|| self.sheet_date_review_panel(cx).map(|panel| panel.modal_named("sheet_date_review_panel")))
             .or_else(|| self.sheet_variant_review_panel(cx).map(|panel| panel.modal_named("sheet_variant_review_panel")))
+            .or_else(|| self.reconcile_datasets_panel(cx).map(|panel| panel.modal_named("reconcile_datasets_panel")))
             .or_else(|| self.sheet_word_count_panel(cx).map(|panel| panel.modal_named("sheet_word_count_panel")))
             .or_else(|| self.sheet_thesaurus_panel(cx))
             .or_else(|| self.data_table_panel(cx).map(|panel| panel.modal_named("data_table_panel")))

@@ -2646,6 +2646,7 @@ fn menus_of_sheet(editor: &SlideEditor, menus: &mut Menus) {
     if ibis_doc_model::variant_clusters::is_embedded() {
         menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.variant-review.title").icon("rule").on(|this, window, cx| this.open_sheet_variant_review(window, cx)).into());
     }
+    menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.reconcile-datasets.title").icon("database").on(|this, window, cx| this.open_reconcile_datasets_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.machine-readability-check").icon("rule").on(|this, window, cx| this.open_machine_readability_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("xlsx.data-cleanse.title").icon("cleaning_services").on(|this, window, cx| this.open_sheet_data_cleanse(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_xlsx_compatibility_panel(window, cx)).into());

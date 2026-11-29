@@ -61,6 +61,20 @@ pub struct ReconciledAddress {
     pub residual: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddressLookup {
+    pub machiaza_id: String,
+    pub lasdec_code: String,
+    pub remainder: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostalLookup {
+    pub postal_code: String,
+    pub lasdec_code: String,
+    pub address_prefix: String,
+}
+
 pub trait Book {
     fn sheet_count(&self) -> usize;
     fn sheet_name(&self, sheet: usize) -> &str;
@@ -121,6 +135,14 @@ pub trait Book {
         None
     }
     fn registered_corporate_name(&self, _number: &str) -> Option<String> {
+        None
+    }
+    /// Optional external address dataset lookup (e.g. ABR town.csv) for `SORANE.FIELDMATCH(..., "address")`.
+    fn address_lookup(&self, _address: &str) -> Option<AddressLookup> {
+        None
+    }
+    /// Optional external postal-code dataset lookup (e.g. Japan Post utf_ken_all.csv).
+    fn postal_lookup(&self, _postal_code: &str) -> Option<PostalLookup> {
         None
     }
     fn date1904(&self) -> bool {
