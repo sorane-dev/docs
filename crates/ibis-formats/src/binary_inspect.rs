@@ -2015,9 +2015,16 @@ fn walk_png_chunks(data: &[u8], out: &mut Vec<StructuredRecord>) {
     }
 }
 
+/// The first offset of `needle` in `haystack`.
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
 fn walk_pdf_structure(data: &[u8], out: &mut Vec<StructuredRecord>) {
     let scan = &data[..data.len().min(2 * 1024 * 1024)];
-    let text = String::from_utf8_lossy(scan);
     for (kw, kind, detail) in [
         ("/Type /Catalog", "PDF Catalog", "Document root object"),
         ("/Type /Page", "PDF Page", "Page dictionary"),
@@ -2028,7 +2035,7 @@ fn walk_pdf_structure(data: &[u8], out: &mut Vec<StructuredRecord>) {
         ("startxref", "PDF StartXRef", "Trailer offset pointer"),
     ] {
         let mut start = 0usize;
-        while let Some(rel) = text[start..].find(kw) {
+        while let Some(rel) = find_bytes(&scan[start..], kw.as_bytes()) {
             let pos = start + rel;
             out.push(StructuredRecord {
                 offset: pos,
@@ -2065,18 +2072,18 @@ fn walk_sqlite_schema(data: &[u8], out: &mut Vec<StructuredRecord>) {
     });
 
     let scan = &data[..data.len().min(512 * 1024)];
-    let text = String::from_utf8_lossy(scan);
     for kw in ["CREATE TABLE", "CREATE INDEX", "CREATE VIEW"] {
         let mut pos = 0usize;
-        while let Some(rel) = text[pos..].find(kw) {
+        while let Some(rel) = find_bytes(&scan[pos..], kw.as_bytes()) {
+            // Offsets are of the file's bytes, and the snippet is cut on bytes before it is decoded (not inside a character
+            // of a lossily decoded text, which panicked).
             let abs = pos + rel;
-            let snippet: String = text[abs..text.len().min(abs + 80)]
-                .chars()
-                .take_while(|&c| c != '\0' && c != '\n' && c != '\r')
-                .collect();
+            let raw = &scan[abs..scan.len().min(abs + 80)];
+            let end = raw.iter().position(|&b| matches!(b, 0 | b'\n' | b'\r')).unwrap_or(raw.len());
+            let snippet = String::from_utf8_lossy(&raw[..end]).into_owned();
             out.push(StructuredRecord {
                 offset: abs,
-                len: snippet.len(),
+                len: end,
                 kind: "SQLite DDL".to_string(),
                 detail: snippet,
             });
@@ -2113,6 +2120,34 @@ pub fn decode_structured_records(data: &[u8], format: DetectedFormat) -> Vec<Str
 
 #[cfg(test)]
 mod tests {
+
+    /// A SQLite file whose DDL is followed by bytes that are not UTF-8: the snippet and the offsets are of the file's bytes,
+    /// and no snippet is cut inside a character.
+    #[test]
+    fn sqlite_ddl_next_to_invalid_utf8_is_read_without_panicking_at_its_byte_offset() {
+        for pad in 0..4 {
+            let mut db = b"SQLite format 3\0".to_vec();
+            db.resize(100, 0);
+            db[16..18].copy_from_slice(&4096u16.to_be_bytes());
+            db[56..60].copy_from_slice(&1u32.to_be_bytes());
+            db.extend(std::iter::repeat_n(0xFFu8, 5));
+            let at = db.len();
+            db.extend_from_slice(b"CREATE TABLE t(a)");
+            db.extend(std::iter::repeat_n(b'x', 60 + pad));
+            db.extend(std::iter::repeat_n(0xFFu8, 8));
+            let records = decode_structured_records(&db, DetectedFormat::Sqlite);
+            let ddl = records.iter().find(|r| r.kind == "SQLite DDL").expect("the CREATE TABLE is found");
+            assert_eq!(ddl.offset, at, "the offset is the DDL's offset in the file");
+            assert!(ddl.detail.starts_with("CREATE TABLE t(a)"));
+        }
+        // The same for PDF keywords after bytes that are not UTF-8.
+        let mut pdf = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+        let at = pdf.len();
+        pdf.extend_from_slice(b"1 0 obj << /Type /Catalog >> endobj");
+        let recs = decode_structured_records(&pdf, DetectedFormat::Pdf);
+        assert_eq!(recs.iter().find(|r| r.kind == "PDF Catalog").unwrap().offset, at + 11);
+    }
+
     use super::*;
 
     #[test]
