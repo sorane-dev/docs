@@ -11,6 +11,7 @@ pub struct Model3dSummary {
     pub max_xyz: [f64; 3],
     pub object_names: Vec<String>,
     pub triangles: Vec<[[f64; 3]; 3]>,
+    pub base_color: Option<[u8; 3]>,
 }
 
 fn is_binary_stl(data: &[u8]) -> bool {
@@ -83,6 +84,7 @@ fn parse_binary_stl(data: &[u8]) -> Result<Model3dSummary, Error> {
         max_xyz,
         object_names: Vec::new(),
         triangles,
+        base_color: None,
     })
 }
 
@@ -127,6 +129,7 @@ fn parse_ascii_stl(data: &[u8]) -> Result<Model3dSummary, Error> {
         max_xyz,
         object_names: Vec::new(),
         triangles,
+        base_color: None,
     })
 }
 
@@ -196,6 +199,7 @@ fn parse_obj(data: &[u8]) -> Result<Model3dSummary, Error> {
         max_xyz,
         object_names,
         triangles,
+        base_color: None,
     })
 }
 
@@ -369,6 +373,24 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
                     }
                 }
 
+                let base_color = val
+                    .get("materials")
+                    .and_then(|v| v.as_array())
+                    .and_then(|mats| mats.first())
+                    .and_then(|m| m.get("pbrMetallicRoughness"))
+                    .and_then(|p| p.get("baseColorFactor"))
+                    .and_then(|v| v.as_array())
+                    .and_then(|arr| {
+                        if arr.len() >= 3 {
+                            let r = (arr[0].as_f64().unwrap_or(0.8).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let g = (arr[1].as_f64().unwrap_or(0.8).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            let b = (arr[2].as_f64().unwrap_or(0.8).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            Some([r, g, b])
+                        } else {
+                            None
+                        }
+                    });
+
                 return Ok(Model3dSummary {
                     format_label: "glTF 2.0 Binary (.glb)".to_string(),
                     vertex_count,
@@ -377,6 +399,7 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
                     max_xyz,
                     object_names,
                     triangles,
+                    base_color,
                 });
             }
         }
@@ -390,6 +413,7 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
         max_xyz,
         object_names,
         triangles: Vec::new(),
+        base_color: None,
     })
 }
 
@@ -495,8 +519,18 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         let nz = ux * vy - uy * vx;
         let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
         let light = ((nx * 0.4 + ny * 0.3 + nz * 0.85) / len).abs().clamp(0.2, 1.0);
-        let shade = (110.0 + light * 120.0) as u8;
-        let fill = format!("#{shade:02x}{:02x}{:02x}", shade.saturating_add(10), 245u8);
+        let fill = if let Some([br, bg, bb]) = s.base_color {
+            let f = 0.45 + 0.55 * light;
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                (br as f64 * f).round() as u8,
+                (bg as f64 * f).round() as u8,
+                (bb as f64 * f).round() as u8
+            )
+        } else {
+            let shade = (110.0 + light * 120.0) as u8;
+            format!("#{shade:02x}{:02x}{:02x}", shade.saturating_add(10), 245u8)
+        };
         out.push_str(&format!(
             "<polygon points=\"{pts}\" fill=\"{fill}\" fill-opacity=\"0.85\" stroke=\"#334155\" stroke-width=\"0.6\"/>\n"
         ));

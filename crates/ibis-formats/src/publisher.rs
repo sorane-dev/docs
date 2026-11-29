@@ -312,33 +312,52 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
-/// Opens a Microsoft Publisher `.pub` file as a [`crate::Opened`] Presentation.
+/// Opens a Microsoft Publisher `.pub` file as a [`crate::Opened`] Presentation with native editable shapes.
 pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
-    let svg = to_svg(data)?;
+    let summary = inspect_publisher(data)?;
+    let md_notes = to_markdown(data).ok();
+    if summary.paragraphs.is_empty() {
+        let svg = to_svg(data)?;
+        return crate::format_util::svg_to_presentation(&svg, md_notes);
+    }
+
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
     let slide_size = opened.presentation.slide_size;
-    let frame = ibis_doc_model::EmuRect {
-        x: 0,
-        y: 0,
-        width: slide_size.width,
-        height: slide_size.height,
-    };
+    let chunks: Vec<&[String]> = summary.paragraphs.chunks(8).take(16).collect();
+    let total_pages = chunks.len();
+    let template = opened.presentation.slides.first().cloned();
     let mut next_id = 1000u64;
-    if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
-        || {
-            let id = next_id;
-            next_id += 1;
-            ibis_doc_model::ShapeId(id)
-        },
-        svg.as_bytes(),
-        frame,
-    ) {
-        if !shapes.is_empty() {
-            if let Some(slide) = opened.presentation.slides.first_mut() {
-                slide.shapes = shapes;
-                if let Ok(md) = to_markdown(data) {
-                    slide.notes = md;
-                }
+
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        if idx > 0
+            && let Some(mut cloned) = template.clone()
+        {
+            cloned.id = ibis_doc_model::SlideId(256 + idx as u64);
+            cloned.shapes.clear();
+            cloned.notes.clear();
+            opened.presentation.slides.push(cloned);
+        }
+        let header = format!(
+            "[Microsoft Publisher] Page {}/{} ({} 段落 / {} 画像)",
+            idx + 1,
+            total_pages,
+            summary.paragraphs.len(),
+            summary.images.len()
+        );
+        let shapes = crate::format_util::build_card_shapes(
+            &header,
+            chunk,
+            2,
+            slide_size,
+            &mut next_id,
+            0x0F766E,
+        );
+        if let Some(slide) = opened.presentation.slides.get_mut(idx) {
+            slide.shapes = shapes;
+            if idx == 0
+                && let Some(md) = &md_notes
+            {
+                slide.notes = md.clone();
             }
         }
     }
