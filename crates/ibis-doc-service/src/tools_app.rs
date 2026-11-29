@@ -410,21 +410,37 @@ fn save_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
 }
 
 /// The file written whole next to `target` and put in its place by a rename: a failure leaves the old file as it was.
+/// The temporary file has a name of its own for each save (two saves of one file do not write into one temporary file), and is made new
+/// (`create_new`: never one that is there already, nor opened through a link left at that name).
 fn write_replacing(target: &std::path::Path, bytes: &[u8]) -> Result<(), ToolError> {
+    use std::hash::{BuildHasher, Hasher};
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("document");
-    let temp = target.with_file_name(format!(".{name}.ibis-saving"));
+    let fail = |e: std::io::Error| ToolError::new("internal", format!("{}: {e}", target.display()));
+    let mut made = None;
+    for _ in 0..16 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        hasher.write_u32(std::process::id());
+        let temp = target.with_file_name(format!(".{name}.{:016x}.ibis-saving", hasher.finish()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => {
+                made = Some((temp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(fail(e)),
+        }
+    }
+    let (temp, mut file) = made.ok_or_else(|| fail(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no fresh temporary name")))?;
     let write = || -> std::io::Result<()> {
-        // A link left at the temporary name would be followed by `create` and the bytes written where it points: what is there is taken away (a link
-        // itself, not its target) and the file is made new, never opened through a link.
-        let _ = std::fs::remove_file(&temp);
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        drop(file);
         std::fs::rename(&temp, target)
     };
     write().map_err(|e| {
         let _ = std::fs::remove_file(&temp);
-        ToolError::new("internal", format!("{}: {e}", target.display()))
+        fail(e)
     })
 }
 
@@ -754,7 +770,10 @@ mod write_replacing_tests {
         let target = allowed.path().join("a.docx");
         std::os::unix::fs::symlink(&victim, allowed.path().join(".a.docx.ibis-saving")).unwrap();
         super::write_replacing(&target, b"new bytes").unwrap();
+        super::write_replacing(&target, b"new bytes").unwrap();
         assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        // Only the document and the planted link are left: no temporary file stays behind.
+        assert_eq!(std::fs::read_dir(allowed.path()).unwrap().count(), 2);
         assert_eq!(std::fs::read(&target).unwrap(), b"new bytes");
         assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
     }
