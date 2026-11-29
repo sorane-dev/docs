@@ -50,8 +50,18 @@ fn unfold_ical_lines(text: &str) -> Vec<String> {
     lines
 }
 
+fn decode_text_auto(data: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(data) {
+        return s.to_string();
+    }
+    if data.windows(3).any(|w| w == b"\x1b$B" || w == b"\x1b(B" || w == b"\x1b$@") {
+        return encoding_rs::ISO_2022_JP.decode(data).0.into_owned();
+    }
+    encoding_rs::SHIFT_JIS.decode(data).0.into_owned()
+}
+
 fn parse_ics(data: &[u8]) -> Vec<CalEvent> {
-    let text = String::from_utf8_lossy(data);
+    let text = decode_text_auto(data);
     let mut events = Vec::new();
     let mut cur: Option<CalEvent> = None;
 
@@ -93,7 +103,7 @@ struct VCardEntry {
 }
 
 fn parse_vcf(data: &[u8]) -> Vec<VCardEntry> {
-    let text = String::from_utf8_lossy(data);
+    let text = decode_text_auto(data);
     let mut out = Vec::new();
     let mut cur: Option<VCardEntry> = None;
     for line in unfold_ical_lines(&text) {
@@ -293,5 +303,8 @@ mod tests {
         p7s.extend_from_slice(&[0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, 0x06, b'S', b'i', b'g', b'n', b'e', b'r']);
         assert!(is_p7s(&p7s));
         assert!(to_markdown(&p7s).unwrap().contains("Signer"));
+
+        let (sjis_bytes, _, _) = encoding_rs::SHIFT_JIS.encode("BEGIN:VCARD\r\nFN:佐藤次郎\r\nEND:VCARD\r\n");
+        assert!(to_markdown(&sjis_bytes).unwrap().contains("佐藤次郎"));
     }
 }

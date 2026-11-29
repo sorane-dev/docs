@@ -250,6 +250,134 @@ fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
                         }
                     }
                 }
+                let mut triangles = Vec::new();
+                // Locate optional BIN chunk (0x004E4942)
+                let bin_offset = 20 + ((chunk_len + 3) & !3);
+                let bin_data = if bin_offset + 8 <= data.len() {
+                    let bin_len =
+                        u32::from_le_bytes(data[bin_offset..bin_offset + 4].try_into().unwrap()) as usize;
+                    let bin_type = &data[bin_offset + 4..bin_offset + 8];
+                    if bin_type == b"BIN\0" && bin_offset + 8 + bin_len <= data.len() {
+                        Some(&data[bin_offset + 8..bin_offset + 8 + bin_len])
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                if let (Some(bin), Some(meshes), Some(accessors), Some(buffer_views)) = (
+                    bin_data,
+                    val.get("meshes").and_then(|v| v.as_array()),
+                    val.get("accessors").and_then(|v| v.as_array()),
+                    val.get("bufferViews").and_then(|v| v.as_array()),
+                ) {
+                    const MAX_GLB_TRIANGLES: usize = 4000;
+                    for mesh in meshes {
+                        if triangles.len() >= MAX_GLB_TRIANGLES {
+                            break;
+                        }
+                        let Some(prims) = mesh.get("primitives").and_then(|v| v.as_array()) else {
+                            continue;
+                        };
+                        for prim in prims {
+                            if triangles.len() >= MAX_GLB_TRIANGLES {
+                                break;
+                            }
+                            let Some(pos_idx) = prim
+                                .get("attributes")
+                                .and_then(|a| a.get("POSITION"))
+                                .and_then(|v| v.as_u64())
+                                .map(|u| u as usize)
+                            else {
+                                continue;
+                            };
+                            let Some(pos_acc) = accessors.get(pos_idx) else {
+                                continue;
+                            };
+                            let Some(pos_bv_idx) = pos_acc.get("bufferView").and_then(|v| v.as_u64()).map(|u| u as usize) else {
+                                continue;
+                            };
+                            let Some(pos_bv) = buffer_views.get(pos_bv_idx) else {
+                                continue;
+                            };
+                            let pos_count = pos_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let pos_comp = pos_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(0);
+                            if pos_comp != 5126 || pos_count == 0 {
+                                continue;
+                            }
+                            let pos_off = pos_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+                                + pos_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let pos_stride = pos_bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(12) as usize;
+                            let mut verts = Vec::with_capacity(pos_count.min(20000));
+                            for i in 0..pos_count.min(20000) {
+                                let o = pos_off + i * pos_stride;
+                                if o + 12 > bin.len() {
+                                    break;
+                                }
+                                let x = f32::from_le_bytes(bin[o..o + 4].try_into().unwrap()) as f64;
+                                let y = f32::from_le_bytes(bin[o + 4..o + 8].try_into().unwrap()) as f64;
+                                let z = f32::from_le_bytes(bin[o + 8..o + 12].try_into().unwrap()) as f64;
+                                verts.push([x, y, z]);
+                            }
+                            if let Some(idx_acc_idx) = prim.get("indices").and_then(|v| v.as_u64()).map(|u| u as usize) {
+                                if let Some(idx_acc) = accessors.get(idx_acc_idx)
+                                    && let Some(idx_bv_idx) = idx_acc.get("bufferView").and_then(|v| v.as_u64()).map(|u| u as usize)
+                                    && let Some(idx_bv) = buffer_views.get(idx_bv_idx)
+                                {
+                                    let idx_count = idx_acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                    let idx_comp = idx_acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(0);
+                                    let idx_off = idx_bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize
+                                        + idx_acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                                    let mut read_idx = |k: usize| -> Option<usize> {
+                                        match idx_comp {
+                                            5123 => {
+                                                let o = idx_off + k * 2;
+                                                (o + 2 <= bin.len()).then(|| u16::from_le_bytes(bin[o..o + 2].try_into().unwrap()) as usize)
+                                            }
+                                            5125 => {
+                                                let o = idx_off + k * 4;
+                                                (o + 4 <= bin.len()).then(|| u32::from_le_bytes(bin[o..o + 4].try_into().unwrap()) as usize)
+                                            }
+                                            _ => None,
+                                        }
+                                    };
+                                    let tri_total = idx_count / 3;
+                                    let step = (tri_total / MAX_GLB_TRIANGLES).max(1);
+                                    for t in (0..tri_total).step_by(step) {
+                                        if triangles.len() >= MAX_GLB_TRIANGLES {
+                                            break;
+                                        }
+                                        if let (Some(i0), Some(i1), Some(i2)) = (read_idx(t * 3), read_idx(t * 3 + 1), read_idx(t * 3 + 2))
+                                            && let (Some(&v0), Some(&v1), Some(&v2)) = (verts.get(i0), verts.get(i1), verts.get(i2))
+                                        {
+                                            triangles.push([v0, v1, v2]);
+                                        }
+                                    }
+                                }
+                            } else {
+                                let tri_total = verts.len() / 3;
+                                let step = (tri_total / MAX_GLB_TRIANGLES).max(1);
+                                for t in (0..tri_total).step_by(step) {
+                                    if triangles.len() >= MAX_GLB_TRIANGLES {
+                                        break;
+                                    }
+                                    triangles.push([verts[t * 3], verts[t * 3 + 1], verts[t * 3 + 2]]);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                return Ok(Model3dSummary {
+                    format_label: "glTF 2.0 Binary (.glb)".to_string(),
+                    vertex_count,
+                    face_count,
+                    min_xyz,
+                    max_xyz,
+                    object_names,
+                    triangles,
+                });
             }
         }
     }
@@ -286,18 +414,28 @@ fn iso_proj(p: [f64; 3]) -> (f64, f64) {
 
 /// Renders a shaded 3D isometric wireframe/mesh SVG preview.
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    const MAX_SVG_TRIANGLES: usize = 4000;
     let s = inspect_model3d(data)?;
-    if s.triangles.is_empty() {
+    let finite_tris: Vec<[ [f64; 3]; 3 ]> = s
+        .triangles
+        .iter()
+        .copied()
+        .filter(|tri| tri.iter().all(|p| p.iter().all(|v| v.is_finite())))
+        .collect();
+    if finite_tris.is_empty() {
         return Ok(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
         );
     }
 
+    let step = (finite_tris.len() / MAX_SVG_TRIANGLES).max(1);
+    let sampled: Vec<[ [f64; 3]; 3 ]> = finite_tris.into_iter().step_by(step).take(MAX_SVG_TRIANGLES).collect();
+
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
-    for tri in &s.triangles {
+    for tri in &sampled {
         for &p in tri {
             let (ix, iy) = iso_proj(p);
             min_x = min_x.min(ix);
@@ -315,7 +453,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let ox = (vw - dx * scale) * 0.5;
     let oy = header_h + (vh - header_h - dy * scale) * 0.5;
 
-    let mut sorted = s.triangles.clone();
+    let mut sorted = sampled;
     sorted.sort_by(|a, b| {
         let da = (a[0][0] + a[0][1] + a[1][0] + a[1][1] + a[2][0] + a[2][1]) / 6.0
             + (a[0][2] + a[1][2] + a[2][2]) / 3.0;
@@ -420,12 +558,22 @@ mod tests {
 
     #[test]
     fn parses_binary_glb_json_chunk() {
-        let json_str = r#"{"asset":{"version":"2.0"},"meshes":[{"name":"Bracket","primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"count":24,"type":"VEC3","min":[0,0,0],"max":[10,5,3]},{"count":36,"type":"SCALAR"}]}"#;
+        let json_str = r#"{"asset":{"version":"2.0"},"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"meshes":[{"name":"Bracket","primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]}"#;
         let mut json_bytes = json_str.as_bytes().to_vec();
         while json_bytes.len() % 4 != 0 {
             json_bytes.push(b' ');
         }
-        let total_len = (12 + 8 + json_bytes.len()) as u32;
+        let mut bin_bytes = Vec::new();
+        for f in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+            bin_bytes.extend_from_slice(&f.to_le_bytes());
+        }
+        for idx in [0u16, 1, 2] {
+            bin_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+        while bin_bytes.len() % 4 != 0 {
+            bin_bytes.push(0);
+        }
+        let total_len = (12 + 8 + json_bytes.len() + 8 + bin_bytes.len()) as u32;
         let mut glb = Vec::new();
         glb.extend_from_slice(b"glTF");
         glb.extend_from_slice(&2u32.to_le_bytes());
@@ -433,12 +581,18 @@ mod tests {
         glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
         glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // JSON
         glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&bin_bytes);
 
         assert!(is_model3d(&glb));
         let s = inspect_model3d(&glb).expect("inspect glb");
         assert!(s.format_label.contains("glTF"));
-        assert_eq!(s.vertex_count, 24);
-        assert_eq!(s.face_count, 12);
+        assert_eq!(s.vertex_count, 3);
+        assert_eq!(s.face_count, 1);
         assert!(s.object_names.iter().any(|n| n == "Bracket"));
+        assert_eq!(s.triangles.len(), 1);
+        let svg = to_svg(&glb).expect("glb svg");
+        assert!(svg.contains("<polygon"));
     }
 }

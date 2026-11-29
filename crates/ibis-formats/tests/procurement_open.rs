@@ -181,3 +181,83 @@ fn opens_procurement_formats_via_ibis_formats_open() {
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }
 }
+
+#[test]
+fn rejects_corrupt_and_extreme_inputs_without_panicking() {
+    let corrupt_cfb = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1\x00\x00\x00\x00\xFF\xFF\xFF\xFF".to_vec();
+    let _ = open(corrupt_cfb);
+
+    let corrupt_7z = b"\x37\x7A\xBC\xAF\x27\x1C\x00\x04\xFF\xFF".to_vec();
+    assert!(ibis_formats::archive::to_markdown(&corrupt_7z).is_err());
+
+    let corrupt_lzh = b"\x16\x00-lh5-\xFF\xFF\xFF\xFF\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec();
+    assert!(ibis_formats::archive::to_markdown(&corrupt_lzh).is_err());
+
+    let mut corrupt_glb = b"glTF".to_vec();
+    corrupt_glb.extend_from_slice(&2u32.to_le_bytes());
+    corrupt_glb.extend_from_slice(&100u32.to_le_bytes());
+    corrupt_glb.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    corrupt_glb.extend_from_slice(b"JSON");
+    let _ = ibis_formats::model3d::to_svg(&corrupt_glb);
+
+    let nan_obj = b"v NaN Infinity -Infinity\nv 0 0 0\nv 1 0 0\nf 1 2 3\n";
+    let svg = ibis_formats::model3d::to_svg(nan_obj).expect("nan obj svg does not panic");
+    assert!(svg.contains("<svg"));
+
+    let _ = ibis_formats::pim::to_markdown(b"\x30\x04\x06\x02\x2a\x86");
+}
+
+#[test]
+fn roundtrips_converted_ooxml_for_project_idml_pub_vsd() {
+    // 1. MS Project -> XLSX -> reopen + extract
+    let mspdi = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <Title>Roundtrip Project</Title>
+  <Tasks>
+    <Task><UID>1</UID><ID>1</ID><Name>Phase A</Name><Start>2026-06-01T09:00:00</Start><Finish>2026-06-10T18:00:00</Finish><PercentComplete>40</PercentComplete></Task>
+  </Tasks>
+</Project>"#;
+    let opened_xlsx = ibis_formats::ms_project::open_workbook(mspdi).expect("ms_project open_workbook");
+    let xlsx_bytes = opened_xlsx.source.save(&opened_xlsx.presentation, Default::default()).expect("save xlsx");
+    let reopened = open(xlsx_bytes.clone()).expect("reopen xlsx");
+    assert_eq!(Kind::of(&reopened.presentation), Kind::Workbook);
+    let md = ibis_formats::extract::extract_to_markdown(Some("xlsx"), &xlsx_bytes).expect("extract xlsx");
+    assert!(md.markdown.contains("Phase A"));
+
+    // 2. Multi-spread IDML -> multi-slide PPTX -> reopen + extract
+    let mut w = ibis_ooxml::zip::Writer::new();
+    let meta = ibis_ooxml::zip::EntryMeta::default();
+    w.add("mimetype", meta, b"application/vnd.adobe.indesign-idml-package").unwrap();
+    w.add(
+        "designmap.xml",
+        meta,
+        br#"<?xml version="1.0" encoding="UTF-8"?><Document xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" Name="Catalog"><idPkg:Spread src="Spreads/Spread_1.xml"/><idPkg:Spread src="Spreads/Spread_2.xml"/></Document>"#,
+    ).unwrap();
+    w.add(
+        "Spreads/Spread_1.xml",
+        meta,
+        br#"<?xml version="1.0" encoding="UTF-8"?><idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Spread Self="s1"><Page GeometricBounds="0 0 400 300"/></Spread></idPkg:Spread>"#,
+    ).unwrap();
+    w.add(
+        "Spreads/Spread_2.xml",
+        meta,
+        br#"<?xml version="1.0" encoding="UTF-8"?><idPkg:Spread xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging"><Spread Self="s2"><Page GeometricBounds="0 0 400 300"/></Spread></idPkg:Spread>"#,
+    ).unwrap();
+    let idml_bytes = w.finish().unwrap();
+    let opened_idml = ibis_formats::idml::open_presentation(&idml_bytes).expect("idml open_presentation");
+    assert_eq!(opened_idml.presentation.slides.len(), 2);
+    let pptx_bytes = opened_idml.source.save(&opened_idml.presentation, Default::default()).expect("save idml pptx");
+    let reopened_idml = open(pptx_bytes).expect("reopen idml pptx");
+    assert_eq!(Kind::of(&reopened_idml.presentation), Kind::Presentation);
+
+    // 3. VSD -> PPTX -> reopen
+    let mut visio_doc = b"Visio (TM) Drawing\r\n\x00\x00\x00\x00\x00\x00\x0b\x00".to_vec();
+    for u in "Gateway\0Switch\0".encode_utf16() {
+        visio_doc.extend_from_slice(&u.to_le_bytes());
+    }
+    let vsd_cfb = ibis_ooxml::cfb::write(&[ibis_ooxml::cfb::Item::stream("VisioDocument", visio_doc)]);
+    let opened_vsd = ibis_formats::vsd::open_presentation(&vsd_cfb).expect("vsd open_presentation");
+    let vsd_pptx = opened_vsd.source.save(&opened_vsd.presentation, Default::default()).expect("save vsd pptx");
+    let reopened_vsd = open(vsd_pptx).expect("reopen vsd pptx");
+    assert_eq!(Kind::of(&reopened_vsd.presentation), Kind::Presentation);
+}

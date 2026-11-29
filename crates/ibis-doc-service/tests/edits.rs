@@ -1446,3 +1446,87 @@ fn mcp_pptx_copy_shape_with_groups_of_a_powerpoint_file() {
     let s3 = t.call("pptx_get_slide", json!({ "document_id": again, "slide": 1 }));
     assert_eq!(groups(&s3), 4, "the copies' groups survive saving: {s3}");
 }
+
+#[test]
+fn mcp_data_quality_and_proofread_tools_work_across_formats() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/doc-service-tests/quality_tools");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let mut t = T { s: Service::new(&[dir.clone()], false, Limits::default()), dir };
+
+    // 1. Workbook: xlsx_check_data_quality
+    let xlsx_bytes = ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap();
+    std::fs::write(t.dir.join("q.xlsx"), xlsx_bytes).unwrap();
+    let xid = t.open("q.xlsx");
+    let sheet = t.call("xlsx_list_sheets", json!({"document_id": xid}))["sheets"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    t.call(
+        "xlsx_set_cells",
+        json!({
+            "document_id": xid,
+            "sheet": sheet,
+            "range": "A1:B3",
+            "values": [
+                [" 株式会社ソラネ\u{200B}", "100-0001"],
+                ["㈱ソラネ", "〒１０００００１"],
+                ["株式会社ソラネ", "bad"]
+            ]
+        }),
+    );
+    let qres = t.call(
+        "xlsx_check_data_quality",
+        json!({"document_id": xid, "sheet": sheet}),
+    );
+    assert_eq!(qres["hygiene_changes"].as_array().unwrap().len(), 1);
+    assert_eq!(qres["variant_groups"].as_array().unwrap().len(), 1);
+
+    let fres = t.call(
+        "xlsx_check_data_quality",
+        json!({"document_id": xid, "sheet": sheet, "range": "B1:B3", "format_kind": "postal"}),
+    );
+    assert_eq!(fres["format_issues"].as_array().unwrap().len(), 2);
+
+    // 2. Document: docx_proofread
+    let docx_bytes = ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap();
+    std::fs::write(t.dir.join("q.docx"), docx_bytes).unwrap();
+    let did = t.open("q.docx");
+    t.call(
+        "docx_insert_paragraph",
+        json!({"document_id": did, "paragraph": 0, "text": "まず最初にサーバーを見れるか確認します。サーバは2台です。"}),
+    );
+    let dres = t.call("docx_proofread", json!({"document_id": did}));
+    let d_rules: Vec<&str> = dres["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["rule_id"].as_str())
+        .collect();
+    assert!(d_rules.contains(&"proofread.redundant"));
+    assert!(d_rules.contains(&"proofread.ranuki"));
+
+    // 3. Presentation: pptx_proofread
+    let pptx_bytes = ibis_formats::blank_file(ibis_formats::Kind::Presentation).unwrap();
+    std::fs::write(t.dir.join("q.pptx"), pptx_bytes).unwrap();
+    let pid = t.open("q.pptx");
+    t.call(
+        "pptx_insert_shape",
+        json!({
+            "document_id": pid,
+            "slide": 1,
+            "kind": "text_box",
+            "frame": { "x": 40, "y": 40, "width": 300, "height": 80 },
+            "text": "「括弧が閉じていません。"
+        }),
+    );
+    let pres = t.call("pptx_proofread", json!({"document_id": pid, "slide": 1}));
+    let p_rules: Vec<&str> = pres["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["rule_id"].as_str())
+        .collect();
+    assert!(p_rules.contains(&"proofread.bracket_mismatch"));
+}

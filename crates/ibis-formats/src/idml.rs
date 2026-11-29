@@ -471,9 +471,99 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
-/// Opens an IDML package as a [`crate::Opened`] Presentation with native vector shapes.
+fn render_single_spread_svg(
+    doc_title: &str,
+    spread: &IdmlSpreadLayout,
+    story_map: &std::collections::HashMap<&str, &str>,
+) -> String {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in &spread.pages {
+        min_x = min_x.min(p.x);
+        min_y = min_y.min(p.y);
+        max_x = max_x.max(p.x + p.w);
+        max_y = max_y.max(p.y + p.h);
+    }
+    for f in &spread.frames {
+        min_x = min_x.min(f.x);
+        min_y = min_y.min(f.y);
+        max_x = max_x.max(f.x + f.w);
+        max_y = max_y.max(f.y + f.h);
+    }
+    if !min_x.is_finite() {
+        min_x = 0.0;
+        min_y = 0.0;
+        max_x = 800.0;
+        max_y = 450.0;
+    }
+    let dx = (max_x - min_x).max(1.0);
+    let dy = (max_y - min_y).max(1.0);
+    let target_w = 880.0;
+    let target_h = 460.0;
+    let pad = 24.0;
+    let header_h = 44.0;
+    let scale = (target_w / dx).min(target_h / dy);
+    let draw_w = dx * scale;
+    let draw_h = dy * scale;
+    let vw = target_w + pad * 2.0;
+    let vh = (header_h + draw_h + pad * 2.0).max(200.0);
+    let offset_x = pad + (target_w - draw_w) * 0.5;
+    let content_y = header_h + pad;
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#e2e8f0\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.2}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[IDML] {} — {}</text>\n",
+        escape_xml(doc_title),
+        escape_xml(&spread.name)
+    );
+    for p in &spread.pages {
+        let sx = offset_x + (p.x - min_x) * scale;
+        let sy = content_y + (p.y - min_y) * scale;
+        let sw = p.w * scale;
+        let sh = p.h * scale;
+        out.push_str(&format!(
+            "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#ffffff\" stroke=\"#475569\" stroke-width=\"1.2\"/>\n"
+        ));
+    }
+    for f in &spread.frames {
+        let sx = offset_x + (f.x - min_x) * scale;
+        let sy = content_y + (f.y - min_y) * scale;
+        let sw = f.w * scale;
+        let sh = f.h * scale;
+        if f.kind == "TextFrame" {
+            out.push_str(&format!(
+                "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#eff6ff\" fill-opacity=\"0.85\" stroke=\"#2563eb\" stroke-width=\"1\"/>\n"
+            ));
+            if let Some(story_id) = &f.parent_story
+                && let Some(txt) = story_map.get(story_id.as_str())
+            {
+                let snippet: String = txt.replace('\n', " ").chars().take(40).collect();
+                if !snippet.is_empty() && sw > 24.0 && sh > 14.0 {
+                    out.push_str(&format!(
+                        "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"10\" fill=\"#1e3a8a\">{}</text>\n",
+                        sx + 4.0,
+                        sy + 13.0,
+                        escape_xml(&snippet)
+                    ));
+                }
+            }
+        } else {
+            out.push_str(&format!(
+                "<rect x=\"{sx:.2}\" y=\"{sy:.2}\" width=\"{sw:.2}\" height=\"{sh:.2}\" fill=\"#f1f5f9\" fill-opacity=\"0.8\" stroke=\"#64748b\" stroke-width=\"1\"/>\n"
+            ));
+        }
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// Opens an IDML package as a [`crate::Opened`] Presentation with native vector shapes (1 spread per slide).
 pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
-    let svg = to_svg(data)?;
+    let summary = inspect_idml(data)?;
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;
     let slide_size = opened.presentation.slide_size;
     let frame = ibis_doc_model::EmuRect {
@@ -482,22 +572,67 @@ pub fn open_presentation(data: &[u8]) -> Result<crate::Opened, Error> {
         width: slide_size.width,
         height: slide_size.height,
     };
+    let doc_title = if summary.document_name.is_empty() {
+        "Adobe InDesign IDML"
+    } else {
+        &summary.document_name
+    };
+    let story_map: std::collections::HashMap<&str, &str> = summary
+        .stories
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let md_notes = to_markdown(data).ok();
     let mut next_id = 1000u64;
-    if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
-        || {
-            let id = next_id;
-            next_id += 1;
-            ibis_doc_model::ShapeId(id)
-        },
-        svg.as_bytes(),
-        frame,
-    ) {
-        if !shapes.is_empty() {
-            if let Some(slide) = opened.presentation.slides.first_mut() {
-                slide.shapes = shapes;
-                if let Ok(md) = to_markdown(data) {
-                    slide.notes = md;
-                }
+
+    if summary.spreads.is_empty() {
+        let svg = to_svg(data)?;
+        if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
+            || {
+                let id = next_id;
+                next_id += 1;
+                ibis_doc_model::ShapeId(id)
+            },
+            svg.as_bytes(),
+            frame,
+        ) && !shapes.is_empty()
+            && let Some(slide) = opened.presentation.slides.first_mut()
+        {
+            slide.shapes = shapes;
+            if let Some(md) = &md_notes {
+                slide.notes = md.clone();
+            }
+        }
+        return Ok(opened);
+    }
+
+    let template = opened.presentation.slides.first().cloned();
+    for (idx, spread) in summary.spreads.iter().take(24).enumerate() {
+        if idx > 0 {
+            if let Some(mut cloned) = template.clone() {
+                cloned.id = ibis_doc_model::SlideId(256 + idx as u64);
+                cloned.shapes.clear();
+                cloned.notes.clear();
+                opened.presentation.slides.push(cloned);
+            }
+        }
+        let svg = render_single_spread_svg(doc_title, spread, &story_map);
+        if let Ok(shapes) = crate::svg_convert::convert_svg_to_shapes(
+            || {
+                let id = next_id;
+                next_id += 1;
+                ibis_doc_model::ShapeId(id)
+            },
+            svg.as_bytes(),
+            frame,
+        ) && !shapes.is_empty()
+            && let Some(slide) = opened.presentation.slides.get_mut(idx)
+        {
+            slide.shapes = shapes;
+            if idx == 0
+                && let Some(md) = &md_notes
+            {
+                slide.notes = md.clone();
             }
         }
     }

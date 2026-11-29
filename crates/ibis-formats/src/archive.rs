@@ -198,12 +198,15 @@ pub(crate) fn append_entry_previews(md: &mut String, entries: &[ArchiveEntry]) {
 
     const MAX_IMAGE_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
     const MAX_TEXT_PREVIEW_BYTES: usize = 64 * 1024;
+    const MAX_DOC_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
     const MAX_IMAGE_PREVIEWS: usize = 6;
     const MAX_TEXT_PREVIEWS: usize = 4;
+    const MAX_DOC_PREVIEWS: usize = 3;
     const MAX_TEXT_CHARS: usize = 1500;
 
     let mut image_count = 0usize;
     let mut text_count = 0usize;
+    let mut doc_count = 0usize;
 
     for entry in entries {
         let lower = entry.path.to_ascii_lowercase();
@@ -242,8 +245,6 @@ pub(crate) fn append_entry_previews(md: &mut String, entries: &[ArchiveEntry]) {
             || lower.ends_with(".tsv")
             || lower.ends_with(".json")
             || lower.ends_with(".xml")
-            || lower.ends_with(".ics")
-            || lower.ends_with(".vcf")
             || lower.ends_with(".log")
             || lower.ends_with(".ini")
             || lower.ends_with(".yaml")
@@ -265,6 +266,36 @@ pub(crate) fn append_entry_previews(md: &mut String, entries: &[ArchiveEntry]) {
                     preview
                 ));
                 text_count += 1;
+            }
+            continue;
+        }
+
+        let ext = lower.rsplit('.').next().unwrap_or("");
+        let is_nested_doc = matches!(
+            ext,
+            "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" | "ifc" | "gml" | "citygml"
+                | "idml" | "xtx" | "etax" | "mpp" | "mpx" | "xsn" | "pub" | "vsd" | "one"
+                | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s"
+                | "kml" | "kmz" | "gpx"
+        );
+        if is_nested_doc
+            && doc_count < MAX_DOC_PREVIEWS
+            && !entry.bytes.is_empty()
+            && entry.bytes.len() <= MAX_DOC_PREVIEW_BYTES
+            && let Ok(extracted) = crate::extract::extract_to_markdown(Some(ext), &entry.bytes)
+        {
+            let trimmed = extracted.markdown.trim();
+            if !trimmed.is_empty() {
+                let mut preview: String = trimmed.chars().take(1200).collect();
+                if trimmed.chars().count() > 1200 {
+                    preview.push_str("\n... (truncated)");
+                }
+                md.push_str(&format!(
+                    "\n### Document Preview: `{}`\n\n{}\n",
+                    entry.path,
+                    preview
+                ));
+                doc_count += 1;
             }
         }
     }
