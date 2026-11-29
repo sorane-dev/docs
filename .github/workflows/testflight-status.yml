@@ -1,0 +1,43 @@
+name: TestFlight status
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      marketing_version:
+        required: true
+        type: string
+      build_number:
+        required: true
+        type: string
+    secrets:
+      ASC_API_KEY_ID:
+        required: true
+      ASC_API_ISSUER_ID:
+        required: true
+      ASC_API_KEY_P8_BASE64:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Apple processing and TestFlight distribution
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          MARKETING_VERSION: ${{ inputs.marketing_version }}
+          BUILD_NUMBER: ${{ inputs.build_number }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+        run: node scripts/testflight-status.mjs

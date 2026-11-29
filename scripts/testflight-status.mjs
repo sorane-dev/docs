@@ -1,0 +1,99 @@
+// Read-only App Store Connect status for soraneDocs. No third-party dependencies.
+import { createPrivateKey, sign } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const api = 'https://api.appstoreconnect.apple.com';
+const bundleId = 'dev.sorane.docs';
+const key = createPrivateKey(Buffer.from(process.env.ASC_API_KEY_P8_BASE64, 'base64'));
+const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+
+async function get(path, params) {
+  const url = new URL(path, api);
+  if (url.origin !== api) throw new Error('Unexpected App Store Connect pagination URL');
+  if (params) url.search = new URLSearchParams(params);
+  const now = Math.floor(Date.now() / 1000);
+  const header = encode({ alg: 'ES256', kid: process.env.ASC_API_KEY_ID, typ: 'JWT' });
+  const claims = encode({ iss: process.env.ASC_API_ISSUER_ID, aud: 'appstoreconnect-v1', iat: now, exp: now + 300 });
+  const payload = header + '.' + claims;
+  const signature = sign('sha256', Buffer.from(payload), { key, dsaEncoding: 'ieee-p1363' });
+  const response = await fetch(url, {
+    headers: { Authorization: 'Bearer ' + payload + '.' + signature.toString('base64url') },
+    redirect: 'error',
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error('App Store Connect HTTP ' + response.status + ': ' +
+      (error.errors ?? []).map(e => e.code + ' ' + e.detail).join(', '));
+  }
+  return response.json();
+}
+
+function report(line) {
+  console.log(line);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
+}
+
+const apps = await get('/v1/apps', { 'filter[bundleId]': bundleId });
+if (apps.data.length !== 1) throw new Error('Expected one accessible app for ' + bundleId);
+const appId = apps.data[0].id;
+const { PLATFORM, MARKETING_VERSION, BUILD_NUMBER } = process.env;
+const exact = Boolean(BUILD_NUMBER);
+if (exact && (!MARKETING_VERSION || !PLATFORM)) throw new Error('Missing version or platform');
+for (const platform of PLATFORM ? [PLATFORM] : ['MAC_OS', 'IOS']) {
+  const params = {
+    'filter[app]': appId,
+    'filter[preReleaseVersion.platform]': platform,
+    include: 'preReleaseVersion,buildBetaDetail,betaGroups',
+    'fields[betaGroups]': 'isInternalGroup',
+    sort: '-uploadedDate',
+    limit: '50',
+  };
+  if (exact) {
+    params['filter[version]'] = BUILD_NUMBER;
+    params['filter[preReleaseVersion.version]'] = MARKETING_VERSION;
+  } else {
+    params['filter[expired]'] = 'false';
+  }
+
+  report('### ' + platform + ' TestFlight');
+  const deadline = Date.now() + 20 * 60000;
+  for (;;) {
+    let page = await get('/v1/builds', params);
+    let found = false;
+    let processing = false;
+    do {
+      for (const build of page.data) {
+        found = true;
+        const attrs = build.attributes;
+        const related = name => {
+          const ref = build.relationships[name]?.data;
+          return page.included?.find(item => item.type === ref?.type && item.id === ref.id)?.attributes;
+        };
+        const beta = related('buildBetaDetail') ?? {};
+        const version = related('preReleaseVersion')?.version;
+        const groups = build.relationships.betaGroups;
+        const line = `- ${version ?? '?'} (${attrs.version}), processing=${attrs.processingState}, internal=${beta.internalBuildState ?? '?'}, external=${beta.externalBuildState ?? '?'}, groups=${groups?.meta?.paging?.total ?? groups?.data?.length ?? '?'}, expires=${attrs.expirationDate ?? '?'}`;
+        processing = attrs.processingState === 'PROCESSING' ||
+          (attrs.processingState === 'VALID' && (!beta.internalBuildState || beta.internalBuildState === 'PROCESSING'));
+        if (exact && processing) console.log(line);
+        else report(line);
+        if (exact && !processing && (attrs.expired || attrs.processingState !== 'VALID' ||
+            !['IN_BETA_TESTING', 'READY_FOR_BETA_TESTING'].includes(beta.internalBuildState))) {
+          throw new Error('The uploaded build requires attention in App Store Connect');
+        }
+        if (exact && beta.internalBuildState === 'READY_FOR_BETA_TESTING') {
+          console.log('::warning::Apple reports the build is ready. Internal testing has not started.');
+        }
+      }
+      page = page.links.next ? await get(page.links.next) : null;
+    } while (page);
+    if (!exact || (found && !processing)) {
+      if (!found) report('- No unexpired builds.');
+      break;
+    }
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for the uploaded build');
+    await delay(30000);
+  }
+}
