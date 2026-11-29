@@ -41,6 +41,10 @@ pub struct ProjectSummary {
 }
 
 /// Returns true when `data` is a Microsoft Project file (MSPDI XML, MPX text, or binary `.mpp` CFB).
+/// The most all the streams read from one file may add up to. The directory entries of a CFB file may share their sectors,
+/// so a file of a few MB could otherwise have each of thousands of entries read (and scanned) again.
+const MAX_TOTAL_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn is_ms_project(data: &[u8]) -> bool {
     if data.starts_with(b"MPX,") || data.starts_with(b"MPX;") {
         return true;
@@ -340,13 +344,15 @@ fn parse_binary_mpp(data: &[u8]) -> Result<ProjectSummary, Error> {
     let mut seen = HashSet::new();
 
     if let Ok(dir) = cfb.directory() {
+        let mut remaining = MAX_TOTAL_STREAM_BYTES;
         for entry in dir {
             if entry.is_storage {
                 continue;
             }
-            let Ok(bytes) = cfb.stream_path_bounded(&entry.path, 4 * 1024 * 1024) else {
+            let Ok(bytes) = cfb.stream_path_bounded(&entry.path, (4 * 1024 * 1024).min(remaining)) else {
                 continue;
             };
+            remaining -= bytes.len();
             let upper = entry.path.to_ascii_uppercase();
             if upper.contains("TBKNDTASK") && upper.contains("VAR2DATA") {
                 let mut found = extract_utf16le_strings(&bytes, 2);

@@ -21,6 +21,10 @@ pub struct PublisherSummary {
 }
 
 /// Returns true when `data` is a Microsoft Publisher (`.pub`) CFB container.
+/// The most all the streams read from one file may add up to. The directory entries of a CFB file may share their sectors,
+/// so a file of a few MB could otherwise have each of thousands of entries read (and scanned) again.
+const MAX_TOTAL_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn is_publisher(data: &[u8]) -> bool {
     if !data.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return false;
@@ -170,10 +174,12 @@ pub fn inspect_publisher(data: &[u8]) -> Result<PublisherSummary, Error> {
         }
     }
 
+    let mut remaining = MAX_TOTAL_STREAM_BYTES;
     for path in quill_paths.into_iter().chain(other_paths) {
-        let Ok(bytes) = cfb.stream_path_bounded(&path, 8 * 1024 * 1024) else {
+        let Ok(bytes) = cfb.stream_path_bounded(&path, (8 * 1024 * 1024).min(remaining)) else {
             continue;
         };
+        remaining -= bytes.len();
         embedded_image_count += extract_embedded_images(&bytes, &mut images);
         if path.contains("Quill") || path.ends_with("CONTENTS") || (!has_quill_story && path == "Contents") {
             for p in extract_utf16le_paragraphs(&bytes) {

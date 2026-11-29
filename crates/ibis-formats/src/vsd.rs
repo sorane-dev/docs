@@ -12,6 +12,10 @@ pub struct VsdSummary {
 }
 
 /// Returns true when `data` is a legacy binary Microsoft Visio (`.vsd`) CFB container.
+/// The most all the streams read from one file may add up to. The directory entries of a CFB file may share their sectors,
+/// so a file of a few MB could otherwise have each of thousands of entries read (and scanned) again.
+const MAX_TOTAL_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
 pub fn is_vsd(data: &[u8]) -> bool {
     if !data.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return false;
@@ -80,14 +84,16 @@ pub fn inspect_vsd(data: &[u8]) -> Result<VsdSummary, Error> {
     let mut seen = HashSet::new();
     let mut format_version = "Visio Binary (.vsd)".to_string();
 
+    let mut remaining = MAX_TOTAL_STREAM_BYTES;
     for entry in dir {
         if entry.is_storage {
             continue;
         }
         stream_count += 1;
-        let Ok(bytes) = cfb.stream_path_bounded(&entry.path, 8 * 1024 * 1024) else {
+        let Ok(bytes) = cfb.stream_path_bounded(&entry.path, (8 * 1024 * 1024).min(remaining)) else {
             continue;
         };
+        remaining -= bytes.len();
         if entry.path == "VisioDocument" && bytes.len() >= 28 {
             let ver = bytes[26];
             format_version = match ver {
