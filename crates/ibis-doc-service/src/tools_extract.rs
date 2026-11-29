@@ -75,6 +75,22 @@ const TOOLS: &[Tool] = &[
         },
         run: convert_to_office,
     },
+    Tool {
+        name: "doc_inspect_structured",
+        description: "Inspect a procurement or engineering file (IFC, MS Project, iWork, 3D mesh, or any extractable format) and return structured JSON metadata and items.",
+        access: Access::Read,
+        returns_content: true,
+        schema: &|| {
+            object(
+                &[(
+                    "path",
+                    string("Path to a local file under an allowed folder."),
+                )],
+                &["path"],
+            )
+        },
+        run: inspect_structured,
+    },
 ];
 
 pub(crate) fn tools() -> &'static [Tool] {
@@ -238,6 +254,95 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
     }))
 }
 
+fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["path"])?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, EXTRACTABLE_EXTENSIONS, true)?;
+    let metadata = std::fs::metadata(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
+    if !metadata.is_file() {
+        return Err(ToolError::invalid("select a regular document file"));
+    }
+    if metadata.len() > service.limits.max_file_size {
+        return Err(ToolError::new("file_too_large", "Document exceeds the file size limit"));
+    }
+    let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
+    let ext = path.extension().and_then(|e| e.to_str());
+
+    if ibis_formats::ifc::is_ifc(&data) {
+        let s = ibis_formats::ifc::inspect_ifc(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "ifc",
+            "schema": s.schema,
+            "file_name": s.file_name,
+            "originating_system": s.originating_system,
+            "total_entities": s.total_entities,
+            "projects": s.projects,
+            "sites": s.sites,
+        }));
+    }
+    if ibis_formats::ms_project::is_ms_project(&data) {
+        let s = ibis_formats::ms_project::inspect_ms_project(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        let tasks: Vec<Value> = s
+            .tasks
+            .iter()
+            .take(200)
+            .map(|t| {
+                json!({
+                    "id": t.id,
+                    "name": t.name,
+                    "start": t.start,
+                    "finish": t.finish,
+                    "percent_complete": t.percent_complete,
+                    "milestone": t.milestone,
+                    "summary": t.summary,
+                })
+            })
+            .collect();
+        return Ok(json!({
+            "format": "msproject",
+            "format_label": s.format_label,
+            "title": s.title,
+            "author": s.author,
+            "task_count": s.tasks.len(),
+            "resource_count": s.resources.len(),
+            "tasks": tasks,
+        }));
+    }
+    if ibis_formats::iwork::is_iwork(&data) {
+        let s = ibis_formats::iwork::inspect_iwork(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "iwork",
+            "app_kind": s.app_kind,
+            "has_preview_pdf": s.has_preview_pdf,
+            "entry_count": s.entry_count,
+            "extracted_texts": s.extracted_texts,
+        }));
+    }
+    if ibis_formats::model3d::is_model3d(&data) {
+        let s = ibis_formats::model3d::inspect_model3d(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "model3d",
+            "format_label": s.format_label,
+            "vertex_count": s.vertex_count,
+            "face_count": s.face_count,
+            "min_xyz": s.min_xyz,
+            "max_xyz": s.max_xyz,
+            "object_names": s.object_names,
+        }));
+    }
+
+    let extracted = ibis_formats::extract::extract_to_markdown(ext, &data)
+        .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+    Ok(json!({
+        "format": extracted.format,
+        "page_count": extracted.page_count,
+        "markdown": extracted.markdown.chars().take(32_000).collect::<String>(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +381,24 @@ mod tests {
             .unwrap();
         assert_eq!(extracted["format"], "ifc");
         assert!(extracted["markdown"].as_str().unwrap().contains("MCP Tower"));
+
+        let ifc_struct = service
+            .call(
+                "doc_inspect_structured",
+                &json!({ "path": ifc_path.to_str().unwrap() }),
+            )
+            .unwrap();
+        assert_eq!(ifc_struct["format"], "ifc");
+        assert_eq!(ifc_struct["projects"][0], "MCP Tower");
+
+        let proj_struct = service
+            .call(
+                "doc_inspect_structured",
+                &json!({ "path": mspdi_path.to_str().unwrap() }),
+            )
+            .unwrap();
+        assert_eq!(proj_struct["format"], "msproject");
+        assert_eq!(proj_struct["tasks"][0]["name"], "Design");
 
         let converted = service
             .call(
