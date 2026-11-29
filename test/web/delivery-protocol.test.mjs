@@ -553,19 +553,22 @@ test('Hybrid encrypted blob delivery handles 128 KiB binary across multi-cloud r
   await assert.rejects(() => decryptBlobBytes(tamperedCipher, opened.payload.blob_ref), /hash mismatch/i);
 });
 
-test('Government Cloud container server serves /healthz and full delivery + FileBlobStore flow over HTTP', async () => {
+test('Government Cloud container server persists Manifest and Inbox in node:sqlite across restarts', async () => {
   const tempDir = mkdtempSync(join(tmpdir(), 'sorane-container-'));
-  const server = startContainerServer({ port: 0, blobDir: tempDir });
+  const blobDir = join(tempDir, 'blobs');
+  const dbPath = join(tempDir, 'delivery.sqlite');
+  let server = startContainerServer({ port: 0, blobDir, dbPath });
   try {
     await new Promise((resolve) => server.once('listening', resolve));
-    const addr = server.address();
-    const port = typeof addr === 'object' && addr ? addr.port : 0;
-    const baseUrl = `http://127.0.0.1:${port}`;
+    let addr = server.address();
+    let port = typeof addr === 'object' && addr ? addr.port : 0;
+    let baseUrl = `http://127.0.0.1:${port}`;
 
     const healthRes = await fetch(`${baseUrl}/healthz`);
     assert.equal(healthRes.status, 200);
     const healthJson = await healthRes.json();
     assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.storage, 'sqlite');
 
     const sender = await generateSigningKeyPair();
     const recipient = await generateSigningKeyPair();
@@ -602,13 +605,25 @@ test('Government Cloud container server serves /healthz and full delivery + File
     });
     await deliverEnvelopeToRelays(manifest, sealed);
 
-    const collected = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk);
+    // Restart container server using the same SQLite dbPath and blobDir
+    await new Promise((resolve) => server.close(resolve));
+    server = startContainerServer({ port: 0, blobDir, dbPath });
+    await new Promise((resolve) => server.once('listening', resolve));
+    addr = server.address();
+    port = typeof addr === 'object' && addr ? addr.port : 0;
+    baseUrl = `http://127.0.0.1:${port}`;
+    const restartedRelays = [{ priority: 1, url: `${baseUrl}/api/delivery/v1`, provider: 'govcloud' }];
+
+    const manAfterRestart = await fetch(`${baseUrl}/api/delivery/v1/manifests/${keyHash}`);
+    assert.equal(manAfterRestart.status, 200);
+
+    const collected = await collectInboxFromRelays(restartedRelays, recipient.privateJwk, recipient.publicJwk);
     assert.equal(collected.items.length, 1);
     const opened = await openDeliveryEnvelope(collected.items[0].envelope, {
       recipientPrivateJwk: recipEnc.privateJwk,
       recipientDid: recipient.did,
     });
-    const downloaded = await downloadEncryptedBlobFromRelays(manifest.relays, opened.payload.blob_ref.blob_id);
+    const downloaded = await downloadEncryptedBlobFromRelays(restartedRelays, opened.payload.blob_ref.blob_id);
     const restored = await decryptBlobBytes(downloaded, opened.payload.blob_ref);
     assert.equal(new TextDecoder().decode(restored), 'Government Cloud E2EE Document Payload');
   } finally {

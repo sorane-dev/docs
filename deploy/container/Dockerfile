@@ -11,6 +11,8 @@ FROM node:22-alpine
 WORKDIR /app
 ENV PORT=8080
 ENV BLOB_DIR=/data/blobs
+ENV DB_PATH=/data/delivery.sqlite
+VOLUME ["/data"]
 COPY package.json ./
 COPY --from=builder /app/www/spot/delivery-verify.js ./www/spot/delivery-verify.js
 COPY --from=builder /app/worker/*.js ./worker/

@@ -1,14 +1,141 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Zero-dependency Node.js 22 container server for Distributed Document Delivery v2
 // (Government Cloud: AWS ECS/Fargate, Google Cloud Run, Azure Container Apps, or on-prem Docker).
+// Uses built-in node:sqlite (DatabaseSync) for metadata/inbox persistence and filesystem for blobs.
 
 import { createServer } from 'node:http';
+import { mkdirSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import {
-  createMemoryDeliveryRelayStore,
-  dispatchDeliveryRelay,
-} from '../../worker/delivery-relay.js';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { dispatchDeliveryRelay } from '../../worker/delivery-relay.js';
+
+/**
+ * @param {string} dbPath
+ * @returns {import('../../worker/delivery-relay.js').DeliveryRelayStore & { close(): void }}
+ */
+export function createSqliteDeliveryRelayStore(dbPath) {
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(dbPath), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS delivery_manifests (
+      key_hash TEXT PRIMARY KEY,
+      seq INTEGER NOT NULL,
+      manifest_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS delivery_accounts (
+      subject TEXT PRIMARY KEY,
+      record_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS delivery_challenges (
+      nonce TEXT PRIMARY KEY,
+      recipient_bucket TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS delivery_envelopes (
+      envelope_id TEXT PRIMARY KEY,
+      recipient_bucket TEXT NOT NULL,
+      envelope TEXT NOT NULL,
+      received_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_delivery_envelopes_bucket_time
+      ON delivery_envelopes(recipient_bucket, received_at);
+  `);
+
+  const stmtGetManifest = db.prepare('SELECT seq, manifest_json FROM delivery_manifests WHERE key_hash = ? LIMIT 1');
+  const stmtUpsertManifest = db.prepare(`
+    INSERT INTO delivery_manifests (key_hash, seq, manifest_json) VALUES (?, ?, ?)
+    ON CONFLICT(key_hash) DO UPDATE SET seq = excluded.seq, manifest_json = excluded.manifest_json
+  `);
+  const stmtUpsertAccount = db.prepare(`
+    INSERT INTO delivery_accounts (subject, record_json) VALUES (?, ?)
+    ON CONFLICT(subject) DO UPDATE SET record_json = excluded.record_json
+  `);
+  const stmtGetAccount = db.prepare('SELECT record_json FROM delivery_accounts WHERE subject = ? LIMIT 1');
+  const stmtUpsertChallenge = db.prepare(`
+    INSERT INTO delivery_challenges (nonce, recipient_bucket, expires_at) VALUES (?, ?, ?)
+    ON CONFLICT(nonce) DO UPDATE SET recipient_bucket = excluded.recipient_bucket, expires_at = excluded.expires_at
+  `);
+  const stmtGetChallenge = db.prepare('SELECT recipient_bucket, expires_at FROM delivery_challenges WHERE nonce = ? LIMIT 1');
+  const stmtDeleteChallenge = db.prepare('DELETE FROM delivery_challenges WHERE nonce = ?');
+  const stmtHasEnvelope = db.prepare('SELECT 1 FROM delivery_envelopes WHERE envelope_id = ? LIMIT 1');
+  const stmtInsertEnvelope = db.prepare(
+    'INSERT INTO delivery_envelopes (envelope_id, recipient_bucket, envelope, received_at) VALUES (?, ?, ?, ?)',
+  );
+  const stmtListInbox = db.prepare(
+    'SELECT envelope_id, recipient_bucket, envelope, received_at FROM delivery_envelopes WHERE recipient_bucket = ? AND received_at >= ? ORDER BY received_at ASC',
+  );
+  const stmtAckEnvelope = db.prepare(
+    'DELETE FROM delivery_envelopes WHERE envelope_id = ? AND recipient_bucket = ?',
+  );
+
+  return {
+    async putManifest(keyHash, manifest) {
+      const row = stmtGetManifest.get(keyHash);
+      if (row && manifest.seq <= Number(row.seq)) {
+        return 'stale_seq';
+      }
+      stmtUpsertManifest.run(keyHash, manifest.seq, JSON.stringify(manifest));
+      return 'stored';
+    },
+    async getManifest(keyHash) {
+      const row = stmtGetManifest.get(keyHash);
+      return row ? JSON.parse(String(row.manifest_json)) : null;
+    },
+    async bindAccount(record) {
+      stmtUpsertAccount.run(record.subject, JSON.stringify(record));
+    },
+    async getAccountBinding(subject) {
+      const row = stmtGetAccount.get(subject);
+      return row ? JSON.parse(String(row.record_json)) : null;
+    },
+    async putChallenge(nonce, recipientBucket, expiresAt) {
+      stmtUpsertChallenge.run(nonce, recipientBucket, expiresAt);
+    },
+    async consumeChallenge(nonce, recipientBucket, now) {
+      const row = stmtGetChallenge.get(nonce);
+      if (!row) return false;
+      stmtDeleteChallenge.run(nonce);
+      return String(row.recipient_bucket) === recipientBucket && Number(row.expires_at) > now;
+    },
+    async putEnvelopes(recipientBucket, items, now) {
+      const accepted = [];
+      const duplicates = [];
+      for (const item of items) {
+        const existing = stmtHasEnvelope.get(item.envelope_id);
+        if (existing) {
+          duplicates.push(item.envelope_id);
+          continue;
+        }
+        stmtInsertEnvelope.run(item.envelope_id, recipientBucket, item.envelope, now);
+        accepted.push(item.envelope_id);
+      }
+      return { accepted, duplicates };
+    },
+    async listInbox(recipientBucket, since) {
+      return stmtListInbox.all(recipientBucket, since).map((row) => ({
+        envelope_id: String(row.envelope_id),
+        recipient_bucket: String(row.recipient_bucket),
+        envelope: String(row.envelope),
+        received_at: Number(row.received_at),
+      }));
+    },
+    async ackEnvelopes(recipientBucket, envelopeIds) {
+      let removed = 0;
+      for (const id of envelopeIds) {
+        const res = stmtAckEnvelope.run(id, recipientBucket);
+        removed += Number(res.changes ?? 0);
+      }
+      return removed;
+    },
+    close() {
+      db.close();
+    },
+  };
+}
 
 /**
  * @param {string} rootDir
@@ -65,7 +192,8 @@ async function readIncomingBody(req) {
 export function startContainerServer(options = {}) {
   const port = options.port ?? Number(process.env.PORT ?? 8080);
   const blobDir = options.blobDir ?? process.env.BLOB_DIR ?? '/tmp/sorane-delivery-blobs';
-  const store = createMemoryDeliveryRelayStore();
+  const dbPath = options.dbPath ?? process.env.DB_PATH ?? '/tmp/sorane-delivery.sqlite';
+  const store = createSqliteDeliveryRelayStore(dbPath);
   const blobStore = createFileBlobStore(blobDir);
 
   const server = createServer(async (req, res) => {
@@ -74,7 +202,7 @@ export function startContainerServer(options = {}) {
 
     if (req.url === '/healthz' && req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, service: 'sorane-delivery-relay' }));
+      res.end(JSON.stringify({ ok: true, service: 'sorane-delivery-relay', storage: 'sqlite' }));
       return;
     }
 
@@ -110,6 +238,10 @@ export function startContainerServer(options = {}) {
       res.writeHead(500, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: 'internal_error', detail: err instanceof Error ? err.message : String(err) }));
     }
+  });
+
+  server.on('close', () => {
+    store.close();
   });
 
   server.listen(port);
