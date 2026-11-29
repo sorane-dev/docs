@@ -225,17 +225,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/web-release/web-assets.tar.gz"
           python3 scripts/check-web-assets.py www
           npx --no-install wrangler deploy --dry-run
-      - name: Publish and verify the current branch tip
+      - name: Publish and verify soraneDocs
         env:
-          GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/sorane" --jq .object.sha)
-          if [[ "$tip" != "$GITHUB_SHA" ]]; then
-            echo "Skipping deployment: sorane has advanced to $tip."
-            exit 0
-          fi
           if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
             echo "::error::Set CLOUDFLARE_API_TOKEN in the production environment."
             exit 1
