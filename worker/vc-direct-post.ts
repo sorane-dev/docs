@@ -44,17 +44,65 @@ function isPrivateOrReservedIpv4(host: string): boolean {
   return false;
 }
 
-function isPrivateOrReservedIpv6(host: string): boolean {
-  const unwrapped = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  const lower = unwrapped.toLowerCase();
-  if (!lower.includes(':')) return false;
-  if (lower === '::' || lower === '::1') return true;
-  if (lower.startsWith('fe80:') || lower.startsWith('fe80::')) return true; // link-local
-  if (lower.startsWith('fc') || lower.startsWith('fd')) return true; // unique local
-  if (lower.startsWith('::ffff:')) {
-    const mapped = lower.slice('::ffff:'.length);
-    if (isPrivateOrReservedIpv4(mapped)) return true;
+/** Expand an IPv6 literal (with or without brackets, optionally with a dotted IPv4 tail) into eight 16-bit groups. */
+function parseIpv6(host: string): number[] | null {
+  let text = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  text = text.toLowerCase();
+  if (!text.includes(':')) return null;
+  const zone = text.indexOf('%');
+  if (zone >= 0) text = text.slice(0, zone);
+  // A dotted IPv4 tail (`::ffff:127.0.0.1`) becomes two groups.
+  const lastColon = text.lastIndexOf(':');
+  const tail = text.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    const parts = tail.split('.');
+    if (parts.length !== 4 || parts.some((p) => !/^\d{1,3}$/.test(p) || Number(p) > 255)) return null;
+    const [a, b, c, d] = parts.map(Number);
+    text = `${text.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
+  const halves = text.split('::');
+  if (halves.length > 2) return null;
+  const toGroups = (part: string): number[] | null => {
+    if (!part) return [];
+    const groups = part.split(':');
+    if (groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return null;
+    return groups.map((g) => parseInt(g, 16));
+  };
+  const head = toGroups(halves[0]);
+  const rest = halves.length === 2 ? toGroups(halves[1]) : [];
+  if (!head || !rest) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const missing = 8 - head.length - rest.length;
+  if (missing < 1) return null;
+  return [...head, ...new Array<number>(missing).fill(0), ...rest];
+}
+
+function embeddedIpv4(hi: number, lo: number): string {
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
+function isPrivateOrReservedIpv6(host: string): boolean {
+  const g = parseIpv6(host);
+  if (!g) {
+    // Anything that looks like an IPv6 literal but does not parse is refused rather than allowed.
+    return host.includes(':');
+  }
+  const zeros = (from: number, to: number) => g.slice(from, to).every((x) => x === 0);
+  if (zeros(0, 8)) return true; // :: unspecified
+  if (zeros(0, 7) && g[7] === 1) return true; // ::1 loopback
+  // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (::/96): the URL parser writes these in hex (`[::ffff:7f00:1]`).
+  if (zeros(0, 5) && (g[5] === 0xffff || g[5] === 0)) return true;
+  // NAT64 well-known prefix 64:ff9b::/96 and local-use 64:ff9b:1::/48 reach IPv4 through a translator.
+  if (g[0] === 0x64 && g[1] === 0xff9b) {
+    if (g[2] === 1) return true;
+    if (zeros(2, 6) && isPrivateOrReservedIpv4(embeddedIpv4(g[6], g[7]))) return true;
+  }
+  // 6to4 (2002::/16) carries an IPv4 address in its second and third groups.
+  if (g[0] === 0x2002 && isPrivateOrReservedIpv4(embeddedIpv4(g[1], g[2]))) return true;
+  if ((g[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((g[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+  if ((g[0] & 0xffc0) === 0xfec0) return true; // fec0::/10 site-local (deprecated)
+  if ((g[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
   return false;
 }
 
