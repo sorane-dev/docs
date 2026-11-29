@@ -142,6 +142,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::xbrl::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "xbrl", markdown, page_count: None });
     }
+    if matches!(ext.as_deref(), Some("tex" | "adoc" | "rst" | "ttf" | "otf")) || crate::techdoc::is_techdoc_or_font(data) {
+        let markdown = crate::techdoc::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "techdoc", markdown, page_count: None });
+    }
     if matches!(ext.as_deref(), Some("lzh" | "7z")) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
         let markdown = crate::archive::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "archive", markdown, page_count: None });
@@ -212,6 +216,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     }
     if matches!(ext.as_deref(), Some("xbrl")) || crate::xbrl::is_xbrl(data) {
         return crate::xbrl::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("ttf" | "otf")) || crate::techdoc::is_sfnt_font(data) {
+        return crate::techdoc::to_svg(data).map(Some);
     }
     Ok(None)
 }

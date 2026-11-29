@@ -365,6 +365,11 @@ pub fn open_progressive_with_options(
                 Some(crate::xbrl::to_markdown(&data)?),
                 crate::xbrl::to_svg(&data).ok(),
             )
+        } else if crate::techdoc::is_techdoc_or_font(&data) {
+            (
+                Some(crate::techdoc::to_markdown(&data)?),
+                crate::techdoc::to_svg(&data).ok(),
+            )
         } else if crate::pim::is_pim_or_sig(&data) {
             (
                 Some(crate::pim::to_markdown(&data)?),
