@@ -20,12 +20,24 @@ permissions:
 jobs:
   ios-build:
     name: iOS / iPadOS App Store (arm64)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Select Xcode 26+ for iOS SDK 26+
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          for cand in $(ls -d /Applications/Xcode_27*.app /Applications/Xcode_26*.app 2>/dev/null | sort -Vr); do
+            sudo xcode-select -s "$cand/Contents/Developer"
+            break
+          done
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos --show-sdk-build-version
 
       - name: Install pinned Rust and iOS target
         run: |

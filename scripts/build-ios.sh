@@ -78,6 +78,34 @@ xcrun actool apps/ios/Assets.xcassets \
   --output-partial-info-plist "$PARTIAL_PLIST" >/dev/null
 /usr/libexec/PlistBuddy -c "Merge $PARTIAL_PLIST" "$APP_DIR/Info.plist"
 rm -f "$PARTIAL_PLIST"
+DEV_DIR=$(xcode-select -p)
+SDK_VERSION=$(xcrun --sdk "$SDK" --show-sdk-version)
+SDK_BUILD=$(xcrun --sdk "$SDK" --show-sdk-build-version)
+SDK_CANONICAL=$(plutil -extract CanonicalName raw "$SDK_PATH/SDKSettings.plist" 2>/dev/null || echo "${SDK}${SDK_VERSION}")
+DT_XCODE=$(plutil -extract DTXcode raw "$DEV_DIR/../Info.plist" 2>/dev/null || true)
+DT_XCODE_BUILD=$(plutil -extract ProductBuildVersion raw "$DEV_DIR/../version.plist" 2>/dev/null || true)
+SUPPORTED_PLATFORM="iPhoneOS"
+if [[ "$SDK" == "iphonesimulator" ]]; then
+  SUPPORTED_PLATFORM="iPhoneSimulator"
+fi
+python3 -c '
+import plistlib, sys
+path, sdk, ver, build, canonical, xcode, xcode_build, platform = sys.argv[1:]
+with open(path, "rb") as f:
+    plist = plistlib.load(f)
+plist["DTPlatformName"] = sdk
+plist["DTPlatformVersion"] = ver
+plist["DTPlatformBuild"] = build
+plist["DTSDKName"] = canonical
+plist["DTSDKBuild"] = build
+plist["CFBundleSupportedPlatforms"] = [platform]
+if xcode:
+    plist["DTXcode"] = xcode
+if xcode_build:
+    plist["DTXcodeBuild"] = xcode_build
+with open(path, "wb") as f:
+    plistlib.dump(plist, f)
+' "$APP_DIR/Info.plist" "$SDK" "$SDK_VERSION" "$SDK_BUILD" "$SDK_CANONICAL" "$DT_XCODE" "$DT_XCODE_BUILD" "$SUPPORTED_PLATFORM"
 mkdir -p "$APP_DIR/Licenses"
 cp "$IBIS_THIRD_PARTY_NOTICES" "$APP_DIR/Licenses/third-party-licenses.md"
 cp crates/ibis-office-app/fonts/OFL.txt "$APP_DIR/Licenses/IBM-Plex-OFL.txt"
