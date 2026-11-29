@@ -15,6 +15,7 @@ import {
   type SpotFormManifest,
   type SpotReceiverBundle,
 } from './tenant-setup.js';
+import { initDeliveryPanel } from './delivery-ui.js';
 
 interface FormField {
   id: string;
@@ -537,20 +538,26 @@ async function main(): Promise<void> {
   const tabSubmit = document.getElementById('tab-submit')!;
   const tabReceive = document.getElementById('tab-receive')!;
   const tabSetup = document.getElementById('tab-setup')!;
+  const tabDelivery = document.getElementById('tab-delivery');
   const panelSubmit = document.getElementById('panel-submit')!;
   const panelReceive = document.getElementById('panel-receive')!;
   const panelSetup = document.getElementById('panel-setup')!;
-  const activateTab = (which: 'submit' | 'receive' | 'setup') => {
+  const panelDelivery = document.getElementById('panel-delivery');
+  const activateTab = (which: 'submit' | 'receive' | 'setup' | 'delivery') => {
     tabSubmit.classList.toggle('active', which === 'submit');
     tabReceive.classList.toggle('active', which === 'receive');
     tabSetup.classList.toggle('active', which === 'setup');
+    tabDelivery?.classList.toggle('active', which === 'delivery');
     panelSubmit.classList.toggle('hidden', which !== 'submit');
     panelReceive.classList.toggle('hidden', which !== 'receive');
     panelSetup.classList.toggle('hidden', which !== 'setup');
+    panelDelivery?.classList.toggle('hidden', which !== 'delivery');
   };
   tabSubmit.addEventListener('click', () => activateTab('submit'));
   tabReceive.addEventListener('click', () => activateTab('receive'));
   tabSetup.addEventListener('click', () => activateTab('setup'));
+  tabDelivery?.addEventListener('click', () => activateTab('delivery'));
+  initDeliveryPanel();
 
   void recipientPub;
   await renderQueue();

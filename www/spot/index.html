@@ -41,6 +41,7 @@
     <button id="tab-submit" class="active" type="button">避難者フォーム（提出）</button>
     <button id="tab-receive" type="button">受付ビュー（回収・復号）</button>
     <button id="tab-setup" type="button">テナント・帳票設定（発行）</button>
+    <button id="tab-delivery" type="button">汎用文書配信（v2）</button>
   </div>
 
   <section id="panel-submit">
@@ -133,6 +134,62 @@
         <button id="btn-download-receiver" class="secondary" type="button">受付鍵・トークン JSON</button>
       </div>
       <div id="setup-share-qr" style="max-width: 240px; margin-top: 12px;"></div>
+    </div>
+  </section>
+
+  <section id="panel-delivery" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <strong>1. 鍵ベース DID（did:jwk）&amp; 置き場所設定</strong>
+        <button id="btn-delivery-gen-id" class="secondary" type="button">鍵ベース DID を生成</button>
+      </div>
+      <label>自分のルート DID</label>
+      <pre id="delivery-my-did" style="word-break: break-all; white-space: pre-wrap;">未生成</pre>
+      <label for="delivery-my-relays">置き場所リレー一覧（1行1URL・優先順）</label>
+      <textarea id="delivery-my-relays" rows="3">/api/delivery/v1</textarea>
+      <div class="row" style="margin-top: 8px;">
+        <button id="btn-delivery-publish-manifest" class="secondary" type="button">署名付き Manifest を公開</button>
+      </div>
+
+      <label>GitHub / GitLab アカウント紐づけ（任意）</label>
+      <div class="row">
+        <select id="delivery-git-provider" style="flex: 1;">
+          <option value="github">GitHub</option>
+          <option value="gitlab">GitLab（SaaS / Self-hosted）</option>
+        </select>
+        <input id="delivery-git-host" type="text" placeholder="host (例: gitlab.city.lg.jp / 省略可)" style="flex: 2;" />
+      </div>
+      <div class="row" style="margin-top: 8px;">
+        <input id="delivery-git-token" type="password" placeholder="OAuth Access Token" style="flex: 2;" />
+        <button id="btn-delivery-bind-git" class="secondary" type="button">アカウント紐づけ</button>
+      </div>
+      <div id="delivery-id-status" class="muted" style="margin-top: 8px;"></div>
+    </div>
+
+    <div class="card">
+      <strong>2. 文書内宛先バインド送信（COSE Sign-then-Encrypt）</strong>
+      <label for="delivery-recipient-lookup">宛先検索（<code>did:jwk:...</code> / <code>github:user</code> / <code>gitlab:host:user</code>）</label>
+      <div class="row">
+        <input id="delivery-recipient-lookup" type="text" placeholder="did:jwk:... または github:masanork" style="flex: 2;" />
+        <button id="btn-delivery-resolve-recipient" class="secondary" type="button">宛先解決</button>
+      </div>
+      <label for="delivery-doc-text">文書本文（Frontmatter の <code>recipient_did</code> が暗号化先と一致しないと送信ブロック）</label>
+      <textarea id="delivery-doc-text" rows="6" placeholder="---&#10;recipient_did: did:jwk:...&#10;---&#10;本文"></textarea>
+      <label for="delivery-send-mode">配送モード</label>
+      <select id="delivery-send-mode">
+        <option value="fallback">通常（優先順フォールバック）</option>
+        <option value="fanout">災害モード（全生存ノードへ並列 Fan-out）</option>
+      </select>
+      <button id="btn-delivery-send" class="primary" type="button">署名＋暗号化して送信</button>
+      <div id="delivery-send-status" class="muted" style="margin-top: 8px;"></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <strong>3. Inbox 回収・復号（鍵チャレンジ認証）</strong>
+        <button id="btn-delivery-fetch-inbox" class="secondary" type="button">生存ノードから回収・復号</button>
+      </div>
+      <pre id="delivery-inbox-list" style="margin-top: 8px; white-space: pre-wrap;">まだ回収していません。</pre>
     </div>
   </section>
 
