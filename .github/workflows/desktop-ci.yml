@@ -121,6 +121,9 @@ jobs:
           cargo test --locked -p ibis-formats --test import_db_workbook
           cargo test --locked -p ibis-formats --lib mdbx_design_json_restores_sheets_and_save_as_sqlite
           cargo test --locked -p ibis-office-app --test scenarios -- shell::sqlite_bounded_workbook_save_as
+      - name: Verify variant input and save round trips
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p ibis-office-app --test scenarios -- xlsx::variant_input_roundtrip shell::variant_input_docx_pptx_roundtrip
       - name: Test Visio preview
         run: cargo test --locked -p ibis-vsdx
       - name: Test Visio viewer search
