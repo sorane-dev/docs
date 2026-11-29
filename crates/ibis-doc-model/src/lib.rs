@@ -51,6 +51,7 @@ pub mod shape_group;
 pub mod shape_geometry;
 pub mod shape_merge;
 pub mod sheet;
+pub mod reconcile_datasets;
 pub mod sheet_calc;
 pub mod sheet_command;
 pub mod sheet_ops;

@@ -107,6 +107,12 @@ pub trait Book {
     fn name_variant_cluster(&self, _character: char) -> Option<u32> {
         None
     }
+    /// Check a normalized corporate number against an optional external source.
+    /// None preserves checksum-only comparison; Some(false) means listing
+    /// could not be established from the configured source.
+    fn corporate_number_is_listed(&self, _number: &str) -> Option<bool> {
+        None
+    }
     fn date1904(&self) -> bool {
         false
     }

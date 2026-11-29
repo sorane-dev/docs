@@ -83,7 +83,16 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
         } else if mode.eq_ignore_ascii_case("email") {
             compare_keys(left, right, |v| super::identifier_match::email_key(text_value(v)?))
         } else if mode.eq_ignore_ascii_case("corporate-number") {
-            compare_keys(left, right, super::identifier_match::corporate_number)
+            use super::identifier_match::corporate_number;
+            corporate_number(left).zip(corporate_number(right)).and_then(|(left, right)| {
+                if left != right {
+                    Some(0)
+                } else if ctx.book.corporate_number_is_listed(&left) == Some(false) {
+                    None
+                } else {
+                    Some(2)
+                }
+            })
         } else if mode.eq_ignore_ascii_case("mynumber") {
             compare_keys(left, right, super::identifier_match::mynumber)
         } else if mode.eq_ignore_ascii_case("drivers-license") {

@@ -9286,6 +9286,7 @@ dependencies = [
  "arrow-ipc",
  "arrow-schema",
  "branches",
+ "csv",
  "datacraft-jet",
  "encoding_rs",
  "ese-core",

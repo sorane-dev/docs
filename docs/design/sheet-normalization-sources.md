@@ -165,6 +165,20 @@ ibisOffice に CLA に沿って提供した異体字クラスターマップを�
   [重みの計算例（公開特許公報）](https://patents.google.com/patent/JP2013109736A/ja)
   [下一桁の扱い（実測に基づく計算例）](https://tetsutalow.github.io/driversnumbercheckdigit/)
 
+法人番号の公表データは、呼び出し側が `ExternalReconcileRegistry` に登録し、
+`BookView::with_reconcile_registry` で計算に適用できる。入力は国税庁の
+[法人番号公表サイトの基本3情報](https://www.houjin-bangou.nta.go.jp/download/)から取得し、
+ZIP を展開したヘッダーなしの UTF-8 CSV（[30列のデータ定義](https://www.houjin-bangou.nta.go.jp/documents/k-resource-dl.pdf)）。
+出典は国税庁とし、取得日・対象地域・ファイルのハッシュは登録する側で管理する。
+
+登録時は索引を作らず、有効な同一番号の初回照合時に読み込む。設定済みの
+データから公表行を確認できた場合は 2、確認できない場合は #N/A を返す。
+異なる有効な番号は 0 を返し、データ未設定時は従来の検査用数字による比較が
+働く。公表行の有無は取得したデータの範囲での確認であり、現時点の活動状況や
+適格請求書発行事業者の登録を保証するものではない。
+`corporate_records` は商号・所在地や変更日・閉鎖日・承継先を返す。
+複数の入力に含まれる行はそのまま返すため、差分適用や履歴の時系列確定は呼び出し側で行う。
+
 - `=SORANE.FIELDMATCH(A2,B2,"passport-jp")` は英字2文字・数字7桁の日本の旅券番号を比較する。
   全半角、英字の大小文字、空白、ハイフンをそろえる。形式を満たす値が一致すれば 2、相違すれば 0。
   形式外の値は `#N/A`。英字1文字の形は対象外。

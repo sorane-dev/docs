@@ -17,6 +17,7 @@ pub struct BookView<'a> {
     sheets: Vec<BookSheet<'a>>,
     /// How many of `sheets` are the book's own.
     real_sheets: usize,
+    reconcile_registry: Option<&'a crate::reconcile_datasets::ExternalReconcileRegistry>,
     names: &'a [DefinedName],
     date1904: bool,
     compatibility_version: u32,
@@ -86,7 +87,13 @@ impl<'a> BookView<'a> {
         };
         let compatibility_version = presentation.workbook.as_deref().and_then(|w| w.compatibility_version).unwrap_or(1);
         let calc_index = presentation.workbook.as_deref().map(|wb| wb.calc_index.clone());
-        Self { sheets, real_sheets, names, date1904, compatibility_version, iterate, max_iterations, max_change, calc_index }
+        Self { sheets, real_sheets, reconcile_registry: None, names, date1904, compatibility_version, iterate, max_iterations, max_change, calc_index }
+    }
+
+    /// Supply external datasets for this calculation view.
+    pub fn with_reconcile_registry(mut self, registry: &'a crate::reconcile_datasets::ExternalReconcileRegistry) -> Self {
+        self.reconcile_registry = Some(registry);
+        self
     }
 
     /// The index of the sheet on `slide`.
@@ -221,6 +228,9 @@ impl BookView<'_> {
 }
 
 impl Book for BookView<'_> {
+    fn corporate_number_is_listed(&self, number: &str) -> Option<bool> {
+        self.reconcile_registry?.corporate_number_is_listed(number)
+    }
     fn name_variant_cluster(&self, character: char) -> Option<u32> {
         crate::variant_clusters::embedded()?.cluster_index(character)
     }

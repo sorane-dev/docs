@@ -11,6 +11,7 @@ report-profiling = []
 
 [dependencies]
 ibis-calc.workspace = true
+csv = "1.4"
 ibis-m-lang.workspace = true
 ruzstd = "0.9"
 unicode-segmentation = "1"
