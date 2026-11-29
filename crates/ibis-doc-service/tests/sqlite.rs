@@ -273,13 +273,16 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         json!({"document_id":id,"sheet":sheet,"range":"B3","values":"new category"}),
     );
     let refresh_args = json!({"document_id":id,"sheet":sheet,"pivot":"PivotTable1"});
+    // The cell edits above change the document's state; a refused refresh changes nothing more (the state included).
+    let before_refresh = call(&mut service, "xlsx_list_pivots", list_args.clone());
+    assert_eq!(before_refresh["pivots"], listed["pivots"]);
     let error = service
         .call("xlsx_refresh_pivot", &refresh_args)
         .unwrap_err();
     assert_eq!(error.code, "destination_occupied");
     assert_eq!(
         call(&mut service, "xlsx_list_pivots", list_args.clone()),
-        listed
+        before_refresh
     );
     let blocked = call(
         &mut service,
@@ -299,7 +302,8 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         call(&mut service, "app_undo_document", json!({"document_id":id}))["undone"],
         1
     );
-    assert_eq!(call(&mut service, "xlsx_list_pivots", list_args), listed);
+    // Undoing the refresh gives the pivot back as it was (the document's state differs by the cell edits made since).
+    assert_eq!(call(&mut service, "xlsx_list_pivots", list_args)["pivots"], listed["pivots"]);
     call(&mut service, "xlsx_refresh_pivot", refresh_args);
     let saved = dir.join("saved.xlsx");
     call(
@@ -361,7 +365,8 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
                 .as_object()
                 .unwrap()
                 .iter()
-                .filter(|(key, _)| *key != "document_id")
+                // `document_id` and the document's `state` are the service's; a draft has neither.
+                .filter(|(key, _)| *key != "document_id" && *key != "state")
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         )
@@ -404,7 +409,7 @@ fn sqlite_query_exports_complete_results_and_builds_a_pivot() {
         &mut draft,
         context(),
         "xlsx_set_cells",
-        json!({"range":"B3","values":"new category"}),
+        json!({"sheet":sheet,"range":"B3","values":"new category"}),
     )
     .unwrap();
     let (updated, edits) = run_draft_tool(
