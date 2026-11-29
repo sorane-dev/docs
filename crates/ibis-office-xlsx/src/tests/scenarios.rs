@@ -347,6 +347,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("xlsx::k0035_esc_cancels_the_drag",k0035_insert_drag::esc_during_the_drag_cancels_it),
         ("xlsx::k0035_line_and_text_box",k0035_insert_drag::a_line_and_a_text_box_use_the_mode_too),
         ("xlsx::k0035_three_screens_one_component",k0035_insert_drag::the_three_screens_use_the_same_component),
+        ("xlsx::variant_input_roundtrip", crate::variant_input::insert_and_reopen_scenario),
         ("xlsx::issue158_caret_moves_over_the_pair",issue158_ivs::caret_moves_over_the_pair),
         ("xlsx::issue158_shift_arrows_select_the_pair",issue158_ivs::shift_arrows_select_the_pair),
         ("xlsx::issue158_backspace_and_delete_take_the_pair",issue158_ivs::backspace_and_delete_take_the_pair),

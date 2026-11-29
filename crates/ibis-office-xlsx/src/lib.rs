@@ -43,6 +43,7 @@ mod date_review;
 mod variant_review;
 mod reconcile_datasets;
 mod data_cleanse_panel;
+mod variant_input;
 mod variant_pup_fonts;
 mod quick_analysis;
 pub(crate) mod paste_placement;
@@ -1406,7 +1407,7 @@ impl FormatEditor for Workbook {
         };
         // The pane's input fields show the document's values (Undo, Redo, another cell, an external update).
         editor.sync_format_panel(window, cx);
-        let panel = chain(editor, cx);
+        let panel = editor.variant_input_panel(window, cx).or_else(|| chain(editor, cx));
         // A dialog panel closed by its own button leaves the pane open and empty: the pane would follow the selection to
         // the cell format. It was a dialog, not the attribute pane, so the pane closes with it (#211).
         let dialog_now = panel.is_some() && crate::shell::chrome::current_panel_key().is_some();

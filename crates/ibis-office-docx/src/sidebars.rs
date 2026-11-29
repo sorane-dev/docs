@@ -36,6 +36,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.form-fill", "sidebar.form-fill", Right, G::Document, Pane, panels: &["form_fill_panel"], cmd: Some("docx.show-form-fill"), open: None, start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.merge", "sidebar.merge", Right, G::Document, Pane, panels: &["merge_panel"], cmd: None, open: None, start: false, available: always, key: None, toolbar: None),
     // Right pane: review.
+    sidebar_def!("sidebar.variant-input", "sidebar.variant-input", Right, G::Review, Pane, panels: &["variant_input_panel"], cmd: None, open: Some(crate::shell::variant_input::open_text_variant_input), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.spelling", "sidebar.spelling", Right, G::Review, Pane, panels: &["doc_spelling_panel"], cmd: None, open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.thesaurus", "sidebar.thesaurus", Right, G::Review, Pane, panels: &["doc_thesaurus_panel"], cmd: None, open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.word-count", "sidebar.word-count", Right, G::Review, Pane, panels: &["word_count_panel"], cmd: Some("tools.word-count"), open: None, start: true, available: always, key: Some("⇧⌘C"), toolbar: None),

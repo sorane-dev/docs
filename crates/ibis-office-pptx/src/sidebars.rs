@@ -36,6 +36,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.animation", "sidebar.animation", Right, G::Document, Pane, panels: &["animation_pane"], cmd: Some("pptx.animation.pane"), open: None, start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.record-preview", "sidebar.record-preview", Right, G::Document, Pane, panels: &["record_preview_panel"], cmd: Some("pptx.record-preview"), open: None, start: true, available: always, key: None, toolbar: None),
     // Right pane: review.
+    sidebar_def!("sidebar.variant-input", "sidebar.variant-input", Right, G::Review, Pane, panels: &["variant_input_panel"], cmd: None, open: Some(crate::shell::variant_input::open_text_variant_input), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.spelling", "sidebar.spelling", Right, G::Review, Pane, panels: &["spelling_panel"], cmd: Some("pptx.spelling.check"), open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.thesaurus", "sidebar.thesaurus", Right, G::Review, Pane, panels: &["pptx_thesaurus_panel"], cmd: Some("pptx.thesaurus"), open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.accessibility", "sidebar.accessibility", Right, G::Review, Pane, panels: &["pptx_accessibility_panel"], cmd: Some("review.accessibility-check"), open: None, start: true, available: always, key: None, toolbar: None),

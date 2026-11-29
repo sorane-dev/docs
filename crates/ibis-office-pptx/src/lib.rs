@@ -1195,6 +1195,9 @@ impl FormatEditor for Presentation {
     }
 
     fn sidebar(editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>) -> Option<SidebarPanel> {
+        if let Some(panel) = editor.variant_input_panel(window, cx) {
+            return Some(panel);
+        }
         if let Some(panel) = editor.pptx_mermaid_dialog(cx) {
             return Some(panel.modal_named("pptx_mermaid_source"));
         }
