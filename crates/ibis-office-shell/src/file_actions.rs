@@ -538,6 +538,8 @@ impl SlideEditor {
     /// Write the file as it is now to `path`, leaving the file's own path.
     #[cfg(not(target_family = "wasm"))]
     pub fn copy_to(&self, path: &std::path::Path) -> Result<(), String> {
+        crate::save::check_database_workbook_output(self.path.as_deref(), path)
+            .map_err(|key| crate::i18n::text(key).to_string())?;
         if self.is_csv_streaming { return Err(crate::i18n::text("file.csv-loading-blocked").to_string()); }
         if path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::production_image::supports_extension) {
             return Err("Choose a document extension to save the imported image".into());

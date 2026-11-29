@@ -336,13 +336,16 @@ pub fn save_mdbx_as_sqlite(
     let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
     let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
         .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
-    if let Some(parent) = sqlite_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create parent directory: {e}"))?;
-    }
-    std::fs::write(sqlite_path, &sqlite_bytes)
-        .map_err(|e| format!("Failed to write SQLite file: {e}"))?;
-    let sync = sync_workbook_to_sqlite(sqlite_path, presentation, None).ok();
+    let parent = sqlite_path.parent().filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let staging = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let staged_db = staging.path().join("workbook.sqlite");
+    std::fs::write(&staged_db, &sqlite_bytes)
+        .map_err(|e| format!("Failed to stage SQLite file: {e}"))?;
+    let sync = sync_workbook_to_sqlite(&staged_db, presentation, None)?;
+    tempfile::TempPath::try_from_path(staged_db)
+        .and_then(|path| path.persist_noclobber(sqlite_path).map_err(|e| e.error))
+        .map_err(|e| e.to_string())?;
     Ok(json!({
         "sqlite_path": sqlite_path.display().to_string(),
         "sync": sync,
@@ -802,6 +805,9 @@ mod tests {
         assert!(sheet_names.contains(&"_LinkedTables"), "sheets: {sheet_names:?}");
 
         save_mdbx_as_sqlite(&mdbx_path, &out_sqlite, &pres).unwrap();
+        let published = std::fs::read(&out_sqlite).unwrap();
+        assert!(save_mdbx_as_sqlite(&mdbx_path, &out_sqlite, &pres).is_err());
+        assert_eq!(std::fs::read(&out_sqlite).unwrap(), published);
         let tables = sqlite_tables(&out_sqlite).unwrap();
         assert_eq!(tables, vec!["orders".to_string()]);
 

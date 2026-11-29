@@ -99,6 +99,8 @@ mod ios_edit_marks;
 mod k0066_emoji;
 #[path = "tests/shell/issue229_law_save.rs"]
 mod issue229_law_save;
+#[path = "tests/shell/sqlite_save.rs"]
+mod sqlite_save;
 #[path = "tests/shell/k0065_touch_scroll.rs"]
 mod k0065_touch_scroll;
 #[path = "tests/shell/k0070_access_keys.rs"]
@@ -217,6 +219,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(font_setup_scenarios::all());
     all.extend(ui_refinements::all());
     all.extend(issue229_law_save::all());
+    all.extend(sqlite_save::all());
     all.extend(layout_refinements::all());
     all.extend(ui_followup::all());
     all.extend(issues_33_plus::all());

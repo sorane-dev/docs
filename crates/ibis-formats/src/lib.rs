@@ -447,6 +447,43 @@ pub fn read_docx(data: &[u8]) -> Result<Presentation, Error> {
     docx::read(data)
 }
 
+/// Materialize the worksheet contents of a freshly imported model as an
+/// editable XLSX document. Assemble against the blank package's slide IDs,
+/// rather than presenting foreign slide IDs as edits to an existing workbook.
+pub fn open_imported_workbook(imported: &Presentation) -> Result<Opened, Error> {
+    let workbook = imported.workbook.as_ref()
+        .ok_or_else(|| Error::new("Missing imported workbook"))?;
+    let sheets = workbook.sheets.iter().map(|tab| {
+        tab.slide
+            .and_then(|id| imported.slides.iter().find(|slide| slide.id == id))
+            .and_then(ibis_doc_model::sheet_calc::sheet_of_slide)
+            .ok_or_else(|| Error::new("Missing imported worksheet"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    // Record empty new tabs in the structural log. Apply imported content
+    // afterwards, so every tab has the same real XLSX baseline for both
+    // supported settings (e.g. frozen panes) and unsupported defaults.
+    let mut assembled = workbook_assembly::assemble(|template| {
+        Ok(workbook.sheets.iter().map(|tab| (tab.name.clone(), template.clone())).collect())
+    })?;
+    for (slide, source) in assembled.presentation.slides.iter_mut().zip(sheets) {
+        let target = slide.shapes.iter_mut().find_map(|shape| match &mut shape.kind {
+            ibis_doc_model::ShapeKind::Sheet(sheet) => Some(std::sync::Arc::make_mut(sheet)),
+            _ => None,
+        }).ok_or_else(|| Error::new("Missing XLSX worksheet"))?;
+        target.cells = source.cells.clone();
+        target.styles = source.styles.clone();
+        // Keep XLSX defaults and write widths explicitly rather than
+        // treating an imported default as an unsavable settings edit.
+        for (column, width) in target.columns.iter_mut().zip(&source.columns) {
+            *column = *width;
+        }
+        target.rows.clone_from(&source.rows);
+        target.frozen = source.frozen;
+    }
+    let xlsx = assembled.source.save(&assembled.presentation, SaveOptions::default())?;
+    open(xlsx)
+}
+
 /// Read a `.xlsx` workbook: one slide per visible worksheet.
 pub fn read_xlsx(data: &[u8]) -> Result<Presentation, Error> {
     reader::read_xlsx(data)
