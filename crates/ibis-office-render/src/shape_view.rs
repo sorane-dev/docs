@@ -1513,7 +1513,7 @@ pub fn browser_fallback_names(style: &TextStyle) -> Vec<String> {
         names.push(String::new());
         // Close in widths to Office's Japanese typefaces, matching the requested mincho/gothic class.
         let stand_ins: &[&str] = if face_hint == Some(CjkFace::Mincho) {
-            &["Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "MS PMincho", "MS Mincho", "Noto Serif CJK JP", "Noto Serif JP", "IPAexMincho"]
+            &["Hiragino Mincho ProN", "Yu Mincho", "YuMincho", "MS PMincho", "MS Mincho", "Noto Serif CJK JP", "Noto Serif JP", "IPAexMincho", "serif"]
         } else {
             &["Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic", "YuGothic", "Meiryo", "Noto Sans JP"]
         };
@@ -8219,6 +8219,7 @@ mod eavert_turn_tests {
             let sep = names.iter().position(|n| n.is_empty()).expect("East Asian separator");
             let stand_ins = &names[sep + 1..];
             assert!(stand_ins.iter().any(|n| n == "Hiragino Mincho ProN"), "{mincho}: {stand_ins:?}");
+            assert_eq!(stand_ins.last().map(String::as_str), Some("serif"), "{mincho}: {stand_ins:?}");
             assert!(names.iter().any(|n| n == "Noto Serif CJK JP"), "{mincho}: {names:?}");
             assert!(!stand_ins.iter().any(|n| n.contains("Gothic") || n == "Hiragino Sans" || n == "Meiryo"), "{mincho} should not fall back to gothic: {stand_ins:?}");
         }
@@ -8228,7 +8229,7 @@ mod eavert_turn_tests {
             let sep = names.iter().position(|n| n.is_empty()).expect("East Asian separator");
             let stand_ins = &names[sep + 1..];
             assert!(stand_ins.iter().any(|n| n == "Hiragino Kaku Gothic ProN"), "{gothic}: {stand_ins:?}");
-            assert!(!stand_ins.iter().any(|n| n.contains("Mincho") || n.contains("Serif")), "{gothic} should not fall back to mincho: {stand_ins:?}");
+            assert!(!stand_ins.iter().any(|n| n.contains("Mincho") || n.contains("Serif") || n == "serif"), "{gothic} should not fall back to mincho: {stand_ins:?}");
         }
     }
 }
