@@ -16,6 +16,7 @@ use roxmltree::Document;
 use crate::xls_formula::{Context, column_letters};
 use crate::xlsb_formula::decompile;
 use crate::Error;
+use crate::format_util::escape_xml as esc;
 
 fn bad(message: &str) -> Error {
     Error::new(format!("Excel バイナリ ブック：{message}"))
@@ -114,20 +115,6 @@ fn parsed_formula<'a>(c: &mut Cur<'a>) -> Option<(&'a [u8], &'a [u8])> {
     Some((rgce, rgcb))
 }
 
-fn esc(s: &str) -> String {
-    let mut o = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => o.push_str("&amp;"),
-            '<' => o.push_str("&lt;"),
-            '>' => o.push_str("&gt;"),
-            '"' => o.push_str("&quot;"),
-            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
-            c => o.push(c),
-        }
-    }
-    o
-}
 
 fn text_element(tag: &str, s: &str) -> String {
     let preserve = s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace) || s.contains('\n');

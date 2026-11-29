@@ -15,10 +15,8 @@ mod features;
 mod shapes;
 
 use ibis_formats::Error;
+use crate::odp_text::esc;
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 fn cm(emu: i64) -> String {
     format!("{:.4}cm", emu as f64 / 360_000.0)
