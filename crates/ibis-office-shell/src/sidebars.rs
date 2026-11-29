@@ -196,6 +196,14 @@ impl SidebarDef {
                 }
             }
         }
+        if self.slot == SidebarSlot::Right && self.id != "sidebar.variant-input"
+            && let Some(handler) = item.handler.take()
+        {
+            item.handler = Some(std::rc::Rc::new(move |editor, window, cx| {
+                editor.variant_input = None;
+                handler(editor, window, cx);
+            }));
+        }
         item
     }
 }

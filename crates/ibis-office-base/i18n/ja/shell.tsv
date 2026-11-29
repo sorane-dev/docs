@@ -2104,3 +2104,16 @@ file.export.docx	文書（DOCX）（表示中の内容、途中の罫線を除�
 file.docx-done	文書（DOCX）に変換しました。途中の罫線、未対応の書式や画像は含まれません。
 file.export.html	HTML（表示中の内容、途中の罫線を除く）
 file.html-done	HTMLに変換しました。途中の罫線、未対応の書式や画像は含まれません。
+sidebar.variant-input	異体字入力
+variant-input.query	文字・U+コード・文字 ID
+variant-input.insert	挿入
+variant-input.empty	候補がありません
+variant-input.limit	先頭50件を表示しています。検索語で絞り込めます。
+variant-input.search-hint	Enter で検索
+variant-input.ivs-unavailable	利用可能な IPAmj／GJ フォントに、この IVS の字形がありません。
+variant-input.gj-reference	GJ の参照字形
+variant-input.open	異体字辞書を開く
+variant-input.file-error	異体字辞書を読み込めませんでした。辞書ファイルとサイズ（1 MiB 以下）を確認してください。
+variant-input.replace	選択文字を置換
+variant-input.unavailable	使う異体字辞書を選んでください。
+variant-input.selection	選択文字で検索

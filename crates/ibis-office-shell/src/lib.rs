@@ -217,6 +217,7 @@ pub(crate) mod status_bar;
 mod image_sequence;
 pub mod spell_panel;
 pub mod symbols;
+pub mod variant_input;
 pub mod user_name;
 pub mod save;
 pub mod signature;

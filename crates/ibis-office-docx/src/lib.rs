@@ -1894,6 +1894,9 @@ impl FormatEditor for Document {
 
     /// The sidebar: 検索と置換's panel when it is open.
     fn sidebar(editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>) -> Option<crate::shell::chrome::SidebarPanel> {
+        if let Some(panel) = editor.variant_input_panel(window, cx) {
+            return Some(panel);
+        }
         if let Some(panel) = editor.mermaid_dialog(cx) {
             return Some(panel.modal_named("docx_mermaid_source"));
         }

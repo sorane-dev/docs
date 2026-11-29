@@ -604,6 +604,7 @@ pub struct SlideEditor {
     pub(crate) sidebar_drag: Option<(f32, f32)>,
     /// 記号と特殊文字 (挿入 > 特殊文字…), while open in the sidebar.
     pub symbol: Option<crate::symbols::SymbolState>,
+    pub variant_input: Option<crate::variant_input::VariantInputPanel>,
     /// A document's outline (概要) is shown.
     pub outline_open: bool,
     /// A document's ruler measurement unit (ルーラーの測定単位, DOCX-VIEW-013).
@@ -1032,6 +1033,7 @@ impl SlideEditor {
             sidebar_width: crate::chrome::SIDEBAR_WIDTH,
             sidebar_drag: None,
             symbol: None,
+            variant_input: None,
             outline_open: false,
             ruler_unit: RulerUnit::default(),
             gridlines_open: false,
@@ -1537,6 +1539,7 @@ impl SlideEditor {
         self.selection = None;
         self.tool = Tool::Select;
         self.symbol = None;
+        self.variant_input = None;
         let timing = crate::clock::debug_timing::start();
         self.resources = Resources::new(&presentation, cx);
         // What the formats' settings of the window say goes on with the next file (a document's display of hidden text).
@@ -5855,6 +5858,7 @@ impl SlideEditor {
                 sidebar_width: _,
                 sidebar_drag: _,
                 symbol: _,
+                variant_input: _,
                 outline_open: _,
                 ruler_unit: _,
                 gridlines_open: _,

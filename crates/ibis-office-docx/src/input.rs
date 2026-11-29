@@ -69,7 +69,7 @@ impl SlideEditor {
         let (start, end) = if a.para == b.para { (a.offset, b.offset) } else { (caret.offset, caret.offset) };
         let at = |o: usize| offsets.get(o).copied().unwrap_or(0);
         let marked = self.doc_state().and_then(|s| s.marked.as_ref()).map_or(0, |m| m.encode_utf16().count());
-        Some(UTF16Selection { range: at(start) + marked..at(end) + marked, reversed: false })
+        Some(UTF16Selection { range: at(start) + marked..at(end) + marked, reversed: start != end && caret.offset == start })
     }
 
     pub(crate) fn doc_marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -146,6 +146,8 @@ impl SlideEditor {
             if a != b {
                 self.set_caret(FlowPos::new(caret.para, a), false, cx);
                 self.set_caret(FlowPos::new(caret.para, b), true, cx);
+            } else if !text.is_empty() && (caret.offset != a || self.has_selection()) {
+                self.set_caret(FlowPos::new(caret.para, a), false, cx);
             }
         }
         if !text.is_empty() {

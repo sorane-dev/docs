@@ -9,6 +9,17 @@ use crate::shell::sidebars::SidebarKind::{Pane, Task};
 use crate::shell::sidebars::SidebarSlot::Right;
 use crate::shell::sidebars::{SidebarDef, always, by_format, chart, frame, open_comments, pivot, sheet_table, sidebar_def};
 
+use crate::ext::*;
+
+fn open_variant_input(
+    this: &mut crate::shell::editor::SlideEditor,
+    _: &'static str,
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::Context<crate::shell::editor::SlideEditor>,
+) {
+    this.open_variant_input(window, cx);
+}
+
 fn open_ai_assistant(
     this: &mut crate::shell::editor::SlideEditor,
     _: &'static str,
@@ -34,6 +45,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.watch", "sidebar.watch", Right, G::Document, Pane, panels: &["watch_window_panel"], cmd: Some("xlsx.watch-window"), open: None, start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.xml-source", "sidebar.xml-source", Right, G::Document, Pane, panels: &["xml_source_panel"], cmd: Some("xlsx.xml-source"), open: None, start: false, available: always, key: None, toolbar: None),
     // Right pane: review.
+    sidebar_def!("sidebar.variant-input", "sidebar.variant-input", Right, G::Review, Pane, panels: &["variant_input_panel"], cmd: None, open: Some(open_variant_input), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.thesaurus", "sidebar.thesaurus", Right, G::Review, Pane, panels: &["sheet_thesaurus_panel"], cmd: Some("xlsx.thesaurus"), open: Some(by_format), start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.accessibility", "sidebar.accessibility", Right, G::Review, Pane, panels: &["xlsx_accessibility_panel"], cmd: Some("review.accessibility-check"), open: None, start: true, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.machine-readability", "sidebar.machine-readability", Right, G::Review, Pane, panels: &["machine_readability_panel"], cmd: Some("xlsx.machine-readability-check"), open: None, start: true, available: always, key: None, toolbar: None),

@@ -2106,3 +2106,16 @@ file.export.docx	Document (DOCX) (preview; partial lines omitted)
 file.docx-done	Converted to a document (DOCX). Partial table lines, unsupported formatting and images are omitted.
 file.export.html	HTML (preview; partial lines omitted)
 file.html-done	Converted to HTML. Partial table lines, unsupported formatting and images are omitted.
+sidebar.variant-input	Variant character input
+variant-input.query	Character, U+ code or ID
+variant-input.insert	Insert
+variant-input.empty	No matching variants
+variant-input.limit	Showing the first 50 results. Refine the search to see others.
+variant-input.search-hint	Press Enter to search
+variant-input.ivs-unavailable	This IVS glyph is unavailable in the accessible IPAmj and GJ fonts.
+variant-input.gj-reference	GJ reference glyph
+variant-input.open	Open variant dictionary
+variant-input.file-error	Unable to load the variant dictionary. Check that the file is a supported dictionary and no larger than 1 MiB.
+variant-input.replace	Replace selected character
+variant-input.unavailable	Choose a variant dictionary to get started.
+variant-input.selection	Search selected character

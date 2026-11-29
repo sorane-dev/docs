@@ -239,3 +239,4 @@ pub use super::variant_review::VariantReview as _;
 pub use super::reconcile_datasets::ReconcileDatasets as _;
 pub(crate) use super::reconcile_datasets::ReconcileDatasetsCrate as _;
 pub use super::data_cleanse_panel::DataCleanse as _;
+pub use super::variant_input::VariantInput as _;

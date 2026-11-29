@@ -26,6 +26,7 @@ pub fn all() -> Vec<(&'static str, fn())> {
         ("shell::sidebars_presentation_assistant", presentation_assistant),
         ("shell::sidebars_search_index", search_index),
         ("shell::sidebars_i18n_complete", i18n_complete),
+        ("shell::variant_input_docx_pptx_roundtrip", variant_input_docx_pptx_roundtrip),
         ("shell::sidebars_submenu_rows_within_limit", submenu_rows_within_limit),
         ("shell::search_finds_every_removed_command", search_finds_every_removed_command),
         ("shell::removed_from_menu_have_entry", removed_from_menu_have_entry),
@@ -115,6 +116,9 @@ fn chain_panels(source: &str) -> Vec<String> {
                 out.push(name);
             }
         }
+    }
+    if source.contains("editor.variant_input_panel(window, cx)") {
+        out.push("variant_input_panel".into());
     }
     out
 }
@@ -422,4 +426,53 @@ fn presentation_assistant() {
     LAST_SIDEBAR_TITLE.with(|title| title.borrow_mut().clear());
     s.update(move |editor, window, cx| handler(editor, window, cx));
     LAST_SIDEBAR_TITLE.with(|title| assert_eq!(title.borrow().as_str(), "Assistant"));
+}
+
+fn variant_input_docx_pptx_roundtrip() {
+    use crate::shell::scenario::button_probe;
+    let scratch = tempfile::tempdir().unwrap();
+    let review = scratch.path().join("review.json");
+    std::fs::write(&review, r#"{"version":2,"kind":"gjs-variant-input","entries":[["GJ000008",1048583,20013,917762]]}"#).unwrap();
+    for (kind, ext) in [(Kind::Document, "docx"), (Kind::Presentation, "pptx")] {
+        let path = scratch.path().join(format!("variant-source.{ext}"));
+        std::fs::write(&path, ibis_formats::blank_file(kind).unwrap()).unwrap();
+        let mut scene = Scenario::open(path.to_str().unwrap());
+        if kind == Kind::Presentation {
+            scene.toolbar("tool-text");
+            let at = scene.with(|editor, _| {
+                let layout = editor.slide_layout().unwrap();
+                (f32::from(layout.origin.x + layout.to_px(3_000_000)), f32::from(layout.origin.y + layout.to_px(2_000_000)))
+            });
+            scene.click(at);
+        }
+        scene.type_text("中");
+        scene.key("shift-left");
+        let probe = button_probe::Probe::new();
+        let action = sidebar_items(&mut scene).into_iter().find(|item| item.id == "sidebar.variant-input").unwrap().handler.unwrap();
+        scene.update(|editor, window, cx| action(editor, window, cx));
+        button_probe::click(&mut scene, "variant-input-open");
+        scene.answer_path_prompt(|_| Some(vec![review.clone()]));
+        scene.screenshot(&format!("variant-input-{ext}"));
+        button_probe::click(&mut scene, "variant-replace-0");
+        let contains = |saved: &ibis_doc_model::Presentation, expected: &str| {
+            if let Some(document) = &saved.flow {
+                document.body.iter().any(|block| matches!(block, ibis_doc_model::Block::Paragraph(p) if p.text() == expected))
+            } else {
+                saved.slides.iter().flat_map(|slide| &slide.shapes)
+                    .filter_map(|shape| shape.text_body()).any(|body| body.text() == expected)
+            }
+        };
+        if kind == Kind::Presentation {
+            scene.key("escape");
+        }
+        scene.save_as(&format!("variant-result.{ext}"));
+        assert!(contains(&scene.reopen(), "中\u{e0102}"), "{kind:?}: replacement persists");
+        scene.menu("edit.undo");
+        scene.save_as(&format!("variant-undone.{ext}"));
+        assert!(contains(&scene.reopen(), "中"), "{kind:?}: undo restores the original");
+        scene.menu("edit.redo");
+        scene.save_as(&format!("variant-redone.{ext}"));
+        assert!(contains(&scene.reopen(), "中\u{e0102}"), "{kind:?}: redo restores the IVS");
+        drop(probe);
+    }
 }

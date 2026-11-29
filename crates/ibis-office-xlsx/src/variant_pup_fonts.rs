@@ -1,22 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) masanork
 //! Explicit PUP font selection without changing document text.
-use gpui_kit::{App, SharedString, TextRun, TextSystem, font};
-use std::{ops::Range, sync::Arc};
+use gpui_kit::{App, SharedString, TextRun, TextSystem};
+use std::ops::Range;
+use crate::shell::variant_input::{Face, GJ_FAMILIES};
 
-struct Face {
-    family: SharedString,
-    data: Arc<Vec<u8>>,
-    index: u32,
-}
-impl Face {
-    fn has(&self, c: char) -> bool {
-        ttf_parser::Face::parse(&self.data, self.index)
-            .ok()
-            .and_then(|f| f.glyph_index(c))
-            .is_some_and(|id| id.0 != 0)
-    }
-}
 #[derive(Default)]
 pub(crate) struct PupFonts {
     compatibility: Option<Face>,
@@ -27,38 +15,9 @@ impl PupFonts {
         Self::discover_from(cx.text_system())
     }
     fn discover_from(ts: &TextSystem) -> Self {
-        let find = |candidates: &[&str]| -> Option<Face> {
-            for name in candidates {
-                let family: SharedString = (*name).into();
-                let id = ts.resolve_font(&font(family.clone()));
-                let Some((data, index)) = ts.font_data(id) else {
-                    continue;
-                };
-                // `resolve_font` may silently return a different fallback when the
-                // named family cannot load. Never treat that as the target font.
-                let Ok(face) = ttf_parser::Face::parse(&data, index) else {
-                    continue;
-                };
-                if !face
-                    .names()
-                    .into_iter()
-                    .filter(|n| matches!(n.name_id, 1 | 16))
-                    .filter_map(|n| n.to_string())
-                    .any(|actual| actual == *name)
-                {
-                    continue;
-                }
-                return Some(Face {
-                    family,
-                    data,
-                    index,
-                });
-            }
-            None
-        };
         Self {
-            compatibility: find(&["Ibis PUP Alias Test"]),
-            administrative: find(&["Add Character_GJMincho", "追加文字行政事務標準明朝"]),
+            compatibility: Face::find(ts, &["Ibis PUP Alias Test"]),
+            administrative: Face::find(ts, GJ_FAMILIES),
         }
     }
     fn family(&self, c: char) -> Option<SharedString> {
