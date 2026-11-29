@@ -7,7 +7,7 @@
 ## 1. 構成ファイル
 - [mas.entitlements](../crates/ibis-office-app/macos/mas.entitlements): App Sandbox（`com.apple.security.app-sandbox`）およびユーザー選択ファイル・ネットワーク・印刷権限。
 - [bundle-macos.sh](../scripts/bundle-macos.sh): `--mas` 指定時は自己アップデータ（`ibisOfficeUpdater`）を除外し、`LSApplicationCategoryType`（`public.app-category.productivity`）付与、プロビジョニングプロファイル同梱、Sandbox 署名、および `productbuild` による `.pkg` 生成を行います。
-- [mas-release.yml](../.github/workflows/mas-release.yml): 手動実行（`workflow_dispatch`）の Mac App Store 用 CI ワークフロー。
+- [mas-release.yml](../.github/workflows/mas-release.yml): Mac App Store 用 CI。統合ブランチの更新と手動実行に対応します。
 
 ---
 
@@ -34,3 +34,12 @@ Apple Developer Connection / App Store Connect で以下を発行し、リポジ
    - `--mas` バンドル・Sandbox Entitlements・`ibisOfficeUpdater` 非同梱・`Info.plist` を検証します。
 2. **App Store Connect へ提出**:
    - Secrets 登録後、`upload: true`（必要なら `build_number` 指定）で実行すると、`Docs-mas.pkg` を生成して `xcrun altool --upload-app` で提出します。
+
+
+## 4. TestFlight の自動更新と配信確認
+
+`sorane` にネイティブアプリのソース、依存関係、バージョン、対象のビルドスクリプトまたはリリースワークフローを push すると、対象プラットフォームの CI が署名、アップロードまで実行します。iOS / iPadOS 版は [iOS App Store CI](../.github/workflows/ios-release.yml) が担当します。同一プラットフォームで更新が重なった場合は、実行中のビルドを完了させ、待機中のものは最新の更新にまとめます。ビルド番号には各ワークフローの実行番号を使います。
+
+アップロード後、CI は App Store Connect API で同じプラットフォーム、バージョン、ビルド番号を照合します。GitHub Actions の実行サマリーに内部・外部テストの状態と有効期限が表示されます。処理エラーや輸出コンプライアンスの回答待ちはジョブの失敗として表示します。Apple 側の処理が20分を超えた場合は、[TestFlight status](../.github/workflows/testflight-status.yml) を手動実行すると、再アップロードせずに両 OS の有効期限内のビルドを確認できます。
+
+内部テスターに新しいビルドを自動で届けるには、App Store Connect の内部テストグループに対象者を追加し、自動配信を有効にします。`IN_BETA_TESTING` はその区分でテスト中、`READY_FOR_BETA_TESTING` はテストを開始できる状態です。外部テストには外部グループへの追加と、必要に応じて TestFlight App Review が必要です。[Apple のビルド状態一覧](https://developer.apple.com/help/app-store-connect/reference/app-uploads/app-build-statuses/)

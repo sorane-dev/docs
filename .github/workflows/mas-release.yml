@@ -1,6 +1,22 @@
 name: Mac App Store CI
 
 on:
+  push:
+    branches: [sorane]
+    paths:
+      - "crates/**"
+      - "forks/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".gitmodules"
+      - "version.txt"
+      - "scripts/gen-web-licenses.py"
+      - "brand.json"
+      - "scripts/bundle-macos.sh"
+      - "scripts/dist-profile.sh"
+      - "scripts/check-gpui-hazards.py"
+      - ".github/workflows/mas-release.yml"
   workflow_dispatch:
     inputs:
       upload:
@@ -17,15 +33,25 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: testflight-mas-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   mas-build:
     name: macOS App Store (arm64)
     runs-on: macos-15
     timeout-minutes: 90
+    outputs:
+      marketing_version: ${{ steps.version.outputs.marketing_version }}
+      build_number: ${{ steps.version.outputs.build_number }}
+    env:
+      UPLOAD: ${{ github.event_name == 'push' || inputs.upload }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -51,7 +77,11 @@ jobs:
           MAS_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAS_PROVISIONING_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
-          if [[ -z "${MAS_APP_CERT_P12_BASE64}" || -z "${MAS_INSTALLER_CERT_P12_BASE64}" ]]; then
+          if [[ -z "${MAS_APP_CERT_P12_BASE64}" || -z "${MAS_INSTALLER_CERT_P12_BASE64}" || -z "${MAS_PROVISIONING_PROFILE_BASE64}" ]]; then
+            if [[ "$UPLOAD" == "true" ]]; then
+              echo "::error::Upload requires signing certificates and a provisioning profile."
+              exit 1
+            fi
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "Signing secrets not configured; running unsigned --mas bundle verification only."
             exit 0
@@ -62,7 +92,9 @@ jobs:
           security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          keychains=()
+          while IFS= read -r path; do keychains+=("$path"); done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/')
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${keychains[@]}"
 
           curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
           security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH"
@@ -86,9 +118,11 @@ jobs:
             echo "profile_path=$RUNNER_TEMP/Docs.provisionprofile" >> "$GITHUB_OUTPUT"
           fi
 
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-          echo "app_identity=$APP_ID" >> "$GITHUB_OUTPUT"
-          echo "installer_identity=$INST_ID" >> "$GITHUB_OUTPUT"
+          {
+            echo "signed=true"
+            echo "app_identity=$APP_ID"
+            echo "installer_identity=$INST_ID"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build Mac App Store bundle and package
         env:
@@ -108,6 +142,15 @@ jobs:
             pkgutil --check-signature "target/release/Docs-mas.pkg"
           fi
 
+      - name: Read packaged TestFlight version
+        id: version
+        run: |
+          plist="target/release/Docs.app/Contents/Info.plist"
+          {
+            echo "marketing_version=$(plutil -extract CFBundleShortVersionString raw "$plist")"
+            echo "build_number=$(plutil -extract CFBundleVersion raw "$plist")"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload MAS artifact
         uses: actions/upload-artifact@v4
         with:
@@ -118,13 +161,16 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload to App Store Connect
-        if: ${{ inputs.upload && steps.signing.outputs.signed == 'true' }}
+        if: env.UPLOAD == 'true'
         env:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
         run: |
           set -euo pipefail
+          : "${ASC_API_KEY_ID:?}" "${ASC_API_ISSUER_ID:?}" "${ASC_API_KEY_P8_BASE64:?}"
+          umask 077
+          trap 'rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"' EXIT
           mkdir -p "$HOME/.appstoreconnect/private_keys"
           echo "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
           xcrun altool --upload-app \
@@ -132,4 +178,16 @@ jobs:
             --file target/release/Docs-mas.pkg \
             --apiKey "$ASC_API_KEY_ID" \
             --apiIssuer "$ASC_API_ISSUER_ID"
-          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
+
+  testflight-status:
+    needs: mas-build
+    if: github.event_name == 'push' || inputs.upload
+    uses: ./.github/workflows/testflight-status.yml
+    with:
+      platform: MAC_OS
+      marketing_version: ${{ needs.mas-build.outputs.marketing_version }}
+      build_number: ${{ needs.mas-build.outputs.build_number }}
+    secrets:
+      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+      ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
