@@ -545,8 +545,10 @@ use crate::actions::*;
 use crate::github::{self, GitHubSession};
 use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
+use crate::binary_panel::inspect_file_for_panel;
 use crate::outline::{OutlineTarget, extract_outline};
 use crate::proofread::extract_proofread_items;
+use ibis_formats::binary_inspect::TextEncodingView;
 use crate::quick_switcher::QuickSwitcherState;
 use crate::session::{
     PersistedPane, PersistedTab, WorkspaceSession, load_last_session, load_vault_session,
@@ -580,6 +582,8 @@ pub struct SoraneWorkspace {
     pub(crate) right_panel: RightPanelKind,
     pub(crate) right_sidebar_width: f32,
     right_sidebar_drag: Option<(f32, f32)>,
+    binary_offset: usize,
+    binary_encoding: TextEncodingView,
 
     // Split pane drag state
     split_drag: Option<(f32, f32)>,
@@ -670,6 +674,8 @@ impl SoraneWorkspace {
             right_panel: RightPanelKind::Backlinks,
             right_sidebar_width: DEFAULT_RIGHT_SIDEBAR_WIDTH,
             right_sidebar_drag: None,
+            binary_offset: 0,
+            binary_encoding: TextEncodingView::Utf8,
             split_drag: None,
             split_container_width: Rc::new(Cell::new(0.0)),
             vault: None,
@@ -4135,6 +4141,325 @@ impl SoraneWorkspace {
                     }
                 }
             }
+            RightPanelKind::Binary => match (&self.vault, active_rel.as_deref()) {
+                (Some(vault), Some(rel)) => {
+                    let path = vault.root().join(rel);
+                    match inspect_file_for_panel(&path, self.binary_offset, self.binary_encoding) {
+                        Err(err) => {
+                            content = content.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("解析エラー: {err}")),
+                            );
+                        }
+                        Ok(view) => {
+                            let enc_btn = |id: &'static str,
+                                           label: &'static str,
+                                           enc: TextEncodingView,
+                                           active: bool| {
+                                div()
+                                    .id(id)
+                                    .cursor_pointer()
+                                    .rounded(px(4.))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .text_size(px(10.))
+                                    .when(active, |d| {
+                                        d.bg(theme.primary).text_color(theme.primary_foreground)
+                                    })
+                                    .when(!active, |d| {
+                                        d.bg(theme.secondary)
+                                            .text_color(theme.muted_foreground)
+                                            .hover(|h| h.bg(theme.muted))
+                                    })
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.binary_encoding = enc;
+                                        cx.notify();
+                                    }))
+                            };
+
+                            content = content.child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .pb(px(6.))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .truncate()
+                                                    .child(view.file_name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!("{} B", view.total_bytes)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(view.sniff.label),
+                                    )
+                                    .when_some(view.sniff.encoding_guess, |d, enc| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("文字コード推定: {enc}")),
+                                        )
+                                    })
+                                    .when(view.sniff.extension_mismatch, |d| {
+                                        d.child(
+                                            div()
+                                                .rounded(px(4.))
+                                                .px(px(6.))
+                                                .py(px(3.))
+                                                .bg(theme.danger.opacity(0.14))
+                                                .text_size(px(10.5))
+                                                .text_color(theme.danger)
+                                                .child("警告: 拡張子と中身が一致しません"),
+                                        )
+                                    }),
+                            );
+
+                            for note in &view.sniff.notes {
+                                content = content.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(note.clone()),
+                                );
+                            }
+
+                            if let Some(container) = &view.container {
+                                let mut cbox = v_flex()
+                                    .gap(px(3.))
+                                    .py(px(4.))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "コンテナ: {} ({} 件)",
+                                                container.container_kind,
+                                                container.entries.len()
+                                            )),
+                                    );
+                                for (k, v) in &container.ole_properties {
+                                    cbox = cbox.child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!("{k}: {v}")),
+                                    );
+                                }
+                                for entry in container.entries.iter().take(20) {
+                                    cbox = cbox.child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!("{} ({} B)", entry.path, entry.size)),
+                                    );
+                                }
+                                content = content.child(cbox);
+                            }
+
+                            let total_bytes = view.total_bytes;
+                            content = content.child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .py(px(4.))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(4.))
+                                            .child(enc_btn(
+                                                "ws-bin-enc-ascii",
+                                                "ASCII",
+                                                TextEncodingView::Ascii,
+                                                self.binary_encoding == TextEncodingView::Ascii,
+                                            ))
+                                            .child(enc_btn(
+                                                "ws-bin-enc-utf8",
+                                                "UTF-8",
+                                                TextEncodingView::Utf8,
+                                                self.binary_encoding == TextEncodingView::Utf8,
+                                            ))
+                                            .child(enc_btn(
+                                                "ws-bin-enc-sjis",
+                                                "SJIS",
+                                                TextEncodingView::ShiftJis,
+                                                self.binary_encoding == TextEncodingView::ShiftJis,
+                                            ))
+                                            .child(enc_btn(
+                                                "ws-bin-enc-utf16",
+                                                "UTF16",
+                                                TextEncodingView::Utf16Le,
+                                                self.binary_encoding == TextEncodingView::Utf16Le,
+                                            )),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .gap(px(4.))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .id("ws-bin-off-top")
+                                                    .cursor_pointer()
+                                                    .rounded(px(4.))
+                                                    .px(px(6.))
+                                                    .py(px(2.))
+                                                    .bg(theme.secondary)
+                                                    .text_size(px(10.))
+                                                    .hover(|h| h.bg(theme.muted))
+                                                    .child("先頭")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.binary_offset = 0;
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("ws-bin-off-prev")
+                                                    .cursor_pointer()
+                                                    .rounded(px(4.))
+                                                    .px(px(6.))
+                                                    .py(px(2.))
+                                                    .bg(theme.secondary)
+                                                    .text_size(px(10.))
+                                                    .hover(|h| h.bg(theme.muted))
+                                                    .child("-256")
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.binary_offset =
+                                                            this.binary_offset.saturating_sub(256);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("ws-bin-off-next")
+                                                    .cursor_pointer()
+                                                    .rounded(px(4.))
+                                                    .px(px(6.))
+                                                    .py(px(2.))
+                                                    .bg(theme.secondary)
+                                                    .text_size(px(10.))
+                                                    .hover(|h| h.bg(theme.muted))
+                                                    .child("+256")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let next = this.binary_offset.saturating_add(256);
+                                                        if next < total_bytes {
+                                                            this.binary_offset = next;
+                                                            cx.notify();
+                                                        }
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!("0x{:06X}", view.offset)),
+                                            ),
+                                    ),
+                            );
+
+                            for line in &view.hexdump {
+                                content = content.child(
+                                    div()
+                                        .text_size(px(9.5))
+                                        .text_color(theme.foreground)
+                                        .truncate()
+                                        .child(format!(
+                                            "{:06X}  {}  {}",
+                                            line.offset, line.hex, line.text
+                                        )),
+                                );
+                            }
+
+                            let s = &view.scalars;
+                            content = content.child(
+                                v_flex()
+                                    .gap(px(2.))
+                                    .pt(px(4.))
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("スカラー値 (@ offset)"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "u8={:?} i16={:?} u32_le={:?} u32_be={:?}",
+                                                s.u8_val, s.i16_le, s.u32_le, s.u32_be
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!(
+                                                "f32={:?} f64={:?}",
+                                                s.f32_le, s.f64_le
+                                            )),
+                                    ),
+                            );
+
+                            if !view.strings.is_empty() {
+                                let mut sbox = v_flex()
+                                    .gap(px(2.))
+                                    .pt(px(4.))
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("抽出文字列 ({} 件)", view.strings.len())),
+                                    );
+                                for item in view.strings.iter().take(20) {
+                                    sbox = sbox.child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!(
+                                                "0x{:06X} [{}] {}",
+                                                item.offset, item.encoding, item.value
+                                            )),
+                                    );
+                                }
+                                content = content.child(sbox);
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("ファイルを開くと形式推定・コンテナ構造・バイナリダンプが表示されます。"),
+                    );
+                }
+            },
             RightPanelKind::Graph => match (&self.vault, active_rel.as_deref()) {
                 (Some(vault), Some(rel)) => {
                     let incoming: Vec<String> = vault
@@ -4407,6 +4732,17 @@ impl SoraneWorkspace {
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.right_panel = RightPanelKind::Proofread;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    dock_tab(
+                                        "ws-right-tab-binary",
+                                        "解析",
+                                        self.right_panel == RightPanelKind::Binary,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.right_panel = RightPanelKind::Binary;
                                         cx.notify();
                                     })),
                                 )

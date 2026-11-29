@@ -124,6 +124,7 @@ pub enum RightPanelKind {
     Backlinks,
     Outline,
     Proofread,
+    Binary,
     Graph,
     FormAssist,
 }

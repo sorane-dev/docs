@@ -41,6 +41,7 @@ pub mod symbol_font;
 pub mod animation_catalog;
 mod comments;
 pub mod art_borders;
+pub mod binary_inspect;
 mod blank;
 mod cfb;
 mod cell_style;

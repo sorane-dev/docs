@@ -36,7 +36,7 @@ pub fn resolve(allow: &[PathBuf], path: &str, extensions: &[&str], must_exist: b
         return Err(ToolError::new("not_allowed_path", format!("{path} is not under an allowed folder")));
     }
     let extension = extension_of(&real);
-    if !extensions.iter().any(|e| *e == extension) {
+    if !extensions.is_empty() && !extensions.iter().any(|e| *e == extension) {
         return Err(ToolError::new("unsupported_format", format!("the extension .{extension} is not one of: {}", extensions.join(", "))));
     }
     Ok(real)
@@ -155,7 +155,7 @@ pub fn locate(allow: &[PathBuf], folder: Option<&str>, path: &str, extensions: &
             return Err(ToolError::new("not_allowed_path", format!("{path} is not under an allowed folder")));
         }
         let extension = extension_of(&real);
-        if !extensions.iter().any(|e| *e == extension) {
+        if !extensions.is_empty() && !extensions.iter().any(|e| *e == extension) {
             return Err(ToolError::new("unsupported_format", format!("the extension .{extension} is not one of: {}", extensions.join(", "))));
         }
         real

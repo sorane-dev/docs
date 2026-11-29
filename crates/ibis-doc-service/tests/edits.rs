@@ -1529,4 +1529,12 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
         .filter_map(|f| f["rule_id"].as_str())
         .collect();
     assert!(p_rules.contains(&"proofread.bracket_mismatch"));
+
+    // 4. Binary inspection: app_inspect_binary (extension mismatch + CFB container)
+    let fake_xls = b"<html><body><table><tr><td>1</td></tr></table></body></html>";
+    std::fs::write(t.dir.join("mismatch.xls"), fake_xls).unwrap();
+    let bres = t.call("app_inspect_binary", json!({"path": "mismatch.xls", "extract_strings": true}));
+    assert_eq!(bres["sniff"]["format"], "html");
+    assert_eq!(bres["sniff"]["extension_mismatch"], true);
+    assert!(!bres["strings"].as_array().unwrap().is_empty());
 }

@@ -23,6 +23,21 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "app_get_version", description: "The version of ibisOffice this server runs.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: get_version },
         Tool { name: "app_list_documents", description: "The documents that are open.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: list_documents },
         Tool {
+            name: "app_inspect_binary",
+            description: "Sniff actual file format & text encoding from bytes, detect extension mismatch, inspect CFB/OLE or ZIP container entries & OLE summary properties, and return hex dump / scalar / string analysis for any file under an allowed folder.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[
+                ("path", string("The file's path: absolute, or from `folder`.")),
+                ("folder", string("An allowed folder the path is from.")),
+                ("offset", crate::catalog::integer("Byte offset for hexdump and scalar inspection (default 0).")),
+                ("length", crate::catalog::integer("Number of bytes to hexdump (default 256, max 1024).")),
+                ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
+                ("extract_strings", boolean("Also extract printable ASCII and UTF-16LE strings (default false).")),
+            ], &["path"]),
+            run: inspect_binary,
+        },
+        Tool {
             name: "app_open_document",
             description: "Open a docx, xlsx or pptx file (under an allowed folder) and get its document_id. Nothing is run and nothing outside the file is fetched.",
             access: Access::Read,
@@ -497,4 +512,56 @@ fn export_document(service: &mut Service, args: &Value) -> Result<Value, ToolErr
     let _ = std::fs::remove_dir_all(&work);
     let places = result?;
     Ok(json!({ "exported": true, "files": places.iter().map(|p| paths::shown(p)).collect::<Vec<_>>() }))
+}
+
+fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::binary_inspect::{
+        TextEncodingView, extract_strings, format_hexdump, inspect_container, inspect_scalars,
+        sniff_format,
+    };
+
+    let located = paths::locate(
+        &service.allow_dirs,
+        args.opt_str("folder")?,
+        args.str_arg("path")?,
+        &[],
+        true,
+    )?;
+    let bytes = std::fs::read(&located.real)
+        .map_err(|e| ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real))))?;
+    let max_bytes = service.limits.max_file_size;
+    if (bytes.len() as u64) > max_bytes {
+        return Err(ToolError::new(
+            "too_large",
+            format!("file exceeds max_file_size ({max_bytes})"),
+        ));
+    }
+
+    let offset = args.opt_usize("offset")?.unwrap_or(0);
+    let length = args.opt_usize("length")?.unwrap_or(256).clamp(1, 1024);
+    let text_encoding = match args.opt_str("text_encoding")? {
+        None | Some("ascii") => TextEncodingView::Ascii,
+        Some("utf8") => TextEncodingView::Utf8,
+        Some("shift_jis") => TextEncodingView::ShiftJis,
+        Some("utf16le") => TextEncodingView::Utf16Le,
+        Some(other) => return Err(ToolError::invalid(format!("unknown text_encoding '{other}'"))),
+    };
+    let want_strings = args.opt_bool("extract_strings")?.unwrap_or(false);
+
+    let filename = located.real.file_name().and_then(|n| n.to_str());
+    let sniff = sniff_format(&bytes, filename);
+    let container = inspect_container(&bytes);
+    let hexdump = format_hexdump(&bytes, offset, length, text_encoding);
+    let scalars = inspect_scalars(&bytes[offset.min(bytes.len())..]);
+    let strings = want_strings.then(|| extract_strings(&bytes, 4, 200));
+
+    Ok(json!({
+        "path": paths::shown(&located.real),
+        "bytes": bytes.len(),
+        "sniff": sniff,
+        "container": container,
+        "hexdump": hexdump,
+        "scalars": scalars,
+        "strings": strings,
+    }))
 }
