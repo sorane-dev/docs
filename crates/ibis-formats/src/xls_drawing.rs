@@ -208,6 +208,7 @@ pub(crate) fn rect_of(body: &[u8]) -> Option<[i32; 4]> {
 // ---------------------------------------------------------------------------------------------------------------
 
 use crate::ppt::{Props, Rec, ShapeIr};
+use crate::format_util::escape_xml as esc;
 
 /// The text of a drawing object (`TXO`): its characters, the runs (the first character of each and its font index,
 /// `FontIndex`), the alignment across (`hAlignment`) and down (`vAlignment`) and the orientation (`rot`).
@@ -460,9 +461,6 @@ pub(crate) fn drawn_kind(ot: u16, in_group: bool) -> bool {
     matches!(ot, 0x00 | 0x01 | 0x02 | 0x03 | 0x04 | 0x06 | 0x09 | 0x1E) || (in_group && ot == 0x08)
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 impl ShapeWriter<'_> {
     /// A run's properties as the end of a paragraph's.

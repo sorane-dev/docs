@@ -15,6 +15,7 @@
 //! they show (value, percentage, category name, series name), not their place or their own text.
 
 use crate::xls::{u16_at, Record};
+use crate::format_util::escape_xml as esc;
 
 /// A range of cells a series reads (an `AI` record's formula: a 3-D area or reference).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -728,9 +729,6 @@ pub enum Cell {
     Empty,
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 fn column_name(mut c: u32) -> String {
     let mut s = String::new();

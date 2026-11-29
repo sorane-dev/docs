@@ -13,6 +13,7 @@ use ibis_ooxml::zip::{EntryMeta, Writer};
 use roxmltree::{Document, Node};
 
 use crate::odf::{TABLE, TEXT, row_hidden, table_columns, table_rows, visible_section};
+use crate::format_util::escape_xml as esc;
 
 const OFFICE: &str = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const MAX_TABLE_COLUMNS: usize = 256;
@@ -21,9 +22,6 @@ const MAX_TABLE_ROWS: usize = 100_000;
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// The value of the attribute whose local name is `name` (the ODF names are told apart by their element, not by the prefix).
 fn attr<'a>(n: Node<'a, '_>, name: &str) -> Option<&'a str> {

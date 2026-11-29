@@ -15,6 +15,7 @@ use ibis_ooxml::{NodeId, Package, XmlDocument};
 
 use super::pptx_new::Prefixes;
 use crate::Error;
+use crate::format_util::escape_xml as esc;
 
 const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 const P166: &str = "http://schemas.microsoft.com/office/powerpoint/2016/6/main";
@@ -25,9 +26,6 @@ const NS_SUMMARY: &str = "http://schemas.microsoft.com/office/powerpoint/2016/su
 /// The numbers `p:sldId/@id` and the creation id (`p14:creationId`, 0 when it has none) a slide part is known by.
 pub(crate) type SlideNumbers = HashMap<SlideId, (u32, u32)>;
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
 
 /// The attributes of a `zmPr` for the object as the slide has it now (the properties the editor changes are the slide's own
 /// sets; `zoom` gives the identity).
