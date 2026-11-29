@@ -545,10 +545,10 @@ use crate::actions::*;
 use crate::github::{self, GitHubSession};
 use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
-use crate::binary_panel::inspect_file_for_panel;
+use crate::binary_panel::{diff_files_for_panel, inspect_file_for_panel};
 use crate::outline::{OutlineTarget, extract_outline};
 use crate::proofread::extract_proofread_items;
-use ibis_formats::binary_inspect::TextEncodingView;
+use ibis_formats::binary_inspect::{ByteKind, TextEncodingView};
 use crate::quick_switcher::QuickSwitcherState;
 use crate::session::{
     PersistedPane, PersistedTab, WorkspaceSession, load_last_session, load_vault_session,
@@ -585,6 +585,9 @@ pub struct SoraneWorkspace {
     binary_offset: usize,
     binary_encoding: TextEncodingView,
     binary_entry_path: Option<String>,
+    binary_compare_rel: Option<String>,
+    binary_search_input: Entity<InputState>,
+    _binary_search_sub: Subscription,
 
     // Split pane drag state
     split_drag: Option<(f32, f32)>,
@@ -658,6 +661,21 @@ impl SoraneWorkspace {
             }
         });
 
+        let binary_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("検索 / hex:50 4B / 0x100")
+        });
+        let binary_search_sub = cx.subscribe(&binary_search_input, |this, ed, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let raw = ed.read(cx).value().trim().to_owned();
+                if let Some(hex_off) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+                    if let Ok(off) = usize::from_str_radix(hex_off.trim(), 16) {
+                        this.binary_offset = off;
+                    }
+                }
+                cx.notify();
+            }
+        });
+
         let saved_github_session = github::load_session();
 
         let mut ws = Self {
@@ -680,6 +698,9 @@ impl SoraneWorkspace {
             binary_offset: 0,
             binary_encoding: TextEncodingView::Utf8,
             binary_entry_path: None,
+            binary_compare_rel: None,
+            binary_search_input,
+            _binary_search_sub: binary_search_sub,
             split_drag: None,
             split_container_width: Rc::new(Cell::new(0.0)),
             vault: None,
@@ -4073,11 +4094,17 @@ impl SoraneWorkspace {
                 (Some(vault), Some(rel)) => {
                     let path = vault.root().join(rel);
                     let mono = theme.mono_font_family.clone();
+                    let raw_search = self.binary_search_input.read(cx).value().trim().to_owned();
+                    let search_opt = (!raw_search.is_empty()
+                        && !raw_search.starts_with("0x")
+                        && !raw_search.starts_with("0X"))
+                    .then_some(raw_search);
                     match inspect_file_for_panel(
                         &path,
                         self.binary_entry_path.as_deref(),
                         self.binary_offset,
                         self.binary_encoding,
+                        search_opt.as_deref(),
                     ) {
                         Err(err) => {
                             if self.binary_entry_path.is_some() {
@@ -4351,6 +4378,119 @@ impl SoraneWorkspace {
                                     ),
                             );
 
+                            // File-wide Clickable Byte Minimap
+                            if !view.minimap.is_empty() {
+                                let mut bar = h_flex()
+                                    .h(px(14.))
+                                    .w_full()
+                                    .gap(px(1.))
+                                    .rounded(px(3.))
+                                    .overflow_hidden();
+                                for (idx, b) in view.minimap.iter().enumerate() {
+                                    let b_off = b.offset;
+                                    let is_cur = view.offset >= b.offset
+                                        && view.offset < b.offset.saturating_add(b.len);
+                                    let color = match b.dominant_kind {
+                                        ByteKind::Null => theme.muted_foreground.opacity(0.35),
+                                        ByteKind::Ascii => rgb(0x10b981).into(),
+                                        ByteKind::High => theme.primary,
+                                        ByteKind::Control => rgb(0xf59e0b).into(),
+                                    };
+                                    bar = bar.child(
+                                        div()
+                                            .id(SharedString::from(format!("ws-bin-map:{idx}")))
+                                            .flex_1()
+                                            .h_full()
+                                            .cursor_pointer()
+                                            .bg(color)
+                                            .when(is_cur, |d| {
+                                                d.border_1().border_color(theme.foreground)
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.binary_offset = b_off;
+                                                cx.notify();
+                                            })),
+                                    );
+                                }
+                                content = content.child(
+                                    v_flex()
+                                        .gap(px(3.))
+                                        .p(px(6.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .child(
+                                            h_flex()
+                                                .justify_between()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(9.5))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("全体ミニマップ (クリックで移動)"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(9.5))
+                                                        .font_family(mono.clone())
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(format!("0x{:06X}", view.offset)),
+                                                ),
+                                        )
+                                        .child(bar),
+                                );
+                            }
+
+                            // Search & Hex Offset Jump
+                            content = content.child(
+                                v_flex()
+                                    .gap(px(4.))
+                                    .child(Input::new(&self.binary_search_input).cleanable(true))
+                                    .when(!view.search_hits.is_empty(), |d| {
+                                        let mut hbox = v_flex().gap(px(2.)).p(px(4.)).rounded(px(4.)).bg(theme.secondary.opacity(0.5));
+                                        hbox = hbox.child(
+                                            div()
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(format!("検索ヒット ({} 件)", view.search_hits.len())),
+                                        );
+                                        for (idx, hit) in view.search_hits.iter().take(8).enumerate() {
+                                            let hit_off = hit.offset;
+                                            hbox = hbox.child(
+                                                h_flex()
+                                                    .id(SharedString::from(format!("ws-bin-hit:{idx}")))
+                                                    .cursor_pointer()
+                                                    .gap(px(4.))
+                                                    .rounded(px(3.))
+                                                    .px(px(4.))
+                                                    .py(px(1.))
+                                                    .hover(|h| h.bg(theme.secondary))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.binary_offset = hit_off;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(9.5))
+                                                            .font_family(mono.clone())
+                                                            .text_color(theme.primary)
+                                                            .child(format!("0x{:06X}", hit.offset)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_size(px(9.5))
+                                                            .font_family(mono.clone())
+                                                            .text_color(theme.muted_foreground)
+                                                            .truncate()
+                                                            .child(format!("[{}] {}", hit.mode, hit.preview)),
+                                                    ),
+                                            );
+                                        }
+                                        d.child(hbox)
+                                    }),
+                            );
+
                             // Anomaly Alerts
                             for anomaly in &view.stats.anomalies {
                                 content = content.child(
@@ -4557,40 +4697,124 @@ impl SoraneWorkspace {
                                     ),
                             );
 
-                            for (idx, line) in view.hexdump.iter().enumerate() {
-                                let line_off = line.offset;
+                            if !view.overlay.is_empty() {
+                                let mut obox = v_flex()
+                                    .gap(px(2.))
+                                    .py(px(4.))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "構造オーバーレイ ({} フィールド · クリックで移動)",
+                                                view.overlay.len()
+                                            )),
+                                    );
+                                for (idx, f) in view.overlay.iter().enumerate() {
+                                    let f_off = f.offset;
+                                    let is_cur = view.offset >= f.offset
+                                        && view.offset < f.offset.saturating_add(f.len);
+                                    obox = obox.child(
+                                        h_flex()
+                                            .id(SharedString::from(format!("ws-bin-ovl:{idx}")))
+                                            .cursor_pointer()
+                                            .justify_between()
+                                            .gap(px(4.))
+                                            .rounded(px(3.))
+                                            .px(px(4.))
+                                            .py(px(2.))
+                                            .when(is_cur, |d| d.bg(theme.primary.opacity(0.12)))
+                                            .hover(|h| h.bg(theme.secondary))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.binary_offset = f_off;
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.primary)
+                                                    .child(f.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_size(px(9.5))
+                                                    .font_family(mono.clone())
+                                                    .text_color(if f.out_of_bounds {
+                                                        theme.danger
+                                                    } else {
+                                                        theme.foreground
+                                                    })
+                                                    .truncate()
+                                                    .child(f.value.clone()),
+                                            ),
+                                    );
+                                }
+                                content = content.child(obox);
+                            }
+
+                            for (idx, line) in view.hex_lines.iter().enumerate() {
+                                let mut cells_row = h_flex().flex_1().min_w_0().gap(px(2.)).items_center();
+                                for (cidx, cell) in line.cells.iter().enumerate() {
+                                    let c_off = cell.offset;
+                                    let is_head = c_off == view.offset;
+                                    let in_scalar =
+                                        c_off >= view.offset && c_off < view.offset.saturating_add(8);
+                                    let fg = match cell.kind {
+                                        ByteKind::Null => theme.muted_foreground.opacity(0.5),
+                                        ByteKind::Ascii => rgb(0x10b981).into(),
+                                        ByteKind::High => theme.primary,
+                                        ByteKind::Control => rgb(0xf59e0b).into(),
+                                    };
+                                    if cidx == 8 {
+                                        cells_row = cells_row.child(div().w(px(3.)));
+                                    }
+                                    cells_row = cells_row.child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "ws-bin-cell:{idx}:{cidx}"
+                                            )))
+                                            .cursor_pointer()
+                                            .rounded(px(2.))
+                                            .px(px(1.))
+                                            .text_size(px(8.5))
+                                            .font_family(mono.clone())
+                                            .text_color(fg)
+                                            .when(in_scalar && !is_head, |d| {
+                                                d.bg(theme.primary.opacity(0.14))
+                                            })
+                                            .when(is_head, |d| {
+                                                d.bg(theme.primary)
+                                                    .text_color(theme.primary_foreground)
+                                            })
+                                            .hover(|h| h.bg(theme.secondary))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.binary_offset = c_off;
+                                                cx.notify();
+                                            }))
+                                            .child(format!("{:02X}", cell.byte)),
+                                    );
+                                }
                                 content = content.child(
                                     h_flex()
-                                        .id(SharedString::from(format!("ws-bin-hex:{idx}")))
-                                        .cursor_pointer()
-                                        .gap(px(6.))
-                                        .rounded(px(3.))
-                                        .px(px(3.))
+                                        .gap(px(5.))
+                                        .items_center()
                                         .py(px(1.))
-                                        .hover(|h| h.bg(theme.secondary))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.binary_offset = line_off;
-                                            cx.notify();
-                                        }))
                                         .child(
                                             div()
-                                                .text_size(px(9.))
+                                                .text_size(px(8.5))
                                                 .font_family(mono.clone())
                                                 .text_color(theme.primary)
                                                 .child(format!("{:06X}", line.offset)),
                                         )
+                                        .child(cells_row)
                                         .child(
                                             div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .text_size(px(9.))
-                                                .font_family(mono.clone())
-                                                .truncate()
-                                                .child(line.hex.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(9.))
+                                                .text_size(px(8.5))
                                                 .font_family(mono.clone())
                                                 .text_color(theme.muted_foreground)
                                                 .child(line.text.clone()),
@@ -4720,6 +4944,158 @@ impl SoraneWorkspace {
                                     );
                                 }
                                 content = content.child(sbox);
+                            }
+
+                            // Binary Diff against another open tab
+                            let other_rels: Vec<String> = self
+                                .panes
+                                .iter()
+                                .flat_map(|p| p.tabs.iter())
+                                .filter_map(|t| t.path.as_deref())
+                                .filter_map(|p| vault.relative_path_for(p))
+                                .filter(|r| r != rel)
+                                .take(3)
+                                .collect();
+                            if !other_rels.is_empty() || self.binary_compare_rel.is_some() {
+                                let mut dbox = v_flex()
+                                    .gap(px(4.))
+                                    .pt(px(6.))
+                                    .border_t_1()
+                                    .border_color(theme.border)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("バイナリ差分比較"),
+                                            )
+                                            .when(self.binary_compare_rel.is_some(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .id("ws-bin-diff-clear")
+                                                        .cursor_pointer()
+                                                        .rounded(px(3.))
+                                                        .px(px(5.))
+                                                        .py(px(1.))
+                                                        .bg(theme.secondary)
+                                                        .text_size(px(9.5))
+                                                        .child("閉じる")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.binary_compare_rel = None;
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                            }),
+                                    );
+                                if !other_rels.is_empty() {
+                                    let mut btns = h_flex().gap(px(4.)).flex_wrap();
+                                    for (idx, orel) in other_rels.into_iter().enumerate() {
+                                        let label = orel
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or(&orel)
+                                            .to_string();
+                                        let active =
+                                            self.binary_compare_rel.as_deref() == Some(orel.as_str());
+                                        btns = btns.child(
+                                            div()
+                                                .id(SharedString::from(format!("ws-bin-cmp:{idx}")))
+                                                .cursor_pointer()
+                                                .rounded(px(4.))
+                                                .px(px(6.))
+                                                .py(px(2.))
+                                                .text_size(px(9.5))
+                                                .when(active, |d| {
+                                                    d.bg(theme.primary)
+                                                        .text_color(theme.primary_foreground)
+                                                })
+                                                .when(!active, |d| {
+                                                    d.bg(theme.secondary)
+                                                        .text_color(theme.muted_foreground)
+                                                        .hover(|h| h.bg(theme.muted))
+                                                })
+                                                .child(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.binary_compare_rel = Some(orel.clone());
+                                                    cx.notify();
+                                                })),
+                                        );
+                                    }
+                                    dbox = dbox.child(btns);
+                                }
+                                if let Some(cmp_rel) = &self.binary_compare_rel {
+                                    match diff_files_for_panel(&path, &vault.root().join(cmp_rel)) {
+                                        Err(e) => {
+                                            dbox = dbox.child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .text_color(theme.danger)
+                                                    .child(e),
+                                            );
+                                        }
+                                        Ok(diff) => {
+                                            dbox = dbox.child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .font_family(mono.clone())
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!(
+                                                        "一致長 {} B · 差分 {} B ({} runs)",
+                                                        diff.common_prefix_len,
+                                                        diff.total_diff_bytes,
+                                                        diff.diff_runs.len()
+                                                    )),
+                                            );
+                                            for (idx, run) in
+                                                diff.diff_runs.iter().take(12).enumerate()
+                                            {
+                                                let r_off = run.offset;
+                                                dbox = dbox.child(
+                                                    h_flex()
+                                                        .id(SharedString::from(format!(
+                                                            "ws-bin-diff:{idx}"
+                                                        )))
+                                                        .cursor_pointer()
+                                                        .gap(px(4.))
+                                                        .rounded(px(3.))
+                                                        .px(px(3.))
+                                                        .py(px(1.))
+                                                        .hover(|h| h.bg(theme.secondary))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.binary_offset = r_off;
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(9.))
+                                                                .font_family(mono.clone())
+                                                                .text_color(theme.primary)
+                                                                .child(format!("0x{:06X}", run.offset)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_size(px(9.))
+                                                                .font_family(mono.clone())
+                                                                .text_color(theme.muted_foreground)
+                                                                .truncate()
+                                                                .child(format!(
+                                                                    "{} → {}",
+                                                                    run.hex_a, run.hex_b
+                                                                )),
+                                                        ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                                content = content.child(dbox);
                             }
                         }
                     }

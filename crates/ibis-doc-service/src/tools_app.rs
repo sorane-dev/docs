@@ -24,7 +24,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "app_list_documents", description: "The documents that are open.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: list_documents },
         Tool {
             name: "app_inspect_binary",
-            description: "Sniff actual file format & text encoding from bytes, compute Shannon entropy & byte profile, detect extension mismatch/anomalies, inspect CFB/OLE or ZIP container entries (or drill into a specific entry_path), and return hex dump / scalar / string / Markdown brief.",
+            description: "Sniff actual file format & text encoding from bytes, compute Shannon entropy & byte profile, detect extension mismatch/anomalies, inspect CFB/OLE or ZIP container entries (or drill into a specific entry_path), search hex/text, evaluate schema overlays, and return hex dump / scalar / string / Markdown brief.",
             access: Access::Read,
             returns_content: true,
             schema: &|| object(&[
@@ -35,8 +35,29 @@ pub(crate) fn tools() -> Vec<Tool> {
                 ("length", crate::catalog::integer("Number of bytes to hexdump (default 256, max 1024).")),
                 ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
                 ("extract_strings", boolean("Also extract printable ASCII and UTF-16LE strings (default false).")),
+                ("search", string("Optional search query: plain UTF-8/UTF-16LE text or `hex:DE AD BE EF`.")),
+                ("schema", json!({
+                    "type": "array",
+                    "description": "Optional custom schema overlay fields [{name, offset, len, field_type, note?}]. Defaults to built-in format header overlay when available.",
+                    "items": { "type": "object" }
+                })),
             ], &["path"]),
             run: inspect_binary,
+        },
+        Tool {
+            name: "app_diff_binary",
+            description: "Compare two files (or two inner CFB/ZIP entries) byte-by-byte and return differing runs with surrounding hex context and a Markdown brief.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[
+                ("path_a", string("First file path: absolute, or from `folder`.")),
+                ("path_b", string("Second file path: absolute, or from `folder`.")),
+                ("folder", string("An allowed folder the paths are from.")),
+                ("entry_path_a", string("Optional inner CFB stream or ZIP entry path inside path_a.")),
+                ("entry_path_b", string("Optional inner CFB stream or ZIP entry path inside path_b.")),
+                ("max_runs", crate::catalog::integer("Maximum diff runs to return (default 50, max 200).")),
+            ], &["path_a", "path_b"]),
+            run: diff_binary_tool,
         },
         Tool {
             name: "app_open_document",
@@ -517,8 +538,9 @@ fn export_document(service: &mut Service, args: &Value) -> Result<Value, ToolErr
 
 fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     use ibis_formats::binary_inspect::{
-        TextEncodingView, compute_binary_stats, extract_container_entry, extract_strings,
-        format_hexdump, format_inspect_markdown, inspect_container, inspect_scalars, sniff_format,
+        SchemaFieldSpec, TextEncodingView, builtin_schema_for_format, compute_binary_stats,
+        evaluate_schema_overlay, extract_container_entry, extract_strings, format_hexdump,
+        format_inspect_markdown, inspect_container, inspect_scalars, search_binary, sniff_format,
     };
 
     let located = paths::locate(
@@ -541,7 +563,7 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     let entry_path = args.opt_str("entry_path")?.map(str::to_string);
     let target_bytes = match entry_path.as_deref() {
         Some(ep) => extract_container_entry(&raw_bytes, ep, max_bytes as usize)
-            .map_err(|e| ToolError::invalid(e))?,
+            .map_err(ToolError::invalid)?,
         None => raw_bytes,
     };
 
@@ -555,6 +577,14 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         Some(other) => return Err(ToolError::invalid(format!("unknown text_encoding '{other}'"))),
     };
     let want_strings = args.opt_bool("extract_strings")?.unwrap_or(false);
+    let search_query = args.opt_str("search")?.map(str::to_string);
+    let custom_schema: Option<Vec<SchemaFieldSpec>> = match args.get("schema") {
+        None | Some(Value::Null) => None,
+        Some(val) => Some(
+            serde_json::from_value(val.clone())
+                .map_err(|e| ToolError::invalid(format!("invalid schema: {e}")))?,
+        ),
+    };
 
     let filename = entry_path
         .as_deref()
@@ -566,6 +596,15 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     let hexdump = format_hexdump(&target_bytes, offset, length, text_encoding);
     let scalars = inspect_scalars(&target_bytes[offset.min(target_bytes.len())..]);
     let strings = want_strings.then(|| extract_strings(&target_bytes, 4, 200));
+    let search_hits = match search_query.as_deref() {
+        Some(q) => Some(search_binary(&target_bytes, q, offset, 50).map_err(ToolError::invalid)?),
+        None => None,
+    };
+    let schema_specs = custom_schema
+        .unwrap_or_else(|| builtin_schema_for_format(sniff.format, &target_bytes));
+    let overlay = (!schema_specs.is_empty())
+        .then(|| evaluate_schema_overlay(&target_bytes, &schema_specs));
+
     let display_name = entry_path.as_deref().unwrap_or_else(|| filename.unwrap_or("file"));
     let markdown_summary = format_inspect_markdown(
         display_name,
@@ -583,9 +622,48 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         "sniff": sniff,
         "stats": stats,
         "container": container,
+        "overlay": overlay,
+        "search_hits": search_hits,
         "hexdump": hexdump,
         "scalars": scalars,
         "strings": strings,
         "markdown_summary": markdown_summary,
+    }))
+}
+
+fn diff_binary_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::binary_inspect::{diff_binary, extract_container_entry};
+
+    let folder = args.opt_str("folder")?;
+    let max_bytes = service.limits.max_file_size;
+
+    let read_target = |path_arg: &str, entry_arg: Option<&str>| -> Result<(String, Vec<u8>), ToolError> {
+        let located = paths::locate(&service.allow_dirs, folder, path_arg, &[], true)?;
+        let raw = std::fs::read(&located.real).map_err(|e| {
+            ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real)))
+        })?;
+        if (raw.len() as u64) > max_bytes {
+            return Err(ToolError::new(
+                "too_large",
+                format!("file exceeds max_file_size ({max_bytes})"),
+            ));
+        }
+        let data = match entry_arg {
+            Some(ep) => extract_container_entry(&raw, ep, max_bytes as usize)
+                .map_err(ToolError::invalid)?,
+            None => raw,
+        };
+        Ok((paths::shown(&located.real), data))
+    };
+
+    let (shown_a, bytes_a) = read_target(args.str_arg("path_a")?, args.opt_str("entry_path_a")?)?;
+    let (shown_b, bytes_b) = read_target(args.str_arg("path_b")?, args.opt_str("entry_path_b")?)?;
+    let max_runs = args.opt_usize("max_runs")?.unwrap_or(50).clamp(1, 200);
+    let diff = diff_binary(&bytes_a, &bytes_b, max_runs);
+
+    Ok(json!({
+        "path_a": shown_a,
+        "path_b": shown_b,
+        "diff": diff,
     }))
 }

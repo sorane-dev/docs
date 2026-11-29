@@ -5,9 +5,11 @@
 use std::path::Path;
 
 use ibis_formats::binary_inspect::{
-    BinaryStats, ContainerSummary, ExtractedString, HexLine, ScalarValues, SniffResult,
-    TextEncodingView, compute_binary_stats, extract_container_entry, extract_strings,
-    format_hexdump, inspect_container, inspect_scalars, sniff_format,
+    BinaryDiffResult, BinaryStats, ContainerSummary, EvaluatedSchemaField, ExtractedString,
+    HexLineDetailed, MinimapBucket, ScalarValues, SearchHit, SniffResult, TextEncodingView,
+    builtin_schema_for_format, compute_binary_stats, compute_minimap, diff_binary,
+    evaluate_schema_overlay, extract_container_entry, extract_strings, format_hexdump_cells,
+    inspect_container, inspect_scalars, search_binary, sniff_format,
 };
 
 const MAX_INSPECT_BYTES: usize = 4 * 1024 * 1024;
@@ -20,19 +22,23 @@ pub struct BinaryInspectView {
     pub offset: usize,
     pub sniff: SniffResult,
     pub stats: BinaryStats,
+    pub minimap: Vec<MinimapBucket>,
     pub container: Option<ContainerSummary>,
-    pub hexdump: Vec<HexLine>,
+    pub overlay: Vec<EvaluatedSchemaField>,
+    pub hex_lines: Vec<HexLineDetailed>,
     pub scalars: ScalarValues,
     pub strings: Vec<ExtractedString>,
+    pub search_hits: Vec<SearchHit>,
 }
 
 /// Inspect `path` (or an inner `entry_path` inside a CFB/ZIP container) from `offset`
-/// using `encoding` for the hexdump text column.
+/// using `encoding` for the hexdump text column and optional `search_query`.
 pub fn inspect_file_for_panel(
     path: &Path,
     entry_path: Option<&str>,
     offset: usize,
     encoding: TextEncodingView,
+    search_query: Option<&str>,
 ) -> Result<BinaryInspectView, String> {
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let bounded_outer = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
@@ -53,12 +59,20 @@ pub fn inspect_file_for_panel(
         .unwrap_or(outer_name)
         .to_string();
     let safe_offset = offset.min(bounded.len());
+    let line_start = safe_offset & !0xF;
     let sniff = sniff_format(bounded, Some(&file_name));
     let container = inspect_container(bounded);
     let stats = compute_binary_stats(bounded, &sniff, container.as_ref());
-    let hexdump = format_hexdump(bounded, safe_offset, 256, encoding);
+    let minimap = compute_minimap(bounded, 40);
+    let schema_specs = builtin_schema_for_format(sniff.format, bounded);
+    let overlay = evaluate_schema_overlay(bounded, &schema_specs);
+    let hex_lines = format_hexdump_cells(bounded, line_start, 256, encoding);
     let scalars = inspect_scalars(&bounded[safe_offset..]);
     let strings = extract_strings(bounded, 4, 40);
+    let search_hits = match search_query.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(q) => search_binary(bounded, q, 0, 24).unwrap_or_default(),
+        None => Vec::new(),
+    };
 
     Ok(BinaryInspectView {
         file_name,
@@ -67,11 +81,23 @@ pub fn inspect_file_for_panel(
         offset: safe_offset,
         sniff,
         stats,
+        minimap,
         container,
-        hexdump,
+        overlay,
+        hex_lines,
         scalars,
         strings,
+        search_hits,
     })
+}
+
+/// Compare two files on disk byte-by-byte for the Right Dock binary diff view.
+pub fn diff_files_for_panel(path_a: &Path, path_b: &Path) -> Result<BinaryDiffResult, String> {
+    let raw_a = std::fs::read(path_a).map_err(|e| format!("{}: {e}", path_a.display()))?;
+    let raw_b = std::fs::read(path_b).map_err(|e| format!("{}: {e}", path_b.display()))?;
+    let slice_a = &raw_a[..raw_a.len().min(MAX_INSPECT_BYTES)];
+    let slice_b = &raw_b[..raw_b.len().min(MAX_INSPECT_BYTES)];
+    Ok(diff_binary(slice_a, slice_b, 30))
 }
 
 #[cfg(test)]
@@ -87,11 +113,14 @@ mod tests {
         std::fs::write(&path, b"<html><body><table><tr><td>hello</td></tr></table></body></html>")
             .unwrap();
 
-        let view = inspect_file_for_panel(&path, None, 0, TextEncodingView::Utf8).unwrap();
+        let view =
+            inspect_file_for_panel(&path, None, 0, TextEncodingView::Utf8, Some("hello")).unwrap();
         assert_eq!(view.sniff.format, DetectedFormat::Html);
         assert!(view.sniff.extension_mismatch);
         assert!(view.stats.entropy > 0.0);
-        assert!(!view.hexdump.is_empty());
+        assert!(!view.minimap.is_empty());
+        assert!(!view.hex_lines.is_empty());
+        assert!(!view.search_hits.is_empty());
         assert!(view.strings.iter().any(|s| s.value.contains("hello")));
         let _ = std::fs::remove_file(&path);
     }
@@ -104,13 +133,20 @@ mod tests {
         let docx = ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap();
         std::fs::write(&path, docx).unwrap();
 
-        let outer = inspect_file_for_panel(&path, None, 0, TextEncodingView::Ascii).unwrap();
+        let outer =
+            inspect_file_for_panel(&path, None, 0, TextEncodingView::Ascii, None).unwrap();
         assert_eq!(outer.sniff.format, DetectedFormat::Docx);
         assert!(outer.container.is_some());
+        assert!(!outer.overlay.is_empty());
 
-        let inner =
-            inspect_file_for_panel(&path, Some("word/document.xml"), 0, TextEncodingView::Utf8)
-                .unwrap();
+        let inner = inspect_file_for_panel(
+            &path,
+            Some("word/document.xml"),
+            0,
+            TextEncodingView::Utf8,
+            None,
+        )
+        .unwrap();
         assert_eq!(inner.entry_path.as_deref(), Some("word/document.xml"));
         assert_eq!(inner.sniff.format, DetectedFormat::Xml);
         let _ = std::fs::remove_file(&path);

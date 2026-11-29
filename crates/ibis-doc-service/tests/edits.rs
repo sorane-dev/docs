@@ -1542,9 +1542,27 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
 
     let inner_res = t.call(
         "app_inspect_binary",
-        json!({"path": "q.docx", "entry_path": "word/document.xml", "extract_strings": true}),
+        json!({
+            "path": "q.docx",
+            "entry_path": "word/document.xml",
+            "extract_strings": true,
+            "search": "w:document",
+            "schema": [{"name": "XmlDecl", "offset": 0, "len": 5, "field_type": "ascii"}]
+        }),
     );
     assert_eq!(inner_res["entry_path"], "word/document.xml");
     assert_eq!(inner_res["sniff"]["format"], "xml");
+    assert!(!inner_res["search_hits"].as_array().unwrap().is_empty());
+    assert_eq!(inner_res["overlay"][0]["value"], "<?xml");
     assert!(inner_res["markdown_summary"].as_str().unwrap().contains("word/document.xml"));
+
+    // 5. Binary diff: app_diff_binary
+    std::fs::write(t.dir.join("v1.bin"), b"MAGIC_0001_DATA").unwrap();
+    std::fs::write(t.dir.join("v2.bin"), b"MAGIC_0002_DATA").unwrap();
+    let diff_res = t.call(
+        "app_diff_binary",
+        json!({"path_a": "v1.bin", "path_b": "v2.bin"}),
+    );
+    assert_eq!(diff_res["diff"]["total_diff_bytes"], 1);
+    assert_eq!(diff_res["diff"]["diff_runs"][0]["offset"], 9);
 }
