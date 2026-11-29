@@ -1530,11 +1530,21 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
         .collect();
     assert!(p_rules.contains(&"proofread.bracket_mismatch"));
 
-    // 4. Binary inspection: app_inspect_binary (extension mismatch + CFB container)
+    // 4. Binary inspection: app_inspect_binary (extension mismatch + stats + CFB container drilldown)
     let fake_xls = b"<html><body><table><tr><td>1</td></tr></table></body></html>";
     std::fs::write(t.dir.join("mismatch.xls"), fake_xls).unwrap();
     let bres = t.call("app_inspect_binary", json!({"path": "mismatch.xls", "extract_strings": true}));
     assert_eq!(bres["sniff"]["format"], "html");
     assert_eq!(bres["sniff"]["extension_mismatch"], true);
+    assert!(bres["stats"]["entropy"].as_f64().unwrap() > 0.0);
+    assert!(bres["markdown_summary"].as_str().unwrap().contains("Entropy"));
     assert!(!bres["strings"].as_array().unwrap().is_empty());
+
+    let inner_res = t.call(
+        "app_inspect_binary",
+        json!({"path": "q.docx", "entry_path": "word/document.xml", "extract_strings": true}),
+    );
+    assert_eq!(inner_res["entry_path"], "word/document.xml");
+    assert_eq!(inner_res["sniff"]["format"], "xml");
+    assert!(inner_res["markdown_summary"].as_str().unwrap().contains("word/document.xml"));
 }

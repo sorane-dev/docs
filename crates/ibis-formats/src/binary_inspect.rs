@@ -714,6 +714,257 @@ pub fn extract_strings(data: &[u8], min_len: usize, limit: usize) -> Vec<Extract
     out
 }
 
+impl DetectedFormat {
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Docx | Self::Xlsx | Self::Pptx | Self::Vsdx => "OOXML",
+            Self::Odt | Self::Ods | Self::Odp => "ODF",
+            Self::DocBinary
+            | Self::XlsBinary
+            | Self::PptBinary
+            | Self::Jtd
+            | Self::HwpBinary
+            | Self::VsdBinary
+            | Self::MppBinary
+            | Self::EncryptedOoxml
+            | Self::CfbCompound => "CFB/OLE",
+            Self::Hwpx | Self::Epub | Self::ZipArchive => "Archive",
+            Self::Pdf | Self::Wpd | Self::Rtf => "Document",
+            Self::Sqlite | Self::Parquet | Self::ArrowIpc => "Data",
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Tiff | Self::Bmp => "Image",
+            Self::Json | Self::Xml | Self::Html | Self::Csv | Self::Tsv | Self::PlainText => {
+                "Text"
+            }
+            Self::UnknownBinary => "Binary",
+        }
+    }
+}
+
+/// Byte composition percentages (0.0..=100.0).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ByteProfile {
+    pub ascii_printable_pct: f32,
+    pub null_pct: f32,
+    pub high_byte_pct: f32,
+    pub control_pct: f32,
+}
+
+/// Statistical and forensic summary of a binary buffer.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BinaryStats {
+    pub magic_hex: String,
+    pub entropy: f64,
+    pub entropy_level: &'static str,
+    pub entropy_label: &'static str,
+    pub byte_profile: ByteProfile,
+    pub anomalies: Vec<String>,
+}
+
+/// Compute Shannon entropy, byte composition profile, magic signature, and anomaly hints.
+pub fn compute_binary_stats(
+    data: &[u8],
+    sniff: &SniffResult,
+    container: Option<&ContainerSummary>,
+) -> BinaryStats {
+    let magic_hex = data
+        .iter()
+        .take(16)
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let sample = &data[..data.len().min(512 * 1024)];
+    let mut counts = [0usize; 256];
+    let mut ascii_printable = 0usize;
+    let mut nulls = 0usize;
+    let mut high_bytes = 0usize;
+    let mut controls = 0usize;
+
+    for &b in sample {
+        counts[b as usize] += 1;
+        if b == 0 {
+            nulls += 1;
+        } else if b.is_ascii_graphic() || b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            ascii_printable += 1;
+        } else if b >= 0x80 {
+            high_bytes += 1;
+        } else {
+            controls += 1;
+        }
+    }
+
+    let total = sample.len().max(1) as f64;
+    let mut entropy = 0.0f64;
+    if !sample.is_empty() {
+        for &c in &counts {
+            if c > 0 {
+                let p = (c as f64) / total;
+                entropy -= p * p.log2();
+            }
+        }
+    }
+    let entropy = (entropy * 100.0).round() / 100.0;
+
+    let (entropy_level, entropy_label) = if entropy < 4.5 {
+        ("low", "低 (テキスト / 疎)")
+    } else if entropy < 7.2 {
+        ("medium", "中 (構造化データ)")
+    } else {
+        ("high", "高 (圧縮 / 暗号化)")
+    };
+
+    let pct = |n: usize| -> f32 { ((n as f64 / total) * 1000.0).round() as f32 / 10.0 };
+    let byte_profile = ByteProfile {
+        ascii_printable_pct: pct(ascii_printable),
+        null_pct: pct(nulls),
+        high_byte_pct: pct(high_bytes),
+        control_pct: pct(controls),
+    };
+
+    let mut anomalies = Vec::new();
+    if sniff.extension_mismatch {
+        anomalies.push("拡張子と実際のファイル形式が一致しません".to_string());
+    }
+    if sniff.format == DetectedFormat::EncryptedOoxml {
+        anomalies.push("暗号化 OOXML パッケージ (EncryptedPackage) を検出".to_string());
+    }
+    if let Some(c) = container {
+        if c.entries.iter().any(|e| {
+            let low = e.path.to_ascii_lowercase();
+            low.contains("vbaproject") || low.contains("macros") || low.ends_with("/vba")
+        }) {
+            anomalies.push("VBA マクロ関連ストリーム/エントリを検出".to_string());
+        }
+    }
+    let expected_compressed = matches!(
+        sniff.format,
+        DetectedFormat::Docx
+            | DetectedFormat::Xlsx
+            | DetectedFormat::Pptx
+            | DetectedFormat::Vsdx
+            | DetectedFormat::Odt
+            | DetectedFormat::Ods
+            | DetectedFormat::Odp
+            | DetectedFormat::Hwpx
+            | DetectedFormat::Epub
+            | DetectedFormat::ZipArchive
+            | DetectedFormat::Png
+            | DetectedFormat::Jpeg
+            | DetectedFormat::Gif
+            | DetectedFormat::Webp
+    );
+    if entropy >= 7.2 && !expected_compressed && !sample.is_empty() {
+        anomalies.push(format!(
+            "高エントロピー ({entropy:.2} bits/byte): 圧縮または暗号化ペイロードの可能性"
+        ));
+    }
+
+    BinaryStats {
+        magic_hex,
+        entropy,
+        entropy_level,
+        entropy_label,
+        byte_profile,
+        anomalies,
+    }
+}
+
+/// Extract a single stream or entry from a CFB/OLE or ZIP container.
+pub fn extract_container_entry(
+    data: &[u8],
+    entry_path: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if data.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
+        let reader = ibis_ooxml::cfb::Reader::new(data)
+            .map_err(|e| format!("CFB open error: {e}"))?;
+        let bytes = reader
+            .stream_path_bounded(entry_path, max_bytes)
+            .map_err(|e| format!("CFB stream '{entry_path}' not found: {e}"))?;
+        return Ok(bytes);
+    }
+
+    if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
+        let archive = ibis_ooxml::zip::Archive::new(Arc::from(data))
+            .map_err(|e| format!("ZIP open error: {e}"))?;
+        let entry = archive
+            .entries()
+            .iter()
+            .find(|e| e.name == entry_path)
+            .ok_or_else(|| format!("ZIP entry '{entry_path}' not found"))?;
+        let mut bytes = archive
+            .read(entry)
+            .map_err(|e| format!("ZIP read '{entry_path}' error: {e}"))?;
+        if bytes.len() > max_bytes {
+            bytes.truncate(max_bytes);
+        }
+        return Ok(bytes);
+    }
+
+    Err("Supported container (CFB/OLE or ZIP) not detected".to_string())
+}
+
+/// Format a concise, AI- and human-readable Markdown brief for binary inspection results.
+pub fn format_inspect_markdown(
+    name: &str,
+    total_bytes: usize,
+    sniff: &SniffResult,
+    stats: &BinaryStats,
+    container: Option<&ContainerSummary>,
+    strings: &[ExtractedString],
+) -> String {
+    let mut md = String::new();
+    md.push_str(&format!("### {name} ({total_bytes} bytes)\n"));
+    md.push_str(&format!(
+        "- **Format**: {} [`{}`]\n",
+        sniff.label,
+        sniff.format.category()
+    ));
+    if let Some(enc) = sniff.encoding_guess {
+        md.push_str(&format!("- **Encoding**: {enc}\n"));
+    }
+    if !stats.magic_hex.is_empty() {
+        md.push_str(&format!("- **Magic**: `{}`\n", stats.magic_hex));
+    }
+    md.push_str(&format!(
+        "- **Entropy**: {:.2} bits/byte ({})\n",
+        stats.entropy, stats.entropy_label
+    ));
+    md.push_str(&format!(
+        "- **Byte Profile**: ASCII {:.1}% | Null {:.1}% | High {:.1}% | Ctrl {:.1}%\n",
+        stats.byte_profile.ascii_printable_pct,
+        stats.byte_profile.null_pct,
+        stats.byte_profile.high_byte_pct,
+        stats.byte_profile.control_pct
+    ));
+    if !stats.anomalies.is_empty() {
+        md.push_str("- **Anomalies**:\n");
+        for a in &stats.anomalies {
+            md.push_str(&format!("  - ⚠️ {a}\n"));
+        }
+    }
+    if let Some(c) = container {
+        md.push_str(&format!(
+            "- **Container**: {} ({} entries)\n",
+            c.container_kind,
+            c.entries.len()
+        ));
+        for (k, v) in &c.ole_properties {
+            md.push_str(&format!("  - `{k}`: {v}\n"));
+        }
+    }
+    if !strings.is_empty() {
+        md.push_str("- **Sample Strings**:\n");
+        for s in strings.iter().take(5) {
+            md.push_str(&format!(
+                "  - `0x{:06X}` [{}] `{}`\n",
+                s.offset, s.encoding, s.value
+            ));
+        }
+    }
+    md
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,5 +1013,34 @@ mod tests {
         let strings = extract_strings(&buf, 4, 20);
         assert!(strings.iter().any(|s| s.encoding == "ASCII" && s.value == "HEAD"));
         assert!(strings.iter().any(|s| s.encoding == "UTF-16LE" && s.value == "TEST"));
+    }
+
+    #[test]
+    fn computes_stats_extracts_entry_and_formats_markdown() {
+        let cfb_bytes = ibis_ooxml::cfb::write(&[
+            ibis_ooxml::cfb::Item::stream("Workbook", b"BIFF8-STREAM-DATA".to_vec()),
+            ibis_ooxml::cfb::Item::stream("vbaProject.bin", vec![0xFF; 64]),
+        ]);
+        let sniff = sniff_format(&cfb_bytes, Some("macro.xls"));
+        let container = inspect_container(&cfb_bytes);
+        let stats = compute_binary_stats(&cfb_bytes, &sniff, container.as_ref());
+        assert!(stats.magic_hex.starts_with("D0 CF 11 E0"));
+        assert!(stats.entropy > 0.0);
+        assert!(stats.anomalies.iter().any(|a| a.contains("VBA")));
+
+        let inner = extract_container_entry(&cfb_bytes, "Workbook", 1024).unwrap();
+        assert_eq!(inner, b"BIFF8-STREAM-DATA");
+
+        let strings = extract_strings(&inner, 4, 10);
+        let md = format_inspect_markdown(
+            "macro.xls",
+            cfb_bytes.len(),
+            &sniff,
+            &stats,
+            container.as_ref(),
+            &strings,
+        );
+        assert!(md.contains("CFB/OLE"));
+        assert!(md.contains("Anomalies"));
     }
 }

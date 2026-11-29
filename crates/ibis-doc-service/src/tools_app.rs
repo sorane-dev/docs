@@ -24,12 +24,13 @@ pub(crate) fn tools() -> Vec<Tool> {
         Tool { name: "app_list_documents", description: "The documents that are open.", access: Access::Read, returns_content: false, schema: &|| object(&[], &[]), run: list_documents },
         Tool {
             name: "app_inspect_binary",
-            description: "Sniff actual file format & text encoding from bytes, detect extension mismatch, inspect CFB/OLE or ZIP container entries & OLE summary properties, and return hex dump / scalar / string analysis for any file under an allowed folder.",
+            description: "Sniff actual file format & text encoding from bytes, compute Shannon entropy & byte profile, detect extension mismatch/anomalies, inspect CFB/OLE or ZIP container entries (or drill into a specific entry_path), and return hex dump / scalar / string / Markdown brief.",
             access: Access::Read,
             returns_content: true,
             schema: &|| object(&[
                 ("path", string("The file's path: absolute, or from `folder`.")),
                 ("folder", string("An allowed folder the path is from.")),
+                ("entry_path", string("Optional inner CFB stream or ZIP entry path to inspect instead of the outer file.")),
                 ("offset", crate::catalog::integer("Byte offset for hexdump and scalar inspection (default 0).")),
                 ("length", crate::catalog::integer("Number of bytes to hexdump (default 256, max 1024).")),
                 ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
@@ -516,8 +517,8 @@ fn export_document(service: &mut Service, args: &Value) -> Result<Value, ToolErr
 
 fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     use ibis_formats::binary_inspect::{
-        TextEncodingView, extract_strings, format_hexdump, inspect_container, inspect_scalars,
-        sniff_format,
+        TextEncodingView, compute_binary_stats, extract_container_entry, extract_strings,
+        format_hexdump, format_inspect_markdown, inspect_container, inspect_scalars, sniff_format,
     };
 
     let located = paths::locate(
@@ -527,15 +528,22 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         &[],
         true,
     )?;
-    let bytes = std::fs::read(&located.real)
+    let raw_bytes = std::fs::read(&located.real)
         .map_err(|e| ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real))))?;
     let max_bytes = service.limits.max_file_size;
-    if (bytes.len() as u64) > max_bytes {
+    if (raw_bytes.len() as u64) > max_bytes {
         return Err(ToolError::new(
             "too_large",
             format!("file exceeds max_file_size ({max_bytes})"),
         ));
     }
+
+    let entry_path = args.opt_str("entry_path")?.map(str::to_string);
+    let target_bytes = match entry_path.as_deref() {
+        Some(ep) => extract_container_entry(&raw_bytes, ep, max_bytes as usize)
+            .map_err(|e| ToolError::invalid(e))?,
+        None => raw_bytes,
+    };
 
     let offset = args.opt_usize("offset")?.unwrap_or(0);
     let length = args.opt_usize("length")?.unwrap_or(256).clamp(1, 1024);
@@ -548,20 +556,36 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
     };
     let want_strings = args.opt_bool("extract_strings")?.unwrap_or(false);
 
-    let filename = located.real.file_name().and_then(|n| n.to_str());
-    let sniff = sniff_format(&bytes, filename);
-    let container = inspect_container(&bytes);
-    let hexdump = format_hexdump(&bytes, offset, length, text_encoding);
-    let scalars = inspect_scalars(&bytes[offset.min(bytes.len())..]);
-    let strings = want_strings.then(|| extract_strings(&bytes, 4, 200));
+    let filename = entry_path
+        .as_deref()
+        .and_then(|p| p.rsplit('/').next())
+        .or_else(|| located.real.file_name().and_then(|n| n.to_str()));
+    let sniff = sniff_format(&target_bytes, filename);
+    let container = inspect_container(&target_bytes);
+    let stats = compute_binary_stats(&target_bytes, &sniff, container.as_ref());
+    let hexdump = format_hexdump(&target_bytes, offset, length, text_encoding);
+    let scalars = inspect_scalars(&target_bytes[offset.min(target_bytes.len())..]);
+    let strings = want_strings.then(|| extract_strings(&target_bytes, 4, 200));
+    let display_name = entry_path.as_deref().unwrap_or_else(|| filename.unwrap_or("file"));
+    let markdown_summary = format_inspect_markdown(
+        display_name,
+        target_bytes.len(),
+        &sniff,
+        &stats,
+        container.as_ref(),
+        strings.as_deref().unwrap_or(&[]),
+    );
 
     Ok(json!({
         "path": paths::shown(&located.real),
-        "bytes": bytes.len(),
+        "entry_path": entry_path,
+        "bytes": target_bytes.len(),
         "sniff": sniff,
+        "stats": stats,
         "container": container,
         "hexdump": hexdump,
         "scalars": scalars,
         "strings": strings,
+        "markdown_summary": markdown_summary,
     }))
 }
