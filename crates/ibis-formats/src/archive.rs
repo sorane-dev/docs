@@ -135,6 +135,12 @@ pub fn extract_zip(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     Ok(entries)
 }
 
+#[cfg(target_family = "wasm")]
+pub fn extract_7z(_data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
+    Err(Error::new("7z archive extraction is not supported in the web version"))
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn extract_7z(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     let mut cursor = std::io::Cursor::new(data);
     let mut reader = sevenz_rust2::ArchiveReader::new(&mut cursor, sevenz_rust2::Password::empty())
@@ -370,6 +376,7 @@ mod tests {
         assert!(md.contains("data:image/svg+xml;base64,PHN2Zy8+"));
     }
 
+    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn extracts_7z_and_renders_markdown() {
         let mut out = Vec::new();

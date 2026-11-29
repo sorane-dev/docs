@@ -21,7 +21,6 @@ miniz_oxide = "0.8"
 roxmltree = "0.21"
 encoding_rs = "0.8"
 delharc = { version = "0.8", default-features = false }
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 percent-encoding = "2"
@@ -33,6 +32,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ibis-pdf.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 exr = { version = "1.74", default-features = false }
 ag-psd = "0.3.0"
 image = { version = "0.25", default-features = false, features = ["exr"] }

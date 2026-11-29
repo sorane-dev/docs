@@ -15,7 +15,7 @@ pub struct Misspelling {
 
 /// Whether the system can check spelling.
 pub fn available() -> bool {
-    true
+    cfg!(not(target_family = "wasm"))
 }
 
 /// The words of `text` not known in `language` (`None`: the system's own choice from the text).
@@ -223,7 +223,22 @@ mod mac {
     const _: BOOL = NO;
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(not(target_os = "macos"), target_family = "wasm"))]
+mod offline {
+    use super::Misspelling;
+
+    pub(super) fn check(_text: &str) -> Vec<Misspelling> {
+        Vec::new()
+    }
+
+    pub(super) fn suggestions(_text: &str, _start: usize, _end: usize) -> Vec<String> {
+        Vec::new()
+    }
+
+    pub(super) fn learn(_word: &str) {}
+}
+
+#[cfg(all(not(target_os = "macos"), not(target_family = "wasm")))]
 mod offline {
     use std::collections::HashSet;
     use std::sync::{Arc, OnceLock, RwLock};
@@ -346,6 +361,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn a_misspelled_english_word_is_found() {
         let found = super::check("This is a recieve test", Some("en_US"));
