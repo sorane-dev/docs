@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Helpers for self-contained Form Manifest URLs (?m=...) and per-tenant read-token generation.
+// Helpers for self-contained Form Manifest URLs (?m=...) and receiver key bundles.
 
 import { base64UrlDecode, base64UrlEncode, type SpotRecipientJwk } from './cose-envelope.js';
+import type { SpotSigningKey } from './relay-auth.js';
 
 export interface SpotFormField {
   id: string;
@@ -15,6 +16,8 @@ export interface SpotFormField {
 export interface SpotFormManifest {
   schema: string;
   tenant_id: string;
+  /** Human-readable tenant name (the tenant_id itself is a key hash). */
+  tenant_label?: string;
   form_id: string;
   version: string;
   title: string;
@@ -26,12 +29,16 @@ export interface SpotFormManifest {
 }
 
 export interface SpotReceiverBundle {
-  schema: 'sorane.spot.receiver.v1';
+  /** v2 carries a signing key (inbox auth) next to the ECDH decryption key. */
+  schema: 'sorane.spot.receiver.v2';
   tenant_id: string;
+  tenant_label?: string;
   form_id: string;
   version: string;
-  read_token?: string;
+  /** ECDH P-256 decryption key for envelopes (never used for signing). */
   private_jwk: SpotRecipientJwk;
+  /** Dedicated signing key for relay inbox auth (v2). */
+  signing_key?: SpotSigningKey;
 }
 
 export function encodeManifestParam(manifest: SpotFormManifest): string {
@@ -98,12 +105,4 @@ export async function buildCompactShareableFormUrl(
     url.searchParams.set('m', encodeManifestParam(manifest));
   }
   return url.toString();
-}
-
-export async function generateReadToken(): Promise<{ readToken: string; readTokenHash: string }> {
-  const random = crypto.getRandomValues(new Uint8Array(32));
-  const readToken = base64UrlEncode(random);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(readToken)));
-  const readTokenHash = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-  return { readToken, readTokenHash };
 }

@@ -13,7 +13,6 @@ import {
   buildShareableFormUrl,
   decodeCompressedManifestParam,
   decodeManifestParam,
-  generateReadToken,
 } from '../../www/spot/tenant-setup.js';
 import { createMemoryRelayStore, dispatchSpotRelay } from '../../worker/spot-relay.js';
 
@@ -113,8 +112,18 @@ test('Spot relay deduplicates envelopes idempotently and isolates tenants', asyn
     {},
     store,
   );
-  assert.equal(otherInbox?.status, 200);
-  assert.deepEqual((await otherInbox?.json()).items, []);
+  // Unauthenticated reads are always rejected (no more open unregistered tenants).
+  assert.equal(otherInbox?.status, 401);
+
+  const otherInboxAdmin = await dispatchSpotRelay(
+    new Request('https://docs.sorane.dev/api/relay/v1/inbox?tenant_id=other-city', {
+      headers: { authorization: 'Bearer secret-token' },
+    }),
+    { SPOT_RELAY_READ_TOKEN: 'secret-token' },
+    store,
+  );
+  assert.equal(otherInboxAdmin?.status, 200);
+  assert.deepEqual((await otherInboxAdmin?.json()).items, []);
 });
 
 test('Spot TSV and BOM CSV export formats decrypted records cleanly', () => {
@@ -158,56 +167,29 @@ test('QR encoder generates valid matrix finder patterns and SVG for Spot envelop
   assert.ok(svg.startsWith('<svg ') && svg.includes('</svg>'));
 });
 
-test('Tenant registration enforces per-tenant Bearer read_token and ?m= manifest round-trips', async () => {
+test('Name registration is retired and per-tenant bearer tokens are not accepted', async () => {
   const store = createMemoryRelayStore();
-  const { readToken, readTokenHash } = await generateReadToken();
-
   const reg = await dispatchSpotRelay(
     new Request('https://spot.sorane.dev/api/relay/v1/tenants', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tenant_id: 'chiyoda-2026', read_token_hash: readTokenHash }),
+      body: JSON.stringify({ tenant_id: 'chiyoda-2026', read_token_hash: 'a'.repeat(64) }),
     }),
     {},
     store,
   );
-  assert.equal(reg?.status, 201);
+  assert.equal(reg?.status, 410);
 
-  const dup = await dispatchSpotRelay(
-    new Request('https://spot.sorane.dev/api/relay/v1/tenants', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tenant_id: 'chiyoda-2026', read_token_hash: readTokenHash }),
-    }),
-    {},
+  const inbox = (headers = {}, env = {}) => dispatchSpotRelay(
+    new Request('https://spot.sorane.dev/api/relay/v1/inbox?tenant_id=chiyoda-2026', { headers }),
+    env,
     store,
   );
-  assert.equal(dup?.status, 409);
-
-  const denied = await dispatchSpotRelay(
-    new Request('https://spot.sorane.dev/api/relay/v1/inbox?tenant_id=chiyoda-2026'),
-    {},
-    store,
-  );
-  assert.equal(denied?.status, 401);
-
-  const wrong = await dispatchSpotRelay(
-    new Request('https://spot.sorane.dev/api/relay/v1/inbox?tenant_id=chiyoda-2026', {
-      headers: { authorization: 'Bearer wrong-token' },
-    }),
-    {},
-    store,
-  );
-  assert.equal(wrong?.status, 401);
-
-  const ok = await dispatchSpotRelay(
-    new Request('https://spot.sorane.dev/api/relay/v1/inbox?tenant_id=chiyoda-2026', {
-      headers: { authorization: `Bearer ${readToken}` },
-    }),
-    {},
-    store,
-  );
-  assert.equal(ok?.status, 200);
+  assert.equal((await inbox())?.status, 401);
+  // Any bearer other than the operator override is rejected, configured or not.
+  assert.equal((await inbox({ authorization: 'Bearer some-tenant-token' }))?.status, 401);
+  assert.equal((await inbox({ authorization: 'Bearer some-tenant-token' }, { SPOT_RELAY_READ_TOKEN: 'admin' }))?.status, 401);
+  assert.equal((await inbox({ authorization: 'Bearer admin' }, { SPOT_RELAY_READ_TOKEN: 'admin' }))?.status, 200);
 
   const shareUrl = buildShareableFormUrl('https://spot.sorane.dev', '/', {
     schema: 'sorane.spot.form.v1',
