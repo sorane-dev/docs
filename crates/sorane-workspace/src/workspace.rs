@@ -545,7 +545,7 @@ use crate::actions::*;
 use crate::github::{self, GitHubSession};
 use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
-use crate::binary_panel::{diff_files_for_panel, inspect_file_for_panel};
+use crate::binary_panel::{diff_files_for_panel, execute_rescue_for_panel, inspect_file_for_panel};
 use crate::outline::{OutlineTarget, extract_outline};
 use crate::proofread::{apply_proofread_suggestion, extract_proofread_items};
 use ibis_formats::binary_inspect::{ByteKind, TextEncodingView};
@@ -4598,6 +4598,67 @@ impl SoraneWorkspace {
                                         .text_color(theme.danger)
                                         .child(format!("⚠ {anomaly}")),
                                 );
+                            }
+
+                            // Rescue & Normalization Actions
+                            if !view.rescue_actions.is_empty() {
+                                let mut rbox = v_flex()
+                                    .gap(px(4.))
+                                    .p(px(6.))
+                                    .rounded(px(6.))
+                                    .bg(theme.primary.opacity(0.08))
+                                    .border_1()
+                                    .border_color(theme.primary.opacity(0.25))
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.primary)
+                                            .child("救出・正規化アクション"),
+                                    );
+                                for (idx, action) in view.rescue_actions.iter().enumerate() {
+                                    let src_path = path.clone();
+                                    let kind = action.kind;
+                                    rbox = rbox.child(
+                                        v_flex()
+                                            .id(SharedString::from(format!("ws-bin-rescue:{idx}")))
+                                            .cursor_pointer()
+                                            .rounded(px(4.))
+                                            .px(px(6.))
+                                            .py(px(4.))
+                                            .bg(theme.background.opacity(0.8))
+                                            .hover(|h| h.bg(theme.secondary))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                match execute_rescue_for_panel(&src_path, kind) {
+                                                    Ok(out_path) => {
+                                                        this.open_vault_path(out_path, window, cx);
+                                                    }
+                                                    Err(err) => {
+                                                        this.vault_status =
+                                                            Some(SharedString::from(err));
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(action.label.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.))
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(format!(
+                                                        "→ {}",
+                                                        action.suggested_filename
+                                                    )),
+                                            ),
+                                    );
+                                }
+                                content = content.child(rbox);
                             }
 
                             for note in &view.sniff.notes {

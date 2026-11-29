@@ -1565,4 +1565,13 @@ fn mcp_data_quality_and_proofread_tools_work_across_formats() {
     );
     assert_eq!(diff_res["diff"]["total_diff_bytes"], 1);
     assert_eq!(diff_res["diff"]["diff_runs"][0]["offset"], 9);
+
+    // 6. Binary rescue: app_rescue_binary (HTML-disguised .xls -> UTF-8 CSV)
+    let rescue_res = t.call(
+        "app_rescue_binary",
+        json!({"path": "mismatch.xls", "action": "html_table_to_csv"}),
+    );
+    assert!(rescue_res["out_path"].as_str().unwrap().ends_with("mismatch.rescued.csv"));
+    let rescued_csv = std::fs::read_to_string(t.dir.join("mismatch.rescued.csv")).unwrap();
+    assert_eq!(rescued_csv, "1");
 }

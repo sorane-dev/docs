@@ -60,6 +60,19 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: diff_binary_tool,
         },
         Tool {
+            name: "app_rescue_binary",
+            description: "Rescue or normalize a mismatched, legacy-encoded, or container file (fix extension, convert Shift-JIS/UTF-16 to UTF-8, extract HTML table to UTF-8 CSV, or extract readable container text) and write the rescued file.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Input file path: absolute, or from `folder`.")),
+                ("folder", string("An allowed folder the paths are from.")),
+                ("action", json!({ "enum": ["fix_extension", "convert_to_utf8", "html_table_to_csv", "extract_container_text"], "description": "Rescue action to perform." })),
+                ("out_path", string("Optional output file path (defaults to suggested filename in the same directory).")),
+            ], &["path", "action"]),
+            run: rescue_binary_tool,
+        },
+        Tool {
             name: "app_open_document",
             description: "Open a docx, xlsx or pptx file (under an allowed folder) and get its document_id. Nothing is run and nothing outside the file is fetched.",
             access: Access::Read,
@@ -665,5 +678,55 @@ fn diff_binary_tool(service: &mut Service, args: &Value) -> Result<Value, ToolEr
         "path_a": shown_a,
         "path_b": shown_b,
         "diff": diff,
+    }))
+}
+
+fn rescue_binary_tool(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::binary_inspect::{RescueActionKind, execute_rescue, sniff_format};
+
+    let folder = args.opt_str("folder")?;
+    let located = paths::locate(&service.allow_dirs, folder, args.str_arg("path")?, &[], true)?;
+    let raw = std::fs::read(&located.real)
+        .map_err(|e| ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real))))?;
+    let max_bytes = service.limits.max_file_size;
+    if (raw.len() as u64) > max_bytes {
+        return Err(ToolError::new(
+            "too_large",
+            format!("file exceeds max_file_size ({max_bytes})"),
+        ));
+    }
+
+    let action = match args.str_arg("action")? {
+        "fix_extension" => RescueActionKind::FixExtension,
+        "convert_to_utf8" => RescueActionKind::ConvertToUtf8,
+        "html_table_to_csv" => RescueActionKind::HtmlTableToCsv,
+        "extract_container_text" => RescueActionKind::ExtractContainerText,
+        other => return Err(ToolError::invalid(format!("unknown rescue action '{other}'"))),
+    };
+
+    let orig_name = located
+        .real
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let sniff = sniff_format(&raw, Some(orig_name));
+    let artifact = execute_rescue(&raw, &sniff, action, orig_name).map_err(ToolError::invalid)?;
+
+    let out_real = match args.opt_str("out_path")? {
+        Some(op) => paths::locate(&service.allow_dirs, folder, op, &[], false)?.real,
+        None => located
+            .real
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(&artifact.suggested_filename),
+    };
+    std::fs::write(&out_real, &artifact.bytes)
+        .map_err(|e| ToolError::new("io", format!("{}: {e}", paths::shown(&out_real))))?;
+
+    Ok(json!({
+        "source_path": paths::shown(&located.real),
+        "out_path": paths::shown(&out_real),
+        "bytes": artifact.bytes.len(),
+        "summary": artifact.summary,
     }))
 }

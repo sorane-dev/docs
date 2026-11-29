@@ -2,14 +2,15 @@
 // Copyright (c) masanork
 //! Structured binary & container inspection view model for SoraneWorkspace Right Dock.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ibis_formats::binary_inspect::{
     BinaryDiffResult, BinaryStats, ContainerSummary, EvaluatedSchemaField, ExtractedString,
-    HexLineDetailed, MinimapBucket, ScalarValues, SearchHit, SniffResult, TextEncodingView,
-    builtin_schema_for_format, compute_binary_stats, compute_minimap, diff_binary,
-    evaluate_schema_overlay, extract_container_entry, extract_strings, format_hexdump_cells,
-    inspect_container, inspect_scalars, search_binary, sniff_format,
+    HexLineDetailed, MinimapBucket, RescueActionKind, RescueSuggestion, ScalarValues, SearchHit,
+    SniffResult, TextEncodingView, builtin_schema_for_format, compute_binary_stats,
+    compute_minimap, diff_binary, evaluate_schema_overlay, execute_rescue, extract_container_entry,
+    extract_strings, format_hexdump_cells, inspect_container, inspect_scalars, search_binary,
+    sniff_format, suggest_rescue_actions,
 };
 
 const MAX_INSPECT_BYTES: usize = 4 * 1024 * 1024;
@@ -29,6 +30,7 @@ pub struct BinaryInspectView {
     pub scalars: ScalarValues,
     pub strings: Vec<ExtractedString>,
     pub search_hits: Vec<SearchHit>,
+    pub rescue_actions: Vec<RescueSuggestion>,
 }
 
 /// Inspect `path` (or an inner `entry_path` inside a CFB/ZIP container) from `offset`
@@ -73,6 +75,11 @@ pub fn inspect_file_for_panel(
         Some(q) => search_binary(bounded, q, 0, 24).unwrap_or_default(),
         None => Vec::new(),
     };
+    let rescue_actions = if entry_path.is_none() {
+        suggest_rescue_actions(bounded, &sniff, Some(&file_name))
+    } else {
+        Vec::new()
+    };
 
     Ok(BinaryInspectView {
         file_name,
@@ -88,6 +95,7 @@ pub fn inspect_file_for_panel(
         scalars,
         strings,
         search_hits,
+        rescue_actions,
     })
 }
 
@@ -98,6 +106,25 @@ pub fn diff_files_for_panel(path_a: &Path, path_b: &Path) -> Result<BinaryDiffRe
     let slice_a = &raw_a[..raw_a.len().min(MAX_INSPECT_BYTES)];
     let slice_b = &raw_b[..raw_b.len().min(MAX_INSPECT_BYTES)];
     Ok(diff_binary(slice_a, slice_b, 30))
+}
+
+/// Execute a rescue action on `path` and write the output alongside it.
+pub fn execute_rescue_for_panel(path: &Path, kind: RescueActionKind) -> Result<PathBuf, String> {
+    let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bounded = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
+    let orig_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("rescued");
+    let sniff = sniff_format(bounded, Some(orig_name));
+    let artifact = execute_rescue(bounded, &sniff, kind, orig_name)?;
+    let out_path = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(&artifact.suggested_filename);
+    std::fs::write(&out_path, &artifact.bytes)
+        .map_err(|e| format!("{}: {e}", out_path.display()))?;
+    Ok(out_path)
 }
 
 #[cfg(test)]
