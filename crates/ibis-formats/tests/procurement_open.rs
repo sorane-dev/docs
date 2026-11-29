@@ -158,8 +158,17 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     let opened = open(one).expect("onenote opens");
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
-    // 16. Extension registration checks
-    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2"] {
+    // 16. 3D Mesh (.obj) & PIM (.ics, .vcf) -> Document
+    let obj = b"o Box\nv 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n";
+    let opened = open(obj.to_vec()).expect("obj opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    let ics = b"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Event\r\nDTSTART:20260401T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let opened = open(ics.to_vec()).expect("ics opens");
+    assert_eq!(Kind::of(&opened.presentation), Kind::Document);
+
+    // 17. Extension registration checks
+    for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");
     }

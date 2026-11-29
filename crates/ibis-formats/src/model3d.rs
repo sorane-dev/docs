@@ -1,0 +1,410 @@
+//! 3D mesh formats (`.stl` ASCII/Binary, `.obj` Wavefront, `.glb` glTF 2.0 Binary) inspector and isometric SVG renderer.
+
+use crate::Error;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Model3dSummary {
+    pub format_label: String,
+    pub vertex_count: usize,
+    pub face_count: usize,
+    pub min_xyz: [f64; 3],
+    pub max_xyz: [f64; 3],
+    pub object_names: Vec<String>,
+    pub triangles: Vec<[[f64; 3]; 3]>,
+}
+
+fn is_binary_stl(data: &[u8]) -> bool {
+    if data.len() < 84 || data.starts_with(b"PK") || data.starts_with(b"glTF") || data.starts_with(b"\xD0\xCF\x11\xE0") {
+        return false;
+    }
+    let tri_count = u32::from_le_bytes(data[80..84].try_into().unwrap()) as usize;
+    tri_count > 0 && 84usize.saturating_add(tri_count.saturating_mul(50)) == data.len()
+}
+
+fn is_ascii_stl(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(512)]);
+    head.trim_start().starts_with("solid ") && head.contains("facet normal")
+}
+
+fn is_obj(data: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    let mut has_v = false;
+    let mut has_f = false;
+    for line in head.lines() {
+        let t = line.trim_start();
+        if t.starts_with("v ") {
+            has_v = true;
+        } else if t.starts_with("f ") {
+            has_f = true;
+        }
+    }
+    has_v && has_f
+}
+
+fn is_glb(data: &[u8]) -> bool {
+    data.len() >= 12
+        && data.starts_with(b"glTF")
+        && u32::from_le_bytes(data[4..8].try_into().unwrap()) == 2
+}
+
+/// Returns true when `data` is `.stl`, `.obj`, or `.glb`.
+pub fn is_model3d(data: &[u8]) -> bool {
+    is_glb(data) || is_ascii_stl(data) || is_binary_stl(data) || is_obj(data)
+}
+
+fn parse_binary_stl(data: &[u8]) -> Result<Model3dSummary, Error> {
+    let tri_count = u32::from_le_bytes(data[80..84].try_into().unwrap()) as usize;
+    let mut min_xyz = [f64::INFINITY; 3];
+    let mut max_xyz = [f64::NEG_INFINITY; 3];
+    let mut triangles = Vec::with_capacity(tri_count.min(2000));
+
+    for i in 0..tri_count {
+        let off = 84 + i * 50;
+        let mut tri = [[0.0f64; 3]; 3];
+        for v in 0..3 {
+            let voff = off + 12 + v * 12;
+            for k in 0..3 {
+                let f = f32::from_le_bytes(data[voff + k * 4..voff + k * 4 + 4].try_into().unwrap()) as f64;
+                tri[v][k] = f;
+                min_xyz[k] = min_xyz[k].min(f);
+                max_xyz[k] = max_xyz[k].max(f);
+            }
+        }
+        if triangles.len() < 2000 {
+            triangles.push(tri);
+        }
+    }
+
+    Ok(Model3dSummary {
+        format_label: "Binary STL (.stl)".to_string(),
+        vertex_count: tri_count * 3,
+        face_count: tri_count,
+        min_xyz,
+        max_xyz,
+        object_names: Vec::new(),
+        triangles,
+    })
+}
+
+fn parse_ascii_stl(data: &[u8]) -> Result<Model3dSummary, Error> {
+    let text = String::from_utf8_lossy(data);
+    let mut min_xyz = [f64::INFINITY; 3];
+    let mut max_xyz = [f64::NEG_INFINITY; 3];
+    let mut triangles = Vec::new();
+    let mut cur = Vec::new();
+    let mut face_count = 0usize;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("vertex ") {
+            let nums: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse::<f64>().ok())
+                .collect();
+            if nums.len() >= 3 {
+                let p = [nums[0], nums[1], nums[2]];
+                for k in 0..3 {
+                    min_xyz[k] = min_xyz[k].min(p[k]);
+                    max_xyz[k] = max_xyz[k].max(p[k]);
+                }
+                cur.push(p);
+                if cur.len() == 3 {
+                    face_count += 1;
+                    if triangles.len() < 2000 {
+                        triangles.push([cur[0], cur[1], cur[2]]);
+                    }
+                    cur.clear();
+                }
+            }
+        }
+    }
+
+    Ok(Model3dSummary {
+        format_label: "ASCII STL (.stl)".to_string(),
+        vertex_count: face_count * 3,
+        face_count,
+        min_xyz,
+        max_xyz,
+        object_names: Vec::new(),
+        triangles,
+    })
+}
+
+fn parse_obj(data: &[u8]) -> Result<Model3dSummary, Error> {
+    let text = String::from_utf8_lossy(data);
+    let mut verts: Vec<[f64; 3]> = Vec::new();
+    let mut min_xyz = [f64::INFINITY; 3];
+    let mut max_xyz = [f64::NEG_INFINITY; 3];
+    let mut triangles = Vec::new();
+    let mut object_names = Vec::new();
+    let mut face_count = 0usize;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("v ") {
+            let nums: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse::<f64>().ok())
+                .collect();
+            if nums.len() >= 3 {
+                let p = [nums[0], nums[1], nums[2]];
+                for k in 0..3 {
+                    min_xyz[k] = min_xyz[k].min(p[k]);
+                    max_xyz[k] = max_xyz[k].max(p[k]);
+                }
+                verts.push(p);
+            }
+        } else if let Some(rest) = t.strip_prefix("o ").or_else(|| t.strip_prefix("g ")) {
+            let name = rest.trim();
+            if !name.is_empty() && object_names.len() < 30 {
+                object_names.push(name.to_string());
+            }
+        } else if let Some(rest) = t.strip_prefix("f ") {
+            let idxs: Vec<usize> = rest
+                .split_whitespace()
+                .filter_map(|tok| tok.split('/').next()?.parse::<isize>().ok())
+                .filter_map(|i| {
+                    if i > 0 {
+                        Some((i - 1) as usize)
+                    } else if i < 0 {
+                        verts.len().checked_sub((-i) as usize)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if idxs.len() >= 3 {
+                face_count += 1;
+                for k in 1..(idxs.len() - 1) {
+                    if triangles.len() < 2000 {
+                        if let (Some(&a), Some(&b), Some(&c)) =
+                            (verts.get(idxs[0]), verts.get(idxs[k]), verts.get(idxs[k + 1]))
+                        {
+                            triangles.push([a, b, c]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Model3dSummary {
+        format_label: "Wavefront OBJ (.obj)".to_string(),
+        vertex_count: verts.len(),
+        face_count,
+        min_xyz,
+        max_xyz,
+        object_names,
+        triangles,
+    })
+}
+
+fn parse_glb(data: &[u8]) -> Result<Model3dSummary, Error> {
+    let mut object_names = Vec::new();
+    let mut vertex_count = 0usize;
+    let mut face_count = 0usize;
+    let mut min_xyz = [0.0; 3];
+    let mut max_xyz = [0.0; 3];
+
+    if data.len() >= 20 {
+        let chunk_len = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+        let chunk_type = &data[16..20];
+        if chunk_type == b"JSON" && 20 + chunk_len <= data.len() {
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&data[20..20 + chunk_len]) {
+                if let Some(nodes) = val.get("nodes").and_then(|v| v.as_array()) {
+                    for n in nodes.iter().take(30) {
+                        if let Some(name) = n.get("name").and_then(|v| v.as_str()) {
+                            object_names.push(name.to_string());
+                        }
+                    }
+                }
+                if let Some(accessors) = val.get("accessors").and_then(|v| v.as_array()) {
+                    for acc in accessors {
+                        let ty = acc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                        let cnt = acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                        if ty == "VEC3" {
+                            vertex_count = vertex_count.max(cnt);
+                            if let (Some(mn), Some(mx)) = (
+                                acc.get("min").and_then(|v| v.as_array()),
+                                acc.get("max").and_then(|v| v.as_array()),
+                            ) {
+                                if mn.len() >= 3 && mx.len() >= 3 {
+                                    for k in 0..3 {
+                                        min_xyz[k] = mn[k].as_f64().unwrap_or(0.0);
+                                        max_xyz[k] = mx[k].as_f64().unwrap_or(0.0);
+                                    }
+                                }
+                            }
+                        } else if ty == "SCALAR" {
+                            face_count += cnt / 3;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Model3dSummary {
+        format_label: "glTF 2.0 Binary (.glb)".to_string(),
+        vertex_count,
+        face_count,
+        min_xyz,
+        max_xyz,
+        object_names,
+        triangles: Vec::new(),
+    })
+}
+
+/// Inspects a 3D model file (`.stl`, `.obj`, `.glb`).
+pub fn inspect_model3d(data: &[u8]) -> Result<Model3dSummary, Error> {
+    if is_glb(data) {
+        parse_glb(data)
+    } else if is_ascii_stl(data) {
+        parse_ascii_stl(data)
+    } else if is_binary_stl(data) {
+        parse_binary_stl(data)
+    } else if is_obj(data) {
+        parse_obj(data)
+    } else {
+        Err(Error::new("Unsupported 3D model format"))
+    }
+}
+
+fn iso_proj(p: [f64; 3]) -> (f64, f64) {
+    ((p[0] - p[1]) * 0.8660254, (p[0] + p[1]) * 0.5 - p[2])
+}
+
+/// Renders a shaded 3D isometric wireframe/mesh SVG preview.
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_model3d(data)?;
+    if s.triangles.is_empty() {
+        return Ok(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
+        );
+    }
+
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for tri in &s.triangles {
+        for &p in tri {
+            let (ix, iy) = iso_proj(p);
+            min_x = min_x.min(ix);
+            min_y = min_y.min(iy);
+            max_x = max_x.max(ix);
+            max_y = max_y.max(iy);
+        }
+    }
+    let dx = (max_x - min_x).max(1e-6);
+    let dy = (max_y - min_y).max(1e-6);
+    let vw = 760.0;
+    let vh = 520.0;
+    let header_h = 44.0;
+    let scale = ((vw - 60.0) / dx).min((vh - header_h - 40.0) / dy);
+    let ox = (vw - dx * scale) * 0.5;
+    let oy = header_h + (vh - header_h - dy * scale) * 0.5;
+
+    let mut sorted = s.triangles.clone();
+    sorted.sort_by(|a, b| {
+        let da = (a[0][0] + a[0][1] + a[1][0] + a[1][1] + a[2][0] + a[2][1]) / 6.0
+            + (a[0][2] + a[1][2] + a[2][2]) / 3.0;
+        let db = (b[0][0] + b[0][1] + b[1][0] + b[1][1] + b[2][0] + b[2][1]) / 6.0
+            + (b[0][2] + b[1][2] + b[2][2]) / 3.0;
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let mut out = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
+         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
+         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[3D Mesh] {} ({} 面 / {} 頂点)</text>\n",
+        s.format_label,
+        s.face_count,
+        s.vertex_count
+    );
+
+    for tri in &sorted {
+        let mut pts = String::new();
+        for (i, &p) in tri.iter().enumerate() {
+            let (ix, iy) = iso_proj(p);
+            let sx = (ix - min_x) * scale + ox;
+            let sy = (iy - min_y) * scale + oy;
+            if i > 0 {
+                pts.push(' ');
+            }
+            pts.push_str(&format!("{sx:.1},{sy:.1}"));
+        }
+        // Simple directional shading from face normal
+        let ux = tri[1][0] - tri[0][0];
+        let uy = tri[1][1] - tri[0][1];
+        let uz = tri[1][2] - tri[0][2];
+        let vx = tri[2][0] - tri[0][0];
+        let vy = tri[2][1] - tri[0][1];
+        let vz = tri[2][2] - tri[0][2];
+        let nx = uy * vz - uz * vy;
+        let ny = uz * vx - ux * vz;
+        let nz = ux * vy - uy * vx;
+        let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-9);
+        let light = ((nx * 0.4 + ny * 0.3 + nz * 0.85) / len).abs().clamp(0.2, 1.0);
+        let shade = (110.0 + light * 120.0) as u8;
+        let fill = format!("#{shade:02x}{:02x}{:02x}", shade.saturating_add(10), 245u8);
+        out.push_str(&format!(
+            "<polygon points=\"{pts}\" fill=\"{fill}\" fill-opacity=\"0.85\" stroke=\"#334155\" stroke-width=\"0.6\"/>\n"
+        ));
+    }
+
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+/// Renders a 3D model summary as Markdown.
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let s = inspect_model3d(data)?;
+    let mut out = format!("# {}\n\n", s.format_label);
+    out.push_str("## 3D メッシュ概要\n\n");
+    out.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    out.push_str(&format!("| 形式 | {} |\n", s.format_label));
+    out.push_str(&format!("| 頂点数 | {} |\n", s.vertex_count));
+    out.push_str(&format!("| 面（ポリゴン）数 | {} |\n", s.face_count));
+    if s.min_xyz[0].is_finite() {
+        out.push_str(&format!(
+            "| 寸法 (X × Y × Z) | {:.3} × {:.3} × {:.3} |\n",
+            s.max_xyz[0] - s.min_xyz[0],
+            s.max_xyz[1] - s.min_xyz[1],
+            s.max_xyz[2] - s.min_xyz[2]
+        ));
+    }
+    out.push('\n');
+
+    if !s.object_names.is_empty() {
+        out.push_str("## オブジェクト / グループ名\n\n");
+        for name in &s.object_names {
+            out.push_str(&format!("- `{name}`\n"));
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_obj_and_ascii_stl_to_isometric_svg() {
+        let obj = "o Cube\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 1\nf 1 2 3\nf 1 3 4\n";
+        assert!(is_model3d(obj.as_bytes()));
+        let s = inspect_model3d(obj.as_bytes()).expect("inspect obj");
+        assert_eq!(s.vertex_count, 4);
+        assert_eq!(s.face_count, 2);
+        let svg = to_svg(obj.as_bytes()).expect("obj svg");
+        assert!(svg.contains("<polygon"));
+        assert!(svg.contains("[3D Mesh]"));
+
+        let stl = "solid tri\n  facet normal 0 0 1\n    outer loop\n      vertex 0 0 0\n      vertex 1 0 0\n      vertex 0 1 0\n    endloop\n  endfacet\nendsolid tri\n";
+        assert!(is_model3d(stl.as_bytes()));
+        let md = to_markdown(stl.as_bytes()).expect("stl md");
+        assert!(md.contains("ASCII STL"));
+    }
+}
