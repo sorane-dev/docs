@@ -114,6 +114,8 @@ pub fn diff_files_for_panel(path_a: &Path, path_b: &Path) -> Result<BinaryDiffRe
 
 /// Execute a rescue action on `path` and write the output alongside it.
 pub fn execute_rescue_for_panel(path: &Path, kind: RescueActionKind) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+
     let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let bounded = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
     let orig_name = path
@@ -121,12 +123,23 @@ pub fn execute_rescue_for_panel(path: &Path, kind: RescueActionKind) -> Result<P
         .and_then(|n| n.to_str())
         .unwrap_or("rescued");
     let sniff = sniff_format(bounded, Some(orig_name));
-    let artifact = execute_rescue(bounded, &sniff, kind, orig_name)?;
+    let rescue_input = match kind {
+        RescueActionKind::FixExtension => raw.as_slice(),
+        RescueActionKind::ConvertToUtf8
+        | RescueActionKind::HtmlTableToCsv
+        | RescueActionKind::ExtractContainerText => bounded,
+    };
+    let artifact = execute_rescue(rescue_input, &sniff, kind, orig_name)?;
     let out_path = path
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(&artifact.suggested_filename);
-    std::fs::write(&out_path, &artifact.bytes)
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&out_path)
+        .map_err(|e| format!("{}: {e}", out_path.display()))?;
+    file.write_all(&artifact.bytes)
         .map_err(|e| format!("{}: {e}", out_path.display()))?;
     Ok(out_path)
 }
@@ -135,6 +148,91 @@ pub fn execute_rescue_for_panel(path: &Path, kind: RescueActionKind) -> Result<P
 mod tests {
     use super::*;
     use ibis_formats::binary_inspect::DetectedFormat;
+
+    fn sha256(data: &[u8]) -> [u8; 32] {
+        const K: [u32; 64] = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2,
+        ];
+        let mut h: [u32; 8] = [
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+            0x5be0cd19,
+        ];
+        let bit_len = (data.len() as u64) * 8;
+        let mut msg = data.to_vec();
+        msg.push(0x80);
+        while (msg.len() % 64) != 56 {
+            msg.push(0);
+        }
+        msg.extend_from_slice(&bit_len.to_be_bytes());
+
+        for chunk in msg.chunks_exact(64) {
+            let mut w = [0u32; 64];
+            for i in 0..16 {
+                w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+            }
+            for i in 16..64 {
+                let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+                let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+                w[i] = w[i - 16]
+                    .wrapping_add(s0)
+                    .wrapping_add(w[i - 7])
+                    .wrapping_add(s1);
+            }
+            let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+            for i in 0..64 {
+                let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+                let ch = (e & f) ^ ((!e) & g);
+                let temp1 = hh
+                    .wrapping_add(s1)
+                    .wrapping_add(ch)
+                    .wrapping_add(K[i])
+                    .wrapping_add(w[i]);
+                let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+                let maj = (a & b) ^ (a & c) ^ (b & c);
+                let temp2 = s0.wrapping_add(maj);
+
+                hh = g;
+                g = f;
+                f = e;
+                e = d.wrapping_add(temp1);
+                d = c;
+                c = b;
+                b = a;
+                a = temp1.wrapping_add(temp2);
+            }
+            for (slot, val) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+                *slot = slot.wrapping_add(val);
+            }
+        }
+        let mut out = [0u8; 32];
+        for (i, word) in h.iter().enumerate() {
+            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn synthetic_mismatched_html(total_len: usize, tail_marker: &[u8]) -> Vec<u8> {
+        let prefix = b"<html><body><table><tr><td>hello</td></tr></table></body></html>\n<!--";
+        let suffix = b"-->";
+        assert!(total_len >= prefix.len() + tail_marker.len() + suffix.len());
+        let pad_len = total_len - prefix.len() - tail_marker.len() - suffix.len();
+        let mut buf = Vec::with_capacity(total_len);
+        buf.extend_from_slice(prefix);
+        buf.resize(prefix.len() + pad_len, b'A');
+        buf.extend_from_slice(tail_marker);
+        buf.extend_from_slice(suffix);
+        assert_eq!(buf.len(), total_len);
+        buf
+    }
 
     #[test]
     fn inspects_temp_file_with_extension_mismatch() {
@@ -181,5 +279,81 @@ mod tests {
         assert_eq!(inner.entry_path.as_deref(), Some("word/document.xml"));
         assert_eq!(inner.sniff.format, DetectedFormat::Xml);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fix_extension_preserves_full_file_around_4mib_boundary() {
+        let dir = std::env::temp_dir().join("sorane_ws_binary_panel_rescue_boundary_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let cases = [
+            ("before_boundary", MAX_INSPECT_BYTES - 1),
+            ("exact_boundary", MAX_INSPECT_BYTES),
+            ("after_boundary", MAX_INSPECT_BYTES + 1),
+            ("beyond_boundary", MAX_INSPECT_BYTES + 4096),
+        ];
+
+        for (label, size) in cases {
+            let marker = format!("--TAIL-MARKER-{label}--");
+            let payload = synthetic_mismatched_html(size, marker.as_bytes());
+            let expected_hash = sha256(&payload);
+
+            let src_path = dir.join(format!("{label}.xls"));
+            std::fs::write(&src_path, &payload).unwrap();
+
+            let out_path =
+                execute_rescue_for_panel(&src_path, RescueActionKind::FixExtension).unwrap();
+            assert_eq!(
+                out_path.file_name().and_then(|n| n.to_str()),
+                Some(format!("{label}.fixed.html").as_str())
+            );
+
+            let out_bytes = std::fs::read(&out_path).unwrap();
+            assert_eq!(out_bytes.len(), payload.len(), "length mismatch for {label}");
+            assert_eq!(sha256(&out_bytes), expected_hash, "hash mismatch for {label}");
+            assert!(
+                out_bytes.ends_with(format!("{marker}-->").as_bytes()),
+                "tail marker lost for {label}"
+            );
+
+            let orig_bytes = std::fs::read(&src_path).unwrap();
+            assert_eq!(sha256(&orig_bytes), expected_hash, "original modified for {label}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fix_extension_preserves_existing_output_and_original_on_collision() {
+        let dir = std::env::temp_dir().join("sorane_ws_binary_panel_rescue_collision_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let src_bytes = synthetic_mismatched_html(MAX_INSPECT_BYTES + 128, b"--ORIGINAL-TAIL--");
+        let src_hash = sha256(&src_bytes);
+        let src_path = dir.join("collision.xls");
+        std::fs::write(&src_path, &src_bytes).unwrap();
+
+        let existing_out_bytes = b"existing-rescued-output-must-be-preserved";
+        let existing_out_hash = sha256(existing_out_bytes);
+        let existing_out_path = dir.join("collision.fixed.html");
+        std::fs::write(&existing_out_path, existing_out_bytes).unwrap();
+
+        let err = execute_rescue_for_panel(&src_path, RescueActionKind::FixExtension)
+            .expect_err("must not overwrite existing output file");
+        assert!(
+            err.contains("collision.fixed.html"),
+            "unexpected error message: {err}"
+        );
+
+        let after_out = std::fs::read(&existing_out_path).unwrap();
+        assert_eq!(sha256(&after_out), existing_out_hash);
+        assert_eq!(after_out, existing_out_bytes);
+
+        let after_src = std::fs::read(&src_path).unwrap();
+        assert_eq!(sha256(&after_src), src_hash);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
