@@ -1456,6 +1456,18 @@ fn read_ignored_errors(root: Node) -> Vec<ibis_doc_model::error_check::IgnoredEr
         .collect()
 }
 
+/// The rows of a worksheet (Excel's limit, ECMA-376 Part 1 §18.3.1.73 `row/@r`): a row or cell past it is not read, so a
+/// file of one `<row r="4000000000">` does not make a sheet of four billion rows.
+pub(crate) const MAX_ROWS: u32 = 1_048_576;
+/// The columns of a worksheet (Excel's limit, XFD).
+pub(crate) const MAX_COLUMNS: u32 = 16_384;
+/// The tallest row Excel keeps (409 pt; a larger `row/@ht` is read as this).
+const MAX_ROW_PT: f64 = 409.5;
+/// The widest column Excel keeps, in characters (a larger `col/@width` is read as this).
+const MAX_COLUMN_CHARS: f64 = 255.0;
+/// The widest page margin Excel accepts, in inches (a larger `pageMargins` value is read as this).
+const MAX_MARGIN_INCHES: f64 = 49.0;
+
 pub(crate) fn cell_ref(reference: &str) -> Option<(u32, u32)> {
     let split = reference.find(|c: char| c.is_ascii_digit())?;
     let (letters, digits) = reference.split_at(split);
@@ -1464,9 +1476,15 @@ pub(crate) fn cell_ref(reference: &str) -> Option<(u32, u32)> {
         if !c.is_ascii_uppercase() {
             return None;
         }
-        column = column * 26 + (c as u32 - 'A' as u32 + 1);
+        column = column.checked_mul(26)?.checked_add(c as u32 - 'A' as u32 + 1)?;
+        if column > MAX_COLUMNS {
+            return None;
+        }
     }
     let row: u32 = digits.parse().ok()?;
+    if row > MAX_ROWS {
+        return None;
+    }
     Some((column.checked_sub(1)?, row.checked_sub(1)?))
 }
 
@@ -1497,9 +1515,10 @@ pub(crate) fn default_column_width(format: Option<Node>, digit: f64) -> f64 {
     format
         .and_then(|f| attr(f, "defaultColWidth"))
         .and_then(|v| v.parse::<f64>().ok())
-        .map(|w| column_pixels(w, digit))
+        .filter(|w| w.is_finite())
+        .map(|w| column_pixels(w.min(MAX_COLUMN_CHARS), digit))
         .unwrap_or_else(|| {
-            let base = format.and_then(|f| attr(f, "baseColWidth")).and_then(|v| v.parse::<f64>().ok()).unwrap_or(8.0);
+            let base = format.and_then(|f| attr(f, "baseColWidth")).and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite()).map_or(8.0, |w| w.min(MAX_COLUMN_CHARS));
             let pixel = EXCEL_METRICS.pixel_pt();
             // The width of a column without `defaultColWidth` is the base width's pixels and 5 more for the cell's padding and
             // grid line, rounded up to a multiple of 8 pixels (ECMA-376 18.3.1.81 on `baseColWidth`): 8 digits of 8 px and 5 make
@@ -2032,12 +2051,13 @@ pub(crate) fn read_sheet(root: Node, styles: &Styles, strings: &[String], extras
     for col in child(root, "cols").into_iter().flat_map(|c| children(c, "col")) {
         let (Some(min), Some(max)) = (attr_i64(col, "min"), attr_i64(col, "max")) else { continue };
         let hidden = attr_bool(col, "hidden").unwrap_or(false);
-        let char_w = attr(col, "width").and_then(|v| v.parse::<f64>().ok()).unwrap_or(default_col_chars);
+        let char_w = attr(col, "width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite()).map_or(default_col_chars, |w| w.min(MAX_COLUMN_CHARS));
         let width = column_pixels(char_w, digit);
         let level = attr_i64(col, "outlineLevel").unwrap_or(0).clamp(0, 7) as u8;
         let col_format = attr_i64(col, "style").filter(|&s| s > 0).and_then(|s| styles.formats.get(s as usize));
-        column_fonts.push((min.max(1) as u32 - 1, max.clamp(1, 16_384) as u32 - 1, col_format.and_then(|f| f.style.font.clone()), col_format.map_or(0, |f| f.style.font_size)));
-        for c in (min.max(1) as u32 - 1)..(max.clamp(1, 16_384) as u32) {
+        let min = min.clamp(1, MAX_COLUMNS as i64);
+        column_fonts.push((min as u32 - 1, max.clamp(1, 16_384) as u32 - 1, col_format.and_then(|f| f.style.font.clone()), col_format.map_or(0, |f| f.style.font_size)));
+        for c in (min as u32 - 1)..(max.clamp(1, 16_384) as u32) {
             if level > 0 {
                 outline_columns.insert(c, level);
             }
@@ -2096,6 +2116,9 @@ pub(crate) fn read_sheet(root: Node, styles: &Styles, strings: &[String], extras
             rows_reported = end;
         }
         let Some(r) = number.or_else(|| attr_i64(row, "r")).map(|v| (v.max(1) - 1) as u32) else { continue };
+        if r >= MAX_ROWS {
+            continue;
+        }
         if let Some(level) = attr_i64(row, "outlineLevel").filter(|&l| l > 0) {
             outline_rows.insert(r, level.min(7) as u8);
         }
@@ -2108,7 +2131,7 @@ pub(crate) fn read_sheet(root: Node, styles: &Styles, strings: &[String], extras
         let mut row_ruby: Option<(Option<String>, u32, f64)> = None;
         let hidden = attr_bool(row, "hidden").unwrap_or(false);
         let custom_height = attr_bool(row, "customHeight").unwrap_or(false);
-        let declared_ht = attr(row, "ht").and_then(|v| v.parse::<f64>().ok());
+        let declared_ht = attr(row, "ht").and_then(|v| v.parse::<f64>().ok()).filter(|h| h.is_finite()).map(|h| h.min(MAX_ROW_PT));
         // Excel for Windows fits a row that has no height to what is in it (the
         // default height only for a row with nothing in it).
         let fits_content = EXCEL_METRICS == ExcelMetrics::Windows && declared_default;
@@ -2481,16 +2504,17 @@ pub(crate) fn read_sheet(root: Node, styles: &Styles, strings: &[String], extras
         let width_of = |c: u32| col_emu(c) as f64 / EMU_PER_POINT as f64;
         let (paper_w, _) = print.page_size();
         let [left, right, _, _] = print.margins;
-        let page_room_emu = ((paper_w - left - right).max(EMU_PER_INCH / 2) as f64 / (print.scale.max(10) as f64 / 100.0)).floor() as i64;
+        let page_room_emu = (paper_w.saturating_sub(left).saturating_sub(right).max(EMU_PER_INCH / 2) as f64 / (print.scale.max(10) as f64 / 100.0)).floor() as i64;
         // Text cells often share the same columns. Compute their right
         // edges once, including any hidden or custom-width columns.
         let mut column_ends = Vec::with_capacity(max_column as usize);
         let mut used_emu = 0;
         for column in 0..max_column {
-            used_emu += col_emu(column);
+            used_emu = col_emu(column).saturating_add(used_emu);
             column_ends.push(used_emu);
         }
-        let page_limit_emu = ((used_emu.max(1) + page_room_emu - 1) / page_room_emu) * page_room_emu;
+        let page_room_emu = page_room_emu.max(1);
+        let page_limit_emu = ((used_emu.max(1) - 1) / page_room_emu + 1).saturating_mul(page_room_emu);
         for cell in cells.iter().filter(|c| c.kind == CellKind::Text && !c.text.is_empty()) {
             let Some(style) = sheet_styles.get(cell.style as usize) else { continue };
             if style.wrap || style.rotation != 0 || style.shrink || !matches!(style.align, CellAlign::General | CellAlign::Left) || cell.text.contains('\n') {
@@ -3065,9 +3089,9 @@ pub(crate) fn extend_sheet(sheet: &mut Sheet, root: Node, columns: u32, rows: u3
         .filter_map(|col| {
             let (min, max) = (attr_i64(col, "min")?, attr_i64(col, "max")?);
             let hidden = attr_bool(col, "hidden").unwrap_or(false);
-            let width = attr(col, "width").and_then(|v| v.parse::<f64>().ok()).map(|w| column_pixels(w, digit)).unwrap_or(default_width);
+            let width = attr(col, "width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite()).map(|w| column_pixels(w.min(MAX_COLUMN_CHARS), digit)).unwrap_or(default_width);
             let w = if hidden { 0 } else { (width * EMU_PER_POINT as f64).round() as Emu };
-            Some(((min.max(1) as u32 - 1)..(max.clamp(1, 16_384) as u32)).map(move |c| (c, w)))
+            Some(((min.clamp(1, MAX_COLUMNS as i64) as u32 - 1)..(max.clamp(1, 16_384) as u32)).map(move |c| (c, w)))
         })
         .flatten()
         .collect();
@@ -3227,14 +3251,14 @@ fn read_print(root: Node, show_grid_lines: bool) -> SheetPrint {
     if let Some(m) = child(root, "pageMargins") {
         for (i, name) in ["left", "right", "top", "bottom"].into_iter().enumerate() {
             if let Some(v) = number(m, name) {
-                print.margins[i] = inches(v.max(0.0));
+                print.margins[i] = inches(v.clamp(0.0, MAX_MARGIN_INCHES));
             }
         }
         if let Some(v) = number(m, "header") {
-            print.header_margin = inches(v.max(0.0));
+            print.header_margin = inches(v.clamp(0.0, MAX_MARGIN_INCHES));
         }
         if let Some(v) = number(m, "footer") {
-            print.footer_margin = inches(v.max(0.0));
+            print.footer_margin = inches(v.clamp(0.0, MAX_MARGIN_INCHES));
         }
     }
     if let Some(o) = child(root, "printOptions") {
