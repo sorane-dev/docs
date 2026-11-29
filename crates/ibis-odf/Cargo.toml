@@ -12,3 +12,6 @@ ibis-doc-model.workspace = true
 ibis-formats.workspace = true
 ibis-ooxml.workspace = true
 roxmltree = "0.21"
+
+[dev-dependencies]
+ibis-test-support.workspace = true

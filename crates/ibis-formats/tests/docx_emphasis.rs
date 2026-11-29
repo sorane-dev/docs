@@ -24,6 +24,7 @@ fn last(flow: &ibis_doc_model::FlowDocument) -> FlowParagraph {
 
 #[test]
 fn emphasis_marks_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for (name, mark) in [("dot", EmphasisMark::Dot), ("comma", EmphasisMark::Comma), ("circle", EmphasisMark::Circle), ("underDot", EmphasisMark::UnderDot), ("none", EmphasisMark::None)] {
         let data = with_paragraph(&format!(r#"<w:r><w:rPr><w:em w:val="{name}"/></w:rPr><w:t>傍点</w:t></w:r>"#));
         let opened = ibis_formats::open(data.clone()).unwrap();
@@ -35,6 +36,7 @@ fn emphasis_marks_read_and_kept() {
 
 #[test]
 fn emphasis_written_when_set() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Command, Document, FlowCommand, FlowPos, InsertFormat, RunFormat};
     let data = with_paragraph(r#"<w:r><w:t>前</w:t></w:r>"#);
     let opened = ibis_formats::open(data).unwrap();
@@ -50,6 +52,7 @@ fn emphasis_written_when_set() {
 
 #[test]
 fn ruby_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = with_paragraph(r#"<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val="distributeSpace"/><w:hps w:val="10"/><w:hpsRaise w:val="26"/><w:hpsBaseText w:val="28"/><w:lid w:val="ja-JP"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val="10"/></w:rPr><w:t>かんじ</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>漢字</w:t></w:r></w:rubyBase></w:ruby></w:r>"#);
     let opened = ibis_formats::open(data.clone()).unwrap();
     let p = last(opened.presentation.flow.as_deref().unwrap());
@@ -61,6 +64,7 @@ fn ruby_read() {
 
 #[test]
 fn combine_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = with_paragraph(r#"<w:r><w:rPr><w:eastAsianLayout w:id="7" w:combine="1" w:combineBrackets="angle"/></w:rPr><w:t>組み文字</w:t></w:r>"#);
     let opened = ibis_formats::open(data.clone()).unwrap();
     let p = last(opened.presentation.flow.as_deref().unwrap());
@@ -70,6 +74,7 @@ fn combine_read_and_kept() {
 
 #[test]
 fn tate_chu_yoko_read_and_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = with_paragraph(r#"<w:r><w:rPr><w:eastAsianLayout w:id="1" w:vert="1"/></w:rPr><w:t>12</w:t></w:r>"#);
     let opened = ibis_formats::open(data.clone()).unwrap();
     let p = last(opened.presentation.flow.as_deref().unwrap());
@@ -79,6 +84,7 @@ fn tate_chu_yoko_read_and_kept() {
 
 #[test]
 fn tate_chu_yoko_written_when_set() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Command, Document, FlowCommand, FlowPos, InsertFormat, RunFormat};
     let data = with_paragraph(r#"<w:r><w:t>前</w:t></w:r>"#);
     let opened = ibis_formats::open(data).unwrap();

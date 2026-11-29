@@ -77,12 +77,15 @@ fn check_retention(xlsx: bool) {
 }
 
 #[test]
-fn pptx_radar_values_caches_and_opaque_xml_survive_unrelated_edit_undo_save() { check_retention(false); }
+fn pptx_radar_values_caches_and_opaque_xml_survive_unrelated_edit_undo_save() {
+    ibis_test_support::require_private_fixtures!("test/editing"); check_retention(false); }
 #[test]
-fn xlsx_radar_values_caches_and_opaque_xml_survive_unrelated_edit_undo_save() { check_retention(true); }
+fn xlsx_radar_values_caches_and_opaque_xml_survive_unrelated_edit_undo_save() {
+    ibis_test_support::require_private_fixtures!("test/editing"); check_retention(true); }
 
 #[test]
 fn changed_radar_style_pptx_rejected_and_xlsx_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // PPTX: editing radar style is not supported yet, rejected.
     let (data, _) = fixture(false, &chart_xml("<c:radarStyle val=\"standard\"/>"));
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -130,6 +133,7 @@ fn changed_radar_style_pptx_rejected_and_xlsx_saved() {
 
 #[test]
 fn retained_radar_does_not_advance_supported_series_fallback_palette_or_name() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let radar=chart_xml("<c:radarStyle val=\"marker\"/>");
     let group=radar.split("<c:plotArea>").nth(1).unwrap().split("</c:plotArea>").next().unwrap();
     let supported=group.replace("radarChart","barChart").replace("<c:radarStyle val=\"marker\"/>","<c:barDir val=\"col\"/>").replace("<c:idx val=\"0\"/>","").replace("<c:tx><c:v>S1</c:v></c:tx>","");
@@ -162,6 +166,7 @@ fn existing_native_corpus_all_three_styles_have_two_series_and_real_axis_links()
 
 #[test]
 fn retained_radar_cache_is_not_cut_by_cartesian_category_viewport() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let axes = r#"<c:catAx><c:axId val="111"/><c:scaling><c:min val="2"/><c:max val="2"/></c:scaling><c:crossAx val="222"/></c:catAx><c:valAx><c:axId val="222"/><c:crossAx val="111"/></c:valAx>"#;
     let xml=chart_xml("<c:radarStyle val=\"standard\"/>").replace("</c:plotArea>",&format!("{axes}</c:plotArea>"));
     for xlsx in [false,true] {

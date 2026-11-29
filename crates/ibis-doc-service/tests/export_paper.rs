@@ -53,6 +53,7 @@ fn exported(s: &mut Service, dir: &Path, id: &str, extra: Value) -> Result<Strin
 /// `--print-paper`: the pages are the slides' own size). The names are the CLI's, in either case.
 #[test]
 fn mcp_export_passes_the_paper_and_the_fit_to_the_program() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("export_paper", &["pptx-plan.pptx", "autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     s.set_exporter(Some(stand_in(&dir)));
@@ -73,6 +74,7 @@ fn mcp_export_passes_the_paper_and_the_fit_to_the_program() {
 /// document that is not a presentation (the page of a document or a sheet is its own page setup's).
 #[test]
 fn mcp_export_refuses_a_paper_that_cannot_be_used() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("export_paper_errors", &["pptx-plan.pptx", "autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], false, Limits::default());
     s.set_exporter(Some(stand_in(&dir)));

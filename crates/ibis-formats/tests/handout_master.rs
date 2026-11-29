@@ -14,6 +14,7 @@ fn file(name: &str) -> Vec<u8> {
 
 #[test]
 fn a_file_without_a_handout_master_has_the_usual_places() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let layout = handout_master::layout(&data).unwrap();
     assert_eq!(layout.page, (6_858_000, 9_144_000));
@@ -24,6 +25,7 @@ fn a_file_without_a_handout_master_has_the_usual_places() {
 
 #[test]
 fn the_places_are_a_slide_and_come_back_edited() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let temp = handout_master::build(&data).unwrap();
     let opened = ibis_formats::open(temp).unwrap();
@@ -68,6 +70,7 @@ fn the_places_are_a_slide_and_come_back_edited() {
 
 #[test]
 fn nothing_edited_keeps_the_places() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("editing/pptx-plan.pptx");
     let temp = handout_master::build(&data).unwrap();
     let opened = ibis_formats::open(temp).unwrap();
@@ -94,6 +97,7 @@ fn a_real_handout_master_comes_back() {
 
 #[test]
 fn the_background_set_on_the_page_is_the_handout_masters() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Color, Fill, Rgb};
     let data = file("editing/pptx-plan.pptx");
     let opened = ibis_formats::open(handout_master::build(&data).unwrap()).unwrap();

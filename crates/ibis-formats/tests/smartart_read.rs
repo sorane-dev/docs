@@ -36,6 +36,7 @@ fn smartart_shapes_are_read_from_its_drawing() {
 
 #[test]
 fn smartart_handwritten_pptx_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/pptx-smartart.pptx");
     if !path.exists() {
         return;

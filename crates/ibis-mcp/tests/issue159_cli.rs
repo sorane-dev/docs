@@ -27,6 +27,7 @@ fn run(args: &[&str]) -> (i32, Value, String) {
 
 #[test]
 fn i159_cli_a_call_prints_the_result_as_json_with_the_revision() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("a");
     let d = dir.to_string_lossy().to_string();
     let (code, json, err) = run(&["--allow-dir", &d, "--call", "app_open_document", "--args", r#"{"path":"a.docx"}"#]);
@@ -37,6 +38,7 @@ fn i159_cli_a_call_prints_the_result_as_json_with_the_revision() {
 
 #[test]
 fn i159_cli_b_the_flags_take_the_same_names_as_the_tool_arguments() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("b");
     let d = dir.to_string_lossy().to_string();
     let (code, json, err) = run(&["--allow-dir", &d, "--allow-dir", &d, "--folder", &d, "--revision", "working-tree", "--call", "app_open_document", "--args", r#"{"path":"a.docx"}"#]);
@@ -46,6 +48,7 @@ fn i159_cli_b_the_flags_take_the_same_names_as_the_tool_arguments() {
 
 #[test]
 fn i159_cli_c_a_refused_revision_exits_non_zero_with_the_error_code_on_standard_error() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("c");
     let d = dir.to_string_lossy().to_string();
     for (extra, code) in [(vec!["--revision", "git", "--commit", "HEAD"], "invalid_argument"), (vec!["--revision", "git", "--commit", "0123456789abcdef0123456789abcdef01234567"], "revision_not_found"), (vec!["--revision", "nope"], "invalid_argument")] {
@@ -60,6 +63,7 @@ fn i159_cli_c_a_refused_revision_exits_non_zero_with_the_error_code_on_standard_
 
 #[test]
 fn i159_cli_d_a_path_outside_the_allowed_folder_is_refused() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("d");
     let d = dir.to_string_lossy().to_string();
     let (status, _, err) = run(&["--allow-dir", &d, "--call", "app_open_document", "--args", r#"{"path":"../x.docx"}"#]);

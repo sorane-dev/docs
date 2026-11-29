@@ -14,6 +14,7 @@ const PNG: &[u8] = &[
 
 #[test]
 fn a_one_cell_anchored_picture_without_xfrm_is_on_the_sheet() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing");
     let mut package = Package::open(std::fs::read(root.join("xlsx-table.xlsx")).unwrap()).unwrap();
     let sheet = "xl/worksheets/sheet1.xml";
@@ -37,6 +38,7 @@ fn a_one_cell_anchored_picture_without_xfrm_is_on_the_sheet() {
 /// A chart written without `c:numCache` and `c:strCache` draws the values of the cells it names.
 #[test]
 fn a_sheet_chart_without_caches_reads_its_cells() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing");
     let bytes = std::fs::read(root.join("xlsx-sales.xlsx")).unwrap();
     let series_of = |p: &ibis_doc_model::Presentation| -> Vec<(Vec<Option<f64>>, Vec<String>)> {

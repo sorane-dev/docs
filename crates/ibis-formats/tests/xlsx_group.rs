@@ -25,6 +25,7 @@ fn selected(bytes: &[u8]) -> Vec<bool> {
 
 #[test]
 fn a_group_of_sheets_is_read_written_and_ended() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = file("xlsx-compatibility-v1.xlsx");
     let opened = ibis_formats::open(data.clone()).unwrap();
     assert!(opened.presentation.workbook.as_ref().unwrap().selected_tabs.is_empty(), "one sheet selected is no group");

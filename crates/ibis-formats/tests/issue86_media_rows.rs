@@ -17,6 +17,7 @@ fn slide_xml(bytes: &[u8], n: usize) -> String {
 
 #[test]
 fn powerpoints_video_has_a_play_row_and_a_pause_row_by_click_on_it() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let Some(bytes) = layout_test() else { return };
     let opened = ibis_formats::open(bytes).unwrap();
     let slide = &opened.presentation.slides[1];
@@ -33,6 +34,7 @@ fn powerpoints_video_has_a_play_row_and_a_pause_row_by_click_on_it() {
 
 #[test]
 fn powerpoints_audio_row_comes_after_the_text_effects() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let Some(bytes) = layout_test() else { return };
     let opened = ibis_formats::open(bytes).unwrap();
     let slide = &opened.presentation.slides[2];
@@ -44,6 +46,7 @@ fn powerpoints_audio_row_comes_after_the_text_effects() {
 
 #[test]
 fn the_media_rows_are_saved_as_the_file_had_them_even_when_the_order_changes() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let Some(bytes) = layout_test() else { return };
     let opened = ibis_formats::open(bytes).unwrap();
     // Unchanged: the timing is the file's.

@@ -52,6 +52,7 @@ fn mcp_catalog_names_follow_the_naming_rule() {
 
 #[test]
 fn mcp_reads_never_change_a_document() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("reads", &["autospace-letters.docx", "xlsx-sales.xlsx", "pptx-plan.pptx"]);
     let mut s = service(&dir);
     for name in ["autospace-letters.docx", "xlsx-sales.xlsx", "pptx-plan.pptx"] {
@@ -65,6 +66,7 @@ fn mcp_reads_never_change_a_document() {
 
 #[test]
 fn mcp_docx_xlsx_pptx_are_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("read_kinds", &["autospace-letters.docx", "xlsx-sales.xlsx", "pptx-plan.pptx"]);
     let mut s = service(&dir);
     let d = open(&mut s, &dir, "autospace-letters.docx");
@@ -97,6 +99,7 @@ fn mcp_docx_xlsx_pptx_are_read() {
 
 #[test]
 fn mcp_saving_keeps_the_file_unless_overwrite_is_asked() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("saving", &["autospace-letters.docx"]);
     let mut s = service(&dir);
     let id = open(&mut s, &dir, "autospace-letters.docx");
@@ -124,6 +127,7 @@ fn mcp_saving_keeps_the_file_unless_overwrite_is_asked() {
 
 #[test]
 fn mcp_paths_are_allowed_by_folder_extension_and_size() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("paths", &["autospace-letters.docx"]);
     let outside = sandbox("paths_outside", &["xlsx-sales.xlsx"]);
     // Nothing allowed by default.
@@ -154,6 +158,7 @@ fn mcp_paths_are_allowed_by_folder_extension_and_size() {
 
 #[test]
 fn mcp_read_only_has_no_tool_that_changes_anything() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("read_only", &["autospace-letters.docx"]);
     let mut s = Service::new(&[dir.clone()], true, Limits::default());
     assert!(s.tools().iter().all(|t| t.access == Access::Read));
@@ -169,6 +174,7 @@ fn mcp_read_only_has_no_tool_that_changes_anything() {
 #[cfg(unix)]
 #[test]
 fn mcp_export_runs_the_program_and_puts_the_files_where_asked() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use std::os::unix::fs::PermissionsExt;
     let dir = sandbox("export", &["autospace-letters.docx"]);
     // A stand-in for `ibisOffice --export`: it writes `<name>.pdf`, or `<name>-01.png` and `-02.png`, into --out-dir, as the real one does.

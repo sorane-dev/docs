@@ -94,6 +94,7 @@ const DOC: &str = "autospace-letters.docx";
 
 #[test]
 fn i159_t1a_a_relative_path_opens_from_the_folder() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t1a", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_rev(&mut s, json!({ "folder": dir.to_string_lossy(), "path": DOC })).unwrap();
@@ -103,6 +104,7 @@ fn i159_t1a_a_relative_path_opens_from_the_folder() {
 
 #[test]
 fn i159_t1b_a_relative_path_cannot_leave_the_folder() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t1b", &[DOC]);
     let inner = dir.join("inner");
     std::fs::create_dir_all(&inner).unwrap();
@@ -120,6 +122,7 @@ fn i159_t1b_a_relative_path_cannot_leave_the_folder() {
 
 #[test]
 fn i159_t1c_two_allowed_folders_without_folder_is_ambiguous_and_one_folder_may_omit_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let a = sandbox("t1c-a", &[DOC]);
     let b = sandbox("t1c-b", &[DOC]);
     let mut two = service(&[&a, &b]);
@@ -131,6 +134,7 @@ fn i159_t1c_two_allowed_folders_without_folder_is_ambiguous_and_one_folder_may_o
 
 #[test]
 fn i159_t1d_an_absolute_path_still_works_as_before() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t1d", &[DOC]);
     let mut s = service(&[&dir]);
     assert!(s.call("app_open_document", &json!({ "path": dir.join(DOC).to_string_lossy() })).is_ok());
@@ -140,6 +144,7 @@ fn i159_t1d_an_absolute_path_still_works_as_before() {
 
 #[test]
 fn i159_t2a_the_response_names_the_working_tree_and_the_real_file_hash() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t2a", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_path(&mut s, &dir.join(DOC));
@@ -155,6 +160,7 @@ fn i159_t2a_the_response_names_the_working_tree_and_the_real_file_hash() {
 
 #[test]
 fn i159_t2b_a_file_changed_after_opening_is_not_read_and_the_revision_says_which_was_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t2b", &[DOC]);
     let mut s = service(&[&dir]);
     let hash = sha256_hex(&dir.join(DOC));
@@ -171,6 +177,7 @@ fn i159_t2b_a_file_changed_after_opening_is_not_read_and_the_revision_says_which
 
 #[test]
 fn i159_t2c_every_read_tool_result_carries_document_id_and_state() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t2c", &[DOC, "xlsx-sales.xlsx", "pptx-plan.pptx"]);
     let mut s = service(&[&dir]);
     let d = open_path(&mut s, &dir.join(DOC))["document_id"].as_str().unwrap().to_string();
@@ -194,6 +201,7 @@ fn i159_t2c_every_read_tool_result_carries_document_id_and_state() {
 
 #[test]
 fn i159_t3a_an_old_commit_is_read_and_the_full_sha_is_returned() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3a", &[DOC]);
     let (first, second) = two_commits(&dir, DOC);
@@ -212,6 +220,7 @@ fn i159_t3a_an_old_commit_is_read_and_the_full_sha_is_returned() {
 
 #[test]
 fn i159_t3b_a_short_sha_is_accepted_when_unique_and_answered_in_full() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3b", &[DOC]);
     let (first, _) = two_commits(&dir, DOC);
@@ -225,6 +234,7 @@ fn i159_t3b_a_short_sha_is_accepted_when_unique_and_answered_in_full() {
 
 #[test]
 fn i159_t3c_names_and_option_like_values_are_refused() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3c", &[DOC]);
     two_commits(&dir, DOC);
@@ -240,6 +250,7 @@ fn i159_t3c_names_and_option_like_values_are_refused() {
 
 #[test]
 fn i159_t3d_a_missing_commit_is_revision_not_found_and_a_missing_file_is_refused() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3d", &[DOC]);
     two_commits(&dir, DOC);
@@ -253,6 +264,7 @@ fn i159_t3d_a_missing_commit_is_revision_not_found_and_a_missing_file_is_refused
 
 #[test]
 fn i159_t3e_a_repository_outside_the_allowed_folder_is_not_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     // The repository root is the parent of the allowed folder: its history must not be read through the allowed child.
     let root = sandbox("t3e", &[]);
@@ -270,6 +282,7 @@ fn i159_t3e_a_repository_outside_the_allowed_folder_is_not_read() {
 
 #[test]
 fn i159_t3f_a_git_revision_cannot_overwrite_its_path_but_can_be_saved_under_another_name() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3f", &[DOC]);
     let (first, _) = two_commits(&dir, DOC);
@@ -288,6 +301,7 @@ fn i159_t3f_a_git_revision_cannot_overwrite_its_path_but_can_be_saved_under_anot
 
 #[test]
 fn i159_t3g_without_a_git_command_the_error_is_git_not_available() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3g", &[DOC]);
     let (first, _) = two_commits(&dir, DOC);
@@ -306,6 +320,7 @@ fn i159_t3g_without_a_git_command_the_error_is_git_not_available() {
 
 #[test]
 fn i159_t3h_git_is_started_without_a_shell_and_ignores_the_callers_git_dir() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // A file name made of shell metacharacters is one argument; GIT_DIR from the caller's environment must not redirect the read.
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("t3h", &[]);
@@ -329,6 +344,7 @@ fn i159_t3h_git_is_started_without_a_shell_and_ignores_the_callers_git_dir() {
 
 #[test]
 fn i159_t4_state_changes_with_edits_returns_on_undo_and_is_the_same_for_the_same_edits() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t4", &[DOC]);
     let mut s = service(&[&dir]);
     let a = open_path(&mut s, &dir.join(DOC));
@@ -350,6 +366,7 @@ fn i159_t4_state_changes_with_edits_returns_on_undo_and_is_the_same_for_the_same
 
 #[test]
 fn i159_t5a_a_matching_expected_revision_applies_and_returns_the_new_state() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t5a", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_path(&mut s, &dir.join(DOC));
@@ -361,6 +378,7 @@ fn i159_t5a_a_matching_expected_revision_applies_and_returns_the_new_state() {
 
 #[test]
 fn i159_t5b_a_stale_expected_revision_changes_nothing() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t5b", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_path(&mut s, &dir.join(DOC));
@@ -379,6 +397,7 @@ fn i159_t5b_a_stale_expected_revision_changes_nothing() {
 
 #[test]
 fn i159_t5c_omitting_expected_revision_behaves_as_before() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t5c", &[DOC]);
     let mut s = service(&[&dir]);
     let id = open_path(&mut s, &dir.join(DOC))["document_id"].as_str().unwrap().to_string();
@@ -401,6 +420,7 @@ fn i159_t5d_every_edit_tool_in_the_catalog_has_expected_revision_in_its_schema()
 
 #[test]
 fn i159_t5e_save_checks_the_file_hash_and_the_older_check_stays() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t5e", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_path(&mut s, &dir.join(DOC));
@@ -427,6 +447,7 @@ fn i159_t5e_save_checks_the_file_hash_and_the_older_check_stays() {
 
 #[test]
 fn i159_t5f_one_call_with_several_changes_is_checked_once_and_is_one_undo_step() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t5f", &[DOC]);
     let mut s = service(&[&dir]);
     let r = open_path(&mut s, &dir.join(DOC));
@@ -443,6 +464,7 @@ fn i159_t5f_one_call_with_several_changes_is_checked_once_and_is_one_undo_step()
 
 #[test]
 fn i159_t6a_open_document_revision_copies_the_edited_unsaved_state_into_a_new_document() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t6a", &[DOC]);
     let mut s = service(&[&dir]);
     let id = open_path(&mut s, &dir.join(DOC))["document_id"].as_str().unwrap().to_string();
@@ -460,6 +482,7 @@ fn i159_t6a_open_document_revision_copies_the_edited_unsaved_state_into_a_new_do
 
 #[test]
 fn i159_t6b_a_document_that_this_server_does_not_have_is_refused() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let dir = sandbox("t6b", &[DOC]);
     let mut s = service(&[&dir]);
     let e = open_rev(&mut s, json!({ "revision": { "kind": "open_document", "document_id": "d-no-such" } })).unwrap_err();
@@ -487,6 +510,7 @@ fn i159_t7_the_open_tool_schema_lists_folder_and_revision_with_their_kinds() {
 #[cfg(windows)]
 #[test]
 fn i159_w1_the_same_folder_in_other_spellings_reads_the_same_commit() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("w1", &[DOC]);
     let (first, _) = two_commits(&dir, DOC);
@@ -509,6 +533,7 @@ fn i159_w1_the_same_folder_in_other_spellings_reads_the_same_commit() {
 #[cfg(windows)]
 #[test]
 fn i159_w2_the_missing_git_message_says_to_install_git() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("w2", &[DOC]);
     let (first, _) = two_commits(&dir, DOC);
@@ -530,6 +555,7 @@ fn i159_w2_the_missing_git_message_says_to_install_git() {
 #[cfg(windows)]
 #[test]
 fn i159_w3_japanese_and_spaces_in_the_folder_and_file_names_are_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let _g = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let dir = sandbox("w3", &[]).join("ibis 試験");
     std::fs::create_dir_all(&dir).unwrap();

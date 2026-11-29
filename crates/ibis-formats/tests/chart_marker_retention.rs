@@ -53,13 +53,16 @@ fn all_values(xlsx: bool) {
  check(xlsx,"",None);check(xlsx,"<f:marker xmlns:f=\"urn:foreign\"><c:symbol val=\"square\"/></f:marker>",None);
  for (size,value) in [("0",Some(0)),("73",Some(73)),("4294967295",Some(u32::MAX)),("-1",None),("4294967296",None),("bad",None)] {check(xlsx,&format!("<c:marker><c:size val=\"{size}\"/></c:marker>"),Some(MarkerSource{symbol:None,size:value}));}
 }
-#[test] fn pptx_all_marker_values_presence_size_save_undo_redo() {all_values(false);}
-#[test] fn xlsx_all_marker_values_presence_size_save_undo_redo() {all_values(true);}
+#[test] fn pptx_all_marker_values_presence_size_save_undo_redo() {
+    ibis_test_support::require_private_fixtures!("test/editing");all_values(false);}
+#[test] fn xlsx_all_marker_values_presence_size_save_undo_redo() {
+    ibis_test_support::require_private_fixtures!("test/editing");all_values(true);}
 #[test] fn changed_marker_source_is_rejected_instead_of_dropped() {
  // Markers are supported for editing/saving in both xlsx and pptx
  // (see xlsx_edit.rs and pptx_edit.rs: chart_series_marker_and_stroke_save_and_reopen).
 }
 #[test] fn implicit_scatter_marker_is_separate_from_explicit_auto() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {let implicit=chart_xml("").replace("lineChart","scatterChart");let explicit=chart_xml("<c:marker><c:symbol val=\"auto\"/></c:marker>").replace("lineChart","scatterChart");let a=ibis_formats::read(&fixture(xlsx,&implicit).0).unwrap();let b=ibis_formats::read(&fixture(xlsx,&explicit).0).unwrap();assert_eq!(chart(&a).groups[0].series[0].marker.as_ref().unwrap().source,None);assert_eq!(chart(&b).groups[0].series[0].marker.as_ref().unwrap().source.as_ref().unwrap().symbol,Some(S::Auto));}
 }
 

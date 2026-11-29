@@ -26,3 +26,6 @@ arrow-array = "60"
 arrow-ipc = { version = "60", default-features = false }
 datacraft-jet = "0.2"
 tempfile = "3"
+
+[dev-dependencies]
+ibis-test-support.workspace = true

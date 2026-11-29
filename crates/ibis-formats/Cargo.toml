@@ -53,6 +53,7 @@ foreign-types = "0.5"
 ibis-heic-web = { path = "../ibis-heic-web" }
 
 [dev-dependencies]
+ibis-test-support.workspace = true
 ibis-odf.workspace = true
 dicom-core = "0.10.1"
 

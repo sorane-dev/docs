@@ -34,6 +34,7 @@ fn corpus() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn save_without_edits_is_the_same_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for path in corpus() {
         let data = std::fs::read(&path).unwrap();
         let opened = ibis_formats::open(data.clone()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -44,6 +45,7 @@ fn save_without_edits_is_the_same_file() {
 
 #[test]
 fn rewriting_every_part_keeps_the_meaning() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for path in corpus() {
         let data = std::fs::read(&path).unwrap();
         let opened = ibis_formats::open(data.clone()).unwrap();

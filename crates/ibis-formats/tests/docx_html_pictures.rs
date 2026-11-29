@@ -7,6 +7,7 @@ use ibis_doc_model::{Block, EmuRect, FlowRunKind, Shape, ShapeId, ShapeKind};
 
 #[test]
 fn a_chart_of_a_document_is_a_picture_in_its_page() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/docx-report.docx");
     let opened = ibis_formats::open(std::fs::read(path).unwrap()).unwrap();
     let mut doc = opened.presentation.flow.clone().expect("a document");

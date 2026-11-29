@@ -13,6 +13,7 @@ fn test_file(name: &str) -> std::path::PathBuf {
 
 #[test]
 fn animations_are_read_in_order() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = ibis_formats::test_files::pptx_with_animations(&std::fs::read(test_file("pptx-plan.pptx")).unwrap());
     let p = ibis_formats::read(&data).unwrap();
     let a = &p.slides[0].animations;

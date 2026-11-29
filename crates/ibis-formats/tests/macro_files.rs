@@ -42,6 +42,7 @@ fn kept(data: &[u8], saved: &[u8], main: &str, content_type: &str) {
 
 #[test]
 fn macro_files_open_and_save_unchanged() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for (file, main, content_type, kind) in [
         ("editing/docx-report.docx", "word/document.xml", "application/vnd.ms-word.document.macroEnabled.main+xml", ibis_formats::Kind::Document),
         ("editing/xlsx-sales.xlsx", "xl/workbook.xml", "application/vnd.ms-excel.sheet.macroEnabled.main+xml", ibis_formats::Kind::Workbook),
@@ -58,6 +59,7 @@ fn macro_files_open_and_save_unchanged() {
 
 #[test]
 fn edited_docm_keeps_its_macros() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (main, content_type) = ("word/document.xml", "application/vnd.ms-word.document.macroEnabled.main+xml");
     let data = with_macros("editing/docx-report.docx", main, content_type);
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -73,6 +75,7 @@ fn edited_docm_keeps_its_macros() {
 
 #[test]
 fn pptm_save_as_ppsm() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (main, content_type) = ("ppt/presentation.xml", "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml");
     let data = with_macros("editing/pptx-plan.pptx", main, content_type);
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -86,6 +89,7 @@ fn pptm_save_as_ppsm() {
 
 #[test]
 fn pptm_save_as_potm() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let (main, content_type) = ("ppt/presentation.xml", "application/vnd.ms-powerpoint.presentation.macroEnabled.main+xml");
     let data = with_macros("editing/pptx-plan.pptx", main, content_type);
     let opened = ibis_formats::open(data.clone()).unwrap();

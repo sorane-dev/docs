@@ -943,6 +943,7 @@ mod tests {
 
     #[test]
     fn a_real_deck_writes_a_page() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/pptx-plan.pptx")).unwrap();
         let p = crate::read(&data).unwrap();
         let html = slides_to_html(&p, "plan", "ja", &Labels::default()).unwrap();

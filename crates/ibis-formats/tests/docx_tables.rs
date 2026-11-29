@@ -44,6 +44,7 @@ fn cell(width: &str, span: u32) -> String {
 
 #[test]
 fn columns_from_cell_widths_without_a_grid() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr>{}{}{}</w:tr>", cell(r#"<w:tcW w:w="2000" w:type="dxa"/>"#, 1), cell(r#"<w:tcW w:w="3000" w:type="dxa"/>"#, 1), cell(r#"<w:tcW w:w="1000" w:type="dxa"/>"#, 1));
     let table = last_table(&with_table(&format!("<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/></w:tblPr>{row}</w:tbl>")));
     assert_eq!(table.columns, vec![2000 * TWIP, 3000 * TWIP, 1000 * TWIP]);
@@ -51,6 +52,7 @@ fn columns_from_cell_widths_without_a_grid() {
 
 #[test]
 fn spans_percentages_and_a_short_grid() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     // A grid of one column (the first's), a row of 3 grid columns: 50 %
     // of a 4000-twip table spanning two, then 1000 twips.
     let row1 = format!("<w:tr>{}{}</w:tr>", cell(r#"<w:tcW w:w="2500" w:type="pct"/>"#, 2), cell(r#"<w:tcW w:w="1000" w:type="dxa"/>"#, 1));
@@ -62,6 +64,7 @@ fn spans_percentages_and_a_short_grid() {
 
 #[test]
 fn a_full_grid_is_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr>{}{}</w:tr>", cell(r#"<w:tcW w:w="9999" w:type="dxa"/>"#, 1), cell(r#"<w:tcW w:w="9999" w:type="dxa"/>"#, 1));
     let xml = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="2500"/></w:tblGrid>{row}</w:tbl>"#);
     assert_eq!(last_table(&with_table(&xml)).columns, vec![1500 * TWIP, 2500 * TWIP]);
@@ -72,6 +75,7 @@ fn a_full_grid_is_kept() {
 /// have no width, the table is in percent or the widths disagree with the grid); a fixed one has none.
 #[test]
 fn autofit_when_the_grid_does_not_say_the_widths() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::PreferredWidth;
     let grid = r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#;
     let row = |w: &str| format!("<w:tr>{}{}</w:tr>", cell(w, 1), cell(w, 1));
@@ -92,6 +96,7 @@ fn autofit_when_the_grid_does_not_say_the_widths() {
 /// bands after it, the first column's fill over the bands.
 #[test]
 fn table_style_conditional_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let style = r#"<w:style w:type="table" w:styleId="Cond"><w:name w:val="Cond"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="E2EFDA"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="firstCol"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FFC000"/></w:tcPr></w:tblStylePr></w:style>"#;
     let mut package = ibis_ooxml::Package::open(std::fs::read(path("editing/docx-report.docx")).unwrap()).unwrap();
     let styles = String::from_utf8(package.read("word/styles.xml").unwrap()).unwrap();
@@ -115,6 +120,7 @@ fn table_style_conditional_formatting() {
 /// A floating table (w:tblpPr): its anchors, offset and specs read.
 #[test]
 fn floating_table_read() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr>{}</w:tr>", cell(r#"<w:tcW w:w="1200" w:type="dxa"/>"#, 1));
     let t = last_table(&with_table(&format!(r#"<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:topFromText="120" w:bottomFromText="120" w:vertAnchor="margin" w:horzAnchor="page" w:tblpX="1440" w:tblpYSpec="center"/><w:tblW w:w="1200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid>{row}</w:tbl>"#)));
     let f = t.floating.expect("floating");
@@ -126,6 +132,7 @@ fn floating_table_read() {
 /// A floating table (w:tblpPr) read, saved unchanged, modified, and saved.
 #[test]
 fn floating_table_read_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr>{}</w:tr>", cell(r#"<w:tcW w:w="1200" w:type="dxa"/>"#, 1));
     let data = with_table(&format!(r#"<w:tbl><w:tblPr><w:tblpPr w:leftFromText="180" w:rightFromText="180" w:topFromText="120" w:bottomFromText="120" w:vertAnchor="margin" w:horzAnchor="page" w:tblpX="1440" w:tblpYSpec="center"/><w:tblW w:w="1200" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid>{row}</w:tbl>"#));
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -217,6 +224,7 @@ fn vertical_cell_directions_survive_edit_and_save() {
 /// A table's cell spacing (w:tblCellSpacing) read and saved.
 #[test]
 fn table_cell_spacing_read_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr>{}</w:tr>", cell(r#"<w:tcW w:w="2000" w:type="dxa"/>"#, 1));
     let xml = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="2000" w:type="dxa"/><w:tblCellSpacing w:w="120" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl>"#);
     let data = with_table(&xml);
@@ -233,6 +241,7 @@ fn table_cell_spacing_read_and_save() {
 /// A cell's noWrap property (w:noWrap) read and saved.
 #[test]
 fn cell_no_wrap_read_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr><w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/><w:noWrap/></w:tcPr><w:p><w:r><w:t> nowrap </w:t></w:r></w:p></w:tc></w:tr>");
     let xml = format!(r#"<w:tbl><w:tblPr><w:tblW w:w="2000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl>"#);
     let data = with_table(&xml);
@@ -249,6 +258,7 @@ fn cell_no_wrap_read_and_save() {
 /// A table's style (w:tblStyle) read, updated, cleared, and saved.
 #[test]
 fn table_style_apply_and_save() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let row = format!("<w:tr><w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>styled</w:t></w:r></w:p></w:tc></w:tr>");
     let xml = format!(r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="2000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{row}</w:tbl>"#);
     let data = with_table(&xml);
@@ -296,6 +306,7 @@ fn table_style_apply_and_save() {
 /// width of type `nil` (the grid's), as Word's PDFs show.
 #[test]
 fn issue_178_margin_types_fixed_widths_and_nil() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let tc = |pr: &str| cell(pr, 1);
     let row = |pr: [&str; 2]| format!("<w:tr>{}{}</w:tr>", tc(pr[0]), tc(pr[1]));
     let margins = |mar: &str| {

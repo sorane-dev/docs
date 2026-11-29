@@ -74,11 +74,14 @@ fn check_retention(xlsx: bool) {
 
 
 #[test]
-fn pptx_crossing_source_survives_save_unrelated_edit_undo_redo() {check_retention(false);}
+fn pptx_crossing_source_survives_save_unrelated_edit_undo_redo() {
+    ibis_test_support::require_private_fixtures!("test/editing");check_retention(false);}
 #[test]
-fn xlsx_crossing_source_survives_save_unrelated_edit_undo_redo() {check_retention(true);}
+fn xlsx_crossing_source_survives_save_unrelated_edit_undo_redo() {
+    ibis_test_support::require_private_fixtures!("test/editing");check_retention(true);}
 #[test]
 fn changed_crossing_is_saved_or_rejected_never_dropped() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {
   let (data,_) = fixture(xlsx, &chart_xml("")); let opened=ibis_formats::open(data).unwrap();
   for field in 0..3 {
@@ -98,6 +101,7 @@ fn changed_crossing_is_saved_or_rejected_never_dropped() {
 }
 #[test]
 fn invalid_and_foreign_links_do_not_become_zero_or_typed_links() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {
   for value in ["-1","4294967296","bad",""] {
    let xml=chart_xml("").replace("<c:axId val=\"111\"/>",&format!("<c:axId val=\"{value}\"/>" )).replace("<c:crossAx val=\"222\"/>",&format!("<c:crossAx val=\"{value}\"/>"));
@@ -162,6 +166,7 @@ fn assert_foreign_source_survives(xlsx: bool, xml: &str, baseline: &Chart) {
 
 #[test]
 fn foreign_axis_nodes_and_ids_cannot_change_supported_cache_or_links() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {
   let xml=chart_xml("").replace("<c:val><c:numLit>","<c:cat><c:strLit><c:ptCount val=\"1\"/><c:pt idx=\"0\"><c:v>A</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit>");
   let base=ibis_formats::read(&fixture(xlsx,&xml).0).unwrap();
@@ -178,6 +183,7 @@ fn foreign_axis_nodes_and_ids_cannot_change_supported_cache_or_links() {
 
 #[test]
 fn foreign_val_attributes_do_not_supply_crossings_axis_ids_or_group_ids() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {
   let xml=chart_xml(r#"<c:crosses xmlns:f="urn:foreign" f:val="max"/><c:crossesAt xmlns:f="urn:foreign" f:val="7"/>"#)
    .replace("<c:crossAx val=\"222\"/>",r#"<c:crossAx xmlns:f="urn:foreign" f:val="222"/>"#)

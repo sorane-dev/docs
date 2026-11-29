@@ -9293,6 +9293,7 @@ dependencies = [
  "flate2",
  "ibis-calc",
  "ibis-m-lang",
+ "ibis-test-support",
  "jetdb",
  "outlook-pst-ost",
  "parquet",
@@ -9324,6 +9325,7 @@ dependencies = [
  "ibis-jtd",
  "ibis-odf",
  "ibis-pdf",
+ "ibis-test-support",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -9385,6 +9387,7 @@ dependencies = [
  "ibis-odf",
  "ibis-ooxml",
  "ibis-pdf",
+ "ibis-test-support",
  "image",
  "j2k-rs",
  "jxl-oxide",
@@ -9475,6 +9478,7 @@ name = "ibis-mcp"
 version = "0.8.0"
 dependencies = [
  "ibis-doc-service",
+ "ibis-test-support",
  "libc",
  "serde_json",
  "tempfile",
@@ -9502,6 +9506,7 @@ dependencies = [
  "ibis-doc-model",
  "ibis-formats",
  "ibis-ooxml",
+ "ibis-test-support",
  "roxmltree 0.21.1",
 ]
 
@@ -9830,6 +9835,10 @@ dependencies = [
  "roxmltree 0.21.1",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "ibis-test-support"
+version = "0.8.0"
 
 [[package]]
 name = "ibis-vsdx"

@@ -7093,6 +7093,7 @@ mod tests {
 
     #[test]
     fn dynamic_reference_arrays_resize_after_input_change() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-dynamic-reference.tsv") else { return; };
         for line in tsv.lines().skip(1) {
             let fields:Vec<_>=line.split('\t').collect();let(mut d,slide)=workbook();set(&mut d,slide,0,0,CellInput::Value(CellValue::Number(3.0)));set(&mut d,slide,1,1,CellInput::Formula("SEQUENCE(A1)".into()));set(&mut d,slide,2,3,CellInput::Formula(fields[0].into()));
@@ -7103,6 +7104,7 @@ mod tests {
 
     #[test]
     fn text_before_after_mode_and_search_end_options() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-text-boundary.tsv") else { return; };
         for line in tsv.lines().skip(1) {
             let(formula,v)=line.split_once('\t').unwrap();let expected=v.parse::<f64>().map(CellValue::Number).unwrap_or_else(|_|CellValue::Error(*CellError::ALL.iter().find(|e|e.as_str()==v).unwrap()));
@@ -7112,6 +7114,7 @@ mod tests {
 
     #[test]
     fn compatibility_version_mid_replace() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-compatibility-slice.tsv") else { return; };
         for version in [1,2] {
             for line in tsv.lines().skip(1) {
@@ -7128,6 +7131,7 @@ mod tests {
 
     #[test]
     fn day_count_basis_and_method_track_leap_year_in_both_date_bases() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-day-count-options.tsv") else { return; };
         for date1904 in [false, true] {
             let (d, slide) = workbook(); let mut p = d.presentation().clone();
@@ -7148,6 +7152,7 @@ mod tests {
 
     #[test]
     fn week_return_types_track_year_boundary_and_history() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-week-return-types.tsv") else { return; };
         let (mut d, slide) = workbook();
         let cases: Vec<_> = tsv.lines().skip(1).map(|line| line.split('\t').collect::<Vec<_>>()).collect();
@@ -7164,6 +7169,7 @@ mod tests {
 
     #[test]
     fn switching_compatibility_recalculates_and_restores_spills() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-compatibility-toggle.tsv") else { return; };
         let(mut d,slide)=workbook();
         let cases:Vec<_>=tsv.lines().skip(1).map(|line|line.split('\t').collect::<Vec<_>>()).collect();
@@ -7183,6 +7189,7 @@ mod tests {
 
     #[test]
     fn compatibility_version_find_search() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-compatibility-search.tsv") else { return; };
         for version in [1,2] {
             for line in tsv.lines().skip(1) {
@@ -7294,6 +7301,7 @@ mod tests {
 
     #[test]
     fn match_option_inputs_undo_redo() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-match-options.tsv") else { return; };
         for line in tsv.lines().skip(1) {
             let (formula,expected)=line.split_once('\t').unwrap();
@@ -7304,6 +7312,7 @@ mod tests {
 
     #[test]
     fn unique_options_dependency_undo_redo() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-unique-options.tsv") else { return; };
         for line in tsv.lines().skip(1) {
             let fields:Vec<_>=line.split('\t').collect();let (mut d,slide)=workbook();
@@ -7332,6 +7341,7 @@ mod tests {
 
     #[test]
     fn map_mismatched_shapes_do_not_broadcast() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-map-shapes.tsv") else { return; };
         for line in tsv.lines().skip(1){let(formula,expected)=line.split_once('\t').unwrap();let(mut d,slide)=workbook();set(&mut d,slide,9,9,CellInput::Value(CellValue::Number(5.0)));set(&mut d,slide,0,0,CellInput::Formula(formula.into()));let rows:Vec<Vec<_>>=expected.split(';').map(|r|r.split(',').map(|v|v.parse::<f64>().map(CellValue::Number).unwrap_or_else(|_|CellValue::Error(*CellError::ALL.iter().find(|e|e.as_str()==v).unwrap()))).collect()).collect();let check=|d:&Document|{for row in 0..2{for col in 0..2{assert_eq!(cell(d,slide,row,col).map(|x|x.value).unwrap_or_default(),rows.get(row as usize).and_then(|r|r.get(col as usize)).cloned().unwrap_or_default(),"{formula}/{row}/{col}");}}};check(&d);assert!(d.undo());assert!(d.redo());check(&d);}
         let(mut d,slide)=workbook();set(&mut d,slide,0,0,CellInput::Formula("{1;2}+{10,20}".into()));for(row,values)in [[11.,21.],[12.,22.]].into_iter().enumerate(){for(col,n)in values.into_iter().enumerate(){assert_eq!(cell(&d,slide,row as u32,col as u32).unwrap().value,CellValue::Number(n));}}
@@ -7339,6 +7349,7 @@ mod tests {
 
     #[test]
     fn lambda_arity_and_explicit_omission() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-lambda-arity.tsv") else { return; };
         for line in tsv.lines().skip(1){let(formula,v)=line.split_once('\t').unwrap();let expected=v.parse::<f64>().map(CellValue::Number).unwrap_or_else(|_|CellValue::Error(*CellError::ALL.iter().find(|e|e.as_str()==v).unwrap()));let(mut d,slide)=workbook();set(&mut d,slide,0,0,CellInput::Formula(formula.into()));assert_eq!(cell(&d,slide,0,0).unwrap().value,expected,"{formula}");assert!(d.undo());assert!(d.redo());assert_eq!(cell(&d,slide,0,0).unwrap().value,expected);}
     }
@@ -7358,6 +7369,7 @@ mod tests {
 
     #[test]
     fn isomitted_distinguishes_data_and_nearest_binding() {
+        ibis_test_support::require_private_fixtures!("test/editing");
         let Some(tsv) = read_editing_tsv("xlsx-isomitted.tsv") else { return; };
         for line in tsv.lines().skip(1){let(formula,expected)=line.split_once('\t').unwrap();let(mut d,slide)=workbook();set(&mut d,slide,1,0,CellInput::Value(CellValue::Number(7.0)));set(&mut d,slide,3,3,CellInput::Formula(formula.into()));let check=|d:&Document|{for(row,v)in expected.split(';').enumerate(){assert_eq!(cell(d,slide,row as u32+3,3).unwrap().value,CellValue::Number(v.parse().unwrap()),"{formula}/{row}");}};check(&d);assert!(d.undo());assert!(d.redo());check(&d);}
     }

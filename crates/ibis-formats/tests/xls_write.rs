@@ -18,6 +18,7 @@ fn norm(f: &str) -> String {
 
 #[test]
 fn a_workbook_written_as_xls_reads_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let first = read("test/editing/xlsx-sales.xlsx");
     let (bytes, report) = ibis_formats::write_xls_report(&first).unwrap();
     if let Ok(dir) = std::env::var("XLS_OUT") {
@@ -49,6 +50,7 @@ fn a_workbook_written_as_xls_reads_back() {
 /// The formats of a workbook (font, fill, borders, alignment, number formats), its merged cells and sizes survive.
 #[test]
 fn formats_sizes_and_merges_survive_the_xls_round_trip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for path in ["crates/ibis-formats/tests/fixtures/libreoffice_small.ods", "test/editing/xlsx-sales.xlsx"] {
         let first = read(path);
         let bytes = ibis_formats::write_xls(&first).unwrap();
@@ -129,6 +131,7 @@ fn validations_and_conditional_formats_survive_the_xls_round_trip() {
 /// Pictures (PNG and JPEG) survive: the same pictures in the same cells, the same size.
 #[test]
 fn pictures_survive_the_xls_round_trip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let first = read("test/editing/xlsx-sales.xlsx");
     let (bytes, report) = ibis_formats::write_xls_report(&first).unwrap();
     if let Ok(dir) = std::env::var("XLS_OUT") {

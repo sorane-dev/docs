@@ -91,6 +91,7 @@ fn with_smartart() -> Vec<u8> {
 
 #[test]
 fn a_smartart_graphic_on_a_sheet_shows_its_shapes_and_is_kept() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = with_smartart();
     // The file, for the scenario that opens it (test/editing/xlsx-smartart.xlsx).
     let edit_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/xlsx-smartart.xlsx");

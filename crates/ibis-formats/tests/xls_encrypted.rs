@@ -25,6 +25,7 @@ fn protected_old_workbooks_open_with_their_password() {
 /// the wrong one refused, the right one opens it.
 #[test]
 fn an_excel_protected_old_workbook_opens_with_its_password() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xls-password.xls")).unwrap();
     assert!(ibis_formats::is_encrypted(&data));
     assert_eq!(ibis_formats::decrypt(&data, "wrong").err(), Some(ibis_formats::DecryptError::WrongPassword));

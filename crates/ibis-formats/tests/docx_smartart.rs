@@ -15,6 +15,7 @@ fn shapes_of(doc: &ibis_doc_model::FlowDocument) -> Vec<Shape> {
 
 #[test]
 fn a_smartart_graphic_is_a_frame_with_the_shapes_of_its_drawing() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(ibis_formats::test_files::docx_with_smartart(&base())).unwrap();
     let doc = opened.presentation.flow.clone().expect("a document");
     let shapes = shapes_of(&doc);
@@ -42,6 +43,7 @@ fn a_smartart_graphic_is_a_frame_with_the_shapes_of_its_drawing() {
 
 #[test]
 fn a_document_without_a_drawing_part_reads_as_before() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(base()).unwrap();
     let doc = opened.presentation.flow.clone().unwrap();
     assert!(shapes_of(&doc).iter().all(|s| !matches!(s.kind, ShapeKind::Placeholder(Placeholder::Diagram))));
@@ -49,6 +51,7 @@ fn a_document_without_a_drawing_part_reads_as_before() {
 
 #[test]
 fn the_pages_picture_of_a_smartart_graphic_has_its_texts_as_alt_and_is_made_from_its_shapes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(ibis_formats::test_files::docx_with_smartart(&base())).unwrap();
     let doc = opened.presentation.flow.clone().unwrap();
     let html = ibis_formats::docx_convert::export_html_with(&doc, &|shape, members| {
@@ -62,6 +65,7 @@ fn the_pages_picture_of_a_smartart_graphic_has_its_texts_as_alt_and_is_made_from
 
 #[test]
 fn a_chart_picture_has_the_charts_title_as_alt() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{EmuRect, ShapeId};
     let opened = ibis_formats::open(base()).unwrap();
     let mut doc = opened.presentation.flow.clone().unwrap();
@@ -81,6 +85,7 @@ fn a_chart_picture_has_the_charts_title_as_alt() {
 #[test]
 #[ignore = "writes test/editing/docx-smartart.docx"]
 fn write_the_sample_file() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing/docx-smartart.docx");
     std::fs::write(path, ibis_formats::test_files::docx_with_smartart(&base())).unwrap();
 }
@@ -88,6 +93,7 @@ fn write_the_sample_file() {
 /// Editing another paragraph and saving keeps the SmartArt as it was in the file (its `dgm:relIds` and its parts), writes no shape for the drawing's shapes, and reads back as the same group.
 #[test]
 fn saving_after_an_edit_keeps_the_smartart_and_writes_no_shapes_for_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Command, Document, FlowCommand, FlowPos};
     let data = ibis_formats::test_files::docx_with_smartart(&base());
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -113,6 +119,7 @@ fn saving_after_an_edit_keeps_the_smartart_and_writes_no_shapes_for_it() {
 /// Typing in the SmartArt's own paragraph, before it, saves it still once.
 #[test]
 fn saving_after_typing_in_the_smartart_paragraph_keeps_it_once() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::{Command, Document, FlowCommand, FlowPos};
     let data = ibis_formats::test_files::docx_with_smartart(&base());
     let opened = ibis_formats::open(data.clone()).unwrap();
@@ -134,6 +141,7 @@ fn saving_after_typing_in_the_smartart_paragraph_keeps_it_once() {
 /// #208: a SmartArt shape's text has no typeface of its own; its `fontRef idx="minor"` is the theme's minor font (Yu Mincho in this document's theme, its Jpan font for Japanese text).
 #[test]
 fn a_smartart_shapes_text_is_in_the_themes_minor_font() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let opened = ibis_formats::open(ibis_formats::test_files::docx_with_smartart(&base())).unwrap();
     let doc = opened.presentation.flow.clone().unwrap();
     let shapes = shapes_of(&doc);
@@ -146,6 +154,7 @@ fn a_smartart_shapes_text_is_in_the_themes_minor_font() {
 /// offsets are from its corner.
 #[test]
 fn the_shapes_of_a_smartart_graphic_placed_by_an_alignment_follow_its_frame() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = ibis_formats::test_files::docx_with_smartart(&base());
     let mut package = ibis_ooxml::Package::open(data).unwrap();
     let xml = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();

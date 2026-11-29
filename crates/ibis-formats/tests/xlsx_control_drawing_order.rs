@@ -17,6 +17,7 @@ fn sheet_xml(bytes: &[u8]) -> String {
 
 #[test]
 fn a_control_on_a_sheet_with_comments_puts_drawing_before_legacy_drawing() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-form-controls-2007.xlsx");
     let mut loaded = ibis_formats::open(std::fs::read(path).expect("the test workbook")).expect("opens");
     let before = sheet_xml(&loaded.source.save(&loaded.presentation, SaveOptions::default()).expect("save"));
@@ -35,6 +36,7 @@ fn a_control_on_a_sheet_with_comments_puts_drawing_before_legacy_drawing() {
 /// A book saved before the fix (`<drawing>` after `<legacyDrawing>`) is put in order when it is saved again with a change.
 #[test]
 fn a_book_with_drawing_after_legacy_drawing_is_mended_when_saved() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-form-controls-2007.xlsx");
     let mut loaded = ibis_formats::open(std::fs::read(path).expect("the test workbook")).expect("opens");
     let control = FormControl::new(ControlKind::CheckBox, "Check Box 1");

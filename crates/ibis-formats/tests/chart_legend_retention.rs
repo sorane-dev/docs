@@ -71,13 +71,16 @@ fn check_retention(xlsx: bool) {
 }
 
 #[test]
-fn pptx_overlay_presence_and_lexical_forms_survive_unrelated_edits() { check_retention(false); }
+fn pptx_overlay_presence_and_lexical_forms_survive_unrelated_edits() {
+    ibis_test_support::require_private_fixtures!("test/editing"); check_retention(false); }
 
 #[test]
-fn xlsx_overlay_presence_and_lexical_forms_survive_unrelated_edits() { check_retention(true); }
+fn xlsx_overlay_presence_and_lexical_forms_survive_unrelated_edits() {
+    ibis_test_support::require_private_fixtures!("test/editing"); check_retention(true); }
 
 #[test]
 fn changed_overlay_is_rejected_not_silently_dropped() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     for xlsx in [false, true] {
         let (data, _) = fixture(xlsx, "<c:overlay val=\"1\"/>");
         let opened = ibis_formats::open(data.clone()).unwrap();

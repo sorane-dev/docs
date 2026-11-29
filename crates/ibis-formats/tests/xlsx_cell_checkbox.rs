@@ -68,6 +68,7 @@ fn new_check_box_is_saved_as_excel_writes_it_and_read_back() {
 /// bag, its relationship and the extension stay. Skipped where the downloaded sample is not.
 #[test]
 fn excel_sample_is_read_and_its_bag_survives_saving() {
+    ibis_test_support::require_private_fixtures!("test/github-issue");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/github-issue/32/CheckBox.xlsx");
     let Ok(data) = std::fs::read(path) else { return };
     let opened = ibis_formats::open(data.clone()).unwrap();

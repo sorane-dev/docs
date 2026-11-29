@@ -53,6 +53,7 @@ fn colors(m: &Math, runs: &mut Vec<Option<Rgb>>, structures: &mut Vec<Rgb>) {
 
 #[test]
 fn a_colour_of_the_text_run_of_a_formula_is_saved_and_read_again() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/pptx-math-omml-office.pptx")).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let mut p = opened.presentation.clone();
@@ -80,6 +81,7 @@ fn a_colour_of_the_text_run_of_a_formula_is_saved_and_read_again() {
 
 #[test]
 fn a_formula_without_a_colour_of_its_run_is_written_as_it_was() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/pptx-math-omml-office.pptx")).unwrap();
     let opened = ibis_formats::open(bytes).unwrap();
     let saved = opened.source.save(&opened.presentation, SaveOptions::default()).unwrap();

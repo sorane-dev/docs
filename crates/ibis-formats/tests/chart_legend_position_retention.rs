@@ -47,9 +47,12 @@ fn all_values(xlsx: bool) {
  for child in ["","<c:legendPos/>","<c:legendPos val=\"future\"/>","<f:legendPos xmlns:f=\"urn:foreign\" val=\"tr\"/>","<c:legendPos xmlns:f=\"urn:foreign\" f:val=\"tr\"/>"] {check(xlsx,&format!("<c:legend>{child}</c:legend>"),Some(None));}
  check(xlsx,"",None);check(xlsx,"<f:legend xmlns:f=\"urn:foreign\"><c:legendPos val=\"tr\"/></f:legend>",None);
 }
-#[test] fn pptx_all_positions_overlay_presence_opaque_xml_save_undo() {all_values(false);}
-#[test] fn xlsx_all_positions_overlay_presence_opaque_xml_save_undo() {all_values(true);}
+#[test] fn pptx_all_positions_overlay_presence_opaque_xml_save_undo() {
+    ibis_test_support::require_private_fixtures!("test/editing");all_values(false);}
+#[test] fn xlsx_all_positions_overlay_presence_opaque_xml_save_undo() {
+    ibis_test_support::require_private_fixtures!("test/editing");all_values(true);}
 #[test] fn changed_source_position_save_is_rejected_without_dropping_it() {
+    ibis_test_support::require_private_fixtures!("test/editing");
  for xlsx in [false,true] {let(data,_)=fixture(xlsx,&chart_xml("<c:legend><c:legendPos val=\"tr\"/></c:legend>"));let opened=ibis_formats::open(data).unwrap();assert_eq!(chart(&opened.presentation).legend.as_ref().unwrap().side,Side::Top,"legacy drawing remains unchanged until native calibration");let mut p=opened.presentation.clone();let c=p.slides.iter_mut().flat_map(|s|&mut s.shapes).find_map(|s|match &mut s.kind {ShapeKind::Chart(c)=>Some(c),_=>None}).unwrap();c.legend.as_mut().unwrap().source_position=Some(P::Right);
   // A workbook's chart takes the change (グラフの書式, 2026-10-07); a presentation's still refuses it.
   if xlsx {let saved=opened.source.save(&p,SaveOptions::default()).unwrap();assert_eq!(chart(&ibis_formats::read(&saved).unwrap()).legend.as_ref().unwrap().source_position,Some(P::Right));} else {assert!(opened.source.save(&p,SaveOptions::default()).is_err());}}

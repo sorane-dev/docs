@@ -32,6 +32,7 @@ fn texts(p: &Presentation) -> Vec<Vec<String>> {
 
 #[test]
 fn a_written_odp_reads_back_with_its_slides_texts_and_notes() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = read("pptx-plan.pptx");
     let back = round_trip(&original);
     assert_eq!(back.slides.len(), original.slides.len());
@@ -47,6 +48,7 @@ fn a_written_odp_reads_back_with_its_slides_texts_and_notes() {
 
 #[test]
 fn shapes_keep_their_places_fills_and_text_formatting() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = read("pptx-legacy-rich.pptx");
     let back = round_trip(&original);
     let frames = |p: &Presentation, i: usize| {
@@ -78,6 +80,7 @@ fn shapes_keep_their_places_fills_and_text_formatting() {
 
 #[test]
 fn animations_are_written_and_read_back() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = read("slideshow-check.pptx");
     assert!(original.slides.iter().any(|s| !s.animations.is_empty()), "the file has animations");
     let back = round_trip(&original);

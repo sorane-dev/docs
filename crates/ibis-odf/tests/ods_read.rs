@@ -61,6 +61,7 @@ fn a_workbook_written_as_ods_reads_back() {
 /// is on the sheet where the original has it (test/editing/xlsx-sales.xlsx; its chart is not read yet).
 #[test]
 fn a_picture_in_an_ods_is_on_the_sheet() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/lo_pictures.ods")).unwrap();
     let ods = ibis_odf::read(&data).unwrap();
     let pictures = |p: &ibis_doc_model::Presentation| -> Vec<(usize, ibis_doc_model::EmuRect)> {
@@ -86,6 +87,7 @@ fn a_picture_in_an_ods_is_on_the_sheet() {
 /// same cell), and LibreOffice reads the .ods (checked by hand with a conversion to .xlsx: the picture is there).
 #[test]
 fn a_picture_survives_the_ods_round_trip() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let original = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-sales.xlsx")).unwrap();
     let first = ibis_odf::read(&original).unwrap();
     let ods = ibis_odf::write_ods(&first).unwrap();
@@ -234,6 +236,7 @@ fn chart_summary(p: &ibis_doc_model::Presentation) -> Vec<String> {
 /// and values the workbook's chart has.
 #[test]
 fn a_chart_in_an_ods_is_the_workbooks() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let want = chart_summary(&ibis_odf::read(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-sales.xlsx")).unwrap()).unwrap());
     let got = chart_summary(&ibis_odf::read(&fixture("lo_pictures.ods")).unwrap());
     assert_eq!(want.len(), 1, "{want:#?}");
@@ -332,6 +335,7 @@ fn shapes_survive_the_ods_round_trip() {
 /// copy of the data; LibreOffice reads it back with the same references.
 #[test]
 fn a_chart_written_as_ods_reads_the_cells() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-sales.xlsx")).unwrap();
     let opened = ibis_odf::open(data).unwrap();
     let ods = ibis_odf::write_ods_with_source(&opened.presentation, &opened.source).unwrap();

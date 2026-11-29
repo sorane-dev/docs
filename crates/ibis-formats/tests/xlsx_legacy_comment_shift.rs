@@ -36,6 +36,7 @@ fn text(bytes: &[u8], part: &str) -> String {
 
 #[test]
 fn a_note_follows_its_cell_when_a_row_is_inserted_or_deleted() {
+    ibis_test_support::require_private_fixtures!("test/editing");
     let data = with_note();
     let opened = ibis_formats::open(data.clone()).unwrap();
     let slide = opened.presentation.slides.iter().find(|s| s.name.as_deref() == Some("月次売上")).unwrap().id;
