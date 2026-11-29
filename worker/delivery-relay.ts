@@ -7,6 +7,7 @@ import {
   base64UrlDecodeBytes,
   keyHashFromDid,
   publicJwkFromDidJwk,
+  sha256HexBytes,
   verifyCoseSign1,
   verifySignedManifest,
   type EndpointManifest,
@@ -16,7 +17,7 @@ import {
   type FetchLike,
   type GitProviderKind,
 } from './git-provider.js';
-import { BodyTooLargeError, readJsonObject } from './request-body.js';
+import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 
 export interface DeliveryEnvelopeInput {
   envelope_id: string;
@@ -55,14 +56,21 @@ export interface DeliveryRelayStore {
   ackEnvelopes(recipientBucket: string, envelopeIds: string[]): Promise<number>;
 }
 
+export interface DeliveryBlobStore {
+  put(blobId: string, bytes: Uint8Array): Promise<'stored' | 'duplicate'>;
+  get(blobId: string): Promise<Uint8Array | null>;
+  delete(blobId: string): Promise<boolean>;
+}
+
 const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_BATCH_ITEMS = 50;
 const MAX_ENVELOPE_CHARS = 128 * 1024;
+const MAX_BLOB_BYTES = 25 * 1024 * 1024;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
   'access-control-allow-headers': 'content-type, authorization, x-delivery-did, x-delivery-nonce, x-delivery-sig',
   'cache-control': 'no-store',
 };
@@ -197,10 +205,29 @@ async function verifyKeyChallenge(
 
 const defaultStore = createMemoryDeliveryRelayStore();
 
+export function createMemoryBlobStore(): DeliveryBlobStore {
+  const blobs = new Map<string, Uint8Array>();
+  return {
+    async put(blobId, bytes) {
+      if (blobs.has(blobId)) return 'duplicate';
+      blobs.set(blobId, bytes);
+      return 'stored';
+    },
+    async get(blobId) {
+      return blobs.get(blobId) ?? null;
+    },
+    async delete(blobId) {
+      return blobs.delete(blobId);
+    },
+  };
+}
+
+const defaultBlobStore = createMemoryBlobStore();
+
 export async function dispatchDeliveryRelay(
   request: Request,
   store: DeliveryRelayStore = defaultStore,
-  options: { fetchImpl?: FetchLike; nowMs?: () => number } = {},
+  options: { fetchImpl?: FetchLike; nowMs?: () => number; blobStore?: DeliveryBlobStore } = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/delivery/v1/')) {
@@ -211,8 +238,49 @@ export async function dispatchDeliveryRelay(
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
+  const blobStore = options.blobStore ?? defaultBlobStore;
   const nowMs = options.nowMs ? options.nowMs() : Date.now();
   const nowSec = Math.floor(nowMs / 1000);
+
+  const blobMatch = url.pathname.match(/^\/api\/delivery\/v1\/blobs\/([a-f0-9]{64})$/);
+  if (blobMatch) {
+    const blobId = blobMatch[1];
+    if (request.method === 'PUT') {
+      const rawBuf = await readBody(request, MAX_BLOB_BYTES).catch((err) => {
+        if (err instanceof BodyTooLargeError) return 'too_large' as const;
+        throw err;
+      });
+      if (rawBuf === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+      if (rawBuf.byteLength === 0) return jsonResponse({ error: 'empty_blob' }, 400);
+      const bytes = new Uint8Array(rawBuf);
+      const actualHash = await sha256HexBytes(bytes);
+      if (actualHash !== blobId) {
+        return jsonResponse({ error: 'blob_hash_mismatch' }, 400);
+      }
+      const outcome = await blobStore.put(blobId, bytes);
+      return jsonResponse({ ok: true, blob_id: blobId, status: outcome }, outcome === 'stored' ? 201 : 200);
+    }
+    if (request.method === 'GET') {
+      const bytes = await blobStore.get(blobId);
+      if (!bytes) return jsonResponse({ error: 'blob_not_found' }, 404);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      return new Response(copy.buffer, {
+        status: 200,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'etag': `"${blobId}"`,
+          ...CORS_HEADERS,
+        },
+      });
+    }
+    if (request.method === 'DELETE') {
+      const auth = await verifyKeyChallenge(request, store, nowMs);
+      if (!auth.ok) return auth.response;
+      const deleted = await blobStore.delete(blobId);
+      return jsonResponse({ ok: true, deleted }, 200);
+    }
+  }
 
   if (url.pathname === '/api/delivery/v1/challenge' && request.method === 'GET') {
     const bucket = (url.searchParams.get('recipient_bucket') ?? '').toLowerCase();

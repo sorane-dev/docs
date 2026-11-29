@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
   assertRecipientMatches,
   createSignedManifest,
+  decryptBlobBytes,
   didJwkFromPublicJwk,
+  encryptBlobBytes,
   extractRecipientDidFromDocument,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
@@ -17,12 +19,19 @@ import {
   buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
+  downloadEncryptedBlobFromRelays,
+  uploadEncryptedBlobToRelays,
 } from '../../www/spot/delivery-client.js';
 import {
+  createMemoryBlobStore,
   createMemoryDeliveryRelayStore,
   dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
 import { createFirestoreDeliveryRelayStore } from '../../deploy/firebase/firestore-delivery-store.js';
+import { startContainerServer } from '../../deploy/container/server.mjs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   apiBaseForHost,
   buildGitAuthorizeUrl,
@@ -451,4 +460,156 @@ test('Firestore DeliveryRelayStore adapter supports manifest, submit, challenge 
   });
   assert.equal(afterAck.items.length, 0);
 });
+
+test('Hybrid encrypted blob delivery handles 128 KiB binary across multi-cloud relays and rejects tampering', async () => {
+  const cfStore = createMemoryDeliveryRelayStore();
+  const cfBlobs = createMemoryBlobStore();
+  const fbStore = createMemoryDeliveryRelayStore();
+  const fbBlobs = createMemoryBlobStore();
+
+  const relayFetch = async (url, init) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'cf.example') {
+      return dispatchDeliveryRelay(new Request(url, init), cfStore, { blobStore: cfBlobs });
+    }
+    if (parsed.hostname === 'fb.example') {
+      return dispatchDeliveryRelay(new Request(url, init), fbStore, { blobStore: fbBlobs });
+    }
+    return new Response('unknown', { status: 404 });
+  };
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#blob-enc');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [
+      { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
+      { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
+    ],
+  });
+
+  // 128 KiB synthetic XLSX/PDF binary
+  const plainBytes = new Uint8Array(128 * 1024);
+  for (let i = 0; i < plainBytes.length; i++) plainBytes[i] = (i * 31) & 0xff;
+
+  const { encryptedBytes, ref } = await encryptBlobBytes(plainBytes, {
+    filename: 'evac-roster.xlsx',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+
+  // Upload encrypted blob in fanout mode to both Cloudflare & Firebase
+  const uploadRes = await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes, {
+    mode: 'fanout',
+    fetchImpl: relayFetch,
+  });
+  assert.equal(uploadRes.succeeded.length, 2);
+
+  // Reject mismatched blob hash on upload
+  const badRes = await relayFetch(`https://cf.example/api/delivery/v1/blobs/${'0'.repeat(64)}`, {
+    method: 'PUT',
+    body: encryptedBytes,
+  });
+  assert.equal(badRes.status, 400);
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'xlsx-blob-01',
+    contentType: 'application/vnd.sorane.blob-ref+json',
+    payload: { blob_ref: ref },
+  });
+  await deliverEnvelopeToRelays(manifest, sealed, { mode: 'fanout', fetchImpl: relayFetch });
+
+  const collected = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk, {
+    fetchImpl: relayFetch,
+  });
+  assert.equal(collected.items.length, 1);
+
+  const opened = await openDeliveryEnvelope(collected.items[0].envelope, {
+    recipientPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recipient.did,
+  });
+  const downloadedEncrypted = await downloadEncryptedBlobFromRelays(
+    manifest.relays,
+    opened.payload.blob_ref.blob_id,
+    { fetchImpl: relayFetch },
+  );
+  const decryptedPlain = await decryptBlobBytes(downloadedEncrypted, opened.payload.blob_ref);
+  assert.deepEqual(decryptedPlain, plainBytes);
+
+  // Tampered ciphertext must fail decryptBlobBytes
+  const tamperedCipher = new Uint8Array(downloadedEncrypted);
+  tamperedCipher[0] ^= 0xff;
+  await assert.rejects(() => decryptBlobBytes(tamperedCipher, opened.payload.blob_ref), /hash mismatch/i);
+});
+
+test('Government Cloud container server serves /healthz and full delivery + FileBlobStore flow over HTTP', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'sorane-container-'));
+  const server = startContainerServer({ port: 0, blobDir: tempDir });
+  try {
+    await new Promise((resolve) => server.once('listening', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const healthRes = await fetch(`${baseUrl}/healthz`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.ok, true);
+
+    const sender = await generateSigningKeyPair();
+    const recipient = await generateSigningKeyPair();
+    const recipEnc = await generateEncryptionKeyPair('#gov-enc');
+    const manifest = await createSignedManifest({
+      rootPrivateJwk: recipient.privateJwk,
+      rootPublicJwk: recipient.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+      relays: [{ priority: 1, url: `${baseUrl}/api/delivery/v1`, provider: 'govcloud' }],
+    });
+
+    const keyHash = await keyHashFromDid(recipient.did);
+    const putMan = await fetch(`${baseUrl}/api/delivery/v1/manifests/${keyHash}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(manifest),
+    });
+    assert.equal(putMan.status, 200);
+
+    const plainBytes = new TextEncoder().encode('Government Cloud E2EE Document Payload');
+    const { encryptedBytes, ref } = await encryptBlobBytes(plainBytes, {
+      filename: 'notice.pdf',
+      mimeType: 'application/pdf',
+    });
+    await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes);
+    const sealed = await sealDeliveryEnvelope({
+      senderPrivateJwk: sender.privateJwk,
+      senderPublicJwk: sender.publicJwk,
+      recipientManifest: manifest,
+      docId: 'gov-doc-1',
+      contentType: 'application/vnd.sorane.blob-ref+json',
+      payload: { blob_ref: ref },
+    });
+    await deliverEnvelopeToRelays(manifest, sealed);
+
+    const collected = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk);
+    assert.equal(collected.items.length, 1);
+    const opened = await openDeliveryEnvelope(collected.items[0].envelope, {
+      recipientPrivateJwk: recipEnc.privateJwk,
+      recipientDid: recipient.did,
+    });
+    const downloaded = await downloadEncryptedBlobFromRelays(manifest.relays, opened.payload.blob_ref.blob_id);
+    const restored = await decryptBlobBytes(downloaded, opened.payload.blob_ref);
+    assert.equal(new TextDecoder().decode(restored), 'Government Cloud E2EE Document Payload');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 

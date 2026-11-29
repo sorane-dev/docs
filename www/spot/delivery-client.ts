@@ -184,3 +184,81 @@ export async function collectInboxFromRelays(
     errors,
   };
 }
+
+export async function uploadEncryptedBlobToRelays(
+  relays: RelayEndpoint[],
+  blobId: string,
+  encryptedBytes: Uint8Array,
+  options: { mode?: 'fallback' | 'fanout'; fetchImpl?: FetchLike } = {},
+): Promise<{ blobId: string; succeeded: string[]; failed: string[] }> {
+  const mode = options.mode ?? 'fallback';
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const targets = [...relays]
+    .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+    .sort((a, b) => a.priority - b.priority);
+
+  const succeeded: string[] = [];
+  const failed: string[] = [];
+
+  const uploadOne = async (relay: RelayEndpoint): Promise<boolean> => {
+    const endpoint = `${normalizeRelayBase(relay.url)}/blobs/${blobId}`;
+    const bodyCopy = new Uint8Array(encryptedBytes.byteLength);
+    bodyCopy.set(encryptedBytes);
+    try {
+      const res = await fetchImpl(endpoint, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: bodyCopy.buffer,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  if (mode === 'fanout') {
+    const results = await Promise.all(targets.map(async (r) => ({ url: r.url, ok: await uploadOne(r) })));
+    for (const r of results) {
+      if (r.ok) succeeded.push(r.url);
+      else failed.push(r.url);
+    }
+  } else {
+    for (const relay of targets) {
+      if (await uploadOne(relay)) {
+        succeeded.push(relay.url);
+        break;
+      }
+      failed.push(relay.url);
+    }
+  }
+
+  if (succeeded.length === 0) {
+    throw new Error(`All blob uploads failed for ${blobId}`);
+  }
+  return { blobId, succeeded, failed };
+}
+
+export async function downloadEncryptedBlobFromRelays(
+  relays: RelayEndpoint[],
+  blobId: string,
+  options: { fetchImpl?: FetchLike } = {},
+): Promise<Uint8Array> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const targets = [...relays]
+    .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+    .sort((a, b) => a.priority - b.priority);
+
+  for (const relay of targets) {
+    const endpoint = `${normalizeRelayBase(relay.url)}/blobs/${blobId}`;
+    try {
+      const res = await fetchImpl(endpoint, { method: 'GET' });
+      if (res.ok) {
+        return new Uint8Array(await res.arrayBuffer());
+      }
+    } catch {
+      // Try next mirror relay
+    }
+  }
+  throw new Error(`Unable to download blob ${blobId} from any relay`);
+}
+

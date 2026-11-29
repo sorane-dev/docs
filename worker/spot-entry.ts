@@ -10,6 +10,7 @@ import {
 import {
   dispatchDeliveryRelay,
   type AccountBindingRecord,
+  type DeliveryBlobStore,
   type DeliveryEnvelopeInput,
   type DeliveryRelayStore,
   type DeliveryStoredEnvelope,
@@ -19,6 +20,7 @@ import type { EndpointManifest } from '../www/spot/delivery-verify';
 interface SpotEntryEnv extends SpotRelayEnv {
   ASSETS: Fetcher;
   SPOT_RELAY_DO: DurableObjectNamespace<SpotTenantRelay>;
+  DELIVERY_BLOBS?: R2Bucket;
 }
 
 export class SpotTenantRelay extends DurableObject {
@@ -332,6 +334,26 @@ function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenant
   };
 }
 
+function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+  return {
+    async put(blobId, bytes) {
+      const existing = await bucket.head(blobId);
+      if (existing) return 'duplicate';
+      await bucket.put(blobId, bytes);
+      return 'stored';
+    },
+    async get(blobId) {
+      const obj = await bucket.get(blobId);
+      if (!obj) return null;
+      return new Uint8Array(await obj.arrayBuffer());
+    },
+    async delete(blobId) {
+      await bucket.delete(blobId);
+      return true;
+    },
+  };
+}
+
 export default {
   async fetch(request: Request, env: SpotEntryEnv): Promise<Response> {
     const spotStore = env.SPOT_RELAY_DO ? createDurableStore(env.SPOT_RELAY_DO) : undefined;
@@ -339,7 +361,8 @@ export default {
     if (relayResponse) return relayResponse;
 
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
-    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore);
+    const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore });
     if (deliveryResponse) return deliveryResponse;
 
     return env.ASSETS.fetch(request);

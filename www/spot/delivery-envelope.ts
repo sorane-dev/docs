@@ -642,3 +642,81 @@ export async function openDeliveryEnvelope<T = unknown>(
     payload: JSON.parse(new TextDecoder().decode(verified.payload)) as T,
   };
 }
+
+export interface DeliveryBlobRef {
+  blob_id: string;
+  plain_sha256: string;
+  blob_key: string;
+  blob_iv: string;
+  filename: string;
+  mime_type: string;
+  size: number;
+}
+
+export async function encryptBlobBytes(
+  plainBytes: Uint8Array,
+  meta: { filename: string; mimeType: string },
+): Promise<{ encryptedBytes: Uint8Array; ref: DeliveryBlobRef }> {
+  const plainSha256 = await sha256Hex(plainBytes);
+  const rawKey = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(rawKey),
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt'],
+  );
+  const encryptedBytes = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      key,
+      toArrayBuffer(plainBytes),
+    ),
+  );
+  const blobId = await sha256Hex(encryptedBytes);
+  return {
+    encryptedBytes,
+    ref: {
+      blob_id: blobId,
+      plain_sha256: plainSha256,
+      blob_key: base64UrlEncode(rawKey),
+      blob_iv: base64UrlEncode(iv),
+      filename: meta.filename,
+      mime_type: meta.mimeType,
+      size: plainBytes.byteLength,
+    },
+  };
+}
+
+export async function decryptBlobBytes(
+  encryptedBytes: Uint8Array,
+  ref: DeliveryBlobRef,
+): Promise<Uint8Array> {
+  const actualBlobId = await sha256Hex(encryptedBytes);
+  if (actualBlobId !== ref.blob_id) {
+    throw new Error(`Encrypted blob hash mismatch: expected ${ref.blob_id}, got ${actualBlobId}`);
+  }
+  const rawKey = base64UrlDecode(ref.blob_key);
+  const iv = base64UrlDecode(ref.blob_iv);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(rawKey),
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt'],
+  );
+  const plainBytes = new Uint8Array(
+    await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: toArrayBuffer(iv) },
+      key,
+      toArrayBuffer(encryptedBytes),
+    ),
+  );
+  const actualPlainSha256 = await sha256Hex(plainBytes);
+  if (actualPlainSha256 !== ref.plain_sha256) {
+    throw new Error(`Decrypted blob SHA-256 mismatch: expected ${ref.plain_sha256}, got ${actualPlainSha256}`);
+  }
+  return plainBytes;
+}
+
