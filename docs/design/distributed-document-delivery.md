@@ -1,0 +1,221 @@
+# Distributed Document Delivery（汎用分散文書配信基盤）設計書
+
+> **ステータス**: Draft（設計策定 / 2026-11-29）  
+> **関連ドキュメント**: [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
+
+---
+
+## 1. 背景と目的
+
+### 1.1 既存資産（Spot Relay PoC v1）の成果と限界
+現在リポジトリには、避難者名簿などの回収向けに **Spot Relay**（[`worker/spot-relay.ts`](../../worker/spot-relay.ts)、[`worker/spot-entry.ts`](../../worker/spot-entry.ts)）および **COSE_Encrypt0 封筒**（[`www/spot/cose-envelope.ts`](../../www/spot/cose-envelope.ts)）が実装されている。
+
+- **強み**: ゼロ知識リレー（サーバーは暗号文と `envelope_id` のみ保持し復号鍵を持たない）、Web Crypto API のみで完結する RFC 9052 `COSE_Encrypt0`、ストレージ抽象化（`SpotRelayStore`）。
+- **汎用配信基盤に向けた制約**:
+  1. **多対 1・匿名提出前提**: 送信者認証（署名）がなく、誰が送ったかを暗号学的に検証できない。
+  2. **単一受信者（`COSE_Encrypt0`）**: 受信者の複数端末や複数宛先（CC）への同時暗号化に非対応。
+  3. **固定・小容量ペイロード**: QR コード向けに `16 KiB` 上限となっており、XLSX / DOCX / PDF / JTD などの実務文書をそのまま送れない。
+  4. **認証連携の未接続**: [`worker/github-vault.ts`](../../worker/github-vault.ts) の GitHub App OAuth や、将来の g-Biz ID・デジタル認証サービスと連携した宛先解決・Inbox 認可がない。
+
+### 1.2 本設計のゴール
+1. **汎用 Distributed Document Delivery**: 組織間・個人間・システム間で、任意形式の文書・構造化データを安全にやり取りできる基盤へ拡張する。
+2. **認証基盤の段階的連携**: まずは **GitHub および GitLab アカウント（セルフホスト GitLab 含む）** で立ち上げ、将来的に **g-Biz ID（法人）** および **デジタル認証サービス（個人）** と接続する。
+3. **Cloudflare 無料枠 ↔ ガバメントクラウド両立**: 平時は Cloudflare Workers（無料枠）でゼロコスト運用しつつ、自治体・行政用途では **ガバメントクラウド（AWS / Google Cloud / Azure / OCI）上のコンテナまたはサーバーレス基盤** にそのまま移植できるポータブルな設計とする。
+4. **COSE による完全 E2EE**: すべてのメッセージ・文書に対し、送信者認証付きの End-to-End Encryption（Sign-then-Encrypt）を適用する。
+5. **取り違えの原理的防止と鍵ベース DID**: 文書内フィールドから宛先を指定して暗号学的にバインドし、特定ドメインやサーバーに依存しない **鍵ベース識別子（`did:jwk` / `did:key`）** を中核に据える。
+6. **大規模災害・リージョン断絶耐性（Survivable Delivery）**: 識別子（鍵）と置き場所（リレー）を分離し、初期 Public Node を **Cloudflare・Firebase 等の複数クラウド** に分散配置することで、単一クラウドや特定リージョンが停止しても任意の生きている置き場所経由で通信を継続できる基盤とする。
+
+---
+
+## 2. 全体アーキテクチャ（災害耐性・マルチクラウド・ポータブル構成）
+
+リレーサーバーは「暗号化済み封筒の一時預かりと引き渡し」のみを担う **ゼロ知識リレー（Zero-Knowledge Relay）** として設計する。すべての封筒は COSE で保護されており、リレー間の複雑な同期（分散合意）を行わない **Shared-Nothing（ノード間非同期）** モデルを採ることで、リージョン分断やクラウド障害時にも残存ノードだけで自律稼働できる。
+
+```mermaid
+flowchart TB
+    subgraph Client["1. クライアント層 (Browser PWA / ibis.sorane.dev / SoraneWorkspace)"]
+        Doc["文書・帳票 (Markdown / XLSX / DOCX / PDF / JTD)"]
+        Extract["宛先フィールド抽出 (recipient_did 等)"]
+        Crypto["COSE エンジン (Sign-then-Encrypt + 大容量 Blob 暗号化)"]
+        Fanout["マルチキャスト送信 & 冪等回収 (envelope_id 重複排除)"]
+    end
+
+    subgraph Identity["2. 鍵ベース識別子 & ランデブー層 (Identity ≠ Location)"]
+        RootKey["鍵ベース DID (did:jwk / did:key) + 署名付き Manifest"]
+        Bind["信頼バインディング: GitHub / GitLab / g-Biz ID / デジタル認証 (VC)"]
+        Mirrors["置き場所リスト複製: GitHub / GitLab / docs.sorane.dev / キャッシュ"]
+    end
+
+    subgraph Nodes["3. 独立 Public / Private Nodes (Shared-Nothing・同期不要)"]
+        CF["Public Node A: Cloudflare (Workers + DO SQLite + R2)"]
+        FB["Public Node B: Firebase (Functions + Firestore + Storage)"]
+        GH["Ad-hoc / Mirror: GitHub・GitLab (Repo / Gist / Snippet) / ローカル AP / QR"]
+        Gov["ガバメントクラウド Node: ECS/Lambda/Cloud Run + RDS/S3"]
+    end
+
+    Doc --> Extract --> RootKey
+    Bind --> RootKey
+    RootKey --> Mirrors
+    Mirrors --> Crypto --> Fanout
+    Fanout --> CF
+    Fanout --> FB
+    Fanout --> GH
+    Fanout --> Gov
+```
+
+### 2.1 インフラ・ポータビリティとマルチクラウド冗長構成
+| コンポーネント | 抽象インターフェース | Public Node A (Cloudflare 無料枠) | Public Node B (Firebase 無料枠) | ガバメントクラウド構成例 |
+| :--- | :--- | :--- | :--- | :--- |
+| **HTTP API** | Web Standard `fetch(Request) -> Response` | Cloudflare Workers | Cloud Functions v2 / Hosting | Node.js / Deno / Rust コンテナ（ECS, Cloud Run）または AWS Lambda |
+| **Inbox DB** | `DeliveryRelayStore`（`SpotRelayStore` 拡張） | Durable Objects（SQLite） | Cloud Firestore | PostgreSQL（Aurora Serverless / Cloud SQL）または DynamoDB |
+| **大容量 Blob** | `BlobStore`（Presigned URL 発行） | Cloudflare R2（無料枠 10GB） | Cloud Storage for Firebase | Amazon S3 / Cloud Storage（暗号化済みバイナリのみ保管） |
+| **アドホック避難経路** | 静的ファイル / REST 互換 | — | — | GitHub Repo/Gist、ローカル Wi-Fi AP、QR コード（`spot1:`） |
+
+> **なぜノード間同期をしないのか**: リレー間で DB 同期を行うと、ネットワーク分断時の整合性維持が複雑化し、クラウド間の egress 通信費も発生する。本基盤では **`envelope_id = SHA-256(cose_bytes)` による完全冪等性** を活かし、送信側が複数の生きているノードへ同時送信（Fan-out）し、受信側が接続可能なノードから回収してローカルで重複排除する **DTN（Delay-Tolerant Networking）方式** を採用する。
+
+---
+
+## 3. 鍵ベース識別子と「置き場所分離」モデル
+
+### 3.1 なぜ「ドメイン依存（`did:web` 単独）」ではなく「鍵ベース識別子」を中核にするか
+`did:web:id.sorane.dev:...` のようなドメイン依存の識別子は、平時は便利だが **大規模災害や DNS/オリジン障害でそのドメインが落ちると鍵の解決自体が不能になる（SPOF）** という弱点がある。
+これに対し、**鍵ベースの自己証明型識別子（Self-Certifying Identifier：`did:jwk` / `did:key`）** は識別子そのものが公開鍵（またはそのハッシュ）であるため、**あらゆる外部サーバーが停止していてもオフラインで暗号化・署名検証が完結する**。
+
+### 3.2 Identity（誰か）と Location（どこに置くか）の完全分離
+本基盤では以下の 3 要素を分離して扱う。
+
+1. **Identity（鍵ベース DID）**:
+   - ユーザーや組織のルート識別子として **`did:jwk`（または `did:key`）** を用いる（例：`did:jwk:eyJrdHkiOiJFQyIs...`）。
+   - ルート識別子は特定のサーバーやクラウドに縛られない。
+2. **Trust Binding（本人・組織の裏付け）**:
+   - GitHub、`docs.sorane.dev`、g-Biz ID、デジタル認証サービスは「識別子の本体」ではなく、**「この鍵ベース DID は確かに `@masanork` / 〇〇市 / 法人番号 XXXXX のものである」という署名付き証明（VC / 署名付きプロファイル）を発行・掲示する場** として機能する。
+   - これにより、`docs.sorane.dev` が落ちていても GitHub 上の証明や相手と過去に交換済みの名刺 VC から信頼を検証でき、逆もまた然りとなる。
+3. **Location（任意の置き場所＝Endpoint Manifest）**:
+   - 受信者は、自身のルート署名鍵で署名した **Endpoint Manifest（有効な暗号化サブ鍵 `#enc` と、現在受信可能なリレー URL リスト）** を発行する。
+   - この Manifest は特定の 1 箇所に置かず、**GitHub（Gist / Repo）・`docs.sorane.dev`・Cloudflare Node・Firebase Node** などに複製配置（または相手へ直接共有）できる。
+
+```json
+{
+  "schema": "sorane.delivery.manifest.v2",
+  "subject_did": "did:jwk:eyJrdHkiOiJFQyIsImNydiI6IlAtMjU2Ii...",
+  "seq": 42,
+  "updated_at": 1795900000,
+  "expires_at": 1803676000,
+  "encryption_keys": [
+    {
+      "id": "#enc-2026-11",
+      "publicKeyJwk": { "kty": "EC", "crv": "P-256", "x": "...", "y": "..." }
+    }
+  ],
+  "relays": [
+    { "priority": 1, "url": "https://spot.sorane.dev/api/delivery/v1", "provider": "cloudflare" },
+    { "priority": 2, "url": "https://sorane-relay.web.app/api/delivery/v1", "provider": "firebase" },
+    { "priority": 3, "url": "https://api.github.com/repos/masanork/inbox/contents", "provider": "github-drop" }
+  ],
+  "proof": { "type": "COSE_Sign1", "alg": "ES256", "sig": "..." }
+}
+```
+> **災害時のフォールバック動作**: 平時は `priority: 1`（Cloudflare）に送信し、タイムアウトや 5xx エラー（あるいは災害モード設定時）には自動的に `priority: 2`（Firebase）や `priority: 3`（GitHub / 任意の合意済み置き場所）へ切り替え、または複数ノードへ並列送信する。双方が合意して Manifest を更新すれば、新設した臨時ノードやローカル AP へ即座に経路を切り替えられる。
+
+### 3.3 `did:web` との併用（人間可読な入口）
+日常の入力利便性のために、`did:web:city.example.lg.jp` や `did:web:id.sorane.dev:gh:<login>` を **人間が入力・検索するためのエイリアス（入口）** として併用することは可能。ただし、解決された後は内部的にルート鍵（`did:jwk`）と署名付き Endpoint Manifest をキャッシュ・固定（TOFU / ピン留め）し、災害時に `did:web` のオリジンが落ちてもキャッシュ済み鍵と代替リレー経由で通信を継続できるようにする。
+
+### 3.4 個人認証（デジタル認証サービス）連携時のプライバシー原則
+マイナンバーカード等に紐づく固定 ID をそのまま公開ディレクトリやリレー上の公開 Mailbox ID として使用すると、「誰が誰にいつ文書を送ったか」がリレーや第三者から相関追跡されるリスクがある。
+そのため、個人宛て配信・個人からの提出では以下を原則とする。
+- **外側（配送エンベロープ・Inbox）**: 相手ごとに発行する非相関の **`did:jwk`（ペアワイズ鍵またはランダムな Mailbox ID）** を用いる。
+- **内側（暗号化ペイロード）**: デジタル認証サービスから取得した **本人確認済み VC（SD-JWT / mDOC）** を COSE 暗号文の内部に格納し、復号した受信者だけが送信者の実名・属性を検証できるようにする。
+
+---
+
+## 4. 「取り違えを原理的に防ぐ」宛先指定モデル
+
+### 4.1 防げる範囲と残余リスクの整理
+従来のメールや汎用ファイル転送では「文書内の記載（〇〇御中）」と「配送先の指定（To 欄）」が分離しているため、取り違えが構造的に発生する。本基盤では以下の設計により、**操作・中継レベルでの取り違えを原理的に不可能にする**。
+
+1. **文書内フィールドを唯一の宛先ソース（Single Source of Truth）とする**:
+   - Markdown（YAML Frontmatter の `recipient_did` / `recipient.id`）、XLSX（`claim_path: "recipient.did"` 等の定義済みセル）、JSON/OKF から宛先 DID を自動抽出する。
+   - 送信 UI に「手動で別の宛先を選ぶ」機能を持たせない（あるいは文書内宛先と不一致なら送信をブロックする）。
+2. **暗号学的バインディング（Envelope ↔ Document Binding）**:
+   - 抽出した `recipient_did` の DID Document（`keyAgreement`）から公開鍵を取得し、その鍵でのみ暗号化する。
+   - COSE の External AAD（認証付き追加データ）に **`recipient_did`・`sender_did`・`doc_id`・`doc_sha256`** をバインドする。
+   - **結果**: リレーのバグや中間者の改ざんで別人の Inbox に届いても復号できず、宛先書き換えも AAD 検証で必ず失敗する。
+
+### 4.2 残余リスク（「文書作成時の書き間違い」）への対策
+文書を作成する人間が、文書内の宛先フィールド自体に誤った DID を書いてしまえば、その誤った相手の鍵で暗号化されて届いてしまう。この残余リスクを塞ぐため、以下の UI/プロトコルガードを設ける。
+- **検証済みディレクトリ／提出要求からの入力**: 宛先 DID を手入力させず、提出先が発行した要求（`openid4vp://` / Form Manifest）や解決済みディレクトリから選択させる。
+- **送信前確認での表示名検証**: 送信確認ダイアログには生の DID 文字列だけでなく、**DID Document / 連携 VC（g-Biz ID・GitHub・Domain Linkage）から検証された組織名・ドメイン・法人番号** を大きく表示し、人間の最終確認を確実にする。
+
+---
+
+## 5. COSE E2EE プロトコル仕様（v2）
+
+### 5.1 後方互換性
+既存の避難所フォーム向け `spot1:`（`COSE_Encrypt0` / 匿名提出）は維持しつつ、汎用文書配信向けに **`sdd1:`（バイナリ時は `application/cose`）** を導入する。
+
+### 5.2 Sign-then-Encrypt 構造
+送信者のなりすまし防止と受信者限定の秘匿性を両立するため、**内側で署名（`COSE_Sign1`）し、外側を暗号化（`COSE_Encrypt` / `COSE_Encrypt0`）する**。
+
+```text
+[外側] COSE_Encrypt (Tag 96)  ※単一端末のみの場合は COSE_Encrypt0 (Tag 16) も可
+  ├── protected:   { 1 (alg): A256GCM (3) }
+  ├── unprotected: { 5 (iv): <12-byte IV> }
+  ├── recipients:  [
+  │     COSE_recipient (宛先デバイスの公開鍵 #enc-1 宛て: ECDH-ES + HKDF-256 で CEK ラップ),
+  │     COSE_recipient (送信者自身の控え用公開鍵宛て: 任意・送信済み履歴復号用)
+  │   ]
+  ├── External AAD: CBOR([ "sorane.delivery.v2", sender_did, recipient_did, doc_id, content_type ])
+  └── ciphertext: AES-256-GCM(CEK, IV, AAD, plaintext = deflate_raw(COSE_Sign1_Bytes))
+
+[内側] COSE_Sign1 (Tag 18)
+  ├── protected:   { 1 (alg): ES256 (-7) or EdDSA (-8), 4 (kid): <sender_did#sign-1> }
+  ├── unprotected: { "iat": <unix_ts>, "doc_sha256": <32-byte> }
+  └── payload:     DeliveryPayload (CBOR or JSON)
+```
+
+### 5.3 大容量文書（ハイブリッド暗号化配信）
+Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、およびガバメントクラウドの API Gateway ペイロード制限（通常 6〜10 MB）を回避するため、ペイロードサイズに応じて 2 モードを切り替える。
+
+- **インラインモード（平文圧縮後 `<= 64 KiB`）**: `DeliveryPayload` 内に文書本体（`body_bytes`）を直接埋め込む。QR コードや単発 HTTP POST で完結する。
+- **Blob ハイブリッドモード（`> 64 KiB`、XLSX / DOCX / PDF 等）**:
+  1. クライアントがランダムな `blob_key`（256-bit）と `blob_iv`（96-bit）を生成し、文書バイナリを `AES-256-GCM` で暗号化する。
+  2. リレーから取得した Presigned Upload URL を使い、暗号化済み Blob を **R2 / S3 へ直接アップロード**する（リレーのメモリを経由しない）。
+  3. `DeliveryPayload` には文書本体の代わりに **参照情報（`blob_url`, `blob_sha256`, `blob_key`, `blob_iv`, `filename`, `mime_type`, `size`）** を格納し、COSE Sign-then-Encrypt でリレーへ送信する。
+
+---
+
+## 6. ポータブル Relay API 仕様（`/api/delivery/v1`）
+
+既存の [`spot-relay.ts`](../../worker/spot-relay.ts) の設計を踏襲し、Cloudflare / Firebase / ガバメントクラウドいずれのノードでも同一契約で動作するステートレスな API を提供する。
+
+| エンドポイント | 認証 | 用途 |
+| :--- | :--- | :--- |
+| `PUT /api/delivery/v1/manifests/:key_hash` | Manifest 本体の `COSE_Sign1` 署名検証 | 署名付き **Endpoint Manifest**（暗号化鍵＋優先リレー一覧）を登録・更新（`seq` 単調増加で巻き戻し防止） |
+| `GET /api/delivery/v1/manifests/:key_hash` | 公開 | キャッシュ・ミラー用の最新 Endpoint Manifest を取得 |
+| `POST /api/delivery/v1/accounts/bind` | IdP OAuth (GitHub / g-Biz ID 等) | 認証済みアカウントとルート鍵（`did:jwk`）の紐づけ証明を登録（`did:web` エイリアス解決用） |
+| `POST /api/delivery/v1/blobs/upload-url` | 送信者署名チャレンジ（または PoW） | 大容量暗号化 Blob 用の署名付きアップロード URL（R2 / Firebase Storage / S3）発行 |
+| `POST /api/delivery/v1/submit` | 送信者署名チャレンジ（オープン受付時は不要） | 暗号化済み COSE 封筒（`envelope_id`, `recipient_bucket`, `envelope`）の冪等登録 |
+| `GET /api/delivery/v1/inbox` | **鍵所有権証明**（ルート鍵によるチャレンジ署名） | 自分宛ての未読封筒一覧を取得（サーバーは中身を読めない・IdP 停止時も鍵のみで回収可能） |
+| `POST /api/delivery/v1/inbox/ack` | 同上 | 復号・保存完了した封筒の既読マーク・削除（および紐づく Blob 削除） |
+
+### 6.1 受信認可の独立性（IdP が落ちていても受信できる）
+Inbox の読み取り認可を「IdP セッションのみ」に依存させると、災害時に GitHub や OIDC プロバイダが停止した際に自分の Inbox を回収できなくなる。
+そのため、受信認可の第一手段は **「自身のルート鍵（`did:jwk`）によるチャレンジ・レスポンス署名」** とし、IdP（GitHub 等）が停止していても手元の鍵さえあれば生存中の任意の Public Node（Cloudflare / Firebase 等）から未読文書を回収できるようにする。
+
+---
+
+## 7. 段階的実装ロードマップ
+
+### Phase 1: 鍵ベース DID ＋ GitHub・GitLab 連携 ＋ Sign-then-Encrypt PoC（Cloudflare 無料枠）
+- **鍵・Manifest**: ブラウザ（Web Crypto）でルート鍵（`did:jwk`）と暗号化サブ鍵を生成し、署名付き Endpoint Manifest を [`worker/github-vault.ts`](../../worker/github-vault.ts) 等経由で GitHub（Gist/Repo）・GitLab（Repo/Snippet）・`docs.sorane.dev`・Cloudflare Node に配置できるようにする。
+- **暗号**: [`www/spot/cose-envelope.ts`](../../www/spot/cose-envelope.ts) を拡張し、`COSE_Sign1` + `COSE_Encrypt`（Sign-then-Encrypt）と External AAD バインディングを実装する。
+- **文書連動**: Markdown（Frontmatter）および既存フォーム入力 UI から `recipient_did` を抽出し、宛先不一致ブロックと検証済み表示名確認 UI を実装する。
+
+### Phase 2: マルチクラウド Public Node（Cloudflare + Firebase）＋ 大容量 Blob 配信
+- **Public Node B（Firebase）構築**: `DeliveryRelayStore` の Firestore アダプタと Cloud Functions v2 ハンドラを実装し、Cloudflare と Firebase の 2 系統で同一プロトコルが動くマルチクラウド冗長構成を確立する。
+- **クライアント Fan-out / 冪等回収**: 送信時の自動フォールバック／並列送信と、受信時のマルチノード巡回・`envelope_id` 重複排除を実装する。
+- **Blob ハイブリッド**: R2 / Firebase Storage / S3 互換の `BlobStore` インターフェースを導入し、XLSX / DOCX / PDF の E2EE 配信に対応する。
+
+### Phase 3: ガバメントクラウド移植 ＋ g-Biz ID・デジタル認証サービス連携
+- **コンテナ移植**: PostgreSQL（RDS/Cloud SQL）＋ S3 互換アダプタを備えたコンテナイメージを作成し、ガバメントクラウド環境での稼働を検証する。
+- **法人・個人連携**: g-Biz ID（OIDC）による法人鍵バインディングと、デジタル認証アプリによる本人確認 VC/VP の暗号化ペイロード内包を統合し、デスクトップ版（`SoraneWorkspace`）および Web 版双方からワンクリック提出・受領できるようにする。
