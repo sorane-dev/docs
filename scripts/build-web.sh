@@ -38,9 +38,8 @@ FLAGS=()
 if [[ "${1:-}" == "--release" ]]; then
   PROFILE=release
   FLAGS=(--release)
-  export CARGO_PROFILE_RELEASE_OPT_LEVEL=z
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
   export CARGO_PROFILE_RELEASE_LTO=thin
-  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
   export CARGO_PROFILE_RELEASE_PANIC=abort
 fi
 
@@ -76,10 +75,10 @@ wasm-bindgen "target/dist/wasm32-unknown-unknown/$PROFILE/ibis_heic_web.wasm" \
 
 if [[ "$PROFILE" == release ]]; then
   if command -v wasm-opt >/dev/null; then
-    wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
+    wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
       www/pkg/ibis_office_app_bg.wasm -o www/pkg/ibis_office_app_bg.wasm
   else
-    echo "wasm-opt is not installed; the release module skips wasm-opt -Oz" >&2
+    echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
   fi
 fi
 
