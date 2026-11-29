@@ -517,6 +517,13 @@ impl SlideEditor {
                     format!("SQLite に同期しました（追加 {ins}, 更新 {upd}, 削除 {del}）")
                         .into(),
                 );
+            } else if let Some(src_path) = self.path.as_deref().filter(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(ibis_formats::mdbx::is_mdbx_extension)
+            }) {
+                ibis_formats::mdbx::save_mdbx_as_sqlite(src_path, &path, &self.presentation_for_save())?;
+                self.save_note = Some(".mdbx から SQLite データベースとして保存しました".into());
             } else if let Some(src_path) = self.path.as_deref().filter(|p| ibis_doc_model::query::is_jet_extension(p)) {
                 ibis_doc_model::query::save_access_workbook_as_sqlite(
                     src_path,

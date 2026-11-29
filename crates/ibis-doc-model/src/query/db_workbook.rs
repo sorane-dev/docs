@@ -258,6 +258,121 @@ fn add_sheet_to_presentation(
     });
 }
 
+/// Append `_Queries`, `_Forms`, `_VBA`, and `_LinkedTables` metadata sheets from a
+/// reverse-engineered Access bundle (`access/design.json`) if not already present.
+pub fn append_access_design_sheets(presentation: &mut Presentation, design: &serde_json::Value) {
+    let Some(wb_arc) = presentation.workbook.take() else {
+        return;
+    };
+    let mut wb = (*wb_arc).clone();
+    let mut used_names: HashSet<String> = wb
+        .sheets
+        .iter()
+        .map(|s| s.name.to_ascii_lowercase())
+        .collect();
+
+    if !used_names.contains("_queries")
+        && let Some(queries) = design.get("queries").and_then(|v| v.as_array())
+        && !queries.is_empty()
+    {
+        let headers = vec!["Name".to_string(), "Kind".to_string(), "SQL".to_string()];
+        let rows: Vec<Vec<CellValue>> = queries
+            .iter()
+            .map(|q| {
+                let s = |k: &str| q.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                vec![
+                    CellValue::Text(s("name")),
+                    CellValue::Text(s("kind")),
+                    CellValue::Text(s("sql")),
+                ]
+            })
+            .collect();
+        let name = unique_sheet_name("_Queries", &mut used_names);
+        add_sheet_to_presentation(presentation, &mut wb.sheets, name, build_sheet_from_grid(&headers, &rows));
+    }
+
+    if !used_names.contains("_forms")
+        && let Some(forms) = design.get("forms").and_then(|v| v.as_array())
+        && !forms.is_empty()
+    {
+        let headers = vec!["Name".to_string(), "Type".to_string()];
+        let rows: Vec<Vec<CellValue>> = forms
+            .iter()
+            .map(|f| {
+                if let Some(s) = f.as_str() {
+                    vec![CellValue::Text(s.to_string()), CellValue::Text("Form/Report".to_string())]
+                } else {
+                    let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let ty = f.get("type").and_then(|v| v.as_str()).unwrap_or("Form/Report").to_string();
+                    vec![CellValue::Text(name), CellValue::Text(ty)]
+                }
+            })
+            .collect();
+        let name = unique_sheet_name("_Forms", &mut used_names);
+        add_sheet_to_presentation(presentation, &mut wb.sheets, name, build_sheet_from_grid(&headers, &rows));
+    }
+
+    if !used_names.contains("_vba")
+        && let Some(modules) = design.get("vba_modules").and_then(|v| v.as_array())
+        && !modules.is_empty()
+    {
+        let headers = vec!["Module".to_string(), "Kind".to_string(), "Lines".to_string(), "Source".to_string()];
+        let rows: Vec<Vec<CellValue>> = modules
+            .iter()
+            .map(|m| {
+                let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let kind = m
+                    .get("module_type")
+                    .or_else(|| m.get("kind"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let code = m.get("code").and_then(|v| v.as_str()).unwrap_or("");
+                let lines = code.lines().count() as f64;
+                let truncated: String = code.chars().take(4_000).collect();
+                vec![
+                    CellValue::Text(name),
+                    CellValue::Text(kind),
+                    CellValue::Number(lines),
+                    CellValue::Text(truncated),
+                ]
+            })
+            .collect();
+        let name = unique_sheet_name("_VBA", &mut used_names);
+        add_sheet_to_presentation(presentation, &mut wb.sheets, name, build_sheet_from_grid(&headers, &rows));
+    }
+
+    if !used_names.contains("_linkedtables")
+        && let Some(linked) = design.get("linked_tables").and_then(|v| v.as_array())
+        && !linked.is_empty()
+    {
+        let headers = vec![
+            "Name".to_string(),
+            "Kind".to_string(),
+            "Database".to_string(),
+            "Connect".to_string(),
+            "ForeignName".to_string(),
+        ];
+        let rows: Vec<Vec<CellValue>> = linked
+            .iter()
+            .map(|l| {
+                let s = |k: &str| l.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                vec![
+                    CellValue::Text(s("name")),
+                    CellValue::Text(s("kind")),
+                    CellValue::Text(s("database")),
+                    CellValue::Text(s("connect")),
+                    CellValue::Text(s("foreign_name")),
+                ]
+            })
+            .collect();
+        let name = unique_sheet_name("_LinkedTables", &mut used_names);
+        add_sheet_to_presentation(presentation, &mut wb.sheets, name, build_sheet_from_grid(&headers, &rows));
+    }
+
+    presentation.workbook = Some(Arc::new(wb));
+}
+
 #[derive(Clone, Debug)]
 struct SqliteTableInfo {
     columns: Vec<(String, String)>,

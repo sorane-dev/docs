@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use ibis_doc_model::Presentation;
 use ibis_doc_model::query::{
-    JetBundleMode, db_to_workbook, is_jet_extension, is_sqlite_extension,
-    jet_export_bundle_with_password, jet_export_sqlite_with_password, sqlite_tables,
-    sync_workbook_to_sqlite, workbook_to_sqlite_file,
+    DbWorkbookBinding, JetBundleMode, append_access_design_sheets, db_export_web_app,
+    db_to_workbook, is_jet_extension, is_sqlite_extension, jet_export_bundle_with_password,
+    jet_export_sqlite_with_password, sqlite_tables, sync_workbook_to_sqlite,
+    workbook_to_sqlite_file,
 };
 use ibis_ooxml::zip::{Archive as ZipArchive, EntryMeta, Writer as ZipWriter};
 use serde_json::{Value, json};
@@ -210,20 +211,91 @@ pub fn open_mdbx_to_workbook(
     mdbx_bytes: &[u8],
     max_rows_per_table: usize,
 ) -> Result<(Presentation, Value), String> {
+    let (presentation, _binding, manifest) =
+        open_mdbx_to_workbook_with_binding(mdbx_bytes, max_rows_per_table)?;
+    Ok((presentation, manifest))
+}
+
+/// Open `.mdbx` OPC bytes into a `Presentation`, also returning its [`DbWorkbookBinding`] and manifest.
+pub fn open_mdbx_to_workbook_with_binding(
+    mdbx_bytes: &[u8],
+    max_rows_per_table: usize,
+) -> Result<(Presentation, DbWorkbookBinding, Value), String> {
     let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
     let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
         .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
     let manifest: Value = read_entry(&archive, PART_MANIFEST)?
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_else(|| json!({ "format": "mdbx", "version": 1 }));
+    let design_json: Option<Value> = read_entry(&archive, PART_ACCESS_DESIGN)?
+        .and_then(|b| serde_json::from_slice(&b).ok());
 
     let tmp_sqlite = temp_sqlite_path("open");
     std::fs::write(&tmp_sqlite, &sqlite_bytes)
         .map_err(|e| format!("Failed to stage SQLite from .mdbx: {e}"))?;
     let opened = db_to_workbook(&tmp_sqlite, max_rows_per_table);
     let _ = std::fs::remove_file(&tmp_sqlite);
-    let (presentation, _binding) = opened?;
-    Ok((presentation, manifest))
+    let (mut presentation, binding) = opened?;
+    if let Some(ref design) = design_json {
+        append_access_design_sheets(&mut presentation, design);
+    }
+    Ok((presentation, binding, manifest))
+}
+
+/// Open an `.mdbx` file from disk into a `Presentation` and [`DbWorkbookBinding`].
+pub fn mdbx_to_workbook_from_path(
+    mdbx_path: &Path,
+    max_rows_per_table: usize,
+) -> Result<(Presentation, DbWorkbookBinding), String> {
+    let bytes = std::fs::read(mdbx_path)
+        .map_err(|e| format!("Failed to read .mdbx file: {e}"))?;
+    let (pres, binding, _) = open_mdbx_to_workbook_with_binding(&bytes, max_rows_per_table)?;
+    Ok((pres, binding))
+}
+
+/// Extract the embedded SQLite database from `mdbx_path` to `sqlite_path` (preserving PK/FK/VIEWs)
+/// and sync any workbook edits onto it.
+pub fn save_mdbx_as_sqlite(
+    mdbx_path: &Path,
+    sqlite_path: &Path,
+    presentation: &Presentation,
+) -> Result<Value, String> {
+    let mdbx_bytes = std::fs::read(mdbx_path)
+        .map_err(|e| format!("Failed to read .mdbx package: {e}"))?;
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
+        .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
+    if let Some(parent) = sqlite_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create parent directory: {e}"))?;
+    }
+    std::fs::write(sqlite_path, &sqlite_bytes)
+        .map_err(|e| format!("Failed to write SQLite file: {e}"))?;
+    let sync = sync_workbook_to_sqlite(sqlite_path, presentation, None).ok();
+    Ok(json!({
+        "sqlite_path": sqlite_path.display().to_string(),
+        "sync": sync,
+    }))
+}
+
+/// Generate a Web CRUD prototype HTML from an `.mdbx` package.
+pub fn export_mdbx_to_web_app(
+    mdbx_path: &Path,
+    output: &Path,
+    max_rows_per_table: usize,
+    overwrite: bool,
+) -> Result<Value, String> {
+    let mdbx_bytes = std::fs::read(mdbx_path)
+        .map_err(|e| format!("Failed to read .mdbx package: {e}"))?;
+    let archive = ZipArchive::new(Arc::from(mdbx_bytes)).map_err(|e| e.to_string())?;
+    let sqlite_bytes = read_entry(&archive, PART_SQLITE)?
+        .ok_or_else(|| "Invalid .mdbx package: missing db/database.sqlite".to_string())?;
+    let tmp_sqlite = temp_sqlite_path("webapp");
+    std::fs::write(&tmp_sqlite, &sqlite_bytes)
+        .map_err(|e| format!("Failed to stage SQLite from .mdbx: {e}"))?;
+    let res = db_export_web_app(&tmp_sqlite, output, max_rows_per_table, overwrite);
+    let _ = std::fs::remove_file(&tmp_sqlite);
+    res
 }
 
 /// Save an edited `Presentation` (`Kind::Workbook`) to an `.mdbx` OPC file.
@@ -418,5 +490,57 @@ mod tests {
 
         let _ = std::fs::remove_file(&src_sqlite);
         let _ = std::fs::remove_file(&mdbx_path);
+    }
+
+    #[test]
+    fn mdbx_design_json_restores_sheets_and_save_as_sqlite() {
+        let src_sqlite = temp_file("design_src", "sqlite");
+        let mdbx_path = temp_file("design_pkg", "mdbx");
+        let out_sqlite = temp_file("design_out", "sqlite");
+        let _ = std::fs::remove_file(&src_sqlite);
+        let _ = std::fs::remove_file(&mdbx_path);
+        let _ = std::fs::remove_file(&out_sqlite);
+
+        sqlite_execute(
+            &src_sqlite,
+            &[
+                ("CREATE TABLE orders (id INTEGER PRIMARY KEY, item TEXT NOT NULL)", &[]),
+                ("INSERT INTO orders (id, item) VALUES (1, 'Desk')", &[]),
+            ],
+            true,
+        )
+        .unwrap();
+
+        let design = json!({
+            "forms": [{"name": "OrderForm", "type": "Form"}],
+            "vba_modules": [{"name": "modMain", "module_type": "Standard", "code": "Sub Hello()\nEnd Sub"}],
+            "linked_tables": [{"name": "RemoteUsers", "kind": "jet_or_isam", "database": "backend.accdb", "connect": "", "foreign_name": "Users"}],
+            "queries": [{"name": "qOrders", "kind": "select", "sql": "SELECT * FROM orders"}],
+        });
+        write_mdbx_from_sqlite(&src_sqlite, &mdbx_path, Some(&design), "jet").unwrap();
+
+        let bytes = std::fs::read(&mdbx_path).unwrap();
+        let (pres, manifest) = open_mdbx_to_workbook(&bytes, 100).unwrap();
+        assert_eq!(manifest["has_access_design"], true);
+        let sheet_names: Vec<&str> = pres
+            .workbook
+            .as_ref()
+            .unwrap()
+            .sheets
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert!(sheet_names.contains(&"_Queries"), "sheets: {sheet_names:?}");
+        assert!(sheet_names.contains(&"_Forms"), "sheets: {sheet_names:?}");
+        assert!(sheet_names.contains(&"_VBA"), "sheets: {sheet_names:?}");
+        assert!(sheet_names.contains(&"_LinkedTables"), "sheets: {sheet_names:?}");
+
+        save_mdbx_as_sqlite(&mdbx_path, &out_sqlite, &pres).unwrap();
+        let tables = sqlite_tables(&out_sqlite).unwrap();
+        assert_eq!(tables, vec!["orders".to_string()]);
+
+        let _ = std::fs::remove_file(&src_sqlite);
+        let _ = std::fs::remove_file(&mdbx_path);
+        let _ = std::fs::remove_file(&out_sqlite);
     }
 }
