@@ -219,6 +219,7 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 ### Phase 3A: 汎用 OIDC RP ＋ Google Account / Workspace（`hd`）先行連携
 - **Chromebook 初期ユースケース対応**: g-Biz ID やデジタル認証サービスの RP 登録前段階として、汎用 OIDC ID Token（JWKS RS256/ES256 検証）基盤を構築し、Google Account / Google Workspace を最初の OIDC プロバイダとして接続する。
 - **組織ドメイン検証（`hd`）**: Google Workspace の `hd` クレーム（例：`city.example.lg.jp`）と `email_verified` を検証して `did:jwk` にバインドすることで、送信確認画面での組織ドメイン表示と取り違え防止を実現する。
+- **Google Drive Vault & Gemini トークン連携（次期拡張）**: 同じ Google OAuth セッション（[`worker/github-vault.ts`](../../worker/github-vault.ts) 相当の HttpOnly AES-GCM Cookie 境界）で `drive.file` スコープによる **Google Drive 上の soraneDocs Vault 配置**（および暗号化 Manifest ミラー）、ならびにユーザーの **Gemini API トークン連携** へ拡張する。
 
 ### Phase 3B: ガバメントクラウド移植 ＋ g-Biz ID・デジタル認証サービス連携
 - **コンテナ移植**: PostgreSQL（RDS/Cloud SQL）＋ S3 互換アダプタを備えたコンテナイメージを作成し、ガバメントクラウド環境での稼働を検証する。

@@ -190,6 +190,42 @@ export function initDeliveryPanel(): void {
     }
   });
 
+  byId<HTMLButtonElement>('btn-delivery-bind-oidc').addEventListener('click', async () => {
+    if (!identity?.manifest) {
+      idStatus.textContent = '先に鍵ベース DID と Manifest を生成してください。';
+      return;
+    }
+    const expectedAudience = byId<HTMLInputElement>('delivery-oidc-client-id').value.trim();
+    const idToken = byId<HTMLInputElement>('delivery-oidc-id-token').value.trim();
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const res = await fetch(`${primary}/accounts/bind-oidc`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          provider: 'google',
+          id_token: idToken,
+          expected_audience: expectedAudience,
+          manifest: identity.manifest,
+        }),
+      });
+      const data = (await res.json()) as {
+        binding?: { subject: string; org_domain?: string };
+        error?: string;
+      };
+      if (!res.ok) {
+        idStatus.textContent = `Google OIDC 紐づけ失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      const orgLabel = data.binding?.org_domain ? ` [組織: ${data.binding.org_domain}]` : '';
+      idStatus.textContent = `${data.binding?.subject ?? 'google'}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
+    } catch (err) {
+      idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
   byId<HTMLButtonElement>('btn-delivery-resolve-recipient').addEventListener('click', async () => {
     const query = recipientInput.value.trim();
     if (!query) return;
@@ -198,6 +234,7 @@ export function initDeliveryPanel(): void {
 
     try {
       let manifest: EndpointManifest | null = null;
+      let orgDomain: string | undefined;
       if (query.startsWith('did:jwk:')) {
         const keyHash = await keyHashFromDid(query);
         for (const relay of relays) {
@@ -214,8 +251,12 @@ export function initDeliveryPanel(): void {
       } else {
         const res = await fetch(`${primary}/accounts?subject=${encodeURIComponent(query)}`);
         if (res.ok) {
-          const data = (await res.json()) as { manifest?: EndpointManifest };
+          const data = (await res.json()) as {
+            binding?: { org_domain?: string };
+            manifest?: EndpointManifest;
+          };
           manifest = data.manifest ?? null;
+          orgDomain = data.binding?.org_domain;
         }
       }
 
@@ -225,7 +266,8 @@ export function initDeliveryPanel(): void {
       }
       resolvedRecipientManifest = manifest;
       docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${manifest.subject_did}"\n---\nここに文書本文を入力します。`;
-      sendStatus.textContent = `宛先解決完了 (${manifest.relays.length} リレー)。文書の recipient_did に反映しました。`;
+      const orgBadge = orgDomain ? ` / 検証済み組織ドメイン: ${orgDomain}` : '';
+      sendStatus.textContent = `宛先解決完了 (${manifest.relays.length} リレー${orgBadge})。文書の recipient_did に反映しました。`;
     } catch (err) {
       sendStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
     }

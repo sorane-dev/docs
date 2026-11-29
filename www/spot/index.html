@@ -163,14 +163,21 @@
         <input id="delivery-git-token" type="password" placeholder="OAuth Access Token" style="flex: 2;" />
         <button id="btn-delivery-bind-git" class="secondary" type="button">アカウント紐づけ</button>
       </div>
+
+      <label>Google Account / Workspace（OIDC）紐づけ（Chromebook 向け）</label>
+      <div class="row">
+        <input id="delivery-oidc-client-id" type="text" placeholder="Google OAuth Client ID" style="flex: 1;" />
+        <input id="delivery-oidc-id-token" type="password" placeholder="OIDC ID Token (JWT)" style="flex: 2;" />
+        <button id="btn-delivery-bind-oidc" class="secondary" type="button">Google 紐づけ</button>
+      </div>
       <div id="delivery-id-status" class="muted" style="margin-top: 8px;"></div>
     </div>
 
     <div class="card">
       <strong>2. 文書内宛先バインド送信（COSE Sign-then-Encrypt）</strong>
-      <label for="delivery-recipient-lookup">宛先検索（<code>did:jwk:...</code> / <code>github:user</code> / <code>gitlab:host:user</code>）</label>
+      <label for="delivery-recipient-lookup">宛先検索（<code>did:jwk:...</code> / <code>github:user</code> / <code>gitlab:host:user</code> / <code>google:email:...</code>）</label>
       <div class="row">
-        <input id="delivery-recipient-lookup" type="text" placeholder="did:jwk:... または github:masanork" style="flex: 2;" />
+        <input id="delivery-recipient-lookup" type="text" placeholder="did:jwk:... / github:masanork / google:email:..." style="flex: 2;" />
         <button id="btn-delivery-resolve-recipient" class="secondary" type="button">宛先解決</button>
       </div>
       <label for="delivery-doc-text">文書本文（Frontmatter の <code>recipient_did</code> が暗号化先と一致しないと送信ブロック）</label>
