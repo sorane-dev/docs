@@ -414,7 +414,10 @@ fn write_replacing(target: &std::path::Path, bytes: &[u8]) -> Result<(), ToolErr
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("document");
     let temp = target.with_file_name(format!(".{name}.ibis-saving"));
     let write = || -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&temp)?;
+        // A link left at the temporary name would be followed by `create` and the bytes written where it points: what is there is taken away (a link
+        // itself, not its target) and the file is made new, never opened through a link.
+        let _ = std::fs::remove_file(&temp);
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&temp, target)
@@ -738,4 +741,21 @@ fn rescue_binary_tool(service: &mut Service, args: &Value) -> Result<Value, Tool
         "bytes": artifact.bytes.len(),
         "summary": artifact.summary,
     }))
+}
+
+#[cfg(all(test, unix))]
+mod write_replacing_tests {
+    #[test]
+    fn a_link_at_the_temporary_name_is_not_written_through() {
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim.txt");
+        std::fs::write(&victim, b"keep").unwrap();
+        let target = allowed.path().join("a.docx");
+        std::os::unix::fs::symlink(&victim, allowed.path().join(".a.docx.ibis-saving")).unwrap();
+        super::write_replacing(&target, b"new bytes").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&target).unwrap(), b"new bytes");
+        assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    }
 }
