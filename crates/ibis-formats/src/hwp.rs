@@ -301,7 +301,8 @@ struct Importer<'a> {
     container: &'a cfb::Reader<&'a [u8]>,
     presentation: &'a mut Presentation,
     pictures: Vec<Option<EmbeddedPicture>>,
-    media: HashMap<u16, MediaId>,
+    /// Each picture read so far (`None`: its stream holds no bytes).
+    media: HashMap<u16, Option<MediaId>>,
     remaining_media: usize,
     remaining_warp: usize,
     remaining_cells: usize,
@@ -941,7 +942,7 @@ impl<'a> Importer<'a> {
 
     fn picture_media(&mut self, id: u16) -> Result<Option<MediaId>, Error> {
         if let Some(&media) = self.media.get(&id) {
-            return Ok(Some(media));
+            return Ok(media);
         }
         let Some(asset) = usize::from(id)
             .checked_sub(1)
@@ -957,11 +958,13 @@ impl<'a> Importer<'a> {
             self.remaining_media,
         )?;
         if bytes.is_empty() {
+            // Remember it, or each picture naming it reads the stream again.
+            self.media.insert(id, None);
             return Ok(None);
         }
         self.remaining_media -= bytes.len();
         let media = self.presentation.add_media(asset.format, bytes);
-        self.media.insert(id, media);
+        self.media.insert(id, Some(media));
         Ok(Some(media))
     }
 
@@ -1615,6 +1618,52 @@ mod tests {
                     .to_vec(),
             ),
         ])
+    }
+
+    /// A picture whose stream inflates to nothing is not kept, but it is still
+    /// remembered: each of many pictures naming it must not read and inflate
+    /// the (large) stream again.
+    #[test]
+    fn an_empty_picture_stream_is_read_once() {
+        let mut header = vec![0; 256];
+        header[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
+        header[32..36].copy_from_slice(&0x0501_0001u32.to_le_bytes());
+        header[36..40].copy_from_slice(&1u32.to_le_bytes());
+        let mut body = Vec::new();
+        for _ in 0..2000 {
+            record(&mut body, PARA, 0, &[0; 24]);
+            let mut text: Vec<u8> = vec![11, 0];
+            text.extend(b" osg");
+            text.extend([0; 8]);
+            text.extend([11, 0, 13, 0]);
+            record(&mut body, TEXT, 1, &text);
+            let mut control = [0; 46];
+            control[..4].copy_from_slice(b" osg");
+            control[16..20].copy_from_slice(&3600u32.to_le_bytes());
+            control[20..24].copy_from_slice(&2400u32.to_le_bytes());
+            record(&mut body, CONTROL, 1, &control);
+            let mut picture = [0; 78];
+            picture[71] = 1;
+            record(&mut body, PICTURE, 2, &picture);
+        }
+        let mut doc_info = Vec::new();
+        record(&mut doc_info, 16, 0, &[0; 26]);
+        record(&mut doc_info, 18, 1, &[0x11, 0, 1, 0, 3, 0, b'p', 0, b'n', 0, b'g', 0]);
+        // 8 MiB of empty stored deflate blocks: inflates to no bytes.
+        let mut empty = [0u8, 0, 0, 0xFF, 0xFF].repeat((8 << 20) / 5);
+        empty.extend([1, 0, 0, 0xFF, 0xFF]);
+        let data = cfb::write(&[
+            Item::stream("FileHeader", header),
+            Item::stream("DocInfo", miniz_oxide::deflate::compress_to_vec(&doc_info, 6)),
+            Item::storage("BodyText"),
+            Item::stream("BodyText/Section0", miniz_oxide::deflate::compress_to_vec(&body, 6)),
+            Item::storage("BinData"),
+            Item::stream("BinData/BIN0001.png", empty),
+        ]);
+        let started = std::time::Instant::now();
+        to_docx(&data).unwrap();
+        // Before: every picture read and inflated the 8 MiB stream again.
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
     #[test]
