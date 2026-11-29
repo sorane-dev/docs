@@ -1686,7 +1686,7 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
     content_types.insert("/xl/workbook.xml".into(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
 
     let mut strings: Vec<String> = Vec::new();
-    let mut converted_bins: Vec<String> = vec!["xl/workbook.bin".into()];
+    let mut converted_bins: std::collections::HashSet<String> = std::collections::HashSet::from(["xl/workbook.bin".to_string()]);
     for r in &book_rels {
         if r.external {
             continue;
@@ -1698,21 +1698,33 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
                 strings = items;
                 made.insert(xml_name(&path), xml);
                 content_types.insert(format!("/{}", xml_name(&path)), "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml");
-                converted_bins.push(path);
+                converted_bins.insert(path);
             }
         } else if r.kind.ends_with("/styles") {
             if let Some(d) = archive.read(&path)? {
                 made.insert(xml_name(&path), styles_xml(&d));
                 content_types.insert(format!("/{}", xml_name(&path)), "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
-                converted_bins.push(path);
+                converted_bins.insert(path);
             }
         }
     }
     // The sheets (a chart sheet or a macro sheet becomes an empty worksheet).
     let mut sheet_kind_rel: HashMap<String, ()> = HashMap::new();
+    // Many sheet records may name one part: convert each part once, or a small
+    // workbook.bin could make a large sheet be read and converted over and over.
+    let mut sheet_parts: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // The first relationship of each id, as `iter().find` would give it.
+    let mut rel_by_id: HashMap<&str, &Relationship> = HashMap::new();
+    for r in &book_rels {
+        rel_by_id.entry(r.id.as_str()).or_insert(r);
+    }
     for s in &book.sheets {
-        let Some(r) = book_rels.iter().find(|r| r.id == s.rel) else { continue };
+        let Some(&r) = rel_by_id.get(s.rel.as_str()) else { continue };
         let path = resolve("xl/workbook.bin", &r.target);
+        if !sheet_parts.insert(path.clone()) {
+            sheet_kind_rel.insert(r.id.clone(), ());
+            continue;
+        }
         let xml = if r.kind.ends_with("/worksheet") {
             match archive.read(&path)? {
                 Some(d) => sheet_xml(&d, &strings, &book.cx).xml,
@@ -1730,12 +1742,12 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
                 if let Some(d) = archive.read(&comments)? {
                     made.insert(xml_name(&comments), comments_xml(&d));
                     content_types.insert(format!("/{}", xml_name(&comments)), "application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml");
-                    converted_bins.push(comments);
+                    converted_bins.insert(comments);
                 }
             }
         }
         sheet_kind_rel.insert(r.id.clone(), ());
-        converted_bins.push(path);
+        converted_bins.insert(path);
     }
 
     let mut zip = ibis_ooxml::zip::Writer::new();
