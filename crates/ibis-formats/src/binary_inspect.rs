@@ -409,8 +409,10 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
     if section_count == 0 || stream.len() < 48 {
         return out;
     }
+    // Offsets and counts come from the file: every sum is checked (on a 32-bit target such as wasm32 a `usize` sum of two
+    // u32 values from the file can overflow) and every range is read with `get`.
     let sec_offset = u32::from_le_bytes([stream[44], stream[45], stream[46], stream[47]]) as usize;
-    if sec_offset + 8 > stream.len() {
+    if sec_offset.checked_add(8).is_none_or(|end| end > stream.len()) {
         return out;
     }
     let prop_count = u32::from_le_bytes([
@@ -465,8 +467,8 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
     };
 
     for i in 0..prop_count.min(64) {
-        let entry_off = sec_offset + 8 + i * 8;
-        if entry_off + 8 > stream.len() {
+        let Some(entry_off) = sec_offset.checked_add(8 + i * 8) else { break };
+        if entry_off.checked_add(8).is_none_or(|end| end > stream.len()) {
             break;
         }
         let pid = u32::from_le_bytes([
@@ -484,8 +486,8 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
         let Some(label) = label_for_pid(pid) else {
             continue;
         };
-        let val_off = sec_offset + rel_off;
-        if val_off + 8 > stream.len() {
+        let Some(val_off) = sec_offset.checked_add(rel_off) else { continue };
+        if val_off.checked_add(8).is_none_or(|end| end > stream.len()) {
             continue;
         }
         let vt = u32::from_le_bytes([
@@ -509,7 +511,7 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
                 stream[val_off + 7],
             ]);
             out.push((label.to_string(), num.to_string()));
-        } else if vt == 64 && val_off + 12 <= stream.len() {
+        } else if vt == 64 && val_off.checked_add(12).is_some_and(|end| end <= stream.len()) {
             let ft = u64::from_le_bytes([
                 stream[val_off + 4],
                 stream[val_off + 5],
@@ -523,16 +525,18 @@ fn decode_ole_summary_properties(stream: &[u8]) -> Vec<(String, String)> {
             if let Some(ts) = format_filetime(ft) {
                 out.push((label.to_string(), ts));
             }
-        } else if vt == 30 && data_off + count <= stream.len() {
-            let raw = &stream[data_off..data_off + count];
+        } else if vt == 30
+            && let Some(raw) = data_off.checked_add(count).and_then(|end| stream.get(data_off..end))
+        {
             let trimmed = raw.split(|&b| b == 0).next().unwrap_or(raw);
             let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(trimmed);
             let val = cow.trim().to_string();
             if !val.is_empty() {
                 out.push((label.to_string(), val));
             }
-        } else if vt == 31 && data_off + count * 2 <= stream.len() {
-            let raw = &stream[data_off..data_off + count * 2];
+        } else if vt == 31
+            && let Some(raw) = count.checked_mul(2).and_then(|n| data_off.checked_add(n)).and_then(|end| stream.get(data_off..end))
+        {
             let (cow, _, _) = encoding_rs::UTF_16LE.decode(raw);
             let val = cow.trim_end_matches('\0').trim().to_string();
             if !val.is_empty() {
@@ -553,7 +557,9 @@ pub fn inspect_container(data: &[u8]) -> Option<ContainerSummary> {
             let size = if e.is_storage {
                 0
             } else {
-                reader.stream_path_bounded(&e.path, 16 * 1024 * 1024).map(|b| b.len()).unwrap_or(0)
+                // The declared size, without reading the stream: streams may share sectors, so reading each one (up to 16 MiB,
+                // 500 entries) could copy gigabytes out of a small file.
+                reader.stream_size(&e.path).ok().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
             };
             entries.push(ContainerEntry {
                 path: e.path.clone(),
@@ -2146,6 +2152,28 @@ mod tests {
         pdf.extend_from_slice(b"1 0 obj << /Type /Catalog >> endobj");
         let recs = decode_structured_records(&pdf, DetectedFormat::Pdf);
         assert_eq!(recs.iter().find(|r| r.kind == "PDF Catalog").unwrap().offset, at + 11);
+    }
+
+    /// Offsets and counts at the ends of their ranges are skipped, not summed past `usize` (on 32-bit targets) or past the stream.
+    #[test]
+    fn ole_property_offsets_and_counts_at_their_limits_are_skipped() {
+        let mut stream = vec![0u8; 48];
+        stream[0..2].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        stream[24..28].copy_from_slice(&1u32.to_le_bytes());
+        stream[44..48].copy_from_slice(&48u32.to_le_bytes());
+        // Section: size, 3 properties (Title, Author, Subject) with offsets past the stream and huge string counts.
+        stream.extend_from_slice(&0u32.to_le_bytes());
+        stream.extend_from_slice(&3u32.to_le_bytes());
+        for (pid, off) in [(2u32, u32::MAX), (4, u32::MAX - 7), (3, 32)] {
+            stream.extend_from_slice(&pid.to_le_bytes());
+            stream.extend_from_slice(&off.to_le_bytes());
+        }
+        stream.extend_from_slice(&31u32.to_le_bytes());
+        stream.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode_ole_summary_properties(&stream).is_empty());
+        let mut far = stream.clone();
+        far[44..48].copy_from_slice(&(u32::MAX - 3).to_le_bytes());
+        assert!(decode_ole_summary_properties(&far).is_empty());
     }
 
     use super::*;
