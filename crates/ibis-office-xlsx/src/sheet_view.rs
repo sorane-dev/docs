@@ -877,8 +877,8 @@ pub fn release_layouts() {
 
 /// The text displayed for a cell on screen: evaluates show_formulas and show_zeros.
 pub(crate) fn cell_shown_text(sheet: &Sheet, cell: &ibis_doc_model::SheetCell) -> String {
-    if sheet.show_formulas && cell.formula.is_some() {
-        format!("={}", sheet.formula_shown(cell.row, cell.column, cell.formula.as_ref().unwrap()))
+    if let Some(formula) = sheet.show_formulas.then(|| sheet.shown_formula(cell)).flatten() {
+        formula
     } else if !sheet.show_zeros && matches!(cell.value, ibis_doc_model::CellValue::Number(n) if n == 0.0) {
         String::new()
     } else {

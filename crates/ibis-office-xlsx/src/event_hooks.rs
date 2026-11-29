@@ -409,7 +409,7 @@ pub(crate) fn chart_drill_data(workbook: &Presentation, drill: ChartDrillTarget)
         let (_, sheet) = crate::shell::editor::sheet_of(slide)?;
         Some(json!({
             "sheet":slide.name, "cell":ibis_doc_model::cell_name(column, row),
-            "data":sheet.cell(row, column).map(drill_cell_data),
+            "data":sheet.cell(row, column).map(|cell| drill_cell_data(sheet, cell)),
         }))
     };
     let Some(slide) = workbook.slide(drill.target_sheet) else {
@@ -493,7 +493,9 @@ fn drill_bounds(anchor: ibis_doc_model::CellRange, linked: bool) -> ibis_doc_mod
     }
 }
 
-fn drill_cell_data(cell: &ibis_doc_model::SheetCell) -> serde_json::Value {
+/// One cell as drill-down evidence. A formula hidden by sheet protection (数式を表示しない) is left out: the drill-down goes to MCP
+/// clients and other programs, so it takes the formula from `Sheet::visible_formula` like every other path (#275).
+fn drill_cell_data(sheet: &ibis_doc_model::Sheet, cell: &ibis_doc_model::SheetCell) -> serde_json::Value {
     use ibis_doc_model::CellValue;
     use serde_json::json;
 
@@ -506,11 +508,12 @@ fn drill_cell_data(cell: &ibis_doc_model::SheetCell) -> serde_json::Value {
         CellValue::Bool(value) => json!(value),
         CellValue::Error(error) => json!({"error":format!("{error:?}")}),
     };
+    let formula = sheet.visible_formula(cell);
     json!({
-        "value":value, "text":bounded(&cell.text), "formula":cell.formula.as_deref().map(bounded),
+        "value":value, "text":bounded(&cell.text), "formula":formula.map(bounded),
         "truncated":cell.text.chars().nth(MAX_TEXT_CHARS).is_some()
             || matches!(&cell.value, CellValue::Text(text) if text.chars().nth(MAX_TEXT_CHARS).is_some())
-            || cell.formula.as_ref().is_some_and(|formula| formula.chars().nth(MAX_TEXT_CHARS).is_some()),
+            || formula.is_some_and(|formula| formula.chars().nth(MAX_TEXT_CHARS).is_some()),
     })
 }
 
@@ -532,10 +535,10 @@ fn drill_section(
             let Some(cell) = sheet.cell(row, column) else { continue };
             let empty = cell.value == CellValue::Empty
                 || matches!(&cell.value, CellValue::Text(value) if value.is_empty());
-            if empty && cell.formula.is_none() {
+            if empty && sheet.visible_formula(cell).is_none() {
                 continue;
             }
-            let entry = json!({"cell":cell_name(column, row),"data":drill_cell_data(cell)});
+            let entry = json!({"cell":cell_name(column, row),"data":drill_cell_data(sheet, cell)});
             // Keep all sections combined well within the live socket response limit.
             let bytes = entry.to_string().len() + 1;
             if cells.len() == 100 || bytes > remaining_bytes {
@@ -565,4 +568,37 @@ pub(crate) fn chart_source_cell(range: ibis_doc_model::CellRange, index: usize) 
         return (column <= range.last_column).then_some((column, range.first_row));
     }
     None
+}
+
+#[cfg(test)]
+mod drill_disclosure_tests {
+    use super::drill_cell_data;
+    use ibis_doc_model::CellValue;
+    use ibis_doc_model::sheet::{CellKind, CellStyle, Sheet, SheetCell, SheetProtection};
+
+    #[test]
+    fn drill_down_leaves_out_a_hidden_formula() {
+        let mut sheet = Sheet::default();
+        sheet.styles.push(CellStyle::default());
+        sheet.styles.push(CellStyle { formula_hidden: true, ..Default::default() });
+        let hiding = (sheet.styles.len() - 1) as u32;
+        let cell = SheetCell {
+            runs: None,
+            phonetic: None,
+            row: 0,
+            column: 0,
+            value: CellValue::Number(3.0),
+            text: "3".into(),
+            kind: CellKind::Number,
+            formula: Some("SECRET(1)".into()),
+            style: hiding,
+        };
+        // Without protection the formula is shown.
+        assert_eq!(drill_cell_data(&sheet, &cell)["formula"], "SECRET(1)");
+        sheet.protection = Some(SheetProtection::default());
+        let data = drill_cell_data(&sheet, &cell);
+        assert!(data["formula"].is_null(), "{data}");
+        assert_eq!(data["value"], 3.0);
+        assert!(!data.to_string().contains("SECRET"));
+    }
 }
