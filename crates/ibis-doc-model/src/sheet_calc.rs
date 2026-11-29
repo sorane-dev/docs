@@ -228,6 +228,14 @@ impl BookView<'_> {
 }
 
 impl Book for BookView<'_> {
+    fn corporate_number_is_listed(&self, number: &str) -> Option<bool> {
+        self.reconciliation.as_ref()?.corporate_number_is_listed(number)
+    }
+
+    fn registered_corporate_name(&self, number: &str) -> Option<String> {
+        self.reconciliation.as_ref()?.registered_corporate_name(number)
+    }
+
     fn reconcile_address(&self, address: &str) -> Option<ibis_calc::eval::ReconciledAddress> {
         self.reconciliation.as_ref()?.resolve_address(address)
     }

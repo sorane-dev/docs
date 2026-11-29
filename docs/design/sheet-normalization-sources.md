@@ -209,3 +209,19 @@ SHA-256 を検証し、ブラウザーの Cache Storage に保存する。町字
 比較が 0 の場合でも、表記をそろえた両住所が一意に同じ市区町村コード・
 町字IDに解決し、町字以降が同じなら 1 を返す。都道府県を省いた住所が
 複数の町字IDに解決する場合は既存の結果を使う。
+
+## 法人番号・商号の全国照合
+
+国税庁の[全件Unicode CSV](https://www.houjin-bangou.nta.go.jp/download/zenken/)は
+`python3 scripts/import-corporate-dataset.py <ZIP> <新規出力先> --snapshot-date <基準日>`
+で変換する。対象は検索対象除外を除いた最新行。法人番号の検査用数字を除いた
+12桁を昇順差分、商号を前方一致辞書と行順の参照IDで保存する。Zstandardの
+ファイル3点と出典・ハッシュ付きマニフェストを `www/datasets/corporate-v1/` へ配置する。
+
+Webの照合データセットで登録して開き直すと、
+`SORANE.FIELDMATCH(A2,B2,"corporate-number")` は同じ有効な番号が全国版に
+収録されていれば2、収録を確認できなければ #N/A を返す。登録前は検査用数字だけで判定する。
+`SORANE.FIELDMATCH(A2,B2,"corporate-name")` は A2 の法人番号で公表商号を引き、
+B2 と照合する。一致は2、全半角・空白・(株)・(有)などの表記差を吸収した
+候補一致は1、相違は0、照合できなければ #N/A。収録はデータ基準日の
+公表情報を示し、営業中かどうかの判定には使わない。

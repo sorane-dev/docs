@@ -1,0 +1,30 @@
+{
+  "dataset": "nta-corporate",
+  "format_version": 1,
+  "snapshot_date": "2026-10-30",
+  "rows": 5810325,
+  "assets": {
+    "numbers": {
+      "filename": "numbers.zst",
+      "bytes": 971901,
+      "sha256": "7147722ff0aadef0f851f13bd9648a00cf3931671184762cfe275988fdade635"
+    },
+    "names": {
+      "filename": "names.zst",
+      "bytes": 15451442,
+      "sha256": "a6b0b6fbdb0ee71d25cd2c80d78f0a8e97f232a33dcbc60a1b6f66c282d691e5"
+    },
+    "name_ids": {
+      "filename": "name-ids.zst",
+      "bytes": 15110990,
+      "sha256": "5ef80f3ecf7a23b9e8fc9965eff57831629a20588fb58ae6a9772554373b9a1a"
+    }
+  },
+  "source": {
+    "filename": "nation.zip",
+    "bytes": 268401975,
+    "sha256": "cf5f969ddc3619165a1b6f2438500c21b6f7e553895d092fbf36e1bcf1dcaebd",
+    "url": "https://www.houjin-bangou.nta.go.jp/download/zenken/",
+    "attribution": "国税庁法人番号公表サイトの全国版をsoraneDocsが加工して作成"
+  }
+}

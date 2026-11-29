@@ -1891,10 +1891,16 @@ mod web {
     /// Register the cached ABR dataset before opening the first workbook.
     #[wasm_bindgen]
     pub fn set_abr_town_dataset(gzip: Vec<u8>, snapshot: String) -> Result<(), JsValue> {
-        let mut datasets = ibis_doc_model::reconcile_datasets::ReconcileDatasets::default();
-        datasets.register_abr_town_v1(gzip, snapshot).map_err(JsValue::from_str)?;
-        ibis_doc_model::reconcile_datasets::set_current(Some(Arc::new(datasets)));
-        Ok(())
+        ibis_doc_model::reconcile_datasets::update_current(|datasets| {
+            datasets.register_abr_town_v1(gzip, snapshot)
+        }).map_err(JsValue::from_str)
+    }
+
+    #[wasm_bindgen]
+    pub fn set_corporate_dataset(numbers: Vec<u8>, names: Vec<u8>, name_ids: Vec<u8>) -> Result<(), JsValue> {
+        ibis_doc_model::reconcile_datasets::update_current(|datasets| {
+            datasets.register_corporate_v1(numbers, names, name_ids)
+        }).map_err(JsValue::from_str)
     }
 
     /// Configure the Web start view items and right-hand panel from JSON.

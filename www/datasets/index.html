@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>住所データセット · soraneDocs</title>
+  <title>照合データセット · soraneDocs</title>
   <style>
     body { margin: 0; background: #f4f7fb; color: #162238; font: 16px/1.6 system-ui, sans-serif; }
     main { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem; }
@@ -16,11 +16,12 @@
     output { display: block; margin: .7rem 0; }
   </style>
   <script type="module" src="./abr-town.js"></script>
+  <script type="module" src="./corporate.js"></script>
 </head>
 <body>
 <main>
   <a href="/">soraneDocs</a>
-  <h1>住所データセット</h1>
+  <h1>照合データセット</h1>
   <section>
     <h2>アドレス・ベース・レジストリ 町字マスター</h2>
     <p>デジタル庁の<a href="https://www.digital.go.jp/policies/base_registry_address">全国町字マスター</a>を soraneDocs が加工して作成。<a href="https://www.digital.go.jp/policies/base_registry_address_tos">データの利用規約</a>データはこのブラウザーに登録し、住所の照会は端末内で行います。登録後に表計算を開き直すと、住所の FIELDMATCH にも使えます。登録前の計算結果は再計算すると更新されます。</p>
@@ -38,6 +39,15 @@
       <button id="search" disabled>照会</button>
     </form>
     <output id="result" role="status"></output>
+  </section>
+  <section>
+    <h2>法人番号・商号</h2>
+    <p><a href="https://www.houjin-bangou.nta.go.jp/download/zenken/">国税庁の全国版</a>を soraneDocs が加工して作成。登録後に表計算を開き直すと、法人番号の収録確認と商号照合を端末内で行えます。</p>
+    <button id="corporate-register" type="button">法人番号・商号を登録・更新</button>
+    <button id="corporate-remove" type="button" disabled>法人番号・商号の登録を解除</button>
+    <output id="corporate-status" role="status">登録状態を確認中…</output>
+    <a href="./corporate-v1/manifest.json">配布情報</a>
+    <p><code>=SORANE.FIELDMATCH(A2,B2,"corporate-name")</code>（A2 は法人番号、B2 は商号）</p>
   </section>
 </main>
 </body>

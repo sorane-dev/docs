@@ -30,9 +30,12 @@ const ABR_V1: [&str; 14] = [
 ];
 const MAX_CSV_BYTES: u64 = 80 * 1024 * 1024;
 
-#[derive(Default)]
+mod corporate;
+
+#[derive(Clone, Default)]
 pub struct ReconcileDatasets {
-    abr: Option<AbrSource>,
+    abr: Option<Arc<AbrSource>>,
+    corporate: Option<Arc<corporate::CorporateSource>>,
 }
 
 struct AbrSource {
@@ -48,6 +51,19 @@ pub fn set_current(datasets: Option<Arc<ReconcileDatasets>>) {
     if let Ok(mut current) = CURRENT.write() {
         *current = datasets;
     }
+}
+
+/// Update a dataset without replacing unrelated sources.
+pub fn update_current(
+    update: impl FnOnce(&mut ReconcileDatasets) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut slot = CURRENT
+        .write()
+        .map_err(|_| "dataset registry unavailable")?;
+    let mut datasets = slot.as_deref().cloned().unwrap_or_default();
+    update(&mut datasets)?;
+    *slot = Some(Arc::new(datasets));
+    Ok(())
 }
 
 pub(crate) fn current() -> Option<Arc<ReconcileDatasets>> {
@@ -75,11 +91,11 @@ impl ReconcileDatasets {
         {
             return Err("invalid ABR snapshot date");
         }
-        self.abr = Some(AbrSource {
+        self.abr = Some(Arc::new(AbrSource {
             csv_gzip,
             snapshot,
             index: OnceLock::new(),
-        });
+        }));
         Ok(())
     }
 

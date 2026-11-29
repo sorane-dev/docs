@@ -117,6 +117,12 @@ pub trait Book {
     fn reconcile_address(&self, _address: &str) -> Option<ReconciledAddress> {
         None
     }
+    fn corporate_number_is_listed(&self, _number: &str) -> Option<bool> {
+        None
+    }
+    fn registered_corporate_name(&self, _number: &str) -> Option<String> {
+        None
+    }
     fn date1904(&self) -> bool {
         false
     }

@@ -93,7 +93,19 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
         } else if mode.eq_ignore_ascii_case("email") {
             compare_keys(left, right, |v| super::identifier_match::email_key(text_value(v)?))
         } else if mode.eq_ignore_ascii_case("corporate-number") {
-            compare_keys(left, right, super::identifier_match::corporate_number)
+            use super::identifier_match::corporate_number;
+            let pair = corporate_number(left).zip(corporate_number(right));
+            pair.and_then(|(a, b)| {
+                if a != b {
+                    Some(0)
+                } else if ctx.book.corporate_number_is_listed(&a) == Some(false) {
+                    None
+                } else {
+                    Some(2)
+                }
+            })
+        } else if mode.eq_ignore_ascii_case("corporate-name") {
+            corporate_name_match(ctx.book, left, right)
         } else if mode.eq_ignore_ascii_case("mynumber") {
             compare_keys(left, right, super::identifier_match::mynumber)
         } else if mode.eq_ignore_ascii_case("drivers-license") {
@@ -143,6 +155,25 @@ fn record_grade(values: &[Value]) -> Value {
         }
     }
     if compared { number(rank) } else { err(CellError::NA) }
+}
+
+fn corporate_name_match(book: &dyn crate::eval::Book, number: &Value, name: &Value) -> Option<u8> {
+    let number = super::identifier_match::corporate_number(number)?;
+    let supplied = text_value(name)?.trim();
+    let official = book.registered_corporate_name(&number)?;
+    let official = official.trim();
+    if supplied.is_empty() || official.is_empty() {
+        return None;
+    }
+    if supplied == official {
+        return Some(2);
+    }
+    let normalize = |text: &str| {
+        text.chars().filter(|c| !c.is_whitespace()).map(fold_ascii_width).collect::<String>()
+            .replace("(株)", "株式会社").replace("㈱", "株式会社")
+            .replace("(有)", "有限会社").replace("㈲", "有限会社")
+    };
+    Some(u8::from(normalize(supplied) == normalize(official)))
 }
 
 fn compare_keys<T: Eq>(left: &Value, right: &Value, key: impl Fn(&Value) -> Option<T>) -> Option<u8> {
