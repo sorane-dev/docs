@@ -89,6 +89,17 @@ pub(crate) fn open_document_bytes(
     base_dir: Option<&std::path::Path>,
     data: &[u8],
 ) -> Result<Option<CommonOpen>, String> {
+    open_document_bytes_with_password(name, base_dir, data, None)
+}
+
+pub(crate) fn open_document_bytes_with_password(
+    name: &str,
+    base_dir: Option<&std::path::Path>,
+    data: &[u8],
+    password: Option<&str>,
+) -> Result<Option<CommonOpen>, String> {
+    #[cfg(target_family = "wasm")]
+    let _ = password;
     use ibis_formats::docx_convert::DocxConvertFormat;
     if let Some(opened) = ibis_formats::xmlss::try_open(data).map_err(|e| e.to_string())? {
         return Ok(Some(CommonOpen::Standard {
@@ -184,7 +195,7 @@ pub(crate) fn open_document_bytes(
     }
     #[cfg(not(target_family = "wasm"))]
     if let Some(ext) = extension.filter(|ext| ibis_doc_model::query::is_db_workbook_extension(ext)) {
-        let opened = open_db_workbook_bytes(name, ext, base_dir, data)?;
+        let opened = open_db_workbook_bytes(name, ext, base_dir, data, password)?;
         return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
     }
     if let Some(format) = editable_import {
@@ -204,12 +215,12 @@ fn open_db_workbook_bytes(
     ext: &str,
     base_dir: Option<&std::path::Path>,
     data: &[u8],
+    password: Option<&str>,
 ) -> Result<ibis_formats::Opened, String> {
     let direct_path = base_dir
         .zip(std::path::Path::new(name).file_name())
         .map(|(dir, file)| dir.join(file))
         .filter(|p| p.is_file());
-
     let temp_path = if direct_path.is_none() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -223,11 +234,19 @@ fn open_db_workbook_bytes(
     };
 
     let target = direct_path.as_deref().or(temp_path.as_deref()).unwrap();
-    let res = ibis_doc_model::query::db_to_workbook(target, 5_000);
+    let res = ibis_doc_model::query::db_to_workbook_with_password(target, 5_000, password);
     if let Some(ref tmp) = temp_path {
         let _ = std::fs::remove_file(tmp);
     }
-    let (presentation, _binding) = res?;
+    let (presentation, _binding) = res.map_err(|err| {
+        if err.contains("password_required") {
+            NEEDS_PASSWORD.to_string()
+        } else if err.contains("invalid_password") {
+            WRONG_PASSWORD.to_string()
+        } else {
+            err
+        }
+    })?;
     let blank = ibis_formats::blank_file(ibis_formats::Kind::Workbook).map_err(|e| e.to_string())?;
     let opened = ibis_formats::open(blank).map_err(|e| e.to_string())?;
     let xlsx_bytes = opened
@@ -687,7 +706,7 @@ fn read_file_data(
     let mut bom_source = None;
     let file_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let common = ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
-        open_document_bytes(&file_name, path.parent(), &data)
+        open_document_bytes_with_password(&file_name, path.parent(), &data, password)
     }).map_err(|e| {
         note_open_failed(path);
         e
