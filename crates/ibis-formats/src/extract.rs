@@ -82,6 +82,67 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         });
     }
 
+    if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
+        let markdown = crate::ifc::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "ifc", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
+        let markdown = crate::citygml::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "citygml", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("idml")) || crate::idml::is_idml(data) {
+        let markdown = crate::idml::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "idml", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("etax" | "xtx")) || crate::etax::is_etax(data) {
+        let markdown = crate::etax::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "etax", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("mpp" | "mpx" | "mspdi")) || crate::ms_project::is_ms_project(data) {
+        let markdown = crate::ms_project::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "msproject", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("xsn")) || crate::infopath::is_infopath(data) {
+        let markdown = crate::infopath::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "infopath", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("pub")) || crate::publisher::is_publisher(data) {
+        let markdown = crate::publisher::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "publisher", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
+        let markdown = crate::gis::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("vsd")) || crate::vsd::is_vsd(data) {
+        let markdown = crate::vsd::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "vsd", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("one" | "onepkg" | "onetoc2")) || crate::onenote::is_onenote(data) {
+        let markdown = crate::onenote::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "onenote", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("pages" | "numbers" | "key")) || crate::iwork::is_iwork(data) {
+        let markdown = crate::iwork::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "iwork", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("stl" | "obj" | "glb")) || crate::model3d::is_model3d(data) {
+        let markdown = crate::model3d::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "model3d", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("ics" | "vcf" | "p7s")) || crate::pim::is_pim_or_sig(data) {
+        let markdown = crate::pim::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "pim", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("lzh" | "7z")) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
+        let markdown = crate::archive::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "archive", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("eml" | "dat")) || crate::email::is_tnef(data) || crate::email::is_eml(data) {
+        let markdown = crate::email::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "email", markdown, page_count: None });
+    }
+
     let opened = crate::open(data.to_vec())?;
     let format = match crate::Kind::of(&opened.presentation) {
         crate::Kind::Workbook => "workbook",
