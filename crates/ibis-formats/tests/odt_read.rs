@@ -43,6 +43,7 @@ fn check_body(presentation: &Presentation) {
         Block::Paragraph(continuation),
         Block::Paragraph(numbered),
         Block::Table(table),
+        Block::Paragraph(section_end),
         Block::Paragraph(after),
     ] = flow.body.as_slice()
     else {
@@ -64,6 +65,8 @@ fn check_body(presentation: &Presentation) {
     };
     assert_eq!(header.text(), "表見出し");
     assert_eq!(cell.text(), "セル内の項目");
+    // The end of a `text:section` is a paragraph of its own (a continuous section break, as Word writes it).
+    assert_eq!(section_end.text(), "");
     assert_eq!(after.text(), "後");
 }
 

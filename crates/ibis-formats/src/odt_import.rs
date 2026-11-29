@@ -1893,23 +1893,17 @@ fn body_blocks<'a>(parent: Node<'a, 'a>, ctx: &mut Ctx<'a>, out: &mut String, st
         if name == "section" {
             if !visible_section(child) { continue; }
             let sec = attr(child, "style-name").and_then(|n| ctx.styles.get("section", n));
-            let props = sec.and_then(|s| {
-                let tw = |k: &str| s.section.get(k).and_then(|v| twips(v)).unwrap_or(0);
-                let p = SecProps { left: tw("margin-left"), right: tw("margin-right"), cols: s.section_cols.clone(), continuous: !st.list.is_empty() };
-                (p.left != 0 || p.right != 0 || p.cols.is_some()).then_some(p)
-            });
-            if let Some(p) = props {
-                let master = st.list.last().and_then(|e| e.0.clone());
-                match st.list.last_mut() {
-                    Some(last) if last.1 == out.len() => *last = (master, out.len(), None, Some(p)),
-                    _ => st.list.push((master, out.len(), None, Some(p))),
-                }
-                st.pending = false;
-                body_blocks(child, ctx, out, st);
-                st.pending = true;
-            } else {
-                body_blocks(child, ctx, out, st);
+            // Word writes a section for every `text:section`, also one without margins or columns (upstream 0.8.10, corpus 098, 143, 020).
+            let tw = |k: &str| sec.and_then(|s| s.section.get(k).and_then(|v| twips(v))).unwrap_or(0);
+            let p = SecProps { left: tw("margin-left"), right: tw("margin-right"), cols: sec.and_then(|s| s.section_cols.clone()), continuous: !st.list.is_empty() };
+            let master = st.list.last().and_then(|e| e.0.clone());
+            match st.list.last_mut() {
+                Some(last) if last.1 == out.len() => *last = (master, out.len(), None, Some(p)),
+                _ => st.list.push((master, out.len(), None, Some(p))),
             }
+            st.pending = false;
+            body_blocks(child, ctx, out, st);
+            st.pending = true;
             continue;
         }
         if matches!(name, "numbered-paragraph" | "index-body" | "table-of-content" | "alphabetical-index" | "illustration-index" | "table-index" | "user-index" | "bibliography" | "index-title") {
