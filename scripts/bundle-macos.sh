@@ -292,15 +292,34 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 if [[ -n $MAS ]]; then
+  ENTITLEMENTS_FILE="crates/ibis-office-app/macos/mas.entitlements"
+  TEMP_ENTITLEMENTS=""
   if [[ -n "${MAS_PROVISIONING_PROFILE:-}" ]]; then
     cp "$MAS_PROVISIONING_PROFILE" "$APP/Contents/embedded.provisionprofile"
+    TEMP_ENTITLEMENTS=$(mktemp "${TMPDIR:-/tmp}/mas-entitlements.XXXXXX.plist")
+    security cms -D -i "$MAS_PROVISIONING_PROFILE" | python3 -c '
+import plistlib, sys
+profile = plistlib.loads(sys.stdin.buffer.read())
+prof_ent = profile.get("Entitlements", {})
+with open(sys.argv[1], "rb") as f:
+    ent = plistlib.load(f)
+for key in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
+    if key in prof_ent:
+        ent[key] = prof_ent[key]
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(ent, f)
+' "$ENTITLEMENTS_FILE" "$TEMP_ENTITLEMENTS"
+    ENTITLEMENTS_FILE="$TEMP_ENTITLEMENTS"
   fi
   SIGN_ID="${MAS_APP_SIGN_IDENTITY:--}"
-  SIGN_OPTS=(--force --sign "$SIGN_ID" --entitlements crates/ibis-office-app/macos/mas.entitlements)
+  SIGN_OPTS=(--force --sign "$SIGN_ID" --entitlements "$ENTITLEMENTS_FILE")
   if [[ "$SIGN_ID" != "-" ]]; then
     SIGN_OPTS+=(--options runtime --timestamp)
   fi
   codesign "${SIGN_OPTS[@]}" "$APP"
+  if [[ -n "$TEMP_ENTITLEMENTS" ]]; then
+    rm -f "$TEMP_ENTITLEMENTS"
+  fi
   if [[ -n "${MAS_INSTALLER_SIGN_IDENTITY:-}" ]]; then
     PKG="target/$PROFILE/Docs-mas.pkg"
     rm -f "$PKG"
