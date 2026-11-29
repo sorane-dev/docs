@@ -215,3 +215,113 @@ export async function readGitMirrorFile(
     revision: commitId,
   };
 }
+
+function utf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export async function upsertGitMirrorFile(
+  target: GitMirrorTarget,
+  content: string,
+  commitMessage: string,
+  accessToken: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ revision: string; status: 'created' | 'updated' }> {
+  const apiBase = apiBaseForHost(target.provider, target.host);
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'content-type': 'application/json',
+    authorization: `Bearer ${accessToken}`,
+    'user-agent': 'sorane-delivery/2.0',
+  };
+
+  const existing = await readGitMirrorFile(target, accessToken, fetchImpl);
+  const contentB64 = utf8ToBase64(content);
+
+  if (target.provider === 'github') {
+    const encodedPath = target.path.split('/').map(encodeURIComponent).join('/');
+    const url = `${apiBase}/repos/${target.repository}/contents/${encodedPath}`;
+    const res = await fetchImpl(url, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        message: commitMessage,
+        content: contentB64,
+        branch: target.branch,
+        ...(existing?.revision ? { sha: existing.revision } : {}),
+      }),
+    });
+    if (!res.ok) throw new Error(`GitHub write failed: ${res.status}`);
+    const data = (await res.json()) as { content?: { sha?: string } };
+    return {
+      revision: data.content?.sha ?? existing?.revision ?? '',
+      status: existing ? 'updated' : 'created',
+    };
+  }
+
+  const projectId = encodeURIComponent(target.repository);
+  const filePath = encodeURIComponent(target.path);
+  const url = `${apiBase}/projects/${projectId}/repository/files/${filePath}`;
+  const res = await fetchImpl(url, {
+    method: existing ? 'PUT' : 'POST',
+    headers,
+    body: JSON.stringify({
+      branch: target.branch,
+      content: contentB64,
+      encoding: 'base64',
+      commit_message: commitMessage,
+    }),
+  });
+  if (!res.ok) throw new Error(`GitLab write failed: ${res.status}`);
+  const data = (await res.json()) as { file_path?: string; commit_id?: string };
+  return {
+    revision: data.commit_id ?? '',
+    status: existing ? 'updated' : 'created',
+  };
+}
+
+export async function listGitMirrorFiles(
+  targetDir: Omit<GitMirrorTarget, 'path'> & { path: string },
+  accessToken?: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<Array<{ name: string; path: string }>> {
+  const apiBase = apiBaseForHost(targetDir.provider, targetDir.host);
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'user-agent': 'sorane-delivery/2.0',
+  };
+  if (accessToken) {
+    headers.authorization = `Bearer ${accessToken}`;
+  }
+
+  const dirPath = targetDir.path.replace(/^\/+|\/+$/g, '');
+  if (targetDir.provider === 'github') {
+    const encodedDir = dirPath ? dirPath.split('/').map(encodeURIComponent).join('/') : '';
+    const url = `${apiBase}/repos/${targetDir.repository}/contents/${encodedDir}?ref=${encodeURIComponent(targetDir.branch)}`;
+    const res = await fetchImpl(url, { headers });
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error(`GitHub list failed: ${res.status}`);
+    const data = (await res.json()) as Array<{ type?: string; name?: string; path?: string }>;
+    if (!Array.isArray(data)) return [];
+    return data
+      .filter((item) => item.type === 'file' && typeof item.name === 'string' && typeof item.path === 'string')
+      .map((item) => ({ name: item.name!, path: item.path! }));
+  }
+
+  const projectId = encodeURIComponent(targetDir.repository);
+  const url = `${apiBase}/projects/${projectId}/repository/tree?path=${encodeURIComponent(dirPath)}&ref=${encodeURIComponent(targetDir.branch)}&per_page=100`;
+  const res = await fetchImpl(url, { headers });
+  if (res.status === 404) return [];
+  if (!res.ok) throw new Error(`GitLab list failed: ${res.status}`);
+  const data = (await res.json()) as Array<{ type?: string; name?: string; path?: string }>;
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((item) => item.type === 'blob' && typeof item.name === 'string' && typeof item.path === 'string')
+    .map((item) => ({ name: item.name!, path: item.path! }));
+}
+

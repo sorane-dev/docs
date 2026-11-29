@@ -13,7 +13,7 @@ export interface P256PublicJwk {
 export interface RelayEndpoint {
   priority: number;
   url: string;
-  provider: 'cloudflare' | 'firebase' | 'github-drop' | 'gitlab-drop' | 'govcloud' | 'custom';
+  provider: 'cloudflare' | 'firebase' | 'github-drop' | 'gitlab-drop' | 'googledrive-drop' | 'govcloud' | 'custom';
 }
 
 export interface ManifestEncryptionKey {

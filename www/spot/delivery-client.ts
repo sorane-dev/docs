@@ -12,6 +12,12 @@ import {
   type RelayEndpoint,
   type SealedDeliveryEnvelope,
 } from './delivery-envelope.js';
+import {
+  collectFromDropRelay,
+  isAdHocDropProvider,
+  submitToDropRelay,
+  type DropAuthOptions,
+} from './drop-transport.js';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -46,18 +52,22 @@ export async function deliverEnvelopeToRelays(
   options: {
     mode?: 'fallback' | 'fanout';
     fetchImpl?: FetchLike;
+    dropAuth?: DropAuthOptions;
   } = {},
 ): Promise<MultiRelaySubmitResult> {
   const mode = options.mode ?? 'fallback';
   const fetchImpl = options.fetchImpl ?? fetch;
   const bucket = await keyHashFromDid(manifest.subject_did);
-  const relays = [...manifest.relays]
-    .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
-    .sort((a, b) => a.priority - b.priority);
+  const relays = [...manifest.relays].sort((a, b) => a.priority - b.priority);
 
   const submitOne = async (relay: RelayEndpoint): Promise<RelayDeliveryAttempt> => {
-    const endpoint = `${normalizeRelayBase(relay.url)}/submit`;
     try {
+      if (isAdHocDropProvider(relay.provider)) {
+        await submitToDropRelay(relay, bucket, sealed, options.dropAuth, fetchImpl);
+        return { url: relay.url, provider: relay.provider, ok: true, status: 200 };
+      }
+
+      const endpoint = `${normalizeRelayBase(relay.url)}/submit`;
       const res = await fetchImpl(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -138,7 +148,7 @@ export async function collectInboxFromRelays(
   relays: RelayEndpoint[],
   rootPrivateJwk: P256Jwk,
   rootPublicJwk: P256Jwk,
-  options: { since?: number; fetchImpl?: FetchLike } = {},
+  options: { since?: number; fetchImpl?: FetchLike; dropAuth?: DropAuthOptions } = {},
 ): Promise<{
   items: CollectedInboxItem[];
   errors: Array<{ url: string; error: string }>;
@@ -147,21 +157,28 @@ export async function collectInboxFromRelays(
   const since = options.since ?? 0;
   const deduped = new Map<string, CollectedInboxItem>();
   const errors: Array<{ url: string; error: string }> = [];
+  const recipientBucket = await keyHashFromDid(didJwkFromPublicJwk(rootPublicJwk));
 
   for (const relay of relays) {
-    if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') continue;
-    const base = normalizeRelayBase(relay.url);
     try {
-      const headers = await buildChallengeHeaders(rootPrivateJwk, rootPublicJwk, base, fetchImpl);
-      const res = await fetchImpl(`${base}/inbox?since=${since}`, { headers });
-      if (!res.ok) {
-        errors.push({ url: relay.url, error: `HTTP ${res.status}` });
-        continue;
+      let receivedItems: Array<{ envelope_id: string; envelope: string; received_at: number }>;
+      if (isAdHocDropProvider(relay.provider)) {
+        receivedItems = await collectFromDropRelay(relay, recipientBucket, options.dropAuth, fetchImpl);
+      } else {
+        const base = normalizeRelayBase(relay.url);
+        const headers = await buildChallengeHeaders(rootPrivateJwk, rootPublicJwk, base, fetchImpl);
+        const res = await fetchImpl(`${base}/inbox?since=${since}`, { headers });
+        if (!res.ok) {
+          errors.push({ url: relay.url, error: `HTTP ${res.status}` });
+          continue;
+        }
+        const data = (await res.json()) as {
+          items: Array<{ envelope_id: string; envelope: string; received_at: number }>;
+        };
+        receivedItems = data.items;
       }
-      const data = (await res.json()) as {
-        items: Array<{ envelope_id: string; envelope: string; received_at: number }>;
-      };
-      for (const item of data.items) {
+
+      for (const item of receivedItems) {
         const existing = deduped.get(item.envelope_id);
         if (existing) {
           existing.sources.push(relay.url);
@@ -194,7 +211,7 @@ export async function uploadEncryptedBlobToRelays(
   const mode = options.mode ?? 'fallback';
   const fetchImpl = options.fetchImpl ?? fetch;
   const targets = [...relays]
-    .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+    .filter((r) => !isAdHocDropProvider(r.provider))
     .sort((a, b) => a.priority - b.priority);
 
   const succeeded: string[] = [];
@@ -245,7 +262,7 @@ export async function downloadEncryptedBlobFromRelays(
 ): Promise<Uint8Array> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const targets = [...relays]
-    .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+    .filter((r) => !isAdHocDropProvider(r.provider))
     .sort((a, b) => a.priority - b.priority);
 
   for (const relay of targets) {

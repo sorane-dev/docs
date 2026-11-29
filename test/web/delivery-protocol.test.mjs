@@ -755,5 +755,127 @@ test('Phase 3A: Generic OIDC RP binds Google Workspace (hd) account to key-based
   assert.equal(badSigRes.status, 401);
 });
 
+test('Ad-hoc Dead Drops (github-drop, gitlab-drop, googledrive-drop) sustain delivery when Cloudflare and Firebase are down', async () => {
+  const ghFiles = new Map();
+  const glFiles = new Map();
+  const gdFiles = new Map();
+
+  const mockDropFetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === 'cf.example' || u.hostname === 'fb.example') {
+      return new Response('Outage', { status: 503 });
+    }
+    // GitHub Contents API
+    if (u.hostname === 'api.github.com' && u.pathname.startsWith('/repos/org/inbox/contents/')) {
+      const rel = decodeURIComponent(u.pathname.replace('/repos/org/inbox/contents/', ''));
+      if ((!init?.method || init.method === 'GET') && !rel.endsWith('.sdd')) {
+        const list = Array.from(ghFiles.keys())
+          .filter((p) => p.startsWith(`${rel}/`))
+          .map((p) => ({ type: 'file', name: p.split('/').pop(), path: p }));
+        return new Response(JSON.stringify(list), { status: 200 });
+      }
+      if (!init?.method || init.method === 'GET') {
+        const content = ghFiles.get(rel);
+        if (!content) return new Response('not found', { status: 404 });
+        return new Response(JSON.stringify({ content: Buffer.from(content).toString('base64'), sha: 'sha1' }), { status: 200 });
+      }
+      if (init.method === 'PUT') {
+        const body = JSON.parse(String(init.body));
+        ghFiles.set(rel, Buffer.from(body.content, 'base64').toString('utf8'));
+        return new Response(JSON.stringify({ content: { sha: 'sha2' } }), { status: 200 });
+      }
+    }
+    // Self-hosted GitLab Repository Files & Tree API
+    if (u.hostname === 'gitlab.city.lg.jp' && u.pathname.startsWith('/api/v4/projects/')) {
+      if (u.pathname.endsWith('/repository/tree')) {
+        const list = Array.from(glFiles.keys()).map((p) => ({ type: 'blob', name: p.split('/').pop(), path: p }));
+        return new Response(JSON.stringify(list), { status: 200 });
+      }
+      const m = u.pathname.match(/\/repository\/files\/(.+)$/);
+      if (m) {
+        const rel = decodeURIComponent(m[1]);
+        if (!init?.method || init.method === 'GET') {
+          const content = glFiles.get(rel);
+          if (!content) return new Response('not found', { status: 404 });
+          return new Response(JSON.stringify({ content: Buffer.from(content).toString('base64'), commit_id: 'c1' }), { status: 200 });
+        }
+        const body = JSON.parse(String(init.body));
+        glFiles.set(rel, Buffer.from(body.content, 'base64').toString('utf8'));
+        return new Response(JSON.stringify({ file_path: rel, commit_id: 'c2' }), { status: 201 });
+      }
+    }
+    // Google Drive proxy (/api/google/drive)
+    if (u.hostname === 'docs.sorane.dev' && u.pathname === '/api/google/drive/file') {
+      if (init?.method === 'PUT') {
+        const name = u.searchParams.get('name');
+        gdFiles.set(`gd-${gdFiles.size + 1}`, { id: `gd-${gdFiles.size + 1}`, name, content: String(init.body) });
+        return new Response(JSON.stringify({ id: `gd-${gdFiles.size}`, name }), { status: 201 });
+      }
+      const id = u.searchParams.get('id');
+      const entry = gdFiles.get(id);
+      return entry ? new Response(entry.content, { status: 200 }) : new Response('not found', { status: 404 });
+    }
+    if (u.hostname === 'docs.sorane.dev' && u.pathname === '/api/google/drive/files') {
+      const files = Array.from(gdFiles.values()).map(({ id, name }) => ({ id, name }));
+      return new Response(JSON.stringify({ files }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#drop-enc');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [
+      { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
+      { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
+      { priority: 3, url: 'github://org/inbox/main/drops', provider: 'github-drop' },
+      { priority: 4, url: 'gitlab://gitlab.city.lg.jp/disaster/inbox/-/main/drops', provider: 'gitlab-drop' },
+      { priority: 5, url: 'https://docs.sorane.dev/api/google/drive?folder_id=folder_xyz', provider: 'googledrive-drop' },
+    ],
+  });
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'drop-doc-1',
+    contentType: 'text/markdown',
+    payload: { body: '災害時迂回配送テスト' },
+  });
+
+  const dropAuth = { githubToken: 'gh-tok', gitlabToken: 'gl-tok' };
+  // Fan-out: Cloudflare & Firebase fail (503), all 3 ad-hoc drops succeed
+  const res = await deliverEnvelopeToRelays(manifest, sealed, {
+    mode: 'fanout',
+    fetchImpl: mockDropFetch,
+    dropAuth,
+  });
+  assert.equal(res.failed.length, 2);
+  assert.equal(res.succeeded.length, 3);
+  assert.deepEqual(
+    res.succeeded.map((s) => s.provider),
+    ['github-drop', 'gitlab-drop', 'googledrive-drop'],
+  );
+
+  // Collect across all relays -> deduplicated to 1 envelope with 3 sources
+  const collected = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk, {
+    fetchImpl: mockDropFetch,
+    dropAuth,
+  });
+  assert.equal(collected.items.length, 1);
+  assert.equal(collected.items[0].sources.length, 3);
+  const opened = await openDeliveryEnvelope(collected.items[0].envelope, {
+    recipientPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(opened.payload.body, '災害時迂回配送テスト');
+});
+
+
 
 
