@@ -22,8 +22,10 @@ export struct OfficeListItem {
 
 export component MainWindow inherits Window {
     title: "soraneDocs Pocket";
-    width: 320px;
-    height: 170px;
+    preferred-width: 320px;
+    preferred-height: 170px;
+    min-width: 320px;
+    min-height: 170px;
     background: #0d1117;
 
     // 0 = Browser, 1 = Viewer, 2 = Markdown Editor, 3 = Sheet Editor, 4 = DOCX Editor, 5 = PPTX Editor
@@ -33,6 +35,12 @@ export component MainWindow inherits Window {
     in-out property <string> header-meta: "";
     in-out property <string> status-msg: "";
     in-out property <string> footer-hint: "[↑↓]Sel [Ent]Open [Bksp]Up [n]New [q]Quit";
+
+    // UX overlays: IME, Unsaved-change prompt, Formula snippet palette
+    in-out property <bool> ime-enabled: false;
+    in-out property <string> ime-bar: "";
+    in-out property <bool> confirm-save: false;
+    in-out property <bool> snippet-open: false;
 
     // Browser properties
     in-out property <[FileItem]> file-items: [];
@@ -54,8 +62,8 @@ export component MainWindow inherits Window {
     // Sheet Editor (mode 3) properties
     in-out property <[string]> sheet-col-headers: ["A", "B", "C", "D"];
     in-out property <[SheetRowData]> sheet-rows: [];
-    in-out property <int> active-cell-row: 0; // 0..5 relative to viewport
-    in-out property <int> active-cell-col: 0; // 0..3 relative to viewport
+    in-out property <int> active-cell-row: 0;
+    in-out property <int> active-cell-col: 0;
     in-out property <string> active-cell-addr: "A1";
     in-out property <string> cell-formula-text: "";
     in-out property <bool> cell-editing: false;
@@ -73,6 +81,8 @@ export component MainWindow inherits Window {
     callback editor-changed();
     callback cell-submit(string);
     callback item-submit(string);
+    // Returns true if key was consumed by IME / overlay
+    callback ime-key(string, bool, bool, bool, bool) -> bool;
 
     public function focus-root() {
         key-scope.focus();
@@ -99,6 +109,40 @@ export component MainWindow inherits Window {
         height: 100%;
 
         key-pressed(event) => {
+            // Unsaved-changes confirmation bar intercepts y/n/c/Esc
+            if (root.confirm-save) {
+                if (event.text == "y" || event.text == "Y") {
+                    root.key-action("confirm-yes");
+                    return accept;
+                }
+                if (event.text == "n" || event.text == "N") {
+                    root.key-action("confirm-no");
+                    return accept;
+                }
+                if (event.text == "c" || event.text == "C" || event.text == Key.Escape) {
+                    root.key-action("confirm-cancel");
+                    return accept;
+                }
+                return accept;
+            }
+
+            // Global IME toggle (Ctrl+J or Alt+Space)
+            if ((event.modifiers.control && (event.text == "j" || event.text == "J"))
+                || (event.modifiers.alt && event.text == " ")) {
+                root.key-action("toggle-ime");
+                return accept;
+            }
+
+            // Safe back alias Ctrl+[ to avoid APPLaunch 3-sec Esc hold
+            if (event.modifiers.control && event.text == "[") {
+                if (root.mode == 2) {
+                    root.key-action("exit-edit");
+                } else {
+                    root.key-action("back");
+                }
+                return accept;
+            }
+
             if (root.mode == 0) {
                 if (event.text == Key.UpArrow || event.text == "k") {
                     root.key-action("up");
@@ -288,6 +332,21 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                         }
+                        if (root.mode == 2 || root.search-open || root.cell-editing || root.item-editing) : Rectangle {
+                            width: 16px;
+                            height: 13px;
+                            y: 2.5px;
+                            border-radius: 2px;
+                            background: root.ime-enabled ? #238636 : #30363d;
+                            Text {
+                                text: root.ime-enabled ? "あ" : "A";
+                                color: #ffffff;
+                                font-size: 8.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
                         Text {
                             text: root.header-title;
                             color: #e6edf3;
@@ -295,7 +354,7 @@ export component MainWindow inherits Window {
                             font-weight: 700;
                             vertical-alignment: center;
                             overflow: elide;
-                            max-width: 185px;
+                            horizontal-stretch: 1;
                         }
                     }
 
@@ -309,9 +368,9 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Main Content Area (134px)
+            // Main Content Area (responsive)
             Rectangle {
-                height: 134px;
+                vertical-stretch: 1;
                 background: #0d1117;
                 clip: true;
 
@@ -327,7 +386,7 @@ export component MainWindow inherits Window {
                         font-size: 11px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
-                        height: 130px;
+                        vertical-stretch: 1;
                     }
 
                     for item[idx] in root.file-items : Rectangle {
@@ -373,14 +432,14 @@ export component MainWindow inherits Window {
                     spacing: 0px;
 
                     HorizontalLayout {
-                        height: root.search-open ? 114px : 134px;
+                        vertical-stretch: 1;
                         padding-left: 5px;
                         padding-right: 2px;
                         padding-top: 2px;
                         spacing: 2px;
 
                         VerticalLayout {
-                            width: 309px;
+                            horizontal-stretch: 1;
                             spacing: 0px;
 
                             for line[idx] in root.visible-lines : Rectangle {
@@ -436,6 +495,13 @@ export component MainWindow inherits Window {
                                     root.search-submit(self.text);
                                 }
                                 key-pressed(ev) => {
+                                    if (ev.modifiers.control && (ev.text == "j" || ev.text == "J")) {
+                                        root.key-action("toggle-ime");
+                                        return accept;
+                                    }
+                                    if (root.ime-enabled && root.ime-key(ev.text, ev.text == Key.Return, ev.text == Key.Backspace, ev.text == Key.Escape, ev.text == Key.Tab)) {
+                                        return accept;
+                                    }
                                     if (ev.text == Key.Escape) {
                                         root.key-action("close-search");
                                         return accept;
@@ -453,12 +519,38 @@ export component MainWindow inherits Window {
                     height: 100%;
                     visible: root.mode == 2;
                     key-pressed(ev) => {
+                        if (root.confirm-save) {
+                            if (ev.text == "y" || ev.text == "Y") {
+                                root.key-action("confirm-yes");
+                                return accept;
+                            }
+                            if (ev.text == "n" || ev.text == "N") {
+                                root.key-action("confirm-no");
+                                return accept;
+                            }
+                            if (ev.text == "c" || ev.text == "C" || ev.text == Key.Escape) {
+                                root.key-action("confirm-cancel");
+                                return accept;
+                            }
+                            return accept;
+                        }
+                        if ((ev.modifiers.control && (ev.text == "j" || ev.text == "J"))
+                            || (ev.modifiers.alt && ev.text == " ")) {
+                            root.key-action("toggle-ime");
+                            return accept;
+                        }
                         if (ev.modifiers.control && (ev.text == "s" || ev.text == "S")) {
                             root.save-editor(md-editor.text);
                             return accept;
                         }
-                        if (ev.text == Key.Escape) {
+                        if (ev.text == Key.Escape || (ev.modifiers.control && ev.text == "[")) {
+                            if (root.ime-enabled && root.ime-key(ev.text, false, false, true, false)) {
+                                return accept;
+                            }
                             root.key-action("exit-edit");
+                            return accept;
+                        }
+                        if (root.ime-enabled && root.ime-key(ev.text, ev.text == Key.Return, ev.text == Key.Backspace, false, ev.text == Key.Tab)) {
                             return accept;
                         }
                         reject
@@ -513,7 +605,29 @@ export component MainWindow inherits Window {
                                     root.cell-submit(self.text);
                                 }
                                 key-pressed(ev) => {
-                                    if (ev.text == Key.Escape) {
+                                    if (ev.modifiers.control && (ev.text == "p" || ev.text == "P")) {
+                                        root.key-action("toggle-snippet");
+                                        return accept;
+                                    }
+                                    if (root.snippet-open) {
+                                        if (ev.text == "1" || ev.text == "2" || ev.text == "3" || ev.text == "4" || ev.text == "5" || ev.text == "6") {
+                                            root.key-action("snippet-" + ev.text);
+                                            return accept;
+                                        }
+                                        if (ev.text == Key.Escape) {
+                                            root.key-action("toggle-snippet");
+                                            return accept;
+                                        }
+                                    }
+                                    if ((ev.modifiers.control && (ev.text == "j" || ev.text == "J"))
+                                        || (ev.modifiers.alt && ev.text == " ")) {
+                                        root.key-action("toggle-ime");
+                                        return accept;
+                                    }
+                                    if (root.ime-enabled && root.ime-key(ev.text, ev.text == Key.Return, ev.text == Key.Backspace, ev.text == Key.Escape, ev.text == Key.Tab)) {
+                                        return accept;
+                                    }
+                                    if (ev.text == Key.Escape || (ev.modifiers.control && ev.text == "[")) {
                                         root.key-action("cancel-cell-edit");
                                         return accept;
                                     }
@@ -534,7 +648,7 @@ export component MainWindow inherits Window {
                                 background: #21262d;
                             }
                             for ch[cidx] in root.sheet-col-headers : Rectangle {
-                                width: 72.5px;
+                                horizontal-stretch: 1;
                                 background: cidx == root.active-cell-col ? #1f3a52 : #21262d;
                                 Text {
                                     text: ch;
@@ -548,7 +662,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    // 6 visible grid rows (6 * 16px = 96px)
+                    // 6 visible grid rows
                     for row[ridx] in root.sheet-rows : Rectangle {
                         height: 16px;
                         HorizontalLayout {
@@ -565,13 +679,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 72.5px;
+                                horizontal-stretch: 1;
                                 background: (ridx == root.active-cell-row && root.active-cell-col == 0) ? #1f3a52 : #0d1117;
                                 border-width: (ridx == root.active-cell-row && root.active-cell-col == 0) ? 1px : 0px;
                                 border-color: #38bdf8;
                                 Text {
                                     x: 2px;
-                                    width: 68px;
+                                    width: parent.width - 4px;
                                     text: row.c0;
                                     color: #e6edf3;
                                     font-size: 9.5px;
@@ -580,13 +694,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 72.5px;
+                                horizontal-stretch: 1;
                                 background: (ridx == root.active-cell-row && root.active-cell-col == 1) ? #1f3a52 : #0d1117;
                                 border-width: (ridx == root.active-cell-row && root.active-cell-col == 1) ? 1px : 0px;
                                 border-color: #38bdf8;
                                 Text {
                                     x: 2px;
-                                    width: 68px;
+                                    width: parent.width - 4px;
                                     text: row.c1;
                                     color: #e6edf3;
                                     font-size: 9.5px;
@@ -595,13 +709,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 72.5px;
+                                horizontal-stretch: 1;
                                 background: (ridx == root.active-cell-row && root.active-cell-col == 2) ? #1f3a52 : #0d1117;
                                 border-width: (ridx == root.active-cell-row && root.active-cell-col == 2) ? 1px : 0px;
                                 border-color: #38bdf8;
                                 Text {
                                     x: 2px;
-                                    width: 68px;
+                                    width: parent.width - 4px;
                                     text: row.c2;
                                     color: #e6edf3;
                                     font-size: 9.5px;
@@ -610,13 +724,13 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Rectangle {
-                                width: 72.5px;
+                                horizontal-stretch: 1;
                                 background: (ridx == root.active-cell-row && root.active-cell-col == 3) ? #1f3a52 : #0d1117;
                                 border-width: (ridx == root.active-cell-row && root.active-cell-col == 3) ? 1px : 0px;
                                 border-color: #38bdf8;
                                 Text {
                                     x: 2px;
-                                    width: 68px;
+                                    width: parent.width - 4px;
                                     text: row.c3;
                                     color: #e6edf3;
                                     font-size: 9.5px;
@@ -634,7 +748,7 @@ export component MainWindow inherits Window {
                     spacing: 0px;
 
                     VerticalLayout {
-                        height: root.item-editing ? 104px : 134px;
+                        vertical-stretch: 1;
                         padding: 2px;
                         spacing: 1px;
 
@@ -697,7 +811,15 @@ export component MainWindow inherits Window {
                                     root.item-submit(self.text);
                                 }
                                 key-pressed(ev) => {
-                                    if (ev.text == Key.Escape) {
+                                    if ((ev.modifiers.control && (ev.text == "j" || ev.text == "J"))
+                                        || (ev.modifiers.alt && ev.text == " ")) {
+                                        root.key-action("toggle-ime");
+                                        return accept;
+                                    }
+                                    if (root.ime-enabled && root.ime-key(ev.text, ev.text == Key.Return, ev.text == Key.Backspace, ev.text == Key.Escape, ev.text == Key.Tab)) {
+                                        return accept;
+                                    }
+                                    if (ev.text == Key.Escape || (ev.modifiers.control && ev.text == "[")) {
                                         root.key-action("cancel-item-edit");
                                         return accept;
                                     }
@@ -709,16 +831,19 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Footer bar (18px)
+            // Footer bar (18px): Confirm Save > IME Candidate Bar > Snippet Palette > Default Hint
             Rectangle {
                 height: 18px;
-                background: #161b22;
+                background: root.confirm-save ? #5a1e1e : (root.ime-bar != "" ? #132a1e : (root.snippet-open ? #1c2d41 : #161b22));
                 Text {
                     x: 4px;
-                    width: 312px;
+                    width: parent.width - 8px;
                     height: 100%;
-                    text: root.footer-hint;
-                    color: #8b949e;
+                    text: root.confirm-save ? "Save changes? [y]Yes [n]No [c]Cancel"
+                        : (root.ime-bar != "" ? root.ime-bar
+                        : (root.snippet-open ? "Snippets: [1]=SUM( [2]=AVG( [3]=IF( [4]: [5]( [6])"
+                        : root.footer-hint));
+                    color: root.confirm-save ? #ffb4a2 : (root.ime-bar != "" ? #7ee787 : (root.snippet-open ? #79c0ff : #8b949e));
                     font-size: 9px;
                     vertical-alignment: center;
                     overflow: elide;

@@ -60,6 +60,7 @@ Version: ${VERSION}
 Section: editors
 Priority: optional
 Architecture: arm64
+Recommends: fonts-noto-cjk | fonts-ipafont-gothic | fonts-takao-gothic
 Maintainer: sorane-dev <2642715+masanork@users.noreply.github.com>
 Description: Lightweight 320x170 document viewer and Markdown editor for Cardputer Zero
  Powered by soraneDocs / ibisOffice pure-Rust document crates and Slint software renderer.

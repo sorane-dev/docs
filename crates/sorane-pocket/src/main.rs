@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! soraneDocs Pocket — Lightweight 320x170 Slint UI subset for M5Stack Cardputer Zero.
 
+mod autosave;
 mod doc;
+mod ime;
 mod office;
 
 use std::cell::RefCell;
@@ -14,6 +16,7 @@ use doc::{
     DEFAULT_WRAP_COLS, DirEntryItem, LoadedDocument, SearchHit, list_directory, load_document,
     search_sections,
 };
+use ime::{ImeAction, MicroIme};
 use office::{DocxParaItem, OfficeKind, OfficeSession, PptxEditItem, SheetCell, col_name};
 
 slint::include_modules!();
@@ -53,6 +56,11 @@ struct AppState {
 
     editor_dirty: bool,
     status_msg: String,
+
+    // UX helpers: Micro-IME, Unsaved confirmation, Formula snippets
+    ime: MicroIme,
+    confirm_save: bool,
+    snippet_open: bool,
 
     // Office editing session (XLSX / DOCX / PPTX)
     office: Option<OfficeSession>,
@@ -105,6 +113,9 @@ impl AppState {
             hit_idx: 0,
             editor_dirty: false,
             status_msg: String::new(),
+            ime: MicroIme::new(),
+            confirm_save: false,
+            snippet_open: false,
             office: None,
             sheets: Vec::new(),
             sheet_idx: 0,
@@ -154,15 +165,30 @@ impl AppState {
         }
 
         match load_document(path, DEFAULT_WRAP_COLS) {
-            Ok(doc) => {
+            Ok(mut doc) => {
                 self.office = None;
+                if doc.format.is_directly_editable() {
+                    if let Some(recovered) = autosave::read_backup(&doc.path) {
+                        if recovered != doc.raw_text {
+                            doc.raw_text = recovered;
+                            doc.sections = doc::paginate_markdown(&doc.raw_text, DEFAULT_WRAP_COLS, "Sec");
+                            self.editor_dirty = true;
+                            self.status_msg = "Recovered!".to_string();
+                        } else {
+                            self.status_msg.clear();
+                        }
+                    } else {
+                        self.status_msg.clear();
+                    }
+                } else {
+                    self.status_msg.clear();
+                }
                 self.doc = Some(doc);
                 self.section_idx = 0;
                 self.scroll_line = 0;
                 self.search_open = false;
                 self.search_hits.clear();
                 self.hit_idx = 0;
-                self.status_msg.clear();
                 self.mode = AppMode::Viewer;
             }
             Err(err) => {
@@ -185,6 +211,7 @@ impl AppState {
                         self.cursor_row = 0;
                         self.cursor_col = 0;
                         self.cell_editing = false;
+                        self.snippet_open = false;
                         if let Some(off) = &mut self.office {
                             self.sheets = off.sheet_names().unwrap_or_default();
                         }
@@ -318,9 +345,23 @@ impl AppState {
         }
     }
 
+    fn has_unsaved_changes(&self) -> bool {
+        match self.mode {
+            AppMode::Editor => self.editor_dirty,
+            AppMode::SheetEditor | AppMode::DocxEditor | AppMode::PptxEditor => {
+                self.office.as_ref().is_some_and(|o| o.dirty)
+            }
+            _ => false,
+        }
+    }
+
     fn sync_ui(&self, ui: &MainWindow) {
         ui.set_mode(self.mode as i32);
         ui.set_status_msg(self.status_msg.as_str().into());
+        ui.set_ime_enabled(self.ime.enabled);
+        ui.set_ime_bar(self.ime.footer_bar().unwrap_or_default().into());
+        ui.set_confirm_save(self.confirm_save);
+        ui.set_snippet_open(self.snippet_open);
 
         match self.mode {
             AppMode::Browser => {
@@ -427,7 +468,7 @@ impl AppState {
                     ui.set_header_title(title.into());
                     let chars = ui.get_editor_text().chars().count();
                     ui.set_header_meta(format!("{chars} ch").into());
-                    ui.set_footer_hint("[Ctrl+S]Save [Esc]Viewer".into());
+                    ui.set_footer_hint("[Ctrl+S]Save [Ctrl+J]IME [Esc]Back".into());
                 }
             }
             AppMode::SheetEditor => {
@@ -440,8 +481,14 @@ impl AppState {
                     };
                     ui.set_header_title(title.into());
                     let sheet_name = self.sheets.get(self.sheet_idx).map(String::as_str).unwrap_or("");
-                    ui.set_header_meta(format!("{sheet_name} ({}/{})", self.sheet_idx + 1, self.sheets.len().max(1)).into());
-                    ui.set_footer_hint("[↑↓←→]Mov [Ent]Edit [[]Sht [u]Undo [s]Sav [Esc]Bk".into());
+                    ui.set_header_meta(
+                        format!("{sheet_name} ({}/{})", self.sheet_idx + 1, self.sheets.len().max(1)).into(),
+                    );
+                    if self.cell_editing {
+                        ui.set_footer_hint("[Ent]OK [Ctrl+P]Func [Ctrl+J]IME [Esc]Cancel".into());
+                    } else {
+                        ui.set_footer_hint("[↑↓←→]Mov [Ent]Edit [[]Sht [u]Undo [s]Sav [q]Bk".into());
+                    }
 
                     let col_headers: Vec<slint::SharedString> = (0..SHEET_COLS)
                         .map(|c| col_name(self.sheet_col_off + c).into())
@@ -470,7 +517,9 @@ impl AppState {
                     ui.set_sheet_rows(ModelRc::new(VecModel::from(rows)));
                     ui.set_active_cell_row(self.cursor_row.saturating_sub(self.sheet_row_off) as i32);
                     ui.set_active_cell_col(self.cursor_col.saturating_sub(self.sheet_col_off) as i32);
-                    ui.set_active_cell_addr(format!("{}{}", col_name(self.cursor_col), self.cursor_row + 1).into());
+                    ui.set_active_cell_addr(
+                        format!("{}{}", col_name(self.cursor_col), self.cursor_row + 1).into(),
+                    );
                     if !self.cell_editing {
                         ui.set_cell_formula_text(self.active_cell_formula().into());
                     }
@@ -486,8 +535,14 @@ impl AppState {
                         off.file_name.clone()
                     };
                     ui.set_header_title(title.into());
-                    ui.set_header_meta(format!("P {}/{}", self.office_selected + 1, self.docx_paras.len().max(1)).into());
-                    ui.set_footer_hint("[↑↓]Sel [Ent]Edit [n]NewPara [u]Undo [s]Sav [Esc]Bk".into());
+                    ui.set_header_meta(
+                        format!("P {}/{}", self.office_selected + 1, self.docx_paras.len().max(1)).into(),
+                    );
+                    if self.item_editing {
+                        ui.set_footer_hint("[Ent]Apply [Ctrl+J]IME [Esc]Cancel".into());
+                    } else {
+                        ui.set_footer_hint("[↑↓]Sel [Ent]Edit [n]New [u]Undo [s]Sav [q]Bk".into());
+                    }
 
                     let cap = self.office_visible_rows();
                     let items: Vec<OfficeListItem> = self
@@ -501,7 +556,11 @@ impl AppState {
                             } else {
                                 p.style.chars().take(5).collect::<String>().into()
                             },
-                            text: if p.text.is_empty() { "(empty)".into() } else { p.text.as_str().into() },
+                            text: if p.text.is_empty() {
+                                "(empty)".into()
+                            } else {
+                                p.text.as_str().into()
+                            },
                         })
                         .collect();
                     ui.set_office_items(ModelRc::new(VecModel::from(items)));
@@ -520,7 +579,11 @@ impl AppState {
                     };
                     ui.set_header_title(title.into());
                     ui.set_header_meta(format!("Sld {}/{}", self.pptx_slide, self.pptx_slide_count).into());
-                    ui.set_footer_hint("[←→]Sld [↑↓]Itm [Ent]Edit [a]Add [s]Sav [Esc]Bk".into());
+                    if self.item_editing {
+                        ui.set_footer_hint("[Ent]Apply [Ctrl+J]IME [Esc]Cancel".into());
+                    } else {
+                        ui.set_footer_hint("[←→]Sld [↑↓]Itm [Ent]Edit [a]Add [s]Sav [q]Bk".into());
+                    }
 
                     let cap = self.office_visible_rows();
                     let items: Vec<OfficeListItem> = self
@@ -530,7 +593,11 @@ impl AppState {
                         .take(cap)
                         .map(|it| OfficeListItem {
                             badge: it.label.chars().take(5).collect::<String>().into(),
-                            text: if it.text.is_empty() { "(empty)".into() } else { it.text.as_str().into() },
+                            text: if it.text.is_empty() {
+                                "(empty)".into()
+                            } else {
+                                it.text.as_str().into()
+                            },
                         })
                         .collect();
                     ui.set_office_items(ModelRc::new(VecModel::from(items)));
@@ -540,6 +607,26 @@ impl AppState {
                 }
             }
         }
+    }
+}
+
+fn append_to_active_input(s: &AppState, ui: &MainWindow, text: &str) {
+    if s.search_open {
+        let mut cur = ui.get_search_query().to_string();
+        cur.push_str(text);
+        ui.set_search_query(cur.into());
+    } else if s.mode == AppMode::Editor {
+        let mut cur = ui.get_editor_text().to_string();
+        cur.push_str(text);
+        ui.set_editor_text(cur.into());
+    } else if s.mode == AppMode::SheetEditor && s.cell_editing {
+        let mut cur = ui.get_cell_formula_text().to_string();
+        cur.push_str(text);
+        ui.set_cell_formula_text(cur.into());
+    } else if (s.mode == AppMode::DocxEditor || s.mode == AppMode::PptxEditor) && s.item_editing {
+        let mut cur = ui.get_item_edit_text().to_string();
+        cur.push_str(text);
+        ui.set_item_edit_text(cur.into());
     }
 }
 
@@ -564,12 +651,111 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ui_weak = ui.as_weak();
     let st = Rc::clone(&state);
+    ui.on_ime_key(move |key_text, is_enter, is_backspace, is_escape, is_tab| {
+        let Some(ui) = ui_weak.upgrade() else { return false };
+        let mut s = st.borrow_mut();
+        match s.ime.handle_key(key_text.as_str(), is_enter, is_backspace, is_escape, is_tab) {
+            ImeAction::PassThrough => false,
+            ImeAction::Consumed => {
+                s.sync_ui(&ui);
+                true
+            }
+            ImeAction::Commit(committed) => {
+                append_to_active_input(&s, &ui, &committed);
+                if s.mode == AppMode::Editor {
+                    s.editor_dirty = true;
+                    if let Some(doc) = &s.doc {
+                        let txt = ui.get_editor_text().to_string();
+                        let _ = autosave::write_text_backup(&doc.path, &txt);
+                    }
+                }
+                s.sync_ui(&ui);
+                true
+            }
+        }
+    });
+
+    let ui_weak = ui.as_weak();
+    let st = Rc::clone(&state);
     ui.on_key_action(move |action| {
         let Some(ui) = ui_weak.upgrade() else { return };
         let mut s = st.borrow_mut();
         s.status_msg.clear();
 
         match action.as_str() {
+            "toggle-ime" => {
+                let on = s.ime.toggle();
+                s.status_msg = if on { "IME: あ".to_string() } else { "IME: A".to_string() };
+            }
+            "toggle-snippet" => {
+                s.snippet_open = !s.snippet_open;
+            }
+            "snippet-1" | "snippet-2" | "snippet-3" | "snippet-4" | "snippet-5" | "snippet-6" => {
+                let snip = match action.as_str() {
+                    "snippet-1" => "=SUM(",
+                    "snippet-2" => "=AVERAGE(",
+                    "snippet-3" => "=IF(",
+                    "snippet-4" => ":",
+                    "snippet-5" => "(",
+                    "snippet-6" => ")",
+                    _ => "",
+                };
+                append_to_active_input(&s, &ui, snip);
+                s.snippet_open = false;
+            }
+            "confirm-yes" => {
+                s.confirm_save = false;
+                if s.mode == AppMode::Editor {
+                    let text_str = ui.get_editor_text().to_string();
+                    if let Some(path) = s.doc.as_ref().map(|d| d.path.clone()) {
+                        if std::fs::write(&path, &text_str).is_ok() {
+                            autosave::clear_backup(&path);
+                            s.editor_dirty = false;
+                            if let Ok(reloaded) = load_document(&path, DEFAULT_WRAP_COLS) {
+                                s.doc = Some(reloaded);
+                            }
+                        }
+                    }
+                    s.mode = AppMode::Viewer;
+                    s.sync_ui(&ui);
+                    ui.invoke_focus_root();
+                    return;
+                } else if let Some(off) = &mut s.office {
+                    if let Err(err) = off.save() {
+                        s.status_msg = err;
+                        s.sync_ui(&ui);
+                        return;
+                    }
+                    s.office = None;
+                    s.mode = AppMode::Browser;
+                    s.refresh_dir();
+                }
+            }
+            "confirm-no" => {
+                s.confirm_save = false;
+                if s.mode == AppMode::Editor {
+                    if let Some(path) = s.doc.as_ref().map(|d| d.path.clone()) {
+                        autosave::clear_backup(&path);
+                    }
+                    s.editor_dirty = false;
+                    s.mode = AppMode::Viewer;
+                    s.sync_ui(&ui);
+                    ui.invoke_focus_root();
+                    return;
+                } else {
+                    s.office = None;
+                    s.mode = AppMode::Browser;
+                    s.refresh_dir();
+                }
+            }
+            "confirm-cancel" => {
+                s.confirm_save = false;
+                if s.mode == AppMode::Editor {
+                    s.sync_ui(&ui);
+                    ui.invoke_focus_editor();
+                    return;
+                }
+            }
             "up" => {
                 if s.selected > 0 {
                     s.selected -= 1;
@@ -662,6 +848,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             "close-search" => {
                 s.search_open = false;
+                s.ime.clear();
                 s.sync_ui(&ui);
                 ui.invoke_focus_root();
                 return;
@@ -681,7 +868,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         .extension()
                         .and_then(|e| e.to_str())
                         .map(str::to_ascii_lowercase);
-                    if matches!(ext.as_deref(), Some("docx" | "docm" | "pptx" | "pptm" | "ppsx" | "xlsx" | "xlsm" | "xlsb")) {
+                    if matches!(
+                        ext.as_deref(),
+                        Some("docx" | "docm" | "pptx" | "pptm" | "ppsx" | "xlsx" | "xlsm" | "xlsb")
+                    ) {
                         if s.open_office_session(&doc.path) {
                             s.sync_ui(&ui);
                             ui.invoke_focus_root();
@@ -704,7 +894,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(cur) = &s.doc {
                         ui.set_editor_text(cur.raw_text.as_str().into());
                     }
-                    s.editor_dirty = false;
                     s.mode = AppMode::Editor;
                     s.sync_ui(&ui);
                     ui.invoke_focus_editor();
@@ -712,12 +901,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             "exit-edit" => {
+                s.ime.clear();
+                if s.has_unsaved_changes() {
+                    s.confirm_save = true;
+                    s.sync_ui(&ui);
+                    ui.invoke_focus_root();
+                    return;
+                }
                 s.mode = AppMode::Viewer;
                 s.sync_ui(&ui);
                 ui.invoke_focus_root();
                 return;
             }
             "back" => {
+                s.ime.clear();
+                if s.has_unsaved_changes() {
+                    s.confirm_save = true;
+                    s.sync_ui(&ui);
+                    return;
+                }
                 s.office = None;
                 s.mode = AppMode::Browser;
                 s.refresh_dir();
@@ -777,6 +979,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             "cell-edit" => {
                 s.cell_editing = true;
+                s.snippet_open = false;
                 ui.set_cell_formula_text(s.active_cell_formula().into());
                 s.sync_ui(&ui);
                 ui.invoke_focus_cell_input();
@@ -784,6 +987,8 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             "cancel-cell-edit" => {
                 s.cell_editing = false;
+                s.snippet_open = false;
+                s.ime.clear();
                 s.sync_ui(&ui);
                 ui.invoke_focus_root();
                 return;
@@ -839,6 +1044,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             "cancel-item-edit" => {
                 s.item_editing = false;
+                s.ime.clear();
                 s.sync_ui(&ui);
                 ui.invoke_focus_root();
                 return;
@@ -909,6 +1115,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut s = st.borrow_mut();
         s.search_query = query.to_string();
         s.search_open = false;
+        s.ime.clear();
         if let Some(doc) = &s.doc {
             s.search_hits = search_sections(&doc.sections, &s.search_query);
             s.hit_idx = 0;
@@ -934,6 +1141,7 @@ fn main() -> Result<(), slint::PlatformError> {
         if let Some(path) = path_opt {
             match std::fs::write(&path, &text_str) {
                 Ok(()) => {
+                    autosave::clear_backup(&path);
                     s.editor_dirty = false;
                     s.status_msg = "Saved!".to_string();
                     if let Ok(reloaded) = load_document(&path, DEFAULT_WRAP_COLS) {
@@ -954,6 +1162,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(ui) = ui_weak.upgrade() else { return };
         let mut s = st.borrow_mut();
         s.editor_dirty = true;
+        if let Some(doc) = &s.doc {
+            let txt = ui.get_editor_text().to_string();
+            let _ = autosave::write_text_backup(&doc.path, &txt);
+        }
         s.sync_ui(&ui);
     });
 
@@ -963,6 +1175,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(ui) = ui_weak.upgrade() else { return };
         let mut s = st.borrow_mut();
         s.cell_editing = false;
+        s.snippet_open = false;
+        s.ime.clear();
         let sheet_opt = s.sheets.get(s.sheet_idx).cloned();
         let row = s.cursor_row;
         let col = s.cursor_col;
@@ -986,6 +1200,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let Some(ui) = ui_weak.upgrade() else { return };
         let mut s = st.borrow_mut();
         s.item_editing = false;
+        s.ime.clear();
         let mode = s.mode;
         let sel = s.office_selected;
         let slide = s.pptx_slide;

@@ -69,3 +69,12 @@ crates/sorane-pocket/packaging/cardputer-zero/build-cardputer-zero.sh
 # Or with direct DRM/KMS backend enabled:
 crates/sorane-pocket/packaging/cardputer-zero/build-cardputer-zero.sh --linuxkms
 ```
+
+## Cardputer Zero UX Features
+
+- **Built-in Micro-IME (`Ctrl+J` / `Alt+Space`)**: Romaji-to-Kana/Kanji input engine using the 18px footer as an inline candidate bar (`Space`/`Tab` to convert, `1`–`4` or `Enter` to commit). Works everywhere (including `linuxkms` without Fcitx5) and auto-loads `/usr/share/skk/SKK-JISYO.*` or `~/.config/sorane-pocket/SKK-JISYO*` if present.
+- **Unsaved Confirmation & Autosave**: Exiting with unsaved changes prompts `Save changes? [y]Yes [n]No [c]Cancel`. Markdown edits are continuously backed up to `$XDG_STATE_HOME/sorane-pocket/autosave/` and automatically recovered on reopen.
+- **Formula Snippet Palette (`Ctrl+P` in cell edit)**: Quick-insert `=SUM(`, `=AVERAGE(`, `=IF(`, `:`, `(`, `)` with `1`–`6` on the 46-key keyboard.
+- **Safe Back Shortcut (`Ctrl+[`)**: Avoids triggering APPLaunch's 3-second `Esc` long-press force-quit gesture.
+- **HDMI Responsive Layout**: Scales cleanly from 320×170 up to 1080p external displays.
+
