@@ -13,7 +13,6 @@ import {
   buildShareableFormUrl,
   decodeCompressedManifestParam,
   decodeManifestParam,
-  generateReadToken,
 } from '../../www/spot/tenant-setup.js';
 import { createMemoryRelayStore, dispatchSpotRelay } from '../../worker/spot-relay.js';
 
@@ -168,52 +167,29 @@ test('QR encoder generates valid matrix finder patterns and SVG for Spot envelop
   assert.ok(svg.startsWith('<svg ') && svg.includes('</svg>'));
 });
 
-test('Name registration is retired; legacy tenants keep their read token until the sunset', async () => {
+test('Name registration is retired and per-tenant bearer tokens are not accepted', async () => {
   const store = createMemoryRelayStore();
-  const { readToken, readTokenHash } = await generateReadToken();
-
   const reg = await dispatchSpotRelay(
     new Request('https://spot.sorane.dev/api/relay/v1/tenants', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tenant_id: 'chiyoda-2026', read_token_hash: readTokenHash }),
+      body: JSON.stringify({ tenant_id: 'chiyoda-2026', read_token_hash: 'a'.repeat(64) }),
     }),
     {},
     store,
   );
   assert.equal(reg?.status, 410);
 
-  // A tenant registered before signature auth (seeded directly in storage).
-  await store.registerTenant('chiyoda-2026', readTokenHash, Date.now());
   const inbox = (headers = {}, env = {}) => dispatchSpotRelay(
     new Request('https://spot.sorane.dev/api/relay/v1/inbox?tenant_id=chiyoda-2026', { headers }),
     env,
     store,
   );
-
   assert.equal((await inbox())?.status, 401);
-  assert.equal((await inbox({ authorization: 'Bearer wrong-token' }))?.status, 401);
-  assert.equal((await inbox({ authorization: `Bearer ${readToken}` }))?.status, 200);
-  assert.equal(
-    (await inbox({ authorization: `Bearer ${readToken}` }, { SPOT_RELAY_LEGACY_TOKEN_SUNSET: '2999-01-01T00:00:00Z' }))?.status,
-    200,
-  );
-  assert.equal(
-    (await inbox({ authorization: `Bearer ${readToken}` }, { SPOT_RELAY_LEGACY_TOKEN_SUNSET: '2020-01-01T00:00:00Z' }))?.status,
-    401,
-  );
-  assert.equal(
-    (await inbox({ authorization: `Bearer ${readToken}` }, { SPOT_RELAY_LEGACY_TOKEN_SUNSET: 'not-a-date' }))?.status,
-    401,
-  );
-  // The operator override keeps working after the sunset.
-  assert.equal(
-    (await inbox(
-      { authorization: 'Bearer admin' },
-      { SPOT_RELAY_READ_TOKEN: 'admin', SPOT_RELAY_LEGACY_TOKEN_SUNSET: '2020-01-01T00:00:00Z' },
-    ))?.status,
-    200,
-  );
+  // Any bearer other than the operator override is rejected, configured or not.
+  assert.equal((await inbox({ authorization: 'Bearer some-tenant-token' }))?.status, 401);
+  assert.equal((await inbox({ authorization: 'Bearer some-tenant-token' }, { SPOT_RELAY_READ_TOKEN: 'admin' }))?.status, 401);
+  assert.equal((await inbox({ authorization: 'Bearer admin' }, { SPOT_RELAY_READ_TOKEN: 'admin' }))?.status, 200);
 
   const shareUrl = buildShareableFormUrl('https://spot.sorane.dev', '/', {
     schema: 'sorane.spot.form.v1',

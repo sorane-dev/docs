@@ -49,7 +49,8 @@
 ```json
 {
   "schema": "sorane.spot.form.v1",
-  "tenant_id": "demo-city",
+  "tenant_id": "k1.<base64url(SHA-256(...))>",
+  "tenant_label": "千代田区",
   "form_id": "evac-checkin",
   "version": "1.1.0",
   "title": "避難所受付票（個人単位・PoC）",
@@ -58,7 +59,7 @@
   "recipient_key": {
     "kty": "EC",
     "crv": "P-256",
-    "kid": "demo-city-2026-01",
+    "kid": "k1.Xy3abc-evac-checkin-2026-11-29",
     "x": "...",
     "y": "..."
   },
@@ -129,10 +130,13 @@ Worker 側はテナント別 Durable Object（`SpotTenantRelay` / SQLite スト�
 - **運用者トークン**: `SPOT_RELAY_READ_TOKEN`（Worker secret）は全テナント共通の管理用オーバーライドとしてだけ残す。未設定でも未認証の閲覧は許可しない。
 
 #### 移行（既存テナント）
-- `k1.` 形式でない既存テナントのうち、旧 `POST /tenants` で閲覧トークンを登録済みのものは、そのトークンで引き続き閲覧できる。`SPOT_RELAY_LEGACY_TOKEN_SUNSET`（ISO-8601 日時）を設定すると、その時刻以降は旧トークンを拒否する（不正な値は拒否側に倒す）。未設定のあいだは移行期間として受け付ける。
-- 未登録の旧テナント（`demo-city` など）は運用者トークンでしか読めない。
-- 旧テナントの利用者は「新規テナント発行」で署名鍵ベースのテナントを作り直し、新しいフォーム URL を配布する。テナント ID が変わると封筒の AAD（`tenant_id` を含む）も変わるため、旧テナント宛ての封筒は旧 ID のまま旧トークンか運用者トークンで回収する。
-- 新しい名前ベースのテナント登録は受け付けない（`410`）。`k1.` 形式のテナントには旧トークンを使えない。
+- 名前ベースのテナントと、テナントごとの閲覧トークン（旧 `POST /tenants` で登録したもの）は**廃止**した。実運用のテナントがなかったため、移行期間は設けていない。Inbox を読めるのは、テナントの署名と運用者トークンだけ。
+- 旧 `POST /tenants` は `410 tenant_registration_retired` を返す。Durable Object の旧 `tenant_meta` テーブルは参照しない（残っていても無害）。
+- 名前ベースの旧 ID（`demo-city` など）宛ての封筒は、運用者トークンでのみ回収できる。
+
+#### デモ（`sample-manifest.json`）
+- サンプルマニフェストは `recipient_key` を持たない。この場合アプリはデモモードで動き、端末内でデモ用の署名鍵（`sorane.spot.poc.demo-signing-key.v1`）と ECDH 鍵を生成する。`tenant_id` は署名鍵から導出した `k1.` ID に実行時に置き換わる（JSON 上の `k1.local-demo` はプレースホルダー）。
+- 同じ端末で「提出」と「Inbox 取得・復号」を試せる。鍵はリポジトリにコミットしない。
 
 #### PQC への道筋
 - `x-spot-alg` とアルゴリズム登録表（`SPOT_SIGNATURE_ALGORITHMS`）で暗号方式を差し替えられる。ML-DSA（FIPS 204）が WebCrypto（または Wasm 実装）で使えるようになったら、`ML-DSA-65` を登録するだけでワイヤ形式は変わらない。

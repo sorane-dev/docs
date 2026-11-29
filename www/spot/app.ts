@@ -63,6 +63,27 @@ const STORE_QUEUE = 'envelopes';
 const KEY_STORAGE = 'sorane.spot.poc.demo-keys.v1';
 const signingKeyStorage = (tenantId: string) => `sorane.spot.signing-key.${tenantId}`;
 
+const DEMO_SIGNING_KEY_STORAGE = 'sorane.spot.poc.demo-signing-key.v1';
+
+async function ensureDemoSigningKey(): Promise<SpotSigningKey> {
+  const saved = localStorage.getItem(DEMO_SIGNING_KEY_STORAGE);
+  let key: SpotSigningKey | null = null;
+  if (saved) {
+    try {
+      key = JSON.parse(saved) as SpotSigningKey;
+    } catch {
+      key = null;
+    }
+  }
+  if (!key) {
+    key = await generateSpotSigningKey();
+    localStorage.setItem(DEMO_SIGNING_KEY_STORAGE, JSON.stringify(key));
+  }
+  // Make the inbox fetch find it like any other tenant signing key.
+  localStorage.setItem(signingKeyStorage(await spotTenantIdForKey(key)), JSON.stringify(key));
+  return key;
+}
+
 function loadSigningKey(tenantId: string): SpotSigningKey | null {
   const saved = localStorage.getItem(signingKeyStorage(tenantId));
   if (!saved) return null;
@@ -154,7 +175,14 @@ async function main(): Promise<void> {
   window.addEventListener('offline', updateOnline);
 
   const manifest = await loadManifest();
-  let demoKeys = await ensureDemoKeys(`${manifest.tenant_id}-2026-01`);
+  if (!manifest.recipient_key) {
+    // Demo mode (e.g. sample-manifest.json): no real tenant is configured, so
+    // this browser acts as its own tenant. A local demo signing key decides the
+    // k1. tenant ID, and the local demo ECDH key encrypts/decrypts envelopes.
+    manifest.tenant_id = await spotTenantIdForKey(await ensureDemoSigningKey());
+    manifest.tenant_label ??= 'デモ（この端末専用）';
+  }
+  let demoKeys = await ensureDemoKeys(`${manifest.tenant_id.slice(0, 11)}-demo`);
   const recipientPub = manifest.recipient_key ?? demoKeys.publicJwk;
 
   document.getElementById('form-title')!.textContent = manifest.title;
@@ -307,8 +335,6 @@ async function main(): Promise<void> {
   };
 
   const inboxTokenInput = document.getElementById('inbox-token') as HTMLInputElement;
-  const savedReadToken = localStorage.getItem(`sorane.spot.read-token.${manifest.tenant_id}`);
-  if (savedReadToken) inboxTokenInput.value = savedReadToken;
 
   document.getElementById('receiver-bundle-file')!.addEventListener('change', async (event) => {
     const file = (event.target as HTMLInputElement).files?.[0];
@@ -325,10 +351,6 @@ async function main(): Promise<void> {
           localStorage.setItem(signingKeyStorage(derived), JSON.stringify(bundle.signing_key));
         }
       }
-      if (bundle.read_token) {
-        inboxTokenInput.value = bundle.read_token;
-        localStorage.setItem(`sorane.spot.read-token.${bundle.tenant_id || manifest.tenant_id}`, bundle.read_token);
-      }
     } catch {
       // Ignore invalid JSON file.
     }
@@ -343,14 +365,14 @@ async function main(): Promise<void> {
       // Sign the exact URL being fetched (path + query) with the tenant's signing key.
       headers = await signSpotRequest(signingKey, 'GET', new URL(url, location.href));
     } else if (token) {
-      // Legacy tenants (registered read token) or operator override token.
+      // Operator override token (SPOT_RELAY_READ_TOKEN) only.
       headers.authorization = `Bearer ${token}`;
     }
     const res = await fetch(url, { headers });
     if (!res.ok) {
       document.getElementById('inbox-list')!.textContent =
         res.status === 401
-          ? 'このテナントの署名鍵（受付鍵 JSON）または閲覧トークンが必要です（または一致しません）。'
+          ? 'このテナントの署名鍵（受付鍵 JSON）が必要です（または一致しません）。'
           : `取得に失敗しました (${res.status})`;
       return;
     }

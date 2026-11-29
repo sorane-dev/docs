@@ -29,17 +29,12 @@ export interface SpotFormManifest {
 }
 
 export interface SpotReceiverBundle {
-  /**
-   * v2 carries a signing key (inbox auth) next to the ECDH decryption key.
-   * v1 bundles (legacy tenants) carry a per-tenant bearer read_token instead.
-   */
-  schema: 'sorane.spot.receiver.v1' | 'sorane.spot.receiver.v2';
+  /** v2 carries a signing key (inbox auth) next to the ECDH decryption key. */
+  schema: 'sorane.spot.receiver.v2';
   tenant_id: string;
   tenant_label?: string;
   form_id: string;
   version: string;
-  /** Legacy (v1) per-tenant bearer token. */
-  read_token?: string;
   /** ECDH P-256 decryption key for envelopes (never used for signing). */
   private_jwk: SpotRecipientJwk;
   /** Dedicated signing key for relay inbox auth (v2). */
@@ -110,13 +105,4 @@ export async function buildCompactShareableFormUrl(
     url.searchParams.set('m', encodeManifestParam(manifest));
   }
   return url.toString();
-}
-
-/** @deprecated Legacy per-tenant bearer tokens; new tenants use signing keys. */
-export async function generateReadToken(): Promise<{ readToken: string; readTokenHash: string }> {
-  const random = crypto.getRandomValues(new Uint8Array(32));
-  const readToken = base64UrlEncode(random);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(readToken)));
-  const readTokenHash = Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
-  return { readToken, readTokenHash };
 }

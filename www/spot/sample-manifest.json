@@ -1,6 +1,7 @@
 {
   "schema": "sorane.spot.form.v1",
-  "tenant_id": "demo-city",
+  "tenant_id": "k1.local-demo",
+  "tenant_label": "デモ（この端末専用）",
   "form_id": "evac-checkin",
   "version": "1.1.0",
   "title": "避難所受付票（個人単位・PoC）",

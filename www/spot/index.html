@@ -79,8 +79,8 @@
           <button id="btn-fetch-inbox" class="secondary" type="button">Inbox 取得・復号</button>
         </div>
       </div>
-      <label for="inbox-token">閲覧トークン（旧方式テナント・運用者用。署名鍵を読み込んだテナントでは不要）</label>
-      <input id="inbox-token" type="password" placeholder="署名鍵がない場合のみ入力" />
+      <label for="inbox-token">運用者トークン（管理用。通常は空欄のまま、署名鍵で閲覧します）</label>
+      <input id="inbox-token" type="password" placeholder="運用者のみ" />
       <label for="receiver-bundle-file">別端末の受付鍵 JSON（復号鍵・署名鍵）を読み込む</label>
       <input id="receiver-bundle-file" type="file" accept="application/json,.json" />
       <div id="qr-scanner" class="hidden" style="margin-top: 10px;">
@@ -112,7 +112,7 @@
       <strong>新規テナント・帳票マニフェスト発行</strong>
       <p class="muted">自治体・避難所・イベント単位の暗号化鍵と署名鍵を生成し（テナント ID は署名公開鍵から自動算出）、自己完結 URL（<code>?m=...</code>）と掲示用 QR を発行します。</p>
       <label for="setup-tenant">テナント名（表示用）</label>
-      <input id="setup-tenant" type="text" value="demo-city-2" />
+      <input id="setup-tenant" type="text" value="デモ市" />
       <label for="setup-form">帳票 ID</label>
       <input id="setup-form" type="text" value="evac-checkin" />
       <label for="setup-title">帳票タイトル</label>

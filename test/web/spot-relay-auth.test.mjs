@@ -135,11 +135,13 @@ test('signatures are not accepted for name-based tenants; admin override still w
   assert.equal(wrongAdmin.status, 401);
 });
 
-test('legacy read tokens cannot unlock key-derived tenants', async () => {
+test('a bearer token never unlocks a key-derived tenant without the operator secret', async () => {
   const { store, tenantId } = await seededTenant();
-  await store.registerTenant(tenantId, 'a'.repeat(64), Date.now());
-  const res = await readInbox(store, inboxUrl(tenantId), { authorization: 'Bearer anything' });
-  assert.equal(res.status, 401);
+  assert.equal((await readInbox(store, inboxUrl(tenantId), { authorization: 'Bearer anything' })).status, 401);
+  assert.equal(
+    (await readInbox(store, inboxUrl(tenantId), { authorization: 'Bearer anything' }, { SPOT_RELAY_READ_TOKEN: 'ops' })).status,
+    401,
+  );
 });
 
 test('tenant ID derivation is deterministic and domain separated', async () => {

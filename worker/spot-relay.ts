@@ -10,9 +10,7 @@ import {
 //
 // Inbox reads are authenticated by a signature from the tenant's signing key
 // (tenant_id = k1.<hash of the public key>, see www/spot/relay-auth.ts).
-// SPOT_RELAY_READ_TOKEN is an operator override, and per-tenant read tokens
-// registered before the signature scheme keep working for legacy tenants
-// until SPOT_RELAY_LEGACY_TOKEN_SUNSET.
+// SPOT_RELAY_READ_TOKEN is the only other way in: an operator override.
 
 export interface SpotRelayItemInput {
   envelope_id: string;
@@ -31,8 +29,6 @@ export interface SpotRelayStore {
     duplicates: string[];
   }>;
   list(tenantId: string, since: number): Promise<SpotRelayStoredItem[]>;
-  registerTenant(tenantId: string, readTokenHash: string, now: number): Promise<'created' | 'conflict'>;
-  getReadTokenHash(tenantId: string): Promise<string | null>;
   /**
    * Records a signature nonce. Returns false when the nonce was already seen
    * (and has not expired), i.e. the request is a replay.
@@ -43,11 +39,6 @@ export interface SpotRelayStore {
 export interface SpotRelayEnv {
   /** Operator/admin override bearer token; reads any tenant's inbox. */
   SPOT_RELAY_READ_TOKEN?: string;
-  /**
-   * ISO-8601 date/time after which per-tenant legacy read tokens (registered
-   * via POST /tenants before signature auth) are rejected. Unset = still accepted.
-   */
-  SPOT_RELAY_LEGACY_TOKEN_SUNSET?: string;
 }
 
 /** Nonces are remembered for twice the allowed skew so a replay can never outlive them. */
@@ -85,14 +76,6 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function legacyTokensAllowed(env: SpotRelayEnv, now: number): boolean {
-  const sunset = env.SPOT_RELAY_LEGACY_TOKEN_SUNSET;
-  if (!sunset) return true;
-  const at = Date.parse(sunset);
-  // A malformed value fails closed.
-  return Number.isFinite(at) && now < at;
-}
-
 function timingSafeEqualHex(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
@@ -104,7 +87,6 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 
 export function createMemoryRelayStore(): SpotRelayStore {
   const byTenant = new Map<string, Map<string, SpotRelayStoredItem>>();
-  const tenantHashes = new Map<string, string>();
   const nonces = new Map<string, number>();
   return {
     async putBatch(tenantId, items, now) {
@@ -135,14 +117,6 @@ export function createMemoryRelayStore(): SpotRelayStore {
       return Array.from(bucket.values())
         .filter((item) => item.received_at >= since)
         .sort((a, b) => a.received_at - b.received_at);
-    },
-    async registerTenant(tenantId, readTokenHash) {
-      if (tenantHashes.has(tenantId)) return 'conflict';
-      tenantHashes.set(tenantId, readTokenHash);
-      return 'created';
-    },
-    async getReadTokenHash(tenantId) {
-      return tenantHashes.get(tenantId) ?? null;
     },
     async consumeNonce(tenantId, nonce, expiresAt, now) {
       for (const [key, exp] of nonces) {
@@ -259,17 +233,11 @@ export async function dispatchSpotRelay(
         return jsonResponse({ error: 'unauthorized', reason: 'replayed_nonce' }, 401);
       }
       authorized = true;
-    } else if (bearer) {
+    } else if (bearer && env.SPOT_RELAY_READ_TOKEN) {
+      // Operator override only; per-tenant bearer tokens are no longer accepted.
       const suppliedHash = await sha256Hex(bearer);
-      if (env.SPOT_RELAY_READ_TOKEN) {
-        const adminHash = await sha256Hex(env.SPOT_RELAY_READ_TOKEN);
-        if (timingSafeEqualHex(suppliedHash, adminHash)) authorized = true;
-      }
-      if (!authorized && !KEY_TENANT_RE.test(tenantId) && legacyTokensAllowed(env, now)) {
-        // Legacy per-tenant read token registered before signature auth.
-        const tenantHash = await store.getReadTokenHash(tenantId);
-        if (tenantHash && timingSafeEqualHex(suppliedHash, tenantHash)) authorized = true;
-      }
+      const adminHash = await sha256Hex(env.SPOT_RELAY_READ_TOKEN);
+      authorized = timingSafeEqualHex(suppliedHash, adminHash);
     }
     if (!authorized) {
       return jsonResponse({ error: 'unauthorized' }, 401);
