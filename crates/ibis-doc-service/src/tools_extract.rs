@@ -278,6 +278,37 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
             "total_entities": s.total_entities,
             "projects": s.projects,
             "sites": s.sites,
+            "buildings": s.buildings,
+            "storeys": s.storeys,
+            "storey_elements": s.storey_elements,
+            "entity_counts": s.entity_counts,
+        }));
+    }
+    if ibis_formats::citygml::is_citygml(&data) {
+        let s = ibis_formats::citygml::inspect_citygml(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "citygml",
+            "is_plateau": s.is_plateau,
+            "model_name": s.model_name,
+            "srs_name": s.srs_name,
+            "lower_corner": s.lower_corner,
+            "upper_corner": s.upper_corner,
+            "feature_counts": s.feature_counts,
+            "footprint_count": s.footprints.len(),
+        }));
+    }
+    if ibis_formats::etax::is_etax(&data) {
+        let s = ibis_formats::etax::inspect_etax(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "etax",
+            "system_name": s.system_name,
+            "root_tag": s.root_tag,
+            "version": s.version,
+            "software": s.software,
+            "author": s.author,
+            "forms": s.forms,
         }));
     }
     if ibis_formats::ms_project::is_ms_project(&data) {
