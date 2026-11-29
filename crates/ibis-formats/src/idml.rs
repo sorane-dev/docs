@@ -1,10 +1,24 @@
 //! Adobe InDesign Markup Language (`.idml`) inspector, spread layout SVG renderer, and Markdown exporter.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use roxmltree::{Document, Node};
 
 use crate::{Error, zip::Archive};
+
+/// The most one part (`designmap.xml`, a spread or a story) may expand to, and all of them together: a package of a few
+/// hundred KB could otherwise expand to gigabytes (each entry may declare up to 4 GiB).
+const MAX_PART_BYTES: usize = 32 * 1024 * 1024;
+const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+
+/// The part `name`, counted against `remaining` (the bytes all parts may still expand to).
+fn read_part(archive: &Archive<'_>, name: &str, remaining: &mut usize) -> Result<Option<Vec<u8>>, Error> {
+    let bytes = archive.read_bounded(name, MAX_PART_BYTES.min(*remaining))?;
+    if let Some(b) = &bytes {
+        *remaining -= b.len();
+    }
+    Ok(bytes)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IdmlPageBox {
@@ -57,14 +71,14 @@ pub fn is_idml(data: &[u8]) -> bool {
     let Ok(archive) = Archive::new(data) else {
         return false;
     };
-    if let Ok(Some(mime_bytes)) = archive.read("mimetype") {
+    if let Ok(Some(mime_bytes)) = archive.read_bounded("mimetype", 256) {
         if let Ok(mime) = std::str::from_utf8(&mime_bytes) {
             if mime.trim() == "application/vnd.adobe.indesign-idml-package" {
                 return true;
             }
         }
     }
-    matches!(archive.read("designmap.xml"), Ok(Some(_)))
+    archive.contains("designmap.xml")
 }
 
 /// Inspects an IDML ZIP package, parsing `designmap.xml`, `Spreads/Spread_*.xml`, and `Stories/Story_*.xml`.
@@ -87,8 +101,12 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
 
     let mut story_order: Vec<String> = Vec::new();
     let mut spread_order: Vec<String> = Vec::new();
+    // What is already in the orders (a list could otherwise be searched once per entry: quadratic in the entries).
+    let mut seen_stories: HashSet<String> = HashSet::new();
+    let mut seen_spreads: HashSet<String> = HashSet::new();
+    let mut remaining = MAX_TOTAL_BYTES;
 
-    if let Ok(Some(designmap_bytes)) = archive.read("designmap.xml") {
+    if let Some(designmap_bytes) = read_part(&archive, "designmap.xml", &mut remaining)? {
         let designmap_xml = std::str::from_utf8(&designmap_bytes)
             .map_err(|_| Error::new("designmap.xml is not valid UTF-8"))?;
         let doc = Document::parse(designmap_xml).map_err(|e| Error::xml("designmap.xml", e))?;
@@ -99,8 +117,9 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
 
         if let Some(list) = root.attribute("StoryList") {
             for id in list.split_whitespace() {
-                if !id.is_empty() {
-                    story_order.push(format!("Stories/Story_{id}.xml"));
+                let path = format!("Stories/Story_{id}.xml");
+                if seen_stories.insert(path.clone()) {
+                    story_order.push(path);
                 }
             }
         }
@@ -110,7 +129,7 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
                 "Spread" => {
                     summary.spread_count += 1;
                     if let Some(src) = node.attribute("src") {
-                        if !spread_order.iter().any(|s| s == src) {
+                        if seen_spreads.insert(src.to_string()) {
                             spread_order.push(src.to_string());
                         }
                     }
@@ -119,7 +138,7 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
                 "Layer" => summary.layer_count += 1,
                 "Story" => {
                     if let Some(src) = node.attribute("src") {
-                        if !story_order.iter().any(|s| s == src) {
+                        if seen_stories.insert(src.to_string()) {
                             story_order.push(src.to_string());
                         }
                     }
@@ -160,7 +179,7 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
     ordered_story_paths.extend(all_story_paths);
 
     for path in ordered_story_paths {
-        let Ok(Some(bytes)) = archive.read(&path) else {
+        let Some(bytes) = read_part(&archive, &path, &mut remaining)? else {
             continue;
         };
         let Ok(xml) = std::str::from_utf8(&bytes) else {
@@ -190,7 +209,7 @@ pub fn inspect_idml(data: &[u8]) -> Result<IdmlSummary, Error> {
     ordered_spread_paths.extend(all_spread_paths);
 
     for path in ordered_spread_paths {
-        let Ok(Some(bytes)) = archive.read(&path) else {
+        let Some(bytes) = read_part(&archive, &path, &mut remaining)? else {
             continue;
         };
         let Ok(xml) = std::str::from_utf8(&bytes) else {
