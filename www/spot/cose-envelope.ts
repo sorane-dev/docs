@@ -39,7 +39,7 @@ const ENVELOPE_PREFIX = 'spot1:';
 const COSE_ENCRYPT0_TAG = 16;
 const ALG_ECDH_ES_HKDF_256 = -29;
 
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
@@ -63,7 +63,7 @@ export function base64UrlDecode(text: string): Uint8Array {
   return out;
 }
 
-function concatBytes(...chunks: Uint8Array[]): Uint8Array {
+export function concatBytes(...chunks: Uint8Array[]): Uint8Array {
   const total = chunks.reduce((sum, c) => sum + c.length, 0);
   const out = new Uint8Array(total);
   let offset = 0;
@@ -74,7 +74,7 @@ function concatBytes(...chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function encodeHeader(major: number, len: number): Uint8Array {
+export function encodeHeader(major: number, len: number): Uint8Array {
   const mt = major << 5;
   if (len < 24) return new Uint8Array([mt | len]);
   if (len <= 0xff) return new Uint8Array([mt | 24, len]);
@@ -115,7 +115,7 @@ export function encodeCbor(value: CborValue): Uint8Array {
   throw new Error('Unsupported CBOR value');
 }
 
-function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: number; tag?: number } {
+export function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: number; tag?: number } {
   if (offset >= buf.length) throw new Error('Unexpected end of CBOR');
   const first = buf[offset];
   const major = first >> 5;
@@ -177,7 +177,7 @@ function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: 
   }
 }
 
-async function compressPayload(raw: Uint8Array): Promise<Uint8Array> {
+export async function compressPayload(raw: Uint8Array): Promise<Uint8Array> {
   if (typeof CompressionStream === 'undefined') {
     return concatBytes(new Uint8Array([0x00]), raw);
   }
@@ -189,7 +189,7 @@ async function compressPayload(raw: Uint8Array): Promise<Uint8Array> {
   return concatBytes(new Uint8Array([0x00]), raw);
 }
 
-async function decompressPayload(encoded: Uint8Array): Promise<Uint8Array> {
+export async function decompressPayload(encoded: Uint8Array): Promise<Uint8Array> {
   if (encoded.length === 0) throw new Error('Empty payload');
   const flag = encoded[0];
   const body = encoded.slice(1);
@@ -202,7 +202,7 @@ async function decompressPayload(encoded: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', toArrayBuffer(bytes)));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -236,7 +236,7 @@ async function deriveAesKey(
   );
 }
 
-function coseKeyFromP256Jwk(jwk: JsonWebKey): Map<number | string, CborValue> {
+export function coseKeyFromP256Jwk(jwk: JsonWebKey): Map<number | string, CborValue> {
   if (!jwk.x || !jwk.y) throw new Error('Invalid P-256 JWK');
   return new Map<number | string, CborValue>([
     [1, 2], // kty: EC2
@@ -246,7 +246,7 @@ function coseKeyFromP256Jwk(jwk: JsonWebKey): Map<number | string, CborValue> {
   ]);
 }
 
-function p256JwkFromCoseKey(coseKey: Map<number | string, unknown>): JsonWebKey {
+export function p256JwkFromCoseKey(coseKey: Map<number | string, unknown>): JsonWebKey {
   const x = coseKey.get(-2);
   const y = coseKey.get(-3);
   if (!(x instanceof Uint8Array) || !(y instanceof Uint8Array)) {

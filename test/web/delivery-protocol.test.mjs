@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  assertRecipientMatches,
+  createSignedManifest,
+  didJwkFromPublicJwk,
+  extractRecipientDidFromDocument,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
+  keyHashFromDid,
+  openDeliveryEnvelope,
+  sealDeliveryEnvelope,
+  verifySignedManifest,
+} from '../../www/spot/delivery-envelope.js';
+import {
+  buildChallengeHeaders,
+  collectInboxFromRelays,
+  deliverEnvelopeToRelays,
+} from '../../www/spot/delivery-client.js';
+import {
+  createMemoryDeliveryRelayStore,
+  dispatchDeliveryRelay,
+} from '../../worker/delivery-relay.js';
+import {
+  apiBaseForHost,
+  buildGitAuthorizeUrl,
+  formatAccountSubject,
+} from '../../worker/git-provider.js';
+
+test('did:jwk EndpointManifest verifies signature and rejects tampering or stale seq', async () => {
+  const root = await generateSigningKeyPair();
+  const enc1 = await generateEncryptionKeyPair('#enc-1');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: root.privateJwk,
+    rootPublicJwk: root.publicJwk,
+    seq: 2,
+    encryptionKeys: [{ id: enc1.id, publicKeyJwk: enc1.publicJwk }],
+    relays: [
+      { priority: 1, url: 'https://cf-node.example/api/delivery/v1', provider: 'cloudflare' },
+      { priority: 2, url: 'https://fb-node.example/api/delivery/v1', provider: 'firebase' },
+    ],
+  });
+
+  const verified = await verifySignedManifest(manifest);
+  assert.equal(verified.subject_did, root.did);
+  assert.equal(verified.relays.length, 2);
+
+  // Tampering relay URL must fail COSE_Sign1 verification
+  const tampered = structuredClone(manifest);
+  tampered.relays[0].url = 'https://evil.example/api/delivery/v1';
+  await assert.rejects(() => verifySignedManifest(tampered), /payload mismatch|verification failed/i);
+
+  // Relay store rejects stale seq (<= current seq)
+  const store = createMemoryDeliveryRelayStore();
+  const keyHash = await keyHashFromDid(root.did);
+  const putRes1 = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/manifests/${keyHash}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(manifest),
+    }),
+    store,
+  );
+  assert.equal(putRes1.status, 200);
+
+  const staleManifest = await createSignedManifest({
+    rootPrivateJwk: root.privateJwk,
+    rootPublicJwk: root.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: enc1.id, publicKeyJwk: enc1.publicJwk }],
+    relays: manifest.relays,
+  });
+  const putRes2 = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/manifests/${keyHash}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(staleManifest),
+    }),
+    store,
+  );
+  assert.equal(putRes2.status, 409);
+});
+
+test('Document-bound recipient extraction + Sign-then-Encrypt supports multi-device and prevents mix-ups', async () => {
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipDevice1 = await generateEncryptionKeyPair('#pc');
+  const recipDevice2 = await generateEncryptionKeyPair('#mobile');
+  const wrongParty = await generateEncryptionKeyPair('#wrong');
+
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [
+      { id: recipDevice1.id, publicKeyJwk: recipDevice1.publicJwk },
+      { id: recipDevice2.id, publicKeyJwk: recipDevice2.publicJwk },
+    ],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const mdDoc = `---\ntitle: 支援要請書\nrecipient_did: "${recipient.did}"\n---\n本文です。`;
+  const extracted = extractRecipientDidFromDocument(mdDoc, 'markdown');
+  assert.equal(extracted, recipient.did);
+  assertRecipientMatches(extracted, manifest.subject_did);
+  assert.throws(() => assertRecipientMatches(extracted, didJwkFromPublicJwk(wrongParty.publicJwk)), /mismatch/i);
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'doc-2026-001',
+    contentType: 'text/markdown',
+    docSha256: 'abc123',
+    payload: { markdown: mdDoc },
+  });
+  assert.ok(sealed.envelope.startsWith('sdd1:'));
+
+  // Both recipient devices can decrypt and verify sender DID
+  const opened1 = await openDeliveryEnvelope(sealed.envelope, {
+    recipientPrivateJwk: recipDevice1.privateJwk,
+    recipientDid: recipient.did,
+    docSha256: 'abc123',
+  });
+  assert.equal(opened1.senderDid, sender.did);
+  assert.equal(opened1.payload.markdown, mdDoc);
+
+  const opened2 = await openDeliveryEnvelope(sealed.envelope, {
+    recipientPrivateJwk: recipDevice2.privateJwk,
+    recipientDid: recipient.did,
+    docSha256: 'abc123',
+  });
+  assert.equal(opened2.senderDid, sender.did);
+
+  // Wrong key cannot unwrap CEK
+  await assert.rejects(
+    () =>
+      openDeliveryEnvelope(sealed.envelope, {
+        recipientPrivateJwk: wrongParty.privateJwk,
+        recipientDid: recipient.did,
+        docSha256: 'abc123',
+      }),
+    /Unable to unwrap CEK/i,
+  );
+
+  // Tampered docSha256 fails AAD check
+  await assert.rejects(
+    () =>
+      openDeliveryEnvelope(sealed.envelope, {
+        recipientPrivateJwk: recipDevice1.privateJwk,
+        recipientDid: recipient.did,
+        docSha256: 'tampered',
+      }),
+  );
+});
+
+test('GitHub and self-hosted GitLab providers bind accounts to key-based DIDs', async () => {
+  assert.equal(
+    apiBaseForHost('gitlab', 'gitlab.city.lg.jp'),
+    'https://gitlab.city.lg.jp/api/v4',
+  );
+  assert.equal(
+    formatAccountSubject('gitlab', 'gitlab.city.lg.jp', 'tanaka'),
+    'gitlab:gitlab.city.lg.jp:tanaka',
+  );
+  const authUrl = buildGitAuthorizeUrl(
+    {
+      kind: 'gitlab',
+      host: 'gitlab.city.lg.jp',
+      clientId: 'cid-123',
+      clientSecret: 'sec',
+      redirectUri: 'https://spot.sorane.dev/callback',
+    },
+    'st-1',
+  );
+  assert.ok(authUrl.startsWith('https://gitlab.city.lg.jp/oauth/authorize?'));
+
+  const store = createMemoryDeliveryRelayStore();
+  const mockFetch = async (url) => {
+    if (url === 'https://api.github.com/user') {
+      return new Response(JSON.stringify({ id: 42, login: 'masanork', name: 'Masanori' }), { status: 200 });
+    }
+    if (url === 'https://gitlab.city.lg.jp/api/v4/user') {
+      return new Response(JSON.stringify({ id: 77, username: 'tanaka', name: 'Tanaka' }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const ghRoot = await generateSigningKeyPair();
+  const ghEnc = await generateEncryptionKeyPair('#gh-enc');
+  const ghManifest = await createSignedManifest({
+    rootPrivateJwk: ghRoot.privateJwk,
+    rootPublicJwk: ghRoot.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: ghEnc.id, publicKeyJwk: ghEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const bindGh = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'github', access_token: 'gh-tok', manifest: ghManifest }),
+    }),
+    store,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(bindGh.status, 200);
+
+  const glRoot = await generateSigningKeyPair();
+  const glEnc = await generateEncryptionKeyPair('#gl-enc');
+  const glManifest = await createSignedManifest({
+    rootPrivateJwk: glRoot.privateJwk,
+    rootPublicJwk: glRoot.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: glEnc.id, publicKeyJwk: glEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' }],
+  });
+
+  const bindGl = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'gitlab',
+        host: 'gitlab.city.lg.jp',
+        access_token: 'gl-tok',
+        manifest: glManifest,
+      }),
+    }),
+    store,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(bindGl.status, 200);
+
+  const lookupGl = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts?subject=gitlab%3Agitlab.city.lg.jp%3Atanaka'),
+    store,
+  );
+  assert.equal(lookupGl.status, 200);
+  const glData = await lookupGl.json();
+  assert.equal(glData.binding.did, glRoot.did);
+  assert.equal(glData.manifest.subject_did, glRoot.did);
+});
+
+test('Disaster-resilient multi-cloud fallback, fan-out, and key-challenge inbox deduplication', async () => {
+  const cfStore = createMemoryDeliveryRelayStore();
+  const fbStore = createMemoryDeliveryRelayStore();
+  let cfOutage = true;
+
+  const multiCloudFetch = async (url, init) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'cf.example') {
+      if (cfOutage) return new Response('Service Unavailable', { status: 503 });
+      return dispatchDeliveryRelay(new Request(url, init), cfStore);
+    }
+    if (parsed.hostname === 'fb.example') {
+      return dispatchDeliveryRelay(new Request(url, init), fbStore);
+    }
+    return new Response('unknown host', { status: 404 });
+  };
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#enc-1');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [
+      { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
+      { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
+    ],
+  });
+
+  const sealed1 = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'evac-roster-01',
+    contentType: 'application/json',
+    payload: { shelter: '第一小学校', count: 42 },
+  });
+
+  // 1. Cloudflare is down -> fallback automatically succeeds on Firebase
+  const fallbackResult = await deliverEnvelopeToRelays(manifest, sealed1, {
+    mode: 'fallback',
+    fetchImpl: multiCloudFetch,
+  });
+  assert.equal(fallbackResult.succeeded.length, 1);
+  assert.equal(fallbackResult.succeeded[0].provider, 'firebase');
+  assert.equal(fallbackResult.failed[0].provider, 'cloudflare');
+
+  // 2. Cloudflare recovers -> fan-out delivers to both; inbox collection deduplicates by envelope_id
+  cfOutage = false;
+  const fanoutResult = await deliverEnvelopeToRelays(manifest, sealed1, {
+    mode: 'fanout',
+    fetchImpl: multiCloudFetch,
+  });
+  assert.equal(fanoutResult.succeeded.length, 2);
+
+  const collected = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk, {
+    fetchImpl: multiCloudFetch,
+  });
+  assert.equal(collected.items.length, 1);
+  assert.equal(collected.items[0].envelope_id, sealed1.envelopeId);
+  assert.equal(collected.items[0].sources.length, 2);
+
+  // 3. Recipient decrypts and acknowledges (deletes) from Firebase using key-challenge auth
+  const opened = await openDeliveryEnvelope(collected.items[0].envelope, {
+    recipientPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(opened.payload.shelter, '第一小学校');
+
+  const ackHeaders = await buildChallengeHeaders(
+    recipient.privateJwk,
+    recipient.publicJwk,
+    'https://fb.example/api/delivery/v1',
+    multiCloudFetch,
+  );
+  const ackRes = await multiCloudFetch('https://fb.example/api/delivery/v1/inbox/ack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...ackHeaders },
+    body: JSON.stringify({ envelope_ids: [sealed1.envelopeId] }),
+  });
+  assert.equal(ackRes.status, 200);
+  const ackData = await ackRes.json();
+  assert.equal(ackData.removed, 1);
+});
