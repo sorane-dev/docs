@@ -1,7 +1,7 @@
 # Distributed Document Delivery（汎用分散文書配信基盤）設計書
 
 > **ステータス**: Draft（設計策定 / 2026-11-29）  
-> **関連ドキュメント**: [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
+> **関連ドキュメント**: [DID 名前解決＆表記揺らぎ正規化設計書](did-name-resolution.md) / [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
 
 ---
 
