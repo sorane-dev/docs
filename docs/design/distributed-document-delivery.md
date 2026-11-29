@@ -216,6 +216,10 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 - **クライアント Fan-out / 冪等回収**: 送信時の自動フォールバック／並列送信と、受信時のマルチノード巡回・`envelope_id` 重複排除を実装する。
 - **Blob ハイブリッド**: R2 / Firebase Storage / S3 互換の `BlobStore` インターフェースを導入し、XLSX / DOCX / PDF の E2EE 配信に対応する。
 
-### Phase 3: ガバメントクラウド移植 ＋ g-Biz ID・デジタル認証サービス連携
+### Phase 3A: 汎用 OIDC RP ＋ Google Account / Workspace（`hd`）先行連携
+- **Chromebook 初期ユースケース対応**: g-Biz ID やデジタル認証サービスの RP 登録前段階として、汎用 OIDC ID Token（JWKS RS256/ES256 検証）基盤を構築し、Google Account / Google Workspace を最初の OIDC プロバイダとして接続する。
+- **組織ドメイン検証（`hd`）**: Google Workspace の `hd` クレーム（例：`city.example.lg.jp`）と `email_verified` を検証して `did:jwk` にバインドすることで、送信確認画面での組織ドメイン表示と取り違え防止を実現する。
+
+### Phase 3B: ガバメントクラウド移植 ＋ g-Biz ID・デジタル認証サービス連携
 - **コンテナ移植**: PostgreSQL（RDS/Cloud SQL）＋ S3 互換アダプタを備えたコンテナイメージを作成し、ガバメントクラウド環境での稼働を検証する。
-- **法人・個人連携**: g-Biz ID（OIDC）による法人鍵バインディングと、デジタル認証アプリによる本人確認 VC/VP の暗号化ペイロード内包を統合し、デスクトップ版（`SoraneWorkspace`）および Web 版双方からワンクリック提出・受領できるようにする。
+- **法人・個人連携**: Phase 3A の汎用 OIDC RP 基盤を拡張し、g-Biz ID（OIDC）による法人鍵バインディングと、デジタル認証アプリによる本人確認 VC/VP の暗号化ペイロード内包を統合する。

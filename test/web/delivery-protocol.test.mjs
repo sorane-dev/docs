@@ -37,6 +37,11 @@ import {
   buildGitAuthorizeUrl,
   formatAccountSubject,
 } from '../../worker/git-provider.js';
+import {
+  GOOGLE_OIDC_PRESET,
+  buildOidcAuthorizeUrl,
+} from '../../worker/oidc-provider.js';
+import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
 
 test('did:jwk EndpointManifest verifies signature and rejects tampering or stale seq', async () => {
   const root = await generateSigningKeyPair();
@@ -611,5 +616,144 @@ test('Government Cloud container server serves /healthz and full delivery + File
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('Phase 3A: Generic OIDC RP binds Google Workspace (hd) account to key-based DID and rejects bad audience/signature', async () => {
+  const authUrl = buildOidcAuthorizeUrl(GOOGLE_OIDC_PRESET, {
+    clientId: 'chromebook-client-123.apps.googleusercontent.com',
+    redirectUri: 'https://spot.sorane.dev/oidc/callback',
+    state: 'st-xyz',
+    nonce: 'nonce-abc',
+    codeChallenge: 'chal-123',
+    hostedDomain: 'city.example.lg.jp',
+  });
+  assert.ok(authUrl.includes('hd=city.example.lg.jp'));
+  assert.ok(authUrl.includes('code_challenge_method=S256'));
+
+  // Generate RS256 JWKS keypair for mock Google OIDC IdP
+  const rsaPair = await crypto.subtle.generateKey(
+    {
+      name: 'RSASSA-PKCS1-v1_5',
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: 'SHA-256',
+    },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'google-test-kid-1';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+
+  const signJwt = async (claims) => {
+    const headerPart = base64UrlEncode(
+      new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'google-test-kid-1' })),
+    );
+    const payloadPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const input = new TextEncoder().encode(`${headerPart}.${payloadPart}`);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, input));
+    return `${headerPart}.${payloadPart}.${base64UrlEncode(sig)}`;
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const validIdToken = await signJwt({
+    iss: 'https://accounts.google.com',
+    aud: 'chromebook-client-123.apps.googleusercontent.com',
+    sub: '10987654321',
+    email: 'staff@city.example.lg.jp',
+    email_verified: true,
+    hd: 'city.example.lg.jp',
+    name: '自治体 職員',
+    nonce: 'nonce-abc',
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+
+  const root = await generateSigningKeyPair();
+  const enc = await generateEncryptionKeyPair('#cb-enc');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: root.privateJwk,
+    rootPublicJwk: root.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const store = createMemoryDeliveryRelayStore();
+  const bindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind-oidc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'google',
+        id_token: validIdToken,
+        expected_audience: 'chromebook-client-123.apps.googleusercontent.com',
+        expected_nonce: 'nonce-abc',
+        manifest,
+      }),
+    }),
+    store,
+    { oidcJwks: jwks },
+  );
+  assert.equal(bindRes.status, 200);
+  const bindJson = await bindRes.json();
+  assert.equal(bindJson.binding.subject, 'google:email:staff@city.example.lg.jp');
+  assert.equal(bindJson.binding.org_domain, 'city.example.lg.jp');
+  assert.equal(bindJson.binding.did, root.did);
+
+  // Lookup by Google email subject returns org_domain + did + manifest
+  const lookupRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts?subject=google%3Aemail%3Astaff%40city.example.lg.jp'),
+    store,
+  );
+  assert.equal(lookupRes.status, 200);
+  const lookupData = await lookupRes.json();
+  assert.equal(lookupData.binding.org_domain, 'city.example.lg.jp');
+  assert.equal(lookupData.manifest.subject_did, root.did);
+
+  // Wrong audience must be rejected (401)
+  const badAudRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind-oidc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'google',
+        id_token: validIdToken,
+        expected_audience: 'wrong-client-id',
+        manifest,
+      }),
+    }),
+    store,
+    { oidcJwks: jwks },
+  );
+  assert.equal(badAudRes.status, 401);
+
+  // Tampered ID Token must be rejected (401)
+  const parts = validIdToken.split('.');
+  const tamperedToken = `${parts[0]}.${base64UrlEncode(new TextEncoder().encode(JSON.stringify({
+    iss: 'https://accounts.google.com',
+    aud: 'chromebook-client-123.apps.googleusercontent.com',
+    sub: '10987654321',
+    email: 'admin@evil.example',
+    email_verified: true,
+    exp: nowSec + 3600,
+  })))}.${parts[2]}`;
+  const badSigRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind-oidc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'google',
+        id_token: tamperedToken,
+        expected_audience: 'chromebook-client-123.apps.googleusercontent.com',
+        manifest,
+      }),
+    }),
+    store,
+    { oidcJwks: jwks },
+  );
+  assert.equal(badSigRes.status, 401);
+});
+
 
 

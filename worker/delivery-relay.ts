@@ -17,6 +17,11 @@ import {
   type FetchLike,
   type GitProviderKind,
 } from './git-provider.js';
+import {
+  verifyOidcIdToken,
+  type OidcJwks,
+  type OidcProviderKind,
+} from './oidc-provider.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 
 export interface DeliveryEnvelopeInput {
@@ -31,10 +36,11 @@ export interface DeliveryStoredEnvelope extends DeliveryEnvelopeInput {
 
 export interface AccountBindingRecord {
   subject: string;
-  provider: GitProviderKind;
+  provider: GitProviderKind | OidcProviderKind;
   host: string;
   username: string;
   display_name: string;
+  org_domain?: string;
   did: string;
   key_hash: string;
   updated_at: number;
@@ -227,7 +233,7 @@ const defaultBlobStore = createMemoryBlobStore();
 export async function dispatchDeliveryRelay(
   request: Request,
   store: DeliveryRelayStore = defaultStore,
-  options: { fetchImpl?: FetchLike; nowMs?: () => number; blobStore?: DeliveryBlobStore } = {},
+  options: { fetchImpl?: FetchLike; nowMs?: () => number; blobStore?: DeliveryBlobStore; oidcJwks?: OidcJwks } = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/delivery/v1/')) {
@@ -374,6 +380,79 @@ export async function dispatchDeliveryRelay(
       host: profile.host,
       username: profile.username,
       display_name: profile.displayName,
+      did: manifest.subject_did,
+      key_hash: keyHash,
+      updated_at: nowMs,
+    };
+    await store.bindAccount(record);
+    return jsonResponse({ ok: true, binding: record }, 200);
+  }
+
+  if (url.pathname === '/api/delivery/v1/accounts/bind-oidc' && request.method === 'POST') {
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+
+    const provider = (
+      body.provider === 'google'
+      || body.provider === 'gbizid'
+      || body.provider === 'digital-auth'
+      || body.provider === 'oidc'
+    ) ? body.provider : null;
+    const idToken = typeof body.id_token === 'string' ? body.id_token : '';
+    const expectedAudience = typeof body.expected_audience === 'string' ? body.expected_audience : '';
+    const expectedNonce = typeof body.expected_nonce === 'string' ? body.expected_nonce : undefined;
+    const jwksUri = typeof body.jwks_uri === 'string' ? body.jwks_uri : undefined;
+    const acceptedIssuers = Array.isArray(body.accepted_issuers)
+      ? body.accepted_issuers.filter((i): i is string => typeof i === 'string')
+      : undefined;
+    const manifest = body.manifest as EndpointManifest | undefined;
+
+    if (!provider || !idToken || !expectedAudience || !manifest) {
+      return jsonResponse({ error: 'invalid_oidc_bind_request' }, 400);
+    }
+
+    let keyHash: string;
+    try {
+      await verifySignedManifest(manifest, nowSec);
+      keyHash = await keyHashFromDid(manifest.subject_did);
+    } catch (err) {
+      return jsonResponse(
+        { error: 'invalid_manifest', detail: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+
+    let identity;
+    try {
+      identity = await verifyOidcIdToken(idToken, {
+        provider,
+        expectedAudience,
+        expectedNonce,
+        acceptedIssuers,
+        jwksUri,
+        jwks: options.oidcJwks,
+        fetchImpl: options.fetchImpl,
+        nowSec,
+      });
+    } catch (err) {
+      return jsonResponse(
+        { error: 'oidc_auth_failed', detail: err instanceof Error ? err.message : String(err) },
+        401,
+      );
+    }
+
+    await store.putManifest(keyHash, manifest);
+    const record: AccountBindingRecord = {
+      subject: identity.subject,
+      provider: identity.provider,
+      host: identity.orgDomain ?? identity.issuer,
+      username: identity.username,
+      display_name: identity.displayName,
+      org_domain: identity.orgDomain,
       did: manifest.subject_did,
       key_hash: keyHash,
       updated_at: nowMs,
