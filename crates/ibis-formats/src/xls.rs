@@ -176,7 +176,8 @@ fn shared_strings(parts: &[&[u8]]) -> (Vec<String>, Vec<Vec<(u16, u16)>>) {
         *part < parts.len()
     };
     'strings: for _ in 0..count {
-        if at >= parts[part].len() && !next(&mut part, &mut at) {
+        // The phonetic extension of the string before may have run past the last record (`part` is then one past the end).
+        if part >= parts.len() || (at >= parts[part].len() && !next(&mut part, &mut at)) {
             break;
         }
         let d = parts[part];
@@ -1345,7 +1346,7 @@ fn emit(book: &Book) -> Result<Vec<u8>, Error> {
     let mut borders: Vec<String> = vec!["<border><left/><right/><top/><bottom/><diagonal/></border>".into()];
     let mut num_fmts: Vec<(u16, String)> = Vec::new();
     let mut fmt_ids: HashMap<u16, u16> = HashMap::new();
-    let mut next_fmt = 164u16.max(book.formats.keys().copied().max().map_or(0, |m| m + 1));
+    let mut next_fmt = 164u16.max(book.formats.keys().copied().max().map_or(0, |m| m.saturating_add(1)));
     let mut xfs_xml = String::new();
     for xf in &book.xfs {
         let font_at = if xf.font >= 5 { xf.font as usize - 1 } else { xf.font as usize };
@@ -1388,7 +1389,7 @@ fn emit(book: &Book) -> Result<Vec<u8>, Error> {
         // A format with its own code (a custom one, or a built-in one the file spells out).
         let num_fmt = match book.formats.get(&xf.format) {
             Some(code) => *fmt_ids.entry(xf.format).or_insert_with(|| {
-                let id = if xf.format >= 164 { xf.format } else { let n = next_fmt; next_fmt += 1; n };
+                let id = if xf.format >= 164 { xf.format } else { let n = next_fmt; next_fmt = next_fmt.saturating_add(1); n };
                 num_fmts.push((id, code.clone()));
                 id
             }),
@@ -2163,5 +2164,23 @@ mod biff5_tests {
     #[test]
     fn rejects_an_unknown_biff5_code_page() {
         assert!(to_xlsx(&workbook(u16::MAX)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shared_strings_tests {
+    /// A phonetic extension that says it runs past the last record, with another string still counted: the strings read so far are kept and
+    /// nothing is read past the records (this once indexed one record past the end and panicked).
+    #[test]
+    fn a_phonetic_extension_past_the_last_record_does_not_panic() {
+        let mut sst = Vec::new();
+        sst.extend_from_slice(&2u32.to_le_bytes()); // total
+        sst.extend_from_slice(&2u32.to_le_bytes()); // unique
+        sst.extend_from_slice(&1u16.to_le_bytes()); // one character
+        sst.push(0x04); // with a phonetic extension
+        sst.extend_from_slice(&100u32.to_le_bytes()); // of 100 bytes, which are not there
+        sst.push(b'a');
+        let (strings, _) = super::shared_strings(&[&sst]);
+        assert_eq!(strings, vec!["a".to_string()]);
     }
 }
