@@ -409,6 +409,27 @@ fn save_document(service: &mut Service, args: &Value) -> Result<Value, ToolError
     Ok(json!({ "saved": true, "path": paths::shown(&target), "bytes": bytes.len(), "warnings": warnings }))
 }
 
+/// A folder of its own under `parent` for one export: made new (never one that is already there, which another user of a shared temporary folder may
+/// have put there, or a link), with a name that cannot be guessed, readable by this user only.
+fn fresh_work_dir(parent: &std::path::Path, id: &str) -> std::io::Result<PathBuf> {
+    use std::hash::{BuildHasher, Hasher};
+    for _ in 0..16 {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        hasher.write_u32(std::process::id());
+        let dir = parent.join(format!("ibisoffice-export-{id}-{:016x}", hasher.finish()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no fresh export folder could be made"))
+}
+
 /// The file written whole next to `target` and put in its place by a rename: a failure leaves the old file as it was.
 /// The temporary file has a name of its own for each save (two saves of one file do not write into one temporary file), and is made new
 /// (`create_new`: never one that is there already, nor opened through a link left at that name).
@@ -489,8 +510,7 @@ fn export_document(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         return Err(ToolError::new("unsupported_operation", "paper is for a presentation: the page of a document or a sheet is its own page setup's"));
     }
     // The document as it is now is written to a folder of its own, drawn there, and what is drawn is moved to where it was asked.
-    let work = std::env::temp_dir().join(format!("ibisoffice-export-{}", id.trim_start_matches('d')));
-    let _ = std::fs::remove_dir_all(&work);
+    let work = fresh_work_dir(&std::env::temp_dir(), id.trim_start_matches('d')).map_err(|e| ToolError::new("internal", e.to_string()))?;
     let (input_dir, out_dir) = (work.join("in"), work.join("out"));
     let make = || -> std::io::Result<()> {
         std::fs::create_dir_all(&input_dir)?;
@@ -776,5 +796,23 @@ mod write_replacing_tests {
         assert_eq!(std::fs::read_dir(allowed.path()).unwrap().count(), 2);
         assert_eq!(std::fs::read(&target).unwrap(), b"new bytes");
         assert!(!std::fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fresh_work_dir_tests {
+    #[test]
+    fn each_export_gets_a_new_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::tempdir().unwrap();
+        // A folder (or a link) planted at the old fixed name is neither reused nor removed.
+        let planted = parent.path().join("ibisoffice-export-1");
+        std::fs::create_dir(&planted).unwrap();
+        let a = super::fresh_work_dir(parent.path(), "1").unwrap();
+        let b = super::fresh_work_dir(parent.path(), "1").unwrap();
+        assert_ne!(a, b);
+        assert_ne!(a, planted);
+        assert!(planted.is_dir());
+        assert_eq!(std::fs::metadata(&a).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }
