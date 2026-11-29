@@ -231,7 +231,7 @@ fn mcp_jet_inspect_schema_is_available_in_read_only_mode() {
         tool["name"] == "tensor_inspect" && tool["annotations"]["readOnlyHint"] == true
     }));
     assert!(!tools.iter().any(|tool| {
-        matches!(tool["name"].as_str(), Some("sqlite_execute" | "jet_export_sqlite" | "jet_export_attachments" | "jet_export_html" | "db_export_xlsx" | "db_export_web_app" | "db_export_mdbx" | "sqlite_sync_from_xlsx" | "dbf_export_sqlite" | "fixed_width_export_sqlite" | "bson_export_sqlite" | "ese_export_sqlite" | "pst_export_sqlite"))
+        matches!(tool["name"].as_str(), Some("sqlite_execute" | "jet_export_sqlite" | "jet_export_attachments" | "jet_export_html" | "jet_export_reports_html" | "db_export_xlsx" | "db_export_web_app" | "db_export_mdbx" | "sqlite_sync_from_xlsx" | "dbf_export_sqlite" | "fixed_width_export_sqlite" | "bson_export_sqlite" | "ese_export_sqlite" | "pst_export_sqlite"))
     }));
     assert_eq!(answers[1]["result"]["isError"], true);
 }

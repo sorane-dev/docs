@@ -13,7 +13,7 @@ use crate::drawing::Rgb;
 use crate::geometry::{Emu, EmuRect, EmuSize};
 use crate::model::{Presentation, Shape, ShapeKind, Slide};
 use crate::query::dbf_source::{dbf_inspect_schema, is_dbf_extension, visit_dbf};
-use crate::query::jet_source::{is_jet_extension, jet_inspect_schema_with_password, jet_inspect_vba, jet_tables_with_password, read_jet_table_bounded_with_password};
+use crate::query::jet_source::{JetBundleMode, is_jet_extension, jet_export_bundle_with_password, jet_inspect_schema_with_password, jet_inspect_vba, jet_tables_with_password, read_jet_table_bounded_with_password};
 use crate::query::sqlite_source::{SqliteScalar, sqlite_columns, sqlite_execute_iter, sqlite_query, sqlite_tables};
 use crate::sheet::{
     CellAlign, CellKind, CellStyle, Cells, Sheet, SheetCell, SheetState, Workbook, WorkbookSheet,
@@ -1547,6 +1547,80 @@ pub fn db_export_web_app_with_password(
         DbBackend::Dbf => {}
     }
 
+    let mut form_layouts_by_table: HashMap<String, serde_json::Value> = HashMap::new();
+    if binding.backend == DbBackend::Jet
+        && let Ok(bundle) = jet_export_bundle_with_password(path, JetBundleMode::Metadata, 0, password)
+        && let Some(forms) = bundle.get("forms").and_then(|v| v.as_array())
+    {
+        for form in forms {
+            let Some(rec_src) = form
+                .get("named_properties")
+                .and_then(|np| np.get("RecordSource"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if let Some(controls) = form.get("controls").and_then(|v| v.as_array()) {
+                let mut fields: Vec<serde_json::Value> = Vec::new();
+                for ctrl in controls {
+                    let layout = ctrl.get("layout");
+                    let src = layout
+                        .and_then(|l| l.get("control_source"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && !s.starts_with('='));
+                    let Some(col_name) = src else { continue };
+                    let caption = layout
+                        .and_then(|l| l.get("caption"))
+                        .and_then(|v| v.as_str())
+                        .or_else(|| ctrl.get("name").and_then(|v| v.as_str()))
+                        .unwrap_or(col_name);
+                    fields.push(json!({
+                        "column": col_name,
+                        "label": caption,
+                        "top": layout.and_then(|l| l.get("top_px")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                        "left": layout.and_then(|l| l.get("left_px")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    }));
+                }
+                if !fields.is_empty() {
+                    form_layouts_by_table.entry(rec_src.to_ascii_lowercase()).or_insert_with(|| {
+                        json!({
+                            "formName": form.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                            "fields": fields,
+                        })
+                    });
+                }
+            }
+        }
+    }
+
+    let mut views_payload: Vec<serde_json::Value> = Vec::new();
+    if binding.backend == DbBackend::Sqlite
+        && let Ok(views_res) = sqlite_query(
+            path,
+            "SELECT name, sql FROM main.sqlite_schema WHERE type = 'view' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            &[],
+            200,
+            2 * 1024 * 1024,
+        )
+    {
+        for vrow in &views_res.rows {
+            let Some(vname) = vrow.first().and_then(|v| v.as_str()) else { continue };
+            let vsql = vrow.get(1).and_then(|v| v.as_str()).unwrap_or("");
+            let sql_exec = format!("SELECT * FROM {} LIMIT {}", quote_sqlite_ident(vname), max_rows_per_table.max(1).min(5_000));
+            if let Ok(q) = sqlite_query(path, &sql_exec, &[], max_rows_per_table.max(1).min(5_000), SYNC_MAX_BYTES) {
+                views_payload.push(json!({
+                    "name": vname,
+                    "sql": vsql,
+                    "columns": q.columns,
+                    "rows": q.rows,
+                }));
+            }
+        }
+    }
+
     for tbl in &binding.tables {
         let Some(ws) = wb.sheets.iter().find(|s| s.name == tbl.sheet_name) else {
             continue;
@@ -1585,12 +1659,17 @@ pub fn db_export_web_app_with_password(
             })
             .collect();
         let fks = fk_by_table.get(&tbl.table_name).cloned().unwrap_or_default();
+        let form_layout = form_layouts_by_table
+            .get(&tbl.table_name.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
         table_payloads.push(json!({
             "name": tbl.table_name,
             "columns": headers,
             "primaryKeys": tbl.primary_keys,
             "usesRowid": tbl.uses_rowid,
             "foreignKeys": fks,
+            "formLayout": form_layout,
             "rows": json_rows,
         }));
     }
@@ -1604,6 +1683,7 @@ pub fn db_export_web_app_with_password(
             "title": db_title,
             "backend": binding.backend.as_str(),
             "tables": table_payloads,
+            "views": views_payload,
         }))
         .map_err(|e| e.to_string())?,
     );
@@ -1763,6 +1843,9 @@ function makeCellEditor(row, cIdx, colName, fkMap, disabled) {{
   inp.onchange = () => {{ row[cIdx] = inp.value; save(); }};
   return inp;
 }}
+let activeKind = "table";
+let activeViewIdx = 0;
+
 function renderNav() {{
   document.getElementById("db-title").textContent = INITIAL.title;
   document.getElementById("db-sub").textContent = "Backend: " + INITIAL.backend + " (Access Compat CRUD)";
@@ -1770,20 +1853,70 @@ function renderNav() {{
   nav.innerHTML = "";
   INITIAL.tables.forEach((t, i) => {{
     const b = document.createElement("button");
-    b.className = "nav-btn" + (i === activeIdx ? " active" : "");
+    b.className = "nav-btn" + (activeKind === "table" && i === activeIdx ? " active" : "");
     const label = document.createElement("span");
     label.textContent = t.name;
     const count = document.createElement("span");
     count.textContent = String(state[i].rows.length);
     b.append(label, count);
-    b.onclick = () => {{ activeIdx = i; formRowIdx = 0; renderNav(); renderView(); }};
+    b.onclick = () => {{ activeKind = "table"; activeIdx = i; formRowIdx = 0; renderNav(); renderView(); }};
     nav.appendChild(b);
   }});
+  if (Array.isArray(INITIAL.views) && INITIAL.views.length > 0) {{
+    const sep = document.createElement("div");
+    sep.style.cssText = "font-size:11px;color:#94a3b8;margin:14px 4px 6px;text-transform:uppercase;letter-spacing:0.05em;";
+    sep.textContent = "クエリ / ビュー (閲覧専用)";
+    nav.appendChild(sep);
+    INITIAL.views.forEach((v, i) => {{
+      const b = document.createElement("button");
+      b.className = "nav-btn" + (activeKind === "view" && i === activeViewIdx ? " active" : "");
+      const label = document.createElement("span");
+      label.textContent = v.name;
+      const count = document.createElement("span");
+      count.textContent = String(v.rows.length);
+      b.append(label, count);
+      b.onclick = () => {{ activeKind = "view"; activeViewIdx = i; renderNav(); renderView(); }};
+      nav.appendChild(b);
+    }});
+  }}
 }}
 function renderView() {{
+  const isView = activeKind === "view";
+  document.getElementById("mode-grid").style.display = isView ? "none" : "";
+  document.getElementById("mode-form").style.display = isView ? "none" : "";
+  document.getElementById("add-row").style.display = isView ? "none" : "";
+  if (isView) {{ renderQueryView(); return; }}
   document.getElementById("mode-grid").className = "btn" + (viewMode === "grid" ? " active" : "");
   document.getElementById("mode-form").className = "btn" + (viewMode === "form" ? " active" : "");
   if (viewMode === "form") renderForm(); else renderGrid();
+}}
+function renderQueryView() {{
+  const v = INITIAL.views && INITIAL.views[activeViewIdx];
+  if (!v) return;
+  document.getElementById("table-title").textContent = v.name + " (ビュー・閲覧専用)";
+  const q = document.getElementById("search").value.trim().toLowerCase();
+  const root = document.getElementById("view-root");
+  root.innerHTML = "";
+  if (v.sql) {{
+    const sqlBox = document.createElement("pre");
+    sqlBox.style.marginTop = "0";
+    sqlBox.textContent = v.sql;
+    root.appendChild(sqlBox);
+  }}
+  const grid = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  v.columns.forEach(c => {{ const th = document.createElement("th"); th.textContent = c; hr.appendChild(th); }});
+  thead.appendChild(hr); grid.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  v.rows.forEach(row => {{
+    if (q && !row.some(val => String(val ?? "").toLowerCase().includes(q))) return;
+    const tr = document.createElement("tr");
+    row.forEach(val => {{ const td = document.createElement("td"); td.textContent = val == null ? "" : String(val); tr.appendChild(td); }});
+    tbody.appendChild(tr);
+  }});
+  grid.appendChild(tbody);
+  root.appendChild(grid);
 }}
 function renderGrid() {{
   const t = INITIAL.tables[activeIdx];
@@ -1828,7 +1961,8 @@ function renderForm() {{
   if (!t) return;
   const rows = state[activeIdx].rows;
   const keys = keyIndices(t);
-  document.getElementById("table-title").textContent = t.name + " (フォームビュー)";
+  const formTitle = t.formLayout && t.formLayout.formName ? `${{t.name}} — ${{t.formLayout.formName}}` : `${{t.name}} (フォームビュー)`;
+  document.getElementById("table-title").textContent = formTitle;
   const root = document.getElementById("view-root");
   root.innerHTML = "";
   const card = document.createElement("div");
@@ -1853,9 +1987,23 @@ function renderForm() {{
   nav.append(prev, info, next, del);
   card.appendChild(nav);
   const {{ values: row, originalIndex }} = rows[formRowIdx];
+  const orderedFields = [];
+  const usedCols = new Set();
+  if (t.formLayout && Array.isArray(t.formLayout.fields)) {{
+    t.formLayout.fields.forEach(f => {{
+      const cIdx = t.columns.findIndex(c => c.toLowerCase() === String(f.column || "").toLowerCase());
+      if (cIdx >= 0 && !usedCols.has(cIdx)) {{
+        usedCols.add(cIdx);
+        orderedFields.push({{ cIdx, colName: t.columns[cIdx], label: f.label || t.columns[cIdx] }});
+      }}
+    }});
+  }}
   t.columns.forEach((colName, cIdx) => {{
+    if (!usedCols.has(cIdx)) orderedFields.push({{ cIdx, colName, label: colName }});
+  }});
+  orderedFields.forEach(({{ cIdx, colName, label }}) => {{
     const field = document.createElement("div"); field.className = "form-field";
-    const lbl = document.createElement("label"); lbl.textContent = colName;
+    const lbl = document.createElement("label"); lbl.textContent = label;
     const disabled = (t.usesRowid && cIdx === keys[0]) || (originalIndex !== null && keys.includes(cIdx));
     field.appendChild(lbl);
     field.appendChild(makeCellEditor(row, cIdx, colName, t.foreignKeys, disabled));
@@ -1932,6 +2080,173 @@ renderNav(); renderView();
         "output": output.display().to_string(),
         "backend": binding.backend.as_str(),
         "table_count": binding.tables.len(),
+        "bytes": html.len(),
+    }))
+}
+
+/// Export Access forms/reports with bound record data as a printable `@media print` HTML report template.
+pub fn jet_export_reports_html(
+    path: &Path,
+    output: &Path,
+    report_name: Option<&str>,
+    max_rows: usize,
+    overwrite: bool,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    if output.exists() && !overwrite {
+        return Err(format!(
+            "Output file already exists: {} (pass overwrite=true to replace)",
+            output.display()
+        ));
+    }
+    let rows_limit = max_rows.clamp(1, 1_000);
+    let bundle = jet_export_bundle_with_password(path, JetBundleMode::Full, rows_limit, password)?;
+    let forms = bundle
+        .get("forms")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let tables = bundle
+        .get("tables")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let selected_forms: Vec<serde_json::Value> = if let Some(target) = report_name {
+        let matched: Vec<_> = forms
+            .into_iter()
+            .filter(|f| {
+                f.get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(target))
+            })
+            .collect();
+        if matched.is_empty() {
+            return Err(format!("Report/Form '{target}' not found in Access database"));
+        }
+        matched
+    } else {
+        forms
+    };
+
+    let payload = escape_html_script_json(
+        &serde_json::to_string(&json!({
+            "title": path.file_name().and_then(|s| s.to_str()).unwrap_or("Access Reports"),
+            "forms": selected_forms,
+            "tables": tables,
+        }))
+        .map_err(|e| e.to_string())?,
+    );
+
+    let html = format!(
+        r#"<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Access Report Print View</title>
+<style>
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:system-ui,-apple-system,sans-serif; background:#e2e8f0; color:#0f172a; }}
+  .toolbar {{ position:sticky; top:0; z-index:10; background:#0f172a; color:#fff; padding:10px 20px; display:flex; gap:12px; align-items:center; }}
+  .toolbar select, .toolbar button {{ padding:6px 12px; border-radius:6px; border:1px solid #475569; font:inherit; }}
+  .toolbar button {{ background:#2563eb; color:#fff; border-color:#2563eb; cursor:pointer; }}
+  .pages {{ padding:24px; display:flex; flex-direction:column; align-items:center; gap:20px; }}
+  .page {{ position:relative; width:794px; min-height:420px; background:#fff; box-shadow:0 4px 16px rgba(0,0,0,0.12); padding:24px; overflow:hidden; }}
+  .page-header {{ font-size:12px; color:#64748b; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:12px; display:flex; justify-content:space-between; }}
+  .canvas {{ position:relative; width:100%; min-height:360px; }}
+  .ctrl {{ position:absolute; font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }}
+  .ctrl.bound {{ border:1px solid #cbd5e1; padding:3px 6px; border-radius:4px; background:#f8fafc; }}
+  .ctrl.label {{ font-weight:600; color:#334155; padding:3px 2px; }}
+  @media print {{
+    body {{ background:#fff; }}
+    .toolbar {{ display:none; }}
+    .pages {{ padding:0; gap:0; }}
+    .page {{ box-shadow:none; page-break-after:always; margin:0; width:100%; }}
+  }}
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <strong id="rep-title">帳票プレビュー</strong>
+  <select id="rep-select"></select>
+  <button onclick="window.print()">印刷 / PDF 保存</button>
+</div>
+<div class="pages" id="pages"></div>
+<script>
+const BUNDLE = {payload};
+const sel = document.getElementById("rep-select");
+function findTableRows(recSrc) {{
+  if (!recSrc) return [{{}}];
+  const tbl = BUNDLE.tables.find(t => t.name && t.name.toLowerCase() === recSrc.toLowerCase());
+  if (!tbl || !Array.isArray(tbl.rows) || tbl.rows.length === 0) return [{{}}];
+  return tbl.rows;
+}}
+function renderReport(idx) {{
+  const form = BUNDLE.forms[idx];
+  const pages = document.getElementById("pages");
+  pages.innerHTML = "";
+  if (!form) {{ pages.innerHTML = "<p>フォーム/レポート定義が見つかりません。</p>"; return; }}
+  const recSrc = form.named_properties && form.named_properties.RecordSource;
+  const rows = findTableRows(recSrc);
+  const ctrls = Array.isArray(form.controls) ? form.controls : [];
+  rows.forEach((row, rIdx) => {{
+    const page = document.createElement("div");
+    page.className = "page";
+    const hdr = document.createElement("div");
+    hdr.className = "page-header";
+    hdr.innerHTML = `<span>${{form.name || "Report"}} (${{recSrc || "Unbound"}})</span><span>Page ${{rIdx + 1}} / ${{rows.length}}</span>`;
+    page.appendChild(hdr);
+    const canvas = document.createElement("div");
+    canvas.className = "canvas";
+    let maxBottom = 200;
+    ctrls.forEach((c, ci) => {{
+      const l = c.layout || {{}};
+      if (l.visible === false) return;
+      const div = document.createElement("div");
+      const left = typeof l.left_px === "number" ? l.left_px : 16;
+      const top = typeof l.top_px === "number" ? l.top_px : (ci * 32);
+      const width = typeof l.width_px === "number" ? Math.max(l.width_px, 40) : 220;
+      const height = typeof l.height_px === "number" ? Math.max(l.height_px, 24) : 26;
+      maxBottom = Math.max(maxBottom, top + height + 24);
+      div.style.cssText = `left:${{left}}px;top:${{top}}px;width:${{width}}px;height:${{height}}px;`;
+      const src = l.control_source;
+      if (src && !src.startsWith("=")) {{
+        div.className = "ctrl bound";
+        const key = Object.keys(row).find(k => k.toLowerCase() === src.toLowerCase());
+        div.textContent = key != null && row[key] != null ? String(row[key]) : "";
+      }} else {{
+        div.className = "ctrl label";
+        div.textContent = l.caption != null ? String(l.caption) : (c.name || "");
+      }}
+      canvas.appendChild(div);
+    }});
+    canvas.style.height = maxBottom + "px";
+    page.appendChild(canvas);
+    pages.appendChild(page);
+  }});
+}}
+BUNDLE.forms.forEach((f, i) => {{
+  const opt = document.createElement("option");
+  opt.value = String(i);
+  opt.textContent = f.name || `Form ${{i + 1}}`;
+  sel.appendChild(opt);
+}});
+sel.onchange = () => renderReport(Number(sel.value));
+if (BUNDLE.forms.length > 0) renderReport(0); else renderReport(-1);
+</script>
+</body>
+</html>
+"#
+    );
+
+    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {e}"))?;
+    }
+    std::fs::write(output, html.as_bytes()).map_err(|e| format!("Failed to write report HTML: {e}"))?;
+
+    Ok(json!({
+        "output": output.display().to_string(),
+        "report_count": selected_forms.len(),
         "bytes": html.len(),
     }))
 }
