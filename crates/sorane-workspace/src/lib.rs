@@ -15,6 +15,7 @@ pub mod github;
 pub mod local_graph;
 pub mod model;
 pub mod outline;
+pub mod proofread;
 mod quick_switcher;
 pub mod session;
 pub mod workspace;

@@ -123,6 +123,7 @@ pub enum RightPanelKind {
     #[default]
     Backlinks,
     Outline,
+    Proofread,
     Graph,
     FormAssist,
 }

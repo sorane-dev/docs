@@ -546,6 +546,7 @@ use crate::github::{self, GitHubSession};
 use crate::local_graph::{LinkDirection, compute_local_graph_layout};
 use crate::model::*;
 use crate::outline::{OutlineTarget, extract_outline};
+use crate::proofread::extract_proofread_items;
 use crate::quick_switcher::QuickSwitcherState;
 use crate::session::{
     PersistedPane, PersistedTab, WorkspaceSession, load_last_session, load_vault_session,
@@ -4061,6 +4062,79 @@ impl SoraneWorkspace {
                     }
                 }
             }
+            RightPanelKind::Proofread => {
+                let items = active_editor.as_ref().and_then(|e| {
+                    let ed = e.read(cx);
+                    ed.has_document.then(|| extract_proofread_items(ed.presentation()))
+                });
+                match items {
+                    None => {
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("ドキュメントを開くと文章校正・表記ゆれ・英語スペルの確認結果が表示されます。"),
+                        );
+                    }
+                    Some(items) if items.is_empty() => {
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("指摘事項は見つかりませんでした。"),
+                        );
+                    }
+                    Some(items) => {
+                        for (idx, item) in items.into_iter().enumerate() {
+                            let target = item.target.clone();
+                            let title = match &item.suggestion {
+                                Some(s) => format!("{} → {}", item.matched, s),
+                                None => item.matched.clone(),
+                            };
+                            content = content.child(
+                                v_flex()
+                                    .id(SharedString::from(format!("ws-proofread:{idx}")))
+                                    .cursor_pointer()
+                                    .rounded(px(4.))
+                                    .px_2()
+                                    .py(px(5.))
+                                    .gap(px(2.))
+                                    .hover(|h| h.bg(theme.secondary))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(6.))
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(item.rule_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .truncate()
+                                                    .child(title),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(theme.muted_foreground)
+                                            .child(item.message),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.jump_to_outline_target(target.clone(), window, cx);
+                                    })),
+                            );
+                        }
+                    }
+                }
+            }
             RightPanelKind::Graph => match (&self.vault, active_rel.as_deref()) {
                 (Some(vault), Some(rel)) => {
                     let incoming: Vec<String> = vault
@@ -4322,6 +4396,17 @@ impl SoraneWorkspace {
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.right_panel = RightPanelKind::Outline;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    dock_tab(
+                                        "ws-right-tab-proofread",
+                                        "校正",
+                                        self.right_panel == RightPanelKind::Proofread,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.right_panel = RightPanelKind::Proofread;
                                         cx.notify();
                                     })),
                                 )
