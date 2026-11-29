@@ -1,0 +1,29 @@
+[package]
+name = "sorane-pocket"
+description = "Lightweight 320x170 Slint UI subset of soraneDocs designed for M5Stack Cardputer Zero (Raspberry Pi CM0 Linux handheld)."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "sorane-pocket"
+path = "src/main.rs"
+
+[features]
+default = []
+# Enable direct Linux DRM/KMS + libinput backend for running outside Wayland/X11 on Cardputer Zero.
+linuxkms = ["slint/backend-linuxkms"]
+
+[dependencies]
+ibis-doc-service.workspace = true
+ibis-formats.workspace = true
+ibis-jtd.workspace = true
+ibis-odf.workspace = true
+ibis-pdf = { workspace = true, features = ["interpret"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["compat-1-2", "std", "renderer-software", "backend-winit"] }
+unicode-width = "0.2"
+
+[build-dependencies]
+slint-build = "1.19"

@@ -7,7 +7,7 @@
     <key>CFBundleExecutable</key>
     <string>IbisOffice</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.sorane.ibisoffice</string>
+    <string>dev.sorane.docs</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -52,14 +52,14 @@
             <key>LSHandlerRank</key>
             <string>Alternate</string>
             <key>LSItemContentTypes</key>
-            <array><string>dev.sorane.ibisoffice.xdw</string></array>
+            <array><string>dev.sorane.docs.xdw</string></array>
         </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
-            <string>dev.sorane.ibisoffice.xdw</string>
+            <string>dev.sorane.docs.xdw</string>
             <key>UTTypeDescription</key>
             <string>DocuWorks document</string>
             <key>UTTypeConformsTo</key>
@@ -77,6 +77,8 @@
     <true/>
     <key>UIFileSharingEnabled</key>
     <true/>
+    <key>UILaunchScreen</key>
+    <dict/>
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>

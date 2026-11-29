@@ -100,6 +100,20 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: check_machine_readability,
         },
         Tool {
+            name: "xlsx_check_data_quality",
+            description: "Scan worksheet text cells for invisible/control characters, whitespace/NFC hygiene issues, variant spelling clusters, and optional format validation (postal, phone, email, corporate-number).",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[
+                document_id(),
+                ("sheet", string("Optional worksheet name. Omit to scan all visible worksheets.")),
+                ("range", string("Optional A1 range (e.g. A1:C100).")),
+                ("format_kind", json!({ "enum": ["postal", "phone", "email", "corporate-number"], "description": "Optional format validation kind." })),
+                ("limit", integer("Maximum items per section (default 50, maximum 200).")),
+            ], &["document_id"]),
+            run: check_data_quality,
+        },
+        Tool {
             name: "xlsx_find_text",
             description: "Find cells by their displayed text and optionally their visible formulas.",
             access: Access::Read,
@@ -1226,4 +1240,124 @@ fn sort_range(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let open = service.tool_document(id)?;
     let (sheet, _) = sheet_id(open, args.str_arg("sheet")?)?;
     sheet_edit(service, id, vec![SheetCommand::SortByKeys { sheet, range, keys, header, match_case }], json!({}))
+}
+
+fn check_data_quality(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_doc_model::cell_name;
+    use ibis_doc_model::data_cleanse::{
+        ClusterOptions, FormatKind, HygieneOptions, cluster_variants, scan_format, scan_hygiene,
+    };
+
+    let sheet_name = args.opt_str("sheet")?;
+    let range_arg = args.opt_str("range")?;
+    let format_kind = match args.opt_str("format_kind")? {
+        None => None,
+        Some("postal") => Some(FormatKind::PostalCode),
+        Some("phone") => Some(FormatKind::Phone),
+        Some("email") => Some(FormatKind::Email),
+        Some("corporate-number") => Some(FormatKind::CorporateNumber),
+        Some(other) => return Err(ToolError::invalid(format!("unknown format_kind '{other}'"))),
+    };
+    let limit = args.opt_usize("limit")?.unwrap_or(50).clamp(1, 200);
+    let parsed_range = range_arg.map(parse_range).transpose()?;
+
+    let open = workbook_document(service, args.str_arg("document_id")?)?;
+    let sheets = sheets_of(open)?;
+    let selected = match sheet_name {
+        Some(name) => std::slice::from_ref(find_sheet(&sheets, name)?),
+        None => sheets.as_slice(),
+    };
+
+    let mut hygiene_changes = Vec::new();
+    let mut variant_groups = Vec::new();
+    let mut format_issues = Vec::new();
+    let mut skipped_protected = 0usize;
+
+    let hygiene_opts = HygieneOptions::default();
+    let cluster_opts = ClusterOptions::default();
+
+    for (_, sname, sheet) in selected {
+        let mut plain: Vec<(u32, u32, &str)> = Vec::new();
+        for cell in &sheet.cells {
+            if let Some(r) = parsed_range {
+                if cell.row < r.first_row
+                    || cell.row > r.last_row
+                    || cell.column < r.first_column
+                    || cell.column > r.last_column
+                {
+                    continue;
+                }
+            }
+            let CellValue::Text(text) = &cell.value else {
+                continue;
+            };
+            if text.is_empty() {
+                continue;
+            }
+            if cell.formula.is_some() || cell.runs.is_some() || cell.phonetic.is_some() {
+                skipped_protected += 1;
+                continue;
+            }
+            plain.push((cell.column, cell.row, text.as_str()));
+        }
+
+        let hygiene = scan_hygiene(plain.iter().copied(), &hygiene_opts);
+        for c in hygiene.changes {
+            if hygiene_changes.len() < limit {
+                hygiene_changes.push(json!({
+                    "sheet": sname,
+                    "cell": cell_name(c.col, c.row),
+                    "original": c.original,
+                    "cleaned": c.cleaned,
+                    "rules": c.rules,
+                }));
+            }
+        }
+
+        let clusters = cluster_variants(plain.iter().copied(), &cluster_opts);
+        for g in clusters.groups {
+            if variant_groups.len() < limit {
+                let variants: Vec<Value> = g
+                    .variants
+                    .into_iter()
+                    .map(|v| {
+                        let cells: Vec<String> = v
+                            .sample_locations
+                            .into_iter()
+                            .map(|(col, row)| cell_name(col, row))
+                            .collect();
+                        json!({ "value": v.value, "count": v.count, "sample_cells": cells })
+                    })
+                    .collect();
+                variant_groups.push(json!({
+                    "sheet": sname,
+                    "suggested_representative": g.suggested_representative,
+                    "total_count": g.total_count,
+                    "variants": variants,
+                }));
+            }
+        }
+
+        if let Some(kind) = format_kind {
+            let fmt = scan_format(plain.iter().copied(), kind);
+            for issue in fmt.issues {
+                if format_issues.len() < limit {
+                    format_issues.push(json!({
+                        "sheet": sname,
+                        "cell": cell_name(issue.col, issue.row),
+                        "value": issue.value,
+                        "suggested": issue.suggested,
+                        "is_invalid": issue.is_invalid,
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "hygiene_changes": hygiene_changes,
+        "variant_groups": variant_groups,
+        "format_issues": format_issues,
+        "skipped_protected": skipped_protected,
+    }))
 }

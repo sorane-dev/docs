@@ -324,7 +324,46 @@ def main() -> int:
         assert "Tokyo" in run_cli(binary, td / "pts.shp", "svg", out).read_text(encoding="utf-8")
         assert "Tokyo" in run_cli(binary, td / "pts.shp", "md", out).read_text(encoding="utf-8")
 
-    print("All procurement & extended format CLI regression checks passed (16/16).")
+        # 17. Apple iWork (.pages) -> md
+        pages = td / "report.pages"
+        with zipfile.ZipFile(pages, "w") as zf:
+            zf.writestr("Index/Document.iwa", b"\x00\x04\x00\x00Hello Pages")
+            zf.writestr("buildVersionHistory.plist", "<plist><string>14.0</string></plist>")
+        assert "Pages" in run_cli(binary, pages, "md", out).read_text(encoding="utf-8")
+
+        # 18. 3D Mesh (.obj) -> svg + md
+        obj = td / "cube.obj"
+        obj.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        assert "<svg" in run_cli(binary, obj, "svg", out).read_text(encoding="utf-8")
+        assert "OBJ" in run_cli(binary, obj, "md", out).read_text(encoding="utf-8")
+
+        # 19. 3D Mesh (binary .stl) -> svg + md
+        stl = td / "tri.stl"
+        stl_hdr = b"Binary STL test" + b"\x00" * (80 - len(b"Binary STL test"))
+        stl_tri = struct.pack("<12fH", 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0)
+        stl.write_bytes(stl_hdr + struct.pack("<I", 1) + stl_tri)
+        assert "<svg" in run_cli(binary, stl, "svg", out).read_text(encoding="utf-8")
+        assert "STL" in run_cli(binary, stl, "md", out).read_text(encoding="utf-8")
+
+        # 20. iCalendar (.ics) -> svg + md
+        ics = td / "meeting.ics"
+        ics.write_text("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:定例会議\r\nDTSTART:20260501T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", encoding="utf-8")
+        assert "<svg" in run_cli(binary, ics, "svg", out).read_text(encoding="utf-8")
+        assert "定例会議" in run_cli(binary, ics, "md", out).read_text(encoding="utf-8")
+
+        # 21. vCard (.vcf) -> svg + md
+        vcf = td / "contact.vcf"
+        vcf.write_text("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:山田太郎\r\nEMAIL:yamada@example.jp\r\nEND:VCARD\r\n", encoding="utf-8")
+        assert "<svg" in run_cli(binary, vcf, "svg", out).read_text(encoding="utf-8")
+        assert "山田太郎" in run_cli(binary, vcf, "md", out).read_text(encoding="utf-8")
+
+        # 22. PKCS#7 Signature (.p7s) -> svg + md
+        p7s = td / "sig.p7s"
+        p7s.write_bytes(b"\x30\x80\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02SignerCN=TokyoTest")
+        assert "<svg" in run_cli(binary, p7s, "svg", out).read_text(encoding="utf-8")
+        assert "PKCS#7" in run_cli(binary, p7s, "md", out).read_text(encoding="utf-8")
+
+    print("All procurement & extended format CLI regression checks passed (22/22).")
     return 0
 
 

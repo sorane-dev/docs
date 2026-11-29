@@ -1,0 +1,122 @@
+name: iOS App Store CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: "Upload signed .ipa to App Store Connect"
+        required: true
+        type: boolean
+        default: false
+      build_number:
+        description: "CFBundleVersion override (defaults to github.run_number)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  ios-build:
+    name: iOS / iPadOS App Store (arm64)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install pinned Rust and iOS target
+        run: |
+          rustup toolchain install 1.98.1 --profile minimal --target aarch64-apple-ios
+          rustup default 1.98.1
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ios-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ios-arm64-
+
+      - name: Import Apple signing certificate and iOS provisioning profile
+        id: signing
+        env:
+          MAS_APP_CERT_P12_BASE64: ${{ secrets.MAS_APP_CERT_P12_BASE64 }}
+          MAS_APP_CERT_PASSWORD: ${{ secrets.MAS_APP_CERT_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MAS_APP_CERT_P12_BASE64}" || -z "${IOS_PROVISIONING_PROFILE_BASE64}" ]]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "iOS signing secrets not configured; running unsigned --device --ipa verification only."
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/ios-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+          curl -fsSL https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer -o "$RUNNER_TEMP/AppleWWDRCAG3.cer"
+          security import "$RUNNER_TEMP/AppleWWDRCAG3.cer" -k "$KEYCHAIN_PATH"
+
+          echo "$MAS_APP_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/mas-app.p12"
+          security import "$RUNNER_TEMP/mas-app.p12" -k "$KEYCHAIN_PATH" -P "$MAS_APP_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          APP_ID=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | sed -nE 's/.*"(Apple Distribution:.*|iPhone Distribution:.*)"/\1/p' | head -n 1)
+          if [[ -z "$APP_ID" ]]; then
+            security find-identity "$KEYCHAIN_PATH" >&2 || true
+            echo "Required Apple Distribution identity not found in keychain" >&2
+            exit 1
+          fi
+
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/Docs.mobileprovision"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "app_identity=$APP_ID" >> "$GITHUB_OUTPUT"
+          echo "profile_path=$RUNNER_TEMP/Docs.mobileprovision" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS / iPadOS App Store bundle and IPA
+        env:
+          IOS_BUNDLE_VERSION: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
+          IOS_APP_SIGN_IDENTITY: ${{ steps.signing.outputs.app_identity }}
+          IOS_PROVISIONING_PROFILE: ${{ steps.signing.outputs.profile_path }}
+        run: |
+          set -euo pipefail
+          scripts/build-ios.sh --device --ipa
+          app="target/ios-app/IbisOffice.app"
+          plutil -lint "$app/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          unzip -l target/ios-app/IbisOffice.ipa | grep -q "Payload/IbisOffice.app/IbisOffice"
+
+      - name: Upload iOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sorane-docs-ios-arm64
+          path: |
+            target/ios-app/IbisOffice.app
+            target/ios-app/IbisOffice.ipa
+          if-no-files-found: error
+
+      - name: Upload to App Store Connect
+        if: ${{ inputs.upload && steps.signing.outputs.signed == 'true' }}
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          echo "$ASC_API_KEY_P8_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
+          xcrun altool --upload-app \
+            --type ios \
+            --file target/ios-app/IbisOffice.ipa \
+            --apiKey "$ASC_API_KEY_ID" \
+            --apiIssuer "$ASC_API_ISSUER_ID"
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"

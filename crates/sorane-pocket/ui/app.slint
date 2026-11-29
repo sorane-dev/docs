@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { TextEdit } from "std-widgets.slint";
+
+export struct FileItem {
+    name: string,
+    badge: string,
+    is-dir: bool,
+}
+
+export struct SheetRowData {
+    row-label: string,
+    c0: string,
+    c1: string,
+    c2: string,
+    c3: string,
+}
+
+export struct OfficeListItem {
+    badge: string,
+    text: string,
+}
+
+export component MainWindow inherits Window {
+    title: "soraneDocs Pocket";
+    width: 320px;
+    height: 170px;
+    background: #0d1117;
+
+    // 0 = Browser, 1 = Viewer, 2 = Markdown Editor, 3 = Sheet Editor, 4 = DOCX Editor, 5 = PPTX Editor
+    in-out property <int> mode: 0;
+    in-out property <string> header-title: "soranePocket";
+    in-out property <string> header-badge: "";
+    in-out property <string> header-meta: "";
+    in-out property <string> status-msg: "";
+    in-out property <string> footer-hint: "[↑↓]Sel [Ent]Open [Bksp]Up [n]New [q]Quit";
+
+    // Browser properties
+    in-out property <[FileItem]> file-items: [];
+    in-out property <int> selected-index: 0;
+    in-out property <int> browser-offset: 0;
+
+    // Viewer properties
+    in-out property <[string]> visible-lines: [];
+    in-out property <float> scroll-ratio: 0.0;
+    in-out property <float> thumb-ratio: 1.0;
+    in-out property <bool> search-open: false;
+    in-out property <string> search-query: "";
+    in-out property <int> highlight-line: -1;
+
+    // Markdown Editor properties
+    in-out property <string> editor-text: "";
+    in-out property <bool> editor-dirty: false;
+
+    // Sheet Editor (mode 3) properties
+    in-out property <[string]> sheet-col-headers: ["A", "B", "C", "D"];
+    in-out property <[SheetRowData]> sheet-rows: [];
+    in-out property <int> active-cell-row: 0; // 0..5 relative to viewport
+    in-out property <int> active-cell-col: 0; // 0..3 relative to viewport
+    in-out property <string> active-cell-addr: "A1";
+    in-out property <string> cell-formula-text: "";
+    in-out property <bool> cell-editing: false;
+
+    // DOCX / PPTX Editor (mode 4 / 5) properties
+    in-out property <[OfficeListItem]> office-items: [];
+    in-out property <int> office-selected: 0;
+    in-out property <int> office-offset: 0;
+    in-out property <bool> item-editing: false;
+    in-out property <string> item-edit-text: "";
+
+    callback key-action(string);
+    callback search-submit(string);
+    callback save-editor(string);
+    callback editor-changed();
+    callback cell-submit(string);
+    callback item-submit(string);
+
+    public function focus-root() {
+        key-scope.focus();
+    }
+
+    public function focus-search() {
+        search-input.focus();
+    }
+
+    public function focus-editor() {
+        md-editor.focus();
+    }
+
+    public function focus-cell-input() {
+        cell-input.focus();
+    }
+
+    public function focus-item-input() {
+        item-input.focus();
+    }
+
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        key-pressed(event) => {
+            if (root.mode == 0) {
+                if (event.text == Key.UpArrow || event.text == "k") {
+                    root.key-action("up");
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == "j") {
+                    root.key-action("down");
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.key-action("open");
+                    return accept;
+                }
+                if (event.text == Key.Backspace || event.text == Key.LeftArrow || event.text == "h") {
+                    root.key-action("up-dir");
+                    return accept;
+                }
+                if (event.text == "n") {
+                    root.key-action("new-md");
+                    return accept;
+                }
+                if (event.text == "q" || event.text == Key.Escape) {
+                    root.key-action("quit");
+                    return accept;
+                }
+            } else if (root.mode == 1 && !root.search-open) {
+                if (event.text == Key.UpArrow || event.text == "k") {
+                    root.key-action("scroll-up");
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == "j") {
+                    root.key-action("scroll-down");
+                    return accept;
+                }
+                if (event.text == Key.PageUp || event.text == "u") {
+                    root.key-action("page-up");
+                    return accept;
+                }
+                if (event.text == Key.PageDown || event.text == "d" || event.text == " ") {
+                    root.key-action("page-down");
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == "h") {
+                    root.key-action("prev-sec");
+                    return accept;
+                }
+                if (event.text == Key.RightArrow || event.text == "l") {
+                    root.key-action("next-sec");
+                    return accept;
+                }
+                if (event.text == "/") {
+                    root.key-action("open-search");
+                    return accept;
+                }
+                if (event.text == "n") {
+                    root.key-action("next-hit");
+                    return accept;
+                }
+                if (event.text == "e") {
+                    root.key-action("edit");
+                    return accept;
+                }
+                if (event.text == Key.Escape || event.text == Key.Backspace || event.text == "q") {
+                    root.key-action("back");
+                    return accept;
+                }
+            } else if (root.mode == 3 && !root.cell-editing) {
+                if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                    root.key-action("office-save");
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == "k") {
+                    root.key-action("cell-up");
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == "j") {
+                    root.key-action("cell-down");
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == "h") {
+                    root.key-action("cell-left");
+                    return accept;
+                }
+                if (event.text == Key.RightArrow || event.text == "l") {
+                    root.key-action("cell-right");
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == "e") {
+                    root.key-action("cell-edit");
+                    return accept;
+                }
+                if (event.text == "[") {
+                    root.key-action("prev-sheet");
+                    return accept;
+                }
+                if (event.text == "]") {
+                    root.key-action("next-sheet");
+                    return accept;
+                }
+                if (event.text == "u") {
+                    root.key-action("office-undo");
+                    return accept;
+                }
+                if (event.text == "s") {
+                    root.key-action("office-save");
+                    return accept;
+                }
+                if (event.text == Key.Escape || event.text == "q") {
+                    root.key-action("back");
+                    return accept;
+                }
+            } else if ((root.mode == 4 || root.mode == 5) && !root.item-editing) {
+                if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                    root.key-action("office-save");
+                    return accept;
+                }
+                if (event.text == Key.UpArrow || event.text == "k") {
+                    root.key-action("item-up");
+                    return accept;
+                }
+                if (event.text == Key.DownArrow || event.text == "j") {
+                    root.key-action("item-down");
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow || event.text == "h") {
+                    root.key-action("prev-slide");
+                    return accept;
+                }
+                if (event.text == Key.RightArrow || event.text == "l") {
+                    root.key-action("next-slide");
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == "e") {
+                    root.key-action("item-edit");
+                    return accept;
+                }
+                if (event.text == "n" || event.text == "a") {
+                    root.key-action("item-add");
+                    return accept;
+                }
+                if (event.text == "u") {
+                    root.key-action("office-undo");
+                    return accept;
+                }
+                if (event.text == "s") {
+                    root.key-action("office-save");
+                    return accept;
+                }
+                if (event.text == Key.Escape || event.text == "q") {
+                    root.key-action("back");
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // Header bar (18px)
+            Rectangle {
+                height: 18px;
+                background: #161b22;
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 4px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        if (root.header-badge != "") : Rectangle {
+                            width: 28px;
+                            height: 13px;
+                            y: 2.5px;
+                            border-radius: 2px;
+                            background: #1f6feb;
+                            Text {
+                                text: root.header-badge;
+                                color: #ffffff;
+                                font-size: 8.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.header-title;
+                            color: #e6edf3;
+                            font-size: 10.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            max-width: 185px;
+                        }
+                    }
+
+                    Text {
+                        text: root.status-msg != "" ? root.status-msg : root.header-meta;
+                        color: root.status-msg != "" ? #f0883e : #79c0ff;
+                        font-size: 9.5px;
+                        vertical-alignment: center;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+
+            // Main Content Area (134px)
+            Rectangle {
+                height: 134px;
+                background: #0d1117;
+                clip: true;
+
+                // Mode 0: File Browser
+                VerticalLayout {
+                    visible: root.mode == 0;
+                    padding: 2px;
+                    spacing: 1px;
+
+                    if (root.file-items.length == 0) : Text {
+                        text: "(No supported documents)";
+                        color: #8b949e;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        height: 130px;
+                    }
+
+                    for item[idx] in root.file-items : Rectangle {
+                        height: 18px;
+                        border-radius: 2px;
+                        background: (idx + root.browser-offset) == root.selected-index ? #1f3a52 : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 5px;
+
+                            Rectangle {
+                                width: 28px;
+                                height: 13px;
+                                y: 2.5px;
+                                border-radius: 2px;
+                                background: item.is-dir ? #238636 : #30363d;
+                                Text {
+                                    text: item.badge;
+                                    color: #e6edf3;
+                                    font-size: 8.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: item.name;
+                                color: (idx + root.browser-offset) == root.selected-index ? #ffffff : #c9d1d9;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // Mode 1: Document Viewer
+                VerticalLayout {
+                    visible: root.mode == 1;
+                    spacing: 0px;
+
+                    HorizontalLayout {
+                        height: root.search-open ? 114px : 134px;
+                        padding-left: 5px;
+                        padding-right: 2px;
+                        padding-top: 2px;
+                        spacing: 2px;
+
+                        VerticalLayout {
+                            width: 309px;
+                            spacing: 0px;
+
+                            for line[idx] in root.visible-lines : Rectangle {
+                                height: 13px;
+                                background: idx == root.highlight-line ? #2d333b : transparent;
+                                Text {
+                                    x: 0px;
+                                    width: 100%;
+                                    text: line;
+                                    color: #e6edf3;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        // Thin scrollbar
+                        Rectangle {
+                            width: 3px;
+                            height: 100%;
+                            background: #161b22;
+                            Rectangle {
+                                width: 3px;
+                                height: max(8px, parent.height * root.thumb-ratio);
+                                y: (parent.height - self.height) * root.scroll-ratio;
+                                background: #38bdf8;
+                                border-radius: 1px;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: root.search-open ? 20px : 0px;
+                        visible: root.search-open;
+                        clip: true;
+                        background: #161b22;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 4px;
+                            Text {
+                                text: "Find:";
+                                color: #79c0ff;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                            }
+                            search-input := TextInput {
+                                text <=> root.search-query;
+                                color: #ffffff;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                                accepted => {
+                                    root.search-submit(self.text);
+                                }
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Escape) {
+                                        root.key-action("close-search");
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Mode 2: Markdown Editor
+                FocusScope {
+                    width: 100%;
+                    height: 100%;
+                    visible: root.mode == 2;
+                    key-pressed(ev) => {
+                        if (ev.modifiers.control && (ev.text == "s" || ev.text == "S")) {
+                            root.save-editor(md-editor.text);
+                            return accept;
+                        }
+                        if (ev.text == Key.Escape) {
+                            root.key-action("exit-edit");
+                            return accept;
+                        }
+                        reject
+                    }
+                    md-editor := TextEdit {
+                        width: 100%;
+                        height: 100%;
+                        text <=> root.editor-text;
+                        font-size: 10.5px;
+                        wrap: word-wrap;
+                        edited => {
+                            root.editor-changed();
+                        }
+                    }
+                }
+
+                // Mode 3: Sheet Editor (XLSX / CSV)
+                VerticalLayout {
+                    visible: root.mode == 3;
+                    spacing: 0px;
+
+                    // Formula bar (20px)
+                    Rectangle {
+                        height: 20px;
+                        background: root.cell-editing ? #1c2d41 : #161b22;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 4px;
+                            Rectangle {
+                                width: 34px;
+                                height: 14px;
+                                y: 3px;
+                                border-radius: 2px;
+                                background: #21262d;
+                                Text {
+                                    text: root.active-cell-addr;
+                                    color: #79c0ff;
+                                    font-size: 9.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            cell-input := TextInput {
+                                text <=> root.cell-formula-text;
+                                color: #ffffff;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                                read-only: !root.cell-editing;
+                                accepted => {
+                                    root.cell-submit(self.text);
+                                }
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Escape) {
+                                        root.key-action("cancel-cell-edit");
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                        }
+                    }
+
+                    // Column headers (16px)
+                    Rectangle {
+                        height: 16px;
+                        background: #161b22;
+                        HorizontalLayout {
+                            spacing: 1px;
+                            Rectangle {
+                                width: 26px;
+                                background: #21262d;
+                            }
+                            for ch[cidx] in root.sheet-col-headers : Rectangle {
+                                width: 72.5px;
+                                background: cidx == root.active-cell-col ? #1f3a52 : #21262d;
+                                Text {
+                                    text: ch;
+                                    color: cidx == root.active-cell-col ? #79c0ff : #8b949e;
+                                    font-size: 9.5px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // 6 visible grid rows (6 * 16px = 96px)
+                    for row[ridx] in root.sheet-rows : Rectangle {
+                        height: 16px;
+                        HorizontalLayout {
+                            spacing: 1px;
+                            Rectangle {
+                                width: 26px;
+                                background: ridx == root.active-cell-row ? #1f3a52 : #161b22;
+                                Text {
+                                    text: row.row-label;
+                                    color: ridx == root.active-cell-row ? #79c0ff : #8b949e;
+                                    font-size: 9px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                width: 72.5px;
+                                background: (ridx == root.active-cell-row && root.active-cell-col == 0) ? #1f3a52 : #0d1117;
+                                border-width: (ridx == root.active-cell-row && root.active-cell-col == 0) ? 1px : 0px;
+                                border-color: #38bdf8;
+                                Text {
+                                    x: 2px;
+                                    width: 68px;
+                                    text: row.c0;
+                                    color: #e6edf3;
+                                    font-size: 9.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            Rectangle {
+                                width: 72.5px;
+                                background: (ridx == root.active-cell-row && root.active-cell-col == 1) ? #1f3a52 : #0d1117;
+                                border-width: (ridx == root.active-cell-row && root.active-cell-col == 1) ? 1px : 0px;
+                                border-color: #38bdf8;
+                                Text {
+                                    x: 2px;
+                                    width: 68px;
+                                    text: row.c1;
+                                    color: #e6edf3;
+                                    font-size: 9.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            Rectangle {
+                                width: 72.5px;
+                                background: (ridx == root.active-cell-row && root.active-cell-col == 2) ? #1f3a52 : #0d1117;
+                                border-width: (ridx == root.active-cell-row && root.active-cell-col == 2) ? 1px : 0px;
+                                border-color: #38bdf8;
+                                Text {
+                                    x: 2px;
+                                    width: 68px;
+                                    text: row.c2;
+                                    color: #e6edf3;
+                                    font-size: 9.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            Rectangle {
+                                width: 72.5px;
+                                background: (ridx == root.active-cell-row && root.active-cell-col == 3) ? #1f3a52 : #0d1117;
+                                border-width: (ridx == root.active-cell-row && root.active-cell-col == 3) ? 1px : 0px;
+                                border-color: #38bdf8;
+                                Text {
+                                    x: 2px;
+                                    width: 68px;
+                                    text: row.c3;
+                                    color: #e6edf3;
+                                    font-size: 9.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Mode 4 & 5: DOCX Paragraph Editor / PPTX Slide & Notes Editor
+                VerticalLayout {
+                    visible: root.mode == 4 || root.mode == 5;
+                    spacing: 0px;
+
+                    VerticalLayout {
+                        height: root.item-editing ? 104px : 134px;
+                        padding: 2px;
+                        spacing: 1px;
+
+                        for item[idx] in root.office-items : Rectangle {
+                            height: 18px;
+                            border-radius: 2px;
+                            background: (idx + root.office-offset) == root.office-selected ? #1f3a52 : transparent;
+                            HorizontalLayout {
+                                padding-left: 3px;
+                                padding-right: 3px;
+                                spacing: 4px;
+                                Rectangle {
+                                    width: 38px;
+                                    height: 13px;
+                                    y: 2.5px;
+                                    border-radius: 2px;
+                                    background: #30363d;
+                                    Text {
+                                        text: item.badge;
+                                        color: #79c0ff;
+                                        font-size: 8px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                Text {
+                                    text: item.text;
+                                    color: (idx + root.office-offset) == root.office-selected ? #ffffff : #c9d1d9;
+                                    font-size: 10.5px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: root.item-editing ? 30px : 0px;
+                        visible: root.item-editing;
+                        clip: true;
+                        background: #161b22;
+                        HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 4px;
+                            Text {
+                                text: "Edit:";
+                                color: #79c0ff;
+                                font-size: 9.5px;
+                                vertical-alignment: center;
+                            }
+                            item-input := TextInput {
+                                text <=> root.item-edit-text;
+                                color: #ffffff;
+                                font-size: 10.5px;
+                                vertical-alignment: center;
+                                accepted => {
+                                    root.item-submit(self.text);
+                                }
+                                key-pressed(ev) => {
+                                    if (ev.text == Key.Escape) {
+                                        root.key-action("cancel-item-edit");
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer bar (18px)
+            Rectangle {
+                height: 18px;
+                background: #161b22;
+                Text {
+                    x: 4px;
+                    width: 312px;
+                    height: 100%;
+                    text: root.footer-hint;
+                    color: #8b949e;
+                    font-size: 9px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

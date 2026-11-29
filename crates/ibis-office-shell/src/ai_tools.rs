@@ -312,7 +312,7 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         },
     ];
     tools.extend(ibis_doc_service::document_tools(ibis_formats::Kind::Workbook)
-        .map(|tool| editor_tool_definition(tool, !matches!(tool.name, "xlsx_find_text" | "xlsx_check_machine_readability"))));
+        .map(|tool| editor_tool_definition(tool, !matches!(tool.name, "xlsx_find_text" | "xlsx_check_machine_readability" | "xlsx_check_data_quality"))));
     tools
 }
 
@@ -1067,7 +1067,7 @@ A --> C
                 let schema = &entries[0].function.parameters;
                 assert!(schema["properties"].get("document_id").is_none());
                 canonical["properties"].as_object_mut().unwrap().remove("document_id");
-                if kind == Kind::Workbook && !matches!(shared.name, "xlsx_find_text" | "xlsx_check_machine_readability")
+                if kind == Kind::Workbook && !matches!(shared.name, "xlsx_find_text" | "xlsx_check_machine_readability" | "xlsx_check_data_quality")
                     && let Some(sheet) = canonical["properties"].as_object_mut().unwrap().get_mut("sheet")
                 {
                     *sheet = schema["properties"]["sheet"].clone();
