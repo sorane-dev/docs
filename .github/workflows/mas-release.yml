@@ -12,6 +12,7 @@ on:
       - ".gitmodules"
       - "version.txt"
       - "scripts/gen-web-licenses.py"
+      - "scripts/set-apple-export-compliance.py"
       - "brand.json"
       - "scripts/bundle-macos.sh"
       - "scripts/dist-profile.sh"
@@ -126,6 +127,8 @@ jobs:
 
       - name: Build Mac App Store bundle and package
         env:
+          APPLE_USES_NON_EXEMPT_ENCRYPTION: ${{ vars.MAS_USES_NON_EXEMPT_ENCRYPTION }}
+          APPLE_ENCRYPTION_COMPLIANCE_CODE: ${{ secrets.MAS_ENCRYPTION_COMPLIANCE_CODE }}
           MAS_BUNDLE_VERSION: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
           MAS_APP_SIGN_IDENTITY: ${{ steps.signing.outputs.app_identity }}
           MAS_INSTALLER_SIGN_IDENTITY: ${{ steps.signing.outputs.installer_identity }}

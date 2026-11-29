@@ -43,3 +43,16 @@ Apple Developer Connection / App Store Connect で以下を発行し、リポジ
 アップロード後、CI は App Store Connect API で同じプラットフォーム、バージョン、ビルド番号を照合します。GitHub Actions の実行サマリーに内部・外部テストの状態と有効期限が表示されます。処理エラーや輸出コンプライアンスの回答待ちはジョブの失敗として表示します。Apple 側の処理が20分を超えた場合は、[TestFlight status](../.github/workflows/testflight-status.yml) を手動実行すると、再アップロードせずに両 OS の有効期限内のビルドを確認できます。
 
 内部テスターに新しいビルドを自動で届けるには、App Store Connect の内部テストグループに対象者を追加し、自動配信を有効にします。`IN_BETA_TESTING` はその区分でテスト中、`READY_FOR_BETA_TESTING` はテストを開始できる状態です。外部テストには外部グループへの追加と、必要に応じて TestFlight App Review が必要です。[Apple のビルド状態一覧](https://developer.apple.com/help/app-store-connect/reference/app-uploads/app-build-statuses/)
+
+### 輸出コンプライアンスの回答を次回以降のビルドに反映する
+
+既存のビルドで `MISSING_EXPORT_COMPLIANCE` と表示された場合は、App Store Connect の TestFlight で該当ビルドを開き、暗号化に関する質問に回答するか、Apple の承認済み書類を関連付けます。[Apple の手順](https://developer.apple.com/help/app-store-connect/test-a-beta-version/provide-export-compliance-information-for-beta-builds/)
+
+今後のビルドには、配信者がプラットフォームごとに確認した回答を GitHub Actions のリポジトリ設定から反映できます。
+
+| プラットフォーム | Variable（非免除暗号の使用） | Secret（Apple 発行の承認コードがある場合） |
+| --- | --- | --- |
+| macOS | `MAS_USES_NON_EXEMPT_ENCRYPTION` | `MAS_ENCRYPTION_COMPLIANCE_CODE` |
+| iOS / iPadOS | `IOS_USES_NON_EXEMPT_ENCRYPTION` | `IOS_ENCRYPTION_COMPLIANCE_CODE` |
+
+確認した回答に応じて Variable に `true`（非免除の暗号を使用）または `false`（暗号を使用しない、または免除対象の暗号のみ）を設定します。CI は署名前の Info.plist に対応する真偽値を書き込みます。両方とも未設定なら申告項目を追加しません。設定変更だけで新しいビルドを作る場合は、対象の CI を `upload: true` で手動実行します。[Apple のキーの説明](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)

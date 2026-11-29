@@ -292,6 +292,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 if [[ -n $MAS ]]; then
+  python3 scripts/set-apple-export-compliance.py "$APP/Contents/Info.plist"
   ENTITLEMENTS_FILE="crates/ibis-office-app/macos/mas.entitlements"
   TEMP_ENTITLEMENTS=""
   if [[ -n "${MAS_PROVISIONING_PROFILE:-}" ]]; then

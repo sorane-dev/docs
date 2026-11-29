@@ -110,6 +110,10 @@ mkdir -p "$APP_DIR/Licenses"
 cp "$IBIS_THIRD_PARTY_NOTICES" "$APP_DIR/Licenses/third-party-licenses.md"
 cp crates/ibis-office-app/fonts/OFL.txt "$APP_DIR/Licenses/IBM-Plex-OFL.txt"
 
+if [[ -n "$IPA" ]]; then
+  python3 scripts/set-apple-export-compliance.py "$APP_DIR/Info.plist"
+fi
+
 SIGN_ID="${IOS_APP_SIGN_IDENTITY:--}"
 SIGN_OPTS=(--force --sign "$SIGN_ID")
 TEMP_ENTITLEMENTS=""

@@ -12,6 +12,7 @@ on:
       - ".gitmodules"
       - "version.txt"
       - "scripts/gen-web-licenses.py"
+      - "scripts/set-apple-export-compliance.py"
       - "apps/ios/**"
       - "scripts/build-ios.sh"
       - ".github/workflows/ios-release.yml"
@@ -125,6 +126,8 @@ jobs:
 
       - name: Build iOS / iPadOS App Store bundle and IPA
         env:
+          APPLE_USES_NON_EXEMPT_ENCRYPTION: ${{ vars.IOS_USES_NON_EXEMPT_ENCRYPTION }}
+          APPLE_ENCRYPTION_COMPLIANCE_CODE: ${{ secrets.IOS_ENCRYPTION_COMPLIANCE_CODE }}
           IOS_BUNDLE_VERSION: ${{ inputs.build_number != '' && inputs.build_number || github.run_number }}
           IOS_APP_SIGN_IDENTITY: ${{ steps.signing.outputs.app_identity }}
           IOS_PROVISIONING_PROFILE: ${{ steps.signing.outputs.profile_path }}
