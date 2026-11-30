@@ -535,4 +535,173 @@ test('AliasVaultStore TOFU cache resolves offline after initial Relay/reconcile 
   assert.equal(cached.verifiedName, 'デジタル庁');
 });
 
+test('Production VC verifier validates SD-JWT signatures, _sd disclosures, kb-jwt sd_hash, and holder-binding', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const alice = await generateSigningKeyPair();
+  const aliceEnc = await generateEncryptionKeyPair('#enc-1');
+  const thief = await generateSigningKeyPair();
+  const thiefEnc = await generateEncryptionKeyPair('#enc-1');
+  const trustedIssuer = await generateSigningKeyPair();
+  const untrustedIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const aliceManifest = await createSignedManifest({
+    rootPrivateJwk: alice.privateJwk,
+    rootPublicJwk: alice.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  const thiefManifest = await createSignedManifest({
+    rootPrivateJwk: thief.privateJwk,
+    rootPublicJwk: thief.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: thiefEnc.id, publicKeyJwk: thiefEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+
+  const dCorp = await makeSdDisclosure('s1', 'corporate_number', '8000012010038');
+  const dName = await makeSdDisclosure('s2', 'legal_name', 'デジタル庁');
+
+  const issuerJwt = await signTestJwt(
+    {
+      iss: 'https://issuer.digital.go.jp',
+      vct: 'urn:jp:corp:registry',
+      cnf: { jwk: alice.publicJwk },
+      _sd_alg: 'sha-256',
+      _sd: [dCorp.digest, dName.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    trustedIssuer.privateJwk,
+    'gov-k1',
+  );
+
+  const presentedWithoutKb = `${issuerJwt}~${dCorp.raw}~${dName.raw}~`;
+  const sdHash = base64UrlEncode(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(presentedWithoutKb))),
+  );
+  const kbJwt = await signTestJwt(
+    { aud: 'https://relay.example', nonce: 'n-123', iat: nowSec, sd_hash: sdHash },
+    alice.privateJwk,
+    'kb-1',
+  );
+  const validSdJwtWithKb = `${presentedWithoutKb}${kbJwt}`;
+
+  const options = {
+    nowMs: () => nowSec * 1000,
+    trustedIssuerJwks: {
+      'https://issuer.digital.go.jp': [{ ...trustedIssuer.publicJwk, kid: 'gov-k1', alg: 'ES256' }],
+    },
+  };
+
+  // 1. Valid SD-JWT + kb-jwt binds corp:jp:8000012010038 as vc_attested
+  const okRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.binding.trust_level, 'vc_attested');
+  assert.equal(okJson.binding.display_name, 'デジタル庁');
+
+  // 2. Rejects when no trustedIssuerJwks is configured
+  const unconfiguredRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    { nowMs: () => nowSec * 1000 },
+  );
+  assert.equal(unconfiguredRes.status, 401);
+
+  // 3. Rejects stolen VC (holder-binding mismatch against thief's manifest)
+  const stolenRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: thiefManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(stolenRes.status, 401);
+
+  // 4. Rejects corporate number mismatch
+  const mismatchRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:7000012050002',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(mismatchRes.status, 401);
+
+  // 5. Rejects untrusted issuer signature
+  const forgedJwt = await signTestJwt(
+    {
+      iss: 'https://issuer.digital.go.jp',
+      cnf: { jwk: alice.publicJwk },
+      _sd: [dCorp.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    untrustedIssuer.privateJwk,
+    'gov-k1',
+  );
+  const forgedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: `${forgedJwt}~${dCorp.raw}~` },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(forgedRes.status, 401);
+});
+
+
 

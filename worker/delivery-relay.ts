@@ -26,7 +26,14 @@ import {
   type OidcJwks,
   type OidcProviderKind,
 } from './oidc-provider.js';
+import {
+  parseTrustedIssuerJwksEnv,
+  verifyAliasVcAttestation,
+  type TrustedIssuerJwksMap,
+} from './vc-verifier.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
+
+export { parseTrustedIssuerJwksEnv };
 
 export interface DeliveryEnvelopeInput {
   envelope_id: string;
@@ -325,6 +332,7 @@ export interface DeliveryRelayOptions {
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
   oidcJwks?: OidcJwks;
+  trustedIssuerJwks?: TrustedIssuerJwksMap;
   tenantAuthTokens?: Record<string, string>;
   blindAliasReadToken?: string;
   verifyVcAttestation?: (input: {
@@ -786,10 +794,25 @@ export async function dispatchDeliveryRelay(
         displayName = displayName || vcResult.verifiedName || '';
         orgDomain = orgDomain ?? vcResult.orgDomain;
         credentialDigest = vcResult.credentialDigest ?? credentialDigest;
-      } else if (typeof rawAttestation.credential === 'string' && rawAttestation.credential.length > 0) {
-        credentialDigest = await sha256HexBytes(new TextEncoder().encode(rawAttestation.credential));
-      } else if (!credentialDigest || !HEX_SHA256_RE.test(credentialDigest)) {
-        return jsonResponse({ error: 'invalid_vc_attestation' }, 400);
+      } else {
+        let vcResult;
+        try {
+          vcResult = await verifyAliasVcAttestation({
+            aliasKey,
+            did: manifest.subject_did,
+            attestation: rawAttestation,
+            trustedIssuerJwks: options.trustedIssuerJwks,
+            nowSec,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: 'vc_verification_failed', detail: err instanceof Error ? err.message : String(err) },
+            401,
+          );
+        }
+        displayName = displayName || vcResult.verifiedName || '';
+        orgDomain = orgDomain ?? vcResult.orgDomain;
+        credentialDigest = vcResult.credentialDigest;
       }
       trustLevel = 'vc_attested';
       attestation = {

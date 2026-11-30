@@ -4,7 +4,7 @@
 import { initializeApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { onRequest } from 'firebase-functions/v2/https';
-import { dispatchDeliveryRelay } from '../../worker/delivery-relay.js';
+import { dispatchDeliveryRelay, parseTrustedIssuerJwksEnv } from '../../worker/delivery-relay.js';
 import {
   createFirestoreDeliveryRelayStore,
   type FirestoreLike,
@@ -35,7 +35,8 @@ export const deliveryRelay = onRequest({ cors: false, region: 'asia-northeast1' 
     body,
   });
 
-  const webRes = await dispatchDeliveryRelay(webReq, store);
+  const trustedIssuerJwks = parseTrustedIssuerJwksEnv(process.env.VC_TRUSTED_ISSUER_JWKS);
+  const webRes = await dispatchDeliveryRelay(webReq, store, { trustedIssuerJwks });
   if (!webRes) {
     res.status(404).json({ error: 'not_found' });
     return;
