@@ -20,6 +20,26 @@ export interface VerifiedAliasVcResult {
   verifiedName?: string;
   orgDomain?: string;
   credentialDigest: string;
+  /** The nonce of the SD-JWT key-binding JWT. The caller must check that it issued it (and
+   * consume it), which is what makes a presentation single-use. */
+  keyBindingNonce?: string;
+}
+
+/** What the SD-JWT key-binding JWT must say: the holder presented the credential to this
+ * relay (`aud`), just now (`iat`), in answer to a challenge (`nonce`, checked by the caller). */
+export interface KeyBindingPolicy {
+  audience: string | readonly string[];
+  /** How old `iat` may be, in seconds (default 300). */
+  maxAgeSec?: number;
+}
+
+/** How far in the future a key-binding `iat` may be, for clock skew (seconds). */
+const KB_FUTURE_SKEW_SEC = 60;
+const KB_DEFAULT_MAX_AGE_SEC = 300;
+
+export interface VerifiedSdJwt {
+  claims: Record<string, unknown>;
+  keyBindingNonce: string;
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
@@ -115,7 +135,12 @@ function collectSdDigests(obj: unknown, out: Set<string>): void {
 }
 
 function validateTimeClaims(claims: Record<string, unknown>, nowSec: number): void {
-  if (typeof claims.exp === 'number' && nowSec > claims.exp + 60) {
+  // A credential without an expiry would attest an alias forever, past any revocation of
+  // what it says; the issuers this relay trusts all set one.
+  if (typeof claims.exp !== 'number' || !Number.isFinite(claims.exp)) {
+    throw new Error('VC has no expiry (exp)');
+  }
+  if (nowSec > claims.exp + 60) {
     throw new Error('VC has expired');
   }
   if (typeof claims.nbf === 'number' && nowSec + 60 < claims.nbf) {
@@ -141,8 +166,9 @@ export async function verifySdJwtCredential(
   sdJwtCompact: string,
   expectedHolderDid: string,
   trustedIssuerJwks: TrustedIssuerJwksMap,
+  keyBinding: KeyBindingPolicy,
   nowSec = Math.floor(Date.now() / 1000),
-): Promise<Record<string, unknown>> {
+): Promise<VerifiedSdJwt> {
   const segments = sdJwtCompact.split('~');
   const issuerJwt = segments[0] ?? '';
   const jwtParts = issuerJwt.split('.');
@@ -209,9 +235,20 @@ export async function verifySdJwtCredential(
     mergedClaims[decoded[1]] = decoded[2];
   }
 
-  if (kbJwt) {
+  // The key-binding JWT is what shows that the holder (not whoever copied the credential)
+  // presents it, here and now; without it a leaked SD-JWT could be replayed.
+  if (!kbJwt) {
+    throw new Error('SD-JWT key-binding JWT is required');
+  }
+  {
     const kbParts = kbJwt.split('.');
-    const kbHeader = decodeJsonBase64Url<{ alg?: string }>(kbParts[0]);
+    const kbHeader = decodeJsonBase64Url<{ alg?: string; typ?: string }>(kbParts[0]);
+    if (kbHeader.typ !== 'kb+jwt') {
+      throw new Error('SD-JWT key-binding JWT must have typ kb+jwt');
+    }
+    if (kbHeader.alg !== 'ES256') {
+      throw new Error(`Unsupported key-binding alg: ${String(kbHeader.alg)}`);
+    }
     const kbClaims = decodeJsonBase64Url<Record<string, unknown>>(kbParts[1]);
     const kbOk = await verifyJwtWithKeys(
       `${kbParts[0]}.${kbParts[1]}`,
@@ -231,9 +268,24 @@ export async function verifySdJwtCredential(
     if (kbClaims.sd_hash !== expectedSdHash) {
       throw new Error('SD-JWT kb-jwt sd_hash mismatch');
     }
+    const audiences = typeof keyBinding.audience === 'string' ? [keyBinding.audience] : keyBinding.audience;
+    if (typeof kbClaims.aud !== 'string' || !audiences.includes(kbClaims.aud)) {
+      throw new Error('SD-JWT kb-jwt aud mismatch');
+    }
+    const maxAge = keyBinding.maxAgeSec ?? KB_DEFAULT_MAX_AGE_SEC;
+    if (
+      typeof kbClaims.iat !== 'number'
+      || !Number.isFinite(kbClaims.iat)
+      || kbClaims.iat > nowSec + KB_FUTURE_SKEW_SEC
+      || kbClaims.iat < nowSec - maxAge
+    ) {
+      throw new Error('SD-JWT kb-jwt iat is missing or not recent');
+    }
+    if (typeof kbClaims.nonce !== 'string' || !kbClaims.nonce) {
+      throw new Error('SD-JWT kb-jwt nonce is missing');
+    }
+    return { claims: mergedClaims, keyBindingNonce: kbClaims.nonce };
   }
-
-  return mergedClaims;
 }
 
 export async function verifyJwtVcCredential(
@@ -291,6 +343,8 @@ export async function verifyAliasVcAttestation(input: {
   did: string;
   attestation: Record<string, unknown>;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
+  /** The `aud` an SD-JWT key-binding JWT must name (this relay). */
+  keyBindingAudience?: string | readonly string[];
   nowSec?: number;
 }): Promise<VerifiedAliasVcResult> {
   const credential = typeof input.attestation.credential === 'string' ? input.attestation.credential.trim() : '';
@@ -303,9 +357,25 @@ export async function verifyAliasVcAttestation(input: {
 
   const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
   const format = input.attestation.format;
-  const claims = (format === 'sd-jwt' || credential.includes('~'))
-    ? await verifySdJwtCredential(credential, input.did, input.trustedIssuerJwks, nowSec)
-    : await verifyJwtVcCredential(credential, input.did, input.trustedIssuerJwks, nowSec);
+  let claims: Record<string, unknown>;
+  let keyBindingNonce: string | undefined;
+  if (format === 'sd-jwt' || credential.includes('~')) {
+    const audience = input.keyBindingAudience;
+    if (!audience || (typeof audience !== 'string' && audience.length === 0)) {
+      throw new Error('No key-binding audience configured');
+    }
+    const verified = await verifySdJwtCredential(
+      credential,
+      input.did,
+      input.trustedIssuerJwks,
+      { audience },
+      nowSec,
+    );
+    claims = verified.claims;
+    keyBindingNonce = verified.keyBindingNonce;
+  } else {
+    claims = await verifyJwtVcCredential(credential, input.did, input.trustedIssuerJwks, nowSec);
+  }
 
   if (input.aliasKey.startsWith('corp:jp:')) {
     const expectedCorp = input.aliasKey.slice('corp:jp:'.length);
@@ -328,8 +398,10 @@ export async function verifyAliasVcAttestation(input: {
       throw new Error('VC domain claim mismatch for google:hd alias');
     }
   } else if (input.aliasKey.startsWith('person:blind:')) {
-    if (typeof claims.alias_key === 'string' && claims.alias_key !== input.aliasKey) {
-      throw new Error('VC alias_key mismatch for person:blind alias');
+    // A blind alias is a keyed hash the relay cannot recompute, so the credential itself must
+    // name it; otherwise any credential of the holder would vouch for any blind alias.
+    if (claims.alias_key !== input.aliasKey) {
+      throw new Error('VC does not bind this person:blind alias (alias_key)');
     }
   }
 
@@ -357,5 +429,6 @@ export async function verifyAliasVcAttestation(input: {
     verifiedName,
     orgDomain,
     credentialDigest,
+    ...(keyBindingNonce ? { keyBindingNonce } : {}),
   };
 }

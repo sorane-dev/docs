@@ -333,6 +333,8 @@ export interface DeliveryRelayOptions {
   blobStore?: DeliveryBlobStore;
   oidcJwks?: OidcJwks;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
+  /** The `aud` an SD-JWT key-binding JWT must name; defaults to the request's origin. */
+  vcAudience?: string | string[];
   tenantAuthTokens?: Record<string, string>;
   blindAliasReadToken?: string;
   verifyVcAttestation?: (input: {
@@ -834,6 +836,7 @@ export async function dispatchDeliveryRelay(
             did: manifest.subject_did,
             attestation: rawAttestation,
             trustedIssuerJwks: options.trustedIssuerJwks,
+            keyBindingAudience: options.vcAudience ?? url.origin,
             nowSec,
           });
         } catch (err) {
@@ -842,9 +845,19 @@ export async function dispatchDeliveryRelay(
             401,
           );
         }
+        // The key-binding nonce must be a challenge this relay issued to the holder's bucket
+        // (GET /challenge), used once: a recorded presentation cannot be replayed.
+        if (vcResult.keyBindingNonce && !(await store.consumeChallenge(vcResult.keyBindingNonce, keyHash, nowMs))) {
+          return jsonResponse({ error: 'vc_verification_failed', detail: 'invalid_or_expired_nonce' }, 401);
+        }
         displayName = displayName || vcResult.verifiedName || '';
         orgDomain = orgDomain ?? vcResult.orgDomain;
         credentialDigest = vcResult.credentialDigest;
+      }
+      // A credential attests the holder's own alias; it does not take an alias another DID holds.
+      const heldBinding = await store.getAliasBinding(aliasKey);
+      if (heldBinding && heldBinding.did !== manifest.subject_did) {
+        return jsonResponse({ error: 'alias_already_bound' }, 409);
       }
       trustLevel = 'vc_attested';
       attestation = {

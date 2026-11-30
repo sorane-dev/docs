@@ -106,6 +106,13 @@ flowchart LR
 
 > **原則**: `corp:jp:<法人番号>` および `github:*` / `gitlab:*` / `google:*` を公開ディレクトリに登録する場合、`self_asserted` は拒否（`403`）し、IdP 検証または VC アテステーションを必須とする。
 
+`vc_attested` の SD-JWT は、次をすべて満たすときだけ受け付ける（`worker/vc-verifier.ts`）。
+
+- 発行者 JWT に `exp` があり、期限内であること（`exp` のない VC は拒否）。
+- 所持者の鍵結合 JWT（`typ: kb+jwt`、ES256、`cnf.jwk` の鍵で署名）が付いていること。`aud` はリレーのオリジン、`iat` は 5 分以内、`sd_hash` は提示した SD-JWT のハッシュ、`nonce` はリレーが `GET /api/delivery/v1/challenge?recipient_bucket=<所持者の key_hash>` で発行した未使用のチャレンジ（使い捨て）。クライアントは `presentSdJwtWithKeyBinding`（`www/spot/alias-vault.ts`）で付ける。
+- `person:blind:*` は、VC の `alias_key` がその別名と一致すること。リレーは Pepper を持たず別名を再計算できないため、Pepper を持つテナント側の発行者が VC に別名を書く。
+- 別の DID がすでに持つ別名は上書きしない（`409 alias_already_bound`）。同じ DID による更新は可。
+
 ---
 
 ## 6. Relay API 拡張仕様（`/api/delivery/v1/aliases`）
