@@ -178,6 +178,7 @@ jobs:
           npm run test:office-html-browser
           npm run test:pwa-offline
           npm run test:mdbx-browser
+          npm run test:delivery-browser
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

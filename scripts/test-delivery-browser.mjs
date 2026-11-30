@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
-import { dispatchDeliveryRelay } from '../worker/delivery-relay.js';
+import { createMemoryBlobStore, dispatchDeliveryRelay } from '../worker/delivery-relay.js';
 import { createSqliteDeliveryRelayStore } from '../deploy/container/server.mjs';
 import { createSignedManifest, generateEncryptionKeyPair, generateSigningKeyPair } from '../www/spot/delivery-envelope.js';
 
@@ -24,6 +24,7 @@ const MIME = {
 };
 
 const store = createSqliteDeliveryRelayStore(':memory:');
+const blobStore = createMemoryBlobStore();
 const alice = await generateSigningKeyPair();
 const aliceEnc = await generateEncryptionKeyPair('#enc-1');
 const nowSec = Math.floor(Date.now() / 1000);
@@ -37,6 +38,7 @@ const aliceManifest = await createSignedManifest({
 
 const relayOptions = {
   nowMs: () => nowSec * 1000,
+  blobStore,
   fetchImpl: async (url) => {
     if (url === 'https://api.github.com/user') {
       return new Response(JSON.stringify({ id: 7, login: 'sorane-e2e', name: 'Sorane E2E' }), {
@@ -105,8 +107,9 @@ const baseUrl = `http://127.0.0.1:${port}`;
 import { existsSync, readdirSync } from 'node:fs';
 
 function findBrowserExecutable() {
-  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH && existsSync(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH)) {
-    return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.IBIS_CHROME_PATH;
+  if (envPath && existsSync(envPath)) {
+    return envPath;
   }
   const defaultPath = chromium.executablePath();
   if (existsSync(defaultPath)) return defaultPath;
@@ -143,14 +146,20 @@ try {
   await page.goto(`${baseUrl}/spot/#delivery`, { waitUntil: 'networkidle' });
   await page.click('#tab-delivery');
 
-  // 1. Generate key-based DID in browser
+  // 1. Generate key-based DID in browser & publish signed Manifest
   await page.click('#btn-delivery-gen-id');
   await page.waitForFunction(() => {
     const t = document.getElementById('delivery-my-did')?.textContent ?? '';
     return t.startsWith('did:jwk:');
   });
-  const myDid = await page.textContent('#delivery-my-did');
+  const myDid = (await page.textContent('#delivery-my-did')).trim();
   assert.ok(myDid.startsWith('did:jwk:'));
+
+  await page.click('#btn-delivery-publish-manifest');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-id-status')?.textContent ?? '';
+    return t.includes('1/1 ノードへ登録しました');
+  });
 
   // 2. Resolve github:sorane-e2e via Relay API and pin to TOFU Vault
   await page.fill('#delivery-recipient-lookup', '@sorane-e2e');
@@ -170,8 +179,44 @@ try {
   assert.ok(vaultText.includes('github:sorane-e2e'));
   assert.ok(vaultText.includes('IdP検証済'));
 
+  // 4. Resolve own DID, attach encrypted blob, send, receive, and verify inbox/ack
+  await page.fill('#delivery-recipient-lookup', myDid);
+  await page.click('#btn-delivery-resolve-recipient');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-send-status')?.textContent ?? '';
+    return t.includes('宛先解決完了');
+  });
+
+  await page.setInputFiles('#delivery-attachment-file', {
+    name: 'e2e-doc.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('E2E-BLOB-DATA'),
+  });
+  await page.click('#btn-delivery-send');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-send-status')?.textContent ?? '';
+    return t.includes('送信完了') && t.includes('添付Blob(e2e-doc.txt)');
+  });
+
+  await page.click('#btn-delivery-fetch-inbox');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-inbox-list')?.textContent ?? '';
+    return t.includes('受信確認 ack: 1 件をリレーから削除済み');
+  });
+  const actionsText = await page.textContent('#delivery-inbox-actions');
+  assert.ok(actionsText.includes('Markdown 保存'));
+  assert.ok(actionsText.includes('soraneDocs で開く'));
+  assert.ok(actionsText.includes('添付を復号保存 (e2e-doc.txt)'));
+
+  // Second fetch must show empty inbox because ack deleted the envelope
+  await page.click('#btn-delivery-fetch-inbox');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-inbox-list')?.textContent ?? '';
+    return t.includes('新着文書はありません');
+  });
+
   assert.deepEqual(errors, []);
-  console.log('E2E PASS: /spot/#delivery DID generation, alias resolve, and TOFU Vault persistence');
+  console.log('E2E PASS: /spot/#delivery DID, alias resolve, TOFU Vault, blob_ref send/receive, and inbox ack');
 } finally {
   await browser.close();
   server.close();

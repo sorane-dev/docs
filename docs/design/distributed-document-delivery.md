@@ -222,5 +222,26 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 - **Google Drive Vault & Gemini トークン連携（次期拡張）**: 同じ Google OAuth セッション（[`worker/github-vault.ts`](../../worker/github-vault.ts) 相当の HttpOnly AES-GCM Cookie 境界）で `drive.file` スコープによる **Google Drive 上の soraneDocs Vault 配置**（および暗号化 Manifest ミラー）、ならびにユーザーの **Gemini API トークン連携** へ拡張する。
 
 ### Phase 3B: ガバメントクラウド移植 ＋ g-Biz ID・デジタル認証サービス連携
-- **コンテナ移植**: PostgreSQL（RDS/Cloud SQL）＋ S3 互換アダプタを備えたコンテナイメージを作成し、ガバメントクラウド環境での稼働を検証する。
+- **コンテナ移植**: `node:sqlite` 組み込み永続ストアを備えたコンテナイメージ（[`deploy/container/server.mjs`](../../deploy/container/server.mjs)）を構築済み。ガバメントクラウド環境での稼働・RDS/S3 拡張に対応する。
 - **法人・個人連携**: Phase 3A の汎用 OIDC RP 基盤を拡張し、g-Biz ID（OIDC）による法人鍵バインディングと、デジタル認証アプリによる本人確認 VC/VP の暗号化ペイロード内包を統合する。
+
+---
+
+## 8. 本番デプロイ・環境変数・セキュリティ不変条件
+
+### 8.1 Cloudflare Worker / コンテナ / Firebase 環境設定
+- **Cloudflare Durable Object SQLite**: [`wrangler.jsonc`](../../wrangler.jsonc) に `SPOT_RELAY_DO`（`SpotTenantRelay`）をバインドし、[`worker/index.ts`](../../worker/index.ts) から `/api/delivery/v1/*`・`/api/relay/v1/*` を SQLite 永続化で処理する。
+- **大容量 Blob 永続化（R2 オプション）**: 128 KiB 超の暗号化添付（`blob_ref`）を永続化する場合は Cloudflare R2 バケットを作成し、`wrangler.jsonc` に `r2_buckets`（`binding: "DELIVERY_BLOBS"`）を追加する（未バインド時は Isolate 内メモリフォールバック）。
+- **環境変数 / シークレット**（[`deliveryRelayOptionsFromEnv`](../../worker/delivery-relay.ts) 経由で 4 系統すべてで共通読込）:
+  - `VC_TRUSTED_ISSUER_JWKS`: `vc_attested` 登録時に検証する信頼済み Issuer（JPKI ブリッジ・商業登記 VC 等）の JWKS JSON マップ。未設定時はフェイルクローズ（`401`）。
+  - `DELIVERY_TENANT_AUTH_TOKENS`: `person:blind:*` 解決用の `{ "<tenant_id>": "<bearer_token>" }` JSON マップ。
+  - `DELIVERY_BLIND_READ_TOKEN`: 管理者/運用者向けの `person:blind:*` 読み取り用 Bearer トークン。
+
+### 8.2 セキュリティ不変条件と回帰テスト
+1. **呼び出し元指定 OIDC 鍵の信頼禁止（#304）**: `POST /api/delivery/v1/accounts/bind-oidc` および `/aliases/bind` では、リクエストボディ由来の任意 `jwks_uri`・`accepted_issuers` 等で検証鍵を差し替えられないようサーバー設定プリセットを優先し、未検証 VC も拒否する。
+2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
+3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
+4. **自動検証スイート**:
+   - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
+   - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）
+
