@@ -8,6 +8,7 @@ let tables = [];
 let selected;
 let listing;
 let editing;
+let filter;
 let offset = 0;
 let filename;
 let busy = false;
@@ -60,20 +61,29 @@ function renderForm(row) {
         return option;
       }));
     }
-    input.value = String(row?.[field.name] ?? '');
+    input.value = String(row?.[field.name] ?? (!row && filter?.column === field.name ? filter.value : ''));
     label.append(input);
     return label;
   }));
   byId('save').disabled = !fields.length;
 }
-async function refresh(reset = true) {
+function relatedTables(table) {
+  return tables.flatMap(child => child.foreign.filter(link =>
+    link.table.toLowerCase() === table.name.toLowerCase() &&
+    child.foreign.filter(other => other.id === link.id).length === 1
+  ).map(link => ({ table: child, column: link.from, parentColumn: link.to ?? table.key }))
+    .filter(link => table.columns.some(column => column.name === link.parentColumn && !column.hidden)));
+}
+
+async function requery(reset = true) {
   const search = byId('search').value;
-  listing = await query('list', { table: selected.name, search, offset });
+  listing = await query('list', { table: selected.name, search, offset, filter });
   byId('table-title').textContent = selected.name;
   const visible = selected.columns.filter(column => !column.hidden);
   const headings = node('tr');
   for (const field of visible) headings.append(node('th', field.name));
-  if (selected.key) headings.append(node('th', '操作'));
+  const related = relatedTables(selected);
+  if (selected.key || related.length) headings.append(node('th', '操作'));
   const head = node('thead');
   head.append(headings);
   const body = node('tbody');
@@ -83,15 +93,26 @@ async function refresh(reset = true) {
       const value = row[field.name];
       tr.append(node('td', value instanceof Uint8Array ? `BLOB (${value.length} bytes)` : String(value ?? '')));
     }
-    if (selected.key) {
+    if (selected.key || related.length) {
       const cell = node('td');
-      const button = node('button', '編集');
-      button.disabled = row[selected.key] == null;
-      button.onclick = () => {
-        renderForm(row);
-        byId('fields').querySelector('input,select')?.focus();
-      };
-      cell.append(button);
+      if (selected.key) {
+        const button = node('button', '編集');
+        button.disabled = row[selected.key] == null;
+        button.onclick = () => {
+          renderForm(row);
+          byId('fields').querySelector('input,select')?.focus();
+        };
+        cell.append(button);
+      }
+      for (const link of related) {
+        const value = row[link.parentColumn];
+        if (value == null) continue;
+        const button = node('button', `${link.table.name}を表示`);
+        button.onclick = () => run(() => openForm(link.table, {
+          column: link.column, value, label: `${selected.name} · ${link.parentColumn} = ${value}`,
+        }));
+        cell.append(button);
+      }
       tr.append(cell);
     }
     body.append(tr);
@@ -111,13 +132,16 @@ async function run(action) {
   catch (error) { status(error.message, true); }
   finally { busy = false; }
 }
-async function select(table) {
+async function openForm(table, scope) {
   selected = table;
+  filter = scope;
+  byId('clear-filter').hidden = !scope;
+  byId('filter-label').textContent = scope?.label ?? '';
   clearTimeout(searchTimer);
   byId('search').value = '';
   offset = 0;
   for (const button of byId('tables').children) button.setAttribute('aria-pressed', String(button.textContent === table.name));
-  await refresh();
+  await requery();
 }
 async function open(bytes, name) {
   const result = await query('open', { bytes }, [bytes]);
@@ -126,10 +150,10 @@ async function open(bytes, name) {
   byId('title').textContent = result.title ?? name;
   byId('tables').replaceChildren(...tables.map(table => {
     const button = node('button', table.name);
-    button.onclick = () => run(() => select(table));
+    button.onclick = () => run(() => openForm(table));
     return button;
   }));
-  await select(tables.find(table => table.caption !== table.name) ?? tables[0]);
+  await openForm(tables.find(table => table.caption !== table.name) ?? tables[0]);
   byId('workspace').hidden = false;
   byId('export').disabled = false;
   status('変更はこのブラウザーに保存されます。');
@@ -150,13 +174,14 @@ function searchChanged() {
     }
     void run(async () => {
       offset = 0;
-      await refresh(false);
+      await requery(false);
     });
   }, 150);
 }
 byId('search').oninput = searchChanged;
-byId('prev').onclick = () => run(async () => { offset = Math.max(0, offset - 50); await refresh(false); });
-byId('next').onclick = () => run(async () => { offset += 50; await refresh(false); });
+byId('prev').onclick = () => run(async () => { offset = Math.max(0, offset - 50); await requery(false); });
+byId('next').onclick = () => run(async () => { offset += 50; await requery(false); });
+byId('clear-filter').onclick = () => run(() => openForm(selected));
 byId('add').onclick = () => renderForm();
 byId('form').onsubmit = event => {
   event.preventDefault();
@@ -169,8 +194,8 @@ byId('form').onsubmit = event => {
     }
     const rowKey = editing?.[selected.key];
     await query('save', { table: selected.name, values, rowKey });
-    await refresh();
     status('変更をこのブラウザーに保存しました。');
+    await requery();
   });
 };
 byId('export').onclick = () => run(async () => {

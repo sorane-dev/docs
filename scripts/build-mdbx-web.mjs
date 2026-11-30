@@ -44,6 +44,10 @@ const relationships = '<?xml version="1.0"?><Relationships xmlns="http://schemas
   '</Relationships>';
 const design = { forms: [{
   name: 'OrderEntry', object_type: 'Form', layout: { caption: '受注入力', record_source: 'Orders' },
+  web_events: { before_update: [{
+    action: 'require_integer_range', field: 'quantity', min: 1, max: 100,
+    message: '受注数量は1〜100の整数で入力してください。',
+  }] },
   controls: [['customer_id', '得意先', 'ComboBox'], ['item', '品目', 'TextBox'], ['quantity', '数量', 'TextBox']]
     .map(([control_source, caption, type]) => ({ name: control_source, type, layout: { control_source, caption } })),
 }] };
