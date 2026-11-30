@@ -73,6 +73,9 @@ struct Ctx<'a> {
     background: Option<u32>,
 }
 
+/// The deepest level `Ctx::level_style` works out: one past the five a text style has.
+const MAX_LEVEL: u16 = 5;
+
 impl Ctx<'_> {
     fn rgb(&self, c: TextColor) -> u32 {
         match c {
@@ -147,6 +150,11 @@ impl Ctx<'_> {
 
     /// The master formatting of a level of a kind of text: the master's over the document's default.
     fn level_style(&self, kind: u32, level: u16) -> (Pf, Cf) {
+        // A text style has five levels at most (`parse_master_style`; MS-PPT 2.9.35 TextMasterStyleAtom), and a paragraph's indent
+        // level is to be under 5 (MS-PPT 2.9.42 TextPFRun.indentLevel). Every level past the fifth has no style of its own and takes
+        // what it inherits from the level above, so the sixth and all below it come out the same: the level is held at 5, which keeps
+        // the walk up the levels short when a damaged file gives a level up to 65535.
+        let level = level.min(MAX_LEVEL);
         // A kind without styles of its own takes those of the kind it is a size of.
         let family = match kind {
             6 => 0,
@@ -180,20 +188,23 @@ impl Ctx<'_> {
         // level gives no bullet flag, and PowerPoint's pptx of it has the check marks of the paragraphs' bullet character).
         // The character format of a level the style leaves out is the one of the level above too (154.ppt: the body style gives 24 pt to the
         // first level and none to the second and third, 20 pt to the fourth; PowerPoint's own pptx of it has 24, 24, 24, 20, 20...).
-        if level > 0 {
-            let (_, above) = self.level_style(kind, level - 1);
-            cf = cf.over(&above);
+        // The level above, worked out once: each of the inheritances below takes from it (three walks up per level made the time
+        // grow as 3^level).
+        let above = (level > 0).then(|| self.level_style(kind, level - 1));
+        if let Some((_, above)) = &above {
+            cf = cf.over(above);
         }
         // The default tab size of a level the style leaves out is the one of the level above too (005.ppt: the body style gives 306 units (76.5 pt) to the
         // first level only, and PowerPoint's PDF puts the tab stops of the second level's paragraphs at multiples of 76.5 pt, not 72 pt; with no
         // default tab size in the style a level has 72 pt, measured with PowerPoint's own files).
-        if level > 0 && pf.default_tab.is_none() {
-            pf.default_tab = self.level_style(kind, level - 1).0.default_tab;
+        if let Some((above, _)) = &above
+            && pf.default_tab.is_none()
+        {
+            pf.default_tab = above.default_tab;
         }
-        if level > 0
+        if let Some((above, _)) = &above
             && (pf.space_before.is_none() || pf.space_after.is_none() || pf.line_spacing.is_none() || pf.has_bullet.is_none())
         {
-            let (above, _) = self.level_style(kind, level - 1);
             pf.space_before = pf.space_before.or(above.space_before);
             pf.space_after = pf.space_after.or(above.space_after);
             pf.line_spacing = pf.line_spacing.or(above.line_spacing);
@@ -1184,5 +1195,58 @@ fn auto_number_type(scheme: u16) -> &'static str {
         0x27 => "hindiNumParenR",
         0x28 => "hindiAlpha1Period",
         _ => "arabicPeriod",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx_with<'a>(ir: &'a PptIr, styles: &'a HashMap<u16, MasterStyle>, places: &'a HashMap<u32, usize>) -> Ctx<'a> {
+        Ctx {
+            ir,
+            scheme: DEFAULT_SCHEME,
+            styles,
+            pictures: HashMap::new(),
+            next_rel: Cell::new(1),
+            extra_rels: RefCell::new(Vec::new()),
+            slide_places: places,
+            master: false,
+            background: None,
+        }
+    }
+
+    /// A body style whose first level gives the spacing, the tab size, the bullet and the size, and whose second level gives nothing.
+    fn body_style() -> HashMap<u16, MasterStyle> {
+        let mut first = (Pf::default(), Cf::default());
+        first.0.space_before = Some(10);
+        first.0.default_tab = Some(306);
+        first.0.has_bullet = Some(true);
+        first.1.size = Some(24);
+        HashMap::from([(1, MasterStyle { levels: vec![first, (Pf::default(), Cf::default())] })])
+    }
+
+    /// The levels a style leaves out take from the level above, all the way down.
+    #[test]
+    fn a_level_the_style_leaves_out_takes_the_level_above() {
+        let (ir, styles, places) = (PptIr::default(), body_style(), HashMap::new());
+        let ctx = ctx_with(&ir, &styles, &places);
+        for level in 1..=4 {
+            let (pf, cf) = ctx.level_style(1, level);
+            assert_eq!((pf.space_before, pf.default_tab, pf.has_bullet, cf.size), (Some(10), Some(306), Some(true), Some(24)), "level {level}");
+        }
+    }
+
+    /// A damaged file's paragraph can give an indent level up to 65535 (fuzzing found one that never finished: the level above was
+    /// walked three times per level). Every level past the fifth comes out as the sixth does, at once.
+    #[test]
+    fn a_deep_level_resolves_at_once_as_the_sixth() {
+        let (ir, styles, places) = (PptIr::default(), body_style(), HashMap::new());
+        let ctx = ctx_with(&ir, &styles, &places);
+        let started = std::time::Instant::now();
+        let deep = ctx.level_style(1, u16::MAX);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+        assert_eq!(deep, ctx.level_style(1, 5));
+        assert_eq!(deep.1.size, Some(24));
     }
 }
