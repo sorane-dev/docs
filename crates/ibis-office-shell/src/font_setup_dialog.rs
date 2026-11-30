@@ -68,13 +68,24 @@ type Shared = Rc<RefCell<SetupState>>;
 /// A font whose family the PC already has (the text system lists the installed families) counts as installed, as one downloaded does:
 /// it is not offered (GitHub issue #233). The browser version knows the families of the viewer's PC when it was allowed to list them.
 async fn load_entries(cx: &AsyncApp) -> Result<(Vec<FontEntry>, HashSet<String>), String> {
-    let os_families: HashSet<String> = cx.update(|app| app.text_system().all_font_names().into_iter().collect::<HashSet<String>>());
+    let os_families: HashSet<String> = cx.update(|app| {
+        // On mobile the text system only knows fonts registered by the app.
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        crate::render::shape_view::ensure_system_font_names(app);
+        app.text_system().all_font_names().into_iter().collect()
+    });
     #[cfg(not(target_family = "wasm"))]
     {
         cx.background_executor()
             .spawn(async move {
                 let list = font_setup::fetch_list()?;
-                let installed = list.iter().filter(|e| font_setup::is_installed(e) || font_setup::is_installed_on_pc(e, &os_families)).map(|e| e.file.clone()).collect();
+                let installed = list.iter().filter(|entry| {
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    if font_setup::is_installed(entry) {
+                        return true;
+                    }
+                    font_setup::is_installed_on_pc(entry, &os_families)
+                }).map(|entry| entry.file.clone()).collect();
                 Ok((list, installed))
             })
             .await
@@ -489,7 +500,8 @@ impl SlideEditor {
                     .collect()
             }
         };
-        let empty = div().p_3().text_sm().text_color(chrome::text_secondary()).child(if phase == Phase::Loading { text("shell.font-setup.loading") } else { text("shell.font-setup.empty") });
+        let empty = div().p_3().text_sm().text_color(chrome::text_secondary())
+            .children((phase == Phase::Loading).then(|| text("shell.font-setup.loading")));
         let table_element = DataTable::virtualized("font-setup-table", columns, header, table, rows.len(), build, cx)
             .row_height(ROW_HEIGHT)
             .fit_rows(VISIBLE_ROWS)

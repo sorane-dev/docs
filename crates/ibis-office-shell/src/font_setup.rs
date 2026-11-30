@@ -391,7 +391,7 @@ pub enum DownloadError {
     Failed(String),
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 fn curl_command(url: &str, max_seconds: u32) -> std::process::Command {
     use std::process::{Command, Stdio};
     let mut curl = Command::new("curl");
@@ -413,7 +413,7 @@ fn curl_command(url: &str, max_seconds: u32) -> std::process::Command {
 }
 
 /// The text at `url`.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 pub fn fetch_text_from(url: &str) -> Result<String, String> {
     if !safe_url(url) {
         return Err(format!("{url}: only https addresses are read"));
@@ -426,7 +426,7 @@ pub fn fetch_text_from(url: &str) -> Result<String, String> {
 }
 
 /// Receive `url` into the file `part` with curl; `progress` is the bytes in the file so far (polled), and `cancel` set stops curl.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32, progress: Option<&std::sync::atomic::AtomicU64>, cancel: &std::sync::atomic::AtomicBool) -> Result<(), DownloadError> {
     use std::sync::atomic::Ordering;
     if !safe_url(url) {
@@ -462,6 +462,61 @@ pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32,
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
             Err(e) => return Err(DownloadError::Failed(format!("curl: {e}"))),
+        }
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn mobile_response(url: &str, max_seconds: u32) -> Result<reqwest::blocking::Response, String> {
+    if !safe_url(url) {
+        return Err(format!("{url}: only https addresses are read"));
+    }
+    let redirect = reqwest::redirect::Policy::limited(10);
+    let response = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(u64::from(max_seconds)))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.url().scheme() == "https" { redirect.redirect(attempt) } else { attempt.error("redirect must use https") }
+        }))
+        .build()
+        .and_then(|client| client.get(url).send())
+        .map_err(|err| err.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("{url}: HTTP {}", response.status()));
+    }
+    Ok(response)
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub fn fetch_text_from(url: &str) -> Result<String, String> {
+    mobile_response(url, 20)?.text().map_err(|err| err.to_string())
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32, progress: Option<&std::sync::atomic::AtomicU64>, cancel: &std::sync::atomic::AtomicBool) -> Result<(), DownloadError> {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+
+    if cancel.load(Ordering::SeqCst) {
+        return Err(DownloadError::Cancelled);
+    }
+    let mut response = mobile_response(url, max_seconds).map_err(DownloadError::Failed)?;
+    let failed = |err: std::io::Error| DownloadError::Failed(err.to_string());
+    let mut file = std::fs::File::create(part).map_err(failed)?;
+    let mut buffer = [0; 32 * 1024];
+    let mut received = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DownloadError::Cancelled);
+        }
+        let len = response.read(&mut buffer).map_err(failed)?;
+        if len == 0 {
+            return Ok(());
+        }
+        file.write_all(&buffer[..len]).map_err(failed)?;
+        received += len as u64;
+        if let Some(progress) = progress {
+            progress.store(received, Ordering::SeqCst);
         }
     }
 }
