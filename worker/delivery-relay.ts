@@ -35,8 +35,26 @@ import {
   type TrustedIssuerJwksMap,
 } from './vc-verifier.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
+import {
+  createMemoryDeliveryThreadStore,
+  handleDeliveryThreadRoutes,
+  type DeliveryThreadMessage,
+  type DeliveryThreadMessageKind,
+  type DeliveryThreadRecord,
+  type DeliveryThreadStatus,
+  type DeliveryThreadStore,
+} from './delivery-threads.js';
 
-export { parseTrustedIssuerJwksEnv, parseTrustedIssuersEnv };
+export {
+  parseTrustedIssuerJwksEnv,
+  parseTrustedIssuersEnv,
+  createMemoryDeliveryThreadStore,
+  type DeliveryThreadMessage,
+  type DeliveryThreadMessageKind,
+  type DeliveryThreadRecord,
+  type DeliveryThreadStatus,
+  type DeliveryThreadStore,
+};
 
 export interface DeliveryEnvelopeInput {
   envelope_id: string;
@@ -348,11 +366,13 @@ export function createMemoryBlobStore(): DeliveryBlobStore {
 }
 
 const defaultBlobStore = createMemoryBlobStore();
+const defaultThreadStore = createMemoryDeliveryThreadStore();
 
 export interface DeliveryRelayOptions {
   fetchImpl?: FetchLike;
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
+  threadStore?: DeliveryThreadStore;
   oidcJwks?: OidcJwks;
   oidcAudience?: string;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
@@ -1127,6 +1147,16 @@ export async function dispatchDeliveryRelay(
     const removed = await store.ackEnvelopes(auth.bucket, ids);
     return jsonResponse({ ok: true, removed }, 200);
   }
+
+  const threadResponse = await handleDeliveryThreadRoutes(
+    request,
+    url,
+    () => verifyKeyChallenge(request, store, nowMs),
+    options.threadStore ?? defaultThreadStore,
+    nowMs,
+    jsonResponse,
+  );
+  if (threadResponse) return threadResponse;
 
   return jsonResponse({ error: 'not_found' }, 404);
 }
