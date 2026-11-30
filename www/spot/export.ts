@@ -70,3 +70,27 @@ export function formatSpotCsv(records: SpotDecryptedRecord[]): string {
   }
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
+
+/** How long a download's object URL stays alive after the click. */
+export const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+
+/**
+ * Save `blob` as `filename`. The object URL is revoked only after a delay:
+ * some browsers (Firefox, Safari) start reading the URL after `click()`
+ * returns, so revoking it at once can cancel the download.
+ */
+export function downloadBlob(blob: Blob, filename: string, lifetimeMs = DOWNLOAD_URL_LIFETIME_MS): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.append(a);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), lifetimeMs);
+  }
+}

@@ -5,7 +5,7 @@ import {
   sealSpotEnvelope,
   type SpotRecipientJwk,
 } from './cose-envelope.js';
-import { formatSpotCsv, formatSpotTsv, type SpotDecryptedRecord } from './export.js';
+import { downloadBlob, formatSpotCsv, formatSpotTsv, type SpotDecryptedRecord } from './export.js';
 import { renderQrSvg } from './qr.js';
 import {
   buildCompactShareableFormUrl,
@@ -490,13 +490,7 @@ async function main(): Promise<void> {
     const records = currentRecords();
     if (records.length === 0) return;
     const csv = formatSpotCsv(records);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${manifest.tenant_id}-${manifest.form_id}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${manifest.tenant_id}-${manifest.form_id}.csv`);
   });
 
   const setupFieldsEl = document.getElementById('setup-fields') as HTMLTextAreaElement;
@@ -565,13 +559,7 @@ async function main(): Promise<void> {
   });
 
   const downloadJson = (filename: string, obj: unknown) => {
-    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json;charset=utf-8' }), filename);
   };
 
   document.getElementById('btn-download-manifest')!.addEventListener('click', () => {
