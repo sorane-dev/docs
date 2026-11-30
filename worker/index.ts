@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { dispatchGitHubVault, type GitHubVaultEnv } from './github-vault';
 import { dispatchGoogleVault, type GoogleVaultEnv } from './google-vault';
-import { dispatchDeliveryRelay, parseTrustedIssuerJwksEnv } from './delivery-relay';
+import { dispatchDeliveryRelay, deliveryRelayOptionsFromEnv } from './delivery-relay';
 import { dispatchSpotRelay, type SpotRelayEnv } from './spot-relay';
 import {
   SpotTenantRelay,
@@ -19,6 +19,8 @@ export { SpotTenantRelay };
 interface WorkerEnv extends CloudflareEnv {
   DELIVERY_BLOBS?: R2Bucket;
   VC_TRUSTED_ISSUER_JWKS?: string;
+  DELIVERY_TENANT_AUTH_TOKENS?: string;
+  DELIVERY_BLIND_READ_TOKEN?: string;
 }
 
 export default {
@@ -38,11 +40,11 @@ export default {
 
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
     const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
-    const trustedIssuerJwks = parseTrustedIssuerJwksEnv(env.VC_TRUSTED_ISSUER_JWKS);
-    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, {
-      blobStore,
-      trustedIssuerJwks,
-    });
+    const deliveryResponse = await dispatchDeliveryRelay(
+      request,
+      deliveryStore,
+      deliveryRelayOptionsFromEnv(env as unknown as Record<string, unknown>, { blobStore }),
+    );
     if (deliveryResponse) return deliveryResponse;
 
     const githubResponse = await dispatchGitHubVault(request, env as unknown as GitHubVaultEnv);

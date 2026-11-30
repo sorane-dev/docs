@@ -8,7 +8,7 @@ import { mkdirSync } from 'node:fs';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { dispatchDeliveryRelay, parseTrustedIssuerJwksEnv } from '../../worker/delivery-relay.js';
+import { deliveryRelayOptionsFromEnv, dispatchDeliveryRelay } from '../../worker/delivery-relay.js';
 
 /**
  * @param {string} dbPath
@@ -214,10 +214,14 @@ export function startContainerServer(options = {}) {
   const port = options.port ?? Number(process.env.PORT ?? 8080);
   const blobDir = options.blobDir ?? process.env.BLOB_DIR ?? '/tmp/sorane-delivery-blobs';
   const dbPath = options.dbPath ?? process.env.DB_PATH ?? '/tmp/sorane-delivery.sqlite';
-  const trustedIssuerJwks = options.trustedIssuerJwks
-    ?? parseTrustedIssuerJwksEnv(process.env.VC_TRUSTED_ISSUER_JWKS);
   const store = createSqliteDeliveryRelayStore(dbPath);
   const blobStore = createFileBlobStore(blobDir);
+  const relayOptions = deliveryRelayOptionsFromEnv(process.env, {
+    blobStore,
+    trustedIssuerJwks: options.trustedIssuerJwks,
+    tenantAuthTokens: options.tenantAuthTokens,
+    blindAliasReadToken: options.blindAliasReadToken,
+  });
 
   const server = createServer(async (req, res) => {
     const host = req.headers.host ?? `127.0.0.1:${port}`;
@@ -244,7 +248,7 @@ export function startContainerServer(options = {}) {
         headers,
         body: bodyInit,
       });
-      const webRes = await dispatchDeliveryRelay(webReq, store, { blobStore, trustedIssuerJwks });
+      const webRes = await dispatchDeliveryRelay(webReq, store, relayOptions);
       if (!webRes) {
         res.writeHead(404, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'not_found' }));

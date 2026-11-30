@@ -125,7 +125,7 @@ function findBrowserExecutable() {
 const executablePath = findBrowserExecutable();
 const browser = await chromium.launch({
   headless: true,
-  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
   ...(executablePath ? { executablePath } : {}),
 });
 try {

@@ -342,6 +342,38 @@ export interface DeliveryRelayOptions {
   }) => Promise<{ verifiedName?: string; orgDomain?: string; credentialDigest?: string } | null>;
 }
 
+export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function deliveryRelayOptionsFromEnv(
+  env: Record<string, unknown>,
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'tenantAuthTokens' | 'blindAliasReadToken'> = {},
+): DeliveryRelayOptions {
+  const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
+  const tenantRaw = typeof env.DELIVERY_TENANT_AUTH_TOKENS === 'string' ? env.DELIVERY_TENANT_AUTH_TOKENS : undefined;
+  const blindRaw = typeof env.DELIVERY_BLIND_READ_TOKEN === 'string' && env.DELIVERY_BLIND_READ_TOKEN.trim()
+    ? env.DELIVERY_BLIND_READ_TOKEN.trim()
+    : undefined;
+  return {
+    ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
+    trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
+    tenantAuthTokens: extra.tenantAuthTokens ?? parseTenantAuthTokensEnv(tenantRaw),
+    blindAliasReadToken: extra.blindAliasReadToken ?? blindRaw,
+  };
+}
+
 export async function dispatchDeliveryRelay(
   request: Request,
   store: DeliveryRelayStore = defaultStore,

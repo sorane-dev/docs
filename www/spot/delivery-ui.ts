@@ -64,18 +64,24 @@ function saveIdentity(state: DeliveryIdentityState): void {
 }
 
 function parseRelaysInput(text: string): RelayEndpoint[] {
+  const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+    ? location.origin
+    : '';
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  return lines.map((line, index) => {
+  return lines.map((rawLine, index) => {
+    const line = rawLine.startsWith('/') && origin ? `${origin}${rawLine}` : rawLine;
     const provider: RelayEndpoint['provider'] = line.includes('firebase') || line.includes('web.app')
       ? 'firebase'
-      : line.includes('github')
-        ? 'github-drop'
-        : line.includes('gitlab')
-          ? 'gitlab-drop'
-          : 'cloudflare';
+      : line.includes('drive.google.com') || line.includes('googleapis.com/drive') || line.startsWith('googledrive:')
+        ? 'googledrive-drop'
+        : line.includes('github')
+          ? 'github-drop'
+          : line.includes('gitlab')
+            ? 'gitlab-drop'
+            : 'cloudflare';
     return { priority: index + 1, url: line, provider };
   });
 }
@@ -521,12 +527,14 @@ export function initDeliveryPanel(): void {
     }
 
     const lines: string[] = [];
+    const ackedIds: string[] = [];
     for (const item of items) {
       try {
         const opened = await openDeliveryEnvelope<{ markdown?: string }>(item.envelope, {
           recipientPrivateJwk: identity.encPrivateJwk,
           recipientDid: identity.rootDid,
         });
+        ackedIds.push(item.envelope_id);
         lines.push(
           `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
@@ -534,6 +542,32 @@ export function initDeliveryPanel(): void {
         lines.push(`復号失敗 (${item.envelope_id.slice(0, 10)}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    inboxOutput.textContent = lines.join('\n\n---\n\n');
+
+    let ackCount = 0;
+    if (ackedIds.length > 0) {
+      for (const relay of relays) {
+        if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') {
+          continue;
+        }
+        try {
+          const base = relay.url.replace(/\/+$/g, '');
+          const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
+          const ackRes = await fetch(`${base}/inbox/ack`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body: JSON.stringify({ envelope_ids: ackedIds }),
+          });
+          if (ackRes.ok) {
+            const ackJson = (await ackRes.json()) as { removed?: number };
+            ackCount += Number(ackJson.removed ?? 0);
+          }
+        } catch {
+          // Ignore transient relay ack failures
+        }
+      }
+    }
+
+    const ackNote = ackCount > 0 ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]` : '';
+    inboxOutput.textContent = `${lines.join('\n\n---\n\n')}${ackNote}`;
   });
 }
