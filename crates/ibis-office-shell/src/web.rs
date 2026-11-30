@@ -54,6 +54,9 @@ extern "C" {
     /// Defined by `www/main.ts`: notifies GitHub Vault integration that a repo file was opened.
     #[wasm_bindgen(catch, js_name = ibisOfficeNotifyGitHubFile)]
     fn notify_github_file_js(path: &str, name: &str) -> Result<(), JsValue>;
+    /// Defined by `www/main.ts`: opens the DID alias resolution / delivery modal.
+    #[wasm_bindgen(catch, js_name = soraneResolveDeliveryAlias)]
+    fn resolve_delivery_alias_js(candidate: JsValue) -> Result<(), JsValue>;
 }
 
 pub fn trigger_start_action(action: &str) {
@@ -62,6 +65,24 @@ pub fn trigger_start_action(action: &str) {
 
 pub fn notify_github_file_opened(path: &str, name: &str) {
     let _ = notify_github_file_js(path, name);
+}
+
+pub fn open_delivery_alias_resolver(
+    corporate_number: Option<&str>,
+    org_name: Option<&str>,
+    address: Option<&str>,
+) {
+    let obj = js_sys::Object::new();
+    if let Some(corp) = corporate_number {
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("corporateNumber"), &JsValue::from_str(corp));
+    }
+    if let Some(org) = org_name {
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("orgName"), &JsValue::from_str(org));
+    }
+    if let Some(addr) = address {
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("address"), &JsValue::from_str(addr));
+    }
+    let _ = resolve_delivery_alias_js(obj.into());
 }
 
 pub fn local_storage_get(key: &str) -> Option<String> {

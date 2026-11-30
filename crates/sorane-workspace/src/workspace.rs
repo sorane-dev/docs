@@ -2001,6 +2001,25 @@ impl SoraneWorkspace {
         }
     }
 
+    pub(crate) fn open_delivery_alias_modal(
+        &mut self,
+        corporate_number: Option<&str>,
+        org_name: Option<&str>,
+        address: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = cx;
+            ibis_office_shell::web::open_delivery_alias_resolver(corporate_number, org_name, address);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = (corporate_number, org_name, address);
+            ibis_office_shell::external::open_url("https://ibis.sorane.dev/spot/#delivery", cx);
+        }
+    }
+
     pub(crate) fn start_github_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_family = "wasm")]
         {
@@ -2509,6 +2528,14 @@ impl SoraneWorkspace {
                             .label("Commit & Push")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.github_push_current_vault(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("ws-delivery-resolve")
+                            .xsmall()
+                            .label("DID 宛先解決")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_delivery_alias_modal(None, None, None, cx);
                             })),
                     ),
             );
