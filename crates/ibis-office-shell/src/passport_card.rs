@@ -14,6 +14,7 @@ use ibis_doc_model::{
     verify_rsa_pkcs1v15_sha256,
 };
 
+use crate::csca::CscaStore;
 use crate::jpki_card::{CardTransport, parse_ber_tlvs, select_df, transmit_auto};
 
 pub const AID_EPASSPORT: [u8; 7] = [0xA0, 0x00, 0x00, 0x02, 0x47, 0x10, 0x01];
@@ -1362,8 +1363,21 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
     Ok(out)
 }
 
-/// Verifies read Data Group bytes against `ParsedSod.dg_hashes` and verifies the DSC RSA signature if present.
-pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])]) -> (Option<bool>, Option<bool>) {
+/// The result of Passive Authentication.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassiveAuth {
+    /// The Data Groups read hash to the values the SOD lists (`None`: none could be compared).
+    pub dg_hashes_verified: Option<bool>,
+    /// A CSCA of the trust store issued the SOD's DSC (`None`: the SOD has no DSC).
+    pub csca_chain_valid: Option<bool>,
+    /// The DSC signs the SOD's signed attributes, whose digest is of the listed DG hashes, and the DSC is anchored
+    /// by a CSCA (`None`: the SOD has no signature to check). A self-signed DSC is never `Some(true)`.
+    pub dsc_signature_valid: Option<bool>,
+}
+
+/// Verifies read Data Group bytes against `ParsedSod.dg_hashes`, the DSC RSA signature if present, and the DSC's
+/// chain to a CSCA of `csca`.
+pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &CscaStore) -> PassiveAuth {
     let dg_hashes_verified = if sod.dg_hashes.is_empty() {
         None
     } else {
@@ -1392,8 +1406,13 @@ pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])]) -> (Option
             .map(|valid| valid && sod.message_digest_matches()),
         _ => None,
     };
+    let csca_chain_valid = sod.ds_certificate.as_deref().map(|dsc| csca.anchors(dsc));
 
-    (dg_hashes_verified, dsc_sig_valid)
+    PassiveAuth {
+        dg_hashes_verified,
+        csca_chain_valid,
+        dsc_signature_valid: dsc_sig_valid.map(|valid| valid && csca_chain_valid == Some(true)),
+    }
 }
 
 /// Reads an ICAO 9303 ePassport, trying PACE (AES-CBC-CMAC) first and falling back to BAC (3DES).
@@ -1485,9 +1504,10 @@ pub fn read_passport(
             if let Some(ref d15) = dg15 {
                 dgs.push((15, d15));
             }
-            let (dg_ok, sig_ok) = verify_passive_auth(&parsed_sod, &dgs);
-            claims.sod_dg_hashes_verified = dg_ok;
-            claims.sod_dsc_signature_valid = sig_ok;
+            let auth = verify_passive_auth(&parsed_sod, &dgs, CscaStore::bundled());
+            claims.sod_dg_hashes_verified = auth.dg_hashes_verified;
+            claims.sod_csca_chain_valid = auth.csca_chain_valid;
+            claims.sod_dsc_signature_valid = auth.dsc_signature_valid;
         }
     }
 
@@ -1536,6 +1556,48 @@ fn random_p256_scalar() -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pki(name: &str) -> Vec<u8> {
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/passport-pki/").to_string() + name).unwrap()
+    }
+
+    /// Passive Authentication of SODs made by OpenSSL (`tests/fixtures/passport-pki/gen.sh`).
+    fn passive_auth(sod: &str, csca: &CscaStore) -> PassiveAuth {
+        let (dg1, dg2) = (pki("dg1.bin"), pki("dg2.bin"));
+        let sod = parse_sod(&pki(sod)).unwrap();
+        assert!(sod.message_digest_matches());
+        verify_passive_auth(&sod, &[(1, &dg1), (2, &dg2)], csca)
+    }
+
+    #[test]
+    fn a_dsc_issued_by_the_country_csca_is_verified() {
+        let csca = CscaStore::from_master_list(&pki("master-list.ml")).unwrap();
+        let auth = passive_auth("sod.der", &csca);
+        assert_eq!(
+            auth,
+            PassiveAuth { dg_hashes_verified: Some(true), csca_chain_valid: Some(true), dsc_signature_valid: Some(true) }
+        );
+    }
+
+    #[test]
+    fn a_self_signed_dsc_is_not_verified() {
+        let csca = CscaStore::from_master_list(&pki("master-list.ml")).unwrap();
+        let auth = passive_auth("sod-self.der", &csca);
+        // The signature over the SOD is right, but no CSCA anchors its signer.
+        assert_eq!(auth.dg_hashes_verified, Some(true));
+        assert_eq!(auth.csca_chain_valid, Some(false));
+        assert_eq!(auth.dsc_signature_valid, Some(false));
+    }
+
+    #[test]
+    fn a_csca_with_the_same_name_but_another_key_does_not_verify() {
+        let other = CscaStore::from_certificates([pki("csca-other.der").as_slice()]);
+        let auth = passive_auth("sod.der", &other);
+        assert_eq!(auth.csca_chain_valid, Some(false));
+        assert_eq!(auth.dsc_signature_valid, Some(false));
+        // Nor does the bundled list (no "UT" CSCA).
+        assert_eq!(passive_auth("sod.der", CscaStore::bundled()).dsc_signature_valid, Some(false));
+    }
 
     /// A SOD whose signer info holds `messageDigest` attributes: the signed one is checked against the SHA-256 of the
     /// `LDSSecurityObject`, so changed Data Group hashes do not pass with a signature over the original attributes.

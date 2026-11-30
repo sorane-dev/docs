@@ -9744,6 +9744,7 @@ dependencies = [
  "ibis-office-base",
  "ibis-office-render",
  "ibis-office-updater",
+ "ibis-ooxml",
  "ibis-pdf",
  "ibis-vsdx",
  "ibis-xdw",
@@ -9771,6 +9772,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "windows 0.61.3",
+ "x509-cert",
 ]
 
 [[package]]

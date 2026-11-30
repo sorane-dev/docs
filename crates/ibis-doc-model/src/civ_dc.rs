@@ -1018,6 +1018,7 @@ pub fn claim_display_label(key: &str) -> &'static str {
         "ef_sod" => "EF.SOD (署名・ハッシュ)",
         "sod_hash_algorithm" => "SOD ハッシュ方式",
         "sod_dg_hashes_verified" => "DG ハッシュ検証",
+        "sod_csca_chain_valid" => "CSCA 証明書チェーン検証",
         "sod_dsc_signature_valid" => "DSC 署名検証",
         "auth_protocol" => "認証プロトコル",
         _ => "",
@@ -1372,6 +1373,9 @@ pub struct PassportClaims {
     pub ef_sod_b64u: Option<String>,
     pub sod_hash_algorithm: Option<String>,
     pub sod_dg_hashes_verified: Option<bool>,
+    /// The DSC was issued by a CSCA of the trust store (an ICAO master list).
+    pub sod_csca_chain_valid: Option<bool>,
+    /// The DSC signed the SOD over these Data Groups and is anchored by a CSCA (never true for a self-signed DSC).
     pub sod_dsc_signature_valid: Option<bool>,
     pub holder_binding_proof: Option<HolderPasskeyBindingProof>,
 }
@@ -1469,6 +1473,9 @@ impl PassportClaims {
         }
         if let Some(v) = self.sod_dg_hashes_verified {
             push_sd("sod_dg_hashes_verified", ClaimValue::Bool(v));
+        }
+        if let Some(v) = self.sod_csca_chain_valid {
+            push_sd("sod_csca_chain_valid", ClaimValue::Bool(v));
         }
         if let Some(v) = self.sod_dsc_signature_valid {
             push_sd("sod_dsc_signature_valid", ClaimValue::Bool(v));
