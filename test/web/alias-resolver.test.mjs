@@ -830,6 +830,79 @@ test('My Number Card and ePassport SD-JWT VCs bind blind person and passport ali
   assert.equal((await passportRes.json()).binding.display_name, 'KUSUNOKI MASANORI');
 });
 
+test('DeliveryBridge.bindCitizenVcAlias binds My Number Card SD-JWT with stripped PII disclosures', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const holder = await generateSigningKeyPair();
+  const holderEnc = await generateEncryptionKeyPair('#enc-1');
+  const jpkiIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const holderManifest = await createSignedManifest({
+    rootPrivateJwk: holder.privateJwk,
+    rootPublicJwk: holder.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+  const dName = await makeSdDisclosure('n1', 'name', '佐藤花子');
+  const dAddr = await makeSdDisclosure('n2', 'address', '東京都港区芝公園4-2-8');
+  const dBirth = await makeSdDisclosure('n3', 'birth_date', '1990-01-02');
+  const dGender = await makeSdDisclosure('n4', 'gender', '2');
+  const dProof = await makeSdDisclosure('n5', 'holder_binding_proof', { purpose: 'jpki-holder-passkey-binding' });
+
+  const jwt = await signTestJwt(
+    {
+      iss: 'https://jpki-bridge.sorane.dev',
+      vct: 'urn:jp:go:digital:mynumber-card:v1',
+      cnf: { jwk: holder.publicJwk },
+      _sd: [dName.digest, dAddr.digest, dBirth.digest, dGender.digest, dProof.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    jpkiIssuer.privateJwk,
+    'jpki-1',
+  );
+  const fullVc = `${jwt}~${dName.raw}~${dAddr.raw}~${dBirth.raw}~${dGender.raw}~${dProof.raw}~`;
+
+  const relayOptions = {
+    nowMs: () => nowSec * 1000,
+    tenantAuthTokens: { 'minato-ku': 'minato-read-secret' },
+    trustedIssuerJwks: {
+      'https://jpki-bridge.sorane.dev': [{ ...jpkiIssuer.publicJwk, kid: 'jpki-1', alg: 'ES256' }],
+    },
+  };
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl: (url, init) => dispatchDeliveryRelay(new Request(url, init), store, relayOptions),
+  });
+
+  const bound = await bridge.bindCitizenVcAlias({
+    credentialText: fullVc,
+    manifest: holderManifest,
+    tenantId: 'minato-ku',
+    tenantPepper: 'minato-ku-pepper-256bit-secret',
+    displayName: '港区避難者',
+  });
+  assert.equal(bound.ok, true);
+  assert.equal(bound.binding.trust_level, 'vc_attested');
+  assert.ok(bound.binding.alias_key.startsWith('person:blind:'));
+
+  const resolved = await bridge.resolveRecipient(bound.binding.alias_key, [], {
+    tenantReadToken: 'minato-read-secret',
+  });
+  assert.equal(resolved.manifest.subject_did, holder.did);
+  assert.equal(resolved.trustLevel, 'vc_attested');
+});
+
+
 
 
 

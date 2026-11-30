@@ -16,10 +16,13 @@ import {
 } from './spot/delivery-client.js';
 import {
   createAliasVaultStore,
+  deriveBlindAliasFromCitizenVcClaims,
   formatTrustBadgeLabel,
   resolveAliasWithVaultCache,
   resolveReconcileCandidateToAlias,
+  stripSdJwtDisclosures,
 } from './spot/alias-vault.js';
+import { corporateAliasKey } from './spot/alias-normalization.js';
 
 export function createDeliveryBridge(options = {}) {
   const deliveryBaseUrl = (options.deliveryBaseUrl ?? '/api/delivery/v1').replace(/\/+$/g, '');
@@ -176,6 +179,77 @@ export function createDeliveryBridge(options = {}) {
       }
 
       return { received, errors };
+    },
+
+    extractSdJwtClaims(sdJwtCompact) {
+      const segments = String(sdJwtCompact ?? '').split('~');
+      const issuerJwt = segments[0] ?? '';
+      const jwtParts = issuerJwt.split('.');
+      if (jwtParts.length !== 3) {
+        throw new Error('Malformed SD-JWT compact string');
+      }
+      const decodePart = (b64) => {
+        const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (b64.length % 4)) % 4);
+        const bin = atob(padded);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        return JSON.parse(new TextDecoder().decode(bytes));
+      };
+      const claims = { ...decodePart(jwtParts[1]) };
+      if (claims.credentialSubject && typeof claims.credentialSubject === 'object') {
+        Object.assign(claims, claims.credentialSubject);
+      }
+      const trailing = segments.slice(1);
+      const last = trailing[trailing.length - 1] ?? '';
+      const disclosures = (last.split('.').length === 3 ? trailing.slice(0, -1) : trailing).filter(Boolean);
+      for (const raw of disclosures) {
+        const arr = decodePart(raw);
+        if (Array.isArray(arr) && arr.length === 3 && typeof arr[1] === 'string') {
+          claims[arr[1]] = arr[2];
+        }
+      }
+      return claims;
+    },
+
+    async bindCitizenVcAlias({
+      credentialText,
+      manifest,
+      tenantId,
+      tenantPepper,
+      displayName,
+    }) {
+      const claims = this.extractSdJwtClaims(credentialText);
+      let aliasKey;
+      let presentedCredential = credentialText;
+      const bodyPayload = {
+        trust_level: 'vc_attested',
+        manifest,
+      };
+      if (typeof claims.corporate_number === 'string' && claims.corporate_number.trim()) {
+        aliasKey = corporateAliasKey(claims.corporate_number);
+      } else {
+        if (!tenantId || !tenantPepper) {
+          throw new Error('person:blind alias binding requires tenantId and tenantPepper');
+        }
+        const blind = await deriveBlindAliasFromCitizenVcClaims(claims, tenantPepper);
+        aliasKey = blind.aliasKey;
+        presentedCredential = stripSdJwtDisclosures(credentialText);
+        bodyPayload.tenant_id = tenantId;
+      }
+      bodyPayload.alias_key = aliasKey;
+      if (displayName) bodyPayload.display_name = displayName;
+      bodyPayload.attestation = { format: 'sd-jwt', credential: presentedCredential };
+
+      const res = await fetchImpl(`${deliveryBaseUrl}/aliases/bind`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(`Alias bind failed: ${data.error ?? res.status}`);
+      }
+      return data;
     },
 
     openReconcileDeliveryModal(initial = {}) {

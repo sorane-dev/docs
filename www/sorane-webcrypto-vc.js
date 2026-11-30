@@ -527,6 +527,10 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
     <label style="font-size:12px;font-weight:600;">暗号化封筒 JSON（ECDH-ES+A256GCM）または .sd-jwt を貼り付け:</label>
     <textarea data-payload rows="4" placeholder='{"v":1,"alg":"ECDH-ES+A256GCM",...} または eyJ...~.sd-jwt' style="width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;"></textarea>
     <div data-status style="font-size:12px;color:#0f766e;min-height:18px;"></div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:#334155;">
+      <input type="checkbox" data-bind-alias />
+      取り込み後に暗号化配送の DID エイリアス確認モーダルを開く
+    </label>
     <div style="display:flex;justify-content:flex-end;gap:8px;">
       <button type="button" data-close style="padding:6px 12px;border-radius:6px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;">閉じる</button>
       <button type="button" data-import style="padding:6px 12px;border-radius:6px;border:0;background:#1a5fd6;color:#fff;cursor:pointer;">復号して Vault に取込</button>
@@ -538,6 +542,7 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
 
   const statusEl = card.querySelector("[data-status]");
   const payloadEl = card.querySelector("[data-payload]");
+  const bindAliasEl = card.querySelector("[data-bind-alias]");
   const closeAll = () => overlay.remove();
   card.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", closeAll));
 
@@ -590,9 +595,20 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
       } else if (typeof window !== "undefined" && typeof window.ibisOfficeHydrateWebVaultFile === "function") {
         window.ibisOfficeHydrateWebVaultFile(relPath, credentialText);
       }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("sorane:vc-imported", {
+          detail: { relPath, credentialText },
+        }));
+      }
       statusEl.style.color = "#0f766e";
       statusEl.textContent = `取り込み完了: ${relPath}`;
-      setTimeout(closeAll, 700);
+      const shouldOpenAlias = Boolean(bindAliasEl && bindAliasEl.checked);
+      setTimeout(() => {
+        closeAll();
+        if (shouldOpenAlias && typeof window !== "undefined" && window.soraneDelivery?.openReconcileDeliveryModal) {
+          window.soraneDelivery.openReconcileDeliveryModal({});
+        }
+      }, 700);
     } catch (err) {
       statusEl.style.color = "#b91c1c";
       statusEl.textContent = err instanceof Error ? err.message : String(err);
