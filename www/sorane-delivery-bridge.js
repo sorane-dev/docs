@@ -4,6 +4,8 @@
 
 import {
   assertRecipientMatches,
+  decryptBlobBytes,
+  encryptBlobBytes,
   extractRecipientDidFromDocument,
   keyHashFromDid,
   openDeliveryEnvelope,
@@ -13,6 +15,8 @@ import {
 import {
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
+  downloadEncryptedBlobFromRelays,
+  uploadEncryptedBlobToRelays,
 } from './spot/delivery-client.js';
 import {
   createAliasVaultStore,
@@ -94,6 +98,7 @@ export function createDeliveryBridge(options = {}) {
       recipientDidOrSubject,
       docId,
       markdownText,
+      attachment,
       verifiableCredentials = [],
       mode = 'fallback',
       dropAuth,
@@ -102,8 +107,22 @@ export function createDeliveryBridge(options = {}) {
       const extracted = extractRecipientDidFromDocument(markdownText, 'markdown');
       assertRecipientMatches(extracted, manifest.subject_did);
 
+      let blobRef;
+      if (attachment?.bytes) {
+        const encrypted = await encryptBlobBytes(attachment.bytes, {
+          filename: attachment.filename || 'attachment.bin',
+          mimeType: attachment.mimeType || 'application/octet-stream',
+        });
+        await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
+          mode,
+          fetchImpl,
+        });
+        blobRef = encrypted.ref;
+      }
+
       const payload = {
         markdown: markdownText,
+        ...(blobRef ? { blob_ref: blobRef } : {}),
         ...(verifiableCredentials.length > 0 ? { verifiable_credentials: verifiableCredentials } : {}),
       };
 
@@ -122,7 +141,7 @@ export function createDeliveryBridge(options = {}) {
         dropAuth,
       });
 
-      return { ...delivery, orgDomain, recipientDid: manifest.subject_did };
+      return { ...delivery, orgDomain, recipientDid: manifest.subject_did, blobRef };
     },
 
     async receiveToVault({
@@ -159,6 +178,14 @@ export function createDeliveryBridge(options = {}) {
           }
         }
 
+        let attachment = null;
+        if (opened.payload?.blob_ref) {
+          const ref = opened.payload.blob_ref;
+          const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id, { fetchImpl });
+          const plainBytes = await decryptBlobBytes(encBytes, ref);
+          attachment = { filename: ref.filename, mimeType: ref.mime_type, bytes: plainBytes };
+        }
+
         let savedDriveFile = null;
         if (saveToGoogleDrive && googleVault && opened.payload?.markdown) {
           savedDriveFile = await googleVault.saveFile({
@@ -173,6 +200,7 @@ export function createDeliveryBridge(options = {}) {
           senderDid: opened.senderDid,
           docId: opened.docId,
           payload: opened.payload,
+          attachment,
           verifiedVcs,
           savedDriveFile,
           sources: item.sources,

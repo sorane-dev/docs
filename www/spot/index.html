@@ -216,6 +216,8 @@
       <div id="delivery-vault-list" class="muted" style="margin-top: 6px; font-size: 12px;"></div>
       <label for="delivery-doc-text">文書本文（Frontmatter の <code>recipient_did</code> が暗号化先と一致しないと送信ブロック）</label>
       <textarea id="delivery-doc-text" rows="6" placeholder="---&#10;recipient_did: did:jwk:...&#10;---&#10;本文"></textarea>
+      <label for="delivery-attachment-file">大容量添付ファイル（任意 / AES-256-GCM 暗号化＋Blob 配送）</label>
+      <input id="delivery-attachment-file" type="file" />
       <label for="delivery-send-mode">配送モード</label>
       <select id="delivery-send-mode">
         <option value="fallback">通常（優先順フォールバック）</option>
@@ -231,6 +233,7 @@
         <button id="btn-delivery-fetch-inbox" class="secondary" type="button">生存ノードから回収・復号</button>
       </div>
       <pre id="delivery-inbox-list" style="margin-top: 8px; white-space: pre-wrap;">まだ回収していません。</pre>
+      <div id="delivery-inbox-actions" style="margin-top: 8px; display: flex; flex-direction: column; gap: 6px;"></div>
     </div>
   </section>
 

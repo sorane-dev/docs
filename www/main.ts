@@ -1304,6 +1304,20 @@ if (!('gpu' in navigator)) {
         console.warn('Could not load the registered corporate dataset', error);
       }
     }
+    if (!file && typeof localStorage !== 'undefined') {
+      try {
+        const pendingRaw = localStorage.getItem('sorane.delivery.pendingOpenMarkdown');
+        if (pendingRaw) {
+          localStorage.removeItem('sorane.delivery.pendingOpenMarkdown');
+          const pending = JSON.parse(pendingRaw) as { name?: string; content?: string };
+          if (pending?.name && typeof pending.content === 'string') {
+            file = { name: pending.name, bytes: new TextEncoder().encode(pending.content) };
+          }
+        }
+      } catch {
+        // Ignore malformed pending delivery markdown
+      }
+    }
     await run(base, file?.name, file?.bytes);
     installLocalFileDrop();
     status?.remove();

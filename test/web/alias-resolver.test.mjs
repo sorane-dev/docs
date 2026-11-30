@@ -941,6 +941,67 @@ test('DeliveryBridge.bindCitizenVcAlias binds My Number Card SD-JWT with strippe
   assert.equal(resolved.trustLevel, 'vc_attested');
 });
 
+import { createMemoryBlobStore } from '../../worker/delivery-relay.js';
+
+test('DeliveryBridge.sendVaultDocument and receiveToVault round-trip encrypted blob_ref attachments', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  const sender = await generateSigningKeyPair();
+  const recip = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#enc-1');
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const recipManifest = await createSignedManifest({
+    rootPrivateJwk: recip.privateJwk,
+    rootPublicJwk: recip.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  const recipBucket = await keyHashFromDid(recip.did);
+  await store.putManifest(recipBucket, recipManifest);
+
+  const relayFetch = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, {
+    nowMs: () => nowSec * 1000,
+    blobStore,
+  });
+
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl: relayFetch,
+  });
+
+  const attachmentBytes = new TextEncoder().encode('PDF-OR-JTD-BINARY-PAYLOAD-123456');
+  const md = `---\nrecipient_did: "${recip.did}"\n---\n添付付き文書`;
+  const sendRes = await bridge.sendVaultDocument({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientDidOrSubject: recip.did,
+    docId: 'attach-doc-1',
+    markdownText: md,
+    attachment: {
+      filename: 'evidence.pdf',
+      mimeType: 'application/pdf',
+      bytes: attachmentBytes,
+    },
+  });
+  assert.equal(sendRes.succeeded.length, 1);
+  assert.ok(sendRes.blobRef?.blob_id);
+
+  const recvRes = await bridge.receiveToVault({
+    relays: recipManifest.relays,
+    rootPrivateJwk: recip.privateJwk,
+    rootPublicJwk: recip.publicJwk,
+    encPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recip.did,
+  });
+  assert.equal(recvRes.received.length, 1);
+  assert.equal(recvRes.received[0].attachment?.filename, 'evidence.pdf');
+  assert.equal(recvRes.received[0].attachment?.mimeType, 'application/pdf');
+  assert.deepEqual(recvRes.received[0].attachment?.bytes, attachmentBytes);
+});
+
+
 
 
 
