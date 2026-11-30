@@ -19,6 +19,7 @@ import {
   deriveBlindAliasFromCitizenVcClaims,
   formatTrustBadgeLabel,
   resolveAliasWithVaultCache,
+  presentSdJwtWithKeyBinding,
   resolveReconcileCandidateToAlias,
   stripSdJwtDisclosures,
 } from './spot/alias-vault.js';
@@ -214,10 +215,14 @@ export function createDeliveryBridge(options = {}) {
     async bindCitizenVcAlias({
       credentialText,
       manifest,
+      holderPrivateJwk,
       tenantId,
       tenantPepper,
       displayName,
     }) {
+      if (!holderPrivateJwk) {
+        throw new Error('VC alias binding requires the holder key (holderPrivateJwk) for SD-JWT key binding');
+      }
       const claims = this.extractSdJwtClaims(credentialText);
       let aliasKey;
       let presentedCredential = credentialText;
@@ -238,6 +243,13 @@ export function createDeliveryBridge(options = {}) {
       }
       bodyPayload.alias_key = aliasKey;
       if (displayName) bodyPayload.display_name = displayName;
+      presentedCredential = await presentSdJwtWithKeyBinding({
+        sdJwt: presentedCredential,
+        holderDid: manifest.subject_did,
+        holderPrivateJwk,
+        relayBaseUrl: deliveryBaseUrl,
+        fetchImpl,
+      });
       bodyPayload.attestation = { format: 'sd-jwt', credential: presentedCredential };
 
       const res = await fetchImpl(`${deliveryBaseUrl}/aliases/bind`, {

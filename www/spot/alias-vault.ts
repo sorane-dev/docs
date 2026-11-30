@@ -13,6 +13,8 @@ import {
   type TrustLevel,
 } from './alias-resolver.js';
 import {
+  base64UrlEncodeBytes,
+  keyHashFromDid,
   verifySignedManifest,
   type EndpointManifest,
 } from './delivery-verify.js';
@@ -387,3 +389,50 @@ export function stripSdJwtDisclosures(
   return `${[issuerJwt, ...kept].join('~')}~`;
 }
 
+
+/**
+ * Presents an SD-JWT to a Relay's `aliases/bind` as its holder: fetches a one-time challenge for
+ * the holder's bucket (`GET {relay}/challenge`) and appends an SD-JWT key-binding JWT
+ * (`typ: kb+jwt`, ES256 by the holder key) naming the Relay's origin (`aud`), the challenge
+ * (`nonce`), the time (`iat`) and the hash of the presented SD-JWT (`sd_hash`). The Relay
+ * rejects an SD-JWT without it.
+ */
+export async function presentSdJwtWithKeyBinding(input: {
+  sdJwt: string;
+  holderDid: string;
+  holderPrivateJwk: JsonWebKey;
+  relayBaseUrl: string;
+  fetchImpl?: FetchLike;
+  nowSec?: number;
+}): Promise<string> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const base = input.relayBaseUrl.replace(/\/+$/g, '');
+  const bucket = await keyHashFromDid(input.holderDid);
+  const res = await fetchImpl(`${base}/challenge?recipient_bucket=${bucket}`);
+  const challenge = (await res.json()) as { nonce?: string; error?: string };
+  if (!res.ok || typeof challenge.nonce !== 'string') {
+    throw new Error(`Relay challenge failed: ${challenge.error ?? res.status}`);
+  }
+  const audience = new URL(base, typeof location === 'undefined' ? undefined : location.href).origin;
+
+  // Drop any key binding already on the credential; keep the issuer JWT and disclosures.
+  const parts = input.sdJwt.split('~');
+  const last = parts[parts.length - 1] ?? '';
+  const withoutKb = parts.length > 1 && last.split('.').length === 3 ? parts.slice(0, -1) : parts;
+  const presented = `${withoutKb.filter((part, i) => i === 0 || part.length > 0).join('~')}~`;
+
+  const encoder = new TextEncoder();
+  const sdHash = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(presented))));
+  const header = base64UrlEncodeBytes(encoder.encode(JSON.stringify({ alg: 'ES256', typ: 'kb+jwt' })));
+  const payload = base64UrlEncodeBytes(encoder.encode(JSON.stringify({
+    aud: audience,
+    nonce: challenge.nonce,
+    iat: input.nowSec ?? Math.floor(Date.now() / 1000),
+    sd_hash: sdHash,
+  })));
+  const key = await crypto.subtle.importKey('jwk', input.holderPrivateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, encoder.encode(`${header}.${payload}`)),
+  );
+  return `${presented}${header}.${payload}.${base64UrlEncodeBytes(signature)}`;
+}

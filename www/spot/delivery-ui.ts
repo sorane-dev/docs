@@ -23,6 +23,7 @@ import {
   createAliasVaultStore,
   formatTrustBadgeLabel,
   resolveAliasWithVaultCache,
+  presentSdJwtWithKeyBinding,
   stripSdJwtDisclosures,
 } from './alias-vault.js';
 import {
@@ -260,7 +261,15 @@ export function initDeliveryPanel(): void {
         body: JSON.stringify({
           alias_key: aliasKey,
           trust_level: 'vc_attested',
-          attestation: { format: 'sd-jwt', credential },
+          attestation: {
+            format: 'sd-jwt',
+            credential: await presentSdJwtWithKeyBinding({
+              sdJwt: credential,
+              holderDid: identity.manifest.subject_did,
+              holderPrivateJwk: identity.rootPrivateJwk,
+              relayBaseUrl: primary,
+            }),
+          },
           manifest: identity.manifest,
         }),
       });
@@ -304,7 +313,15 @@ export function initDeliveryPanel(): void {
       };
       if (rawVc) {
         bodyPayload.trust_level = 'vc_attested';
-        bodyPayload.attestation = { format: 'sd-jwt', credential: stripSdJwtDisclosures(rawVc) };
+        bodyPayload.attestation = {
+          format: 'sd-jwt',
+          credential: await presentSdJwtWithKeyBinding({
+            sdJwt: stripSdJwtDisclosures(rawVc),
+            holderDid: identity.manifest.subject_did,
+            holderPrivateJwk: identity.rootPrivateJwk,
+            relayBaseUrl: primary,
+          }),
+        };
       }
       const res = await fetch(`${primary}/aliases/bind`, {
         method: 'POST',
