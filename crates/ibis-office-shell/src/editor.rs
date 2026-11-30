@@ -1918,6 +1918,23 @@ impl SlideEditor {
                 Ok(Some(CommonOpen::StructuredPreview(opened))) => {
                     if let Some(ext) = extension {
                         let modes = Self::available_structured_modes(ext, &data);
+                        if modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
+                            let source = crate::structured_code_view::StructuredSource {
+                                name: name.clone(),
+                                extension: ext.to_string(),
+                                bytes: std::sync::Arc::new(data),
+                                available_modes: modes,
+                                active_mode: crate::structured_code_view::StructuredViewMode::Table,
+                            };
+                            this.update_in(cx, |this, window, cx| {
+                                if this.closed != closed || this.web.open_generation != generation {
+                                    return;
+                                }
+                                this.open_structured_table_source(source, window, cx);
+                            })
+                            .ok();
+                            return;
+                        }
                         if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
                             let source = crate::structured_code_view::StructuredSource {
                                 name: name.clone(),
@@ -2117,44 +2134,7 @@ impl SlideEditor {
                 let _ = self.open_structured_code_view(source, window, cx);
             }
             StructuredViewMode::Table => {
-                let sbom_opened = ibis_formats::sbom_review::open_table_with_format((
-                    source.name.as_ref(),
-                    &source.bytes,
-                ));
-                let resolved = match sbom_opened {
-                    Ok(Some((opened, _))) => Ok(Some((opened, source.name.clone()))),
-                    Ok(None) => ibis_formats::structured_preview::open_as_workbook(
-                        &source.extension,
-                        &source.bytes,
-                    )
-                    .map(|opt| {
-                        opt.map(|opened| {
-                            let stem = std::path::Path::new(source.name.as_ref())
-                                .file_stem()
-                                .map(|s| s.to_string_lossy().into_owned())
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or_else(|| source.name.to_string());
-                            (opened, SharedString::from(format!("{stem}.xlsx")))
-                        })
-                    }),
-                    Err(err) => Err(err),
-                };
-                match resolved {
-                    Ok(Some((opened, display_name))) => {
-                        self.structured_code_view = None;
-                        self.structured_preview = false;
-                        self.load(opened.presentation, display_name, window, cx);
-                        self.document.set_read_only(false);
-                        self.path = None;
-                        self.document.set_file(None);
-                        self.set_opened_source(std::sync::Arc::new(opened.source), false);
-                        self.structured_source = Some(source);
-                        with_format!(self, file_opened(self));
-                        cx.notify();
-                    }
-                    Ok(None) => self.set_status("表形式ビューはこのファイルに対応していません".to_string(), cx),
-                    Err(err) => self.set_status(err, cx),
-                }
+                self.open_structured_table_source(source, window, cx);
             }
             StructuredViewMode::Document => {
                 let is_md = source.extension.eq_ignore_ascii_case("md")
@@ -2195,6 +2175,53 @@ impl SlideEditor {
         }
     }
 
+    pub(crate) fn open_structured_table_source(
+        &mut self,
+        mut source: crate::structured_code_view::StructuredSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        source.active_mode = crate::structured_code_view::StructuredViewMode::Table;
+        let sbom_opened = ibis_formats::sbom_review::open_table_with_format((
+            source.name.as_ref(),
+            &source.bytes,
+        ));
+        let resolved = match sbom_opened {
+            Ok(Some((opened, _))) => Ok(Some((opened, source.name.clone()))),
+            Ok(None) => ibis_formats::structured_preview::open_as_workbook(
+                &source.extension,
+                &source.bytes,
+            )
+            .map(|opt| {
+                opt.map(|opened| {
+                    let stem = std::path::Path::new(source.name.as_ref())
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| source.name.to_string());
+                    (opened, SharedString::from(format!("{stem}.xlsx")))
+                })
+            }),
+            Err(err) => Err(err),
+        };
+        match resolved {
+            Ok(Some((opened, display_name))) => {
+                self.structured_code_view = None;
+                self.structured_preview = false;
+                self.load(opened.presentation, display_name, window, cx);
+                self.document.set_read_only(false);
+                self.path = None;
+                self.document.set_file(None);
+                self.set_opened_source(std::sync::Arc::new(opened.source), false);
+                self.structured_source = Some(source);
+                with_format!(self, file_opened(self));
+                cx.notify();
+            }
+            Ok(None) => self.set_status("表形式ビューはこのファイルに対応していません".to_string(), cx),
+            Err(err) => self.set_status(err, cx),
+        }
+    }
+
     fn render_structured_mode_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
         use gpui_kit::component::button::{Button, ButtonVariants as _};
         use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
@@ -2204,6 +2231,13 @@ impl SlideEditor {
         }
         let theme = cx.theme();
         let active = source.active_mode;
+        let hint = if active == crate::structured_code_view::StructuredViewMode::Table {
+            Some("このまま編集し、Excel・CSV・JSON・XML として保存できます")
+        } else if source.available_modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
+            Some("「表として編集」を選ぶと Excel のように編集・保存できます")
+        } else {
+            None
+        };
         Some(
             h_flex()
                 .w_full()
@@ -2218,7 +2252,7 @@ impl SlideEditor {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("表示モード:"),
+                        .child("見方を選ぶ:"),
                 )
                 .children(source.available_modes.iter().copied().map(|mode| {
                     let is_active = mode == active;
@@ -2231,6 +2265,15 @@ impl SlideEditor {
                             editor.switch_structured_mode(mode, window, cx);
                         }))
                 }))
+                .when_some(hint, |bar, hint| {
+                    bar.child(
+                        div()
+                            .ml_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -2441,6 +2484,18 @@ impl SlideEditor {
                         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
                         if let Some(bytes) = loaded.structured_bytes.clone() {
                             let modes = Self::available_structured_modes(ext, &bytes);
+                            if modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
+                                let source = crate::structured_code_view::StructuredSource {
+                                    name: name.clone(),
+                                    extension: ext.to_string(),
+                                    bytes,
+                                    available_modes: modes,
+                                    active_mode: crate::structured_code_view::StructuredViewMode::Table,
+                                };
+                                this.open_structured_table_source(source, window, cx);
+                                this.watch.known = stamp_before_read;
+                                return;
+                            }
                             if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
                                 let source = crate::structured_code_view::StructuredSource {
                                     name: name.clone(),
@@ -5384,11 +5439,17 @@ impl SlideEditor {
                 )
                 .children(sidebar)
         };
+        let format_banner = (self.has_document
+            && self.structured_code_view.is_none()
+            && !self.structured_preview)
+            .then(|| crate::format::driver(self.format.kind()).top_banner(self, cx))
+            .flatten();
         d.children(mobile_bar)
             .when(!narrow_phone && !compact && !focus && show_title_row, |d| d.child(self.render_title_row(window, cx)))
             .when(!mobile_viewer && !at_bottom && !compact && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
             .when(!mobile_viewer && !at_bottom && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(self.render_structured_mode_bar(cx))
+            .children(format_banner)
             .child(main_area)
             .when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))

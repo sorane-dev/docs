@@ -304,6 +304,67 @@ impl SlideEditor {
         );
     }
 
+    /// Show a non-intrusive top banner when the workbook has auto-fixable layout/type issues
+    /// (merged cells, padded text, numeric strings, formulas) so civic users discover cleanup tools naturally.
+    pub fn civic_guidance_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let wb = self.wb();
+        if wb.panels.machine_readability.is_some() || wb.panels.guidance_dismissed {
+            return None;
+        }
+        let (_, summary) = super::machine_readability::plan_auto_fix(self.presentation());
+        let fixable = summary.total();
+        if fixable == 0 {
+            return None;
+        }
+        let theme = cx.theme();
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        Some(
+            h_flex()
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .justify_between()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.primary.opacity(0.06))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "この表には結合セルや体裁用の空白・数値文字列など、集計や公開時に扱いにくい箇所が {fixable} 件あります"
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .child(
+                            Button::new("xlsx-civic-open-cleanup")
+                                .xsmall()
+                                .primary()
+                                .label("整える・公開チェックを開く")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_machine_readability_panel(window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("xlsx-civic-dismiss-banner")
+                                .xsmall()
+                                .ghost()
+                                .label("閉じる")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.wb_mut().panels.guidance_dismissed = true;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub fn machine_readability_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         self.follow_machine_readability();
         let panel = self.wb().panels.machine_readability.as_ref()?;

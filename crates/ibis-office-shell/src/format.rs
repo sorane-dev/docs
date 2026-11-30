@@ -407,6 +407,11 @@ pub trait FormatEditor {
         None
     }
 
+    /// Optional top guidance banner rendered above the main workspace area.
+    fn top_banner(_editor: &mut SlideEditor, _cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
+        None
+    }
+
     /// The scroll of the screen's page tabs, when the status bar is to give it a scrollbar (a workbook's sheet tabs).
     fn status_tab_scroll(_editor: &SlideEditor) -> Option<ScrollHandle> {
         None
@@ -1456,6 +1461,7 @@ pub trait FormatDriver: Sync {
     fn status_items(&self, _editor: &SlideEditor) -> Vec<SharedString>;
     fn status_items_at_right(&self) -> bool;
     fn status_hint(&self, _editor: &SlideEditor) -> Option<SharedString>;
+    fn top_banner(&self, _editor: &mut SlideEditor, _cx: &mut Context<SlideEditor>) -> Option<AnyElement>;
     fn status_tab_scroll(&self, _editor: &SlideEditor) -> Option<ScrollHandle>;
     fn wants_text_input(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> bool;
     fn tap_on_text_place(&self, _editor: &SlideEditor, _point: Point<Pixels>) -> bool;
@@ -1753,6 +1759,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn status_hint(&self, _editor: &SlideEditor) -> Option<SharedString> {
         F::status_hint(_editor)
+    }
+    fn top_banner(&self, _editor: &mut SlideEditor, _cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
+        F::top_banner(_editor, _cx)
     }
     fn status_tab_scroll(&self, _editor: &SlideEditor) -> Option<ScrollHandle> {
         F::status_tab_scroll(_editor)

@@ -1,111 +1,110 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Configure the soraneDocs Web start view with the featured demos and landing panel.
+// Configure the soraneDocs Web start view with civic-friendly guidance and featured samples.
 (() => {
   if (new URLSearchParams(location.search).has('host')) return;
 
   const featuredItems = [
     {
-      title: 'Markdown → DOCX 技術設計書',
-      subtitle: 'Mermaid 図・表・チェックリストを含む Markdown からそのまま美しい Word 文書を生成',
-      name: 'markdown-to-docx-proposal.md',
-      url: '/samples/markdown-to-docx-proposal.md',
-      badge: 'MD → DOCX',
-    },
-    {
-      title: 'Markdown → PPTX プレゼン設計',
-      subtitle: 'Marp フロントマターと双方向 Split 編集から PowerPoint スライドを生成',
-      name: 'markdown-to-pptx-deck.md',
-      url: '/samples/markdown-to-pptx-deck.md',
-      badge: 'MD → PPTX',
-    },
-    {
-      title: '番号利用法（マイナンバー法・抄）',
-      subtitle: '平成二十五年法律第二十七号（Lawtext / e-Gov XML 双方向編集・改正案 JTD と対比可能）',
-      name: 'mynumber-law.lawtext',
-      url: '/samples/mynumber-law.lawtext',
-      badge: 'LAW',
-    },
-    {
-      title: 'マイナンバー法改正案の新旧対照条文',
-      subtitle: '縦書き条文と罫線表を含む一太郎文書（2023年3月1日版）',
-      name: 'mynumber-law-2023-comparison.jtd',
-      url: '/samples/mynumber-law-2023-comparison.jtd',
-      badge: 'JTD',
-    },
-    {
-      title: 'LLM 評価ベンチマーク結果（JSONL）',
-      subtitle: 'Pass/Fail・スコア・レイテンシ・期待値比較を構造化ビューで可視化',
-      name: 'ai-eval-results-sample.jsonl',
-      url: '/samples/ai-eval-results-sample.jsonl',
-      badge: 'AI EVAL',
-    },
-    {
-      title: 'ibisOffice WASM SBOM（CycloneDX 1.6）',
-      subtitle: '本ビルド自身の依存部品目録 JSON を表計算として直接閲覧',
-      name: 'ibis-office-wasm.sbom.cdx.json',
-      url: '/samples/ibis-office-wasm.sbom.cdx.json',
-      badge: 'SBOM',
-    },
-    {
-      title: 'Mermaid 構文デモ集',
-      subtitle: 'UML を含む主要 24 図種をネイティブ描画する Markdown 総集編',
-      name: 'mermaid-showcase.md',
-      url: '/samples/mermaid-showcase.md',
-      badge: 'MERMAID',
-    },
-    {
-      title: '自治体連携標準 CSV（構造化ビュー・294列）',
-      subtitle: '20〜25連の繰り返し列をツリーで展開・検索',
+      title: '自治体連携標準 CSV（294列・構造化ビュー）',
+      subtitle: '横長の繰り返し列を持つ行政 CSV を文字化けなく開き、項目を整理して閲覧・検索',
       name: 'standard-linkage.csv',
       url: '/samples/standard-linkage.csv',
       badge: 'CSV',
     },
     {
       title: 'まちなかの居心地の良さを測る分析ツール',
-      subtitle: '複数シートの数式と50個のグラフによる Excel 互換性デモ',
+      subtitle: '複数シートの数式とグラフを含む Excel ブックをブラウザ上でそのまま表示・再計算',
       name: 'urban-comfort-analysis.xlsx',
       url: '/samples/urban-comfort-analysis.xlsx',
       badge: 'XLSX',
     },
     {
-      title: 'スライドショー アニメーション・3D 切り替え検証',
-      subtitle: 'グループ変形・トリガー・3D 画面切り替え・ECMA-376 式の検証デッキ（23スライド）',
+      title: '番号利用法（マイナンバー法・抄）',
+      subtitle: '平成二十五年法律第二十七号（法令テキストと e-Gov XML の双方向編集・対比）',
+      name: 'mynumber-law.lawtext',
+      url: '/samples/mynumber-law.lawtext',
+      badge: '法令',
+    },
+    {
+      title: 'マイナンバー法改正案の新旧対照条文',
+      subtitle: '縦書き条文と罫線表を含む一太郎文書（.jtd）をブラウザでそのまま表示',
+      name: 'mynumber-law-2023-comparison.jtd',
+      url: '/samples/mynumber-law-2023-comparison.jtd',
+      badge: '一太郎',
+    },
+    {
+      title: 'Markdown → DOCX 技術設計書',
+      subtitle: '図・表・チェックリストを含むテキストから配布品質の Word 文書を生成',
+      name: 'markdown-to-docx-proposal.md',
+      url: '/samples/markdown-to-docx-proposal.md',
+      badge: 'DOCX',
+    },
+    {
+      title: 'Markdown → PPTX プレゼン設計',
+      subtitle: 'テキストとリアルタイム同期しながら PowerPoint スライドを作成',
+      name: 'markdown-to-pptx-deck.md',
+      url: '/samples/markdown-to-pptx-deck.md',
+      badge: 'PPTX',
+    },
+    {
+      title: 'スライドショー アニメーション検証',
+      subtitle: '画面切り替えやアニメーションを含む PowerPoint デッキ（23スライド）',
       name: 'anim_stress_test.pptx',
       url: '/samples/anim_stress_test.pptx',
       badge: 'PPTX',
     },
+    {
+      title: 'Mermaid 構文デモ集',
+      subtitle: '業務フローや構成図など 24 種類の図表をテキストから自動描画',
+      name: 'mermaid-showcase.md',
+      url: '/samples/mermaid-showcase.md',
+      badge: '図表',
+    },
+    {
+      title: 'LLM 評価ベンチマーク結果（JSONL）',
+      subtitle: '構造化データを自動で「表形式」や「ドキュメント」へ変換して確認・編集',
+      name: 'ai-eval-results-sample.jsonl',
+      url: '/samples/ai-eval-results-sample.jsonl',
+      badge: 'JSONL',
+    },
+    {
+      title: 'ソフトウェア部品構成表（CycloneDX JSON）',
+      subtitle: 'ネストした JSON データを自動で複数シートの表計算に展開して閲覧・出力',
+      name: 'ibis-office-wasm.sbom.cdx.json',
+      url: '/samples/ibis-office-wasm.sbom.cdx.json',
+      badge: 'JSON',
+    },
   ];
 
   const startView = {
-    listTitle: 'デモ・実務データ',
+    listTitle: 'サンプルデータ（クリックして体験）',
     items: [...featuredItems],
     selectAction: {
-      label: 'GitHub でログイン',
+      label: 'クラウド保存（GitHub 連携）',
       action: 'github-vault',
     },
     panel: {
-      heading: 'ひとつのテキストから、美しい文書・スライド・表計算・法令へ。',
+      heading: 'Excel・CSV・各種データをブラウザだけで安全に開く、整える、書き出す。',
       body: [
-        '新規作成の「text」またはお手元のテキストファイルを開くと、先頭のタグや書式（marp: true / ibis-workbook: true / Lawtext / e-Gov XML）を自動判定して最適な編集ビューへ動的に切り替わります。',
+        '「開く…」やドラッグ＆ドロップでお手元のファイルを入れると、中身に合わせて表としての編集やデータ整形の選択肢を自動で提示します。処理はすべて端末内で完結し、データが外部へ送信されることはありません。',
       ],
       features: [
         {
-          title: 'Markdown からそのまま美しい DOCX・PPTX を生成',
-          description: 'Mermaid 図や表を含むテキストを左右リアルタイム同期で執筆し、ワンクリックで配布品質の Word（.docx）・PowerPoint（.pptx）として出力できます。',
+          title: '文字化け・桁落ちしない CSV・JSON・XML の編集',
+          description: 'Shift-JIS / UTF-8 の文字コード判別や先頭ゼロの保持に対応。開くのが難しい JSON や XML も、そのまま見慣れた「表」として編集し、Excel・CSV・JSON・XML で書き出せます。',
         },
         {
-          title: 'LLM 評価データ・SBOM・法令・一太郎の構造化表示',
-          description: 'AI 評価結果（JSONL）・CycloneDX SBOM・番号利用法（Lawtext/e-Gov XML）・一太郎（JTD）新旧対照条文・294 列 CSV まで端末内（WASM + WebGPU）で高速に可視化します。',
+          title: '公開・集計用の自動整形と公開前チェック',
+          description: '結合セルの解除、体裁用の空白整理、数値の正規化をワンクリックで修正。個人情報の消し忘れを確認したうえで、公開用の UTF-8 CSV として出力できます。',
         },
         {
-          title: 'ブラウザ完結のナレッジ管理（GitHub Vault 連携）',
-          description: 'GitHub Private リポジトリをそのまま Vault として接続し、ファイルツリー・全文検索・タグ・Backlinks・Local Graph を使って執筆や資料作成を進められます。',
+          title: 'Word・Excel・PowerPoint・一太郎・PDF もそのまま表示',
+          description: '専用ソフトのインストールなしで、既存の業務文書・帳票・スライド・一太郎ファイルをブラウザ上で確認・編集できます。',
         },
       ],
       links: [
         { label: '公式サイト', url: 'https://sorane.dev/' },
         { label: '照合データセット', url: '/datasets/' },
-
         { label: 'プライバシー', url: 'https://sorane.dev/privacy' },
         { label: 'ライセンス', url: './license.md' },
         { label: 'GitHub', url: 'https://github.com/sorane-dev/docs' },
