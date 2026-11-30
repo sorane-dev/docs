@@ -15,9 +15,11 @@ pub mod notebook_schema;
 pub mod ontology;
 pub mod personas_evals;
 pub mod visual;
+pub mod workbook;
 pub mod xml_view;
 
 pub use visual::{CalloutTone, PreviewBlock, PreviewSummary, TableCellValue, ValueKind};
+pub use workbook::{open_as_workbook, preview_to_workbook};
 
 const MAX_BYTES: usize = 1024 * 1024;
 pub const SIZE_LIMIT_ERROR: &str = "Structured preview accepts files up to 1 MiB";

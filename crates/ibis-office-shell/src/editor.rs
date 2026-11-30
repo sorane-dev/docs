@@ -1916,27 +1916,36 @@ impl SlideEditor {
                     Ok((opened, None))
                 }
                 Ok(Some(CommonOpen::StructuredPreview(opened))) => {
-                    if let Some(ext) = extension
-                        && ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some()
-                    {
+                    if let Some(ext) = extension {
                         let modes = Self::available_structured_modes(ext, &data);
-                        let source = crate::structured_code_view::StructuredSource {
-                            name: name.clone(),
-                            extension: ext.to_string(),
-                            bytes: std::sync::Arc::new(data),
-                            available_modes: modes,
-                            active_mode: crate::structured_code_view::StructuredViewMode::Code,
-                        };
-                        this.update_in(cx, |this, window, cx| {
-                            if this.closed != closed || this.web.open_generation != generation {
-                                return;
-                            }
-                            if let Err(err) = this.open_structured_code_view(source, window, cx) {
-                                fail_open(this, &name, &err, cx);
-                            }
-                        })
-                        .ok();
-                        return;
+                        if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
+                            let source = crate::structured_code_view::StructuredSource {
+                                name: name.clone(),
+                                extension: ext.to_string(),
+                                bytes: std::sync::Arc::new(data),
+                                available_modes: modes,
+                                active_mode: crate::structured_code_view::StructuredViewMode::Code,
+                            };
+                            this.update_in(cx, |this, window, cx| {
+                                if this.closed != closed || this.web.open_generation != generation {
+                                    return;
+                                }
+                                if let Err(err) = this.open_structured_code_view(source, window, cx) {
+                                    fail_open(this, &name, &err, cx);
+                                }
+                            })
+                            .ok();
+                            return;
+                        }
+                        if modes.len() > 1 {
+                            structured_source = Some(crate::structured_code_view::StructuredSource {
+                                name: name.clone(),
+                                extension: ext.to_string(),
+                                bytes: std::sync::Arc::new(data),
+                                available_modes: modes,
+                                active_mode: crate::structured_code_view::StructuredViewMode::Document,
+                            });
+                        }
                     }
                     Ok((opened, None))
                 }
@@ -2034,11 +2043,16 @@ impl SlideEditor {
         if CodeFormat::from_extension(extension).is_some() {
             modes.push(StructuredViewMode::Code);
         }
-        if extension.eq_ignore_ascii_case("json")
-            && ibis_formats::sbom_review::open_table_with_format(("check.json", bytes))
+        if ibis_formats::structured_preview::supports_extension(extension)
+            && (ibis_formats::structured_preview::open_as_workbook(extension, bytes)
                 .ok()
                 .flatten()
                 .is_some()
+                || (extension.eq_ignore_ascii_case("json")
+                    && ibis_formats::sbom_review::open_table_with_format(("check.json", bytes))
+                        .ok()
+                        .flatten()
+                        .is_some()))
         {
             modes.push(StructuredViewMode::Table);
         }
@@ -2056,6 +2070,7 @@ impl SlideEditor {
     ) -> Result<(), String> {
         use crate::structured_code_view::{StructuredCodeView, StructuredViewMode};
         source.active_mode = StructuredViewMode::Code;
+        self.structured_preview = false;
         let weak = cx.weak_entity();
         let on_switch = Box::new(move |mode: StructuredViewMode, window: &mut Window, app: &mut App| {
             let _ = weak.update(app, |editor, cx| {
@@ -2102,13 +2117,36 @@ impl SlideEditor {
                 let _ = self.open_structured_code_view(source, window, cx);
             }
             StructuredViewMode::Table => {
-                match ibis_formats::sbom_review::open_table_with_format((
+                let sbom_opened = ibis_formats::sbom_review::open_table_with_format((
                     source.name.as_ref(),
                     &source.bytes,
-                )) {
-                    Ok(Some((opened, _))) => {
+                ));
+                let resolved = match sbom_opened {
+                    Ok(Some((opened, _))) => Ok(Some((opened, source.name.clone()))),
+                    Ok(None) => ibis_formats::structured_preview::open_as_workbook(
+                        &source.extension,
+                        &source.bytes,
+                    )
+                    .map(|opt| {
+                        opt.map(|opened| {
+                            let stem = std::path::Path::new(source.name.as_ref())
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| source.name.to_string());
+                            (opened, SharedString::from(format!("{stem}.xlsx")))
+                        })
+                    }),
+                    Err(err) => Err(err),
+                };
+                match resolved {
+                    Ok(Some((opened, display_name))) => {
                         self.structured_code_view = None;
-                        self.load(opened.presentation, source.name.clone(), window, cx);
+                        self.structured_preview = false;
+                        self.load(opened.presentation, display_name, window, cx);
+                        self.document.set_read_only(false);
+                        self.path = None;
+                        self.document.set_file(None);
                         self.set_opened_source(std::sync::Arc::new(opened.source), false);
                         self.structured_source = Some(source);
                         with_format!(self, file_opened(self));
@@ -2401,21 +2439,30 @@ impl SlideEditor {
                         this.watch.known = stamp_before_read;
                     } else if loaded.structured_preview {
                         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                        if let Some(bytes) = loaded.structured_bytes.clone()
-                            && ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some()
-                        {
+                        if let Some(bytes) = loaded.structured_bytes.clone() {
                             let modes = Self::available_structured_modes(ext, &bytes);
-                            let source = crate::structured_code_view::StructuredSource {
-                                name: name.clone(),
-                                extension: ext.to_string(),
-                                bytes,
-                                available_modes: modes,
-                                active_mode: crate::structured_code_view::StructuredViewMode::Code,
-                            };
-                            let _ = this.open_structured_code_view(source, window, cx);
-                            this.set_file_path(Some(path.clone()));
-                            this.watch.known = stamp_before_read;
-                            return;
+                            if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
+                                let source = crate::structured_code_view::StructuredSource {
+                                    name: name.clone(),
+                                    extension: ext.to_string(),
+                                    bytes,
+                                    available_modes: modes,
+                                    active_mode: crate::structured_code_view::StructuredViewMode::Code,
+                                };
+                                let _ = this.open_structured_code_view(source, window, cx);
+                                this.set_file_path(Some(path.clone()));
+                                this.watch.known = stamp_before_read;
+                                return;
+                            }
+                            if modes.len() > 1 {
+                                this.structured_source = Some(crate::structured_code_view::StructuredSource {
+                                    name: name.clone(),
+                                    extension: ext.to_string(),
+                                    bytes,
+                                    available_modes: modes,
+                                    active_mode: crate::structured_code_view::StructuredViewMode::Document,
+                                });
+                            }
                         }
                         this.load(loaded.presentation, name, window, cx);
                         this.structured_preview = true;
