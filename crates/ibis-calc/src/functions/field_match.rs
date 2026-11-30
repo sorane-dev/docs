@@ -92,6 +92,8 @@ pub(super) fn field_match(ctx: &mut Ctx, args: &[Expr]) -> Value {
                     Some(2)
                 }
             })
+        } else if mode.eq_ignore_ascii_case("invoice-registration") {
+            invoice_registration(ctx.book, left, right, ctx.date1904())
         } else if mode.eq_ignore_ascii_case("corporate-address") {
             super::identifier_match::corporate_number(left).zip(text_value(right)).and_then(|(number, supplied)| {
                 let official = ctx.book.registered_corporate_address(&number)?;
@@ -190,6 +192,22 @@ fn compare_dates(left: &Value, right: &Value, date1904: bool) -> Option<u8> {
     } else {
         1
     })
+}
+
+fn invoice_registration(book: &dyn crate::eval::Book, number: &Value, date: &Value, date1904: bool) -> Option<u8> {
+    let folded: String = text_value(number)?.trim().chars().map(fold_ascii_width).collect();
+    let digits = folded.strip_prefix(['T', 't'])?;
+    if digits.len() != 13 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let date = date_range(date, date1904)?;
+    if !date.complete || date.inferred {
+        return None;
+    }
+    let (year, month, day) = date.first;
+    let day = u32::try_from(year).ok()? * 10_000 + month * 100 + day;
+    book.invoice_registration_on(digits.parse().ok()?, day)
+        .map(|active| if active { 2 } else { 0 })
 }
 
 fn date_range(value: &Value, date1904: bool) -> Option<DateRange> {

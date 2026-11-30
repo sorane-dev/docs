@@ -45,6 +45,7 @@ const shell = [
   './main.js',
   './abr-registration.js',
   './corporate-registration.js',
+  './invoice-registration.js',
   './build-info.js',
   './wasm-loader.js',
   './chunked-fetch.js',

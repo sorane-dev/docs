@@ -2794,7 +2794,7 @@ impl Fonts {
     }
 
     fn installed_of(&self, names: &[&str]) -> Option<SharedString> {
-        first_installed_family(names, &self.installed, Some(&self.embedded_index), true)
+        names.iter().find_map(|name| self.available(name).map(|(family, _)| family))
     }
 
     /// Both downloadable mincho faces are present, so a missing mincho can use them as one set.
@@ -2868,8 +2868,8 @@ impl Fonts {
     /// whatever the font table's charset says) is not its rule for them.
     fn known_japanese_stand_in(&self, name: &str) -> Option<SharedString> {
         match known_japanese_typeface(name)? {
-            JapaneseKind::Mincho => first_installed_family(&MS_MINCHO_STAND_INS, &self.installed, Some(&self.embedded_index), true),
-            JapaneseKind::Gothic => first_installed_family(&MS_GOTHIC_STAND_INS, &self.installed, Some(&self.embedded_index), true),
+            JapaneseKind::Mincho => self.installed_of(&MS_MINCHO_STAND_INS),
+            JapaneseKind::Gothic => self.installed_of(&MS_GOTHIC_STAND_INS),
         }
     }
 
@@ -7935,6 +7935,14 @@ mod font_resolution_tests {
         let (gothic, weight) = fonts.family("ＭＳ ゴシック");
         assert_eq!(gothic.as_ref(), "Hiragino Sans");
         assert_eq!(weight, FontWeight::MEDIUM);
+
+        let biz_only = category_fonts(
+            &["BIZ UDMincho", "Hiragino Sans"],
+            Some(std::collections::BTreeMap::new()),
+            std::collections::BTreeMap::new(),
+        );
+        assert_eq!(biz_only.family("ＭＳ 明朝").0.as_ref(), "BIZ UDMincho");
+        assert_eq!(biz_only.family("ＭＳ ゴシック").0.as_ref(), "Hiragino Sans");
 
         let ipamj_only = category_fonts(
             &["IPAmjMincho", "Hiragino Mincho ProN", "Hiragino Sans"],

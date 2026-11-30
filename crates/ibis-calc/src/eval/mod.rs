@@ -148,6 +148,10 @@ pub trait Book {
     fn postal_lookup(&self, _postal_code: &str) -> Option<PostalLookup> {
         None
     }
+    /// Whether an invoice registration was effective on the supplied Gregorian day.
+    fn invoice_registration_on(&self, _number: u64, _day: u32) -> Option<bool> {
+        None
+    }
     fn date1904(&self) -> bool {
         false
     }
