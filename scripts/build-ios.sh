@@ -55,6 +55,7 @@ clang -fobjc-arc -arch arm64 -isysroot "$SDK_PATH" "$MIN_VERSION_FLAG" \
   -framework QuartzCore \
   -framework CoreGraphics \
   -framework CoreText \
+  -framework CoreNFC \
   -framework UniformTypeIdentifiers \
   -framework Security \
   -framework SystemConfiguration \
