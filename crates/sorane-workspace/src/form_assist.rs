@@ -32,14 +32,16 @@ use ibis_doc_model::{
     list_sd_jwt_disclosure_paths, present_existing_sd_jwt,
 };
 use ibis_formats::Kind;
+use ibis_formats::binding_ir::{TrustLevel, VaultExtractedSource};
 use ibis_formats::form_assist::{
     FieldProvenance, FieldStatus, FormEvaluation, FormMapping, PdfFormFieldTarget,
     PresentationRequestNote, SubmissionReceipt, VaultCredentialSummary, VaultProfile,
     build_flow_form_apply_commands, build_form_apply_command, current_date_ymd,
-    current_utc_timestamp_iso, evaluate_flow_form, evaluate_form_mapping, evaluate_pdf_form,
-    infer_draft_form_mapping_from_sheet, render_submission_receipt_markdown, sha256_hex,
-    starter_presentation_request_markdown, starter_profile_markdown,
-    submission_receipt_relative_path, synthesize_form_mapping_from_sheet,
+    current_utc_timestamp_iso, evaluate_flow_form_with_sources, evaluate_form_mapping_with_sources,
+    evaluate_pdf_form_with_sources, infer_draft_form_mapping_from_sheet,
+    render_submission_receipt_markdown, sha256_hex, starter_presentation_request_markdown,
+    starter_profile_markdown, submission_receipt_relative_path,
+    synthesize_form_mapping_from_sheet,
 };
 #[cfg(not(target_family = "wasm"))]
 use ibis_formats::form_assist::{fill_pdf_form_values, inspect_pdf_form_fields};
@@ -1326,6 +1328,8 @@ impl SoraneWorkspace {
 
         let profiles = self.selected_profiles(vault.vault_profiles());
         let credentials: Vec<&VaultCredentialSummary> = vault.vault_credentials().iter().collect();
+        let extracted_sources: Vec<&VaultExtractedSource> =
+            vault.vault_extracted_sources().iter().collect();
         let today = current_date_ymd();
         let allow_overwrite = self.form_assist.allow_overwrite;
 
@@ -1342,12 +1346,13 @@ impl SoraneWorkspace {
                     ResolvedSheetMapping::None => None,
                 };
                 if let Some(mapping) = mapping {
-                    let eval = evaluate_form_mapping(
+                    let eval = evaluate_form_mapping_with_sources(
                         ed.presentation(),
                         slide,
                         &mapping,
                         &profiles,
                         &credentials,
+                        &extracted_sources,
                         today.as_deref(),
                     );
                     build_form_apply_command(
@@ -1396,6 +1401,8 @@ impl SoraneWorkspace {
 
         let profiles = self.selected_profiles(vault.vault_profiles());
         let credentials: Vec<&VaultCredentialSummary> = vault.vault_credentials().iter().collect();
+        let extracted_sources: Vec<&VaultExtractedSource> =
+            vault.vault_extracted_sources().iter().collect();
         let today = current_date_ymd();
         let allow_overwrite = self.form_assist.allow_overwrite;
 
@@ -1405,8 +1412,13 @@ impl SoraneWorkspace {
                 Err("読み取り専用または保護された文書には適用できません。".to_string())
             } else if let Some(flow) = ed.presentation().flow.as_ref() {
                 let flatten_md = is_markdown_path(ed.file_path().as_deref());
-                let (targets, eval) =
-                    evaluate_flow_form(flow, &profiles, &credentials, today.as_deref());
+                let (targets, eval) = evaluate_flow_form_with_sources(
+                    flow,
+                    &profiles,
+                    &credentials,
+                    &extracted_sources,
+                    today.as_deref(),
+                );
                 build_flow_form_apply_commands(flow, &targets, &eval, allow_overwrite, flatten_md)
             } else {
                 Err("開いている文書にフォーム欄が見つかりません。".to_string())
@@ -1464,9 +1476,17 @@ impl SoraneWorkspace {
             let profiles = self.selected_profiles(vault.vault_profiles());
             let credentials: Vec<&VaultCredentialSummary> =
                 vault.vault_credentials().iter().collect();
+            let extracted_sources: Vec<&VaultExtractedSource> =
+                vault.vault_extracted_sources().iter().collect();
             let today = current_date_ymd();
             let allow_overwrite = self.form_assist.allow_overwrite;
-            let eval = evaluate_pdf_form(&targets, &profiles, &credentials, today.as_deref());
+            let eval = evaluate_pdf_form_with_sources(
+                &targets,
+                &profiles,
+                &credentials,
+                &extracted_sources,
+                today.as_deref(),
+            );
 
             let mut values = BTreeMap::new();
             for field in &eval.fields {
@@ -1735,6 +1755,7 @@ impl SoraneWorkspace {
 
         let all_profiles = vault.vault_profiles();
         let all_credentials = vault.vault_credentials();
+        let all_extracted = vault.vault_extracted_sources();
         let all_mappings = vault.vault_form_mappings();
         let all_requests = vault.vault_presentation_requests();
 
@@ -1905,6 +1926,7 @@ impl SoraneWorkspace {
                     vault.root(),
                     all_profiles,
                     all_credentials,
+                    all_extracted,
                     all_mappings,
                     cx,
                 );
@@ -1969,6 +1991,19 @@ impl SoraneWorkspace {
                 }) => {
                     let mark = if *verified_digests { "🛡" } else { "⚠" };
                     Some((format!("VC:{format} {mark}"), rgb(0x1B5E20), rgb(0xE8F5E9)))
+                }
+                Some(FieldProvenance::ExtractedDocument {
+                    format,
+                    spec_title,
+                    trust,
+                    ..
+                }) => {
+                    let label = if *trust == TrustLevel::DocSignedUnchecked {
+                        format!("📄 {format}(署名未検証):{spec_title}")
+                    } else {
+                        format!("📄 {format}:{spec_title}")
+                    };
+                    Some((label, rgb(0x00695C), rgb(0xE0F2F1)))
                 }
                 Some(FieldProvenance::Profile { title, .. }) => {
                     Some((format!("Vault:{title}"), rgb(0x0D47A1), rgb(0xE3F2FD)))
@@ -2073,6 +2108,7 @@ impl SoraneWorkspace {
         vault_root: &std::path::Path,
         all_profiles: &[VaultProfile],
         all_credentials: &[VaultCredentialSummary],
+        all_extracted: &[VaultExtractedSource],
         all_mappings: &[FormMapping],
         hint: &str,
         cx: &mut Context<Self>,
@@ -2151,6 +2187,46 @@ impl SoraneWorkspace {
             }
         }
 
+        if !all_extracted.is_empty() {
+            root = root.child(
+                div()
+                    .px_1()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child("抽出証憑（XML / XLSX / PDF）"),
+            );
+            for (idx, ext) in all_extracted.iter().enumerate() {
+                let full = vault_root.join(&ext.path);
+                let trust_note = if ext.trust == TrustLevel::DocSignedUnchecked {
+                    "・署名未検証"
+                } else {
+                    ""
+                };
+                root = root.child(
+                    div()
+                        .id(SharedString::from(format!("ws-form-asset-ext:{idx}")))
+                        .cursor_pointer()
+                        .px(px(6.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .hover(|h| h.bg(theme.secondary))
+                        .text_xs()
+                        .child(format!(
+                            "📄 [{}] {}（{}・{} 項目{}）",
+                            ext.format_label(),
+                            ext.path,
+                            ext.spec_title,
+                            ext.flat_fields.len(),
+                            trust_note
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_path_in_active_pane(full.clone(), window, cx);
+                        })),
+                );
+            }
+        }
+
         if !all_mappings.is_empty() {
             root = root.child(
                 div()
@@ -2187,6 +2263,7 @@ impl SoraneWorkspace {
         vault_root: &std::path::Path,
         all_profiles: &[VaultProfile],
         all_credentials: &[VaultCredentialSummary],
+        all_extracted: &[VaultExtractedSource],
         all_mappings: &[FormMapping],
         cx: &mut Context<Self>,
     ) -> Div {
@@ -2218,6 +2295,16 @@ impl SoraneWorkspace {
                         .text_size(px(10.5))
                         .text_color(theme.foreground)
                         .child(format!("保有 VC {}", all_credentials.len())),
+                )
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme.muted)
+                        .text_size(px(10.5))
+                        .text_color(theme.foreground)
+                        .child(format!("抽出証憑 {}", all_extracted.len())),
                 )
                 .child(
                     div()
@@ -2348,6 +2435,7 @@ impl SoraneWorkspace {
             .map(|ed| ed.read(cx).format.kind());
         let selected_profiles = self.selected_profiles(all_profiles);
         let cred_refs: Vec<&VaultCredentialSummary> = all_credentials.iter().collect();
+        let extracted_refs: Vec<&VaultExtractedSource> = all_extracted.iter().collect();
         let today = current_date_ymd();
         let allow_overwrite = self.form_assist.allow_overwrite;
 
@@ -2360,14 +2448,17 @@ impl SoraneWorkspace {
                     let eval = match &resolved {
                         ResolvedSheetMapping::Vault(m)
                         | ResolvedSheetMapping::Synthesized(m)
-                        | ResolvedSheetMapping::HeuristicDraft(m) => Some(evaluate_form_mapping(
-                            ed.presentation(),
-                            slide,
-                            m,
-                            &selected_profiles,
-                            &cred_refs,
-                            today.as_deref(),
-                        )),
+                        | ResolvedSheetMapping::HeuristicDraft(m) => {
+                            Some(evaluate_form_mapping_with_sources(
+                                ed.presentation(),
+                                slide,
+                                m,
+                                &selected_profiles,
+                                &cred_refs,
+                                &extracted_refs,
+                                today.as_deref(),
+                            ))
+                        }
                         ResolvedSheetMapping::None => None,
                     };
                     (resolved, eval)
@@ -2535,10 +2626,11 @@ impl SoraneWorkspace {
                         .clone()
                         .unwrap_or_else(|| SharedString::from("文書フォーム"));
                     let eval = ed.presentation().flow.as_ref().and_then(|flow| {
-                        let (targets, eval) = evaluate_flow_form(
+                        let (targets, eval) = evaluate_flow_form_with_sources(
                             flow,
                             &selected_profiles,
                             &cred_refs,
+                            &extracted_refs,
                             today.as_deref(),
                         );
                         (!targets.is_empty()).then_some(eval)
@@ -2642,8 +2734,9 @@ impl SoraneWorkspace {
                         vault_root,
                         all_profiles,
                         all_credentials,
+                        all_extracted,
                         all_mappings,
-                        "Excel (.xlsx) / Word (.docx) フォーム / Markdown ({{form:キー名}}) / 入力可能 PDF を開くと、プロフィールと保有 VC から自動で入力候補が表示されます。",
+                        "Excel (.xlsx) / Word (.docx) フォーム / Markdown ({{form:キー名}}) / 入力可能 PDF を開くと、プロフィール・保有 VC・抽出証憑（XML/XLSX/PDF）から自動で入力候補が表示されます。",
                         cx,
                     );
                 }
@@ -2653,10 +2746,11 @@ impl SoraneWorkspace {
                 if let Some(pdf_path) = self.active_tab_path() {
                     match self.inspect_active_pdf_cached(&pdf_path) {
                         Ok((is_pdfa2b, targets)) if !targets.is_empty() => {
-                            let eval = evaluate_pdf_form(
+                            let eval = evaluate_pdf_form_with_sources(
                                 &targets,
                                 &selected_profiles,
                                 &cred_refs,
+                                &extracted_refs,
                                 today.as_deref(),
                             );
                             let badge = if is_pdfa2b {
@@ -2738,10 +2832,11 @@ impl SoraneWorkspace {
                                         .text_size(px(11.))
                                         .text_color(theme.muted_foreground)
                                         .child(format!(
-                                            "入力候補 {} · 入力済み {} · VC由来 {} 件",
+                                            "入力候補 {} · 入力済み {} · VC {} · 証憑 {} 件",
                                             eval.ready_count,
                                             eval.occupied_count,
-                                            eval.vc_backed_count
+                                            eval.vc_backed_count,
+                                            eval.extracted_backed_count
                                         )),
                                 )
                                 .child(action_row);
@@ -2765,6 +2860,7 @@ impl SoraneWorkspace {
                                 vault_root,
                                 all_profiles,
                                 all_credentials,
+                                all_extracted,
                                 all_mappings,
                                 "この PDF には編集可能な AcroForm テキスト欄が見つかりませんでした。フォーム付き PDF / Excel / Word / Markdown を開くと自動入力できます。",
                                 cx,
@@ -2779,6 +2875,7 @@ impl SoraneWorkspace {
                         vault_root,
                         all_profiles,
                         all_credentials,
+                        all_extracted,
                         all_mappings,
                         "PDF AcroForm 自動入力はデスクトップ版で利用できます。",
                         cx,
@@ -2791,8 +2888,9 @@ impl SoraneWorkspace {
                     vault_root,
                     all_profiles,
                     all_credentials,
+                    all_extracted,
                     all_mappings,
-                    "Excel (.xlsx) / Word (.docx) フォーム / Markdown ({{form:キー名}}) / 入力可能 PDF を開くと、プロフィールと保有 VC から自動で入力候補が表示されます。",
+                    "Excel (.xlsx) / Word (.docx) フォーム / Markdown ({{form:キー名}}) / 入力可能 PDF を開くと、プロフィール・保有 VC・抽出証憑（XML/XLSX/PDF）から自動で入力候補が表示されます。",
                     cx,
                 );
             }

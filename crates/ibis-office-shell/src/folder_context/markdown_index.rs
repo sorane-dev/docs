@@ -46,6 +46,10 @@ pub(super) struct RawLink {
     pub(super) excerpt: String,
 }
 
+use ibis_formats::binding_ir::{
+    BindingSpec, VaultExtractedSource, extract_vault_source_bytes, is_vault_binding_spec_path,
+    load_vault_binding_spec,
+};
 use ibis_formats::form_assist::{
     FormMapping, PresentationRequestNote, VaultCredentialSummary, VaultProfile,
     parse_credential_bytes, parse_form_mapping_markdown, parse_presentation_request_markdown,
@@ -87,6 +91,8 @@ pub(super) struct MarkdownIndex {
     form_mappings: Vec<FormMapping>,
     presentation_requests: Vec<PresentationRequestNote>,
     credentials: Vec<VaultCredentialSummary>,
+    binding_specs: Vec<BindingSpec>,
+    extracted_sources: Vec<VaultExtractedSource>,
     pub(super) partial: bool,
     #[cfg(test)]
     pub(super) cache_hits: usize,
@@ -318,6 +324,67 @@ impl MarkdownIndex {
             }
         }
 
+        // Phase 3: index Vault Binding Specs (`*.binding.json`, `*.view.json`, `*mapping.json`)
+        // and extract structured sources from matching `.xml`, `.xlsx`, and `.pdf` files.
+        let mut indexed_spec_pairs: Vec<(String, BindingSpec)> = Vec::new();
+        for relative in folder
+            .files
+            .iter()
+            .filter(|path| is_vault_binding_spec_path(path))
+            .take(128)
+        {
+            let Ok(path) = folder.resolve(relative) else {
+                continue;
+            };
+            let Some(stamp) = Stamp::read(&path) else {
+                continue;
+            };
+            if stamp.size > 1024 * 1024 {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Some(spec) = load_vault_binding_spec(relative, &bytes)
+            {
+                indexed_spec_pairs.push((relative.clone(), spec));
+            }
+        }
+        let mut extracted_sources = Vec::new();
+        if !indexed_spec_pairs.is_empty() {
+            for relative in folder
+                .files
+                .iter()
+                .filter(|path| {
+                    matches!(
+                        extension(Path::new(path)).as_str(),
+                        "xml" | "xlsx" | "xlsm" | "pdf"
+                    )
+                })
+                .take(256)
+            {
+                let Ok(path) = folder.resolve(relative) else {
+                    continue;
+                };
+                let Some(stamp) = Stamp::read(&path) else {
+                    continue;
+                };
+                if stamp.size == 0 || stamp.size > 2 * 1024 * 1024 {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&path)
+                    && let Some(src) = extract_vault_source_bytes(
+                        relative,
+                        &extension(&path),
+                        &bytes,
+                        &indexed_spec_pairs,
+                    )
+                {
+                    extracted_sources.push(src);
+                }
+            }
+        }
+        let binding_specs: Vec<BindingSpec> =
+            indexed_spec_pairs.into_iter().map(|(_, s)| s).collect();
+
         Self {
             entries,
             backlinks,
@@ -327,6 +394,8 @@ impl MarkdownIndex {
             form_mappings,
             presentation_requests,
             credentials,
+            binding_specs,
+            extracted_sources,
             partial: incomplete
                 || markdown.next().is_some()
                 || folder.truncated
@@ -388,6 +457,14 @@ impl MarkdownIndex {
 
     pub(super) fn credentials(&self) -> &[VaultCredentialSummary] {
         &self.credentials
+    }
+
+    pub(super) fn binding_specs(&self) -> &[BindingSpec] {
+        &self.binding_specs
+    }
+
+    pub(super) fn extracted_sources(&self) -> &[VaultExtractedSource] {
+        &self.extracted_sources
     }
 
     pub(super) fn search(

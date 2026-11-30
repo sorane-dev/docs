@@ -1337,6 +1337,14 @@ pub enum FieldProvenance {
         claim_key: String,
         verified_digests: bool,
     },
+    ExtractedDocument {
+        path: String,
+        format: String,
+        spec_title: String,
+        field_key: String,
+        anchor: String,
+        trust: crate::binding_ir::TrustLevel,
+    },
     Profile {
         path: String,
         title: String,
@@ -1376,6 +1384,7 @@ pub struct FormEvaluation {
     pub ready_count: usize,
     pub occupied_count: usize,
     pub vc_backed_count: usize,
+    pub extracted_backed_count: usize,
     pub missing_required_count: usize,
     pub overflow_count: usize,
 }
@@ -1505,6 +1514,7 @@ fn resolve_field_source(
     field: &FormField,
     profiles: &[&VaultProfile],
     credentials: &[&VaultCredentialSummary],
+    extracted_sources: &[&crate::binding_ir::VaultExtractedSource],
     today_ymd: Option<&str>,
 ) -> Option<(Value, FieldProvenance)> {
     for src in &field.sources {
@@ -1541,7 +1551,7 @@ fn resolve_field_source(
                 }
             }
             FormSourceRef::Any(key) => {
-                // Prioritize VC credential over profile when both exist!
+                // Priority: 1. Cryptographic VC -> 2. Extracted Vault Document (XML/XLSX/PDF) -> 3. Vault Profile
                 for cred in credentials {
                     if let Some((matched_key, val)) = cred.resolve_value(key) {
                         return Some((
@@ -1553,6 +1563,21 @@ fn resolve_field_source(
                                 claim_key: matched_key,
                                 verified_digests: cred.digests_verified == cred.digests_total
                                     && cred.sig_status != "invalid",
+                            },
+                        ));
+                    }
+                }
+                for ext in extracted_sources {
+                    if let Some((matched_key, val, prov)) = ext.resolve_value(key) {
+                        return Some((
+                            val,
+                            FieldProvenance::ExtractedDocument {
+                                path: ext.path.clone(),
+                                format: ext.format_label().to_string(),
+                                spec_title: ext.spec_title.clone(),
+                                field_key: matched_key,
+                                anchor: prov.as_ref().map(|p| p.anchor.clone()).unwrap_or_default(),
+                                trust: prov.as_ref().map(|p| p.trust).unwrap_or(ext.trust),
                             },
                         ));
                     }
@@ -1787,11 +1812,26 @@ pub fn evaluate_form_mapping(
     credentials: &[&VaultCredentialSummary],
     today_ymd: Option<&str>,
 ) -> FormEvaluation {
+    evaluate_form_mapping_with_sources(presentation, slide, mapping, profiles, credentials, &[], today_ymd)
+}
+
+/// Evaluates a [`FormMapping`] against the active worksheet and Vault profiles, VCs, and
+/// Binding IR extracted sources (`.xml` / `.xlsx` / `.pdf`).
+pub fn evaluate_form_mapping_with_sources(
+    presentation: &Presentation,
+    slide: SlideId,
+    mapping: &FormMapping,
+    profiles: &[&VaultProfile],
+    credentials: &[&VaultCredentialSummary],
+    extracted_sources: &[&crate::binding_ir::VaultExtractedSource],
+    today_ymd: Option<&str>,
+) -> FormEvaluation {
     let sheet = presentation.slide(slide).and_then(sheet_of_slide);
     let mut plans = Vec::with_capacity(mapping.fields.len());
     let mut ready_count = 0usize;
     let mut occupied_count = 0usize;
     let mut vc_backed_count = 0usize;
+    let mut extracted_backed_count = 0usize;
     let mut missing_required_count = 0usize;
     let mut overflow_count = 0usize;
 
@@ -1825,7 +1865,8 @@ pub fn evaluate_form_mapping(
         let occupied = !blocked
             && sheet.is_some_and(|s| coords.iter().any(|&(r, c)| cell_is_nonempty(s, r, c)));
 
-        let source_hit = resolve_field_source(field, profiles, credentials, today_ymd);
+        let source_hit =
+            resolve_field_source(field, profiles, credentials, extracted_sources, today_ymd);
         let (proposed_raw, provenance) = match source_hit {
             Some((v, prov)) => (Some(v), Some(prov)),
             None => (None, None),
@@ -1866,6 +1907,11 @@ pub fn evaluate_form_mapping(
         {
             vc_backed_count += 1;
         }
+        if matches!(provenance, Some(FieldProvenance::ExtractedDocument { .. }))
+            && matches!(status, FieldStatus::Ready | FieldStatus::Occupied)
+        {
+            extracted_backed_count += 1;
+        }
         if field.required && matches!(status, FieldStatus::MissingSource) && current_display.is_empty()
         {
             missing_required_count += 1;
@@ -1895,6 +1941,7 @@ pub fn evaluate_form_mapping(
         ready_count,
         occupied_count,
         vc_backed_count,
+        extracted_backed_count,
         missing_required_count,
         overflow_count,
     }
@@ -2491,6 +2538,7 @@ fn resolve_multi_format_value(
     label: &str,
     profiles: &[&VaultProfile],
     credentials: &[&VaultCredentialSummary],
+    extracted_sources: &[&crate::binding_ir::VaultExtractedSource],
     today_ymd: Option<&str>,
 ) -> Option<(Value, FieldProvenance)> {
     let mut keys = Vec::new();
@@ -2529,7 +2577,7 @@ fn resolve_multi_format_value(
         max_chars: None,
         default,
     };
-    resolve_field_source(&synthetic, profiles, credentials, today_ymd)
+    resolve_field_source(&synthetic, profiles, credentials, extracted_sources, today_ymd)
 }
 
 fn format_flow_value_for_target(target: &FlowFormTarget, raw: &Value) -> Result<String, String> {
@@ -2794,11 +2842,24 @@ pub fn evaluate_flow_form(
     credentials: &[&VaultCredentialSummary],
     today_ymd: Option<&str>,
 ) -> (Vec<FlowFormTarget>, FormEvaluation) {
+    evaluate_flow_form_with_sources(doc, profiles, credentials, &[], today_ymd)
+}
+
+/// Evaluates all discovered DOCX / Markdown form targets against Vault profiles, VCs, and
+/// Binding IR extracted documents.
+pub fn evaluate_flow_form_with_sources(
+    doc: &ibis_doc_model::FlowDocument,
+    profiles: &[&VaultProfile],
+    credentials: &[&VaultCredentialSummary],
+    extracted_sources: &[&crate::binding_ir::VaultExtractedSource],
+    today_ymd: Option<&str>,
+) -> (Vec<FlowFormTarget>, FormEvaluation) {
     let targets = discover_flow_form_targets(doc);
     let mut plans = Vec::with_capacity(targets.len());
     let mut ready_count = 0usize;
     let mut occupied_count = 0usize;
     let mut vc_backed_count = 0usize;
+    let mut extracted_backed_count = 0usize;
     let mut overflow_count = 0usize;
 
     for target in &targets {
@@ -2819,6 +2880,7 @@ pub fn evaluate_flow_form(
             &target.label,
             profiles,
             credentials,
+            extracted_sources,
             today_ymd,
         );
         let (proposed_raw, provenance) = match source_hit {
@@ -2861,6 +2923,11 @@ pub fn evaluate_flow_form(
         {
             vc_backed_count += 1;
         }
+        if matches!(provenance, Some(FieldProvenance::ExtractedDocument { .. }))
+            && matches!(status, FieldStatus::Ready | FieldStatus::Occupied)
+        {
+            extracted_backed_count += 1;
+        }
         if exceeds_max_chars {
             overflow_count += 1;
         }
@@ -2888,6 +2955,7 @@ pub fn evaluate_flow_form(
             ready_count,
             occupied_count,
             vc_backed_count,
+            extracted_backed_count,
             missing_required_count: 0,
             overflow_count,
         },
@@ -3166,16 +3234,34 @@ pub fn evaluate_pdf_form(
     credentials: &[&VaultCredentialSummary],
     today_ymd: Option<&str>,
 ) -> FormEvaluation {
+    evaluate_pdf_form_with_sources(targets, profiles, credentials, &[], today_ymd)
+}
+
+/// Evaluates discovered PDF AcroForm fields against Vault profiles, VCs, and Binding IR extracted documents.
+pub fn evaluate_pdf_form_with_sources(
+    targets: &[PdfFormFieldTarget],
+    profiles: &[&VaultProfile],
+    credentials: &[&VaultCredentialSummary],
+    extracted_sources: &[&crate::binding_ir::VaultExtractedSource],
+    today_ymd: Option<&str>,
+) -> FormEvaluation {
     let mut plans = Vec::with_capacity(targets.len());
     let mut ready_count = 0usize;
     let mut occupied_count = 0usize;
     let mut vc_backed_count = 0usize;
+    let mut extracted_backed_count = 0usize;
     let mut overflow_count = 0usize;
 
     for target in targets {
         let norm_id = normalize_form_field_key(&target.name);
-        let source_hit =
-            resolve_multi_format_value(&norm_id, &target.name, profiles, credentials, today_ymd);
+        let source_hit = resolve_multi_format_value(
+            &norm_id,
+            &target.name,
+            profiles,
+            credentials,
+            extracted_sources,
+            today_ymd,
+        );
         let (proposed_raw, provenance) = match source_hit {
             Some((v, prov)) => (Some(v), Some(prov)),
             None => (None, None),
@@ -3205,6 +3291,11 @@ pub fn evaluate_pdf_form(
         {
             vc_backed_count += 1;
         }
+        if matches!(provenance, Some(FieldProvenance::ExtractedDocument { .. }))
+            && matches!(status, FieldStatus::Ready | FieldStatus::Occupied)
+        {
+            extracted_backed_count += 1;
+        }
         if exceeds_max_chars {
             overflow_count += 1;
         }
@@ -3230,6 +3321,7 @@ pub fn evaluate_pdf_form(
         ready_count,
         occupied_count,
         vc_backed_count,
+        extracted_backed_count,
         missing_required_count: 0,
         overflow_count,
     }
