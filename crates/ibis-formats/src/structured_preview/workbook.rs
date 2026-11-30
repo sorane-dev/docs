@@ -14,6 +14,9 @@ const MAX_XLSX_ROWS: usize = 1_048_576;
 const MAX_XLSX_COLS: usize = 16_384;
 const MAX_CELL_UTF16: usize = 32_767;
 const MAX_SHEET_NAME_CHARS: usize = 31;
+/// The most cells (columns × data rows) a JSON or XML export writes. Every row is written out to the last used column, so a
+/// sheet with one cell far to the right and many rows (a few kilobytes of xlsx) would otherwise make gigabytes of output.
+const MAX_EXPORT_CELLS: usize = 10_000_000;
 
 struct PreparedSheet {
     name: String,
@@ -411,6 +414,12 @@ fn extract_sheet_records<'a>(
     }
 
     let col_count = max_col + 1;
+    let data_rows = by_row.len() - usize::from(by_row.contains_key(&0));
+    if col_count.saturating_mul(data_rows) > MAX_EXPORT_CELLS {
+        return Err(format!(
+            "The sheet is too large to export ({col_count} columns × {data_rows} rows; at most {MAX_EXPORT_CELLS} cells)"
+        ));
+    }
     let header_row = by_row.get(&0);
     let mut seen_headers = HashSet::new();
     let mut headers = Vec::with_capacity(col_count);
@@ -512,6 +521,9 @@ fn sanitize_xml_tag(raw: &str, col_idx: usize) -> String {
     }
 }
 
+/// `raw` as XML 1.0 character data: the markup characters escaped, and the characters XML 1.0 does not allow at all (the C0
+/// controls other than tab, line feed and carriage return, U+FFFE and U+FFFF; a cell of an xlsx can hold them as `_x0001_`)
+/// replaced by U+FFFD, as `sanitize_xml_text` does on import, so the export always parses.
 fn escape_xml_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {
@@ -519,6 +531,8 @@ fn escape_xml_text(raw: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '\t' | '\n' | '\r' => out.push(ch),
+            '\u{0}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => out.push('\u{fffd}'),
             _ => out.push(ch),
         }
     }
@@ -571,6 +585,51 @@ mod tests {
             .expect("should produce a workbook");
         assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Workbook);
         assert!(!opened.presentation.slides.is_empty());
+    }
+
+    /// A workbook of one sheet with `cells` (row, column, text), as a file opened from xlsx would give (no import sanitizing).
+    fn workbook_of(cells: &[(u32, u32, &str)]) -> crate::Opened {
+        let cells: Vec<SheetCell> = cells
+            .iter()
+            .map(|&(row, column, text)| {
+                let value = CellValue::Text(text.to_string());
+                SheetCell { row, column, kind: CellKind::of(&value), value, text: text.to_string(), style: 0, formula: None, phonetic: None, runs: None }
+            })
+            .collect();
+        crate::workbook_assembly::assemble(|template| {
+            let mut sheet = template.clone();
+            sheet.cells = cells.into();
+            Ok(vec![("Sheet1".to_string(), sheet)])
+        })
+        .expect("workbook")
+    }
+
+    /// Control characters a cell can hold (xlsx `_x0001_`, `_x000B_`) are not allowed in XML 1.0: the export replaces them,
+    /// so it still parses, and keeps tab and line feed.
+    #[test]
+    fn xml_export_of_control_characters_is_well_formed() {
+        let opened = workbook_of(&[(0, 0, "name"), (1, 0, "a\u{1}b\u{b}c\td\ne\u{ffff}")]);
+        let xml = sheet_to_xml(&opened.presentation, 0).expect("xml export");
+        let doc = roxmltree::Document::parse(&xml).expect("well-formed xml");
+        let name = doc.descendants().find(|n| n.has_tag_name("name")).and_then(|n| n.text());
+        assert_eq!(name, Some("a\u{fffd}b\u{fffd}c\td\ne\u{fffd}"));
+    }
+
+    /// One cell in the last column over many rows would make every row as wide: the export refuses instead of writing
+    /// columns × rows empty fields.
+    #[test]
+    fn export_of_a_sparse_wide_sheet_is_refused() {
+        let mut cells = vec![(0, 16_383, "far")];
+        for row in 1..=700 {
+            cells.push((row, 0, "x"));
+        }
+        let opened = workbook_of(&cells);
+        let err = sheet_to_xml(&opened.presentation, 0).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert!(sheet_to_json(&opened.presentation, 0).is_err());
+        // A narrow sheet of the same rows exports.
+        let narrow: Vec<_> = cells.iter().map(|&(r, c, t)| (r, c.min(3), t)).collect();
+        assert!(sheet_to_json(&workbook_of(&narrow).presentation, 0).is_ok());
     }
 
     #[test]
