@@ -10,6 +10,8 @@
 //! Draft 2020-12 JSON Schema generation.
 
 pub mod adapters;
+pub mod docx;
+pub mod pdf;
 pub mod xlsx;
 pub mod xml;
 
@@ -26,6 +28,8 @@ pub use adapters::{
     from_claims_def, from_employment_mapping_json, from_form_mapping, from_form_template_def,
     from_xml_view_json,
 };
+pub use docx::{build_flow_apply_commands, extract_flow, plan_apply_flow};
+pub use pdf::{apply_pdf_plan, extract_pdf, plan_apply_pdf};
 pub use xlsx::{build_sheet_apply_command, extract_sheet, plan_apply_sheet};
 pub use xml::extract_xml;
 
@@ -355,6 +359,9 @@ pub struct PlannedField {
     /// Resolved cell edits (for XLSX) kept inside the plan so `apply` is deterministic.
     #[serde(skip)]
     pub(crate) cell_edits: Vec<(u32, u32, ibis_doc_model::sheet::CellValue)>,
+    /// Resolved named text edits (for PDF AcroForm / DOCX controls) kept inside the plan.
+    #[serde(skip)]
+    pub(crate) text_edits: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 # 統一 Binding IR 設計書（実務電子申請からの逆算設計）
 
-> **ステータス**: Phase 1 コア実装・ベンチマーク検証（2026-11-30）  
+> **ステータス**: Phase 1・2 完了（コア IR + XLSX/XML/PDF/DOCX + MCP 統合検証済み、2026-11-30）  
 > **関連ドキュメント**: [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [就労証明書の XLSX 受け渡しと項目対応](../employment-certificate-xlsx-ja.md) / [構造化データのプレビュー](../structured-data-preview.md) / [フォームテンプレートの書式と作り方](../form-template-ja.md) / [Excel フォームからの SD-JWT 生成計画](../xlsx-sd-jwt-plan.md)
 
 ---
@@ -131,11 +131,16 @@ flowchart LR
 
 ## 5. 段階的統合ロードマップ
 
-- **Phase 1（本ブランチで実装・検証）**:
-  - `crates/ibis-formats/src/binding_ir/` にコア IR・Draft 2020-12 Schema 生成・XLSX 双方向エンジン・XML 抽出エンジン・複数ペイロード集約・既存 4 形式アダプタ（`mapping.json`, `*.view.json`, `FormMapping`, `docx_form`）を実装。
-  - **ベンチマーク A（就労証明書 XLSX 双方向ラウンドトリップ＋境界検査）** と **ベンチマーク B（e-Tax TEG800/TEG810 XML 集約 → 保険料控除申告書 XLSX 固定枠スロット＋枠超過検知）** を自動テストで実証。
-- **Phase 2（サービス・MCP・CLI 統合）**:
-  - `ibis-doc-service` の `tools_prefill.rs` を `binding_ir` の `extract` / `plan_apply` / `apply` ベースへ拡張し、GUI・CLI・MCP が同一の決定論ゲートを共有する構成にする。
-  - DOCX（`FlowDocument`）および PDF（AcroForm）バックエンドを `binding_ir` に接続。
-- **Phase 3（Vault & Form Assist UI 接続）**:
+- **Phase 1（完了）**:
+  - `crates/ibis-formats/src/binding_ir/` にコア IR・Draft 2020-12 Schema 生成・XLSX 双方向エンジン・XML 抽出エンジン・複数ペイロード集約（`aggregate_payloads`）・Crosswalk（`apply_crosswalk`）・既存 5 記法アダプタ（`mapping.json`, `*.view.json`, `FormMapping`, `docx_form` の `form.yaml` / `claims.yaml`）を実装。
+  - **ベンチマーク A（就労証明書 XLSX 双方向ラウンドトリップ＋境界検査）** と **ベンチマーク B（e-Tax TEG800/TEG810 XML 集約 → 保険料控除申告書 XLSX 固定枠スロット＋枠超過検知）** を実証。
+- **Phase 2（完了）**:
+  - **PDF AcroForm 双方向バックエンド**（`crates/ibis-formats/src/binding_ir/pdf.rs`）と **DOCX `FlowDocument` 双方向バックエンド**（`crates/ibis-formats/src/binding_ir/docx.rs`、同一タグ複数箇所への一括投影対応）を実装。複数セクション `SlotTable` のロスレス双方向抽出（`filter_equals` タグ復元）とネイティブ PDF `MaxLen` / `SlotOverflow` 検証をベンチマーク D・E で実証。
+  - **`ibis-doc-service` MCP ツール統合**（`crates/ibis-doc-service/src/tools_binding.rs`）に `commandNamingRule A` 準拠の 5 ツールを追加し、`crates/ibis-doc-service/tests/binding_ir_mcp.rs` で E2E 検証：
+    - `app_get_binding_schema`（Read: BindingSpec / 互換アダプタ → Draft 2020-12 Schema）
+    - `app_get_binding_extract`（Read: 開いている XLSX/DOCX または許可フォルダ内の XML/PDF → 来歴付き `DocumentPayload`）
+    - `app_get_binding_plan`（Read: 単一・複数集約ペイロード → `preview_id`・`SlotOverflow`/`TooLong` 付き `DiffPlan`）
+    - `app_apply_binding_plan`（Edit: `preview_id` 検証付き 1-Undo 適用）
+    - `app_export_binding_pdf`（File: `preview_id` 検証付き AcroForm PDF 増分保存、既存ファイル上書き拒否）
+- **Phase 3（次フェーズ：Vault & Form Assist UI 接続）**:
   - `SoraneWorkspace` の Vault インデックスに「抽出済み XML / XLSX 証憑」を VC・プロフィールと並ぶ第 3 の入力ソースとして統合し、受領した控除証明書 XML や就労証明書 XLSX から直接次の申請書を埋められる UX を完成させる。

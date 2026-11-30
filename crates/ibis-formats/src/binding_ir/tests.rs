@@ -855,3 +855,423 @@ x-sorane-form-mapping:
     assert_eq!(projected.data["number"], "00123");
     assert_eq!(projected.provenance["number"].source_id, "record.yaml");
 }
+
+// ---------------------------------------------------------------------------
+// Benchmark D (Case 1 PDF): e-Tax XML -> NTA Insurance Deduction AcroForm PDF
+// ---------------------------------------------------------------------------
+
+fn build_synthetic_acroform_pdf(fields: &[(&str, usize)]) -> Vec<u8> {
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    let first_field_obj = 4usize;
+    let field_refs: String = (0..fields.len())
+        .map(|i| format!("{} 0 R", first_field_obj + i))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    objects.push(
+        format!(
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{field_refs}] >> >>\nendobj\n"
+        )
+        .into_bytes(),
+    );
+    objects.push(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n".to_vec());
+    objects.push(
+        format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [{field_refs}] >>\nendobj\n"
+        )
+        .into_bytes(),
+    );
+    for (idx, (name, max_len)) in fields.iter().enumerate() {
+        let obj_num = first_field_obj + idx;
+        let y = 740usize.saturating_sub(idx * 24);
+        objects.push(
+            format!(
+                "{obj_num} 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 300 {}] /P 3 0 R /MaxLen {max_len} >>\nendobj\n",
+                y + 18
+            )
+            .into_bytes(),
+        );
+    }
+
+    let mut out = Vec::from(&b"%PDF-1.7\n"[..]);
+    let mut offsets = Vec::new();
+    for obj in &objects {
+        offsets.push(out.len());
+        out.extend_from_slice(obj);
+    }
+    let xref_pos = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+    );
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn nta_insurance_deduction_pdf_spec() -> BindingSpec {
+    let make_slot = |prefix: &str, idx: usize| SlotRow {
+        fields: vec![
+            FieldBinding {
+                path: "policy_number".into(),
+                label: format!("証券番号({prefix}_{idx})"),
+                anchors: vec![Anchor::PdfAcroField(format!("{prefix}_{idx}_policy"))],
+                codec: Codec::Text {
+                    preserve_leading_zeros: true,
+                },
+                owner: None,
+                constraints: Constraints::default(),
+                unsupported_anchors: Vec::new(),
+            },
+            FieldBinding {
+                path: "product_name".into(),
+                label: format!("保険の種類({prefix}_{idx})"),
+                anchors: vec![Anchor::PdfAcroField(format!("{prefix}_{idx}_product"))],
+                codec: Codec::Text {
+                    preserve_leading_zeros: false,
+                },
+                owner: None,
+                constraints: Constraints::default(),
+                unsupported_anchors: Vec::new(),
+            },
+            FieldBinding {
+                path: "deductible_amount".into(),
+                label: format!("控除対象保険料({prefix}_{idx})"),
+                anchors: vec![Anchor::PdfAcroField(format!("{prefix}_{idx}_amount"))],
+                codec: Codec::Integer,
+                owner: None,
+                constraints: Constraints {
+                    min_int: Some(0),
+                    ..Constraints::default()
+                },
+                unsupported_anchors: Vec::new(),
+            },
+        ],
+    };
+
+    BindingSpec {
+        id: "nta-insurance-deduction-pdf-r8".into(),
+        version: "1".into(),
+        title: "給与所得者の保険料控除申告書 (PDF AcroForm)".into(),
+        format: DocumentFormat::Pdf,
+        capability: Capability::ReadWrite,
+        matcher: DocumentMatcher::default(),
+        boundaries: BoundaryRules::default(),
+        nodes: vec![
+            BindingNode::Field(FieldBinding {
+                path: "policyholder_name".into(),
+                label: "氏名".into(),
+                anchors: vec![Anchor::PdfAcroField("employee_name".into())],
+                codec: Codec::Text {
+                    preserve_leading_zeros: false,
+                },
+                owner: None,
+                constraints: Constraints {
+                    required: true,
+                    ..Constraints::default()
+                },
+                unsupported_anchors: Vec::new(),
+            }),
+            BindingNode::SlotTable(SlotTableBinding {
+                path: "contracts".into(),
+                label: "一般の生命保険料".into(),
+                filter_equals: Some(("category".into(), "general_life".into())),
+                slots: vec![
+                    make_slot("life", 1),
+                    make_slot("life", 2),
+                    make_slot("life", 3),
+                    make_slot("life", 4),
+                ],
+            }),
+            BindingNode::SlotTable(SlotTableBinding {
+                path: "contracts".into(),
+                label: "地震保険料".into(),
+                filter_equals: Some(("category".into(), "earthquake".into())),
+                slots: vec![make_slot("quake", 1), make_slot("quake", 2)],
+            }),
+        ],
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn benchmark_d_etax_xml_to_nta_acroform_pdf_roundtrip_and_guards() {
+    let pdf_fields: Vec<(&str, usize)> = vec![
+        ("employee_name", 20),
+        ("life_1_policy", 20),
+        ("life_1_product", 24),
+        ("life_1_amount", 12),
+        ("life_2_policy", 20),
+        ("life_2_product", 24),
+        ("life_2_amount", 12),
+        ("life_3_policy", 20),
+        ("life_3_product", 24),
+        ("life_3_amount", 12),
+        ("life_4_policy", 20),
+        ("life_4_product", 24),
+        ("life_4_amount", 12),
+        ("quake_1_policy", 20),
+        ("quake_1_product", 24),
+        ("quake_1_amount", 12),
+        ("quake_2_policy", 20),
+        ("quake_2_product", 24),
+        ("quake_2_amount", 12),
+    ];
+    let blank_pdf = build_synthetic_acroform_pdf(&pdf_fields);
+
+    let quake_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<TEG810 xmlns="http://xml.e-tax.nta.go.jp/XSD/kyotsu"
+        xmlns:g="http://xml.e-tax.nta.go.jp/XSD/general" VR="1.1">
+  <WDA00000>架空損保株式会社</WDA00000>
+  <WDD00000>架空 花子</WDD00000>
+  <WDE00000>
+    <WDE00010><g:yyyy>2026</g:yyyy></WDE00010>
+    <WDE00030><WDE00040>EQ-00099</WDE00040></WDE00030>
+    <WDE00070><kubun_NM>居住用家屋</kubun_NM></WDE00070>
+    <WDE00160><WDE00170>24000</WDE00170><WDE00180>24000</WDE00180></WDE00160>
+  </WDE00000>
+</TEG810>"#
+        .as_bytes();
+
+    let life_payload =
+        extract_xml(ETAX_LIFE_XML, "life-2026.xml", &life_insurance_tax_spec()).unwrap();
+    let quake_payload =
+        extract_xml(quake_xml, "quake-2026.xml", &earthquake_insurance_tax_spec()).unwrap();
+    let combined = aggregate_payloads("nta-pdf-combined", &[&life_payload, &quake_payload]);
+
+    let pdf_spec = nta_insurance_deduction_pdf_spec();
+    let plan = plan_apply_pdf(&blank_pdf, &pdf_spec, &combined).expect("plan PDF");
+    assert!(
+        !plan.has_blocking_diagnostics(),
+        "unexpected PDF diagnostics: {:?}",
+        plan.diagnostics
+    );
+    assert_eq!(plan.ready_count, 10);
+
+    let (filled_pdf, applied) =
+        apply_pdf_plan(blank_pdf.clone(), &pdf_spec, &plan, None, false).expect("fill PDF");
+    assert_eq!(applied, 10);
+
+    // Re-extract from the incrementally saved PDF using the SAME BindingSpec!
+    let extracted = extract_pdf(&filled_pdf, "filled-nta.pdf", &pdf_spec).expect("extract PDF");
+    assert!(extracted.is_valid(), "{:?}", extracted.diagnostics);
+    assert_eq!(extracted.data["policyholder_name"], "架空 花子");
+    let contracts = extracted.data["contracts"].as_array().expect("contracts array");
+    assert_eq!(contracts.len(), 3);
+    assert_eq!(contracts[0]["category"], "general_life");
+    assert_eq!(contracts[0]["policy_number"], "TEST-0001");
+    assert_eq!(contracts[0]["product_name"], "架空定期保険");
+    assert_eq!(contracts[0]["deductible_amount"], 48000);
+    assert_eq!(contracts[1]["category"], "general_life");
+    assert_eq!(contracts[1]["policy_number"], "TEST-0002");
+    assert_eq!(contracts[1]["deductible_amount"], 124500);
+    assert_eq!(contracts[2]["category"], "earthquake");
+    assert_eq!(contracts[2]["policy_number"], "EQ-00099");
+    assert_eq!(contracts[2]["product_name"], "居住用家屋");
+    assert_eq!(contracts[2]["deductible_amount"], 24000);
+
+    // Guard 1: Native PDF MaxLen overflow (employee_name MaxLen = 20)
+    let long_name_payload = DocumentPayload {
+        spec_id: "max-len-test".into(),
+        data: json!({
+            "policyholder_name": "あいうえおかきくけこさしすせそたちつてとなにぬねの",
+            "contracts": []
+        }),
+        provenance: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let long_plan = plan_apply_pdf(&blank_pdf, &pdf_spec, &long_name_payload).unwrap();
+    assert!(long_plan.has_blocking_diagnostics());
+    assert!(long_plan.diagnostics.iter().any(|d| matches!(
+        d.kind,
+        DiagnosticKind::TooLong { max: 20, .. }
+    )));
+
+    // Guard 2: SlotOverflow (5 contracts into 4 PDF slots)
+    let overflow_payload = DocumentPayload {
+        spec_id: "pdf-slot-overflow".into(),
+        data: json!({
+            "policyholder_name": "架空 花子",
+            "contracts": [
+                {"category": "general_life", "policy_number": "P-1", "product_name": "保険1", "deductible_amount": 10000},
+                {"category": "general_life", "policy_number": "P-2", "product_name": "保険2", "deductible_amount": 20000},
+                {"category": "general_life", "policy_number": "P-3", "product_name": "保険3", "deductible_amount": 30000},
+                {"category": "general_life", "policy_number": "P-4", "product_name": "保険4", "deductible_amount": 40000},
+                {"category": "general_life", "policy_number": "P-5", "product_name": "保険5", "deductible_amount": 50000}
+            ]
+        }),
+        provenance: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let ov_plan = plan_apply_pdf(&blank_pdf, &pdf_spec, &overflow_payload).unwrap();
+    assert!(ov_plan.has_blocking_diagnostics());
+    assert!(ov_plan.diagnostics.iter().any(|d| {
+        d.kind
+            == DiagnosticKind::SlotOverflow {
+                capacity: 4,
+                actual: 5,
+            }
+    }));
+    assert!(apply_pdf_plan(blank_pdf, &pdf_spec, &ov_plan, None, false).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Benchmark E (Case 4 DOCX): Multi-Anchor Projection + DateJa + maxChars
+// ---------------------------------------------------------------------------
+
+#[test]
+fn benchmark_e_docx_multi_anchor_projection_and_roundtrip() {
+    use ibis_doc_model::{
+        Block, ControlInfo, FlowDocument, FlowParagraph, FlowRun, FlowRunKind, FlowRunStyle,
+    };
+
+    let make_sdt_run = |tag: &str, title: &str| {
+        let mut r = FlowRun::new(
+            FlowRunKind::PlainText {
+                text: "入力".into(),
+                placeholder: true,
+            },
+            FlowRunStyle::default(),
+        );
+        r.control = Some(Box::new(ControlInfo {
+            title: title.into(),
+            tag: tag.into(),
+            ..Default::default()
+        }));
+        r
+    };
+
+    let mut p1 = FlowParagraph {
+        id: 1,
+        ..Default::default()
+    };
+    p1.runs.push(make_sdt_run("ibis.form.pupil.name", "児童氏名（様式1）"));
+    p1.runs.push(make_sdt_run("ibis.form.completed", "修了日"));
+
+    let mut p2 = FlowParagraph {
+        id: 2,
+        ..Default::default()
+    };
+    // Second occurrence of the SAME field tag (multi-anchor projection!)
+    p2.runs.push(make_sdt_run("ibis.form.pupil.name", "児童氏名（様式2）"));
+
+    let mut flow = FlowDocument::default();
+    flow.body.push(Block::Paragraph(p1));
+    flow.body.push(Block::Paragraph(p2));
+
+    let spec = BindingSpec {
+        id: "school-record-sample".into(),
+        version: "1".into(),
+        title: "指導要録サンプル".into(),
+        format: DocumentFormat::Docx,
+        capability: Capability::ReadWrite,
+        matcher: DocumentMatcher::default(),
+        boundaries: BoundaryRules::default(),
+        nodes: vec![
+            BindingNode::Field(FieldBinding {
+                path: "pupil.name".into(),
+                label: "児童氏名".into(),
+                anchors: vec![Anchor::DocxSdt("ibis.form.pupil.name".into())],
+                codec: Codec::Text {
+                    preserve_leading_zeros: false,
+                },
+                owner: None,
+                constraints: Constraints {
+                    required: true,
+                    max_chars: Some(12),
+                    ..Constraints::default()
+                },
+                unsupported_anchors: Vec::new(),
+            }),
+            BindingNode::Field(FieldBinding {
+                path: "completed".into(),
+                label: "修了日".into(),
+                anchors: vec![Anchor::DocxSdt("ibis.form.completed".into())],
+                codec: Codec::DateJa,
+                owner: None,
+                constraints: Constraints {
+                    required: true,
+                    ..Constraints::default()
+                },
+                unsupported_anchors: Vec::new(),
+            }),
+        ],
+    };
+
+    let payload = DocumentPayload {
+        spec_id: spec.id.clone(),
+        data: json!({
+            "pupil": { "name": "架空 みずき" },
+            "completed": "2026-04-01"
+        }),
+        provenance: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+
+    let plan = plan_apply_flow(&flow, &spec, &payload);
+    assert!(!plan.has_blocking_diagnostics(), "{:?}", plan.diagnostics);
+    assert_eq!(plan.ready_count, 2);
+    assert!(plan.fields[0].anchor_summary.contains("×2"));
+
+    let (cmds, applied) =
+        build_flow_apply_commands(&flow, &spec, &plan, None, false).expect("build flow cmds");
+    assert_eq!(applied, 2);
+    assert_eq!(cmds.len(), 3); // 2 occurrences of pupil.name + 1 occurrence of completed
+
+    let mut pres = Presentation::default();
+    pres.flow = Some(Arc::new(flow));
+    let mut doc = Document::new(pres);
+    doc.execute(cmds).expect("apply flow commands");
+
+    let after_flow = doc.presentation().flow.as_ref().unwrap();
+    // Both occurrences of pupil.name were updated, and completed became Japanese Era!
+    let Block::Paragraph(para1) = &after_flow.body[0] else {
+        panic!("p1");
+    };
+    let Block::Paragraph(para2) = &after_flow.body[1] else {
+        panic!("p2");
+    };
+    assert!(matches!(
+        &para1.runs[0].kind,
+        FlowRunKind::PlainText { text, placeholder: false } if text == "架空 みずき"
+    ));
+    assert!(matches!(
+        &para1.runs[1].kind,
+        FlowRunKind::PlainText { text, placeholder: false } if text == "令和8年4月1日"
+    ));
+    assert!(matches!(
+        &para2.runs[0].kind,
+        FlowRunKind::PlainText { text, placeholder: false } if text == "架空 みずき"
+    ));
+
+    // Re-extract via extract_flow: Japanese era date normalizes back to ISO "2026-04-01"!
+    let extracted = extract_flow(after_flow, "record.docx", "sha-docx", &spec);
+    assert!(extracted.is_valid(), "{:?}", extracted.diagnostics);
+    assert_eq!(extracted.data["pupil"]["name"], "架空 みずき");
+    assert_eq!(extracted.data["completed"], "2026-04-01");
+
+    // maxChars overflow guard (13 graphemes > max 12)
+    let overlong = DocumentPayload {
+        spec_id: spec.id.clone(),
+        data: json!({
+            "pupil": { "name": "あいうえおかきくけこさしす" },
+            "completed": "2026-04-01"
+        }),
+        provenance: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let bad_plan = plan_apply_flow(after_flow, &spec, &overlong);
+    assert!(bad_plan.has_blocking_diagnostics());
+    assert!(bad_plan.diagnostics.iter().any(|d| matches!(
+        d.kind,
+        DiagnosticKind::TooLong { chars: 13, max: 12 }
+    )));
+}
+

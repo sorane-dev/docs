@@ -347,7 +347,10 @@ fn extract_one_of(ctx: &mut ExtractCtx<'_>, prefix: &str, oo: &OneOfBinding) {
 
 fn extract_slot_table(ctx: &mut ExtractCtx<'_>, prefix: &str, st: &SlotTableBinding) {
     let table_path = join_path(prefix, &st.path);
-    let mut rows = Vec::new();
+    let mut rows = match json_get_path(&ctx.data, &table_path) {
+        Some(Value::Array(existing)) => existing.clone(),
+        _ => Vec::new(),
+    };
     for slot in &st.slots {
         let any_filled = slot.fields.iter().any(|f| {
             !matches!(f.codec, Codec::Constant { .. })
@@ -361,6 +364,9 @@ fn extract_slot_table(ctx: &mut ExtractCtx<'_>, prefix: &str, st: &SlotTableBind
         }
         let idx = rows.len();
         let mut row_val = Value::Object(Map::new());
+        if let Some((filter_key, filter_val)) = &st.filter_equals {
+            json_set_path(&mut row_val, filter_key, Value::String(filter_val.clone()));
+        }
         let item_prefix = format!("{table_path}.{idx}");
         for f in &slot.fields {
             if let Some((v, anchor_summary)) = extract_field_value(ctx, &item_prefix, f) {
@@ -982,6 +988,7 @@ fn plan_field_with_prov_prefix(
             char_count: 0,
             max_chars: f.constraints.max_chars,
             cell_edits: Vec::new(),
+            text_edits: Vec::new(),
         });
         return;
     };
@@ -1009,6 +1016,7 @@ fn plan_field_with_prov_prefix(
                 char_count: 0,
                 max_chars: f.constraints.max_chars,
                 cell_edits: Vec::new(),
+            text_edits: Vec::new(),
             });
             return;
         }
@@ -1039,6 +1047,7 @@ fn plan_field_with_prov_prefix(
             char_count,
             max_chars: f.constraints.max_chars,
             cell_edits: Vec::new(),
+            text_edits: Vec::new(),
         });
         return;
     }
@@ -1087,6 +1096,7 @@ fn plan_field_with_prov_prefix(
         char_count,
         max_chars: f.constraints.max_chars,
         cell_edits: if blocked { Vec::new() } else { edits },
+        text_edits: Vec::new(),
     });
 }
 

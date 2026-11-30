@@ -30,6 +30,7 @@ mod tools_xlsx;
 mod tools_chart;
 mod tools_pivot;
 mod tools_wallet;
+mod tools_binding;
 mod tools_prefill;
 mod wallet_dcql;
 mod wallet_direct_post;
