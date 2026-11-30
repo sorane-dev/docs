@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use ibis_doc_model::query::{
     DATASET_MEMORY_LIMIT, DiskDataset, ParquetBound, ParquetPredicate, QColumn, QTable, QType, SqliteInputSchema, SqlitePredicate, SqliteQuerySession,
-    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_export_web_app_with_password, db_to_workbook_with_password, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle_with_password, jet_export_html_with_password, jet_export_reports_html, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_transpile_vba, jet_verify_sqlite, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
+    SqliteRows, SqliteScalar, FixedWidthField, JetBundleMode, bson_export_sqlite, bson_inspect_schema, dataset_sql_type, db_export_web_app_with_password, db_to_workbook_with_password, dbf_export_sqlite, dbf_inspect_schema, ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, fixed_width_export_sqlite, fixed_width_preview, is_bson_extension, is_dbf_extension, is_ese_extension, is_jet_extension, is_pst_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle_with_password, jet_export_html_with_password, jet_export_reports_html, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_transpile_vba, jet_verify_sqlite_with_password, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_arrow_ipc_dataset, parquet_dataset_columns, read_ese_table_bounded, read_jet_table_bounded, read_parquet_filtered, read_pst_table_bounded, read_sqlite_table_bounded, sqlite_columns,
     sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_tables, sync_workbook_to_sqlite_with_deletions, validate_sqlite_select,
 };
 use serde_json::{Value, json};
@@ -108,12 +108,13 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "app_get_jet_sqlite_verification",
-        description: "Verify an exported SQLite database against its source Access (.mdb/.accdb) database (row counts, primary keys, foreign keys, and view execution).",
+        description: "Verify an exported SQLite database against its source Access (.mdb/.accdb) database (row counts, values by primary key, foreign keys, and view execution).",
         access: Access::Read,
         returns_content: true,
         schema: &|| object(&[
             ("path", string("Path to the source .mdb or .accdb file under an allowed folder.")),
             ("sqlite_path", string("Path to the exported .sqlite, .sqlite3, or .db file under an allowed folder.")),
+            ("password", string("Optional source Access database password.")),
         ], &[PATH, "sqlite_path"]),
         run: verify_jet_sqlite,
     },
@@ -126,6 +127,7 @@ const TOOLS: &[Tool] = &[
             ("path", string("Path to a local .mdb or .accdb file under an allowed folder.")),
             ("output", string("Destination .sqlite, .sqlite3, or .db file path under an allowed folder.")),
             ("tables", json!({"type": "array", "minItems": 1, "maxItems": 256, "items": string("Exact table name from app_get_jet_schema.")})),
+            ("report_output", string("Optional path to a new JSON extraction and verification report.")),
             ("overwrite", boolean("Overwrite an existing output file (default false).")),
             ("password", string("Optional database password for encrypted .mdb/.accdb files.")),
         ], &[PATH, "output"]),
@@ -692,7 +694,7 @@ fn inspect_jet_schema(service: &mut Service, args: &Value) -> Result<Value, Tool
 }
 
 fn export_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "output", "tables", "overwrite", "password"])?;
+    crate::edit::only_known(args, &[PATH, "output", "tables", "overwrite", "password", "report_output"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
     if !metadata.is_file() {
@@ -714,7 +716,37 @@ fn export_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolE
     };
     let overwrite = args.get("overwrite").and_then(Value::as_bool).unwrap_or(false);
     let password = args.opt_str("password")?;
-    jet_export_sqlite_with_password(&path, &output, tables.as_deref(), overwrite, password.as_deref()).map_err(sqlite_error)
+    let report = args.opt_str("report_output")?
+        .map(|name| paths::resolve(&service.allow_dirs, name, &["json"], false))
+        .transpose()?;
+    let staged_report = report.as_ref().map(|destination| {
+        match std::fs::symlink_metadata(destination) {
+            Ok(_) => return Err(ToolError::invalid("report_output already exists")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(sqlite_error(error)),
+        }
+        tempfile::NamedTempFile::new_in(destination.parent().ok_or_else(|| ToolError::invalid("Invalid report path"))?)
+            .map_err(sqlite_error)
+    }).transpose()?;
+    let mut extraction = jet_export_sqlite_with_password(&path, &output, tables.as_deref(), overwrite, password.as_deref())
+        .map_err(sqlite_error)?;
+    if let (Some(destination), Some(mut staged)) = (report, staged_report) {
+        let verification = match jet_verify_sqlite_with_password(&path, &output, tables.as_deref(), password.as_deref()) {
+            Ok(verification) if verification["source_sha256"] == extraction["source_sha256"] => verification,
+            Ok(_) => json!({ "value_status": "unverified", "reason": "Source changed after extraction" }),
+            Err(error) => json!({ "value_status": "unverified", "reason": error }),
+        };
+        let report = json!({ "version": 1, "extraction": &extraction, "verification": verification });
+        let result = serde_json::to_writer_pretty(staged.as_file_mut(), &report)
+            .map_err(|error| error.to_string())
+            .and_then(|_| staged.persist_noclobber(&destination).map(|_| ()).map_err(|error| error.to_string()));
+        match result {
+            Ok(()) => extraction["report_output"] = json!(destination),
+            Err(error) => extraction["report_error"] = json!(error),
+        }
+        extraction["value_status"] = report["verification"]["value_status"].clone();
+    }
+    Ok(extraction)
 }
 
 fn inspect_ese_schema(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
@@ -868,7 +900,7 @@ fn export_jet_bundle(service: &mut Service, args: &Value) -> Result<Value, ToolE
 }
 
 fn verify_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    crate::edit::only_known(args, &[PATH, "sqlite_path"])?;
+    crate::edit::only_known(args, &[PATH, "sqlite_path", "password"])?;
     let path = paths::resolve(&service.allow_dirs, args.str_arg(PATH)?, JET_EXTENSIONS, true)?;
     let sqlite_path = paths::resolve(&service.allow_dirs, args.str_arg("sqlite_path")?, EXTENSIONS, true)?;
     let metadata = std::fs::metadata(&path).map_err(sqlite_error)?;
@@ -885,7 +917,11 @@ fn verify_jet_sqlite(service: &mut Service, args: &Value) -> Result<Value, ToolE
     if !sqlite_meta.is_file() {
         return Err(ToolError::invalid("select an exported SQLite database file"));
     }
-    jet_verify_sqlite(&path, &sqlite_path).map_err(sqlite_error)
+    if sqlite_meta.len() > service.limits.max_file_size {
+        return Err(ToolError::new("file_too_large", "SQLite database exceeds the file size limit"));
+    }
+    let password = args.opt_str("password")?;
+    jet_verify_sqlite_with_password(&path, &sqlite_path, None, password.as_deref()).map_err(sqlite_error)
 }
 
 fn export_jet_attachments(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
