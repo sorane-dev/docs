@@ -2210,7 +2210,10 @@ impl SlideEditor {
                 self.structured_preview = false;
                 self.load(opened.presentation, display_name, window, cx);
                 self.document.set_read_only(false);
-                self.path = None;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.path = None;
+                }
                 self.document.set_file(None);
                 self.set_opened_source(std::sync::Arc::new(opened.source), false);
                 self.structured_source = Some(source);
