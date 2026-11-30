@@ -1127,7 +1127,9 @@ pub fn parse_passport_dg1(claims: &mut PassportClaims, dg1: &[u8]) {
 
     let mrz = String::from_utf8_lossy(mrz_bytes).trim().to_string();
     claims.mrz_raw = Some(mrz.clone());
-    if mrz.len() >= 88 {
+    // The MRZ is ASCII (A-Z, 0-9, `<`); the fields are cut by byte offsets, so other text (a character of several
+    // bytes across an offset) is not read as an MRZ.
+    if mrz.len() >= 88 && mrz.is_ascii() {
         let line1 = &mrz[0..44];
         let line2 = &mrz[44..88];
         claims.document_code = Some(line1[0..2].trim_end_matches('<').to_string());
@@ -1226,6 +1228,25 @@ pub struct ParsedSod {
     pub ds_certificate: Option<Vec<u8>>,
     pub signed_attrs_set_der: Option<Vec<u8>>,
     pub signature: Option<Vec<u8>>,
+    /// The signed content (the DER `LDSSecurityObject` in `eContent`), which holds `dg_hashes`.
+    pub encap_content: Option<Vec<u8>>,
+    /// The `messageDigest` signed attribute: the hash of `encap_content` that the signature covers.
+    pub message_digest: Option<Vec<u8>>,
+}
+
+/// `id-messageDigest` (1.2.840.113549.1.9.4).
+const MESSAGE_DIGEST_OID: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04];
+
+impl ParsedSod {
+    /// Whether the signed `messageDigest` is the SHA-256 of the signed content. The signature covers only the signed
+    /// attributes, so without this the Data Group hashes are not covered by it: a genuine signer info could be
+    /// reused with any hashes.
+    pub fn message_digest_matches(&self) -> bool {
+        match (&self.encap_content, &self.message_digest) {
+            (Some(content), Some(digest)) => sha256(content).as_slice() == digest.as_slice(),
+            _ => false,
+        }
+    }
 }
 
 pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
@@ -1262,6 +1283,7 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
                         && let Some(oct) = parse_ber_tlvs(encap.value).into_iter().find(|t| t.tag == 0x04)
                         && let Some(lds) = parse_ber_tlvs(oct.value).into_iter().find(|t| t.tag == 0x30)
                     {
+                        out.encap_content = Some(oct.value.to_vec());
                         for lds_child in parse_ber_tlvs(lds.value) {
                             if lds_child.tag == 0x30 {
                                 let inner = parse_ber_tlvs(lds_child.value);
@@ -1314,6 +1336,19 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
                         encode_ber_len(&mut set_der, attrs.value.len());
                         set_der.extend_from_slice(attrs.value);
                         out.signed_attrs_set_der = Some(set_der);
+                        // Attribute ::= SEQUENCE { attrType OID, attrValues SET OF value }
+                        out.message_digest = parse_ber_tlvs(attrs.value)
+                            .into_iter()
+                            .filter(|attr| attr.tag == 0x30)
+                            .find_map(|attr| {
+                                let fields = parse_ber_tlvs(attr.value);
+                                let (oid, values) = (fields.first()?, fields.get(1)?);
+                                if oid.tag != 0x06 || oid.value != MESSAGE_DIGEST_OID || values.tag != 0x31 {
+                                    return None;
+                                }
+                                let digest = parse_ber_tlvs(values.value).into_iter().find(|t| t.tag == 0x04)?;
+                                Some(digest.value.to_vec())
+                            });
                     }
                     if let Some(sig) = si_fields.iter().rfind(|t| t.tag == 0x04) {
                         out.signature = Some(sig.value.to_vec());
@@ -1353,7 +1388,8 @@ pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])]) -> (Option
     let dsc_sig_valid = match (&sod.ds_certificate, &sod.signed_attrs_set_der, &sod.signature) {
         (Some(cert), Some(attrs), Some(sig)) => extract_rsa_pubkey_from_x509_der(cert)
             .ok()
-            .and_then(|(n, e)| verify_rsa_pkcs1v15_sha256(&n, &e, attrs, sig).ok()),
+            .and_then(|(n, e)| verify_rsa_pkcs1v15_sha256(&n, &e, attrs, sig).ok())
+            .map(|valid| valid && sod.message_digest_matches()),
         _ => None,
     };
 
@@ -1500,6 +1536,46 @@ fn random_p256_scalar() -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A SOD whose signer info holds `messageDigest` attributes: the signed one is checked against the SHA-256 of the
+    /// `LDSSecurityObject`, so changed Data Group hashes do not pass with a signature over the original attributes.
+    #[test]
+    fn the_signed_message_digest_must_match_the_data_group_hashes() {
+        let sod_with = |digest: &[u8]| {
+            let mut sod = build_synthetic_sod(b"dg1", b"dg2");
+            // Re-build it with a signer info: SET { SEQUENCE { [0] { Attribute(messageDigest) }, OCTET STRING sig } }.
+            let parsed = parse_sod(&sod).unwrap();
+            assert!(parsed.encap_content.is_some());
+            let attr = tlv_der(
+                &[0x30],
+                &[tlv_der(&[0x06], &MESSAGE_DIGEST_OID), tlv_der(&[0x31], &tlv_der(&[0x04], digest))].concat(),
+            );
+            let signer = tlv_der(&[0x31], &tlv_der(&[0x30], &[tlv_der(&[0xA0], &attr), tlv_der(&[0x04], &[0; 8])].concat()));
+            let lds = parsed.encap_content.unwrap();
+            let encap = tlv_der(&[0x30], &tlv_der(&[0xA0], &tlv_der(&[0x04], &lds)));
+            let signed_data = tlv_der(&[0x30], &[encap, signer].concat());
+            sod = tlv_der(&[0x77], &tlv_der(&[0x30], &tlv_der(&[0xA0], &signed_data)));
+            (parse_sod(&sod).unwrap(), lds)
+        };
+        let lds = parse_sod(&build_synthetic_sod(b"dg1", b"dg2")).unwrap().encap_content.unwrap();
+        let (good, _) = sod_with(&sha256(&lds));
+        assert!(good.message_digest_matches());
+        let (forged, _) = sod_with(&sha256(b"another LDSSecurityObject"));
+        assert!(!forged.message_digest_matches());
+        assert!(!ParsedSod::default().message_digest_matches());
+    }
+
+    /// A DG1 whose 88+ bytes are not an ASCII MRZ (a character of several bytes across a field offset) is not cut
+    /// there: it panicked.
+    #[test]
+    fn a_dg1_that_is_not_ascii_does_not_panic() {
+        let mut dg1 = "P<JPN".as_bytes().to_vec();
+        dg1.extend("é".repeat(60).as_bytes());
+        let mut claims = PassportClaims::default();
+        parse_passport_dg1(&mut claims, &dg1);
+        assert!(claims.surname.is_none() && claims.document_number.is_none());
+        assert!(claims.mrz_raw.is_some());
+    }
 
     fn tlv_der(tag: &[u8], val: &[u8]) -> Vec<u8> {
         let mut out = tag.to_vec();
