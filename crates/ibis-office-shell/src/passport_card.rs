@@ -9,12 +9,15 @@
 use std::collections::BTreeMap;
 
 use ibis_doc_model::{
-    PassportClaims, base64url_encode, extract_rsa_pubkey_from_x509_der,
-    p256_base_mul_uncompressed, p256_point_add_uncompressed, p256_point_mul_uncompressed, sha256,
-    verify_rsa_pkcs1v15_sha256,
+    PassportClaims, base64url_encode, p256_base_mul_uncompressed, p256_point_add_uncompressed,
+    p256_point_mul_uncompressed, sha256,
 };
+use x509_cert::Certificate;
+use x509_cert::der::Decode;
+use x509_cert::spki::AlgorithmIdentifierOwned;
 
 use crate::csca::CscaStore;
+use crate::passport_signature::{self, Hash};
 use crate::jpki_card::{CardTransport, parse_ber_tlvs, select_df, transmit_auto};
 
 pub const AID_EPASSPORT: [u8; 7] = [0xA0, 0x00, 0x00, 0x02, 0x47, 0x10, 0x01];
@@ -1267,18 +1270,31 @@ pub struct ParsedSod {
     pub encap_content: Option<Vec<u8>>,
     /// The `messageDigest` signed attribute: the hash of `encap_content` that the signature covers.
     pub message_digest: Option<Vec<u8>>,
+    /// The signer info's `digestAlgorithm` (DER `AlgorithmIdentifier`): the hash of `messageDigest` and of the signed
+    /// attributes. Absent: SHA-256.
+    pub digest_algorithm_der: Option<Vec<u8>>,
+    /// The signer info's `signatureAlgorithm` (DER `AlgorithmIdentifier`).
+    pub signature_algorithm_der: Option<Vec<u8>>,
 }
 
 /// `id-messageDigest` (1.2.840.113549.1.9.4).
 const MESSAGE_DIGEST_OID: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04];
 
 impl ParsedSod {
-    /// Whether the signed `messageDigest` is the SHA-256 of the signed content. The signature covers only the signed
-    /// attributes, so without this the Data Group hashes are not covered by it: a genuine signer info could be
-    /// reused with any hashes.
+    /// The hash the signer info digests with (`digestAlgorithm`, SHA-256 when absent); `None` when not supported.
+    pub fn signer_digest(&self) -> Option<Hash> {
+        match &self.digest_algorithm_der {
+            Some(der) => Hash::from_algorithm_der(der),
+            None => Some(Hash::Sha256),
+        }
+    }
+
+    /// Whether the signed `messageDigest` is the hash (`digestAlgorithm`) of the signed content. The signature covers
+    /// only the signed attributes, so without this the Data Group hashes are not covered by it: a genuine signer info
+    /// could be reused with any hashes.
     pub fn message_digest_matches(&self) -> bool {
-        match (&self.encap_content, &self.message_digest) {
-            (Some(content), Some(digest)) => sha256(content).as_slice() == digest.as_slice(),
+        match (&self.encap_content, &self.message_digest, self.signer_digest()) {
+            (Some(content), Some(digest), Some(hash)) => hash.digest(content) == *digest,
             _ => false,
         }
     }
@@ -1326,12 +1342,11 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
                                 if let Some(first) = inner.first()
                                     && first.tag == 0x06
                                 {
-                                    out.hash_algorithm = match first.value {
-                                        [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01] => {
-                                            "SHA-256".to_string()
-                                        }
-                                        [0x2B, 0x0E, 0x03, 0x02, 0x1A] => "SHA-1".to_string(),
-                                        _ => "SHA-256".to_string(),
+                                    // An unknown hash is named by its OID so no Data Group is compared with it.
+                                    out.hash_algorithm = match x509_cert::der::asn1::ObjectIdentifier::from_bytes(first.value) {
+                                        Ok(oid) => Hash::from_oid(&oid.to_string())
+                                            .map_or_else(|| oid.to_string(), |hash| hash.name().to_string()),
+                                        Err(_) => "unknown".to_string(),
                                     };
                                 } else {
                                     for dg_seq in inner {
@@ -1366,6 +1381,20 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
             0x31 => {
                 if let Some(si) = parse_ber_tlvs(child.value).into_iter().find(|t| t.tag == 0x30) {
                     let si_fields = parse_ber_tlvs(si.value);
+                    // SignerInfo ::= SEQUENCE { version, sid, digestAlgorithm, [0] signedAttrs, signatureAlgorithm,
+                    // signature, ... }: the two AlgorithmIdentifiers are the SEQUENCEs that start with an OID (an
+                    // IssuerAndSerialNumber sid starts with a Name).
+                    let mut algorithms = si_fields.iter().filter(|field| {
+                        field.tag == 0x30 && parse_ber_tlvs(field.value).first().is_some_and(|first| first.tag == 0x06)
+                    });
+                    let mut der_of = |field: &crate::jpki_card::BerTlv<'_>| {
+                        let mut der = vec![0x30];
+                        encode_ber_len(&mut der, field.value.len());
+                        der.extend_from_slice(field.value);
+                        der
+                    };
+                    out.digest_algorithm_der = algorithms.next().map(&mut der_of);
+                    out.signature_algorithm_der = algorithms.next().map(&mut der_of);
                     if let Some(attrs) = si_fields.iter().find(|t| t.tag == 0xA0) {
                         let mut set_der = vec![0x31];
                         encode_ber_len(&mut set_der, attrs.value.len());
@@ -1409,38 +1438,46 @@ pub struct PassiveAuth {
     pub dsc_signature_valid: Option<bool>,
 }
 
-/// Verifies read Data Group bytes against `ParsedSod.dg_hashes`, the DSC RSA signature if present, and the DSC's
-/// chain to a CSCA of `csca`.
-pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &CscaStore) -> PassiveAuth {
-    let dg_hashes_verified = if sod.dg_hashes.is_empty() {
-        None
-    } else {
-        let mut all_ok = true;
-        let mut checked = 0usize;
-        for (dg_num, dg_bytes) in read_dgs {
-            if let Some(expected) = sod.dg_hashes.get(dg_num) {
-                checked += 1;
-                let actual: Vec<u8> = if sod.hash_algorithm == "SHA-1" {
-                    sha1(dg_bytes).to_vec()
-                } else {
-                    sha256(dg_bytes).to_vec()
-                };
-                if &actual != expected {
-                    all_ok = false;
+/// Verifies read Data Group bytes against `ParsedSod.dg_hashes`, the DSC's signature over the signed attributes
+/// (RSA PKCS#1 v1.5, RSASSA-PSS or ECDSA, see `passport_signature`), and the DSC's chain to a CSCA of `csca`, with
+/// both certificates valid at `unix_seconds`.
+pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &CscaStore, unix_seconds: u64) -> PassiveAuth {
+    let dg_hash = Hash::from_name(&sod.hash_algorithm);
+    let dg_hashes_verified = match dg_hash {
+        Some(hash) if !sod.dg_hashes.is_empty() => {
+            let mut all_ok = true;
+            let mut checked = 0usize;
+            for (dg_num, dg_bytes) in read_dgs {
+                if let Some(expected) = sod.dg_hashes.get(dg_num) {
+                    checked += 1;
+                    if hash.digest(dg_bytes) != *expected {
+                        all_ok = false;
+                    }
                 }
             }
+            if checked == 0 { None } else { Some(all_ok) }
         }
-        if checked == 0 { None } else { Some(all_ok) }
+        _ => None,
     };
 
-    let dsc_sig_valid = match (&sod.ds_certificate, &sod.signed_attrs_set_der, &sod.signature) {
-        (Some(cert), Some(attrs), Some(sig)) => extract_rsa_pubkey_from_x509_der(cert)
+    let dsc_sig_valid = match (&sod.ds_certificate, &sod.signed_attrs_set_der, &sod.signature, &sod.signature_algorithm_der)
+    {
+        (Some(cert), Some(attrs), Some(sig), Some(algorithm)) => Certificate::from_der(cert)
             .ok()
-            .and_then(|(n, e)| verify_rsa_pkcs1v15_sha256(&n, &e, attrs, sig).ok())
+            .zip(AlgorithmIdentifierOwned::from_der(algorithm).ok())
+            .and_then(|(cert, algorithm)| {
+                passport_signature::verify(
+                    &cert.tbs_certificate.subject_public_key_info,
+                    &algorithm,
+                    Some(sod.signer_digest()?),
+                    attrs,
+                    sig,
+                )
+            })
             .map(|valid| valid && sod.message_digest_matches()),
         _ => None,
     };
-    let csca_chain_valid = sod.ds_certificate.as_deref().map(|dsc| csca.anchors(dsc));
+    let csca_chain_valid = sod.ds_certificate.as_deref().map(|dsc| csca.anchors(dsc, unix_seconds));
 
     PassiveAuth {
         dg_hashes_verified,
@@ -1538,7 +1575,7 @@ pub fn read_passport(
             if let Some(ref d15) = dg15 {
                 dgs.push((15, d15));
             }
-            let auth = verify_passive_auth(&parsed_sod, &dgs, CscaStore::bundled());
+            let auth = verify_passive_auth(&parsed_sod, &dgs, CscaStore::bundled(), passport_signature::now_unix_seconds());
             claims.sod_dg_hashes_verified = auth.dg_hashes_verified;
             claims.sod_csca_chain_valid = auth.csca_chain_valid;
             claims.sod_dsc_signature_valid = auth.dsc_signature_valid;
@@ -1600,7 +1637,7 @@ mod tests {
         let (dg1, dg2) = (pki("dg1.bin"), pki("dg2.bin"));
         let sod = parse_sod(&pki(sod)).unwrap();
         assert!(sod.message_digest_matches());
-        verify_passive_auth(&sod, &[(1, &dg1), (2, &dg2)], csca)
+        verify_passive_auth(&sod, &[(1, &dg1), (2, &dg2)], csca, crate::csca::tests::NOW)
     }
 
     #[test]
