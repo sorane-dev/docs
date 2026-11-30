@@ -233,6 +233,59 @@ export function initDeliveryPanel(): void {
   });
 
   const aliasVault = createAliasVaultStore();
+  const vaultListEl = document.getElementById('delivery-vault-list');
+
+  const renderVaultList = (): void => {
+    if (!vaultListEl) return;
+    const entries = aliasVault.list();
+    if (entries.length === 0) {
+      vaultListEl.textContent = 'ピン留め済み宛先（TOFU Vault）はまだありません。';
+      return;
+    }
+    vaultListEl.innerHTML = '';
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;';
+      const label = document.createElement('span');
+      label.textContent = `[${formatTrustBadgeLabel(entry.trustLevel)}] ${entry.verifiedName} (${entry.aliasKey})`;
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'secondary';
+      useBtn.textContent = '選択';
+      useBtn.addEventListener('click', () => {
+        recipientInput.value = entry.aliasKey;
+        resolvedRecipientManifest = entry.manifest;
+        docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${entry.manifest.subject_did}"\n---\nここに文書本文を入力します。`;
+        sendStatus.textContent = `ローカルVaultキャッシュから ${entry.verifiedName} [${formatTrustBadgeLabel(entry.trustLevel)}] を選択しました。`;
+      });
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'secondary';
+      refreshBtn.textContent = '更新';
+      refreshBtn.addEventListener('click', async () => {
+        const relays = parseRelaysInput(relaysInput.value)
+          .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+          .map((r) => r.url);
+        await resolveAliasWithVaultCache(entry.aliasKey, {
+          vault: aliasVault,
+          relayUrls: relays.length > 0 ? relays : ['/api/delivery/v1'],
+          forceRefresh: true,
+        });
+        renderVaultList();
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'secondary';
+      removeBtn.textContent = '解除';
+      removeBtn.addEventListener('click', () => {
+        aliasVault.remove(entry.aliasKey);
+        renderVaultList();
+      });
+      row.append(label, useBtn, refreshBtn, removeBtn);
+      vaultListEl.appendChild(row);
+    }
+  };
+  renderVaultList();
 
   byId<HTMLButtonElement>('btn-delivery-resolve-recipient').addEventListener('click', async () => {
     const query = recipientInput.value.trim();
@@ -286,6 +339,7 @@ export function initDeliveryPanel(): void {
       const orgBadge = orgDomain ? ` / 組織ドメイン: ${orgDomain}` : '';
       const cacheBadge = fromCache ? ' (ローカルVaultキャッシュ)' : '';
       sendStatus.textContent = `宛先解決完了${trustBadge}${nameBadge} (${manifest.relays.length} リレー${orgBadge})${cacheBadge}。文書の recipient_did に反映しました。`;
+      renderVaultList();
     } catch (err) {
       sendStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
     }

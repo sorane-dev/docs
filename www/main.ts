@@ -149,6 +149,14 @@ declare global {
     ibisOfficeOptions?: EmbedOptions;
     /** Called from Rust (host mode): a function of the host. `bytes` is the file's contents for saveFile, saveFileAs and printPdf. Resolves to the host's answer (or a HostFailure). */
     ibisOfficeHostCall: (method: string, params: Record<string, unknown>, bytes?: Uint8Array) => Promise<unknown>;
+    /** Installed by sorane-delivery-bridge.js for alias resolution and TOFU Vault delivery. */
+    soraneDelivery?: {
+      resolveRecipient: (didOrSubject: string, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
+      resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
+      openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
+    };
+    /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
+    soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
     ibisOfficeHostEvent: (event: Record<string, unknown>, bytes?: Uint8Array) => void;
   }
@@ -1268,6 +1276,13 @@ if (!('gpu' in navigator)) {
       } catch {
         pendingVaultContents.push({ relPath, content });
       }
+    };
+    window.soraneResolveDeliveryAlias = (candidate = {}) => {
+      if (window.soraneDelivery?.openReconcileDeliveryModal) {
+        window.soraneDelivery.openReconcileDeliveryModal(candidate);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:reconcile-resolve-delivery', { detail: candidate }));
     };
     if (topLevel && !hostLoader) {
       try {

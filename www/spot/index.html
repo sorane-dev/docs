@@ -177,9 +177,10 @@
       <strong>2. 文書内宛先バインド送信（COSE Sign-then-Encrypt）</strong>
       <label for="delivery-recipient-lookup">宛先検索（<code>did:jwk:...</code> / <code>github:user</code> / <code>gitlab:host:user</code> / <code>google:email:...</code>）</label>
       <div class="row">
-        <input id="delivery-recipient-lookup" type="text" placeholder="did:jwk:... / github:masanork / google:email:..." style="flex: 2;" />
+        <input id="delivery-recipient-lookup" type="text" placeholder="did:jwk:... / 80000-1201-0038 / github:masanork / google:email:..." style="flex: 2;" />
         <button id="btn-delivery-resolve-recipient" class="secondary" type="button">宛先解決</button>
       </div>
+      <div id="delivery-vault-list" class="muted" style="margin-top: 6px; font-size: 12px;"></div>
       <label for="delivery-doc-text">文書本文（Frontmatter の <code>recipient_did</code> が暗号化先と一致しないと送信ブロック）</label>
       <textarea id="delivery-doc-text" rows="6" placeholder="---&#10;recipient_did: did:jwk:...&#10;---&#10;本文"></textarea>
       <label for="delivery-send-mode">配送モード</label>
