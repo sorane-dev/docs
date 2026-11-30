@@ -20,12 +20,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+tempfile = "3"
+
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dev-dependencies]
 apache-avro = { version = "0.22", default-features = false }
 arrow-array = "60"
 arrow-ipc = { version = "60", default-features = false }
 datacraft-jet = "0.2"
-tempfile = "3"
 
 [dev-dependencies]
 ibis-test-support.workspace = true

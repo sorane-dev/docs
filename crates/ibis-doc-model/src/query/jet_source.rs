@@ -206,8 +206,19 @@ pub(super) fn visit_jet_table_with_password(
     selected: &[String],
     schema_only: bool,
     password: Option<&str>,
-    mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+    visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
 ) -> Result<(), String> {
+    scan_jet_table(path, table, selected, schema_only, password, visit).map(|_| ())
+}
+
+fn scan_jet_table(
+    path: &Path,
+    table: &str,
+    selected: &[String],
+    schema_only: bool,
+    password: Option<&str>,
+    mut visit: impl FnMut(&[QColumn], Option<Vec<CellValue>>) -> Result<(), String>,
+) -> Result<usize, String> {
     let mut reader = open_jet_with_password(path, password)?;
     let catalog = read_catalog(&mut reader).map_err(|error| error.to_string())?;
     let entry = find_table(&catalog, table).map_err(|error| error.to_string())?;
@@ -216,7 +227,7 @@ pub(super) fn visit_jet_table_with_password(
     let (columns, indices) = resolve_projection(&table_def, selected)?;
     visit(&columns, None)?;
     if schema_only {
-        return Ok(());
+        return Ok(0);
     }
     let complex_cols: Vec<Option<ComplexColumn>> = if schema_only {
         Vec::new()
@@ -262,7 +273,7 @@ pub(super) fn visit_jet_table_with_password(
         visit(&columns, Some(values))?;
     }
     rows.warn_skipped(&table_def.name);
-    Ok(())
+    Ok(rows.skipped_rows())
 }
 
 fn jet_value_to_json(value: Value) -> serde_json::Value {
@@ -1889,6 +1900,14 @@ pub fn jet_export_sqlite(
     jet_export_sqlite_with_password(input_path, output_path, tables_filter, overwrite, None)
 }
 
+fn jet_source_hash(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let mut input = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut input, &mut hash).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 /// Materialize user tables from a password-protected Access (.mdb / .accdb) database into SQLite.
 pub fn jet_export_sqlite_with_password(
     input_path: &Path,
@@ -1901,12 +1920,18 @@ pub fn jet_export_sqlite_with_password(
     use std::sync::Arc;
     use turso_core::{Database, PlatformIO, SqliteDialect};
 
+    if std::fs::canonicalize(output_path).ok().is_some_and(|output|
+        std::fs::canonicalize(input_path).is_ok_and(|input| input == output)
+    ) {
+        return Err("SQLite destination must differ from the Access source".into());
+    }
     if output_path.exists() && !overwrite {
         return Err(format!(
             "Output SQLite file already exists: {}",
             output_path.display()
         ));
     }
+    let source_sha256 = jet_source_hash(input_path)?;
     let available = jet_tables_with_password(input_path, password)?;
     let target_tables: Vec<String> = match tables_filter {
         Some(filter) => {
@@ -1920,7 +1945,7 @@ pub fn jet_export_sqlite_with_password(
             }
             filter.to_vec()
         }
-        None => available,
+        None => available.clone(),
     };
 
     let parent = output_path
@@ -1945,16 +1970,23 @@ pub fn jet_export_sqlite_with_password(
             .map_err(|e| e.to_string())
     };
 
-    let (catalog_opt, relationships) = match open_jet_with_password(input_path, password) {
-        Ok(mut reader) => (
-            read_catalog(&mut reader).ok(),
-            read_relationships(&mut reader).unwrap_or_default(),
-        ),
-        Err(_) => (None, Vec::new()),
+    let (catalog_opt, relationships, unresolved_links) = match open_jet_with_password(input_path, password) {
+        Ok(mut reader) => {
+            let catalog = read_catalog(&mut reader).ok();
+            let relationships = read_relationships(&mut reader).unwrap_or_default();
+            let links = catalog.as_ref().map(|catalog| {
+                read_linked_tables(&mut reader, catalog).into_iter().map(|link| {
+                    json!({ "name": link["name"], "kind": link["kind"], "foreign_name": link["foreign_name"] })
+                }).collect::<Vec<_>>()
+            });
+            (catalog, relationships, links)
+        }
+        Err(_) => (None, Vec::new(), None),
     };
 
     let mut exported = Vec::with_capacity(target_tables.len());
     let mut total_rows = 0usize;
+    let mut total_skipped_rows = 0usize;
     let mut indexes_created = Vec::new();
     let mut skipped_indexes = Vec::new();
 
@@ -1974,7 +2006,7 @@ pub fn jet_export_sqlite_with_password(
         let mut batch_count = 0usize;
 
         execute("BEGIN")?;
-        let res = visit_jet_table_with_password(input_path, table_name, &[], false, password, |columns, row| {
+        let res = scan_jet_table(input_path, table_name, &[], false, password, |columns, row| {
             if let Some(row) = row {
                 let stmt = stmt_insert
                     .as_mut()
@@ -2085,11 +2117,15 @@ pub fn jet_export_sqlite_with_password(
             }
             Ok(())
         });
-        if let Err(err) = res {
-            let _ = execute("ROLLBACK");
-            return Err(err);
-        }
+        let skipped_rows = match res {
+            Ok(skipped) => skipped,
+            Err(error) => {
+                let _ = execute("ROLLBACK");
+                return Err(error);
+            }
+        };
         execute("COMMIT")?;
+        total_skipped_rows += skipped_rows;
 
         if let Some(def) = &table_def_opt {
             for idx in &def.indexes {
@@ -2143,6 +2179,11 @@ pub fn jet_export_sqlite_with_password(
         exported.push(json!({
             "name": table_name,
             "rows": row_count,
+            "skipped_rows": skipped_rows,
+            "catalog_rows": table_def_opt.as_ref().map(|def| def.num_rows),
+            "attachment_columns": table_def_opt.as_ref().map(|def| def.columns.iter()
+                .filter(|column| matches!(column.col_type, ColumnType::Binary | ColumnType::Ole | ColumnType::ComplexType))
+                .map(|column| &column.name).collect::<Vec<_>>()),
         }));
     }
 
@@ -2207,10 +2248,14 @@ pub fn jet_export_sqlite_with_password(
 
     let wal_sidecar = format!("{temp_str}-wal");
     let _ = std::fs::remove_file(&wal_sidecar);
-    if overwrite && output_path.exists() {
-        std::fs::remove_file(output_path).map_err(|e| e.to_string())?;
+    if jet_source_hash(input_path)? != source_sha256 {
+        return Err("Access source changed during extraction".into());
     }
-    temp.persist(output_path).map_err(|e| e.error.to_string())?;
+    if overwrite {
+        temp.persist(output_path).map_err(|error| error.error.to_string())?;
+    } else {
+        temp.persist_noclobber(output_path).map_err(|error| error.error.to_string())?;
+    }
 
     Ok(json!({
         "output": output_path.display().to_string(),
@@ -2220,6 +2265,158 @@ pub fn jet_export_sqlite_with_password(
         "views": views,
         "skipped_views": skipped_views,
         "total_rows": total_rows,
+        "source_sha256": source_sha256,
+        "total_skipped_rows": total_skipped_rows,
+        "row_scan_status": if total_skipped_rows == 0 { "no_reported_skips" } else { "partial" },
+        "unselected_tables": available.iter().filter(|name| !target_tables.contains(name)).collect::<Vec<_>>(),
+        "unresolved_links": unresolved_links,
+    }))
+}
+
+// Compare typed source values before the workbook projection can round or replace them.
+fn audit_jet_value(value: Value) -> Option<serde_json::Value> {
+    match value {
+        Value::Binary(_) => None, // Verified separately when attachments are extracted.
+        Value::Bool(value) => Some(json!(i64::from(value))),
+        Value::Float(value) if !value.is_finite() => None,
+        Value::Double(value) | Value::Timestamp(value) if !value.is_finite() => None,
+        value => Some(jet_value_to_json(value)),
+    }
+}
+
+fn audit_values_equal(source: &serde_json::Value, output: &serde_json::Value) -> bool {
+    if source == output {
+        return true;
+    }
+    // SQLite may store an integral REAL as INTEGER. Do not round a large
+    // source integer or coerce text into a number to produce a match.
+    let integer_matches = |integer: &serde_json::Value, real: &serde_json::Value| {
+        integer.as_i64().zip(real.as_f64()).is_some_and(|(i, f)| {
+            real.is_f64() && f.fract() == 0.0 && f >= i64::MIN as f64
+                && f < -(i64::MIN as f64) && f as i64 == i
+        })
+    };
+    integer_matches(source, output) || integer_matches(output, source)
+}
+
+fn audit_jet_table_values(
+    reader: &mut PageReader,
+    catalog: &[jetdb::CatalogEntry],
+    def: &jetdb::TableDef,
+    sqlite_path: &Path,
+    sqlite_table: &str,
+) -> Result<serde_json::Value, String> {
+    use super::sqlite_source::{sql_identifier, sqlite_columns, sqlite_query};
+    use std::collections::HashMap;
+
+    let output_columns = sqlite_columns(sqlite_path, sqlite_table)?;
+    let columns: Vec<_> = def.columns.iter().map(|column| {
+        output_columns.iter().filter_map(|output| output["name"].as_str())
+            .find(|name| name.eq_ignore_ascii_case(&column.name))
+            .map(sql_identifier)
+            .ok_or_else(|| format!("SQLite column missing: {}", column.name))
+    }).collect::<Result<_, _>>()?;
+    let (keys, key_source) = if let Some(primary) = def.indexes.iter().find(|idx| idx.index_type == 0x01) {
+        let keys = primary.columns.iter().map(|key| {
+            def.columns.iter().position(|column| column.col_num == key.col_num)
+        }).collect::<Option<Vec<_>>>().filter(|keys| !keys.is_empty()).ok_or("Invalid Access primary key")?;
+        (keys, "primary_key")
+    } else if let Some(index) = def.columns.iter().position(|column| {
+        (column.flags & column_flags::AUTO_LONG) != 0 && output_columns.iter().any(|output| {
+            output["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(&column.name))
+                && output["primary_key_position"] == 1
+        }) && output_columns.iter().filter(|output| !output["primary_key_position"].is_null()).count() == 1
+    }) {
+        // The exporter promotes an Access AutoNumber to SQLite's primary key.
+        (vec![index], "autonumber")
+    } else {
+        return Ok(json!({ "status": "unverified", "reason": "no_source_primary_key" }));
+    };
+    let output = sqlite_query(sqlite_path, &format!("SELECT {} FROM {}", columns.join(", "), sql_identifier(sqlite_table)),
+        &[], 100_000, 16 * 1024 * 1024)?;
+    if output.truncated {
+        return Ok(json!({ "status": "unverified", "reason": "comparison_limit" }));
+    }
+    let row_key = |values: Vec<&serde_json::Value>| -> Result<String, String> {
+        if values.iter().any(|value| value.is_null()) {
+            return Err("Primary key contains NULL".into());
+        }
+        let values: Vec<_> = values.into_iter().map(|value| {
+            match value.as_f64().filter(|value| value.fract() == 0.0
+                && *value >= i64::MIN as f64 && *value < -(i64::MIN as f64)) {
+                Some(real) if value.is_f64() => json!(real as i64),
+                _ => value.clone(),
+            }
+        }).collect();
+        serde_json::to_string(&values).map_err(|error| error.to_string())
+    };
+    let mut remaining = HashMap::with_capacity(output.rows.len());
+    for row in output.rows {
+        if remaining.insert(row_key(keys.iter().map(|&index| &row[index]).collect())?, row).is_some() {
+            return Err("Duplicate SQLite primary key".into());
+        }
+    }
+
+    let calculated = calculated_column_types_in(catalog, def);
+    let mut rows = TableRows::new(def, &calculated);
+    let mut compared_rows = 0usize;
+    let mut missing_rows = 0usize;
+    let mut different_rows = 0usize;
+    let mut unverified_cells = 0usize;
+    let mut scanned_rows = 0usize;
+    let mut differences = Vec::new();
+    while let Some(row) = rows.next_row(reader).map_err(|error| error.to_string())? {
+        scanned_rows += 1;
+        if scanned_rows.saturating_mul(def.columns.len()) > 100_000 {
+            return Ok(json!({ "status": "unverified", "reason": "comparison_limit" }));
+        }
+        if row.values.len() != def.columns.len() {
+            return Err("Access row differs from the declared column count".into());
+        }
+        let values: Vec<_> = row.values.into_iter().zip(&def.columns).map(|(value, column)| {
+            if matches!(column.col_type, ColumnType::ComplexType | ColumnType::Unknown(_)) {
+                None
+            } else {
+                audit_jet_value(value)
+            }
+        }).collect();
+        let key_values = keys.iter().map(|&index| values[index].as_ref()).collect::<Option<Vec<_>>>();
+        let Some(key_values) = key_values else {
+            return Ok(json!({ "status": "unverified", "reason": "unsupported_primary_key" }));
+        };
+        let key_row = row_key(key_values)?;
+        let Some(sqlite_row) = remaining.remove(&key_row) else {
+            missing_rows += 1;
+            continue;
+        };
+        compared_rows += 1;
+        let mut changed = false;
+        for (index, (source, output)) in values.iter().zip(&sqlite_row).enumerate() {
+            if let Some(source) = source {
+                if !audit_values_equal(source, output) {
+                    changed = true;
+                    if differences.len() < 20 {
+                        differences.push(json!({ "source_row": scanned_rows, "column": def.columns[index].name }));
+                    }
+                }
+            } else {
+                unverified_cells += 1;
+            }
+        }
+        different_rows += usize::from(changed);
+    }
+    let skipped = rows.skipped_rows();
+    let status = if missing_rows > 0 || different_rows > 0 || !remaining.is_empty() {
+        "different"
+    } else if skipped > 0 || unverified_cells > 0 {
+        "unverified"
+    } else {
+        "matched"
+    };
+    Ok(json!({
+        "status": status, "key_source": key_source, "compared_rows": compared_rows, "missing_rows": missing_rows,
+        "extra_rows": remaining.len(), "different_rows": different_rows, "skipped_rows": skipped,
+        "unverified_cells": unverified_cells, "difference_examples": differences,
     }))
 }
 
@@ -2229,20 +2426,37 @@ pub fn jet_verify_sqlite(
     jet_path: &Path,
     sqlite_path: &Path,
 ) -> Result<serde_json::Value, String> {
-    let jet_table_list = jet_tables(jet_path)?;
+    jet_verify_sqlite_with_password(jet_path, sqlite_path, None, None)
+}
+
+pub fn jet_verify_sqlite_with_password(
+    jet_path: &Path,
+    sqlite_path: &Path,
+    tables_filter: Option<&[String]>,
+    password: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let source_sha256 = jet_source_hash(jet_path)?;
+    let mut jet_table_list = jet_tables_with_password(jet_path, password)?;
+    if let Some(filter) = tables_filter {
+        if filter.iter().any(|name| !jet_table_list.contains(name)) {
+            return Err("A selected Access table no longer exists".into());
+        }
+        jet_table_list.retain(|name| filter.contains(name));
+    }
     let sqlite_table_list = super::sqlite_source::sqlite_tables(sqlite_path)?;
 
     let mut missing_tables = Vec::new();
     let mut table_checks = Vec::with_capacity(jet_table_list.len());
     let mut pk_violations = Vec::new();
     let mut all_rows_match = true;
+    let mut value_checks = Vec::new();
 
-    let mut jet_reader = open_jet(jet_path)?;
+    let mut jet_reader = open_jet_with_password(jet_path, password)?;
     let catalog = read_catalog(&mut jet_reader).ok();
 
     for table_name in &jet_table_list {
         let mut jet_rows = 0usize;
-        visit_jet_table(jet_path, table_name, &[], false, |_, row| {
+        let skipped_rows = scan_jet_table(jet_path, table_name, &[], false, password, |_, row| {
             if row.is_some() {
                 jet_rows += 1;
             }
@@ -2258,6 +2472,7 @@ pub fn jet_verify_sqlite(
             table_checks.push(json!({
                 "table": table_name,
                 "jet_rows": jet_rows,
+                "skipped_rows": skipped_rows,
                 "sqlite_rows": serde_json::Value::Null,
                 "match": false,
             }));
@@ -2279,7 +2494,14 @@ pub fn jet_verify_sqlite(
             .and_then(|v| v.as_u64())
             .unwrap_or(0) as usize;
 
-        let matched = jet_rows == sqlite_rows;
+        let matched = jet_rows == sqlite_rows && skipped_rows == 0;
+        let value_check = (|| {
+            let catalog = catalog.as_ref().ok_or("Cannot read Access catalog")?;
+            let entry = find_table(catalog, table_name).map_err(|error| error.to_string())?;
+            let def = read_table_def(&mut jet_reader, &entry.name, entry.table_page).map_err(|error| error.to_string())?;
+            audit_jet_table_values(&mut jet_reader, catalog, &def, sqlite_path, sqlite_table_name)
+        })().unwrap_or_else(|error| json!({ "status": "unverified", "reason": error }));
+        value_checks.push(json!({ "table": table_name, "values": value_check }));
         if !matched {
             all_rows_match = false;
         }
@@ -2287,6 +2509,7 @@ pub fn jet_verify_sqlite(
             "table": table_name,
             "jet_rows": jet_rows,
             "sqlite_rows": sqlite_rows,
+            "skipped_rows": skipped_rows,
             "match": matched,
         }));
 
@@ -2337,6 +2560,7 @@ pub fn jet_verify_sqlite(
         100,
         64 * 1024,
     );
+    let fk_checked = fk_res.as_ref().is_ok_and(|result| !result.truncated);
     let fk_violations: Vec<serde_json::Value> = match fk_res {
         Ok(res) => res
             .rows
@@ -2355,6 +2579,7 @@ pub fn jet_verify_sqlite(
 
     let mut view_checks = Vec::new();
     let mut views_ok = true;
+    let mut views_checked = false;
     if let Ok(views_res) = super::sqlite_source::sqlite_query(
         sqlite_path,
         "SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name",
@@ -2362,6 +2587,7 @@ pub fn jet_verify_sqlite(
         256,
         64 * 1024,
     ) {
+        views_checked = !views_res.truncated;
         for row in views_res.rows {
             if let Some(name) = row.first().and_then(|v| v.as_str()) {
                 let v_ident = super::sqlite_source::sql_identifier(name);
@@ -2386,14 +2612,30 @@ pub fn jet_verify_sqlite(
         && missing_tables.is_empty()
         && pk_violations.is_empty()
         && fk_violations.is_empty()
-        && views_ok;
+        && views_ok
+        && value_checks.iter().all(|check| check["values"]["status"] != "different");
+    if jet_source_hash(jet_path)? != source_sha256 {
+        return Err("Access source changed during verification".into());
+    }
+    let value_status = if !ok {
+        "different"
+    } else if value_checks.iter().any(|check| check["values"]["status"] != "matched") {
+        "unverified"
+    } else {
+        "matched"
+    };
 
     Ok(json!({
         "ok": ok,
+        "source_sha256": source_sha256,
+        "value_status": value_status,
+        "value_checks": value_checks,
         "tables": table_checks,
         "missing_tables": missing_tables,
         "pk_violations": pk_violations,
         "fk_violations": fk_violations,
+        "foreign_keys_checked": fk_checked,
+        "views_checked": views_checked,
         "views": view_checks,
     }))
 }
@@ -2851,6 +3093,18 @@ mod tests {
         assert_eq!(verified["missing_tables"], json!([]));
         assert_eq!(verified["pk_violations"], json!([]));
         assert_eq!(verified["fk_violations"], json!([]));
+        assert_eq!(verified["value_status"], "matched", "{verified:#}");
+        assert_eq!(verified["source_sha256"], export_res["source_sha256"]);
+        assert_eq!(export_res["total_skipped_rows"], 0);
+        assert_eq!(export_res["source_sha256"].as_str().unwrap().len(), 64);
+        crate::query::sqlite_execute(
+            &sqlite_out, &[("UPDATE orders SET amount = 1600 WHERE id = 1", &[])], true
+        ).unwrap();
+        let altered = jet_verify_sqlite(&mdb_path, &sqlite_out).unwrap();
+        assert_eq!(altered["tables"][0]["match"], true);
+        assert_eq!(altered["value_status"], "different", "{altered:#}");
+        assert_eq!(altered["value_checks"][0]["values"]["different_rows"], 1);
+        assert_eq!(altered["value_checks"][0]["values"]["difference_examples"][0]["column"], "amount");
 
         let att_dir = dir.path().join("attachments");
         let att_res = jet_export_attachments(&mdb_path, &att_dir, None, false).unwrap();

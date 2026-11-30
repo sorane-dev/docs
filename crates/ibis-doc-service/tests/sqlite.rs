@@ -1950,6 +1950,18 @@ fn jet_query_to_table_and_refresh_reports() {
     std::fs::write(&blank, ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap()).unwrap();
 
     let mut service = Service::new(&[dir.path().to_owned()], false, Limits::default());
+    let extracted = dir.path().join("inventory.sqlite");
+    let report_path = dir.path().join("inventory-report.json");
+    let args = json!({"path": v1, "output": extracted, "report_output": report_path});
+    let export = service.call("app_export_jet_sqlite", &args).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    assert_eq!(report["extraction"]["source_sha256"], export["source_sha256"]);
+    assert_eq!(report["extraction"]["total_rows"], 2);
+    assert_eq!(report["verification"]["value_status"], "unverified");
+    assert_eq!(report["verification"]["value_checks"][0]["values"]["reason"], "no_source_primary_key");
+    assert!(service.call("app_export_jet_sqlite", &args).is_err());
+    assert_eq!(std::fs::read(&report_path).unwrap(), serde_json::to_vec_pretty(&report).unwrap());
+
     let id = service.call("app_open_document", &json!({"path": blank})).unwrap()["document_id"].clone();
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id": id})).unwrap()["sheets"][0]["name"].clone();
 
