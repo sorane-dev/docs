@@ -271,6 +271,42 @@ fn encode_csv_field_bytes(value: &str, encoding: OriginalEncoding, delimiter: ch
     Ok(bytes)
 }
 
+/// Returns `true` when a CSV field should stay text rather than being coerced
+/// into a number or date (leading-zero codes, 16+ digit integer IDs, and
+/// two-part hyphenated codes such as `1-2` or `2024-01`).
+pub fn should_preserve_csv_text(field: &str) -> bool {
+    let t = field.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.len() > 1 && t.starts_with('0') && t.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if t.len() >= 16 && t.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    if let Some((a, b)) = t.split_once('-')
+        && !a.is_empty()
+        && !b.is_empty()
+        && !b.contains('-')
+        && a.bytes().all(|ch| ch.is_ascii_digit())
+        && b.bytes().all(|ch| ch.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+/// Parse a CSV field into a typed cell value while protecting leading-zero codes,
+/// long integer IDs, and two-part hyphenated strings from Excel-style coercion.
+pub(crate) fn parse_csv_field(field: &str) -> Typed {
+    if should_preserve_csv_text(field) {
+        Typed::Value(CellValue::Text(field.to_string()), None)
+    } else {
+        parse_imported(field, false)
+    }
+}
+
 fn encode_csv_cell_value(cell: Option<&ibis_doc_model::sheet::SheetCell>) -> Result<String, CsvInPlaceError> {
     match cell {
         None => Ok(String::new()),
@@ -278,14 +314,14 @@ fn encode_csv_cell_value(cell: Option<&ibis_doc_model::sheet::SheetCell>) -> Res
             CellValue::Text(value) => {
                 // A CSV quote does not prevent the importer interpreting a
                 // text constant as a number, formula, or apostrophe escape.
-                if value.is_empty() || value.contains('\r') || !matches!(parse_imported(value, false), Typed::Value(CellValue::Text(ref parsed), _) if parsed == value) {
+                if value.is_empty() || value.contains('\r') || !matches!(parse_csv_field(value), Typed::Value(CellValue::Text(ref parsed), _) if parsed == value) {
                     return Err(CsvInPlaceError::TextNotRoundTrip);
                 }
                 Ok(value.clone())
             }
             CellValue::Empty => Ok(String::new()),
             value => {
-                if !matches!(parse_imported(&cell.text, false), Typed::Value(ref parsed, _) if parsed == value) {
+                if !matches!(parse_csv_field(&cell.text), Typed::Value(ref parsed, _) if parsed == value) {
                     return Err(CsvInPlaceError::ValueNotRoundTrip);
                 }
                 Ok(cell.text.clone())
@@ -294,7 +330,7 @@ fn encode_csv_cell_value(cell: Option<&ibis_doc_model::sheet::SheetCell>) -> Res
         Some(cell) => {
             let formula = cell.formula.as_ref().expect("formula checked above");
             let text = format!("={formula}");
-            if !matches!(parse_imported(&text, false), Typed::Formula(ref parsed) if ibis_calc::formula::from_file(&ibis_calc::formula::to_file(parsed)) == *formula) {
+            if !matches!(parse_csv_field(&text), Typed::Formula(ref parsed) if ibis_calc::formula::from_file(&ibis_calc::formula::to_file(parsed)) == *formula) {
                 return Err(CsvInPlaceError::FormulaNotRoundTrip);
             }
             Ok(text)
@@ -1720,7 +1756,8 @@ pub fn workbook_from_with_delimiter(text: &str, name: &str, delimiter: char) -> 
 
 /// Open a delimited file as literal cells, including numeric-looking and formula-looking text.
 pub fn workbook_from_literal_fields(text: &str, name: &str, font: Option<&CsvFont>) -> Result<Vec<u8>, Error> {
-    build_workbook(text, name, ',', |_, _| true, false, font)
+    let delimiter = detect_delimiter(text);
+    build_workbook(text, name, delimiter, |_, _| true, false, font)
 }
 
 pub(crate) fn workbook_from_fields(
@@ -1759,7 +1796,7 @@ fn build_workbook(
             let typed = if is_text(r, c) {
                 Typed::Value(CellValue::Text(field.clone()), None)
             } else {
-                parse_imported(field, false)
+                parse_csv_field(field)
             };
             match typed {
                 Typed::Formula(f) => cells.push_str(&format!(r#"<c r="{at}"><f>{}</f></c>"#, escape(&ibis_calc::formula::to_file(&f)))),
@@ -2099,6 +2136,21 @@ q\"
         assert_eq!(split_fixed("A001", &[6, 17]), ["A001"]);
         let imported = import(text.as_bytes(), &ImportOptions { fixed: Some(Vec::new()), start_row: 2, ..Default::default() }).unwrap();
         assert_eq!(imported.rows, [vec!["A001", "Apple", "3"], vec!["B020", "Mandarin", "12"]]);
+    }
+
+    #[test]
+    fn csv_preserves_leading_zeros_hyphenated_codes_and_long_ids() {
+        let text = "code,lot,long_id,qty,date,iso\n01101,1-2,1234567890123456,120,2026/9/30,2026-09-30\n";
+        let opened = crate::open(workbook_from(text, "Sheet1").unwrap()).unwrap();
+        let sheet = ibis_doc_model::sheet_calc::sheet_of_slide(&opened.presentation.slides[0]).unwrap();
+        let cell = |r: u32, c: u32| sheet.cells.iter().find(|cell| cell.row == r && cell.column == c).unwrap();
+
+        assert_eq!(cell(1, 0).value, CellValue::Text("01101".to_string()));
+        assert_eq!(cell(1, 1).value, CellValue::Text("1-2".to_string()));
+        assert_eq!(cell(1, 2).value, CellValue::Text("1234567890123456".to_string()));
+        assert_eq!(cell(1, 3).value, CellValue::Number(120.0));
+        assert!(matches!(cell(1, 4).value, CellValue::Number(_)));
+        assert!(matches!(cell(1, 5).value, CellValue::Number(_)));
     }
 }
 
