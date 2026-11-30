@@ -202,12 +202,24 @@ export async function collectInboxFromRelays(
   };
 }
 
+/**
+ * A blob id is the SHA-256 of the encrypted bytes, as 64 lowercase hex digits. It comes from the sender's envelope
+ * (`blob_ref.blob_id`) and goes into the relay URL, so anything else ("../inbox", "x?y", "a/b") would make the client
+ * request another path of the recipient's relays: refuse it before any request.
+ */
+function assertBlobId(blobId: string): void {
+  if (!/^[0-9a-f]{64}$/.test(blobId)) {
+    throw new Error('Invalid blob id (expected 64 lowercase hex digits)');
+  }
+}
+
 export async function uploadEncryptedBlobToRelays(
   relays: RelayEndpoint[],
   blobId: string,
   encryptedBytes: Uint8Array,
   options: { mode?: 'fallback' | 'fanout'; fetchImpl?: FetchLike } = {},
 ): Promise<{ blobId: string; succeeded: string[]; failed: string[] }> {
+  assertBlobId(blobId);
   const mode = options.mode ?? 'fallback';
   const fetchImpl = options.fetchImpl ?? fetch;
   const targets = [...relays]
@@ -260,6 +272,7 @@ export async function downloadEncryptedBlobFromRelays(
   blobId: string,
   options: { fetchImpl?: FetchLike } = {},
 ): Promise<Uint8Array> {
+  assertBlobId(blobId);
   const fetchImpl = options.fetchImpl ?? fetch;
   const targets = [...relays]
     .filter((r) => !isAdHocDropProvider(r.provider))
