@@ -63,6 +63,7 @@ fn stroke(s: &Shape) -> Option<&Stroke> {
 /// Word はテキストボックスの中でも下線を引く。
 #[test]
 fn corpus_report_docx_s3_underline_in_text_box() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/r8-underline-in-textbox.docx");
     let p = read("r8-underline-in-textbox.docx");
     let doc = flow(&p);
     let body = shapes(doc).into_iter().find_map(|s| s.text_body()).expect("the text box's text");
@@ -77,6 +78,7 @@ fn corpus_report_docx_s3_underline_in_text_box() {
 /// `vml-textbox-inner-width-compat15-probe.docx`: Normal has `w:kern 2`.
 #[test]
 fn a_text_boxs_runs_take_the_styles_kerning() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vml-textbox-inner-width-compat15-probe.docx");
     let p = read("vml-textbox-inner-width-compat15-probe.docx");
     let doc = flow(&p);
     let body = shapes(doc).into_iter().find_map(|s| s.text_body()).expect("the text box's text");
@@ -88,6 +90,7 @@ fn a_text_boxs_runs_take_the_styles_kerning() {
 /// Word は左の箱の空の段落（固定 24pt）を残し、TEXT を1行下に描く。
 #[test]
 fn corpus_report_docx_s3_empty_paragraph_in_text_box_kept() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/r9-empty-para-in-textbox.docx");
     let p = read("r9-empty-para-in-textbox.docx");
     let doc = flow(&p);
     let counts: Vec<usize> = shapes(doc).iter().filter_map(|s| s.text_body()).map(|b| b.paragraphs.len()).collect();
@@ -98,6 +101,7 @@ fn corpus_report_docx_s3_empty_paragraph_in_text_box_kept() {
 /// Word は段落の間に2本の線を描く。
 #[test]
 fn corpus_report_docx_s5_vml_line_is_read() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vml_line_only.docx");
     let p = read("vml_line_only.docx");
     assert_eq!(shapes(flow(&p)).len(), 2, "both v:line are read as shapes");
 }
@@ -107,6 +111,7 @@ fn corpus_report_docx_s5_vml_line_is_read() {
 /// w の無い a:ln ＋ lnRef idx=2 の四角はテーマの 25400 EMU（2pt）になる。
 #[test]
 fn corpus_report_docx_s6_line_from_style_reference() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/shapes-1-lnref-outline.docx");
     let p = read("shapes-1-lnref-outline.docx");
     let doc = flow(&p);
     let widths: Vec<(u64, Option<i64>)> = [101, 102, 103, 104].iter().map(|&id| (id, stroke(shape(doc, id)).map(|s| s.width))).collect();
@@ -117,6 +122,7 @@ fn corpus_report_docx_s6_line_from_style_reference() {
 /// 4つの四角は sng・dbl・thickThin・tri の線になる。
 #[test]
 fn corpus_report_docx_s7_compound_line() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/shapes-2-compound-line.docx");
     let p = read("shapes-2-compound-line.docx");
     let doc = flow(&p);
     let compounds: Vec<Option<LineCompound>> = [106, 107, 108, 109].iter().map(|&id| stroke(shape(doc, id)).map(|s| s.compound)).collect();
@@ -127,6 +133,7 @@ fn corpus_report_docx_s7_compound_line() {
 /// eaVert の箱は縦書き、vert の箱は文字全体を右に 90 度回す。
 #[test]
 fn corpus_report_docx_s11_vertical_text_box() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vtext-textbox-eavert.docx");
     let p = read("vtext-textbox-eavert.docx");
     let doc = flow(&p);
     let body = |id| shape(doc, id).text_body().expect("text").clone();
@@ -139,6 +146,7 @@ fn corpus_report_docx_s11_vertical_text_box() {
 /// Word は枠の中に3行2列の表を描く。
 #[test]
 fn corpus_report_docx_s12_table_in_text_box() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/tbl-in-textbox.docx");
     let p = read("tbl-in-textbox.docx");
     let doc = flow(&p);
     let text = shapes(doc).into_iter().find_map(|s| s.text_body()).map(body_text).expect("the text box's text");
@@ -151,6 +159,7 @@ fn corpus_report_docx_s12_table_in_text_box() {
 /// bodyPr の upright="1" で、Word は文字を正立のまま描く。
 #[test]
 fn corpus_report_docx_s13_upright_text() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/shape-rot180-upright.docx");
     let p = read("shape-rot180-upright.docx");
     let doc = flow(&p);
     let s = shapes(doc).into_iter().find(|s| s.rotation == 10_800_000).expect("the turned callout");
@@ -161,6 +170,7 @@ fn corpus_report_docx_s13_upright_text() {
 /// Word は小さな丸い記号「•」を描く。
 #[test]
 fn corpus_report_docx_g1_wingdings_f09f_bullet() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/r4-wingdings-bullet.docx");
     let p = read("r4-wingdings-bullet.docx");
     let doc = flow(&p);
     let labels = ibis_doc_model::list_labels(doc);
@@ -173,6 +183,7 @@ fn corpus_report_docx_g1_wingdings_f09f_bullet() {
 /// Word は結合の続きのセルの段落を数えず、4行目は ③ になる。
 #[test]
 fn corpus_report_docx_i3_merged_continuation_not_numbered() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vmerge-numbering.docx");
     let p = read("vmerge-numbering.docx");
     let doc = flow(&p);
     let labels = ibis_doc_model::list_labels(doc);
@@ -189,6 +200,7 @@ fn corpus_report_docx_i3_merged_continuation_not_numbered() {
 /// 読み直してもその場所にあること。
 #[test]
 fn corpus_report_docx_e1_dropdown_is_one_position() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/../../test/corpus-report/docx/dropdown.docx");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/corpus-report/docx/dropdown.docx");
     let opened = ibis_formats::open(std::fs::read(&path).unwrap()).unwrap();
     let mut document = Document::new(opened.presentation.clone());
@@ -222,6 +234,7 @@ fn corpus_report_docx_e1_dropdown_is_one_position() {
 /// （統合: C020-b1 と C025-b1 は同じきっかけなので 1 本にした。）
 #[test]
 fn corpus_report_docx_c020_b1_vml_shapetype_reference_is_read() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vml-bracket-shapetype.docx", "test/corpus-report/docx/vml-shapetype-reference.docx");
     let mut failures = Vec::new();
     let p = read("vml-shapetype-reference.docx");
     let doc = flow(&p);
@@ -249,6 +262,7 @@ fn corpus_report_docx_c020_b1_vml_shapetype_reference_is_read() {
 /// 今は画像も画像の高さも無い。
 #[test]
 fn corpus_report_docx_c020_b2_vml_imagedata_picture_is_read() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/vml-imagedata-picture.docx");
     let p = read("vml-imagedata-picture.docx");
     let doc = flow(&p);
     let pictures: Vec<(i64, i64)> = paragraphs(&doc.body)
@@ -265,6 +279,7 @@ fn corpus_report_docx_c020_b2_vml_imagedata_picture_is_read() {
 /// todo-docx の G1（Wingdings の箇条書き記号 F09F、[x]）は箇条書き専用の表で、本文の `w:sym` は通らない。
 #[test]
 fn corpus_report_docx_c028_b1_wingdings_sym_is_a_check_box() {
+    ibis_test_support::require_private_fixtures!("test/corpus-report/docx/wingdings-sym.docx");
     let p = read("wingdings-sym.docx");
     let doc = flow(&p);
     let text: Vec<String> = paragraphs(&doc.body)
