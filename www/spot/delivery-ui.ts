@@ -2,6 +2,7 @@
 // Browser UI controller for Distributed Document Delivery v2 tab in www/spot/index.html.
 
 import {
+  buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
 } from './delivery-client.js';
@@ -22,8 +23,13 @@ import {
   createAliasVaultStore,
   formatTrustBadgeLabel,
   resolveAliasWithVaultCache,
+  stripSdJwtDisclosures,
 } from './alias-vault.js';
-import type { TrustLevel } from './alias-resolver.js';
+import {
+  corporateAliasKey,
+  derivePersonBlindAlias,
+  type TrustLevel,
+} from './alias-resolver.js';
 
 interface DeliveryIdentityState {
   rootDid: string;
@@ -229,6 +235,120 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = `${data.binding?.subject ?? 'google'}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
     } catch (err) {
       idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  byId<HTMLButtonElement>('btn-delivery-bind-corp').addEventListener('click', async () => {
+    if (!identity?.manifest) {
+      idStatus.textContent = '先に鍵ベース DID と Manifest を生成してください。';
+      return;
+    }
+    const rawCorp = byId<HTMLInputElement>('delivery-corp-number').value.trim();
+    const credential = byId<HTMLInputElement>('delivery-corp-vc').value.trim();
+    if (!rawCorp || !credential) {
+      idStatus.textContent = '13桁法人番号と SD-JWT VC を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const aliasKey = corporateAliasKey(rawCorp);
+      const res = await fetch(`${primary}/aliases/bind`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          alias_key: aliasKey,
+          trust_level: 'vc_attested',
+          attestation: { format: 'sd-jwt', credential },
+          manifest: identity.manifest,
+        }),
+      });
+      const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `法人紐づけ失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
+    } catch (err) {
+      idStatus.textContent = `法人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  byId<HTMLButtonElement>('btn-delivery-bind-blind').addEventListener('click', async () => {
+    if (!identity?.manifest) {
+      idStatus.textContent = '先に鍵ベース DID と Manifest を生成してください。';
+      return;
+    }
+    const tenantId = byId<HTMLInputElement>('delivery-blind-tenant').value.trim();
+    const pepper = byId<HTMLInputElement>('delivery-blind-pepper').value;
+    const name = byId<HTMLInputElement>('delivery-blind-name').value.trim();
+    const birthDate = byId<HTMLInputElement>('delivery-blind-birth').value.trim();
+    const address = byId<HTMLInputElement>('delivery-blind-addr').value.trim();
+    const sex = byId<HTMLInputElement>('delivery-blind-sex').value.trim() || '9';
+    const rawVc = byId<HTMLInputElement>('delivery-blind-vc').value.trim();
+
+    if (!tenantId || !pepper || !name || !birthDate || !address) {
+      idStatus.textContent = 'テナントID・Pepper・氏名・生年月日・住所を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const { aliasKey } = await derivePersonBlindAlias({ name, birthDate, address, sex }, pepper);
+      const bodyPayload: Record<string, unknown> = {
+        alias_key: aliasKey,
+        tenant_id: tenantId,
+        manifest: identity.manifest,
+      };
+      if (rawVc) {
+        bodyPayload.trust_level = 'vc_attested';
+        bodyPayload.attestation = { format: 'sd-jwt', credential: stripSdJwtDisclosures(rawVc) };
+      }
+      const res = await fetch(`${primary}/aliases/bind`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `個人紐づけ失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} (${data.binding?.trust_level ?? 'self_asserted'}) をテナント ${tenantId} に登録しました。`;
+    } catch (err) {
+      idStatus.textContent = `個人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  byId<HTMLButtonElement>('btn-delivery-unbind-alias').addEventListener('click', async () => {
+    if (!identity) {
+      idStatus.textContent = '先に鍵ベース DID を生成してください。';
+      return;
+    }
+    const alias = byId<HTMLInputElement>('delivery-unbind-alias').value.trim();
+    if (!alias) {
+      idStatus.textContent = '解除する AliasKey を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, primary);
+      const res = await fetch(`${primary}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `解除失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.alias_key ?? alias} の紐づけを解除しました。`;
+    } catch (err) {
+      idStatus.textContent = `解除エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
   });
 

@@ -170,6 +170,35 @@
         <input id="delivery-oidc-id-token" type="password" placeholder="OIDC ID Token (JWT)" style="flex: 2;" />
         <button id="btn-delivery-bind-oidc" class="secondary" type="button">Google 紐づけ</button>
       </div>
+
+      <label>法人番号紐づけ（<code>corp:jp:&lt;13桁&gt;</code> ＋ SD-JWT VC）</label>
+      <div class="row">
+        <input id="delivery-corp-number" type="text" placeholder="13桁法人番号 (例: 80000-1201-0038)" style="flex: 1;" />
+        <input id="delivery-corp-vc" type="password" placeholder="SD-JWT VC (cnf.jwk 一致必須)" style="flex: 2;" />
+        <button id="btn-delivery-bind-corp" class="secondary" type="button">法人紐づけ</button>
+      </div>
+
+      <label>ブラインド個人エイリアス紐づけ（<code>person:blind:*</code> / 基本4情報＋テナント秘密 Pepper）</label>
+      <div class="row">
+        <input id="delivery-blind-tenant" type="text" placeholder="テナントID (例: city-a)" style="flex: 1;" />
+        <input id="delivery-blind-pepper" type="password" placeholder="テナント秘密 Pepper (16文字以上)" style="flex: 2;" />
+      </div>
+      <div class="row" style="margin-top: 6px;">
+        <input id="delivery-blind-name" type="text" placeholder="氏名" style="flex: 1;" />
+        <input id="delivery-blind-birth" type="text" placeholder="生年月日 (例: 昭和60年5月3日)" style="flex: 1;" />
+        <input id="delivery-blind-sex" type="text" placeholder="性別 (男/女/9)" style="flex: 0.6;" />
+      </div>
+      <div class="row" style="margin-top: 6px;">
+        <input id="delivery-blind-addr" type="text" placeholder="住所" style="flex: 2;" />
+        <input id="delivery-blind-vc" type="password" placeholder="任意: マイナンバーカード SD-JWT (PII自動除去)" style="flex: 2;" />
+        <button id="btn-delivery-bind-blind" class="secondary" type="button">個人紐づけ</button>
+      </div>
+
+      <label>エイリアス紐づけ解除（ルート DID 署名チャレンジ）</label>
+      <div class="row">
+        <input id="delivery-unbind-alias" type="text" placeholder="解除する AliasKey (例: github:masanork / corp:jp:...)" style="flex: 2;" />
+        <button id="btn-delivery-unbind-alias" class="secondary" type="button">紐づけ解除</button>
+      </div>
       <div id="delivery-id-status" class="muted" style="margin-top: 8px;"></div>
     </div>
 
