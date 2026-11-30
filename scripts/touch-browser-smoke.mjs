@@ -175,8 +175,14 @@ try {
   const phoneTouch = (type, touchPoints) => phoneCdp.send('Input.dispatchTouchEvent', { type, touchPoints });
   const documentView = () => phone.screenshot({ clip: { x: 50, y: 170, width: 290, height: 520 } });
   const pinchOut = async idBase => {
-    await phoneTouch('touchStart', [pt(idBase, 150, 420)]);
-    await phoneTouch('touchStart', [pt(idBase, 150, 420), pt(idBase + 1, 240, 420)]);
+    // Put both fingers down in one queue, as the tablet pinches above do: drawing the first
+    // finger's frame can take longer than the long-press delay in software WebGL, and a second
+    // finger that is only sent after that ack lands after the long press already opened the
+    // context menu (which then takes the pans below).
+    await Promise.all([
+      phoneTouch('touchStart', [pt(idBase, 150, 420)]),
+      phoneTouch('touchStart', [pt(idBase, 150, 420), pt(idBase + 1, 240, 420)]),
+    ]);
     for (let step = 1; step <= 6; step++) {
       await phoneTouch('touchMove', [
         pt(idBase, 150 - step * 18, 420),
@@ -195,9 +201,13 @@ try {
   await pinchOut(34);
   await phone.waitForTimeout(500);
   const pan = async (id, startY, endY) => {
-    await phoneTouch('touchStart', [pt(id, 200, startY)]);
-    for (let step = 1; step <= 10; step++) {
-      await phoneTouch('touchMove', [pt(id, 200, startY + (endY - startY) * step / 10)]);
+    const at = step => pt(id, 200, startY + (endY - startY) * step / 10);
+    // The first move goes in the same queue as the touch start, so a slow ack cannot hold the
+    // finger still past the long-press delay.
+    await Promise.all([phoneTouch('touchStart', [at(0)]), phoneTouch('touchMove', [at(1)])]);
+    await phone.waitForTimeout(60);
+    for (let step = 2; step <= 10; step++) {
+      await phoneTouch('touchMove', [at(step)]);
       await phone.waitForTimeout(60);
     }
     await phone.waitForTimeout(100); // release at rest, without a fling
@@ -452,8 +462,7 @@ sys.stdout.buffer.write(buf.getvalue())
   await editingTap(61, 272, 477); // Don't Save
   await (await chooser).setFiles('www/samples/sorane-welcome.docx');
   await editing.waitForTimeout(3000);
-  await editingTouch('touchStart', [pt(12, 300, 550)]);
-  await editingTouch('touchMove', [pt(12, 300, 400)]);
+  await Promise.all([editingTouch('touchStart', [pt(12, 300, 550)]), editingTouch('touchMove', [pt(12, 300, 400)])]);
   await editingTouch('touchEnd', []);
   await editing.waitForTimeout(500);
   const mirror = editing.locator('textarea');
@@ -461,8 +470,10 @@ sys.stdout.buffer.write(buf.getvalue())
   // Multi-contact sequences must not summon the keyboard, regardless of
   // which finger is lifted first. The following single tap still may do so.
   for (const [first, second, releaseFirst] of [[40, 41, true], [50, 51, false]]) {
-    await editingTouch('touchStart', [pt(first, 110, 200)]);
-    await editingTouch('touchStart', [pt(first, 110, 200), pt(second, 170, 200)]);
+    await Promise.all([
+      editingTouch('touchStart', [pt(first, 110, 200)]),
+      editingTouch('touchStart', [pt(first, 110, 200), pt(second, 170, 200)]),
+    ]);
     await editingTouch('touchMove', [pt(first, 100, 200), pt(second, 180, 200)]);
     await editingTouch('touchEnd', [releaseFirst ? pt(second, 180, 200) : pt(first, 100, 200)]);
     await editingTouch('touchEnd', []);
