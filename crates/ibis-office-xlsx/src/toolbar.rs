@@ -1054,9 +1054,14 @@ impl SlideEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve"));
-            cx.notify();
+            let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+            let bytes = ibis_formats::csv::sheet_to_csv(self.presentation(), index);
+            let stem = self.name_parts().0;
+            let name = format!("{}.csv", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
+            if !self.browser_export(name.clone(), "text/csv;charset=utf-8", bytes, window, cx) {
+                self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                cx.notify();
+            }
         }
     }
 
@@ -1098,9 +1103,21 @@ impl SlideEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve"));
-            cx.notify();
+            let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+            match ibis_formats::csv::sheet_to_csv_sjis_strict(self.presentation(), index) {
+                Ok(bytes) => {
+                    let stem = self.name_parts().0;
+                    let name = format!("{}.csv", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
+                    if !self.browser_export(name.clone(), "text/csv;charset=shift_jis", bytes, window, cx) {
+                        self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -1186,10 +1203,119 @@ impl SlideEditor {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = window;
-            self.status = Some(crate::shell::i18n::text("_shell.exporting-is-not-yet-available-in-the-browser-ve"));
-            cx.notify();
+            let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+            let bytes = ibis_formats::csv::sheet_to_tsv(self.presentation(), index);
+            let stem = self.name_parts().0;
+            let name = format!("{}.tsv", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
+            if !self.browser_export(name.clone(), "text/tab-separated-values;charset=utf-8", bytes, window, cx) {
+                self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                cx.notify();
+            }
         }
+    }
+
+    /// Ask where, and write the sheet shown there as JSON.
+    pub(crate) fn export_json(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_cell_edit(cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let directory = self.path.as_deref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).or_else(|| std::env::var_os("HOME").map(Into::into)).unwrap_or_else(|| ".".into());
+            let stem = self.path.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Sheet1".into());
+            let name = format!("{stem}.json");
+            let picked = cx.prompt_for_new_path(&directory, Some(&name));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = picked.await else { return };
+                this.update(cx, |this, cx| {
+                    let r = this.write_json(&path);
+                    this.status = Some(match r {
+                        Ok(()) => crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &path.display())]).into(),
+                        Err(e) => crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+            match ibis_formats::structured_preview::sheet_to_json(self.presentation(), index) {
+                Ok(json) => {
+                    let stem = self.name_parts().0;
+                    let name = format!("{}.json", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
+                    if !self.browser_export(name.clone(), "application/json;charset=utf-8", json.into_bytes(), window, cx) {
+                        self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// The sheet shown, as JSON, to `path`.
+    pub fn write_json(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.check_standard_output(path)?;
+        let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+        let json = ibis_formats::structured_preview::sheet_to_json(self.presentation(), index)
+            .map_err(std::io::Error::other)?;
+        std::fs::write(path, json)
+    }
+
+    /// Ask where, and write the sheet shown there as XML.
+    pub(crate) fn export_xml(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_cell_edit(cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let directory = self.path.as_deref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).or_else(|| std::env::var_os("HOME").map(Into::into)).unwrap_or_else(|| ".".into());
+            let stem = self.path.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Sheet1".into());
+            let name = format!("{stem}.xml");
+            let picked = cx.prompt_for_new_path(&directory, Some(&name));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = picked.await else { return };
+                this.update(cx, |this, cx| {
+                    let r = this.write_xml(&path);
+                    this.status = Some(match r {
+                        Ok(()) => crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &path.display())]).into(),
+                        Err(e) => crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into(),
+                    });
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+            match ibis_formats::structured_preview::sheet_to_xml(self.presentation(), index) {
+                Ok(xml) => {
+                    let stem = self.name_parts().0;
+                    let name = format!("{}.xml", if stem.is_empty() { "Sheet1" } else { stem.as_str() });
+                    if !self.browser_export(name.clone(), "application/xml;charset=utf-8", xml.into_bytes(), window, cx) {
+                        self.status = Some(crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &name)]).into());
+                        cx.notify();
+                    }
+                }
+                Err(e) => {
+                    self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &e)]).into());
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// The sheet shown, as XML, to `path`.
+    pub fn write_xml(&self, path: &std::path::Path) -> std::io::Result<()> {
+        self.check_standard_output(path)?;
+        let index = self.presentation().slide_index(self.current_slide).unwrap_or(0);
+        let xml = ibis_formats::structured_preview::sheet_to_xml(self.presentation(), index)
+            .map_err(std::io::Error::other)?;
+        std::fs::write(path, xml)
     }
 
     /// The whole workbook, as an OpenDocument spreadsheet, to `path`.
@@ -3023,6 +3149,26 @@ fn menus_of_sheet(editor: &SlideEditor, menus: &mut Menus) {
         }
     }
     menus.connect("xlsx.export-ods", |this, window, cx| this.export_ods(window, cx));
+
+    // ファイル > 書き出し > JSON（.json）
+    let mut json: MenuEntry = MenuItem::tr("xlsx.export-json").icon("description").on(|this, window, cx| this.export_json(window, cx)).into();
+    for (_, entries) in menus.menus.iter_mut() {
+        match insert_after(entries, "xlsx.export-ods", json) {
+            Ok(()) => break,
+            Err(back) => json = back,
+        }
+    }
+    menus.connect("xlsx.export-json", |this, window, cx| this.export_json(window, cx));
+
+    // ファイル > 書き出し > XML（.xml）
+    let mut xml: MenuEntry = MenuItem::tr("xlsx.export-xml").icon("description").on(|this, window, cx| this.export_xml(window, cx)).into();
+    for (_, entries) in menus.menus.iter_mut() {
+        match insert_after(entries, "xlsx.export-json", xml) {
+            Ok(()) => break,
+            Err(back) => xml = back,
+        }
+    }
+    menus.connect("xlsx.export-xml", |this, window, cx| this.export_xml(window, cx));
 
     // ファイル > 書き出し > Web ページ（.html、現在のシート）
     let mut html: MenuEntry = MenuItem::tr("xlsx.export-html").icon("description").on(|this, window, cx| this.export_html(window, cx)).into();

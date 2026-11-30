@@ -328,6 +328,203 @@ fn assemble_workbook(prepared: Vec<PreparedSheet>) -> Result<crate::Opened, Stri
     .map_err(|e| e.to_string())
 }
 
+/// Export a worksheet (first row as headers) into a pretty-printed JSON array of objects.
+pub fn sheet_to_json(
+    presentation: &ibis_doc_model::Presentation,
+    slide: usize,
+) -> Result<String, String> {
+    let (headers, rows) = extract_sheet_records(presentation, slide)?;
+    let mut records = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut obj = serde_json::Map::new();
+        for (col_idx, header) in headers.iter().enumerate() {
+            let value = match row.get(col_idx) {
+                Some(Some(cell)) => cell_to_json_value(cell),
+                _ => serde_json::Value::Null,
+            };
+            obj.insert(header.clone(), value);
+        }
+        records.push(serde_json::Value::Object(obj));
+    }
+    serde_json::to_string_pretty(&records).map_err(|e| e.to_string())
+}
+
+/// Export a worksheet (first row as element names) into formatted UTF-8 XML.
+pub fn sheet_to_xml(
+    presentation: &ibis_doc_model::Presentation,
+    slide: usize,
+) -> Result<String, String> {
+    let (headers, rows) = extract_sheet_records(presentation, slide)?;
+    let tags: Vec<String> = headers
+        .iter()
+        .enumerate()
+        .map(|(idx, h)| sanitize_xml_tag(h, idx))
+        .collect();
+
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<records>\n");
+    for row in rows {
+        out.push_str("  <record>\n");
+        for (col_idx, tag) in tags.iter().enumerate() {
+            let text = match row.get(col_idx) {
+                Some(Some(cell)) => cell_display_text(cell),
+                _ => String::new(),
+            };
+            if text.is_empty() {
+                out.push_str(&format!("    <{tag}/>\n"));
+            } else {
+                out.push_str(&format!("    <{tag}>{}</{tag}>\n", escape_xml_text(&text)));
+            }
+        }
+        out.push_str("  </record>\n");
+    }
+    out.push_str("</records>\n");
+    Ok(out)
+}
+
+fn extract_sheet_records<'a>(
+    presentation: &'a ibis_doc_model::Presentation,
+    slide: usize,
+) -> Result<(Vec<String>, Vec<Vec<Option<&'a SheetCell>>>), String> {
+    use std::collections::BTreeMap;
+
+    let slide_ref = presentation
+        .slides
+        .get(slide)
+        .ok_or_else(|| "Worksheet not found".to_string())?;
+    let sheet = ibis_doc_model::sheet_calc::sheet_of_slide(slide_ref)
+        .ok_or_else(|| "Selected slide is not a worksheet".to_string())?;
+
+    let mut max_col = 0usize;
+    let mut by_row: BTreeMap<u32, BTreeMap<usize, &'a SheetCell>> = BTreeMap::new();
+    for cell in sheet.cells.iter() {
+        let is_empty = matches!(cell.value, CellValue::Empty) && cell.text.is_empty();
+        if is_empty {
+            continue;
+        }
+        let col = cell.column as usize;
+        max_col = max_col.max(col);
+        by_row.entry(cell.row).or_default().insert(col, cell);
+    }
+
+    if by_row.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let col_count = max_col + 1;
+    let header_row = by_row.get(&0);
+    let mut seen_headers = HashSet::new();
+    let mut headers = Vec::with_capacity(col_count);
+    for col in 0..col_count {
+        let raw = header_row
+            .and_then(|row| row.get(&col))
+            .map(|c| cell_display_text(c))
+            .unwrap_or_default();
+        let base = if raw.trim().is_empty() {
+            format!("col_{}", col + 1)
+        } else {
+            raw.trim().to_string()
+        };
+        let mut unique = base.clone();
+        let mut n = 2usize;
+        while !seen_headers.insert(unique.clone()) {
+            unique = format!("{base}_{n}");
+            n += 1;
+        }
+        headers.push(unique);
+    }
+
+    let mut rows = Vec::new();
+    for (row_idx, cols) in by_row {
+        if row_idx == 0 {
+            continue;
+        }
+        let mut row_cells = vec![None; col_count];
+        for (col, cell) in cols {
+            if col < col_count {
+                row_cells[col] = Some(cell);
+            }
+        }
+        rows.push(row_cells);
+    }
+    Ok((headers, rows))
+}
+
+fn cell_display_text(cell: &SheetCell) -> String {
+    if !cell.text.is_empty() {
+        return cell.text.clone();
+    }
+    match &cell.value {
+        CellValue::Empty => String::new(),
+        CellValue::Number(n) => {
+            if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
+                format!("{}", *n as i64)
+            } else {
+                n.to_string()
+            }
+        }
+        CellValue::Text(s) => s.clone(),
+        CellValue::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+        CellValue::Error(e) => format!("{e:?}"),
+    }
+}
+
+fn cell_to_json_value(cell: &SheetCell) -> serde_json::Value {
+    match &cell.value {
+        CellValue::Empty => serde_json::Value::Null,
+        CellValue::Number(n) => {
+            if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
+                serde_json::Value::Number(serde_json::Number::from(*n as i64))
+            } else if let Some(num) = serde_json::Number::from_f64(*n) {
+                serde_json::Value::Number(num)
+            } else {
+                serde_json::Value::String(cell_display_text(cell))
+            }
+        }
+        CellValue::Bool(b) => serde_json::Value::Bool(*b),
+        CellValue::Text(s) => serde_json::Value::String(s.clone()),
+        CellValue::Error(_) => serde_json::Value::String(cell_display_text(cell)),
+    }
+}
+
+fn sanitize_xml_tag(raw: &str, col_idx: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in raw.trim().chars().enumerate() {
+        let valid = ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.';
+        if i == 0 {
+            if ch.is_alphabetic() || ch == '_' {
+                out.push(ch);
+            } else {
+                out.push('_');
+                if valid {
+                    out.push(ch);
+                }
+            }
+        } else if valid {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() || out.to_ascii_lowercase().starts_with("xml") {
+        format!("field_{}", col_idx + 1)
+    } else {
+        out
+    }
+}
+
+fn escape_xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,5 +571,28 @@ mod tests {
             .expect("should produce a workbook");
         assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Workbook);
         assert!(!opened.presentation.slides.is_empty());
+    }
+
+    #[test]
+    fn sheet_roundtrips_to_json_and_xml_preserving_types() {
+        let json = r#"[
+            {"code": "01101", "name": "札幌市 & 周辺", "pop": 1973395, "active": true},
+            {"code": "01202", "name": "函館市", "pop": 251084, "active": false}
+        ]"#
+        .as_bytes();
+        let opened = open_as_workbook("json", json)
+            .expect("conversion should succeed")
+            .expect("should produce a workbook");
+
+        let exported_json = sheet_to_json(&opened.presentation, 0).expect("json export");
+        let parsed: serde_json::Value = serde_json::from_str(&exported_json).expect("valid json");
+        assert_eq!(parsed[0]["code"], serde_json::json!("01101"));
+        assert_eq!(parsed[0]["pop"], serde_json::json!(1973395));
+        assert_eq!(parsed[0]["active"], serde_json::json!(true));
+
+        let exported_xml = sheet_to_xml(&opened.presentation, 0).expect("xml export");
+        assert!(exported_xml.contains("<code>01101</code>"));
+        assert!(exported_xml.contains("<name>札幌市 &amp; 周辺</name>"));
+        assert!(roxmltree::Document::parse(&exported_xml).is_ok());
     }
 }
