@@ -23,7 +23,12 @@
 pub const LIST_URL: &str = "https://raw.githubusercontent.com/ibisjp/ibis-office/main/docs/font-list.txt";
 
 /// The setting that records the version whose start has asked about the fonts.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub const CHECKED_KEY: &str = "font-setup.checked-version";
+// Recheck existing mobile installs once with registration-based detection, even
+// on a TestFlight or Play update that keeps the same marketing version.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub const CHECKED_KEY: &str = "font-setup.checked-version-mobile-v2";
 const SKIP_PREFIX: &str = "font-setup.skip.";
 
 /// One font of the list: a line of `font-list.txt`, a JSON object with these keys.
