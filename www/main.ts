@@ -10,6 +10,7 @@ import init, {
   set_start_view_config,
   set_abr_town_dataset,
   set_corporate_dataset,
+  set_invoice_dataset,
   set_host_mode,
   host_load,
   host_set_read_only,
@@ -23,6 +24,7 @@ import init, {
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
+import { loadInvoiceRegistration } from './invoice-registration.js';
 import { loadCorporateRegistration } from './corporate-registration.js';
 import { APP_VERSION } from './build-info.js';
 import { loadChunkedWasm, readManifest, type ChunkedEnv, type Manifest } from './chunked-fetch.js';
@@ -1302,6 +1304,12 @@ if (!('gpu' in navigator)) {
         if (corporate) set_corporate_dataset(...corporate);
       } catch (error) {
         console.warn('Could not load the registered corporate dataset', error);
+      }
+      try {
+        const invoice = await loadInvoiceRegistration();
+        if (invoice) set_invoice_dataset(invoice);
+      } catch (error) {
+        console.warn('Could not load the registered invoice dataset', error);
       }
     }
     if (!file && typeof localStorage !== 'undefined') {
