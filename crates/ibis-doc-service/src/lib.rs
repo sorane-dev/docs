@@ -31,6 +31,7 @@ mod tools_chart;
 mod tools_pivot;
 mod tools_wallet;
 mod tools_prefill;
+mod tools_delivery;
 mod wallet_dcql;
 mod wallet_direct_post;
 pub use tools_prefill::{
