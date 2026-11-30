@@ -160,7 +160,7 @@ export function initDeliveryPanel(): void {
     const keyHash = await keyHashFromDid(identity.rootDid);
     let okCount = 0;
     for (const relay of relays) {
-      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') continue;
+      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') continue;
       try {
         const base = relay.url.replace(/\/+$/g, '');
         const res = await fetch(`${base}/manifests/${keyHash}`, {
@@ -488,6 +488,19 @@ export function initDeliveryPanel(): void {
     }
   });
 
+  const buildDropAuth = () => {
+    const gitProvider = (document.getElementById('delivery-git-provider') as HTMLSelectElement | null)?.value;
+    const gitToken = (document.getElementById('delivery-git-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const driveInput = (document.getElementById('delivery-drive-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const googleVault = (window as unknown as { soraneGoogleVault?: { getAccessToken?: () => string | null } }).soraneGoogleVault;
+    const googleAccessToken = driveInput || googleVault?.getAccessToken?.() || undefined;
+    return {
+      ...(gitProvider === 'github' && gitToken ? { githubToken: gitToken } : {}),
+      ...(gitProvider === 'gitlab' && gitToken ? { gitlabToken: gitToken } : {}),
+      ...(googleAccessToken ? { googleAccessToken } : {}),
+    };
+  };
+
   byId<HTMLButtonElement>('btn-delivery-send').addEventListener('click', async () => {
     if (!identity) {
       sendStatus.textContent = '先に鍵ベース DID を生成してください。';
@@ -518,7 +531,10 @@ export function initDeliveryPanel(): void {
         payload: { markdown: text },
       });
       const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
-      const result = await deliverEnvelopeToRelays(targetManifest, sealed, { mode });
+      const result = await deliverEnvelopeToRelays(targetManifest, sealed, {
+        mode,
+        dropAuth: buildDropAuth(),
+      });
       sendStatus.textContent = `送信完了 (${mode}): ${result.succeeded.length} ノード成功 / ID=${sealed.envelopeId.slice(0, 12)}...`;
     } catch (err) {
       sendStatus.textContent = `送信ブロック/エラー: ${err instanceof Error ? err.message : String(err)}`;
@@ -535,6 +551,7 @@ export function initDeliveryPanel(): void {
       relays,
       identity.rootPrivateJwk,
       identity.rootPublicJwk,
+      { dropAuth: buildDropAuth() },
     );
     if (items.length === 0) {
       inboxOutput.textContent = errors.length > 0
