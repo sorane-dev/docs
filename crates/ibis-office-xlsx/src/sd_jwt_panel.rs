@@ -5,7 +5,7 @@
 //! 役割ごとに 3 タブ（提出 / 発行 / 検証・読込）を分離し、デモ鍵使用時は Sandbox バッジを明示する。
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui_kit::component::button::ButtonVariants as _;
@@ -15,8 +15,9 @@ use gpui_kit::*;
 use ibis_doc_model::{
     BoundClaim, CellRange, Es256KeyPair, KeyBindingJwtOutput, MdocOptions, MdocOutput,
     Oid4vpRequest, ParsedCredentialFormat, SdJwtOptions, SdJwtOutput, SdJwtSchema,
-    SdJwtTemplateKind, SheetClaimBindings, bind_range_as_sd_claim_commands,
-    build_sd_jwt_template_commands, extract_sheet_claims, issue_mdoc, issue_sd_jwt,
+    SdJwtTemplateKind, SheetClaimBindings, VcCredentialSummary, VcTreeNode,
+    bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, build_vc_claim_tree,
+    build_vc_claim_tree_from_parsed, extract_sheet_claims, issue_mdoc, issue_sd_jwt,
     parse_mdoc_text, parse_sd_jwt,
 };
 
@@ -80,6 +81,9 @@ pub(crate) struct SdJwtPanel {
     pub(crate) kb_output: Option<KeyBindingJwtOutput>,
     pub(crate) mdoc_output: Option<MdocOutput>,
     pub(crate) last_verified: Option<VerifiedCredentialSummary>,
+    pub(crate) verified_tree: Vec<VcTreeNode>,
+    pub(crate) collapsed_tree_paths: BTreeSet<String>,
+    pub(crate) show_disclosed_json: bool,
     pub(crate) message: String,
     pub(crate) is_error: bool,
     pub(crate) ui: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
@@ -181,6 +185,9 @@ impl SlideEditor {
             kb_output: Some(kb_out),
             mdoc_output: Some(mdoc_out),
             last_verified: None,
+            verified_tree: Vec::new(),
+            collapsed_tree_paths: BTreeSet::new(),
+            show_disclosed_json: false,
             message: String::new(),
             is_error: false,
             ui: Default::default(),
@@ -436,8 +443,10 @@ impl SlideEditor {
                 ("sig", &sig_str),
             ],
         );
+        let verified_tree = build_vc_claim_tree_from_parsed(&parsed);
         if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
             panel.last_verified = Some(summary);
+            panel.verified_tree = verified_tree;
             panel.message = msg;
             panel.is_error = parsed.signature_valid == Some(false);
         }
@@ -515,6 +524,38 @@ impl SlideEditor {
             }
         }
         self.regenerate_sd_jwt(cx);
+    }
+
+    pub(crate) fn apply_minimal_disclosure(&mut self, cx: &mut Context<Self>) {
+        let slide = self.current_slide;
+        if let Some(bindings) = extract_sheet_claims(self.presentation(), slide) {
+            let mut cmds = Vec::new();
+            for c in &bindings.claims {
+                if !c.selective {
+                    continue;
+                }
+                let keep = matches!(
+                    c.path_str.as_str(),
+                    "name" | "birth_date" | "birthdate" | "given_name" | "family_name" | "surname" | "given_names"
+                );
+                if c.disclose != keep {
+                    cmds.extend(bindings.toggle_claim_disclose_commands(self.presentation(), &c.path_str));
+                }
+            }
+            if !cmds.is_empty() {
+                self.run_sheet(cmds, cx);
+            }
+        }
+        self.regenerate_sd_jwt(cx);
+    }
+
+    pub(crate) fn toggle_tree_collapse(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
+            if !panel.collapsed_tree_paths.remove(path) {
+                panel.collapsed_tree_paths.insert(path.to_string());
+            }
+        }
+        cx.notify();
     }
 
     pub(crate) fn apply_oid4vp_request(&mut self, cx: &mut Context<Self>) {
@@ -692,6 +733,13 @@ impl SlideEditor {
         let parsed_oid4vp_uri = Oid4vpRequest::parse(p.oid4vp_request.read(cx).value().trim())
             .and_then(|r| r.response_uri);
         let last_verified = p.last_verified.clone();
+        let verified_tree = p.verified_tree.clone();
+        let collapsed_paths = p.collapsed_tree_paths.clone();
+        let show_disclosed_json = p.show_disclosed_json;
+        let iss_str = p.iss.read(cx).value().trim().to_string();
+        let vct_str = p.vct.read(cx).value().trim().to_string();
+        let card_summary = VcCredentialSummary::from_bindings(&p.bindings, &iss_str, &vct_str);
+        let claim_tree = build_vc_claim_tree(&p.bindings);
         let total_claims = p.bindings.claims.len();
         let disclosed_count = p
             .bindings
@@ -912,6 +960,41 @@ impl SlideEditor {
                                 ),
                         );
                 } else {
+                    // Credential Summary Card
+                    let mut badges = h_flex().gap_1().flex_wrap().child(
+                        div()
+                            .px(px(6.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(rgb(0xE0F2FE))
+                            .text_xs()
+                            .text_color(rgb(0x0369A1))
+                            .child(SharedString::from(card_summary.type_label.clone())),
+                    );
+                    if card_summary.has_holder_binding_proof {
+                        badges = badges.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(rgb(0xDCFCE7))
+                                .text_xs()
+                                .text_color(rgb(0x166534))
+                                .child("Passkey 所持証明"),
+                        );
+                    }
+                    if card_summary.has_face_photo {
+                        badges = badges.child(
+                            div()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(rgb(0xF3E8FF))
+                                .text_xs()
+                                .text_color(rgb(0x6B21A8))
+                                .child("顔写真あり"),
+                        );
+                    }
                     let disclosed_str = disclosed_count.to_string();
                     let total_str = total_claims.to_string();
                     let summary_line = tr_format(
@@ -919,49 +1002,164 @@ impl SlideEditor {
                         &[("disclosed", &disclosed_str), ("total", &total_str)],
                     );
                     body = body.child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x2E7D32))
-                            .child(SharedString::from(summary_line)),
-                    );
-
-                    let mut list = v_flex().gap_1();
-                    for (idx, (path_str, selective, disclose, line)) in
-                        claims.into_iter().enumerate()
-                    {
-                        if selective {
-                            let btn_id = SharedString::from(format!("sd-jwt-claim-toggle-{idx}"));
-                            let btn = crate::shell::chrome::action_button(btn_id)
-                                .small()
-                                .label(SharedString::from(line))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_sd_jwt_claim_disclose(&path_str, cx);
-                                }));
-                            list = list.child(if disclose { btn.primary() } else { btn });
-                        } else {
-                            list = list.child(
+                        v_flex()
+                            .gap_1()
+                            .p(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(rgb(0xCBD5E1))
+                            .bg(rgb(0xF8FAFC))
+                            .child(badges)
+                            .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(0x555555))
-                                    .child(SharedString::from(line)),
+                                    .text_color(rgb(0x475569))
+                                    .child(SharedString::from(format!(
+                                        "発行者: {} | {}",
+                                        if card_summary.issuer.is_empty() {
+                                            "-"
+                                        } else {
+                                            &card_summary.issuer
+                                        },
+                                        summary_line
+                                    ))),
+                            )
+                            .child(
+                                h_flex().gap_2().flex_wrap().child(
+                                    crate::shell::chrome::action_button("sd-jwt-minimal-disclose")
+                                        .small()
+                                        .label("最小限開示 (氏名・生年月日のみ)")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_minimal_disclosure(cx)
+                                        })),
+                                ),
+                            ),
+                    );
+
+                    // Hierarchical VC Claim Tree
+                    let mut list = v_flex().gap_1();
+                    let mut node_counter = 0usize;
+                    let mut stack: Vec<(usize, bool, VcTreeNode)> = claim_tree
+                        .into_iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(i, n)| (0, i + 1 == total_claims.max(1), n))
+                        .collect();
+                    // Re-mark last top-level node cleanly
+                    if let Some(first) = stack.first_mut() {
+                        first.1 = true;
+                    }
+                    while let Some((depth, is_last, node)) = stack.pop() {
+                        let idx = node_counter;
+                        node_counter += 1;
+                        let has_children = !node.children.is_empty();
+                        let is_collapsed = collapsed_paths.contains(&node.path);
+                        let branch = if depth == 0 {
+                            ""
+                        } else if is_last {
+                            "└─ "
+                        } else {
+                            "├─ "
+                        };
+                        let mut row = h_flex()
+                            .gap_1()
+                            .items_center()
+                            .pl(px((depth * 14) as f32));
+                        if !branch.is_empty() {
+                            row = row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x94A3B8))
+                                    .child(branch),
                             );
                         }
+                        if has_children {
+                            let collapse_path = node.path.clone();
+                            let icon = if is_collapsed { "+" } else { "-" };
+                            row = row.child(
+                                crate::shell::chrome::action_button(SharedString::from(format!(
+                                    "sd-jwt-tree-fold-{idx}"
+                                )))
+                                .small()
+                                .label(icon)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_tree_collapse(&collapse_path, cx)
+                                })),
+                            );
+                        }
+                        if node.is_sensitive {
+                            row = row.child(
+                                div()
+                                    .px(px(4.))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .bg(rgb(0xFEF3C7))
+                                    .text_xs()
+                                    .text_color(rgb(0x92400E))
+                                    .child("機微"),
+                            );
+                        }
+                        let text_line = format!("{}: {}", node.label, node.summary_value);
+                        if depth == 0 && node.selective {
+                            let toggle_path = node.path.clone();
+                            let tag = if node.disclose { "[開示]" } else { "[非開示]" };
+                            let btn = crate::shell::chrome::action_button(SharedString::from(
+                                format!("sd-jwt-claim-toggle-{idx}"),
+                            ))
+                            .small()
+                            .label(SharedString::from(format!("{tag} {text_line}")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_sd_jwt_claim_disclose(&toggle_path, cx);
+                            }));
+                            row = row.child(if node.disclose { btn.primary() } else { btn });
+                        } else {
+                            row = row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if node.disclose {
+                                        rgb(0x334155)
+                                    } else {
+                                        rgb(0x94A3B8)
+                                    })
+                                    .child(SharedString::from(text_line)),
+                            );
+                        }
+                        list = list.child(row);
+
+                        if has_children && !is_collapsed {
+                            let child_len = node.children.len();
+                            for (ci, child) in node.children.into_iter().enumerate().rev() {
+                                stack.push((depth + 1, ci + 1 == child_len, child));
+                            }
+                        }
                     }
+
                     body = body
                         .child(list)
                         .child(div().text_sm().child(text("xlsx.sd-jwt.step3")))
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x555555))
-                                .child(text("xlsx.sd-jwt.disclosed-preview")),
-                        )
-                        .child(
+                            crate::shell::chrome::action_button("sd-jwt-toggle-json-preview")
+                                .small()
+                                .label(if show_disclosed_json {
+                                    "詳細 JSON を隠す"
+                                } else {
+                                    "詳細 JSON を表示"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(panel) = this.wb_mut().panels.sd_jwt.as_mut() {
+                                        panel.show_disclosed_json = !panel.show_disclosed_json;
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    if show_disclosed_json {
+                        body = body.child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(0x333333))
                                 .child(SharedString::from(disclosed_json_pretty)),
                         );
+                    }
 
                     let pres_copy = presentation_token.clone();
                     let vp_copy = vp_token.clone();
@@ -1060,6 +1258,66 @@ impl SlideEditor {
                                             cx,
                                         )
                                     })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x475569))
+                                    .child("本人確認証跡の保存と提示（シートへ項目を展開）"),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        crate::shell::chrome::action_button(
+                                            "sd-jwt-template-mynumber",
+                                        )
+                                        .small()
+                                        .label("マイナンバーカード")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_sd_jwt_template(
+                                                SdJwtTemplateKind::MyNumberCard,
+                                                cx,
+                                            )
+                                        })),
+                                    )
+                                    .child(
+                                        crate::shell::chrome::action_button(
+                                            "sd-jwt-template-jpdl",
+                                        )
+                                        .small()
+                                        .label("運転免許証")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_sd_jwt_template(
+                                                SdJwtTemplateKind::DriversLicense,
+                                                cx,
+                                            )
+                                        })),
+                                    )
+                                    .child(
+                                        crate::shell::chrome::action_button(
+                                            "sd-jwt-template-passport",
+                                        )
+                                        .small()
+                                        .label("パスポート")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.apply_sd_jwt_template(
+                                                SdJwtTemplateKind::Passport,
+                                                cx,
+                                            )
+                                        })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x64748b))
+                                    .child("※ 読み取った本人確認証跡を SD-JWT / mDOC 形式で保存・選択的開示できます。"),
                             ),
                     )
                     .child(div().text_sm().child(text("xlsx.sd-jwt.bind-selection")))
@@ -1314,6 +1572,44 @@ impl SlideEditor {
                             .text_xs()
                             .child(SharedString::from(summary_text)),
                     );
+                    if !verified_tree.is_empty() {
+                        let mut vlist = v_flex().gap_1();
+                        let mut vstack: Vec<(usize, bool, VcTreeNode)> = verified_tree
+                            .into_iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(i, n)| (0, i == 0, n))
+                            .collect();
+                        while let Some((depth, is_last, node)) = vstack.pop() {
+                            let branch = if depth == 0 {
+                                ""
+                            } else if is_last {
+                                "└─ "
+                            } else {
+                                "├─ "
+                            };
+                            let digest_tag = match node.digest_verified {
+                                Some(true) => " [OK]",
+                                Some(false) => " [NG]",
+                                None => "",
+                            };
+                            vlist = vlist.child(
+                                div()
+                                    .pl(px((depth * 14) as f32))
+                                    .text_xs()
+                                    .text_color(rgb(0x334155))
+                                    .child(SharedString::from(format!(
+                                        "{branch}{}: {}{digest_tag}",
+                                        node.label, node.summary_value
+                                    ))),
+                            );
+                            let child_len = node.children.len();
+                            for (ci, child) in node.children.into_iter().enumerate().rev() {
+                                vstack.push((depth + 1, ci + 1 == child_len, child));
+                            }
+                        }
+                        body = body.child(vlist);
+                    }
                 }
             }
         }

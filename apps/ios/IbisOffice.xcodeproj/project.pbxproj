@@ -154,6 +154,8 @@
 					Security,
 					"-framework",
 					SystemConfiguration,
+					"-framework",
+					CoreNFC,
 					"-lc++",
 					"-lz",
 					"-liconv",

@@ -305,6 +305,65 @@ pub fn sync_saved_file(path: &std::path::Path) -> bool {
     .unwrap_or(false)
 }
 
+pub fn nfc_is_available() -> bool {
+    with_env(|env, activity| {
+        let res = env.call_method(activity, "nfcIsAvailable", "()Z", &[])?.z()?;
+        Ok(res)
+    })
+    .unwrap_or(false)
+}
+
+pub fn nfc_wait_for_tag(timeout_ms: i32) -> Result<(), String> {
+    let ok = with_env(|env, activity| {
+        let res = env
+            .call_method(
+                activity,
+                "nfcWaitForTag",
+                "(I)Z",
+                &[JValue::Int(timeout_ms)],
+            )?
+            .z()?;
+        Ok(res)
+    })
+    .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err("Android NFC card detection failed or timed out".into())
+    }
+}
+
+pub fn nfc_transceive(apdu: &[u8]) -> Result<Vec<u8>, String> {
+    let out = with_env(|env, activity| {
+        let j_apdu = env.byte_array_from_slice(apdu)?;
+        let res = env
+            .call_method(
+                activity,
+                "nfcTransceive",
+                "([B)[B",
+                &[JValue::Object(&j_apdu)],
+            )?
+            .l()?;
+        if res.is_null() {
+            return Ok(None);
+        }
+        let j_arr: jni::objects::JByteArray = res.into();
+        let bytes = env.convert_byte_array(j_arr)?;
+        Ok(Some(bytes))
+    });
+    match out {
+        Some(Some(bytes)) if bytes.len() >= 2 => Ok(bytes),
+        _ => Err("Android IsoDep transceive failed".into()),
+    }
+}
+
+pub fn nfc_close() {
+    let _ = with_env(|env, activity| {
+        env.call_method(activity, "nfcClose", "()V", &[])?;
+        Ok(())
+    });
+}
+
 pub fn drain_ime_events() -> Vec<ImeBridgeEvent> {
     let Some(state) = BRIDGE.get() else {
         return Vec::new();

@@ -58,6 +58,7 @@ c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_
 ibis-doc-service.workspace = true
 base64 = "0.22"
 crc32fast = "1"
+encoding_rs = "0.8"
 sha2 = "0.10"
 time = "0.3"
 image = { version = "0.25", default-features = false, features = ["png", "gif", "jpeg", "tiff"] }

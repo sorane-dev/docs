@@ -603,9 +603,174 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
 }
 
 // Install browser global bridges for WASM (`ibis-office-shell::vc_transport::wasm`).
+const SHA256_DIGEST_INFO_PREFIX = new Uint8Array([
+  0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+  0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+]);
+
+export async function computeP256JwkThumbprintFull(publicJwk) {
+  const cryptoObj = getCrypto();
+  if (!publicJwk || publicJwk.kty !== "EC" || publicJwk.crv !== "P-256") {
+    throw new Error("Expected an EC P-256 public JWK.");
+  }
+  const canonical = JSON.stringify({
+    crv: "P-256",
+    kty: "EC",
+    x: publicJwk.x,
+    y: publicJwk.y,
+  });
+  const digest = await cryptoObj.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical)
+  );
+  return bytesToBase64Url(new Uint8Array(digest));
+}
+
+export async function buildHolderPasskeyBindingPayload({
+  holderPublicJwk,
+  passkeyRpId,
+  passkeyCredentialId,
+  passkeyPublicJwk,
+  issuedAt = Math.floor(Date.now() / 1000),
+  nonce = generateRandomNonceBase64Url(16),
+}) {
+  const holderJwkThumbprint = await computeP256JwkThumbprintFull(holderPublicJwk);
+  const canonicalPayload = {
+    holder_jwk_thumbprint: holderJwkThumbprint,
+    issued_at: issuedAt,
+    nonce,
+    passkey: {
+      credential_id: passkeyCredentialId,
+      public_jwk: {
+        crv: passkeyPublicJwk.crv,
+        kty: passkeyPublicJwk.kty,
+        x: passkeyPublicJwk.x,
+        y: passkeyPublicJwk.y,
+      },
+      rp_id: passkeyRpId,
+    },
+    purpose: "jpki-holder-passkey-binding",
+  };
+  const canonicalJson = JSON.stringify(canonicalPayload);
+  const hash = new Uint8Array(
+    await getCrypto().subtle.digest("SHA-256", new TextEncoder().encode(canonicalJson))
+  );
+  const digestInfo = new Uint8Array(SHA256_DIGEST_INFO_PREFIX.length + hash.length);
+  digestInfo.set(SHA256_DIGEST_INFO_PREFIX, 0);
+  digestInfo.set(hash, SHA256_DIGEST_INFO_PREFIX.length);
+  return {
+    payload: canonicalPayload,
+    canonicalJson,
+    digestInfoBase64Url: bytesToBase64Url(digestInfo),
+  };
+}
+
+export async function createPasskeyForHolderBinding({
+  rpId = typeof window !== "undefined" ? window.location.hostname : "localhost",
+  rpName = "ibisOffice",
+  userName = "mynumber-holder",
+  userDisplayName = "My Number Card Holder",
+} = {}) {
+  if (
+    typeof globalThis.navigator === "undefined" ||
+    !globalThis.navigator.credentials ||
+    typeof globalThis.navigator.credentials.create !== "function"
+  ) {
+    throw new Error("WebAuthn Passkey creation is not supported in this environment.");
+  }
+  const cryptoObj = getCrypto();
+  const challenge = cryptoObj.getRandomValues(new Uint8Array(32));
+  const userId = cryptoObj.getRandomValues(new Uint8Array(16));
+  const cred = await globalThis.navigator.credentials.create({
+    publicKey: {
+      challenge,
+      rp: { id: rpId, name: rpName },
+      user: { id: userId, name: userName, displayName: userDisplayName },
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: {
+        residentKey: "preferred",
+        userVerification: "required",
+      },
+      timeout: 60000,
+    },
+  });
+  if (!cred || !cred.response || typeof cred.response.getPublicKey !== "function") {
+    throw new Error("Passkey credential did not return a SPKI public key.");
+  }
+  const spki = cred.response.getPublicKey();
+  const imported = await cryptoObj.subtle.importKey(
+    "spki",
+    spki,
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["verify"]
+  );
+  const exported = await cryptoObj.subtle.exportKey("jwk", imported);
+  const passkeyPublicJwk = {
+    crv: exported.crv,
+    kty: exported.kty,
+    x: exported.x,
+    y: exported.y,
+  };
+  const passkeyCredentialId = bytesToBase64Url(new Uint8Array(cred.rawId));
+  const holderInfo = await getOrCreateKeyInfo("holder");
+  const binding = await buildHolderPasskeyBindingPayload({
+    holderPublicJwk: holderInfo.publicJwk,
+    passkeyRpId: rpId,
+    passkeyCredentialId,
+    passkeyPublicJwk,
+  });
+  return {
+    rpId,
+    credentialId: passkeyCredentialId,
+    publicJwk: passkeyPublicJwk,
+    holderPublicJwk: holderInfo.publicJwk,
+    ...binding,
+  };
+}
+
+export async function assertPasskeyPossession({
+  rpId = typeof window !== "undefined" ? window.location.hostname : "localhost",
+  credentialIdB64u,
+} = {}) {
+  if (
+    typeof globalThis.navigator === "undefined" ||
+    !globalThis.navigator.credentials ||
+    typeof globalThis.navigator.credentials.get !== "function"
+  ) {
+    throw new Error("WebAuthn Passkey assertion is not supported in this environment.");
+  }
+  const challenge = getCrypto().getRandomValues(new Uint8Array(32));
+  const allowCredentials = credentialIdB64u
+    ? [{ type: "public-key", id: base64UrlToBytes(credentialIdB64u) }]
+    : undefined;
+  const assertion = await globalThis.navigator.credentials.get({
+    publicKey: {
+      challenge,
+      rpId,
+      allowCredentials,
+      userVerification: "required",
+      timeout: 60000,
+    },
+  });
+  if (!assertion) {
+    throw new Error("Passkey assertion returned null.");
+  }
+  return {
+    credentialId: bytesToBase64Url(new Uint8Array(assertion.rawId)),
+    authenticatorData: bytesToBase64Url(new Uint8Array(assertion.response.authenticatorData)),
+    clientDataJSON: bytesToBase64Url(new Uint8Array(assertion.response.clientDataJSON)),
+    signature: bytesToBase64Url(new Uint8Array(assertion.response.signature)),
+  };
+}
+
 if (typeof window !== "undefined") {
   window.soraneVcKeystore = {
     computeJwkThumbprintShort,
+    computeP256JwkThumbprintFull,
+    buildHolderPasskeyBindingPayload,
+    createPasskeyForHolderBinding,
+    assertPasskeyPossession,
     generateNonExtractableEs256Key,
     getOrCreateKeyInfo,
     getKeyInfo,
@@ -648,6 +813,12 @@ if (typeof window !== "undefined") {
 
   window.ibisOfficeOpenCrossDeviceVcModal = async () => {
     const res = await openCrossDeviceVcModal();
+    return JSON.stringify(res);
+  };
+
+  window.ibisOfficeCreatePasskeyBinding = async (optionsJson) => {
+    const opts = optionsJson ? JSON.parse(optionsJson) : {};
+    const res = await createPasskeyForHolderBinding(opts);
     return JSON.stringify(res);
   };
 }
