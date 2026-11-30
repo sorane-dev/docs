@@ -297,7 +297,7 @@ export class SpotTenantRelay extends DurableObject {
   }
 }
 
-function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
+export function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
   return {
     async putBatch(tenantId, items, now) {
       const stub = namespace.get(namespace.idFromName(tenantId));
@@ -314,7 +314,7 @@ function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>):
   };
 }
 
-function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
+export function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
   const bucketStub = (keyHash: string) => namespace.get(namespace.idFromName(`delivery:${keyHash}`));
   const accountStub = (subject: string) => namespace.get(namespace.idFromName(`account:${subject}`));
   const aliasStub = (aliasKey: string) => namespace.get(namespace.idFromName(`alias:${aliasKey}`));
@@ -358,7 +358,7 @@ function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenant
   };
 }
 
-function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
   return {
     async put(blobId, bytes) {
       const existing = await bucket.head(blobId);

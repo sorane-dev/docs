@@ -2,13 +2,27 @@
 import { dispatchGitHubVault, type GitHubVaultEnv } from './github-vault';
 import { dispatchGoogleVault, type GoogleVaultEnv } from './google-vault';
 import { dispatchDeliveryRelay, parseTrustedIssuerJwksEnv } from './delivery-relay';
+import { dispatchSpotRelay, type SpotRelayEnv } from './spot-relay';
+import {
+  SpotTenantRelay,
+  createDurableDeliveryStore,
+  createDurableStore,
+  createR2BlobStore,
+} from './spot-entry';
 import { redirectLegacyHost } from './legacy-redirect';
 import { serveBrotliWasm } from './wasm-delivery';
 import { serveServiceWorker } from './sw-headers';
 import { dispatchVcDirectPost } from './vc-direct-post';
 
+export { SpotTenantRelay };
+
+interface WorkerEnv extends CloudflareEnv {
+  DELIVERY_BLOBS?: R2Bucket;
+  VC_TRUSTED_ISSUER_JWKS?: string;
+}
+
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const legacyRedirect = redirectLegacyHost(request);
     if (legacyRedirect) return legacyRedirect;
     const swResponse = await serveServiceWorker(request, env.ASSETS);
@@ -17,15 +31,24 @@ export default {
     if (wasmResponse) return wasmResponse;
     const vcDirectPostResponse = await dispatchVcDirectPost(request);
     if (vcDirectPostResponse) return vcDirectPostResponse;
-    const trustedIssuerJwks = parseTrustedIssuerJwksEnv(
-      (env as unknown as { VC_TRUSTED_ISSUER_JWKS?: string }).VC_TRUSTED_ISSUER_JWKS,
-    );
-    const deliveryResponse = await dispatchDeliveryRelay(request, undefined, { trustedIssuerJwks });
+
+    const spotStore = env.SPOT_RELAY_DO ? createDurableStore(env.SPOT_RELAY_DO) : undefined;
+    const spotResponse = await dispatchSpotRelay(request, env as unknown as SpotRelayEnv, spotStore);
+    if (spotResponse) return spotResponse;
+
+    const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
+    const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
+    const trustedIssuerJwks = parseTrustedIssuerJwksEnv(env.VC_TRUSTED_ISSUER_JWKS);
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, {
+      blobStore,
+      trustedIssuerJwks,
+    });
     if (deliveryResponse) return deliveryResponse;
+
     const githubResponse = await dispatchGitHubVault(request, env as unknown as GitHubVaultEnv);
     if (githubResponse) return githubResponse;
     const googleResponse = await dispatchGoogleVault(request, env as unknown as GoogleVaultEnv);
     if (googleResponse) return googleResponse;
     return env.ASSETS.fetch(request);
   },
-} satisfies ExportedHandler<CloudflareEnv>;
+} satisfies ExportedHandler<WorkerEnv>;

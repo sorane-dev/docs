@@ -9,6 +9,14 @@
     { "pattern": "ibis.sorane.dev", "custom_domain": true, "zone_name": "sorane.dev" },
     { "pattern": "docs.sorane.dev", "custom_domain": true, "zone_name": "sorane.dev" }
   ],
-  "assets": { "directory": "./www", "binding": "ASSETS", "run_worker_first": ["/", "/index.html", "/editor.html", "/pkg/br/*", "/auth/github/*", "/api/github/*", "/api/google/*", "/api/delivery/*", "/api/ai/*"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SPOT_RELAY_DO", "class_name": "SpotTenantRelay" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["SpotTenantRelay"] }
+  ],
+  "assets": { "directory": "./www", "binding": "ASSETS", "run_worker_first": ["/", "/index.html", "/editor.html", "/pkg/br/*", "/auth/github/*", "/api/github/*", "/api/google/*", "/api/delivery/*", "/api/relay/*", "/api/vc/*", "/api/ai/*"] },
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false }, "traces": { "enabled": true } }
 }
