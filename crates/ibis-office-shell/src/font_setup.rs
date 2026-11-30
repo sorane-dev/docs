@@ -479,6 +479,7 @@ fn mobile_response(url: &str, max_seconds: u32) -> Result<reqwest::blocking::Res
     let redirect = reqwest::redirect::Policy::limited(10);
     let response = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
+        .read_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(u64::from(max_seconds)))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.url().scheme() == "https" { redirect.redirect(attempt) } else { attempt.error("redirect must use https") }
@@ -506,8 +507,8 @@ pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32,
         return Err(DownloadError::Cancelled);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(max_seconds));
-    // A stalled connection must return control even during a long font transfer.
-    let mut response = mobile_response(url, max_seconds.min(30)).map_err(DownloadError::Failed)?;
+    // A stalled read returns control within 30s while allowing large fonts up to max_seconds to finish.
+    let mut response = mobile_response(url, max_seconds).map_err(DownloadError::Failed)?;
     let failed = |err: std::io::Error| DownloadError::Failed(err.to_string());
     let mut file = std::fs::File::create(part).map_err(failed)?;
     let mut buffer = [0; 32 * 1024];
@@ -957,9 +958,15 @@ mod tests {
 
         #[test]
         fn a_font_is_downloaded_with_its_licence_and_found_installed() {
+            use sha2::{Digest as _, Sha256};
+            use std::fmt::Write as _;
             let body: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+            let mut sha = String::with_capacity(64);
+            for b in Sha256::digest(&body) {
+                let _ = write!(&mut sha, "{b:02x}");
+            }
             let server = Server::start(vec![("/t-ok/a.ttf", Route::Body(body.clone())), ("/t-ok/OFL.txt", Route::Body(b"licence".to_vec()))]);
-            let e = entry(&server, "t-ok", "a.ttf", body.len(), None);
+            let e = entry(&server, "t-ok", "a.ttf", body.len(), Some(&sha));
             clean(&e);
             assert!(!is_installed(&e));
             let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));

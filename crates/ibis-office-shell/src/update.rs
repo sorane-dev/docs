@@ -617,26 +617,26 @@ fn download_signed(log: &Log, version: &str, artifact: &ibis_office_updater::sig
 }
 
 pub(crate) fn sha256_of(file: &Path) -> Result<String, String> {
-    #[cfg(windows)]
-    let out = run(command("certutil").args(["-hashfile"]).arg(file).arg("SHA256"))?;
-    // coreutils, on every Linux (shasum is Perl's).
-    #[cfg(target_os = "linux")]
-    let out = run(command("sha256sum").arg(file))?;
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let out = run(command("shasum").args(["-a", "256"]).arg(file))?;
-    hash_in_output(&out).ok_or_else(|| format!("no hash in the output: {out}"))
-}
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    use std::io::Read as _;
 
-/// The hash in the output of `certutil` (a line of the hash, maybe with
-/// spaces between its bytes, after a heading), `sha256sum` and `shasum`
-/// (the hash, then the file's name).
-fn hash_in_output(out: &str) -> Option<String> {
-    let is_hash = |word: &String| word.len() == 64 && word.bytes().all(|b| b.is_ascii_hexdigit());
-    out.lines().find_map(|line| {
-        let first = line.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-        let joined = line.split_whitespace().collect::<String>().to_ascii_lowercase();
-        [first, joined].into_iter().find(is_hash)
-    })
+    let mut f = std::fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", file.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
 }
 
 
