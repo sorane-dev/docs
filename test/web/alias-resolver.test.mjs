@@ -1103,3 +1103,123 @@ test('vc_attested binding requires a fresh, single-use SD-JWT key binding, an ex
   res = await bind(alice, await presentWithKb(aliceVc, alice, store, options, nowSec));
   assert.equal(res.status, 200);
 });
+
+test('Relay API /api/delivery/v1/aliases/bind does not let a caller vouch for itself or take another DID\'s alias', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const makeManifest = async () => {
+    const root = await generateSigningKeyPair();
+    const enc = await generateEncryptionKeyPair('#enc-1');
+    return createSignedManifest({
+      rootPrivateJwk: root.privateJwk,
+      rootPublicJwk: root.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+      relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+    });
+  };
+  const victimManifest = await makeManifest();
+  const attackerManifest = await makeManifest();
+  const attackerIdp = await generateSigningKeyPair();
+  const fetched = [];
+  const options = {
+    nowMs: () => nowSec * 1000,
+    fetchImpl: async (url) => {
+      fetched.push(String(url));
+      if (String(url) === 'https://attacker.example/jwks.json') {
+        return new Response(JSON.stringify({ keys: [{ ...attackerIdp.publicJwk, kid: 'k1', alg: 'ES256' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  };
+  const bind = (body) => dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+    store,
+    options,
+  );
+
+  // 1. Without a trusted issuer configured, an unchecked credential is not 'vc_attested'
+  //    (the built-in verifier finds no key for it).
+  const vcRes = await bind({
+    alias_key: 'github:masanork',
+    trust_level: 'vc_attested',
+    attestation: { format: 'sd-jwt', credential: 'anything' },
+    manifest: attackerManifest,
+  });
+  assert.equal(vcRes.status, 401);
+  assert.equal((await vcRes.json()).error, 'vc_verification_failed');
+  assert.equal(await store.getAliasBinding('github:masanork'), null);
+
+  // 2. The JWKS location and issuers sent by the caller are not trusted.
+  const forged = await signTestJwt(
+    {
+      iss: 'https://attacker.example',
+      sub: 'victim',
+      aud: 'attacker-client',
+      email: 'victim@city.example.lg.jp',
+      email_verified: true,
+      iat: nowSec - 10,
+      exp: nowSec + 300,
+    },
+    attackerIdp.privateJwk,
+  );
+  for (const provider of ['oidc', 'gbizid']) {
+    const res = await bind({
+      provider,
+      id_token: forged,
+      expected_audience: 'attacker-client',
+      jwks_uri: 'https://attacker.example/jwks.json',
+      accepted_issuers: ['https://attacker.example'],
+      alias_key: 'corp:jp:8000012010038',
+      manifest: attackerManifest,
+    });
+    assert.equal(res.status, 400);
+    assert.equal((await res.json()).error, 'oidc_provider_not_configured');
+  }
+  const googleRes = await bind({
+    provider: 'google',
+    id_token: forged,
+    expected_audience: 'attacker-client',
+    jwks_uri: 'https://attacker.example/jwks.json',
+    accepted_issuers: ['https://attacker.example'],
+    manifest: attackerManifest,
+  });
+  assert.equal(googleRes.status, 401);
+  const accountRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/accounts/bind-oidc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'oidc',
+        id_token: forged,
+        expected_audience: 'attacker-client',
+        jwks_uri: 'https://attacker.example/jwks.json',
+        manifest: attackerManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(accountRes.status, 400);
+  assert.equal((await accountRes.json()).error, 'oidc_provider_not_configured');
+  assert.ok(!fetched.includes('https://attacker.example/jwks.json'), `fetched: ${fetched.join(', ')}`);
+  assert.equal(await store.getAliasBinding('google:email:victim@city.example.lg.jp'), null);
+  assert.equal(await store.getAliasBinding('corp:jp:8000012010038'), null);
+
+  // 3. A self-asserted bind cannot take an alias that another DID holds; the holder can re-bind.
+  const victimBind = await bind({ alias_key: 'note:shared-name', trust_level: 'self_asserted', manifest: victimManifest });
+  assert.equal(victimBind.status, 200);
+  const takeover = await bind({ alias_key: 'note:shared-name', trust_level: 'self_asserted', manifest: attackerManifest });
+  assert.equal(takeover.status, 409);
+  assert.equal((await takeover.json()).error, 'alias_already_bound');
+  assert.equal((await store.getAliasBinding('note:shared-name')).did, victimManifest.subject_did);
+  const rebind = await bind({ alias_key: 'note:shared-name', trust_level: 'self_asserted', manifest: victimManifest });
+  assert.equal(rebind.status, 200);
+});
