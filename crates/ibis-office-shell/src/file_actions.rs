@@ -247,10 +247,14 @@ impl SlideEditor {
         let name: SharedString = file_name.to_string().into();
         #[cfg(not(target_family = "wasm"))]
         if self.has_document {
-            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| editor.show_new(opened, name, window, cx));
+            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                editor.show_new(opened, name, window, cx);
+                editor.is_help_document = true;
+            });
             return;
         }
         self.show_new(opened, name, window, cx);
+        self.is_help_document = true;
     }
 
     /// A new, empty file of `kind` in this window, in place of the document (with a host; the unsaved changes were asked about). The

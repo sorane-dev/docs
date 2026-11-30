@@ -1176,13 +1176,23 @@ pub(crate) fn menus(_editor: &SlideEditor, menus: &mut Menus) {
             .into(),
         Submenu::tr("docx.options.paste-default", "settings", paste_default_submenu).into(),
     ];
-    menus.items_mut(MenuId::Tools).push(
-        MenuItem::tr("docx.student-record.review")
-            .icon("fact_check")
-            .on(|editor, _, cx| editor.open_student_record(cx))
-            .into(),
-    );
-    menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.autocorrect-options").icon("spellcheck").on(|this, window, cx| this.open_doc_autocorrect_panel(window, cx)).into());
+    let can_edit_review = !_editor.is_read_only() && !_editor.is_help_document;
+    let has_student_record = can_edit_review
+        && _editor.presentation().flow.as_ref().is_some_and(|flow| {
+            ibis_formats::student_record::extract(flow).is_some()
+                || !ibis_formats::form_fill::items(flow).is_empty()
+        });
+    if has_student_record {
+        menus.items_mut(MenuId::Tools).push(
+            MenuItem::tr("docx.student-record.review")
+                .icon("fact_check")
+                .on(|editor, _, cx| editor.open_student_record(cx))
+                .into(),
+        );
+    }
+    if can_edit_review {
+        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.autocorrect-options").icon("spellcheck").on(|this, window, cx| this.open_doc_autocorrect_panel(window, cx)).into());
+    }
     menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.autorecover-settings").icon("history").on(|this, window, cx| this.open_doc_autorecover_settings(window, cx)).into());
     menus.items_mut(MenuId::File).push(MenuItem::tr("docx.recover-unsaved").icon("restore_page").on(|this, _, cx| this.open_doc_recover_unsaved(cx)).into());
     let drawing_table = _editor.doc_state().is_some_and(|s| s.draw_table_mode);
@@ -3160,15 +3170,17 @@ pub(crate) fn menus(_editor: &SlideEditor, menus: &mut Menus) {
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.merge.check-errors").icon("fact_check").on(|this, _, cx| { this.check_merge_errors(cx); }).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, _, cx| this.open_accessibility_panel(cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::new("docx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
-        menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
-        menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_doc_compatibility_panel(window, cx)).into());
+        if can_edit_review {
+            menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
+            menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
+            menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
+            menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_doc_compatibility_panel(window, cx)).into());
+            menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.template.attach").icon("extension").on(|this, window, cx| this.open_docx_template_panel(window, cx)).into());
+        }
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.print-settings").icon("tune").on(|this, window, cx| this.open_doc_print_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.reference.source-manager").icon("manage_accounts").on(|this, window, cx| this.open_source_manager_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.options.user-info").icon("person").on(|this, window, cx| this.open_user_info_panel(window, cx)).into());
         menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.file.repair").icon("cleaning_services").disabled(super::repair::damaged_document().is_none()).on(|this, window, cx| this.open_docx_repair_damaged(window, cx)).into());
-        menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.template.attach").icon("extension").on(|this, window, cx| this.open_docx_template_panel(window, cx)).into());
     }
     menus.connect("docx.protect.formatting", |this, _, cx| {
         let next = !this.is_formatting_protected();
