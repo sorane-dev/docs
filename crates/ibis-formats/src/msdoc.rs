@@ -426,6 +426,11 @@ fn jc(v: u8) -> &'static str {
     }
 }
 
+/// The deepest table nesting (sprmPItap) a paragraph is read at. The file's value is a 32-bit count and every level of it is a
+/// table kept open while the paragraphs are read (`blocks_of`): a damaged file's 0xFFFFFFFF filled memory without end
+/// (ibisjp/ibis-office#351). Word's own tables nest far less deep than this.
+const MAX_TABLE_DEPTH: u32 = 64;
+
 fn apply_pap(pp: &mut ParaProps, grpprl: &[u8], styles: &Styles) {
     for s in sprms(grpprl) {
         match s.op {
@@ -552,7 +557,7 @@ fn apply_pap(pp: &mut ParaProps, grpprl: &[u8], styles: &Styles) {
             0x460B => pp.ilfo = Some(s.u16()),
             0x2416 => pp.in_table = s.u8() != 0,
             0x2417 => pp.ttp = s.u8() != 0,
-            0x6649 => pp.itap = u32_at(s.arg, 0).unwrap_or(0),
+            0x6649 => pp.itap = u32_at(s.arg, 0).unwrap_or(0).min(MAX_TABLE_DEPTH),
             0x244B => pp.inner_cell = s.u8() != 0,
             0x244C => pp.inner_ttp = s.u8() != 0,
             _ => {}
@@ -2750,6 +2755,21 @@ fn package(document: &str, styles: &str, settings: &str, numbering: Option<&str>
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A damaged sprmPItap (0x6649) of 0xFFFFFFFF is held at the deepest nesting read, so the tables kept open stay few
+    /// (ibisjp/ibis-office#351: the file's value filled memory without end).
+    #[test]
+    fn a_huge_table_depth_is_held_at_the_deepest_read() {
+        for (value, want) in [(0xFFFF_FFFFu32, MAX_TABLE_DEPTH), (65, MAX_TABLE_DEPTH), (64, 64), (3, 3), (1, 1)] {
+            let mut pp = ParaProps::default();
+            let mut grpprl = vec![0x49, 0x66];
+            grpprl.extend_from_slice(&value.to_le_bytes());
+            apply_pap(&mut pp, &grpprl, &Styles::default());
+            assert_eq!(pp.itap, want, "sprmPItap {value:#x}");
+        }
+    }
+
     /// A group in a group (`wpg:grpSp` in `wpg:wgp`) is read with its shapes placed through both groups' child spaces,
     /// and kept as a group in the outer one.
     #[test]
