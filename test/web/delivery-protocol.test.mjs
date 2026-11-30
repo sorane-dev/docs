@@ -988,3 +988,21 @@ test('Phase 3B: Delivery bridge embeds SD-JWT VC, verifies holder-binding, and s
 
 
 
+
+test('blob ids from an envelope must be a SHA-256 hex digest before they go into a relay URL', async () => {
+  const requested = [];
+  const fetchImpl = async (url) => {
+    requested.push(url);
+    return new Response(new Uint8Array([1]), { status: 200 });
+  };
+  const relays = [{ url: 'https://relay.example/api/delivery/v1', priority: 0, provider: 'sorane' }];
+  for (const bad of ['../inbox/abc', 'a'.repeat(63), 'A'.repeat(64), `${'a'.repeat(64)}?x=1`, `${'a'.repeat(32)}/${'a'.repeat(31)}`]) {
+    await assert.rejects(downloadEncryptedBlobFromRelays(relays, bad, { fetchImpl }), /Invalid blob id/);
+    await assert.rejects(uploadEncryptedBlobToRelays(relays, bad, new Uint8Array([1]), { fetchImpl }), /Invalid blob id/);
+  }
+  assert.deepEqual(requested, []);
+  const good = 'a'.repeat(64);
+  await downloadEncryptedBlobFromRelays(relays, good, { fetchImpl });
+  assert.equal(requested.length, 1);
+  assert.ok(requested[0].endsWith(`/blobs/${good}`), requested[0]);
+});
