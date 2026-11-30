@@ -28,6 +28,10 @@ pub const SPEC_CREDIT: &str =
 const SIGNATURE: &[u8] = b"HWP Document File\0";
 const STREAM_LIMIT: usize = 16 * 1024 * 1024;
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
+/// The stored (not inflated) bytes read from all the streams of one file. Streams of a CFB file may share sectors, so
+/// the sum of the streams is not bounded by the file's size: without this, every section (or picture) naming one large
+/// stored stream reads and inflates it again.
+const STORED_TOTAL_LIMIT: usize = 2 * BODY_LIMIT;
 const PARA: u16 = 66;
 const TEXT: u16 = 67;
 const CHAR_RUNS: u16 = 68;
@@ -109,13 +113,23 @@ fn dimension(data: &[u8], offset: usize) -> Result<Emu, Error> {
     Ok(units(i64::from(dword(data, offset)? as i32)))
 }
 
-fn read_stream(container: &cfb::Reader<&[u8]>, name: &str, compressed: bool, limit: usize) -> Result<Vec<u8>, Error> {
+fn read_stream(
+    container: &cfb::Reader<&[u8]>,
+    name: &str,
+    compressed: bool,
+    limit: usize,
+    stored_budget: &mut usize,
+) -> Result<Vec<u8>, Error> {
     let limit = limit.min(STREAM_LIMIT);
     let stored_limit = if compressed { BODY_LIMIT } else { limit };
     let size = container.stream_size(name).map_err(|e| Error::new(e.to_string()))?;
     if size > stored_limit as u64 {
         return Err(Error::new(format!("HWP 5.0: {name} が大きすぎます")));
     }
+    // `size <= stored_limit`, so it fits in usize.
+    *stored_budget = stored_budget
+        .checked_sub(size as usize)
+        .ok_or_else(|| Error::new("HWP 5.0: 読み込むストリームの合計が大きすぎます"))?;
     let bytes = container.stream_path_bounded(name, stored_limit).map_err(|e| Error::new(e.to_string()))?;
     if compressed {
         miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes, limit)
@@ -187,8 +201,10 @@ fn read_document(data: &[u8], presentation: &mut Presentation) -> Result<FlowDoc
         ));
     }
     let compressed = flags & 1 != 0;
-    let info = read_stream(&container, "DocInfo", compressed, STREAM_LIMIT)?;
+    let mut stored_budget = STORED_TOTAL_LIMIT;
+    let info = read_stream(&container, "DocInfo", compressed, STREAM_LIMIT, &mut stored_budget)?;
     let mut importer = Importer::new(&records(&info)?, version, &container, presentation, compressed)?;
+    importer.stored_budget = stored_budget;
     let mut sections: Vec<_> = container.directory()
         .map_err(|e| Error::new(e.to_string()))?
         .iter()
@@ -212,7 +228,7 @@ fn read_document(data: &[u8], presentation: &mut Presentation) -> Result<FlowDoc
     let mut remaining = BODY_LIMIT;
     let mut document = FlowDocument::default();
     for (index, (_, path)) in sections.into_iter().enumerate() {
-        let bytes = read_stream(&container, path, compressed, remaining)?;
+        let bytes = read_stream(&container, path, compressed, remaining, &mut importer.stored_budget)?;
         remaining -= bytes.len();
         let section = records(&bytes)?;
         let page = section
@@ -304,6 +320,8 @@ struct Importer<'a> {
     /// Each picture read so far (`None`: its stream holds no bytes).
     media: HashMap<u16, Option<MediaId>>,
     remaining_media: usize,
+    /// What is left of `STORED_TOTAL_LIMIT`.
+    stored_budget: usize,
     remaining_warp: usize,
     remaining_cells: usize,
     shape_groups: Vec<ShapeGroup>,
@@ -345,6 +363,7 @@ impl<'a> Importer<'a> {
             pictures: Vec::new(),
             media: HashMap::new(),
             remaining_media: BODY_LIMIT,
+            stored_budget: STORED_TOTAL_LIMIT,
             remaining_warp: BODY_LIMIT,
             remaining_cells: 100_000,
             shape_groups: Vec::new(),
@@ -956,6 +975,7 @@ impl<'a> Importer<'a> {
             &asset.path,
             asset.compressed,
             self.remaining_media,
+            &mut self.stored_budget,
         )?;
         if bytes.is_empty() {
             // Remember it, or each picture naming it reads the stream again.
@@ -1663,6 +1683,49 @@ mod tests {
         let started = std::time::Instant::now();
         to_docx(&data).unwrap();
         // Before: every picture read and inflated the 8 MiB stream again.
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+    }
+
+    /// Sections whose directory entries share the sectors of one large stored stream are read only up to the total
+    /// stored limit, not each in full.
+    #[test]
+    fn sections_sharing_one_stream_stop_at_the_stored_limit() {
+        let mut header = vec![0; 256];
+        header[..SIGNATURE.len()].copy_from_slice(SIGNATURE);
+        header[32..36].copy_from_slice(&0x0501_0001u32.to_le_bytes());
+        header[36..40].copy_from_slice(&1u32.to_le_bytes());
+        let mut doc_info = Vec::new();
+        record(&mut doc_info, 16, 0, &[0; 26]);
+        // 24 MiB of empty stored deflate blocks: inflates to no bytes.
+        let mut empty = [0u8, 0, 0, 0xFF, 0xFF].repeat((24 << 20) / 5);
+        empty.extend([1, 0, 0, 0xFF, 0xFF]);
+        let mut items = vec![
+            Item::stream("FileHeader", header),
+            Item::stream("DocInfo", miniz_oxide::deflate::compress_to_vec(&doc_info, 6)),
+            Item::storage("BodyText"),
+            Item::stream("BodyText/Section0", empty),
+        ];
+        let names: Vec<String> = (1..256).map(|i| format!("BodyText/Section{i}")).collect();
+        for name in &names {
+            items.push(Item::stream(name, vec![1; 8]));
+        }
+        let mut data = cfb::write(&items);
+        let entry = |data: &[u8], name: &str| -> usize {
+            let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            (0..data.len() - 128)
+                .step_by(128)
+                .find(|&at| data[at..].starts_with(&utf16) && usize::from(data[at + 64]) == utf16.len() + 2)
+                .unwrap()
+        };
+        let first = entry(&data, "Section0");
+        let shared = data[first + 116..first + 128].to_vec();
+        for i in 1..256 {
+            let at = entry(&data, &format!("Section{i}"));
+            data[at + 116..at + 128].copy_from_slice(&shared);
+        }
+        let started = std::time::Instant::now();
+        // Before: all 256 sections read the 24 MiB stream (6 GiB of reads and inflating).
+        assert!(to_docx(&data).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
     }
 
