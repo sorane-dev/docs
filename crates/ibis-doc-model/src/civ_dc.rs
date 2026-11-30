@@ -238,6 +238,13 @@ impl BigUint {
     }
 }
 
+/// Largest RSA modulus accepted, in bits. The key comes from a certificate read from a card
+/// chip or a file, and the schoolbook arithmetic below grows with its size.
+const MAX_RSA_MODULUS_BITS: usize = 4096;
+/// Largest public exponent accepted, in bits (65537 is 17 bits). A huge exponent read from
+/// a certificate would otherwise make one verification run for hours.
+const MAX_RSA_EXPONENT_BITS: usize = 32;
+
 /// Verifies an RSA PKCS#1 v1.5 SHA-256 signature using raw big-endian `modulus` and `exponent`.
 pub fn verify_rsa_pkcs1v15_sha256(
     modulus_be: &[u8],
@@ -249,6 +256,16 @@ pub fn verify_rsa_pkcs1v15_sha256(
     let e = BigUint::from_be_bytes(exponent_be);
     if n.is_zero() || e.is_zero() {
         return Err("RSA modulus or exponent is zero".into());
+    }
+    if n.bit_len() > MAX_RSA_MODULUS_BITS {
+        return Err(format!("RSA modulus of {} bits exceeds {MAX_RSA_MODULUS_BITS}", n.bit_len()));
+    }
+    if e.bit_len() > MAX_RSA_EXPONENT_BITS {
+        return Err(format!("RSA exponent of {} bits exceeds {MAX_RSA_EXPONENT_BITS}", e.bit_len()));
+    }
+    // e = 1 makes every encoded message its own signature, and an even e is no RSA key.
+    if e.bit_len() < 2 || e.get_bit(0) == 0 {
+        return Err("RSA exponent is not an odd number greater than 1".into());
     }
     let k = n.bit_len().div_ceil(8);
     if k < 64 || signature_be.len() != k {
@@ -331,13 +348,15 @@ fn read_der_element(input: &[u8]) -> Result<DerElement<'_>, String> {
         }
         (len, 2 + num_bytes)
     };
-    if input.len() < hdr_len + len {
-        return Err("DER element exceeds buffer".into());
-    }
+    // `hdr_len + len` can overflow a 32-bit usize (wasm32) with a 4-byte length.
+    let end = hdr_len
+        .checked_add(len)
+        .filter(|&end| end <= input.len())
+        .ok_or_else(|| "DER element exceeds buffer".to_string())?;
     Ok(DerElement {
         tag,
-        content: &input[hdr_len..hdr_len + len],
-        rest: &input[hdr_len + len..],
+        content: &input[hdr_len..end],
+        rest: &input[end..],
     })
 }
 
@@ -1568,6 +1587,35 @@ mod tests {
 
         assert!(verify_rsa_pkcs1v15_sha256(&n_bytes, &e_bytes, message, &sig).unwrap());
         assert!(!verify_rsa_pkcs1v15_sha256(&n_bytes, &e_bytes, b"tampered", &sig).unwrap());
+
+        // e = 1: the encoded message itself would pass as the signature for any modulus.
+        assert!(verify_rsa_pkcs1v15_sha256(&n_bytes, &[0x01], message, &em).is_err());
+        // An even exponent is never a valid RSA public exponent.
+        assert!(verify_rsa_pkcs1v15_sha256(&n_bytes, &[0x01, 0x00, 0x00], message, &sig).is_err());
+    }
+
+    #[test]
+    fn rsa_verify_refuses_keys_that_would_take_hours() {
+        let started = std::time::Instant::now();
+        // A 2048-bit modulus with a 64 KiB exponent, as a crafted certificate could carry.
+        let mut n = vec![0xFFu8; 256];
+        n[255] = 0xC5;
+        let huge_e = vec![0xFFu8; 64 * 1024];
+        let sig = vec![0x01u8; 256];
+        assert!(verify_rsa_pkcs1v15_sha256(&n, &huge_e, b"m", &sig).is_err());
+        // A 64 Kibit modulus.
+        let big_n = vec![0xFFu8; 8 * 1024];
+        let big_sig = vec![0x01u8; 8 * 1024];
+        assert!(verify_rsa_pkcs1v15_sha256(&big_n, &[0x01, 0x00, 0x01], b"m", &big_sig).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn der_lengths_past_the_buffer_are_errors() {
+        // SEQUENCE with a 4-byte length of 0xFFFFFFFF and almost no content.
+        assert!(read_der_element(&[0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]).is_err());
+        assert!(read_der_element(&[0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFA, 0x00]).is_err());
+        assert!(extract_rsa_pubkey_from_x509_der(&[0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF]).is_err());
     }
 
     #[test]
