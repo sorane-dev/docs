@@ -83,6 +83,7 @@ pub mod jpdl_card;
 pub mod jpki_card;
 pub mod csca;
 pub mod passport_card;
+pub mod passport_signature;
 pub mod vc_transport;
 mod image_provenance;
 mod signature_ui;

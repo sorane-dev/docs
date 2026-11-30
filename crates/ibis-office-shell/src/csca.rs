@@ -11,7 +11,9 @@
 use std::sync::OnceLock;
 
 use ibis_doc_model::sha256;
-use ibis_ooxml::signatures::{CertificateSignature, inspect_certificate_link};
+use ibis_ooxml::signatures::inspect_certificate_link;
+
+use crate::passport_signature::{valid_at, verify_certificate};
 use x509_cert::Certificate;
 use x509_cert::der::asn1::{AnyRef, ObjectIdentifier};
 use x509_cert::der::{Decode, Encode, Reader, SliceReader, Tag, TagNumber, Tagged};
@@ -110,21 +112,25 @@ impl CscaStore {
         self.anchors.is_empty()
     }
 
-    /// Whether a CSCA of the store issued `dsc_der`: its subject is the DSC's issuer (the same DER), it is a CA
-    /// that may sign certificates, and its key verifies the DSC's signature. A self-signed DSC, or one signed by
-    /// another key under a CSCA's name, is not anchored. Validity periods and revocation are not checked.
-    pub fn anchors(&self, dsc_der: &[u8]) -> bool {
+    /// Whether a CSCA of the store issued `dsc_der` and both are valid at `unix_seconds`: the CSCA's subject is the
+    /// DSC's issuer (the same DER), it is a CA that may sign certificates, and its key verifies the DSC's signature
+    /// (RSA PKCS#1 v1.5, RSASSA-PSS or ECDSA, see `passport_signature`). A self-signed DSC, one signed by another key
+    /// under a CSCA's name, and an expired or not yet valid DSC or CSCA are not anchored. Revocation is not checked.
+    pub fn anchors(&self, dsc_der: &[u8], unix_seconds: u64) -> bool {
         let Ok(dsc) = Certificate::from_der(dsc_der) else { return false };
         let Ok(issuer) = dsc.tbs_certificate.issuer.to_der() else { return false };
+        if !valid_at(&dsc, unix_seconds) {
+            return false;
+        }
         // A document signer is issued by a CSCA, never by itself: a self-signed certificate is not anchored even when
         // the store happens to list it (a CSCA presented as its own DSC signs no documents).
         self.anchors.iter().filter(|anchor| anchor.subject == issuer && anchor.der != dsc_der).any(|anchor| {
-            inspect_certificate_link(dsc_der, &anchor.der).is_ok_and(|link| {
-                link.issuer_name_exact
-                    && link.issuer_ca == Some(true)
-                    && link.issuer_key_cert_sign != Some(false)
-                    && link.child_signature == CertificateSignature::Matches
-            })
+            let Ok(csca) = Certificate::from_der(&anchor.der) else { return false };
+            valid_at(&csca, unix_seconds)
+                && inspect_certificate_link(dsc_der, &anchor.der).is_ok_and(|link| {
+                    link.issuer_name_exact && link.issuer_ca == Some(true) && link.issuer_key_cert_sign != Some(false)
+                })
+                && verify_certificate(&dsc, &csca) == Some(true)
         })
     }
 }
@@ -133,7 +139,7 @@ fn context(number: u8) -> Tag {
     Tag::ContextSpecific { constructed: true, number: TagNumber::new(number) }
 }
 
-fn object_id(any: &AnyRef<'_>) -> Option<String> {
+pub(crate) fn object_id(any: &AnyRef<'_>) -> Option<String> {
     (any.tag() == Tag::ObjectIdentifier).then(|| ObjectIdentifier::from_bytes(any.value()).ok().map(|oid| oid.to_string()))?
 }
 
@@ -151,7 +157,7 @@ fn sequence(bytes: &[u8]) -> Result<&[u8], String> {
 }
 
 /// The elements one after another in `bytes` (the content of a SEQUENCE or SET).
-fn children(bytes: &[u8]) -> Result<Vec<AnyRef<'_>>, String> {
+pub(crate) fn children(bytes: &[u8]) -> Result<Vec<AnyRef<'_>>, String> {
     let mut reader = SliceReader::new(bytes).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     while !reader.is_finished() {
@@ -164,10 +170,17 @@ fn children(bytes: &[u8]) -> Result<Vec<AnyRef<'_>>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/passport-pki");
+    /// 2027-06-01, when every fixture certificate but the expired ones is valid.
+    pub(crate) const NOW: u64 = 1_811_808_000;
+
+    /// The certificates of the bundled master list.
+    pub(crate) fn bundled_ders() -> Vec<Vec<u8>> {
+        CscaStore::bundled().anchors.iter().map(|anchor| anchor.der.clone()).collect()
+    }
 
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(format!("{FIXTURES}/{name}")).unwrap()
@@ -188,23 +201,23 @@ mod tests {
     fn a_dsc_issued_by_a_listed_csca_is_anchored() {
         let store = CscaStore::from_master_list(&fixture("master-list.ml")).unwrap();
         assert_eq!(store.len(), 1);
-        assert!(store.anchors(&fixture("dsc.der")));
+        assert!(store.anchors(&fixture("dsc.der"), NOW));
     }
 
     #[test]
     fn a_self_signed_dsc_is_not_anchored() {
         let store = CscaStore::from_master_list(&fixture("master-list.ml")).unwrap();
-        assert!(!store.anchors(&fixture("dsc-self.der")));
+        assert!(!store.anchors(&fixture("dsc-self.der"), NOW));
         // Not even when it is itself in the store.
-        assert!(!CscaStore::from_certificates([fixture("dsc-self.der").as_slice()]).anchors(&fixture("dsc-self.der")));
+        assert!(!CscaStore::from_certificates([fixture("dsc-self.der").as_slice()]).anchors(&fixture("dsc-self.der"), NOW));
     }
 
     #[test]
     fn a_csca_of_the_same_name_with_another_key_does_not_anchor() {
         let store = CscaStore::from_certificates([fixture("csca-other.der").as_slice()]);
         assert_eq!(store.len(), 1);
-        assert!(!store.anchors(&fixture("dsc.der")));
-        assert!(!CscaStore::default().anchors(&fixture("dsc.der")));
+        assert!(!store.anchors(&fixture("dsc.der"), NOW));
+        assert!(!CscaStore::default().anchors(&fixture("dsc.der"), NOW));
     }
 
     #[test]
