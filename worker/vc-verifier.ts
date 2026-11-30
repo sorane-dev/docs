@@ -13,6 +13,7 @@ import {
   sha256HexBytes,
 } from '../www/spot/delivery-verify.js';
 import type { JwkKeyEntry } from './oidc-provider.js';
+import { validateRelayTargetUri } from './vc-direct-post.js';
 
 export type TrustedIssuerJwksMap = Record<string, JwkKeyEntry | JwkKeyEntry[]>;
 
@@ -148,18 +149,202 @@ function validateTimeClaims(claims: Record<string, unknown>, nowSec: number): vo
   }
 }
 
-function getTrustedKeysForIssuer(
+export interface IssuerDiscoveryOptions {
+  /** Allowlisted issuer identifiers (`https://...`, `did:web:...`, or bare hostnames). */
+  trustedIssuers?: readonly string[];
+  /** Custom fetch implementation for testing or custom runtimes (defaults to globalThis.fetch). */
+  fetchImpl?: typeof fetch;
+  /** Override cache TTL in milliseconds (default 10 minutes). */
+  cacheTtlMs?: number;
+}
+
+const DEFAULT_ISSUER_CACHE_TTL_MS = 10 * 60 * 1000;
+const issuerKeyCache = new Map<string, { keys: JwkKeyEntry[]; expiresAtMs: number }>();
+
+export function clearIssuerKeyCache(): void {
+  issuerKeyCache.clear();
+}
+
+export function parseTrustedIssuersEnv(raw?: string): string[] | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (!Array.isArray(parsed)) return undefined;
+      const list = parsed
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim().replace(/\/+$/, ''));
+      return list.length > 0 ? list : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  const list = trimmed
+    .split(',')
+    .map((item) => item.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  return list.length > 0 ? list : undefined;
+}
+
+function normalizeIssuerIdentifier(iss: string): string {
+  return iss.trim().replace(/\/+$/, '');
+}
+
+function isIssuerInAllowlist(iss: string, trustedIssuers?: readonly string[]): boolean {
+  if (!trustedIssuers || trustedIssuers.length === 0) return false;
+  const normalizedIss = normalizeIssuerIdentifier(iss);
+  let issHost = '';
+  if (normalizedIss.startsWith('https://')) {
+    try {
+      issHost = new URL(normalizedIss).host.toLowerCase();
+    } catch {
+      issHost = '';
+    }
+  } else if (normalizedIss.startsWith('did:web:')) {
+    const firstSeg = normalizedIss.slice('did:web:'.length).split(':')[0] ?? '';
+    issHost = decodeURIComponent(firstSeg).toLowerCase();
+  }
+
+  for (const rawEntry of trustedIssuers) {
+    const entry = normalizeIssuerIdentifier(rawEntry);
+    if (!entry) continue;
+    if (entry === normalizedIss) return true;
+    // Allow bare hostnames (e.g., `issuer.example.go.jp`) to match `https://issuer.example.go.jp` or `did:web:issuer.example.go.jp`.
+    if (!entry.includes('://') && !entry.startsWith('did:') && issHost && entry.toLowerCase() === issHost) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveDidWebDocumentUrl(did: string): string {
+  if (!did.startsWith('did:web:')) {
+    throw new Error(`Unsupported DID method for discovery: ${did}`);
+  }
+  const rest = did.slice('did:web:'.length);
+  const parts = rest.split(':').filter((p) => p.length > 0);
+  if (parts.length === 0) {
+    throw new Error(`Malformed did:web identifier: ${did}`);
+  }
+  const host = decodeURIComponent(parts[0]);
+  const pathSegments = parts.slice(1).map((seg) => encodeURIComponent(decodeURIComponent(seg)));
+  const url = pathSegments.length === 0
+    ? `https://${host}/.well-known/did.json`
+    : `https://${host}/${pathSegments.join('/')}/did.json`;
+  const check = validateRelayTargetUri(url);
+  if (!check.ok) {
+    throw new Error(`Unsafe did:web target URL: ${check.error}`);
+  }
+  return check.url.toString();
+}
+
+async function fetchJsonSafe(url: string, fetchImpl: typeof fetch): Promise<Record<string, unknown> | null> {
+  const check = validateRelayTargetUri(url);
+  if (!check.ok) {
+    throw new Error(`Unsafe issuer discovery URL: ${check.error}`);
+  }
+  const init: RequestInit = {
+    method: 'GET',
+    headers: { accept: 'application/json' },
+    redirect: 'error',
+  };
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    init.signal = AbortSignal.timeout(5000);
+  }
+  const res = await fetchImpl(check.url.toString(), init);
+  if (!res.ok) return null;
+  const parsed = await res.json() as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as Record<string, unknown>;
+}
+
+function extractJwksKeys(doc: Record<string, unknown>): JwkKeyEntry[] {
+  if (!Array.isArray(doc.keys)) return [];
+  return doc.keys.filter((k): k is JwkKeyEntry => Boolean(k && typeof k === 'object' && typeof (k as { kty?: unknown }).kty === 'string'));
+}
+
+async function fetchIssuerKeysDynamic(iss: string, fetchImpl: typeof fetch): Promise<JwkKeyEntry[]> {
+  if (iss.startsWith('did:web:')) {
+    const didUrl = resolveDidWebDocumentUrl(iss);
+    const didDoc = await fetchJsonSafe(didUrl, fetchImpl);
+    if (!didDoc) {
+      throw new Error(`Failed to fetch did:web document for ${iss}`);
+    }
+    const methods = Array.isArray(didDoc.verificationMethod) ? didDoc.verificationMethod : [];
+    const keys: JwkKeyEntry[] = [];
+    for (const vm of methods) {
+      if (!vm || typeof vm !== 'object') continue;
+      const vmObj = vm as { id?: unknown; publicKeyJwk?: unknown };
+      if (!vmObj.publicKeyJwk || typeof vmObj.publicKeyJwk !== 'object') continue;
+      const jwk = vmObj.publicKeyJwk as JwkKeyEntry;
+      if (typeof jwk.kty !== 'string') continue;
+      keys.push({
+        ...jwk,
+        ...(typeof jwk.kid === 'string' && jwk.kid
+          ? {}
+          : typeof vmObj.id === 'string' && vmObj.id
+            ? { kid: vmObj.id }
+            : {}),
+      });
+    }
+    if (keys.length === 0) {
+      throw new Error(`No publicKeyJwk found in did:web document for ${iss}`);
+    }
+    return keys;
+  }
+
+  if (iss.startsWith('https://')) {
+    const base = normalizeIssuerIdentifier(iss);
+    const oidcDoc = await fetchJsonSafe(`${base}/.well-known/openid-configuration`, fetchImpl).catch(() => null);
+    if (oidcDoc && typeof oidcDoc.jwks_uri === 'string' && oidcDoc.jwks_uri.trim()) {
+      const jwksDoc = await fetchJsonSafe(oidcDoc.jwks_uri.trim(), fetchImpl);
+      const keys = jwksDoc ? extractJwksKeys(jwksDoc) : [];
+      if (keys.length > 0) return keys;
+    }
+    const jwksDoc = await fetchJsonSafe(`${base}/.well-known/jwks.json`, fetchImpl);
+    const keys = jwksDoc ? extractJwksKeys(jwksDoc) : [];
+    if (keys.length > 0) return keys;
+    throw new Error(`No JWKS keys discovered for ${iss}`);
+  }
+
+  throw new Error(`Issuer does not support dynamic discovery: ${iss}`);
+}
+
+async function resolveTrustedKeysForIssuer(
   iss: unknown,
-  trustedIssuerJwks: TrustedIssuerJwksMap,
-): JwkKeyEntry[] {
-  if (typeof iss !== 'string' || !iss) {
+  trustedIssuerJwks: TrustedIssuerJwksMap | undefined,
+  discovery: IssuerDiscoveryOptions | undefined,
+  nowMs: number,
+): Promise<JwkKeyEntry[]> {
+  if (typeof iss !== 'string' || !iss.trim()) {
     throw new Error('Missing VC issuer (iss)');
   }
-  const entry = trustedIssuerJwks[iss];
-  if (!entry) {
+  const normalizedIss = normalizeIssuerIdentifier(iss);
+  const staticEntry = trustedIssuerJwks?.[iss] ?? trustedIssuerJwks?.[normalizedIss];
+  if (staticEntry) {
+    return Array.isArray(staticEntry) ? staticEntry : [staticEntry];
+  }
+
+  if (!isIssuerInAllowlist(normalizedIss, discovery?.trustedIssuers)) {
     throw new Error(`Untrusted VC issuer: ${iss}`);
   }
-  return Array.isArray(entry) ? entry : [entry];
+
+  const cacheTtlMs = discovery?.cacheTtlMs ?? DEFAULT_ISSUER_CACHE_TTL_MS;
+  const cached = issuerKeyCache.get(normalizedIss);
+  if (cached && cached.expiresAtMs > nowMs && cacheTtlMs > 0) {
+    return cached.keys;
+  }
+
+  const fetchImpl = discovery?.fetchImpl ?? globalThis.fetch;
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Fetch implementation unavailable for issuer discovery');
+  }
+  const keys = await fetchIssuerKeysDynamic(normalizedIss, fetchImpl);
+  if (cacheTtlMs > 0) {
+    issuerKeyCache.set(normalizedIss, { keys, expiresAtMs: nowMs + cacheTtlMs });
+  }
+  return keys;
 }
 
 export async function verifySdJwtCredential(
@@ -168,6 +353,7 @@ export async function verifySdJwtCredential(
   trustedIssuerJwks: TrustedIssuerJwksMap,
   keyBinding: KeyBindingPolicy,
   nowSec = Math.floor(Date.now() / 1000),
+  discovery?: IssuerDiscoveryOptions,
 ): Promise<VerifiedSdJwt> {
   const segments = sdJwtCompact.split('~');
   const issuerJwt = segments[0] ?? '';
@@ -179,7 +365,7 @@ export async function verifySdJwtCredential(
   const header = decodeJsonBase64Url<{ alg?: string; kid?: string }>(headerPart);
   const claims = decodeJsonBase64Url<Record<string, unknown>>(payloadPart);
 
-  const issuerKeys = getTrustedKeysForIssuer(claims.iss, trustedIssuerJwks);
+  const issuerKeys = await resolveTrustedKeysForIssuer(claims.iss, trustedIssuerJwks, discovery, nowSec * 1000);
   const sigOk = await verifyJwtWithKeys(
     `${headerPart}.${payloadPart}`,
     sigPart,
@@ -293,6 +479,7 @@ export async function verifyJwtVcCredential(
   expectedHolderDid: string,
   trustedIssuerJwks: TrustedIssuerJwksMap,
   nowSec = Math.floor(Date.now() / 1000),
+  discovery?: IssuerDiscoveryOptions,
 ): Promise<Record<string, unknown>> {
   const parts = jwtCompact.split('.');
   if (parts.length !== 3) {
@@ -302,7 +489,7 @@ export async function verifyJwtVcCredential(
   const header = decodeJsonBase64Url<{ alg?: string; kid?: string }>(headerPart);
   const claims = decodeJsonBase64Url<Record<string, unknown>>(payloadPart);
 
-  const issuerKeys = getTrustedKeysForIssuer(claims.iss, trustedIssuerJwks);
+  const issuerKeys = await resolveTrustedKeysForIssuer(claims.iss, trustedIssuerJwks, discovery, nowSec * 1000);
   const sigOk = await verifyJwtWithKeys(
     `${headerPart}.${payloadPart}`,
     sigPart,
@@ -343,6 +530,8 @@ export async function verifyAliasVcAttestation(input: {
   did: string;
   attestation: Record<string, unknown>;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
+  trustedIssuers?: readonly string[];
+  issuerFetch?: typeof fetch;
   /** The `aud` an SD-JWT key-binding JWT must name (this relay). */
   keyBindingAudience?: string | readonly string[];
   nowSec?: number;
@@ -351,10 +540,16 @@ export async function verifyAliasVcAttestation(input: {
   if (!credential) {
     throw new Error('Missing VC credential');
   }
-  if (!input.trustedIssuerJwks || Object.keys(input.trustedIssuerJwks).length === 0) {
-    throw new Error('No trusted VC issuer JWKS configured');
+  const hasStaticJwks = Boolean(input.trustedIssuerJwks && Object.keys(input.trustedIssuerJwks).length > 0);
+  const hasDynamicIssuers = Boolean(input.trustedIssuers && input.trustedIssuers.length > 0);
+  if (!hasStaticJwks && !hasDynamicIssuers) {
+    throw new Error('No trusted VC issuer JWKS or issuers configured');
   }
 
+  const discovery: IssuerDiscoveryOptions | undefined = hasDynamicIssuers
+    ? { trustedIssuers: input.trustedIssuers, fetchImpl: input.issuerFetch }
+    : undefined;
+  const staticJwks = input.trustedIssuerJwks ?? {};
   const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
   const format = input.attestation.format;
   let claims: Record<string, unknown>;
@@ -367,14 +562,15 @@ export async function verifyAliasVcAttestation(input: {
     const verified = await verifySdJwtCredential(
       credential,
       input.did,
-      input.trustedIssuerJwks,
+      staticJwks,
       { audience },
       nowSec,
+      discovery,
     );
     claims = verified.claims;
     keyBindingNonce = verified.keyBindingNonce;
   } else {
-    claims = await verifyJwtVcCredential(credential, input.did, input.trustedIssuerJwks, nowSec);
+    claims = await verifyJwtVcCredential(credential, input.did, staticJwks, nowSec, discovery);
   }
 
   if (input.aliasKey.startsWith('corp:jp:')) {

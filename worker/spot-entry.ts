@@ -10,6 +10,7 @@ import {
 import {
   dispatchDeliveryRelay,
   parseTrustedIssuerJwksEnv,
+  parseTrustedIssuersEnv,
   type AccountBindingRecord,
   type AliasBindingRecord,
   type DeliveryBlobStore,
@@ -24,6 +25,7 @@ interface SpotEntryEnv extends SpotRelayEnv {
   SPOT_RELAY_DO: DurableObjectNamespace<SpotTenantRelay>;
   DELIVERY_BLOBS?: R2Bucket;
   VC_TRUSTED_ISSUER_JWKS?: string;
+  TRUSTED_VC_ISSUERS?: string;
 }
 
 export class SpotTenantRelay extends DurableObject {
@@ -387,7 +389,8 @@ export default {
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
     const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
     const trustedIssuerJwks = parseTrustedIssuerJwksEnv(env.VC_TRUSTED_ISSUER_JWKS);
-    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore, trustedIssuerJwks });
+    const trustedIssuers = parseTrustedIssuersEnv(env.TRUSTED_VC_ISSUERS);
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore, trustedIssuerJwks, trustedIssuers });
     if (deliveryResponse) return deliveryResponse;
 
     return env.ASSETS.fetch(request);

@@ -28,12 +28,13 @@ import {
 } from './oidc-provider.js';
 import {
   parseTrustedIssuerJwksEnv,
+  parseTrustedIssuersEnv,
   verifyAliasVcAttestation,
   type TrustedIssuerJwksMap,
 } from './vc-verifier.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 
-export { parseTrustedIssuerJwksEnv };
+export { parseTrustedIssuerJwksEnv, parseTrustedIssuersEnv };
 
 export interface DeliveryEnvelopeInput {
   envelope_id: string;
@@ -352,6 +353,8 @@ export interface DeliveryRelayOptions {
   blobStore?: DeliveryBlobStore;
   oidcJwks?: OidcJwks;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
+  trustedIssuers?: string[];
+  issuerFetch?: typeof fetch;
   /** The `aud` an SD-JWT key-binding JWT must name; defaults to the request's origin. */
   vcAudience?: string | string[];
   tenantAuthTokens?: Record<string, string>;
@@ -380,9 +383,10 @@ export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> |
 
 export function deliveryRelayOptionsFromEnv(
   env: Record<string, unknown>,
-  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'tenantAuthTokens' | 'blindAliasReadToken'> = {},
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken'> = {},
 ): DeliveryRelayOptions {
   const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
+  const issuersRaw = typeof env.TRUSTED_VC_ISSUERS === 'string' ? env.TRUSTED_VC_ISSUERS : undefined;
   const tenantRaw = typeof env.DELIVERY_TENANT_AUTH_TOKENS === 'string' ? env.DELIVERY_TENANT_AUTH_TOKENS : undefined;
   const blindRaw = typeof env.DELIVERY_BLIND_READ_TOKEN === 'string' && env.DELIVERY_BLIND_READ_TOKEN.trim()
     ? env.DELIVERY_BLIND_READ_TOKEN.trim()
@@ -390,6 +394,7 @@ export function deliveryRelayOptionsFromEnv(
   return {
     ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
     trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
+    trustedIssuers: extra.trustedIssuers ?? parseTrustedIssuersEnv(issuersRaw),
     tenantAuthTokens: extra.tenantAuthTokens ?? parseTenantAuthTokensEnv(tenantRaw),
     blindAliasReadToken: extra.blindAliasReadToken ?? blindRaw,
   };
@@ -860,6 +865,8 @@ export async function dispatchDeliveryRelay(
             did: manifest.subject_did,
             attestation: rawAttestation,
             trustedIssuerJwks: options.trustedIssuerJwks,
+            trustedIssuers: options.trustedIssuers,
+            issuerFetch: options.issuerFetch,
             keyBindingAudience: options.vcAudience ?? url.origin,
             nowSec,
           });

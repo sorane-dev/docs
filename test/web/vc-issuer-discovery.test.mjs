@@ -1,0 +1,237 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clearIssuerKeyCache,
+  parseTrustedIssuersEnv,
+  resolveDidWebDocumentUrl,
+  verifyAliasVcAttestation,
+} from '../../worker/vc-verifier.js';
+import {
+  base64UrlEncodeBytes,
+  canonicalPublicP256Jwk,
+  didJwkFromPublicJwk,
+} from '../../www/spot/delivery-verify.js';
+
+function b64Json(obj) {
+  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(obj)));
+}
+
+async function createSignedJwt(header, payload, privateKey) {
+  const h = b64Json(header);
+  const p = b64Json(payload);
+  const signingInput = `${h}.${p}`;
+  const sig = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      privateKey,
+      new TextEncoder().encode(signingInput),
+    ),
+  );
+  return `${signingInput}.${base64UrlEncodeBytes(sig)}`;
+}
+
+test('parseTrustedIssuersEnv parses comma-separated and JSON arrays', () => {
+  assert.equal(parseTrustedIssuersEnv(undefined), undefined);
+  assert.equal(parseTrustedIssuersEnv('   '), undefined);
+  assert.deepEqual(
+    parseTrustedIssuersEnv('https://issuer.example.jp/, did:web:gov.example.jp, bare.example.org/'),
+    ['https://issuer.example.jp', 'did:web:gov.example.jp', 'bare.example.org'],
+  );
+  assert.deepEqual(
+    parseTrustedIssuersEnv('["https://a.example.jp/","did:web:b.example.jp"]'),
+    ['https://a.example.jp', 'did:web:b.example.jp'],
+  );
+});
+
+test('resolveDidWebDocumentUrl resolves paths and rejects SSRF targets', () => {
+  assert.equal(
+    resolveDidWebDocumentUrl('did:web:issuer.example.jp'),
+    'https://issuer.example.jp/.well-known/did.json',
+  );
+  assert.equal(
+    resolveDidWebDocumentUrl('did:web:pages.example.jp:tenants:minato'),
+    'https://pages.example.jp/tenants/minato/did.json',
+  );
+  assert.equal(
+    resolveDidWebDocumentUrl('did:web:issuer.example.jp%3A8443'),
+    'https://issuer.example.jp:8443/.well-known/did.json',
+  );
+  assert.throws(() => resolveDidWebDocumentUrl('did:web:localhost'), /Unsafe did:web target URL/);
+  assert.throws(() => resolveDidWebDocumentUrl('did:web:127.0.0.1'), /Unsafe did:web target URL/);
+  assert.throws(() => resolveDidWebDocumentUrl('did:web:169.254.169.254'), /Unsafe did:web target URL/);
+});
+
+test('verifyAliasVcAttestation resolves did:web publicKeyJwk dynamically and caches it', async () => {
+  clearIssuerKeyCache();
+  const issuerKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const issuerJwk = await crypto.subtle.exportKey('jwk', issuerKp.publicKey);
+  const holderKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const holderJwk = canonicalPublicP256Jwk(await crypto.subtle.exportKey('jwk', holderKp.publicKey));
+  const holderDid = didJwkFromPublicJwk(holderJwk);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const jwt = await createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'did:web:gov.example.jp#key-1' },
+    {
+      iss: 'did:web:gov.example.jp',
+      sub: holderDid,
+      iat: nowSec - 10,
+      exp: nowSec + 300,
+      corporate_number: '4000012010033',
+      legal_name: 'Example Gov Corp',
+    },
+    issuerKp.privateKey,
+  );
+
+  let fetchCount = 0;
+  const mockFetch = async (url) => {
+    fetchCount += 1;
+    assert.equal(url, 'https://gov.example.jp/.well-known/did.json');
+    return new Response(
+      JSON.stringify({
+        id: 'did:web:gov.example.jp',
+        verificationMethod: [
+          {
+            id: 'did:web:gov.example.jp#key-1',
+            type: 'JsonWebKey2020',
+            controller: 'did:web:gov.example.jp',
+            publicKeyJwk: issuerJwk,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const res1 = await verifyAliasVcAttestation({
+    aliasKey: 'corp:jp:4000012010033',
+    did: holderDid,
+    attestation: { format: 'jwt-vc', credential: jwt },
+    trustedIssuers: ['did:web:gov.example.jp'],
+    issuerFetch: mockFetch,
+    nowSec,
+  });
+  assert.equal(res1.verifiedName, 'Example Gov Corp');
+  assert.equal(fetchCount, 1);
+
+  // Second verification uses cached key without fetching again
+  const res2 = await verifyAliasVcAttestation({
+    aliasKey: 'corp:jp:4000012010033',
+    did: holderDid,
+    attestation: { format: 'jwt-vc', credential: jwt },
+    trustedIssuers: ['did:web:gov.example.jp'],
+    issuerFetch: mockFetch,
+    nowSec: nowSec + 5,
+  });
+  assert.equal(res2.verifiedName, 'Example Gov Corp');
+  assert.equal(fetchCount, 1);
+
+  // Untrusted issuer is rejected before fetching
+  await assert.rejects(
+    () => verifyAliasVcAttestation({
+      aliasKey: 'corp:jp:4000012010033',
+      did: holderDid,
+      attestation: { format: 'jwt-vc', credential: jwt },
+      trustedIssuers: ['did:web:other.example.jp'],
+      issuerFetch: mockFetch,
+      nowSec,
+    }),
+    /Untrusted VC issuer/,
+  );
+});
+
+test('verifyAliasVcAttestation resolves https issuer via openid-configuration and jwks.json fallback', async () => {
+  clearIssuerKeyCache();
+  const issuerKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const issuerJwk = { ...(await crypto.subtle.exportKey('jwk', issuerKp.publicKey)), kid: 'k1' };
+  const holderKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const holderJwk = canonicalPublicP256Jwk(await crypto.subtle.exportKey('jwk', holderKp.publicKey));
+  const holderDid = didJwkFromPublicJwk(holderJwk);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const jwt = await createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'k1' },
+    {
+      iss: 'https://issuer.example.jp',
+      sub: holderDid,
+      iat: nowSec - 10,
+      exp: nowSec + 300,
+      org_domain: 'example.jp',
+      name: 'Issuer Org',
+    },
+    issuerKp.privateKey,
+  );
+
+  const visited = [];
+  const oidcFetch = async (url) => {
+    visited.push(url);
+    if (url === 'https://issuer.example.jp/.well-known/openid-configuration') {
+      return new Response(JSON.stringify({ jwks_uri: 'https://cdn.example.jp/keys.json' }), { status: 200 });
+    }
+    if (url === 'https://cdn.example.jp/keys.json') {
+      return new Response(JSON.stringify({ keys: [issuerJwk] }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const res = await verifyAliasVcAttestation({
+    aliasKey: 'google:hd:example.jp',
+    did: holderDid,
+    attestation: { format: 'jwt-vc', credential: jwt },
+    trustedIssuers: ['issuer.example.jp'],
+    issuerFetch: oidcFetch,
+    nowSec,
+  });
+  assert.equal(res.orgDomain, 'example.jp');
+  assert.deepEqual(visited, [
+    'https://issuer.example.jp/.well-known/openid-configuration',
+    'https://cdn.example.jp/keys.json',
+  ]);
+
+  // Fallback to /.well-known/jwks.json when openid-configuration returns 404
+  clearIssuerKeyCache();
+  const fallbackVisited = [];
+  const fallbackFetch = async (url) => {
+    fallbackVisited.push(url);
+    if (url === 'https://issuer.example.jp/.well-known/openid-configuration') {
+      return new Response('not found', { status: 404 });
+    }
+    if (url === 'https://issuer.example.jp/.well-known/jwks.json') {
+      return new Response(JSON.stringify({ keys: [issuerJwk] }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  const res2 = await verifyAliasVcAttestation({
+    aliasKey: 'google:hd:example.jp',
+    did: holderDid,
+    attestation: { format: 'jwt-vc', credential: jwt },
+    trustedIssuers: ['https://issuer.example.jp'],
+    issuerFetch: fallbackFetch,
+    nowSec,
+  });
+  assert.equal(res2.orgDomain, 'example.jp');
+  assert.deepEqual(fallbackVisited, [
+    'https://issuer.example.jp/.well-known/openid-configuration',
+    'https://issuer.example.jp/.well-known/jwks.json',
+  ]);
+
+  // Rejects SSRF jwks_uri in openid-configuration
+  clearIssuerKeyCache();
+  const ssrfFetch = async (url) => {
+    if (url === 'https://issuer.example.jp/.well-known/openid-configuration') {
+      return new Response(JSON.stringify({ jwks_uri: 'https://169.254.169.254/latest' }), { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+  await assert.rejects(
+    () => verifyAliasVcAttestation({
+      aliasKey: 'google:hd:example.jp',
+      did: holderDid,
+      attestation: { format: 'jwt-vc', credential: jwt },
+      trustedIssuers: ['https://issuer.example.jp'],
+      issuerFetch: ssrfFetch,
+      nowSec,
+    }),
+    /Unsafe issuer discovery URL/,
+  );
+});

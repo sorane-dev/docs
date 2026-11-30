@@ -19,6 +19,7 @@ export { SpotTenantRelay };
 interface WorkerEnv extends CloudflareEnv {
   DELIVERY_BLOBS?: R2Bucket;
   VC_TRUSTED_ISSUER_JWKS?: string;
+  TRUSTED_VC_ISSUERS?: string;
   DELIVERY_TENANT_AUTH_TOKENS?: string;
   DELIVERY_BLIND_READ_TOKEN?: string;
 }
