@@ -628,3 +628,104 @@ export async function verifyAliasVcAttestation(input: {
     ...(keyBindingNonce ? { keyBindingNonce } : {}),
   };
 }
+
+export function extractTenantDomainsAndIssuers(
+  tenantId?: string,
+  orgDomain?: string,
+): { issuers: string[]; domains: string[] } {
+  const issuers = new Set<string>();
+  const domains = new Set<string>();
+  const addDomain = (d: string) => {
+    const clean = d.trim().toLowerCase().replace(/\/+$/, '');
+    if (!clean || clean.includes('/') || clean.includes(' ')) return;
+    domains.add(clean);
+    issuers.add(`did:web:${clean}`);
+    issuers.add(`https://${clean}`);
+  };
+  if (orgDomain) addDomain(orgDomain);
+  if (tenantId) {
+    const t = tenantId.trim();
+    if (t.startsWith('did:web:')) {
+      issuers.add(t.replace(/\/+$/, ''));
+      const firstSeg = t.slice('did:web:'.length).split(':')[0] ?? '';
+      try {
+        addDomain(decodeURIComponent(firstSeg));
+      } catch {
+        addDomain(firstSeg);
+      }
+    } else if (t.startsWith('https://')) {
+      issuers.add(t.replace(/\/+$/, ''));
+      try {
+        addDomain(new URL(t).host);
+      } catch {
+        // ignore malformed URL
+      }
+    } else if (t.startsWith('google:hd:')) {
+      addDomain(t.slice('google:hd:'.length));
+    } else if (t.startsWith('org:')) {
+      addDomain(t.slice('org:'.length));
+    } else if (t.includes('.')) {
+      addDomain(t);
+    }
+  }
+  return { issuers: [...issuers], domains: [...domains] };
+}
+
+export async function verifyTenantBearerJwt(input: {
+  token: string;
+  tenantId?: string;
+  orgDomain?: string;
+  audience: string | readonly string[];
+  trustedIssuerJwks?: TrustedIssuerJwksMap;
+  fetchImpl?: typeof fetch;
+  nowSec?: number;
+}): Promise<{ issuer: string; sub?: string } | null> {
+  const parts = input.token.split('.');
+  if (parts.length !== 3) return null;
+
+  let header: { alg?: string; kid?: string };
+  let claims: Record<string, unknown>;
+  try {
+    header = decodeJsonBase64Url<{ alg?: string; kid?: string }>(parts[0]);
+    claims = decodeJsonBase64Url<Record<string, unknown>>(parts[1]);
+  } catch {
+    return null;
+  }
+
+  if (typeof claims.iss !== 'string' || !claims.iss.trim()) return null;
+  const normalizedIss = normalizeIssuerIdentifier(claims.iss);
+  const { issuers } = extractTenantDomainsAndIssuers(input.tenantId, input.orgDomain);
+  if (!issuers.includes(normalizedIss)) return null;
+
+  const expectedAuds = typeof input.audience === 'string' ? [input.audience] : [...input.audience];
+  const aud = claims.aud;
+  const audMatch = Array.isArray(aud)
+    ? aud.some((a) => typeof a === 'string' && expectedAuds.includes(a))
+    : typeof aud === 'string' && expectedAuds.includes(aud);
+  if (!audMatch) return null;
+
+  const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
+  try {
+    validateTimeClaims(claims, nowSec);
+    const keys = await resolveTrustedKeysForIssuer(
+      normalizedIss,
+      input.trustedIssuerJwks,
+      { trustedIssuers: issuers, fetchImpl: input.fetchImpl },
+      nowSec * 1000,
+    );
+    const sigOk = await verifyJwtWithKeys(
+      `${parts[0]}.${parts[1]}`,
+      parts[2],
+      header.alg,
+      header.kid,
+      keys,
+    );
+    if (!sigOk) return null;
+    return {
+      issuer: normalizedIss,
+      sub: typeof claims.sub === 'string' ? claims.sub : undefined,
+    };
+  } catch {
+    return null;
+  }
+}

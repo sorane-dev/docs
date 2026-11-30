@@ -27,9 +27,11 @@ import {
   type OidcProviderKind,
 } from './oidc-provider.js';
 import {
+  extractTenantDomainsAndIssuers,
   parseTrustedIssuerJwksEnv,
   parseTrustedIssuersEnv,
   verifyAliasVcAttestation,
+  verifyTenantBearerJwt,
   type TrustedIssuerJwksMap,
 } from './vc-verifier.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
@@ -352,6 +354,7 @@ export interface DeliveryRelayOptions {
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
   oidcJwks?: OidcJwks;
+  oidcAudience?: string;
   trustedIssuerJwks?: TrustedIssuerJwksMap;
   trustedIssuers?: string[];
   issuerFetch?: typeof fetch;
@@ -383,7 +386,7 @@ export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> |
 
 export function deliveryRelayOptionsFromEnv(
   env: Record<string, unknown>,
-  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken'> = {},
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken' | 'oidcAudience'> = {},
 ): DeliveryRelayOptions {
   const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
   const issuersRaw = typeof env.TRUSTED_VC_ISSUERS === 'string' ? env.TRUSTED_VC_ISSUERS : undefined;
@@ -391,8 +394,12 @@ export function deliveryRelayOptionsFromEnv(
   const blindRaw = typeof env.DELIVERY_BLIND_READ_TOKEN === 'string' && env.DELIVERY_BLIND_READ_TOKEN.trim()
     ? env.DELIVERY_BLIND_READ_TOKEN.trim()
     : undefined;
+  const oidcAudienceRaw = typeof env.GOOGLE_OAUTH_CLIENT_ID === 'string' && env.GOOGLE_OAUTH_CLIENT_ID.trim()
+    ? env.GOOGLE_OAUTH_CLIENT_ID.trim()
+    : undefined;
   return {
     ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
+    ...(extra.oidcAudience ?? oidcAudienceRaw ? { oidcAudience: extra.oidcAudience ?? oidcAudienceRaw } : {}),
     trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
     trustedIssuers: extra.trustedIssuers ?? parseTrustedIssuersEnv(issuersRaw),
     tenantAuthTokens: extra.tenantAuthTokens ?? parseTenantAuthTokensEnv(tenantRaw),
@@ -1001,6 +1008,36 @@ export async function dispatchDeliveryRelay(
           authorized = true;
         } else if (binding?.tenant_id && options.tenantAuthTokens?.[binding.tenant_id]) {
           authorized = timingSafeEqualStr(bearer, options.tenantAuthTokens[binding.tenant_id]);
+        }
+        if (!authorized && binding) {
+          const tenantJwt = await verifyTenantBearerJwt({
+            token: bearer,
+            tenantId: binding.tenant_id,
+            orgDomain: binding.org_domain,
+            audience: options.vcAudience ?? url.origin,
+            trustedIssuerJwks: options.trustedIssuerJwks,
+            fetchImpl: options.issuerFetch,
+            nowSec,
+          });
+          if (tenantJwt) {
+            authorized = true;
+          } else if (options.oidcAudience) {
+            try {
+              const verifiedOidc = await verifyOidcIdToken(bearer, {
+                provider: 'google',
+                expectedAudience: options.oidcAudience,
+                jwks: options.oidcJwks,
+                fetchImpl: options.fetchImpl,
+                nowSec,
+              });
+              const { domains } = extractTenantDomainsAndIssuers(binding.tenant_id, binding.org_domain);
+              if (verifiedOidc.orgDomain && domains.includes(verifiedOidc.orgDomain.toLowerCase())) {
+                authorized = true;
+              }
+            } catch {
+              // Fall through to 401 blind_alias_requires_tenant_auth
+            }
+          }
         }
       } else if (hasKeyChallenge) {
         const auth = await verifyKeyChallenge(request, store, nowMs);

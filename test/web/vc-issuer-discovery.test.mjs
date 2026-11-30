@@ -5,11 +5,17 @@ import {
   parseTrustedIssuersEnv,
   resolveDidWebDocumentUrl,
   verifyAliasVcAttestation,
+  verifyTenantBearerJwt,
 } from '../../worker/vc-verifier.js';
+import {
+  createMemoryDeliveryRelayStore,
+  dispatchDeliveryRelay,
+} from '../../worker/delivery-relay.js';
 import {
   base64UrlEncodeBytes,
   canonicalPublicP256Jwk,
   didJwkFromPublicJwk,
+  sha256HexBytes,
 } from '../../www/spot/delivery-verify.js';
 
 function b64Json(obj) {
@@ -235,3 +241,122 @@ test('verifyAliasVcAttestation resolves https issuer via openid-configuration an
     /Unsafe issuer discovery URL/,
   );
 });
+
+test('dispatchDeliveryRelay resolves person:blind alias using did:web PoP JWT or OIDC hd without shared secrets', async () => {
+  clearIssuerKeyCache();
+  const tenantKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const tenantJwk = await crypto.subtle.exportKey('jwk', tenantKp.publicKey);
+  const holderKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const holderJwk = canonicalPublicP256Jwk(await crypto.subtle.exportKey('jwk', holderKp.publicKey));
+  const holderDid = didJwkFromPublicJwk(holderJwk);
+  const keyHash = await sha256HexBytes(new TextEncoder().encode(holderDid));
+
+  const store = createMemoryDeliveryRelayStore();
+  const blindAlias = `person:blind:${'a'.repeat(64)}`;
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  await store.putManifest(keyHash, {
+    version: 2,
+    subject_did: holderDid,
+    signing_public_jwk: holderJwk,
+    encryption_public_jwk: holderJwk,
+    inbox_url: 'https://relay.example.jp/api/delivery/v1/inbox',
+    updated_at: nowSec * 1000,
+    sig: 'test',
+  });
+  await store.bindAlias({
+    alias_key: blindAlias,
+    did: holderDid,
+    key_hash: keyHash,
+    trust_level: 'self_asserted',
+    display_name: 'Alice',
+    tenant_id: 'minato.example.go.jp',
+    org_domain: 'minato.example.go.jp',
+    attestation: { kind: 'self_asserted', verified_at: nowSec * 1000 },
+    updated_at: nowSec * 1000,
+  });
+
+  const tenantFetch = async (url) => {
+    if (url === 'https://minato.example.go.jp/.well-known/did.json') {
+      return new Response(
+        JSON.stringify({
+          id: 'did:web:minato.example.go.jp',
+          verificationMethod: [{ id: 'did:web:minato.example.go.jp#key-1', publicKeyJwk: tenantJwk }],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  // 1) Valid did:web PoP JWT succeeds without tenantAuthTokens / blindAliasReadToken
+  const validJwt = await createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'did:web:minato.example.go.jp#key-1' },
+    { iss: 'did:web:minato.example.go.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120 },
+    tenantKp.privateKey,
+  );
+  const resOk = await dispatchDeliveryRelay(
+    new Request(`https://relay.example.jp/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blindAlias)}`, {
+      headers: { authorization: `Bearer ${validJwt}` },
+    }),
+    store,
+    { issuerFetch: tenantFetch, nowMs: () => nowSec * 1000 },
+  );
+  assert.equal(resOk?.status, 200);
+  const bodyOk = await resOk.json();
+  assert.equal(bodyOk.did, holderDid);
+
+  // 2) Wrong tenant issuer is rejected with 401
+  const wrongTenantJwt = await createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'did:web:evil.example.jp#key-1' },
+    { iss: 'did:web:evil.example.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120 },
+    tenantKp.privateKey,
+  );
+  const resWrongTenant = await dispatchDeliveryRelay(
+    new Request(`https://relay.example.jp/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blindAlias)}`, {
+      headers: { authorization: `Bearer ${wrongTenantJwt}` },
+    }),
+    store,
+    { issuerFetch: tenantFetch, nowMs: () => nowSec * 1000 },
+  );
+  assert.equal(resWrongTenant?.status, 401);
+
+  // 3) Wrong audience is rejected with 401
+  const wrongAud = await verifyTenantBearerJwt({
+    token: validJwt,
+    tenantId: 'minato.example.go.jp',
+    audience: 'https://other-relay.example.jp',
+    fetchImpl: tenantFetch,
+    nowSec,
+  });
+  assert.equal(wrongAud, null);
+
+  // 4) Google OIDC ID token with matching hd claim succeeds without shared secrets
+  const oidcJwt = await createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'google-k1' },
+    {
+      iss: 'https://accounts.google.com',
+      aud: 'test-google-client-id',
+      sub: 'user-123',
+      email: 'alice@minato.example.go.jp',
+      email_verified: true,
+      hd: 'minato.example.go.jp',
+      iat: nowSec - 5,
+      exp: nowSec + 120,
+    },
+    tenantKp.privateKey,
+  );
+  const resOidc = await dispatchDeliveryRelay(
+    new Request(`https://relay.example.jp/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blindAlias)}`, {
+      headers: { authorization: `Bearer ${oidcJwt}` },
+    }),
+    store,
+    {
+      oidcAudience: 'test-google-client-id',
+      oidcJwks: { keys: [{ ...tenantJwk, kid: 'google-k1' }] },
+      nowMs: () => nowSec * 1000,
+    },
+  );
+  assert.equal(resOidc?.status, 200);
+});
+
