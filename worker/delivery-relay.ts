@@ -134,6 +134,25 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/**
+ * Picks the issuers and keys an ID token is checked against. The JWKS location and the
+ * issuers are never taken from the request: a caller could otherwise point the relay at
+ * its own keys and mint a token for any e-mail address or subject. Google uses its fixed
+ * preset (or the JWKS the server was configured with); other providers are accepted only
+ * when the server was configured with their JWKS.
+ */
+export function trustedOidcVerifySources(
+  provider: OidcProviderKind,
+  requestedIssuers: string[] | undefined,
+  serverJwks: OidcJwks | undefined,
+): { acceptedIssuers?: string[]; jwks?: OidcJwks } | null {
+  if (provider === 'google') {
+    return { jwks: serverJwks };
+  }
+  if (!serverJwks) return null;
+  return { acceptedIssuers: requestedIssuers, jwks: serverJwks };
+}
+
 export function normalizeAliasKeyInput(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -526,7 +545,6 @@ export async function dispatchDeliveryRelay(
     const idToken = typeof body.id_token === 'string' ? body.id_token : '';
     const expectedAudience = typeof body.expected_audience === 'string' ? body.expected_audience : '';
     const expectedNonce = typeof body.expected_nonce === 'string' ? body.expected_nonce : undefined;
-    const jwksUri = typeof body.jwks_uri === 'string' ? body.jwks_uri : undefined;
     const acceptedIssuers = Array.isArray(body.accepted_issuers)
       ? body.accepted_issuers.filter((i): i is string => typeof i === 'string')
       : undefined;
@@ -547,15 +565,19 @@ export async function dispatchDeliveryRelay(
       );
     }
 
+    const sources = trustedOidcVerifySources(provider, acceptedIssuers, options.oidcJwks);
+    if (!sources) {
+      return jsonResponse({ error: 'oidc_provider_not_configured' }, 400);
+    }
+
     let identity;
     try {
       identity = await verifyOidcIdToken(idToken, {
         provider,
         expectedAudience,
         expectedNonce,
-        acceptedIssuers,
-        jwksUri,
-        jwks: options.oidcJwks,
+        acceptedIssuers: sources.acceptedIssuers,
+        jwks: sources.jwks,
         fetchImpl: options.fetchImpl,
         nowSec,
       });
@@ -691,12 +713,15 @@ export async function dispatchDeliveryRelay(
       const idToken = typeof body.id_token === 'string' ? body.id_token : '';
       const expectedAudience = typeof body.expected_audience === 'string' ? body.expected_audience : '';
       const expectedNonce = typeof body.expected_nonce === 'string' ? body.expected_nonce : undefined;
-      const jwksUri = typeof body.jwks_uri === 'string' ? body.jwks_uri : undefined;
       const acceptedIssuers = Array.isArray(body.accepted_issuers)
         ? body.accepted_issuers.filter((i): i is string => typeof i === 'string')
         : undefined;
       if (!idToken || !expectedAudience) {
         return jsonResponse({ error: 'invalid_oidc_bind_request' }, 400);
+      }
+      const sources = trustedOidcVerifySources(provider, acceptedIssuers, options.oidcJwks);
+      if (!sources) {
+        return jsonResponse({ error: 'oidc_provider_not_configured' }, 400);
       }
       let identity;
       try {
@@ -704,9 +729,8 @@ export async function dispatchDeliveryRelay(
           provider,
           expectedAudience,
           expectedNonce,
-          acceptedIssuers,
-          jwksUri,
-          jwks: options.oidcJwks,
+          acceptedIssuers: sources.acceptedIssuers,
+          jwks: sources.jwks,
           fetchImpl: options.fetchImpl,
           nowSec,
         });
@@ -786,10 +810,10 @@ export async function dispatchDeliveryRelay(
         displayName = displayName || vcResult.verifiedName || '';
         orgDomain = orgDomain ?? vcResult.orgDomain;
         credentialDigest = vcResult.credentialDigest ?? credentialDigest;
-      } else if (typeof rawAttestation.credential === 'string' && rawAttestation.credential.length > 0) {
-        credentialDigest = await sha256HexBytes(new TextEncoder().encode(rawAttestation.credential));
-      } else if (!credentialDigest || !HEX_SHA256_RE.test(credentialDigest)) {
-        return jsonResponse({ error: 'invalid_vc_attestation' }, 400);
+      } else {
+        // Without a verifier nothing about the credential has been checked, so it must not
+        // be recorded as 'vc_attested' (which would also let it take over any alias).
+        return jsonResponse({ error: 'vc_verifier_not_configured' }, 501);
       }
       trustLevel = 'vc_attested';
       attestation = {
@@ -824,6 +848,15 @@ export async function dispatchDeliveryRelay(
 
     if (aliasKey.startsWith('person:blind:') && !tenantId) {
       return jsonResponse({ error: 'blind_alias_requires_tenant_id' }, 400);
+    }
+
+    if (trustLevel === 'self_asserted') {
+      // A self-asserted claim proves nothing about the alias, so it may not take an alias
+      // away from another DID.
+      const existing = await store.getAliasBinding(aliasKey);
+      if (existing && existing.did !== manifest.subject_did) {
+        return jsonResponse({ error: 'alias_already_bound' }, 409);
+      }
     }
 
     await store.putManifest(keyHash, manifest);
