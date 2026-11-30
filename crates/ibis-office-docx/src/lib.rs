@@ -956,7 +956,7 @@ impl FormatEditor for Document {
             );
         }
         let law_xml = extension.eq_ignore_ascii_case("xml");
-        if law_xml || extension.eq_ignore_ascii_case("lawtext") {
+        if law_xml || ibis_lawtext::is_lawtext_path(std::path::Path::new(name)) {
             let target_dialect = if law_xml {
                 crate::shell::markdown_split::SourceDialect::LawXml
             } else {
