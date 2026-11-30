@@ -2029,30 +2029,61 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// A PDF delimiter or white-space byte: where a name or a keyword ends.
+fn is_pdf_boundary(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | 0 | b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+}
+
+/// Where the token `token` (a name such as `/Encrypt`, or a keyword such as `xref`) starts and ends in `scan`: a whole
+/// token only, so `/Encrypt` is not found in `/EncryptMetadata` nor `xref` in `startxref`.
+fn pdf_tokens(scan: &[u8], token: &[u8]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut start = 0usize;
+    while let Some(rel) = find_bytes(&scan[start..], token) {
+        let pos = start + rel;
+        let end = pos + token.len();
+        let before_ok = token[0] == b'/' || pos == 0 || is_pdf_boundary(scan[pos - 1]);
+        let after_ok = scan.get(end).is_none_or(|&b| is_pdf_boundary(b));
+        if before_ok && after_ok {
+            found.push((pos, end));
+        }
+        start = end;
+    }
+    found
+}
+
 fn walk_pdf_structure(data: &[u8], out: &mut Vec<StructuredRecord>) {
+    const MAX_RECORDS: usize = 80;
     let scan = &data[..data.len().min(2 * 1024 * 1024)];
-    for (kw, kind, detail) in [
-        ("/Type /Catalog", "PDF Catalog", "Document root object"),
-        ("/Type /Page", "PDF Page", "Page dictionary"),
-        ("/Encrypt", "PDF Encrypt", "Encrypted PDF dictionary"),
-        ("/JavaScript", "PDF JavaScript", "Embedded JavaScript action"),
-        ("/EmbeddedFile", "PDF EmbeddedFile", "Embedded file stream"),
-        ("xref", "PDF XRef", "Cross-reference table"),
-        ("startxref", "PDF StartXRef", "Trailer offset pointer"),
-    ] {
-        let mut start = 0usize;
-        while let Some(rel) = find_bytes(&scan[start..], kw.as_bytes()) {
-            let pos = start + rel;
-            out.push(StructuredRecord {
-                offset: pos,
-                len: kw.len(),
-                kind: kind.to_string(),
-                detail: detail.to_string(),
-            });
-            if out.len() >= 80 {
-                return;
+    // `/Type /Catalog` and `/Type /Page`, with any white space (or none) between the key and the value, and a value that
+    // is the whole name (not `/Pages`, the page tree).
+    let types: Vec<(usize, usize, &[u8])> = pdf_tokens(scan, b"/Type")
+        .into_iter()
+        .filter_map(|(pos, mut end)| {
+            while scan.get(end).is_some_and(|&b| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | 0)) {
+                end += 1;
             }
-            start = pos + kw.len();
+            let value = scan.get(end..)?.strip_prefix(b"/")?;
+            let len = value.iter().position(|&b| is_pdf_boundary(b)).unwrap_or(value.len());
+            Some((pos, end + 1 + len, &value[..len]))
+        })
+        .collect();
+    let typed = |name: &'static [u8]| types.iter().filter(move |t| t.2 == name).map(|t| (t.0, t.1)).collect::<Vec<_>>();
+    let groups: [(Vec<(usize, usize)>, &str, &str); 7] = [
+        (typed(b"Catalog"), "PDF Catalog", "Document root object"),
+        (typed(b"Page"), "PDF Page", "Page dictionary"),
+        (pdf_tokens(scan, b"/Encrypt"), "PDF Encrypt", "Encrypted PDF dictionary"),
+        (pdf_tokens(scan, b"/JavaScript"), "PDF JavaScript", "Embedded JavaScript action"),
+        (pdf_tokens(scan, b"/EmbeddedFile"), "PDF EmbeddedFile", "Embedded file stream"),
+        (pdf_tokens(scan, b"xref"), "PDF XRef", "Cross-reference table"),
+        (pdf_tokens(scan, b"startxref"), "PDF StartXRef", "Trailer offset pointer"),
+    ];
+    'groups: for (found, kind, detail) in groups {
+        for (pos, end) in found {
+            if out.len() >= MAX_RECORDS {
+                break 'groups;
+            }
+            out.push(StructuredRecord { offset: pos, len: end - pos, kind: kind.to_string(), detail: detail.to_string() });
         }
     }
     out.sort_by_key(|r| r.offset);
@@ -2327,6 +2358,32 @@ mod tests {
         let utf8_res = execute_rescue(&sjis, &csv_sniff, RescueActionKind::ConvertToUtf8, "roster.csv").unwrap();
         assert_eq!(utf8_res.suggested_filename, "roster.utf8.csv");
         assert_eq!(String::from_utf8(utf8_res.bytes).unwrap(), "氏名,部署\n佐藤,開発\n");
+    }
+
+    /// A page is `/Type /Page` (also written `/Type/Page`), not the page tree `/Type /Pages`; `xref` is not the end of
+    /// `startxref`, nor `/Encrypt` the start of `/EncryptMetadata`; and the records are in file order even when cut.
+    #[test]
+    fn pdf_records_match_whole_tokens() {
+        let pdf = b"%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type /Pages/Kids[3 0 R]/Count 1>>endobj\n\
+3 0 obj<</Type/Page/Parent 2 0 R>>endobj\n4 0 obj<</EncryptMetadata false>>endobj\nxref\n0 1\nstartxref\n9\n%%EOF";
+        let recs = decode_structured_records(pdf, DetectedFormat::Pdf);
+        let kinds = |k: &str| recs.iter().filter(|r| r.kind == k).count();
+        assert_eq!(kinds("PDF Page"), 1);
+        assert_eq!(kinds("PDF Catalog"), 1);
+        assert_eq!(kinds("PDF XRef"), 1);
+        assert_eq!(kinds("PDF StartXRef"), 1);
+        assert_eq!(kinds("PDF Encrypt"), 0);
+        let page = recs.iter().find(|r| r.kind == "PDF Page").unwrap();
+        assert_eq!(&pdf[page.offset..page.offset + page.len], b"/Type/Page");
+
+        let mut many = b"%PDF-1.7\n".to_vec();
+        for i in 0..100 {
+            many.extend_from_slice(format!("{i} 0 obj<</Type /Page>>endobj\n").as_bytes());
+        }
+        many.extend_from_slice(b"1 0 obj<</Type /Catalog>>endobj\n");
+        let recs = decode_structured_records(&many, DetectedFormat::Pdf);
+        assert_eq!(recs.len(), 80);
+        assert!(recs.windows(2).all(|w| w[0].offset <= w[1].offset));
     }
 
     #[test]
