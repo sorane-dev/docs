@@ -139,7 +139,10 @@ fn l4_statute_as_docx() {
 }
 
 fn law_txt_open_edit_overwrite_reopen() {
+    use crate::docx::ext::*;
     use crate::shell::actions::Save;
+    use crate::shell::markdown_split::TEMPLATE_LAWTEXT;
+    use ibis_office_docx::MarkdownViewMode;
     use gpui_kit::ClipboardItem;
     use std::path::Path;
     use std::time::Duration;
@@ -160,24 +163,28 @@ fn law_txt_open_edit_overwrite_reopen() {
     }
 
     let directory = tempfile::tempdir().unwrap();
-    let before = "試験条例\n（令和八年条例第一号）\n\n第一条　変更前の本文。\n";
-    let after = before.replace("変更前", "変更後");
+    let before = TEMPLATE_LAWTEXT;
+    let after = before.replace("必要な事項", "新しい事項");
     let path = directory.path().join("statute.LAW.TXT");
     std::fs::write(&path, before).unwrap();
     let mut s = open_path_in_window(&path);
     assert_eq!(s.with(|e, _| e.file_path()).as_deref(), Some(path.as_path()));
     assert!(s.with(|e, _| e.is_law_path()));
     s.key("cmd-shift-m");
+    assert_eq!(s.with(|e, _| e.markdown_view_mode()), MarkdownViewMode::Split);
     s.key("cmd-a");
     s.update(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(after.clone())));
     s.key("cmd-v");
     s.update(|e, window, cx| e.save(&Save, window, cx));
-    s.settle();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+    // A paste schedules a 450 ms format-detection callback that owns the source
+    // editor handle. Drain the simulated timer before teardown so the test runner
+    // can check that the window released its entities.
+    s.wait(500);
     drop(s);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after, "Save must overwrite as Lawtext");
 
     let mut reopened = open_path_in_window(&path);
-    assert!(paragraphs(&mut reopened).iter().any(|text| text.contains("変更後の本文")));
+    assert!(paragraphs(&mut reopened).iter().any(|text| text.contains("新しい事項")));
     drop(reopened);
 
     let plain = directory.path().join("plain.txt");
