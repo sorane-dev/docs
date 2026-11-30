@@ -61,6 +61,7 @@ pub mod structured_preview;
 pub mod sbom_review;
 mod workbook_assembly;
 pub mod student_record;
+pub mod binding_ir;
 pub mod form_assist;
 pub mod verifier_batch;
 pub mod form_data;
