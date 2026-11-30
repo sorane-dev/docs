@@ -12,6 +12,7 @@ pub mod table;
 
 mod contact_match;
 pub use contact_match::{is_valid_phone_text, normalize_postal_text};
+mod crypto;
 mod database;
 pub(crate) mod date;
 mod dist;
@@ -51,10 +52,20 @@ pub type Func = fn(&mut Ctx, &[Expr]) -> Value;
 pub fn lookup(name: &str) -> Option<Func> {
     match name {
         "SORANE.FIELDMATCH" | "IBIS.FIELDMATCH" => return Some(field_match::field_match),
+        "SORANE.B64URLDECODE" => return Some(crypto::sorane_b64url_decode),
+        "SORANE.B64URLENCODE" => return Some(crypto::sorane_b64url_encode),
+        "SORANE.HEXDECODE" => return Some(crypto::sorane_hex_decode),
+        "SORANE.HEXENCODE" => return Some(crypto::sorane_hex_encode),
+        "SORANE.HMACSHA256" => return Some(crypto::sorane_hmac_sha256),
         "SORANE.JSONKEYS" => return Some(json::json_keys),
         "SORANE.JSONTABLE" => return Some(json::json_table),
         "SORANE.JSONVALUE" => return Some(json::json_value),
+        "SORANE.JWKTHUMBPRINT" => return Some(crypto::sorane_jwk_thumbprint),
+        "SORANE.JWTDECODE" => return Some(crypto::sorane_jwt_decode),
+        "SORANE.MRZCHECKDIGIT" => return Some(crypto::sorane_mrz_check_digit),
         "SORANE.RECORDMATCH" | "IBIS.RECORDMATCH" => return Some(field_match::record_match),
+        "SORANE.SDDIGEST" => return Some(crypto::sorane_sd_digest),
+        "SORANE.SHA256" => return Some(crypto::sorane_sha256),
         _ => {}
     }
     math::get(name).or_else(|| logical::get(name)).or_else(|| info::get(name)).or_else(|| text::get(name)).or_else(|| stat::get(name)).or_else(|| lookup::get(name)).or_else(|| date::get(name)).or_else(|| financial::get(name)).or_else(|| groupby::get(name)).or_else(|| ets::get(name)).or_else(|| engineering::get(name)).or_else(|| database::get(name))

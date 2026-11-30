@@ -519,6 +519,52 @@ fn is_on_p256_curve(x: &U256, y: &U256) -> bool {
     lhs == rhs
 }
 
+fn encode_uncompressed_p256(pt: &JacobianPoint) -> Option<[u8; 65]> {
+    let (x, y) = pt.to_affine()?;
+    let mut out = [0u8; 65];
+    out[0] = 0x04;
+    out[1..33].copy_from_slice(&x.to_be_bytes());
+    out[33..65].copy_from_slice(&y.to_be_bytes());
+    Some(out)
+}
+
+fn decode_uncompressed_p256(bytes: &[u8]) -> Option<JacobianPoint> {
+    if bytes.len() != 65 || bytes[0] != 0x04 {
+        return None;
+    }
+    let mut xb = [0u8; 32];
+    let mut yb = [0u8; 32];
+    xb.copy_from_slice(&bytes[1..33]);
+    yb.copy_from_slice(&bytes[33..65]);
+    let x = U256::from_be_bytes(&xb);
+    let y = U256::from_be_bytes(&yb);
+    if !is_on_p256_curve(&x, &y) {
+        return None;
+    }
+    Some(JacobianPoint::from_affine(x, y))
+}
+
+/// Multiplies the NIST P-256 generator `G` by a 32-byte big-endian scalar, returning uncompressed `0x04 || x || y`.
+pub fn p256_base_mul_uncompressed(scalar_be: &[u8; 32]) -> Option<[u8; 65]> {
+    let k = U256::from_be_bytes(scalar_be);
+    let g = JacobianPoint::from_affine(P256_GX, P256_GY);
+    encode_uncompressed_p256(&g.scalar_mul(&k))
+}
+
+/// Multiplies an uncompressed NIST P-256 point (`0x04 || x || y`) by a 32-byte big-endian scalar.
+pub fn p256_point_mul_uncompressed(scalar_be: &[u8; 32], point: &[u8]) -> Option<[u8; 65]> {
+    let p = decode_uncompressed_p256(point)?;
+    let k = U256::from_be_bytes(scalar_be);
+    encode_uncompressed_p256(&p.scalar_mul(&k))
+}
+
+/// Adds two uncompressed NIST P-256 points (`0x04 || x || y`).
+pub fn p256_point_add_uncompressed(p_bytes: &[u8], q_bytes: &[u8]) -> Option<[u8; 65]> {
+    let p = decode_uncompressed_p256(p_bytes)?;
+    let q = decode_uncompressed_p256(q_bytes)?;
+    encode_uncompressed_p256(&p.add(&q))
+}
+
 /// RFC 6979 deterministic nonce `k` generation for ECDSA P-256 / SHA-256.
 fn rfc6979_nonce(secret_d: &U256, msg_hash: &[u8; 32]) -> U256 {
     let x_bytes = secret_d.to_be_bytes();

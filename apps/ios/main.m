@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <CoreText/CoreText.h>
+#import <CoreNFC/CoreNFC.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdlib.h>
 #include <string.h>
@@ -473,6 +474,156 @@ uint8_t *ibis_ios_raster_glyph(
     *width = w;
     *height = h;
     return buf;
+}
+
+// ---------------------------------------------------------------------------
+// CoreNFC ISO 7816 Bridge (called from gpui-ios / ibis-office-shell)
+// ---------------------------------------------------------------------------
+
+@interface IbisNfcDelegate : NSObject <NFCTagReaderSessionDelegate>
+@property (nonatomic, strong) NFCTagReaderSession *session;
+@property (nonatomic, strong) id<NFCISO7816Tag> isoTag;
+@property (nonatomic, strong) dispatch_semaphore_t connectSem;
+@property (nonatomic, assign) BOOL connectOk;
+@end
+
+@implementation IbisNfcDelegate
+
+- (void)tagReaderSessionDidBecomeActive:(NFCTagReaderSession *)session {
+}
+
+- (void)tagReaderSession:(NFCTagReaderSession *)session didInvalidateWithError:(NSError *)error {
+    self.isoTag = nil;
+    self.session = nil;
+    if (self.connectSem) {
+        self.connectOk = NO;
+        dispatch_semaphore_signal(self.connectSem);
+    }
+}
+
+- (void)tagReaderSession:(NFCTagReaderSession *)session didDetectTags:(NSArray<__kindof id<NFCTag>> *)tags {
+    id<NFCTag> firstTag = tags.firstObject;
+    if (!firstTag || firstTag.type != NFCTagTypeISO7816Compatible) {
+        [session restartPolling];
+        return;
+    }
+    id<NFCISO7816Tag> iso7816Tag = (id<NFCISO7816Tag>)firstTag;
+    [session connectToTag:firstTag completionHandler:^(NSError * _Nullable error) {
+        if (error) {
+            [session restartPolling];
+            return;
+        }
+        self.isoTag = iso7816Tag;
+        self.connectOk = YES;
+        if (self.connectSem) {
+            dispatch_semaphore_signal(self.connectSem);
+        }
+    }];
+}
+
+@end
+
+static IbisNfcDelegate *g_nfcDelegate = nil;
+
+bool ibis_ios_nfc_is_available(void) {
+    return NFCTagReaderSession.readingAvailable;
+}
+
+bool ibis_ios_nfc_wait_for_tag(const char *alert_msg) {
+    if (!NFCTagReaderSession.readingAvailable) {
+        return false;
+    }
+    if (!g_nfcDelegate) {
+        g_nfcDelegate = [[IbisNfcDelegate alloc] init];
+    }
+    g_nfcDelegate.isoTag = nil;
+    g_nfcDelegate.connectOk = NO;
+    g_nfcDelegate.connectSem = dispatch_semaphore_create(0);
+
+    dispatch_queue_t queue = dispatch_queue_create("dev.sorane.docs.nfc", DISPATCH_QUEUE_SERIAL);
+    NFCTagReaderSession *session = [[NFCTagReaderSession alloc]
+        initWithPollingOption:NFCPollingISO14443
+                     delegate:g_nfcDelegate
+                        queue:queue];
+    if (!session) {
+        return false;
+    }
+    session.alertMessage = alert_msg
+        ? [NSString stringWithUTF8String:alert_msg]
+        : @"ICカードをiPhoneの上部に近づけてください";
+    g_nfcDelegate.session = session;
+    [session beginSession];
+
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_SEC));
+    long res = dispatch_semaphore_wait(g_nfcDelegate.connectSem, timeout);
+    g_nfcDelegate.connectSem = nil;
+    if (res != 0 || !g_nfcDelegate.connectOk || !g_nfcDelegate.isoTag) {
+        [session invalidateSessionWithErrorMessage:@"カード検出がタイムアウトしました"];
+        g_nfcDelegate.session = nil;
+        return false;
+    }
+    return true;
+}
+
+int32_t ibis_ios_nfc_transceive(
+    const uint8_t *apdu,
+    uint32_t apdu_len,
+    uint8_t *resp_buf,
+    uint32_t resp_cap
+) {
+    if (!g_nfcDelegate || !g_nfcDelegate.isoTag || !apdu || apdu_len < 4) {
+        return -1;
+    }
+    NSData *apduData = [NSData dataWithBytes:apdu length:apdu_len];
+    NFCISO7816APDU *cmd = [[NFCISO7816APDU alloc] initWithData:apduData];
+    if (!cmd) {
+        return -1;
+    }
+
+    __block NSData *outData = nil;
+    __block uint8_t outSw1 = 0;
+    __block uint8_t outSw2 = 0;
+    __block BOOL ok = NO;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    [g_nfcDelegate.isoTag sendCommandAPDU:cmd
+                        completionHandler:^(NSData * _Nonnull responseData, uint8_t sw1, uint8_t sw2, NSError * _Nullable error) {
+        if (!error) {
+            outData = responseData;
+            outSw1 = sw1;
+            outSw2 = sw2;
+            ok = YES;
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+
+    dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC));
+    if (dispatch_semaphore_wait(sem, timeout) != 0 || !ok) {
+        return -1;
+    }
+    uint32_t total = (uint32_t)outData.length + 2;
+    if (total > resp_cap || !resp_buf) {
+        return -1;
+    }
+    if (outData.length > 0) {
+        memcpy(resp_buf, outData.bytes, outData.length);
+    }
+    resp_buf[outData.length] = outSw1;
+    resp_buf[outData.length + 1] = outSw2;
+    return (int32_t)total;
+}
+
+void ibis_ios_nfc_close(const char *error_msg) {
+    if (!g_nfcDelegate || !g_nfcDelegate.session) {
+        return;
+    }
+    if (error_msg && error_msg[0] != '\0') {
+        [g_nfcDelegate.session invalidateSessionWithErrorMessage:[NSString stringWithUTF8String:error_msg]];
+    } else {
+        [g_nfcDelegate.session invalidateSession];
+    }
+    g_nfcDelegate.isoTag = nil;
+    g_nfcDelegate.session = nil;
 }
 
 int main(int argc, char *argv[]) {

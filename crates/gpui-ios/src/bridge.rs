@@ -20,6 +20,15 @@ unsafe extern "C" {
     fn ibis_ios_pick_file_for_open(request_id: i64);
     fn ibis_ios_pick_path_for_save(request_id: i64, suggested_name: *const c_char);
     fn ibis_ios_sync_saved_file(path: *const c_char) -> bool;
+    fn ibis_ios_nfc_is_available() -> bool;
+    fn ibis_ios_nfc_wait_for_tag(alert_msg: *const c_char) -> bool;
+    fn ibis_ios_nfc_transceive(
+        apdu: *const u8,
+        apdu_len: u32,
+        resp_buf: *mut u8,
+        resp_cap: u32,
+    ) -> i32;
+    fn ibis_ios_nfc_close(error_msg: *const c_char);
 }
 
 #[derive(Debug)]
@@ -246,4 +255,42 @@ pub extern "C" fn ibis_ios_ime_enter() {
 
 pub fn make_non_null_view(ptr: *mut c_void) -> Option<std::ptr::NonNull<c_void>> {
     std::ptr::NonNull::new(ptr)
+}
+
+pub fn nfc_is_available() -> bool {
+    unsafe { ibis_ios_nfc_is_available() }
+}
+
+pub fn nfc_wait_for_tag(alert_msg: Option<&str>) -> Result<(), String> {
+    let c_msg = alert_msg.and_then(|s| CString::new(s).ok());
+    let ptr = c_msg.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    let ok = unsafe { ibis_ios_nfc_wait_for_tag(ptr) };
+    if ok {
+        Ok(())
+    } else {
+        Err("iOS CoreNFC card detection failed or timed out".into())
+    }
+}
+
+pub fn nfc_transceive(apdu: &[u8]) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; 65538];
+    let n = unsafe {
+        ibis_ios_nfc_transceive(
+            apdu.as_ptr(),
+            apdu.len() as u32,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    };
+    if n < 2 {
+        return Err("iOS CoreNFC transceive failed".into());
+    }
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
+pub fn nfc_close(error_msg: Option<&str>) {
+    let c_msg = error_msg.and_then(|s| CString::new(s).ok());
+    let ptr = c_msg.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
+    unsafe { ibis_ios_nfc_close(ptr) };
 }

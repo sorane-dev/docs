@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildCrossDeviceQrUri,
+  buildHolderPasskeyBindingPayload,
   clearKey,
   computeJwkThumbprintShort,
+  computeP256JwkThumbprintFull,
   createCrossDeviceVcSession,
   decryptCrossDevicePayload,
   encryptCrossDevicePayload,
@@ -145,4 +147,29 @@ test("buildCrossDeviceQrUri encodes vc_session, nonce, and epk public JWK", asyn
   assert.equal(parsed.searchParams.get("nonce"), session.nonce);
   const epk = JSON.parse(parsed.searchParams.get("epk"));
   assert.deepEqual(epk, session.publicJwk);
+});
+
+test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-256 DigestInfo", async () => {
+  await clearKey("holder-binding-test");
+  await clearKey("passkey-sim-test");
+  const holder = await generateNonExtractableEs256Key("holder-binding-test");
+  const passkey = await generateNonExtractableEs256Key("passkey-sim-test");
+  const res = await buildHolderPasskeyBindingPayload({
+    holderPublicJwk: holder.publicJwk,
+    passkeyRpId: "ibis.sorane.dev",
+    passkeyCredentialId: "cred-abc-123",
+    passkeyPublicJwk: passkey.publicJwk,
+    issuedAt: 1700000000,
+    nonce: "nonce-test-1",
+  });
+  const expectedTp = await computeP256JwkThumbprintFull(holder.publicJwk);
+  assert.equal(res.payload.purpose, "jpki-holder-passkey-binding");
+  assert.equal(res.payload.holder_jwk_thumbprint, expectedTp);
+  assert.equal(res.payload.passkey.rp_id, "ibis.sorane.dev");
+  assert.equal(res.payload.passkey.credential_id, "cred-abc-123");
+  const diBytes = Buffer.from(res.digestInfoBase64Url, "base64url");
+  assert.equal(diBytes.length, 51);
+  assert.equal(diBytes[0], 0x30);
+  assert.equal(diBytes[1], 0x31);
+  assert.equal(diBytes[18], 0x20);
 });

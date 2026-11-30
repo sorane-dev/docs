@@ -9,6 +9,9 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
+import android.nfc.Tag;
+import android.nfc.tech.IsoDep;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,6 +35,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 public class IbisActivity extends NativeActivity {
     private static final String TAG = "ibisOffice";
@@ -43,6 +48,8 @@ public class IbisActivity extends NativeActivity {
     private long pendingOpenRequestId = 0;
     private long pendingSaveRequestId = 0;
     private volatile boolean nativeReady = false;
+    private volatile IsoDep activeIsoDep = null;
+    private volatile CountDownLatch nfcTagLatch = null;
     private Uri pendingOpenUri = null;
     private final ConcurrentHashMap<String, Uri> exportUriByTempPath = new ConcurrentHashMap<>();
 
@@ -353,6 +360,80 @@ public class IbisActivity extends NativeActivity {
         } catch (Throwable t) {
             Log.e(TAG, "Failed to copy picked URI to cache", t);
             return null;
+        }
+    }
+
+    public boolean nfcIsAvailable() {
+        NfcAdapter adapter = NfcAdapter.getDefaultAdapter(this);
+        return adapter != null && adapter.isEnabled();
+    }
+
+    public boolean nfcWaitForTag(int timeoutMs) {
+        final NfcAdapter adapter = NfcAdapter.getDefaultAdapter(this);
+        if (adapter == null || !adapter.isEnabled()) {
+            return false;
+        }
+        nfcClose();
+        final CountDownLatch latch = new CountDownLatch(1);
+        nfcTagLatch = latch;
+        mainHandler.post(() -> {
+            int flags = NfcAdapter.FLAG_READER_NFC_A
+                    | NfcAdapter.FLAG_READER_NFC_B
+                    | NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
+            adapter.enableReaderMode(this, tag -> {
+                try {
+                    IsoDep iso = IsoDep.get(tag);
+                    if (iso != null) {
+                        iso.connect();
+                        iso.setTimeout(5000);
+                        activeIsoDep = iso;
+                        latch.countDown();
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "IsoDep connect failed", e);
+                }
+            }, flags, null);
+        });
+        try {
+            return latch.await(timeoutMs > 0 ? timeoutMs : 60000, TimeUnit.MILLISECONDS)
+                    && activeIsoDep != null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    public byte[] nfcTransceive(byte[] apdu) {
+        IsoDep iso = activeIsoDep;
+        if (iso == null || !iso.isConnected() || apdu == null) {
+            return null;
+        }
+        try {
+            return iso.transceive(apdu);
+        } catch (Exception e) {
+            Log.w(TAG, "IsoDep transceive failed", e);
+            return null;
+        }
+    }
+
+    public void nfcClose() {
+        IsoDep iso = activeIsoDep;
+        activeIsoDep = null;
+        nfcTagLatch = null;
+        if (iso != null) {
+            try {
+                iso.close();
+            } catch (Exception ignored) {
+            }
+        }
+        final NfcAdapter adapter = NfcAdapter.getDefaultAdapter(this);
+        if (adapter != null) {
+            mainHandler.post(() -> {
+                try {
+                    adapter.disableReaderMode(this);
+                } catch (Exception ignored) {
+                }
+            });
         }
     }
 
