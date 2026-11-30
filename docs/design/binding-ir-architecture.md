@@ -1,6 +1,6 @@
 # 統一 Binding IR 設計書（実務電子申請からの逆算設計）
 
-> **ステータス**: Phase 1・2 完了（コア IR + XLSX/XML/PDF/DOCX + MCP 統合検証済み、2026-11-30）  
+> **ステータス**: Phase 1〜3 完了（コア IR + XLSX/XML/PDF/DOCX + MCP + Vault & Form Assist UI 統合済み、2026-11-30）  
 > **関連ドキュメント**: [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [就労証明書の XLSX 受け渡しと項目対応](../employment-certificate-xlsx-ja.md) / [構造化データのプレビュー](../structured-data-preview.md) / [フォームテンプレートの書式と作り方](../form-template-ja.md) / [Excel フォームからの SD-JWT 生成計画](../xlsx-sd-jwt-plan.md)
 
 ---
@@ -142,5 +142,8 @@ flowchart LR
     - `app_get_binding_plan`（Read: 単一・複数集約ペイロード → `preview_id`・`SlotOverflow`/`TooLong` 付き `DiffPlan`）
     - `app_apply_binding_plan`（Edit: `preview_id` 検証付き 1-Undo 適用）
     - `app_export_binding_pdf`（File: `preview_id` 検証付き AcroForm PDF 増分保存、既存ファイル上書き拒否）
-- **Phase 3（次フェーズ：Vault & Form Assist UI 接続）**:
-  - `SoraneWorkspace` の Vault インデックスに「抽出済み XML / XLSX 証憑」を VC・プロフィールと並ぶ第 3 の入力ソースとして統合し、受領した控除証明書 XML や就労証明書 XLSX から直接次の申請書を埋められる UX を完成させる。
+- **Phase 3（完了：Vault & Form Assist UI 接続）**:
+  - `crates/ibis-formats/src/binding_ir/vault.rs` に `VaultExtractedSource`・`load_vault_binding_spec`・`extract_vault_source_bytes`・`aggregate_vault_sources`・`score_binding_spec_for_sheet` を実装。
+  - `ibis-office-shell`（デスクトップ Vault `MarkdownIndex` / `Folder`）および `sorane-workspace`（WASM Vault `Folder`）で `*.binding.json` / `*.view.json` / `*mapping.json` と対応する `.xml` / `.xlsx` / `.pdf` 証憑を自動インデックス。
+  - `form_assist.rs` に `FieldProvenance::ExtractedDocument` と `evaluate_*_with_sources`（解決優先度: **VC > 抽出証憑（XML/XLSX/PDF） > Vault プロフィール > 既定値**）を追加。
+  - `SoraneWorkspace` の Form Assist パネルに「抽出証憑」サマリー・アセット一覧・来歴バッジ（XML 署名未検証の明示含む）を統合し、XLSX / DOCX / PDF いずれのフォーム適用にも自動連携。ベンチマーク F で実証済み。

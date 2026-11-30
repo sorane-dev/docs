@@ -12,6 +12,7 @@
 pub mod adapters;
 pub mod docx;
 pub mod pdf;
+pub mod vault;
 pub mod xlsx;
 pub mod xml;
 
@@ -30,6 +31,10 @@ pub use adapters::{
 };
 pub use docx::{build_flow_apply_commands, extract_flow, plan_apply_flow};
 pub use pdf::{apply_pdf_plan, extract_pdf, plan_apply_pdf};
+pub use vault::{
+    VaultExtractedSource, aggregate_vault_sources, extract_vault_source_bytes,
+    is_vault_binding_spec_path, load_vault_binding_spec, score_binding_spec_for_sheet,
+};
 pub use xlsx::{build_sheet_apply_command, extract_sheet, plan_apply_sheet};
 pub use xml::extract_xml;
 

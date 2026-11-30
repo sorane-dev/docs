@@ -1275,3 +1275,110 @@ fn benchmark_e_docx_multi_anchor_projection_and_roundtrip() {
     )));
 }
 
+// ---------------------------------------------------------------------------
+// Benchmark F (Phase 3 Vault): Vault Extracted Sources -> Form Assist Prefill
+// ---------------------------------------------------------------------------
+
+#[test]
+fn benchmark_f_vault_extracted_sources_feed_form_assist_with_provenance_priority() {
+    use crate::form_assist::{
+        FieldProvenance, evaluate_form_mapping_with_sources, parse_profile_markdown,
+        starter_profile_markdown,
+    };
+
+    // 1. Load a Vault binding spec (`*.view.json` adapter) & extract from real e-Tax XML fixture.
+    assert!(is_vault_binding_spec_path("certificates/life-insurance.view.json"));
+    assert!(is_vault_binding_spec_path("forms/nta.binding.json"));
+    assert!(is_vault_binding_spec_path("forms/mapping.json"));
+    let view_spec = load_vault_binding_spec(
+        "certificates/life-insurance.view.json",
+        ETAX_LIFE_VIEW_JSON,
+    )
+    .expect("loads *.view.json");
+    let specs = vec![("certificates/life-insurance.view.json".to_string(), view_spec)];
+    let extracted_src = extract_vault_source_bytes(
+        "certificates/life-insurance.xml",
+        "xml",
+        ETAX_LIFE_XML,
+        &specs,
+    )
+    .expect("extracts e-Tax XML into VaultExtractedSource");
+    assert_eq!(extracted_src.trust, TrustLevel::DocSignedUnchecked);
+    assert_eq!(
+        extracted_src.flat_fields.get("契約者").and_then(Value::as_str),
+        Some("架空 花子")
+    );
+    assert_eq!(
+        extracted_src
+            .flat_fields
+            .get("明細.0.証券番号")
+            .and_then(Value::as_str),
+        Some("TEST-0001")
+    );
+
+    // 2. Feed Vault Profile + Extracted XML Source into Form Assist (`evaluate_form_mapping_with_sources`).
+    let (_, me_md) = starter_profile_markdown("person");
+    let profile = parse_profile_markdown("profiles/me.md", me_md).unwrap();
+
+    let form_md = r#"---
+type: form-mapping
+title: 控除申請テスト様式
+x-sorane-form-mapping:
+  version: 1
+  form_id: deduction-relay
+  format: xlsx
+  match:
+    sheet: 申請書
+  fields:
+    - id: contractor
+      label: 契約者
+      target: { cell: B2 }
+      sources:
+        - any: 契約者
+    - id: policy_no
+      label: 証券番号1
+      target: { cell: B3 }
+      sources:
+        - any: 明細.0.証券番号
+    - id: phone
+      label: 電話番号
+      target: { cell: B4 }
+      sources:
+        - any: contact.phone
+---
+"#;
+    let mapping = parse_form_mapping_markdown("forms/deduction.form-map.md", form_md).unwrap();
+    let (pres, slide_id) = make_sheet_presentation("申請書", Sheet::default());
+
+    let eval = evaluate_form_mapping_with_sources(
+        &pres,
+        slide_id,
+        &mapping,
+        &[&profile],
+        &[],
+        &[&extracted_src],
+        Some("2026-11-30"),
+    );
+    assert_eq!(eval.ready_count, 3);
+    assert_eq!(eval.extracted_backed_count, 2);
+    assert_eq!(eval.fields[0].proposed_display.as_deref(), Some("架空 花子"));
+    assert!(matches!(
+        &eval.fields[0].provenance,
+        Some(FieldProvenance::ExtractedDocument {
+            format,
+            trust: TrustLevel::DocSignedUnchecked,
+            ..
+        }) if format == "XML"
+    ));
+    assert_eq!(eval.fields[1].proposed_display.as_deref(), Some("TEST-0001"));
+    assert_eq!(
+        eval.fields[2].proposed_display.as_deref(),
+        Some("090-1234-5678")
+    );
+    assert!(matches!(
+        &eval.fields[2].provenance,
+        Some(FieldProvenance::Profile { .. })
+    ));
+}
+
+
