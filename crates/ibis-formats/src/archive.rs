@@ -114,7 +114,11 @@ pub fn extract_zip(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     let archive = crate::zip::Archive::new(data)?;
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
-    for name in archive.names() {
+    // `zip::Archive::names` is in no particular order (a hash map's): sort by path so the listing, the preview and which entries
+    // the limits stop at are the same on every run.
+    let mut names = archive.names();
+    names.sort();
+    for name in names {
         if entries.len() >= MAX_ENTRIES {
             return Err(Error::new("ZIP archive exceeds 1024 entries"));
         }
@@ -357,6 +361,19 @@ mod tests {
         assert_eq!(sanitize_rel_path("../../etc/passwd"), Some("etc/passwd".into()));
         assert_eq!(sanitize_rel_path("C:\\temp\\a.docx"), Some("temp/a.docx".into()));
         assert_eq!(sanitize_rel_path("/../.."), None);
+    }
+
+    #[test]
+    fn zip_entries_come_out_sorted_by_path_whatever_the_archive_order() {
+        let mut w = ibis_ooxml::zip::Writer::new();
+        for name in ["z/last.txt", "b.txt", "a/first.txt", "m.txt", "c/d/e.txt"] {
+            w.add(name, ibis_ooxml::zip::EntryMeta::default(), name.as_bytes()).unwrap();
+        }
+        let bytes = w.finish().unwrap();
+        for _ in 0..20 {
+            let paths: Vec<String> = extract(&bytes).unwrap().into_iter().map(|e| e.path).collect();
+            assert_eq!(paths, ["a/first.txt", "b.txt", "c/d/e.txt", "m.txt", "z/last.txt"]);
+        }
     }
 
     #[test]

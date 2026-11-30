@@ -5,16 +5,21 @@ import {
   buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
+  downloadEncryptedBlobFromRelays,
+  uploadEncryptedBlobToRelays,
 } from './delivery-client.js';
 import {
   assertRecipientMatches,
   createSignedManifest,
+  decryptBlobBytes,
+  encryptBlobBytes,
   extractRecipientDidFromDocument,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  type DeliveryDocumentPayload,
   type EndpointManifest,
   type P256Jwk,
   type RelayEndpoint,
@@ -160,7 +165,7 @@ export function initDeliveryPanel(): void {
     const keyHash = await keyHashFromDid(identity.rootDid);
     let okCount = 0;
     for (const relay of relays) {
-      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') continue;
+      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') continue;
       try {
         const base = relay.url.replace(/\/+$/g, '');
         const res = await fetch(`${base}/manifests/${keyHash}`, {
@@ -488,6 +493,19 @@ export function initDeliveryPanel(): void {
     }
   });
 
+  const buildDropAuth = () => {
+    const gitProvider = (document.getElementById('delivery-git-provider') as HTMLSelectElement | null)?.value;
+    const gitToken = (document.getElementById('delivery-git-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const driveInput = (document.getElementById('delivery-drive-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const googleVault = (window as unknown as { soraneGoogleVault?: { getAccessToken?: () => string | null } }).soraneGoogleVault;
+    const googleAccessToken = driveInput || googleVault?.getAccessToken?.() || undefined;
+    return {
+      ...(gitProvider === 'github' && gitToken ? { githubToken: gitToken } : {}),
+      ...(gitProvider === 'gitlab' && gitToken ? { gitlabToken: gitToken } : {}),
+      ...(googleAccessToken ? { googleAccessToken } : {}),
+    };
+  };
+
   byId<HTMLButtonElement>('btn-delivery-send').addEventListener('click', async () => {
     if (!identity) {
       sendStatus.textContent = '先に鍵ベース DID を生成してください。';
@@ -509,17 +527,35 @@ export function initDeliveryPanel(): void {
 
     try {
       assertRecipientMatches(extractedDid, targetManifest.subject_did);
+      const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
+      const fileInput = document.getElementById('delivery-attachment-file') as HTMLInputElement | null;
+      const attachedFile = fileInput?.files?.[0] ?? null;
+      const payload: DeliveryDocumentPayload = { markdown: text };
+
+      if (attachedFile) {
+        const plainBytes = new Uint8Array(await attachedFile.arrayBuffer());
+        const encrypted = await encryptBlobBytes(plainBytes, {
+          filename: attachedFile.name,
+          mimeType: attachedFile.type || 'application/octet-stream',
+        });
+        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, { mode });
+        payload.blob_ref = encrypted.ref;
+      }
+
       const sealed = await sealDeliveryEnvelope({
         senderPrivateJwk: identity.rootPrivateJwk,
         senderPublicJwk: identity.rootPublicJwk,
         recipientManifest: targetManifest,
         docId: `doc-${Date.now()}`,
         contentType: 'text/markdown',
-        payload: { markdown: text },
+        payload,
       });
-      const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
-      const result = await deliverEnvelopeToRelays(targetManifest, sealed, { mode });
-      sendStatus.textContent = `送信完了 (${mode}): ${result.succeeded.length} ノード成功 / ID=${sealed.envelopeId.slice(0, 12)}...`;
+      const result = await deliverEnvelopeToRelays(targetManifest, sealed, {
+        mode,
+        dropAuth: buildDropAuth(),
+      });
+      const blobNote = payload.blob_ref ? ` + 添付Blob(${payload.blob_ref.filename})` : '';
+      sendStatus.textContent = `送信完了 (${mode}): ${result.succeeded.length} ノード成功${blobNote} / ID=${sealed.envelopeId.slice(0, 12)}...`;
     } catch (err) {
       sendStatus.textContent = `送信ブロック/エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -530,11 +566,15 @@ export function initDeliveryPanel(): void {
       inboxOutput.textContent = '先に鍵ベース DID を生成してください。';
       return;
     }
+    const actionsEl = document.getElementById('delivery-inbox-actions');
+    if (actionsEl) actionsEl.innerHTML = '';
+
     const relays = parseRelaysInput(relaysInput.value);
     const { items, errors } = await collectInboxFromRelays(
       relays,
       identity.rootPrivateJwk,
       identity.rootPublicJwk,
+      { dropAuth: buildDropAuth() },
     );
     if (items.length === 0) {
       inboxOutput.textContent = errors.length > 0
@@ -543,11 +583,23 @@ export function initDeliveryPanel(): void {
       return;
     }
 
+    const triggerDownload = (filename: string, bytes: Uint8Array, mime: string) => {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy.buffer], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
     const lines: string[] = [];
     const ackedIds: string[] = [];
     for (const item of items) {
       try {
-        const opened = await openDeliveryEnvelope<{ markdown?: string }>(item.envelope, {
+        const opened = await openDeliveryEnvelope<DeliveryDocumentPayload>(item.envelope, {
           recipientPrivateJwk: identity.encPrivateJwk,
           recipientDid: identity.rootDid,
         });
@@ -555,6 +607,54 @@ export function initDeliveryPanel(): void {
         lines.push(
           `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
+
+        if (actionsEl) {
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.style.gap = '6px';
+          if (opened.payload.markdown) {
+            const mdBytes = new TextEncoder().encode(opened.payload.markdown);
+            const saveMdBtn = document.createElement('button');
+            saveMdBtn.type = 'button';
+            saveMdBtn.className = 'secondary';
+            saveMdBtn.textContent = `Markdown 保存 (${opened.docId}.md)`;
+            saveMdBtn.addEventListener('click', () => {
+              triggerDownload(`${opened.docId}.md`, mdBytes, 'text/markdown;charset=utf-8');
+            });
+            const openEditorBtn = document.createElement('button');
+            openEditorBtn.type = 'button';
+            openEditorBtn.className = 'secondary';
+            openEditorBtn.textContent = 'soraneDocs で開く';
+            openEditorBtn.addEventListener('click', () => {
+              try {
+                localStorage.setItem('sorane.delivery.pendingOpenMarkdown', JSON.stringify({
+                  name: `${opened.docId}.md`,
+                  content: opened.payload.markdown,
+                }));
+              } catch {
+                // Ignore storage errors
+              }
+              window.open('../editor.html', '_blank', 'noopener');
+            });
+            row.append(saveMdBtn, openEditorBtn);
+          }
+          if (opened.payload.blob_ref) {
+            const ref = opened.payload.blob_ref;
+            const dlBlobBtn = document.createElement('button');
+            dlBlobBtn.type = 'button';
+            dlBlobBtn.className = 'secondary';
+            dlBlobBtn.textContent = `添付を復号保存 (${ref.filename})`;
+            dlBlobBtn.addEventListener('click', async () => {
+              const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
+              const plainBytes = await decryptBlobBytes(encBytes, ref);
+              triggerDownload(ref.filename, plainBytes, ref.mime_type);
+            });
+            row.append(dlBlobBtn);
+          }
+          if (row.childElementCount > 0) {
+            actionsEl.appendChild(row);
+          }
+        }
       } catch (err) {
         lines.push(`復号失敗 (${item.envelope_id.slice(0, 10)}): ${err instanceof Error ? err.message : String(err)}`);
       }

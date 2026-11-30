@@ -3335,7 +3335,7 @@ fn csv_chunk(first_row: usize, records: &[Vec<String>], base: &CellStyle, defaul
                 continue;
             }
             let column = column as u32;
-            let (value, formula, code) = match ibis_calc::input::parse_imported(field, false) {
+            let (value, formula, code) = match crate::csv::parse_csv_field(field) {
                 ibis_calc::input::Typed::Formula(f) => (CellValue::Empty, Some(ibis_calc::formula::from_file(&ibis_calc::formula::to_file(&f))).filter(|t| !t.is_empty()), None),
                 ibis_calc::input::Typed::Value(v, code) => {
                     // As the workbook file holds it, and as reading that gives it back.

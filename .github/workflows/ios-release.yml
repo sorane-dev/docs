@@ -137,6 +137,14 @@ jobs:
           app="target/ios-app/IbisOffice.app"
           plutil -lint "$app/Info.plist"
           codesign --verify --deep --strict --verbose=2 "$app"
+          if [[ -n "$IOS_PROVISIONING_PROFILE" ]]; then
+            codesign -d --xml --entitlements - "$app" | python3 -c '
+          import plistlib, sys
+          entitlements = plistlib.loads(sys.stdin.buffer.read())
+          if entitlements.get("com.apple.developer.nfc.readersession.formats") != ["TAG"]:
+              sys.exit("The signed iOS app is missing the NFC TAG entitlement. Check the provisioning profile.")
+          '
+          fi
           unzip -l target/ios-app/IbisOffice.ipa | grep -q "Payload/IbisOffice.app/IbisOffice"
 
       - name: Read packaged TestFlight version

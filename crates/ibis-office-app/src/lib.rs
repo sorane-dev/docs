@@ -1908,6 +1908,14 @@ mod web {
         }).map_err(JsValue::from_str)
     }
 
+    /// Install a locally imported invoice registration snapshot before opening a workbook.
+    #[wasm_bindgen]
+    pub fn set_invoice_dataset(gzip: Vec<u8>) -> Result<(), JsValue> {
+        ibis_doc_model::reconcile_datasets::update_current(|datasets| {
+            datasets.register_invoice_v1(gzip)
+        }).map_err(JsValue::from_str)
+    }
+
     /// Configure the Web start view items and right-hand panel from JSON.
     /// If the editor window is already open, triggers a re-render so updated
     /// items appear immediately.

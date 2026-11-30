@@ -124,6 +124,13 @@ jobs:
       - name: Verify variant input and save round trips
         if: matrix.platform == 'macos-arm64'
         run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- xlsx::variant_input_roundtrip shell::variant_input_docx_pptx_roundtrip
+      - name: Verify native Lawtext compound-suffix overwrite
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::law_txt_open_edit_overwrite_reopen | tee "$RUNNER_TEMP/law-txt-roundtrip.log"
+          grep -F 'scenario result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/law-txt-roundtrip.log"
       - name: Test Visio preview
         run: cargo test --locked -p ibis-vsdx
       - name: Test Visio viewer search

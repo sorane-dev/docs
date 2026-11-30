@@ -55,6 +55,7 @@ clang -fobjc-arc -arch arm64 -isysroot "$SDK_PATH" "$MIN_VERSION_FLAG" \
   -framework QuartzCore \
   -framework CoreGraphics \
   -framework CoreText \
+  -framework CoreNFC \
   -framework UniformTypeIdentifiers \
   -framework Security \
   -framework SystemConfiguration \
@@ -128,6 +129,10 @@ ent = {}
 for key in ("application-identifier", "com.apple.developer.team-identifier"):
     if key in prof_ent:
         ent[key] = prof_ent[key]
+# The UIKit bridge uses NFCTagReaderSession for ISO 7816 tags.
+nfc_key = "com.apple.developer.nfc.readersession.formats"
+if "TAG" in prof_ent.get(nfc_key, []):
+    ent[nfc_key] = ["TAG"]
 ent["get-task-allow"] = False
 with open(sys.argv[1], "wb") as f:
     plistlib.dump(ent, f)
