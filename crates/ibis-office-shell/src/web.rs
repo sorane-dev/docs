@@ -57,6 +57,9 @@ extern "C" {
     /// Defined by `www/main.ts`: opens the DID alias resolution / delivery modal.
     #[wasm_bindgen(catch, js_name = soraneResolveDeliveryAlias)]
     fn resolve_delivery_alias_js(candidate: JsValue) -> Result<(), JsValue>;
+    /// Defined by `www/main.ts`: opens the Track B school-record confirm & send modal.
+    #[wasm_bindgen(catch, js_name = soraneOpenSchoolRecordDelivery)]
+    fn open_school_record_delivery_js(payload: JsValue) -> Result<(), JsValue>;
 }
 
 pub fn trigger_start_action(action: &str) {
@@ -83,6 +86,49 @@ pub fn open_delivery_alias_resolver(
         let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("address"), &JsValue::from_str(addr));
     }
     let _ = resolve_delivery_alias_js(obj.into());
+}
+
+pub fn open_school_record_delivery(
+    title: &str,
+    name: &str,
+    birth_date: &str,
+    next_school: &str,
+) {
+    let obj = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("title"), &JsValue::from_str(title));
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("procedure"),
+        &JsValue::from_str("school-record-transfer"),
+    );
+
+    let fields = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&fields, &JsValue::from_str("name"), &JsValue::from_str(name));
+    let _ = js_sys::Reflect::set(
+        &fields,
+        &JsValue::from_str("birthDate"),
+        &JsValue::from_str(birth_date),
+    );
+    let _ = js_sys::Reflect::set(
+        &fields,
+        &JsValue::from_str("nextSchool"),
+        &JsValue::from_str(next_school),
+    );
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("fields"), &fields.into());
+
+    let missing = js_sys::Array::new();
+    if name.trim().is_empty() {
+        missing.push(&JsValue::from_str("name"));
+    }
+    if birth_date.trim().is_empty() {
+        missing.push(&JsValue::from_str("birthDate"));
+    }
+    if next_school.trim().is_empty() {
+        missing.push(&JsValue::from_str("nextSchool"));
+    }
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("missingFields"), &missing.into());
+
+    let _ = open_school_record_delivery_js(obj.into());
 }
 
 pub fn local_storage_get(key: &str) -> Option<String> {

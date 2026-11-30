@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   didJwkFromPublicJwk,
+  generateEncryptionKeyPair,
   generateSigningKeyPair,
   keyHashFromDid,
 } from '../../www/spot/delivery-envelope.js';
@@ -17,6 +18,7 @@ import {
   createMemoryDeliveryThreadStore,
   handleDeliveryRequest,
 } from '../../worker/delivery-relay.js';
+import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
 
 function createRelayFetch(store, threadStore, getNowMs) {
   return async (input, init) => {
@@ -144,4 +146,71 @@ test('delivery threads support bidirectional messages, human handoff invitation,
     { fetchImpl },
   );
   assert.equal(accept.thread.status, 'accepted');
+});
+
+test('Track B sorane-delivery-bridge sends encrypted school-record submission and decrypts clarification cards', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const threadStore = createMemoryDeliveryThreadStore();
+  let nowMs = 1_700_000_000_000;
+  const fetchImpl = createRelayFetch(store, threadStore, () => nowMs);
+  const relayBase = 'https://relay.example/api/delivery/v1';
+
+  const senderKeys = await generateSigningKeyPair();
+  const senderEncKeys = await generateEncryptionKeyPair();
+  const recipientKeys = await generateSigningKeyPair();
+  const recipientEncKeys = await generateEncryptionKeyPair();
+
+  const senderDid = didJwkFromPublicJwk(senderKeys.publicJwk);
+  const recipientDid = didJwkFromPublicJwk(recipientKeys.publicJwk);
+  const senderKeyHash = await keyHashFromDid(senderDid);
+  const recipientKeyHash = await keyHashFromDid(recipientDid);
+
+  await store.putManifest(senderKeyHash, {
+    subject_did: senderDid,
+    enc_public_jwk: senderEncKeys.publicJwk,
+    relays: [relayBase],
+  });
+  await store.putManifest(recipientKeyHash, {
+    subject_did: recipientDid,
+    enc_public_jwk: recipientEncKeys.publicJwk,
+    relays: [relayBase],
+  });
+
+  const senderBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
+  const recipientBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
+
+  const senderAuth = { rootPrivateJwk: senderKeys.privateJwk, rootPublicJwk: senderKeys.publicJwk };
+  const recipientAuth = { rootPrivateJwk: recipientKeys.privateJwk, rootPublicJwk: recipientKeys.publicJwk };
+
+  const sent = await senderBridge.sendSchoolRecordSubmission({
+    auth: senderAuth,
+    recipientDidOrSubject: recipientDid,
+    title: 'record-a.docx',
+    fields: { name: '山田 太郎', birthDate: '2014-04-02', nextSchool: '第一中学校' },
+  });
+  assert.equal(sent.thread.status, 'submitted');
+
+  nowMs += 1000;
+  await recipientBridge.postSchoolRecordThreadCard({
+    auth: recipientAuth,
+    threadId: sent.threadId,
+    kind: 'clarification_request',
+    recipientDidOrSubject: senderDid,
+    payload: {
+      kind: 'clarification_request',
+      field_id: 'next_school',
+      reason: '転出先の学校コードを確認してください',
+    },
+  });
+
+  nowMs += 1000;
+  const fetched = await senderBridge.fetchSchoolRecordThread({
+    auth: senderAuth,
+    encPrivateJwk: senderEncKeys.privateJwk,
+    threadId: sent.threadId,
+  });
+  assert.equal(fetched.thread.status, 'needs_clarification');
+  assert.equal(fetched.cards.length, 2);
+  assert.equal(fetched.cards[1].kind, 'clarification_request');
+  assert.equal(fetched.cards[1].payload.field_id, 'next_school');
 });

@@ -156,9 +156,12 @@ declare global {
       resolveRecipient: (didOrSubject: string, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
       resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
       openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
+      openSchoolRecordDeliveryModal?: (payload?: Record<string, unknown>) => void;
     };
     /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
     soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
+    /** Dispatches a Track B school-record confirm & send modal request from Wasm. */
+    soraneOpenSchoolRecordDelivery?: (payload?: Record<string, unknown>) => void;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
     ibisOfficeHostEvent: (event: Record<string, unknown>, bytes?: Uint8Array) => void;
   }
@@ -1285,6 +1288,13 @@ if (!('gpu' in navigator)) {
         return;
       }
       window.dispatchEvent(new CustomEvent('sorane:reconcile-resolve-delivery', { detail: candidate }));
+    };
+    window.soraneOpenSchoolRecordDelivery = (payload = {}) => {
+      if (window.soraneDelivery?.openSchoolRecordDeliveryModal) {
+        window.soraneDelivery.openSchoolRecordDeliveryModal(payload);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:school-record-delivery', { detail: payload }));
     };
     if (topLevel && !hostLoader) {
       try {

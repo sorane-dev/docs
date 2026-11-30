@@ -5,8 +5,10 @@
 import {
   assertRecipientMatches,
   decryptBlobBytes,
+  didJwkFromPublicJwk,
   encryptBlobBytes,
   extractRecipientDidFromDocument,
+  generateSigningKeyPair,
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
@@ -14,8 +16,12 @@ import {
 } from './spot/delivery-envelope.js';
 import {
   collectInboxFromRelays,
+  createDeliveryThread,
   deliverEnvelopeToRelays,
   downloadEncryptedBlobFromRelays,
+  getDeliveryThread,
+  listDeliveryThreads,
+  postDeliveryThreadMessage,
   uploadEncryptedBlobToRelays,
 } from './spot/delivery-client.js';
 import {
@@ -384,6 +390,330 @@ export function createDeliveryBridge(options = {}) {
       });
       if (initialQuery) void runResolve();
     },
+
+    async getOrCreateSessionThreadAuth(explicitAuth) {
+      if (explicitAuth?.rootPrivateJwk && explicitAuth?.rootPublicJwk) {
+        return explicitAuth;
+      }
+      if (!this._sessionThreadAuth) {
+        const pair = await generateSigningKeyPair();
+        this._sessionThreadAuth = {
+          rootPrivateJwk: pair.privateJwk,
+          rootPublicJwk: pair.publicJwk,
+        };
+      }
+      return this._sessionThreadAuth;
+    },
+
+    async sendSchoolRecordSubmission({
+      auth,
+      recipientDidOrSubject,
+      threadId,
+      procedure = 'school-record-transfer',
+      title = 'school-record.docx',
+      fields = {},
+      attachment,
+    }) {
+      const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
+      const { manifest, orgDomain, trustLevel, verifiedName } = await this.resolveRecipient(recipientDidOrSubject);
+      const senderDid = didJwkFromPublicJwk(resolvedAuth.rootPublicJwk);
+      const senderBucket = await keyHashFromDid(senderDid);
+      const recipientBucket = await keyHashFromDid(manifest.subject_did);
+
+      let blobRef;
+      if (attachment?.bytes) {
+        const encrypted = await encryptBlobBytes(attachment.bytes, {
+          filename: attachment.filename || title,
+          mimeType: attachment.mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        });
+        await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
+          mode: 'fallback',
+          fetchImpl,
+        });
+        blobRef = encrypted.ref;
+      }
+
+      const resolvedThreadId = threadId || `thr_sr_${Date.now().toString(36)}`;
+      const messageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const cardPayload = {
+        kind: 'submission',
+        procedure,
+        title,
+        fields,
+        submitted_at: Date.now(),
+        ...(blobRef ? { blob_ref: blobRef } : {}),
+      };
+
+      const sealed = await sealDeliveryEnvelope({
+        senderPrivateJwk: resolvedAuth.rootPrivateJwk,
+        senderPublicJwk: resolvedAuth.rootPublicJwk,
+        recipientManifest: manifest,
+        docId: resolvedThreadId,
+        contentType: 'application/json',
+        payload: cardPayload,
+      });
+
+      const thread = await createDeliveryThread(
+        deliveryBaseUrl,
+        resolvedAuth,
+        {
+          threadId: resolvedThreadId,
+          procedure,
+          participants: [senderBucket, recipientBucket],
+          messageId,
+          envelope: JSON.stringify(sealed),
+        },
+        { fetchImpl },
+      );
+
+      return {
+        thread,
+        threadId: thread.thread_id,
+        messageId,
+        recipientDid: manifest.subject_did,
+        orgDomain,
+        trustLevel,
+        verifiedName,
+        blobRef,
+      };
+    },
+
+    async postSchoolRecordThreadCard({
+      auth,
+      threadId,
+      messageId,
+      kind,
+      recipientDidOrSubject,
+      payload,
+      inviteBucket,
+    }) {
+      const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
+      let envelopeText = typeof payload === 'string' ? payload : JSON.stringify(payload);
+      if (recipientDidOrSubject) {
+        const { manifest } = await this.resolveRecipient(recipientDidOrSubject);
+        const sealed = await sealDeliveryEnvelope({
+          senderPrivateJwk: resolvedAuth.rootPrivateJwk,
+          senderPublicJwk: resolvedAuth.rootPublicJwk,
+          recipientManifest: manifest,
+          docId: threadId,
+          contentType: 'application/json',
+          payload: typeof payload === 'string' ? { text: payload } : payload,
+        });
+        envelopeText = JSON.stringify(sealed);
+      }
+      return postDeliveryThreadMessage(
+        deliveryBaseUrl,
+        resolvedAuth,
+        {
+          threadId,
+          messageId: messageId || `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+          kind,
+          envelope: envelopeText,
+          ...(inviteBucket ? { inviteBucket } : {}),
+        },
+        { fetchImpl },
+      );
+    },
+
+    async fetchSchoolRecordThread({ auth, encPrivateJwk, threadId, since = 0 }) {
+      const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
+      const { thread, items } = await getDeliveryThread(deliveryBaseUrl, resolvedAuth, threadId, {
+        since,
+        fetchImpl,
+      });
+      const cards = [];
+      for (const item of items) {
+        let parsedPayload = null;
+        try {
+          const maybeJson = JSON.parse(item.envelope);
+          if (encPrivateJwk && maybeJson && typeof maybeJson === 'object' && 'ciphertext' in maybeJson) {
+            const opened = await openDeliveryEnvelope(maybeJson, encPrivateJwk);
+            parsedPayload = opened.payload;
+          } else {
+            parsedPayload = maybeJson;
+          }
+        } catch {
+          parsedPayload = null;
+        }
+        cards.push({ ...item, payload: parsedPayload });
+      }
+      return { thread, cards };
+    },
+
+    async listSchoolRecordThreads({ auth, status } = {}) {
+      const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
+      return listDeliveryThreads(deliveryBaseUrl, resolvedAuth, { status, fetchImpl });
+    },
+
+    openSchoolRecordDeliveryModal(initial = {}) {
+      if (typeof document === 'undefined') return;
+      const existing = document.getElementById('sorane-school-record-delivery-modal');
+      if (existing) existing.remove();
+
+      const fields = initial.fields && typeof initial.fields === 'object' ? initial.fields : {};
+      const missingFields = Array.isArray(initial.missingFields) ? initial.missingFields : [];
+      const docTitle = typeof initial.title === 'string' && initial.title ? initial.title : 'school-record.docx';
+
+      const overlay = document.createElement('div');
+      overlay.id = 'sorane-school-record-delivery-modal';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:2147483000;background:rgba(15,23,42,.52);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+      const dialog = document.createElement('div');
+      dialog.style.cssText = 'width:min(580px,100%);max-height:90vh;overflow:auto;background:#fff;color:#0f172a;border-radius:12px;padding:20px;box-shadow:0 24px 64px rgba(0,0,0,.32);font-family:system-ui,sans-serif;';
+      dialog.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+          <strong style="font-size:15px;">指導要録の確認と暗号化送信</strong>
+          <button type="button" data-close style="border:0;background:transparent;font-size:18px;cursor:pointer;">✕</button>
+        </div>
+        <div data-doc-title style="font-size:12px;color:#475569;margin-bottom:10px;"></div>
+        <div data-readiness style="padding:8px 10px;border-radius:8px;font-size:12px;margin-bottom:10px;"></div>
+        <div data-fields style="display:grid;gap:6px;padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;margin-bottom:12px;"></div>
+        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">送信先（学校・教育委員会の DID / 法人番号 / アカウント）</label>
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <input data-recipient type="text" placeholder="corp:jp:... / did:jwk:... / github:..." style="flex:1;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;" />
+          <button type="button" data-resolve style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">宛先確認</button>
+        </div>
+        <div data-recipient-status style="font-size:12px;color:#475569;min-height:18px;margin-bottom:12px;"></div>
+        <div style="display:flex;gap:8px;justify-content:flex-end;margin-bottom:14px;">
+          <button type="button" data-send style="padding:8px 16px;border:0;border-radius:6px;background:#0f766e;color:#fff;font-weight:600;cursor:pointer;">確定して送信</button>
+        </div>
+        <div data-send-result style="display:none;padding:10px;border-radius:8px;background:#f0fdf4;border:1px solid #bbf7d0;font-size:12px;margin-bottom:12px;"></div>
+        <div style="border-top:1px solid #e2e8f0;padding-top:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <strong style="font-size:13px;">スレッド・差し戻し確認</strong>
+            <button type="button" data-refresh-threads style="padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;font-size:12px;cursor:pointer;">一覧更新</button>
+          </div>
+          <div data-threads-box style="font-size:12px;color:#475569;">送信済みのスレッドや差し戻しカードがここに表示されます。</div>
+        </div>
+      `;
+
+      overlay.appendChild(dialog);
+      document.body.appendChild(overlay);
+
+      const close = () => overlay.remove();
+      dialog.querySelector('[data-close]').addEventListener('click', close);
+      overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) close();
+      });
+
+      dialog.querySelector('[data-doc-title]').textContent = `対象文書: ${docTitle}`;
+      const readinessEl = dialog.querySelector('[data-readiness]');
+      if (missingFields.length > 0) {
+        readinessEl.style.background = '#fffbeb';
+        readinessEl.style.border = '1px solid #fde68a';
+        readinessEl.style.color = '#92400e';
+        readinessEl.textContent = `未入力の項目があります (${missingFields.join(', ')})。このまま送信する場合は内容をご確認ください。`;
+      } else {
+        readinessEl.style.background = '#f0fdf4';
+        readinessEl.style.border = '1px solid #bbf7d0';
+        readinessEl.style.color = '#166534';
+        readinessEl.textContent = '必須項目が入力済みです。送信先を確認して「確定して送信」を押してください。';
+      }
+
+      const fieldsEl = dialog.querySelector('[data-fields]');
+      const rows = [
+        ['児童の氏名', fields.name],
+        ['生年月日', fields.birthDate],
+        ['進学先', fields.nextSchool],
+      ];
+      for (const [label, val] of rows) {
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:space-between;gap:12px;';
+        const k = document.createElement('span');
+        k.style.fontWeight = '600';
+        k.textContent = label;
+        const v = document.createElement('span');
+        v.textContent = typeof val === 'string' && val.trim() ? val.trim() : '（空欄）';
+        row.append(k, v);
+        fieldsEl.appendChild(row);
+      }
+
+      const recipientInput = dialog.querySelector('[data-recipient]');
+      const recipientStatus = dialog.querySelector('[data-recipient-status]');
+      const sendBtn = dialog.querySelector('[data-send]');
+      const sendResult = dialog.querySelector('[data-send-result]');
+      const threadsBox = dialog.querySelector('[data-threads-box]');
+
+      if (typeof initial.recipient === 'string') {
+        recipientInput.value = initial.recipient;
+      }
+
+      dialog.querySelector('[data-resolve]').addEventListener('click', async () => {
+        const q = recipientInput.value.trim();
+        if (!q) return;
+        recipientStatus.textContent = '宛先を解決中…';
+        try {
+          const resolved = await this.resolveRecipient(q);
+          const badge = resolved.trustLevel ? formatTrustBadgeLabel(resolved.trustLevel) : '解決済';
+          recipientStatus.textContent = `[${badge}] ${resolved.verifiedName ?? ''} (${resolved.manifest.subject_did})`;
+        } catch (err) {
+          recipientStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      });
+
+      const refreshThreads = async () => {
+        threadsBox.textContent = '読み込み中…';
+        try {
+          const threads = await this.listSchoolRecordThreads();
+          if (!threads || threads.length === 0) {
+            threadsBox.textContent = '表示できるスレッドはありません。';
+            return;
+          }
+          threadsBox.textContent = '';
+          for (const t of threads) {
+            const item = document.createElement('div');
+            item.style.cssText = 'padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;margin-top:6px;display:flex;justify-content:space-between;align-items:center;';
+            const meta = document.createElement('span');
+            meta.textContent = `${t.thread_id} (${t.status})`;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.textContent = '詳細';
+            btn.style.cssText = 'padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;font-size:11px;';
+            btn.addEventListener('click', async () => {
+              const detail = await this.fetchSchoolRecordThread({ threadId: t.thread_id });
+              const clarCards = detail.cards.filter((c) => c.kind === 'clarification_request');
+              meta.textContent = `${t.thread_id} (${t.status}) — メッセージ ${detail.cards.length}件` + (clarCards.length ? ` / 差し戻し ${clarCards.length}件` : '');
+            });
+            item.append(meta, btn);
+            threadsBox.appendChild(item);
+          }
+        } catch (err) {
+          threadsBox.textContent = `スレッド取得エラー: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      };
+
+      dialog.querySelector('[data-refresh-threads]').addEventListener('click', refreshThreads);
+
+      sendBtn.addEventListener('click', async () => {
+        const target = recipientInput.value.trim();
+        if (!target) {
+          recipientStatus.textContent = '送信先を入力してください。';
+          return;
+        }
+        sendBtn.disabled = true;
+        sendResult.style.display = 'block';
+        sendResult.style.background = '#f8fafc';
+        sendResult.style.borderColor = '#e2e8f0';
+        sendResult.textContent = '暗号化スレッドを作成して送信中…';
+        try {
+          const res = await this.sendSchoolRecordSubmission({
+            recipientDidOrSubject: target,
+            title: docTitle,
+            fields,
+          });
+          sendResult.style.background = '#f0fdf4';
+          sendResult.style.borderColor = '#bbf7d0';
+          sendResult.textContent = `送信完了: thread_id=${res.threadId} (状態: ${res.thread.status})`;
+          void refreshThreads();
+        } catch (err) {
+          sendResult.style.background = '#fef2f2';
+          sendResult.style.borderColor = '#fecaca';
+          sendResult.textContent = `送信エラー: ${err instanceof Error ? err.message : String(err)}`;
+        } finally {
+          sendBtn.disabled = false;
+        }
+      });
+    },
   };
 }
 
@@ -394,10 +724,16 @@ if (typeof window !== 'undefined') {
     const detail = (event && typeof event === 'object' && 'detail' in event) ? event.detail : {};
     bridge.openReconcileDeliveryModal(detail ?? {});
   });
+  window.addEventListener('sorane:school-record-delivery', (event) => {
+    const detail = (event && typeof event === 'object' && 'detail' in event) ? event.detail : {};
+    bridge.openSchoolRecordDeliveryModal(detail ?? {});
+  });
   window.addEventListener('sorane:start-action', (event) => {
     const action = (event && typeof event === 'object' && 'detail' in event) ? event.detail?.action : '';
     if (action === 'delivery-resolve') {
       bridge.openReconcileDeliveryModal({});
+    } else if (action === 'school-record-delivery') {
+      bridge.openSchoolRecordDeliveryModal({});
     }
   });
 }
