@@ -500,7 +500,9 @@ pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32,
     if cancel.load(Ordering::SeqCst) {
         return Err(DownloadError::Cancelled);
     }
-    let mut response = mobile_response(url, max_seconds).map_err(DownloadError::Failed)?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(max_seconds));
+    // A stalled connection must return control even during a long font transfer.
+    let mut response = mobile_response(url, max_seconds.min(30)).map_err(DownloadError::Failed)?;
     let failed = |err: std::io::Error| DownloadError::Failed(err.to_string());
     let mut file = std::fs::File::create(part).map_err(failed)?;
     let mut buffer = [0; 32 * 1024];
@@ -509,7 +511,14 @@ pub(crate) fn fetch_to_file(url: &str, part: &std::path::Path, max_seconds: u32,
         if cancel.load(Ordering::SeqCst) {
             return Err(DownloadError::Cancelled);
         }
-        let len = response.read(&mut buffer).map_err(failed)?;
+        if std::time::Instant::now() >= deadline {
+            return Err(DownloadError::Failed(format!("{url}: download timed out")));
+        }
+        let read = response.read(&mut buffer);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DownloadError::Cancelled);
+        }
+        let len = read.map_err(failed)?;
         if len == 0 {
             return Ok(());
         }
