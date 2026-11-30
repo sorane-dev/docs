@@ -144,6 +144,34 @@ async function signTestJwt(claims, privateJwk, kid = 'k1') {
   return `${h}.${p}.${base64UrlEncode(sig)}`;
 }
 
+const RELAY_BASE = 'https://relay.example/api/delivery/v1';
+
+/** Presents `sdJwt` as `holder` with a key-binding JWT over a challenge the relay issued. */
+async function presentWithKb(sdJwt, holder, store, options, nowSec) {
+  const { presentSdJwtWithKeyBinding } = await import('../../www/spot/alias-vault.js');
+  return presentSdJwtWithKeyBinding({
+    sdJwt,
+    holderDid: holder.did,
+    holderPrivateJwk: holder.privateJwk,
+    relayBaseUrl: RELAY_BASE,
+    fetchImpl: (url, init) => dispatchDeliveryRelay(new Request(url, init), store, options),
+    nowSec,
+  });
+}
+
+/** POSTs an `aliases/bind` with a vc_attested SD-JWT; returns the response. */
+async function bindVc(store, options, body) {
+  return dispatchDeliveryRelay(
+    new Request(`${RELAY_BASE}/aliases/bind`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trust_level: 'vc_attested', ...body }),
+    }),
+    store,
+    options,
+  );
+}
+
 test('Relay API /api/delivery/v1/aliases/* enforces trust levels, blind alias auth, and owner delete', async () => {
   const store = createMemoryDeliveryRelayStore();
   const alice = await generateSigningKeyPair();
@@ -535,7 +563,546 @@ test('AliasVaultStore TOFU cache resolves offline after initial Relay/reconcile 
   assert.equal(cached.verifiedName, 'デジタル庁');
 });
 
+test('Production VC verifier validates SD-JWT signatures, _sd disclosures, kb-jwt sd_hash, and holder-binding', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const alice = await generateSigningKeyPair();
+  const aliceEnc = await generateEncryptionKeyPair('#enc-1');
+  const thief = await generateSigningKeyPair();
+  const thiefEnc = await generateEncryptionKeyPair('#enc-1');
+  const trustedIssuer = await generateSigningKeyPair();
+  const untrustedIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
 
+  const aliceManifest = await createSignedManifest({
+    rootPrivateJwk: alice.privateJwk,
+    rootPublicJwk: alice.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  const thiefManifest = await createSignedManifest({
+    rootPrivateJwk: thief.privateJwk,
+    rootPublicJwk: thief.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: thiefEnc.id, publicKeyJwk: thiefEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+
+  const dCorp = await makeSdDisclosure('s1', 'corporate_number', '8000012010038');
+  const dName = await makeSdDisclosure('s2', 'legal_name', 'デジタル庁');
+
+  const issuerJwt = await signTestJwt(
+    {
+      iss: 'https://issuer.digital.go.jp',
+      vct: 'urn:jp:corp:registry',
+      cnf: { jwk: alice.publicJwk },
+      _sd_alg: 'sha-256',
+      _sd: [dCorp.digest, dName.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    trustedIssuer.privateJwk,
+    'gov-k1',
+  );
+
+  const presentedWithoutKb = `${issuerJwt}~${dCorp.raw}~${dName.raw}~`;
+  const sdHash = base64UrlEncode(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(presentedWithoutKb))),
+  );
+  const options = {
+    nowMs: () => nowSec * 1000,
+    trustedIssuerJwks: {
+      'https://issuer.digital.go.jp': [{ ...trustedIssuer.publicJwk, kid: 'gov-k1', alg: 'ES256' }],
+    },
+  };
+  const validSdJwtWithKb = await presentWithKb(presentedWithoutKb, alice, store, options, nowSec);
+  assert.ok(sdHash.length > 0);
+
+  // 1. Valid SD-JWT + kb-jwt binds corp:jp:8000012010038 as vc_attested
+  const okRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.binding.trust_level, 'vc_attested');
+  assert.equal(okJson.binding.display_name, 'デジタル庁');
+
+  // 2. Rejects when no trustedIssuerJwks is configured
+  const unconfiguredRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    { nowMs: () => nowSec * 1000 },
+  );
+  assert.equal(unconfiguredRes.status, 401);
+
+  // 3. Rejects stolen VC (holder-binding mismatch against thief's manifest)
+  const stolenRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: thiefManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(stolenRes.status, 401);
+
+  // 4. Rejects corporate number mismatch
+  const mismatchRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:7000012050002',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: validSdJwtWithKb },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(mismatchRes.status, 401);
+
+  // 5. Rejects untrusted issuer signature
+  const forgedJwt = await signTestJwt(
+    {
+      iss: 'https://issuer.digital.go.jp',
+      cnf: { jwk: alice.publicJwk },
+      _sd: [dCorp.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    untrustedIssuer.privateJwk,
+    'gov-k1',
+  );
+  const forgedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'corp:jp:8000012010038',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: `${forgedJwt}~${dCorp.raw}~` },
+        manifest: aliceManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(forgedRes.status, 401);
+});
+
+import {
+  deriveBlindAliasFromCitizenVcClaims,
+  stripSdJwtDisclosures,
+} from '../../www/spot/alias-vault.js';
+
+test('My Number Card and ePassport SD-JWT VCs bind blind person and passport aliases without leaking PII', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const holder = await generateSigningKeyPair();
+  const holderEnc = await generateEncryptionKeyPair('#enc-1');
+  const jpkiIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const holderManifest = await createSignedManifest({
+    rootPrivateJwk: holder.privateJwk,
+    rootPublicJwk: holder.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+
+  // My Number Card SD-JWT (urn:jp:go:digital:mynumber-card:v1)
+  const dName = await makeSdDisclosure('m1', 'name', '髙橋　太郎');
+  const dAddr = await makeSdDisclosure('m2', 'address', '東京都千代田区霞が関一丁目２番３号');
+  const dBirth = await makeSdDisclosure('m3', 'birth_date', '昭和60年5月3日');
+  const dGender = await makeSdDisclosure('m4', 'gender', '男');
+  const dProof = await makeSdDisclosure('m5', 'holder_binding_proof', { purpose: 'jpki-holder-passkey-binding' });
+
+  // person:blind:* is derived from Basic 4 Info claims and the tenant's pepper; the relay cannot
+  // recompute it, so the credential (issued with the tenant's pepper) must name it as alias_key.
+  const blind = await deriveBlindAliasFromCitizenVcClaims(
+    {
+      name: '髙橋　太郎',
+      address: '東京都千代田区霞が関一丁目２番３号',
+      birth_date: '昭和60年5月3日',
+      gender: '男',
+    },
+    'city-shelter-secret-pepper-256bit',
+  );
+  const mynaPayload = {
+    iss: 'https://jpki-bridge.sorane.dev',
+    vct: 'urn:jp:go:digital:mynumber-card:v1',
+    cnf: { jwk: holder.publicJwk },
+    _sd_alg: 'sha-256',
+    _sd: [dName.digest, dAddr.digest, dBirth.digest, dGender.digest, dProof.digest],
+    iat: nowSec - 10,
+    exp: nowSec + 600,
+  };
+  const mynaIssuerJwt = await signTestJwt({ ...mynaPayload, alias_key: blind.aliasKey }, jpkiIssuer.privateJwk, 'jpki-1');
+  const fullMynaSdJwt = `${mynaIssuerJwt}~${dName.raw}~${dAddr.raw}~${dBirth.raw}~${dGender.raw}~${dProof.raw}~`;
+  const unboundMynaJwt = await signTestJwt(mynaPayload, jpkiIssuer.privateJwk, 'jpki-1');
+  const strippedMynaSdJwt = stripSdJwtDisclosures(fullMynaSdJwt);
+  assert.ok(!strippedMynaSdJwt.includes(dName.raw));
+  assert.ok(!strippedMynaSdJwt.includes(dAddr.raw));
+  assert.ok(strippedMynaSdJwt.includes(dProof.raw));
+
+  const options = {
+    nowMs: () => nowSec * 1000,
+    tenantAuthTokens: { 'shelter-1': 'shelter-token-1' },
+    trustedIssuerJwks: {
+      'https://jpki-bridge.sorane.dev': [{ ...jpkiIssuer.publicJwk, kid: 'jpki-1', alg: 'ES256' }],
+    },
+  };
+
+  // A credential that does not name the blind alias vouches for no blind alias.
+  const unboundRes = await bindVc(store, options, {
+    alias_key: blind.aliasKey,
+    tenant_id: 'shelter-1',
+    attestation: {
+      format: 'sd-jwt',
+      credential: await presentWithKb(stripSdJwtDisclosures(`${unboundMynaJwt}~${dProof.raw}~`), holder, store, options, nowSec),
+    },
+    manifest: holderManifest,
+  });
+  assert.equal(unboundRes.status, 401);
+  assert.match((await unboundRes.json()).detail, /alias_key/);
+
+  const bindBlindRes = await bindVc(store, options, {
+    alias_key: blind.aliasKey,
+    tenant_id: 'shelter-1',
+    display_name: '避難所登録者',
+    attestation: { format: 'sd-jwt', credential: await presentWithKb(strippedMynaSdJwt, holder, store, options, nowSec) },
+    manifest: holderManifest,
+  });
+  assert.equal(bindBlindRes.status, 200);
+  const bindBlindJson = await bindBlindRes.json();
+  assert.equal(bindBlindJson.binding.trust_level, 'vc_attested');
+
+  // ePassport SD-JWT (urn:icao:9303:epassport:v1) with surname + given_names
+  const pSurname = await makeSdDisclosure('p1', 'surname', 'KUSUNOKI');
+  const pGiven = await makeSdDisclosure('p2', 'given_names', 'MASANORI');
+  const passportJwt = await signTestJwt(
+    {
+      iss: 'https://jpki-bridge.sorane.dev',
+      vct: 'urn:icao:9303:epassport:v1',
+      cnf: { jwk: holder.publicJwk },
+      _sd_alg: 'sha-256',
+      _sd: [pSurname.digest, pGiven.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    jpkiIssuer.privateJwk,
+    'jpki-1',
+  );
+  const passportRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'local:passport-holder',
+        trust_level: 'vc_attested',
+        attestation: {
+          format: 'sd-jwt',
+          credential: await presentWithKb(`${passportJwt}~${pSurname.raw}~${pGiven.raw}~`, holder, store, options, nowSec),
+        },
+        manifest: holderManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(passportRes.status, 200);
+  assert.equal((await passportRes.json()).binding.display_name, 'KUSUNOKI MASANORI');
+});
+
+test('DeliveryBridge.bindCitizenVcAlias binds My Number Card SD-JWT with stripped PII disclosures', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const holder = await generateSigningKeyPair();
+  const holderEnc = await generateEncryptionKeyPair('#enc-1');
+  const jpkiIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const holderManifest = await createSignedManifest({
+    rootPrivateJwk: holder.privateJwk,
+    rootPublicJwk: holder.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+  const dName = await makeSdDisclosure('n1', 'name', '佐藤花子');
+  const dAddr = await makeSdDisclosure('n2', 'address', '東京都港区芝公園4-2-8');
+  const dBirth = await makeSdDisclosure('n3', 'birth_date', '1990-01-02');
+  const dGender = await makeSdDisclosure('n4', 'gender', '2');
+  const dProof = await makeSdDisclosure('n5', 'holder_binding_proof', { purpose: 'jpki-holder-passkey-binding' });
+
+  // Issued by the tenant's bridge, which knows the pepper and names the blind alias.
+  const blind = await deriveBlindAliasFromCitizenVcClaims(
+    { name: '佐藤花子', address: '東京都港区芝公園4-2-8', birth_date: '1990-01-02', gender: '2' },
+    'minato-ku-pepper-256bit-secret',
+  );
+  const jwt = await signTestJwt(
+    {
+      iss: 'https://jpki-bridge.sorane.dev',
+      vct: 'urn:jp:go:digital:mynumber-card:v1',
+      cnf: { jwk: holder.publicJwk },
+      _sd: [dName.digest, dAddr.digest, dBirth.digest, dGender.digest, dProof.digest],
+      alias_key: blind.aliasKey,
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    jpkiIssuer.privateJwk,
+    'jpki-1',
+  );
+  const fullVc = `${jwt}~${dName.raw}~${dAddr.raw}~${dBirth.raw}~${dGender.raw}~${dProof.raw}~`;
+
+  const relayOptions = {
+    nowMs: () => nowSec * 1000,
+    tenantAuthTokens: { 'minato-ku': 'minato-read-secret' },
+    trustedIssuerJwks: {
+      'https://jpki-bridge.sorane.dev': [{ ...jpkiIssuer.publicJwk, kid: 'jpki-1', alg: 'ES256' }],
+    },
+  };
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl: (url, init) => dispatchDeliveryRelay(new Request(url, init), store, relayOptions),
+  });
+
+  await assert.rejects(
+    bridge.bindCitizenVcAlias({ credentialText: fullVc, manifest: holderManifest, tenantId: 'minato-ku', tenantPepper: 'minato-ku-pepper-256bit-secret' }),
+    /holderPrivateJwk/,
+  );
+  const bound = await bridge.bindCitizenVcAlias({
+    credentialText: fullVc,
+    manifest: holderManifest,
+    holderPrivateJwk: holder.privateJwk,
+    tenantId: 'minato-ku',
+    tenantPepper: 'minato-ku-pepper-256bit-secret',
+    displayName: '港区避難者',
+  });
+  assert.equal(bound.ok, true);
+  assert.equal(bound.binding.trust_level, 'vc_attested');
+  assert.equal(bound.binding.alias_key, blind.aliasKey);
+
+  const resolved = await bridge.resolveRecipient(bound.binding.alias_key, [], {
+    tenantReadToken: 'minato-read-secret',
+  });
+  assert.equal(resolved.manifest.subject_did, holder.did);
+  assert.equal(resolved.trustLevel, 'vc_attested');
+});
+
+import { createMemoryBlobStore } from '../../worker/delivery-relay.js';
+
+test('DeliveryBridge.sendVaultDocument and receiveToVault round-trip encrypted blob_ref attachments', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  const sender = await generateSigningKeyPair();
+  const recip = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#enc-1');
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const recipManifest = await createSignedManifest({
+    rootPrivateJwk: recip.privateJwk,
+    rootPublicJwk: recip.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  const recipBucket = await keyHashFromDid(recip.did);
+  await store.putManifest(recipBucket, recipManifest);
+
+  const relayFetch = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, {
+    nowMs: () => nowSec * 1000,
+    blobStore,
+  });
+
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl: relayFetch,
+  });
+
+  const attachmentBytes = new TextEncoder().encode('PDF-OR-JTD-BINARY-PAYLOAD-123456');
+  const md = `---\nrecipient_did: "${recip.did}"\n---\n添付付き文書`;
+  const sendRes = await bridge.sendVaultDocument({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientDidOrSubject: recip.did,
+    docId: 'attach-doc-1',
+    markdownText: md,
+    attachment: {
+      filename: 'evidence.pdf',
+      mimeType: 'application/pdf',
+      bytes: attachmentBytes,
+    },
+  });
+  assert.equal(sendRes.succeeded.length, 1);
+  assert.ok(sendRes.blobRef?.blob_id);
+
+  const recvRes = await bridge.receiveToVault({
+    relays: recipManifest.relays,
+    rootPrivateJwk: recip.privateJwk,
+    rootPublicJwk: recip.publicJwk,
+    encPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recip.did,
+  });
+  assert.equal(recvRes.received.length, 1);
+  assert.equal(recvRes.received[0].attachment?.filename, 'evidence.pdf');
+  assert.equal(recvRes.received[0].attachment?.mimeType, 'application/pdf');
+  assert.deepEqual(recvRes.received[0].attachment?.bytes, attachmentBytes);
+});
+
+
+
+
+
+
+
+test('vc_attested binding requires a fresh, single-use SD-JWT key binding, an expiry, and does not take another DID\'s alias', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const issuer = await generateSigningKeyPair();
+  const options = {
+    nowMs: () => nowSec * 1000,
+    trustedIssuerJwks: { 'https://issuer.example': [{ ...issuer.publicJwk, kid: 'i1', alg: 'ES256' }] },
+  };
+  const party = async () => {
+    const keys = await generateSigningKeyPair();
+    const enc = await generateEncryptionKeyPair('#enc-1');
+    const manifest = await createSignedManifest({
+      rootPrivateJwk: keys.privateJwk,
+      rootPublicJwk: keys.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+      relays: [{ priority: 1, url: RELAY_BASE, provider: 'cloudflare' }],
+    });
+    return { ...keys, manifest };
+  };
+  const alice = await party();
+  const bob = await party();
+  const corp = 'corp:jp:8000012010038';
+  const issue = (holder, extra = {}) => signTestJwt(
+    { iss: 'https://issuer.example', cnf: { jwk: holder.publicJwk }, corporate_number: '8000012010038', iat: nowSec - 10, exp: nowSec + 600, ...extra },
+    issuer.privateJwk,
+    'i1',
+  );
+  const aliceVc = `${await issue(alice)}~`;
+  const bind = (holder, credential, aliasKey = corp) => bindVc(store, options, {
+    alias_key: aliasKey,
+    attestation: { format: 'sd-jwt', credential },
+    manifest: holder.manifest,
+  });
+  const detail = async (res) => (await res.json()).detail ?? '';
+
+  // No key-binding JWT: a copied credential alone does not bind.
+  let res = await bind(alice, aliceVc);
+  assert.equal(res.status, 401);
+  assert.match(await detail(res), /key-binding JWT is required/);
+
+  // A key binding signed by the holder but with the wrong typ, audience, a stale iat, or a nonce
+  // this relay never issued.
+  const challenge = async () => (await (await dispatchDeliveryRelay(
+    new Request(`${RELAY_BASE}/challenge?recipient_bucket=${await keyHashFromDid(alice.did)}`), store, options,
+  )).json()).nonce;
+  const kb = async (claims, typ = 'kb+jwt') => {
+    const sdHash = base64UrlEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(aliceVc))));
+    const header = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'ES256', typ })));
+    const payload = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ sd_hash: sdHash, ...claims })));
+    const key = await crypto.subtle.importKey('jwk', alice.privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(`${header}.${payload}`)));
+    return `${aliceVc}${header}.${payload}.${base64UrlEncode(sig)}`;
+  };
+  const good = { aud: 'https://relay.example', iat: nowSec };
+  res = await bind(alice, await kb({ ...good, nonce: await challenge() }, 'JWT'));
+  assert.match(await detail(res), /typ kb\+jwt/);
+  res = await bind(alice, await kb({ ...good, aud: 'https://evil.example', nonce: await challenge() }));
+  assert.match(await detail(res), /aud mismatch/);
+  res = await bind(alice, await kb({ ...good, iat: nowSec - 3600, nonce: await challenge() }));
+  assert.match(await detail(res), /iat/);
+  res = await bind(alice, await kb({ aud: good.aud, nonce: await challenge() }));
+  assert.match(await detail(res), /iat/);
+  res = await bind(alice, await kb({ ...good, nonce: 'n-never-issued' }));
+  assert.equal(res.status, 401);
+  assert.match(await detail(res), /invalid_or_expired_nonce/);
+
+  // A proper presentation binds once; replaying it does not.
+  const presented = await presentWithKb(aliceVc, alice, store, options, nowSec);
+  res = await bind(alice, presented);
+  assert.equal(res.status, 200);
+  res = await bind(alice, presented);
+  assert.equal(res.status, 401);
+  assert.match(await detail(res), /invalid_or_expired_nonce/);
+
+  // A credential without an expiry is refused.
+  const noExp = await signTestJwt(
+    { iss: 'https://issuer.example', cnf: { jwk: alice.publicJwk }, corporate_number: '8000012010038', iat: nowSec - 10 },
+    issuer.privateJwk,
+    'i1',
+  );
+  res = await bind(alice, await presentWithKb(`${noExp}~`, alice, store, options, nowSec));
+  assert.equal(res.status, 401);
+  assert.match(await detail(res), /no expiry/);
+
+  // Bob's own valid credential for the same corporate number does not take Alice's binding.
+  res = await bind(bob, await presentWithKb(`${await issue(bob)}~`, bob, store, options, nowSec));
+  assert.equal(res.status, 409);
+  assert.equal((await res.json()).error, 'alias_already_bound');
+  const held = await store.getAliasBinding(corp);
+  assert.equal(held.did, alice.did);
+
+  // Alice may refresh her own binding.
+  res = await bind(alice, await presentWithKb(aliceVc, alice, store, options, nowSec));
+  assert.equal(res.status, 200);
+});
 
 test('Relay API /api/delivery/v1/aliases/bind does not let a caller vouch for itself or take another DID\'s alias', async () => {
   const store = createMemoryDeliveryRelayStore();
@@ -578,15 +1145,16 @@ test('Relay API /api/delivery/v1/aliases/bind does not let a caller vouch for it
     options,
   );
 
-  // 1. Without a configured verifier, an unchecked credential is not 'vc_attested'.
+  // 1. Without a trusted issuer configured, an unchecked credential is not 'vc_attested'
+  //    (the built-in verifier finds no key for it).
   const vcRes = await bind({
     alias_key: 'github:masanork',
     trust_level: 'vc_attested',
     attestation: { format: 'sd-jwt', credential: 'anything' },
     manifest: attackerManifest,
   });
-  assert.equal(vcRes.status, 501);
-  assert.equal((await vcRes.json()).error, 'vc_verifier_not_configured');
+  assert.equal(vcRes.status, 401);
+  assert.equal((await vcRes.json()).error, 'vc_verification_failed');
   assert.equal(await store.getAliasBinding('github:masanork'), null);
 
   // 2. The JWKS location and issuers sent by the caller are not trusted.

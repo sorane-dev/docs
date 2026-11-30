@@ -9,6 +9,7 @@ import {
 } from './spot-relay';
 import {
   dispatchDeliveryRelay,
+  parseTrustedIssuerJwksEnv,
   type AccountBindingRecord,
   type AliasBindingRecord,
   type DeliveryBlobStore,
@@ -22,6 +23,7 @@ interface SpotEntryEnv extends SpotRelayEnv {
   ASSETS: Fetcher;
   SPOT_RELAY_DO: DurableObjectNamespace<SpotTenantRelay>;
   DELIVERY_BLOBS?: R2Bucket;
+  VC_TRUSTED_ISSUER_JWKS?: string;
 }
 
 export class SpotTenantRelay extends DurableObject {
@@ -295,7 +297,7 @@ export class SpotTenantRelay extends DurableObject {
   }
 }
 
-function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
+export function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
   return {
     async putBatch(tenantId, items, now) {
       const stub = namespace.get(namespace.idFromName(tenantId));
@@ -312,7 +314,7 @@ function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>):
   };
 }
 
-function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
+export function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenantRelay>): DeliveryRelayStore {
   const bucketStub = (keyHash: string) => namespace.get(namespace.idFromName(`delivery:${keyHash}`));
   const accountStub = (subject: string) => namespace.get(namespace.idFromName(`account:${subject}`));
   const aliasStub = (aliasKey: string) => namespace.get(namespace.idFromName(`alias:${aliasKey}`));
@@ -356,7 +358,7 @@ function createDurableDeliveryStore(namespace: DurableObjectNamespace<SpotTenant
   };
 }
 
-function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
   return {
     async put(blobId, bytes) {
       const existing = await bucket.head(blobId);
@@ -384,7 +386,8 @@ export default {
 
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
     const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
-    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore });
+    const trustedIssuerJwks = parseTrustedIssuerJwksEnv(env.VC_TRUSTED_ISSUER_JWKS);
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore, trustedIssuerJwks });
     if (deliveryResponse) return deliveryResponse;
 
     return env.ASSETS.fetch(request);

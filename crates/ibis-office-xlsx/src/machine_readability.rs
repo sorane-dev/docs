@@ -455,4 +455,214 @@ mod tests {
     fn an_empty_sheet_has_no_finding() {
         assert!(check_sheet(&Sheet::default(), 0).is_empty());
     }
+
+    #[test]
+    fn auto_fix_plans_unmerge_trim_numeric_and_formula_freeze() {
+        let mut s = clean();
+        s.merges.push(ibis_doc_model::CellRange {
+            first_row: 1,
+            first_column: 0,
+            last_row: 2,
+            last_column: 0,
+        });
+        s.cells = vec![
+            text(0, 0, "地域"),
+            text(0, 1, "人口"),
+            text(1, 0, "　札幌市　"),
+            text(1, 1, "1,234"),
+            SheetCell {
+                row: 2,
+                column: 1,
+                kind: CellKind::Number,
+                value: CellValue::Number(567.0),
+                text: "567".to_string(),
+                formula: Some(ibis_calc::formula::parse("500+67").unwrap()),
+                phonetic: None,
+                runs: None,
+                style: 0,
+            },
+        ]
+        .into();
+
+        let (edits, summary) = plan_sheet_auto_fix(ibis_doc_model::SlideId(1), &s);
+        assert_eq!(summary.unmerged, 1);
+        assert_eq!(summary.trimmed, 1);
+        assert_eq!(summary.numbers_fixed, 1);
+        assert_eq!(summary.formulas_frozen, 1);
+        assert!(!edits.is_empty());
+    }
 }
+
+/// Summary of automatic machine-readability fixes planned for a workbook.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutoFixSummary {
+    pub unmerged: usize,
+    pub trimmed: usize,
+    pub numbers_fixed: usize,
+    pub formulas_frozen: usize,
+}
+
+impl AutoFixSummary {
+    pub fn total(self) -> usize {
+        self.unmerged + self.trimmed + self.numbers_fixed + self.formulas_frozen
+    }
+}
+
+/// Plan undoable [`ibis_doc_model::Command`]s to automatically fix safe Harunobu issues across the workbook.
+pub fn plan_auto_fix(p: &ibis_doc_model::Presentation) -> (Vec<ibis_doc_model::Command>, AutoFixSummary) {
+    let mut commands = Vec::new();
+    let mut total = AutoFixSummary::default();
+    for slide in &p.slides {
+        let Some(sheet) = ibis_doc_model::sheet_calc::sheet_of_slide(slide) else {
+            continue;
+        };
+        let (sheet_cmds, summary) = plan_sheet_auto_fix(slide.id, sheet);
+        commands.extend(sheet_cmds);
+        total.unmerged += summary.unmerged;
+        total.trimmed += summary.trimmed;
+        total.numbers_fixed += summary.numbers_fixed;
+        total.formulas_frozen += summary.formulas_frozen;
+    }
+    (commands, total)
+}
+
+fn plan_sheet_auto_fix(
+    sheet_id: ibis_doc_model::SlideId,
+    sheet: &Sheet,
+) -> (Vec<ibis_doc_model::Command>, AutoFixSummary) {
+    use ibis_doc_model::{Command, SheetCommand, sheet_command::{CellEdit, CellInput}};
+    use std::collections::BTreeMap;
+
+    let mut summary = AutoFixSummary::default();
+    let mut commands = Vec::new();
+    let mut cell_edits: BTreeMap<(u32, u32), CellInput> = BTreeMap::new();
+
+    // 1. L1-12: Unmerge cells and fill covered cells with the top-left cell's value.
+    for merge in &sheet.merges {
+        if merge.first_row == merge.last_row && merge.first_column == merge.last_column {
+            continue;
+        }
+        commands.push(Command::Sheet(SheetCommand::Unmerge {
+            sheet: sheet_id,
+            range: *merge,
+        }));
+        summary.unmerged += 1;
+
+        let span = (merge.last_row - merge.first_row + 1) as usize
+            * (merge.last_column - merge.first_column + 1) as usize;
+        if span <= 10_000 {
+            if let Some(top_left) = sheet
+                .cells
+                .iter()
+                .find(|c| c.row == merge.first_row && c.column == merge.first_column)
+                .filter(|c| !matches!(c.value, CellValue::Empty))
+            {
+                let fill_val = normalize_cell_value(&top_left.value);
+                for r in merge.first_row..=merge.last_row {
+                    for c in merge.first_column..=merge.last_column {
+                        if r == merge.first_row && c == merge.first_column {
+                            continue;
+                        }
+                        cell_edits.insert((r, c), CellInput::Value(fill_val.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. L1-06 (padded text), L2-01 (pure numeric text), L2-06 (freeze formulas).
+    for cell in sheet.cells.iter() {
+        if cell.formula.is_some() {
+            if !matches!(cell.value, CellValue::Empty | CellValue::Error(_)) {
+                cell_edits.insert(
+                    (cell.row, cell.column),
+                    CellInput::Value(normalize_cell_value(&cell.value)),
+                );
+                summary.formulas_frozen += 1;
+            }
+            continue;
+        }
+        if let CellValue::Text(ref s) = cell.value {
+            if let Some(num) = parse_safe_numeric_text(s) {
+                cell_edits.insert((cell.row, cell.column), CellInput::Value(CellValue::Number(num)));
+                summary.numbers_fixed += 1;
+            } else if is_padded(s) {
+                let normalized = normalize_padded_text(s);
+                if normalized != *s {
+                    cell_edits.insert(
+                        (cell.row, cell.column),
+                        CellInput::Value(CellValue::Text(normalized)),
+                    );
+                    summary.trimmed += 1;
+                }
+            }
+        }
+    }
+
+    if !cell_edits.is_empty() {
+        let edits = cell_edits
+            .into_iter()
+            .map(|((row, column), input)| CellEdit { row, column, input })
+            .collect();
+        commands.push(Command::Sheet(SheetCommand::SetCells {
+            sheet: sheet_id,
+            edits,
+        }));
+    }
+
+    (commands, summary)
+}
+
+fn normalize_cell_value(value: &CellValue) -> CellValue {
+    match value {
+        CellValue::Text(s) => {
+            if let Some(num) = parse_safe_numeric_text(s) {
+                CellValue::Number(num)
+            } else if is_padded(s) {
+                CellValue::Text(normalize_padded_text(s))
+            } else {
+                CellValue::Text(s.clone())
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn normalize_padded_text(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Parse text that is purely a formatted number (digits, full-width digits, sign, decimal point, thousands commas),
+/// excluding leading-zero codes and values with semantic units like `%` or `円`.
+fn parse_safe_numeric_text(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let mut digits = String::new();
+    for ch in t.chars() {
+        match ch {
+            '0'..='9' | '.' | '-' | '+' => digits.push(ch),
+            '０'..='９' => {
+                digits.push(char::from_u32(ch as u32 - '０' as u32 + '0' as u32)?);
+            }
+            '．' => digits.push('.'),
+            '－' | '−' | '▲' | '△' => digits.push('-'),
+            ',' | '，' | ' ' | '\u{3000}' => {}
+            _ => return None,
+        }
+    }
+    if !digits.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let body = digits.strip_prefix(['-', '+']).unwrap_or(&digits);
+    if body.chars().any(|c| c == '-' || c == '+') || body.matches('.').count() > 1 {
+        return None;
+    }
+    let integer_part = body.split('.').next().unwrap_or("");
+    if integer_part.len() > 1 && integer_part.starts_with('0') && !body.contains('.') {
+        return None;
+    }
+    digits.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+

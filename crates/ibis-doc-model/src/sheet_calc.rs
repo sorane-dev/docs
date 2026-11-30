@@ -228,6 +228,10 @@ impl BookView<'_> {
 }
 
 impl Book for BookView<'_> {
+    fn invoice_registration_on(&self, number: u64, day: u32) -> Option<bool> {
+        self.reconciliation.as_ref()?.invoice_registration_on(number, day)
+    }
+
     fn corporate_number_is_listed(&self, number: &str) -> Option<bool> {
         self.reconciliation.as_ref()?.corporate_number_is_listed(number)
     }

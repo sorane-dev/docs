@@ -26,7 +26,14 @@ import {
   type OidcJwks,
   type OidcProviderKind,
 } from './oidc-provider.js';
+import {
+  parseTrustedIssuerJwksEnv,
+  verifyAliasVcAttestation,
+  type TrustedIssuerJwksMap,
+} from './vc-verifier.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
+
+export { parseTrustedIssuerJwksEnv };
 
 export interface DeliveryEnvelopeInput {
   envelope_id: string;
@@ -344,6 +351,9 @@ export interface DeliveryRelayOptions {
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
   oidcJwks?: OidcJwks;
+  trustedIssuerJwks?: TrustedIssuerJwksMap;
+  /** The `aud` an SD-JWT key-binding JWT must name; defaults to the request's origin. */
+  vcAudience?: string | string[];
   tenantAuthTokens?: Record<string, string>;
   blindAliasReadToken?: string;
   verifyVcAttestation?: (input: {
@@ -351,6 +361,38 @@ export interface DeliveryRelayOptions {
     did: string;
     attestation: Record<string, unknown>;
   }) => Promise<{ verifiedName?: string; orgDomain?: string; credentialDigest?: string } | null>;
+}
+
+export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && v.trim()) out[k] = v.trim();
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function deliveryRelayOptionsFromEnv(
+  env: Record<string, unknown>,
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'tenantAuthTokens' | 'blindAliasReadToken'> = {},
+): DeliveryRelayOptions {
+  const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
+  const tenantRaw = typeof env.DELIVERY_TENANT_AUTH_TOKENS === 'string' ? env.DELIVERY_TENANT_AUTH_TOKENS : undefined;
+  const blindRaw = typeof env.DELIVERY_BLIND_READ_TOKEN === 'string' && env.DELIVERY_BLIND_READ_TOKEN.trim()
+    ? env.DELIVERY_BLIND_READ_TOKEN.trim()
+    : undefined;
+  return {
+    ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
+    trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
+    tenantAuthTokens: extra.tenantAuthTokens ?? parseTenantAuthTokensEnv(tenantRaw),
+    blindAliasReadToken: extra.blindAliasReadToken ?? blindRaw,
+  };
 }
 
 export async function dispatchDeliveryRelay(
@@ -811,9 +853,35 @@ export async function dispatchDeliveryRelay(
         orgDomain = orgDomain ?? vcResult.orgDomain;
         credentialDigest = vcResult.credentialDigest ?? credentialDigest;
       } else {
-        // Without a verifier nothing about the credential has been checked, so it must not
-        // be recorded as 'vc_attested' (which would also let it take over any alias).
-        return jsonResponse({ error: 'vc_verifier_not_configured' }, 501);
+        let vcResult;
+        try {
+          vcResult = await verifyAliasVcAttestation({
+            aliasKey,
+            did: manifest.subject_did,
+            attestation: rawAttestation,
+            trustedIssuerJwks: options.trustedIssuerJwks,
+            keyBindingAudience: options.vcAudience ?? url.origin,
+            nowSec,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: 'vc_verification_failed', detail: err instanceof Error ? err.message : String(err) },
+            401,
+          );
+        }
+        // The key-binding nonce must be a challenge this relay issued to the holder's bucket
+        // (GET /challenge), used once: a recorded presentation cannot be replayed.
+        if (vcResult.keyBindingNonce && !(await store.consumeChallenge(vcResult.keyBindingNonce, keyHash, nowMs))) {
+          return jsonResponse({ error: 'vc_verification_failed', detail: 'invalid_or_expired_nonce' }, 401);
+        }
+        displayName = displayName || vcResult.verifiedName || '';
+        orgDomain = orgDomain ?? vcResult.orgDomain;
+        credentialDigest = vcResult.credentialDigest;
+      }
+      // A credential attests the holder's own alias; it does not take an alias another DID holds.
+      const heldBinding = await store.getAliasBinding(aliasKey);
+      if (heldBinding && heldBinding.did !== manifest.subject_did) {
+        return jsonResponse({ error: 'alias_already_bound' }, 409);
       }
       trustLevel = 'vc_attested';
       attestation = {

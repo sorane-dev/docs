@@ -14,6 +14,7 @@ use ibis_doc_model::{
     verify_rsa_pkcs1v15_sha256,
 };
 
+use crate::csca::CscaStore;
 use crate::jpki_card::{CardTransport, parse_ber_tlvs, select_df, transmit_auto};
 
 pub const AID_EPASSPORT: [u8; 7] = [0xA0, 0x00, 0x00, 0x02, 0x47, 0x10, 0x01];
@@ -1127,26 +1128,62 @@ pub fn parse_passport_dg1(claims: &mut PassportClaims, dg1: &[u8]) {
 
     let mrz = String::from_utf8_lossy(mrz_bytes).trim().to_string();
     claims.mrz_raw = Some(mrz.clone());
-    if mrz.len() >= 88 {
-        let line1 = &mrz[0..44];
-        let line2 = &mrz[44..88];
-        claims.document_code = Some(line1[0..2].trim_end_matches('<').to_string());
-        claims.issuing_state = Some(line1[2..5].trim_end_matches('<').to_string());
-        let names_part = &line1[5..44];
-        let mut parts = names_part.splitn(2, "<<");
-        let surname = parts.next().unwrap_or("").replace('<', " ").trim().to_string();
-        let given = parts.next().unwrap_or("").replace('<', " ").trim().to_string();
-        if !surname.is_empty() {
-            claims.surname = Some(surname);
+    // The MRZ is ASCII (A-Z, 0-9, `<`); the fields are cut by byte offsets, so other text (a character of several
+    // bytes across an offset) is not read as an MRZ. Line breaks, if any, are not part of the fields.
+    let mrz: String = mrz.chars().filter(|c| !matches!(c, '\n' | '\r')).collect();
+    if !mrz.is_ascii() {
+        return;
+    }
+    let field = |text: &str| text.trim_end_matches('<').to_string();
+    let (line1, line2, names) = match mrz.len() {
+        // TD3 (passport book): 2 lines of 44; the name is on the first line after the issuing state.
+        88 => (&mrz[0..44], &mrz[44..88], &mrz[5..44]),
+        // TD2: 2 lines of 36, the same layout as TD3 with a shorter name.
+        72 => (&mrz[0..36], &mrz[36..72], &mrz[5..36]),
+        // TD1 (card: ID-card passport, residence card): 3 lines of 30, the name on the third.
+        90 => {
+            let (line1, line2, line3) = (&mrz[0..30], &mrz[30..60], &mrz[60..90]);
+            claims.document_code = Some(field(&line1[0..2]));
+            claims.issuing_state = Some(field(&line1[2..5]));
+            // A number longer than 9 characters goes on in the optional data (a `<` in place of its check digit),
+            // up to its own check digit before the first filler.
+            let number = if &line1[14..15] == "<" && !line1[15..].starts_with('<') {
+                let rest = &line1[15..];
+                let extended = &rest[..rest.find('<').unwrap_or(rest.len())];
+                format!("{}{}", &line1[5..14], &extended[..extended.len() - 1])
+            } else {
+                field(&line1[5..14])
+            };
+            claims.document_number = Some(number);
+            claims.birth_date = Some(line2[0..6].to_string());
+            claims.gender = Some(line2[7..8].to_string());
+            claims.expiry_date = Some(line2[8..14].to_string());
+            claims.nationality = Some(field(&line2[15..18]));
+            set_mrz_names(claims, line3);
+            return;
         }
-        if !given.is_empty() {
-            claims.given_names = Some(given);
-        }
-        claims.document_number = Some(line2[0..9].trim_end_matches('<').to_string());
-        claims.nationality = Some(line2[10..13].trim_end_matches('<').to_string());
-        claims.birth_date = Some(line2[13..19].to_string());
-        claims.gender = Some(line2[20..21].to_string());
-        claims.expiry_date = Some(line2[21..27].to_string());
+        _ => return,
+    };
+    claims.document_code = Some(field(&line1[0..2]));
+    claims.issuing_state = Some(field(&line1[2..5]));
+    set_mrz_names(claims, names);
+    claims.document_number = Some(field(&line2[0..9]));
+    claims.nationality = Some(field(&line2[10..13]));
+    claims.birth_date = Some(line2[13..19].to_string());
+    claims.gender = Some(line2[20..21].to_string());
+    claims.expiry_date = Some(line2[21..27].to_string());
+}
+
+/// The surname and the given names of an MRZ name field (`SURNAME<<GIVEN<NAMES<<<`).
+fn set_mrz_names(claims: &mut PassportClaims, names: &str) {
+    let mut parts = names.splitn(2, "<<");
+    let surname = parts.next().unwrap_or("").replace('<', " ").trim().to_string();
+    let given = parts.next().unwrap_or("").replace('<', " ").trim().to_string();
+    if !surname.is_empty() {
+        claims.surname = Some(surname);
+    }
+    if !given.is_empty() {
+        claims.given_names = Some(given);
     }
 }
 
@@ -1226,6 +1263,25 @@ pub struct ParsedSod {
     pub ds_certificate: Option<Vec<u8>>,
     pub signed_attrs_set_der: Option<Vec<u8>>,
     pub signature: Option<Vec<u8>>,
+    /// The signed content (the DER `LDSSecurityObject` in `eContent`), which holds `dg_hashes`.
+    pub encap_content: Option<Vec<u8>>,
+    /// The `messageDigest` signed attribute: the hash of `encap_content` that the signature covers.
+    pub message_digest: Option<Vec<u8>>,
+}
+
+/// `id-messageDigest` (1.2.840.113549.1.9.4).
+const MESSAGE_DIGEST_OID: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x04];
+
+impl ParsedSod {
+    /// Whether the signed `messageDigest` is the SHA-256 of the signed content. The signature covers only the signed
+    /// attributes, so without this the Data Group hashes are not covered by it: a genuine signer info could be
+    /// reused with any hashes.
+    pub fn message_digest_matches(&self) -> bool {
+        match (&self.encap_content, &self.message_digest) {
+            (Some(content), Some(digest)) => sha256(content).as_slice() == digest.as_slice(),
+            _ => false,
+        }
+    }
 }
 
 pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
@@ -1262,6 +1318,7 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
                         && let Some(oct) = parse_ber_tlvs(encap.value).into_iter().find(|t| t.tag == 0x04)
                         && let Some(lds) = parse_ber_tlvs(oct.value).into_iter().find(|t| t.tag == 0x30)
                     {
+                        out.encap_content = Some(oct.value.to_vec());
                         for lds_child in parse_ber_tlvs(lds.value) {
                             if lds_child.tag == 0x30 {
                                 let inner = parse_ber_tlvs(lds_child.value);
@@ -1314,6 +1371,19 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
                         encode_ber_len(&mut set_der, attrs.value.len());
                         set_der.extend_from_slice(attrs.value);
                         out.signed_attrs_set_der = Some(set_der);
+                        // Attribute ::= SEQUENCE { attrType OID, attrValues SET OF value }
+                        out.message_digest = parse_ber_tlvs(attrs.value)
+                            .into_iter()
+                            .filter(|attr| attr.tag == 0x30)
+                            .find_map(|attr| {
+                                let fields = parse_ber_tlvs(attr.value);
+                                let (oid, values) = (fields.first()?, fields.get(1)?);
+                                if oid.tag != 0x06 || oid.value != MESSAGE_DIGEST_OID || values.tag != 0x31 {
+                                    return None;
+                                }
+                                let digest = parse_ber_tlvs(values.value).into_iter().find(|t| t.tag == 0x04)?;
+                                Some(digest.value.to_vec())
+                            });
                     }
                     if let Some(sig) = si_fields.iter().rfind(|t| t.tag == 0x04) {
                         out.signature = Some(sig.value.to_vec());
@@ -1327,8 +1397,21 @@ pub fn parse_sod(raw_sod: &[u8]) -> Result<ParsedSod, String> {
     Ok(out)
 }
 
-/// Verifies read Data Group bytes against `ParsedSod.dg_hashes` and verifies the DSC RSA signature if present.
-pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])]) -> (Option<bool>, Option<bool>) {
+/// The result of Passive Authentication.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassiveAuth {
+    /// The Data Groups read hash to the values the SOD lists (`None`: none could be compared).
+    pub dg_hashes_verified: Option<bool>,
+    /// A CSCA of the trust store issued the SOD's DSC (`None`: the SOD has no DSC).
+    pub csca_chain_valid: Option<bool>,
+    /// The DSC signs the SOD's signed attributes, whose digest is of the listed DG hashes, and the DSC is anchored
+    /// by a CSCA (`None`: the SOD has no signature to check). A self-signed DSC is never `Some(true)`.
+    pub dsc_signature_valid: Option<bool>,
+}
+
+/// Verifies read Data Group bytes against `ParsedSod.dg_hashes`, the DSC RSA signature if present, and the DSC's
+/// chain to a CSCA of `csca`.
+pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &CscaStore) -> PassiveAuth {
     let dg_hashes_verified = if sod.dg_hashes.is_empty() {
         None
     } else {
@@ -1353,11 +1436,17 @@ pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])]) -> (Option
     let dsc_sig_valid = match (&sod.ds_certificate, &sod.signed_attrs_set_der, &sod.signature) {
         (Some(cert), Some(attrs), Some(sig)) => extract_rsa_pubkey_from_x509_der(cert)
             .ok()
-            .and_then(|(n, e)| verify_rsa_pkcs1v15_sha256(&n, &e, attrs, sig).ok()),
+            .and_then(|(n, e)| verify_rsa_pkcs1v15_sha256(&n, &e, attrs, sig).ok())
+            .map(|valid| valid && sod.message_digest_matches()),
         _ => None,
     };
+    let csca_chain_valid = sod.ds_certificate.as_deref().map(|dsc| csca.anchors(dsc));
 
-    (dg_hashes_verified, dsc_sig_valid)
+    PassiveAuth {
+        dg_hashes_verified,
+        csca_chain_valid,
+        dsc_signature_valid: dsc_sig_valid.map(|valid| valid && csca_chain_valid == Some(true)),
+    }
 }
 
 /// Reads an ICAO 9303 ePassport, trying PACE (AES-CBC-CMAC) first and falling back to BAC (3DES).
@@ -1449,9 +1538,10 @@ pub fn read_passport(
             if let Some(ref d15) = dg15 {
                 dgs.push((15, d15));
             }
-            let (dg_ok, sig_ok) = verify_passive_auth(&parsed_sod, &dgs);
-            claims.sod_dg_hashes_verified = dg_ok;
-            claims.sod_dsc_signature_valid = sig_ok;
+            let auth = verify_passive_auth(&parsed_sod, &dgs, CscaStore::bundled());
+            claims.sod_dg_hashes_verified = auth.dg_hashes_verified;
+            claims.sod_csca_chain_valid = auth.csca_chain_valid;
+            claims.sod_dsc_signature_valid = auth.dsc_signature_valid;
         }
     }
 
@@ -1500,6 +1590,152 @@ fn random_p256_scalar() -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pki(name: &str) -> Vec<u8> {
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/passport-pki/").to_string() + name).unwrap()
+    }
+
+    /// Passive Authentication of SODs made by OpenSSL (`tests/fixtures/passport-pki/gen.sh`).
+    fn passive_auth(sod: &str, csca: &CscaStore) -> PassiveAuth {
+        let (dg1, dg2) = (pki("dg1.bin"), pki("dg2.bin"));
+        let sod = parse_sod(&pki(sod)).unwrap();
+        assert!(sod.message_digest_matches());
+        verify_passive_auth(&sod, &[(1, &dg1), (2, &dg2)], csca)
+    }
+
+    #[test]
+    fn a_dsc_issued_by_the_country_csca_is_verified() {
+        let csca = CscaStore::from_master_list(&pki("master-list.ml")).unwrap();
+        let auth = passive_auth("sod.der", &csca);
+        assert_eq!(
+            auth,
+            PassiveAuth { dg_hashes_verified: Some(true), csca_chain_valid: Some(true), dsc_signature_valid: Some(true) }
+        );
+    }
+
+    #[test]
+    fn a_self_signed_dsc_is_not_verified() {
+        let csca = CscaStore::from_master_list(&pki("master-list.ml")).unwrap();
+        let auth = passive_auth("sod-self.der", &csca);
+        // The signature over the SOD is right, but no CSCA anchors its signer.
+        assert_eq!(auth.dg_hashes_verified, Some(true));
+        assert_eq!(auth.csca_chain_valid, Some(false));
+        assert_eq!(auth.dsc_signature_valid, Some(false));
+    }
+
+    #[test]
+    fn a_csca_with_the_same_name_but_another_key_does_not_verify() {
+        let other = CscaStore::from_certificates([pki("csca-other.der").as_slice()]);
+        let auth = passive_auth("sod.der", &other);
+        assert_eq!(auth.csca_chain_valid, Some(false));
+        assert_eq!(auth.dsc_signature_valid, Some(false));
+        // Nor does the bundled list (no "UT" CSCA).
+        assert_eq!(passive_auth("sod.der", CscaStore::bundled()).dsc_signature_valid, Some(false));
+    }
+
+    /// A SOD whose signer info holds `messageDigest` attributes: the signed one is checked against the SHA-256 of the
+    /// `LDSSecurityObject`, so changed Data Group hashes do not pass with a signature over the original attributes.
+    #[test]
+    fn the_signed_message_digest_must_match_the_data_group_hashes() {
+        let sod_with = |digest: &[u8]| {
+            let mut sod = build_synthetic_sod(b"dg1", b"dg2");
+            // Re-build it with a signer info: SET { SEQUENCE { [0] { Attribute(messageDigest) }, OCTET STRING sig } }.
+            let parsed = parse_sod(&sod).unwrap();
+            assert!(parsed.encap_content.is_some());
+            let attr = tlv_der(
+                &[0x30],
+                &[tlv_der(&[0x06], &MESSAGE_DIGEST_OID), tlv_der(&[0x31], &tlv_der(&[0x04], digest))].concat(),
+            );
+            let signer = tlv_der(&[0x31], &tlv_der(&[0x30], &[tlv_der(&[0xA0], &attr), tlv_der(&[0x04], &[0; 8])].concat()));
+            let lds = parsed.encap_content.unwrap();
+            let encap = tlv_der(&[0x30], &tlv_der(&[0xA0], &tlv_der(&[0x04], &lds)));
+            let signed_data = tlv_der(&[0x30], &[encap, signer].concat());
+            sod = tlv_der(&[0x77], &tlv_der(&[0x30], &tlv_der(&[0xA0], &signed_data)));
+            (parse_sod(&sod).unwrap(), lds)
+        };
+        let lds = parse_sod(&build_synthetic_sod(b"dg1", b"dg2")).unwrap().encap_content.unwrap();
+        let (good, _) = sod_with(&sha256(&lds));
+        assert!(good.message_digest_matches());
+        let (forged, _) = sod_with(&sha256(b"another LDSSecurityObject"));
+        assert!(!forged.message_digest_matches());
+        assert!(!ParsedSod::default().message_digest_matches());
+    }
+
+    /// A DG1 whose 88+ bytes are not an ASCII MRZ (a character of several bytes across a field offset) is not cut
+    /// there: it panicked.
+    #[test]
+    fn a_dg1_that_is_not_ascii_does_not_panic() {
+        let mut dg1 = "P<JPN".as_bytes().to_vec();
+        dg1.extend("é".repeat(60).as_bytes());
+        let mut claims = PassportClaims::default();
+        parse_passport_dg1(&mut claims, &dg1);
+        assert!(claims.surname.is_none() && claims.document_number.is_none());
+        assert!(claims.mrz_raw.is_some());
+    }
+
+    fn mrz_claims(mrz: &str) -> PassportClaims {
+        let mut claims = PassportClaims::default();
+        parse_passport_dg1(&mut claims, mrz.as_bytes());
+        claims
+    }
+
+    /// TD1 (a card: 3 lines of 30), the ICAO 9303 part 5 specimen, is read by its own layout, not as a TD3.
+    #[test]
+    fn a_td1_mrz_is_read_by_its_layout() {
+        let claims = mrz_claims(concat!(
+            "I<UTOD231458907<<<<<<<<<<<<<<<",
+            "7408122F1204159UTO<<<<<<<<<<<6",
+            "ERIKSSON<<ANNA<MARIA<<<<<<<<<<",
+        ));
+        assert_eq!(claims.document_code.as_deref(), Some("I"));
+        assert_eq!(claims.issuing_state.as_deref(), Some("UTO"));
+        assert_eq!(claims.document_number.as_deref(), Some("D23145890"));
+        assert_eq!(claims.birth_date.as_deref(), Some("740812"));
+        assert_eq!(claims.gender.as_deref(), Some("F"));
+        assert_eq!(claims.expiry_date.as_deref(), Some("120415"));
+        assert_eq!(claims.nationality.as_deref(), Some("UTO"));
+        assert_eq!(claims.surname.as_deref(), Some("ERIKSSON"));
+        assert_eq!(claims.given_names.as_deref(), Some("ANNA MARIA"));
+    }
+
+    /// A TD1 document number of more than 9 characters goes on in the optional data, with its check digit last.
+    #[test]
+    fn a_long_td1_document_number_is_read_from_the_optional_data() {
+        let claims = mrz_claims(concat!(
+            "I<UTOD23145890<AB112234566<<<<",
+            "7408122F1204159UTO<<<<<<<<<<<4",
+            "ERIKSSON<<ANNA<MARIA<<<<<<<<<<",
+        ));
+        assert_eq!(claims.document_number.as_deref(), Some("D23145890AB11223456"));
+    }
+
+    /// A residence card (TD1 with line breaks between its lines, as some readers give it).
+    #[test]
+    fn a_td1_mrz_with_line_breaks_is_read() {
+        let claims = mrz_claims("IPJPNAB12345678<<<<<<<<<<<<<<<\n9001017M3001011JPN<<<<<<<<<<<0\nYAMADA<<TARO<<<<<<<<<<<<<<<<<<\n");
+        assert_eq!(claims.document_number.as_deref(), Some("AB1234567"));
+        assert_eq!(claims.nationality.as_deref(), Some("JPN"));
+        assert_eq!(claims.surname.as_deref(), Some("YAMADA"));
+        assert_eq!(claims.given_names.as_deref(), Some("TARO"));
+    }
+
+    /// TD3 (a passport book: 2 lines of 44) is read as before; a length of neither layout gives no fields.
+    #[test]
+    fn a_td3_mrz_is_still_read_and_other_lengths_are_not() {
+        let td3 = concat!(
+            "P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<",
+            "L898902C36UTO7408122F1204159ZE184226B<<<<<10",
+        );
+        let claims = mrz_claims(td3);
+        assert_eq!(claims.document_code.as_deref(), Some("P"));
+        assert_eq!(claims.document_number.as_deref(), Some("L898902C3"));
+        assert_eq!(claims.nationality.as_deref(), Some("UTO"));
+        assert_eq!(claims.birth_date.as_deref(), Some("740812"));
+        assert_eq!(claims.surname.as_deref(), Some("ERIKSSON"));
+        assert_eq!(claims.given_names.as_deref(), Some("ANNA MARIA"));
+        let longer = mrz_claims(&format!("{td3}<"));
+        assert!(longer.document_number.is_none() && longer.mrz_raw.is_some());
+    }
 
     fn tlv_der(tag: &[u8], val: &[u8]) -> Vec<u8> {
         let mut out = tag.to_vec();

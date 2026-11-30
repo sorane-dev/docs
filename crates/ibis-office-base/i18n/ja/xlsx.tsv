@@ -115,6 +115,8 @@ xlsx.export-csv	CSV UTF-8（.csv、現在のシート）
 xlsx.export-csv-sjis	CSV Shift_JIS（.csv、現在のシート）
 xlsx.export-tsv	テキスト（.tsv、タブ区切り、現在のシート）
 xlsx.export-ods	OpenDocument スプレッドシート（.ods、ブック全体）
+xlsx.export-json	JSON（.json、現在のシート）
+xlsx.export-xml	XML（.xml、現在のシート）
 xlsx.export-html	Web ページ（.html、現在のシート）
 xlsx.insert-cells-right	セルを挿入（右方向にシフト）
 xlsx.delete-cells-left	セルを削除（左方向にシフト）
@@ -3054,6 +3056,12 @@ xlsx.machine.passed-sub	結合セル・非表示の行や列・数式・オブ�
 xlsx.machine.scope-note	シートの中身だけで判定できる項目を検査します。コード表の添付、地域コード、単位の記載などは検査しません。
 xlsx.machine.recheck	再検査
 xlsx.machine.recheck-done	再検査が完了しました
+xlsx.machine.auto-fix	自動修正
+xlsx.machine.auto-fix-done	自動修正しました（結合解除 {unmerged}・空白整理 {trimmed}・数値化 {numbers}・数式値化 {formulas}）
+xlsx.machine.auto-fix-none	自動修正できる項目はありません
+xlsx.machine.export-public-csv	公開用 CSV を出力…
+xlsx.machine.pii-confirm-title	公開前の個人情報チェック
+xlsx.machine.pii-confirm-proceed	このまま CSV 出力
 xlsx.machine.issue-title	[{id}] {sheet}：{title}（{count} 件）
 xlsx.machine.examples	例：{cells}
 xlsx.machine.multiple-tables.title	1 つのシートに複数の表があります

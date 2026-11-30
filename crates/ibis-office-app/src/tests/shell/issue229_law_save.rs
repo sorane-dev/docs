@@ -11,6 +11,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("shell::issue229_l2_a_document_that_is_not_a_statute_does_not_offer_them_and_its_list_is_unchanged", l2_other_documents),
         ("shell::issue229_l3_a_statute_saved_as_lawtext_or_law_xml_reads_again_with_its_title_and_articles", l3_round_trip),
         ("shell::issue229_l4_a_statute_saved_as_docx_still_works", l4_statute_as_docx),
+        ("shell::law_txt_open_edit_overwrite_reopen", law_txt_open_edit_overwrite_reopen),
     ]
 }
 
@@ -135,4 +136,60 @@ fn l4_statute_as_docx() {
     let data = std::fs::read(&saved).unwrap();
     let again = ibis_odf::read(&data).unwrap_or_else(|e| panic!("{}: {e}", saved.display()));
     assert!(again.flow.is_some(), "the saved .docx has a body");
+}
+
+fn law_txt_open_edit_overwrite_reopen() {
+    use crate::docx::ext::*;
+    use crate::shell::actions::Save;
+    use crate::shell::markdown_split::TEMPLATE_LAWTEXT;
+    use ibis_office_docx::MarkdownViewMode;
+    use gpui_kit::ClipboardItem;
+    use std::path::Path;
+    use std::time::Duration;
+
+    // Scenario::open bypasses the desktop open-path import/save classification.
+    fn open_path_in_window(path: &Path) -> Scenario {
+        let mut s = Scenario::start_view();
+        s.update(|e, window, cx| e.open_path(path.to_path_buf(), None, window, cx));
+        for _ in 0..200 {
+            if s.with(|e, _| e.has_document && !e.loading && e.presentation().flow.is_some()) {
+                break;
+            }
+            s.wait(20);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(s.with(|e, _| e.has_document && !e.loading && e.presentation().flow.is_some()), "failed to open {path:?}");
+        s
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let before = TEMPLATE_LAWTEXT;
+    let after = before.replace("必要な事項", "新しい事項");
+    let path = directory.path().join("statute.LAW.TXT");
+    std::fs::write(&path, before).unwrap();
+    let mut s = open_path_in_window(&path);
+    assert_eq!(s.with(|e, _| e.file_path()).as_deref(), Some(path.as_path()));
+    assert!(s.with(|e, _| e.is_law_path()));
+    s.key("cmd-shift-m");
+    assert_eq!(s.with(|e, _| e.markdown_view_mode()), MarkdownViewMode::Split);
+    s.key("cmd-a");
+    s.update(|_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(after.clone())));
+    s.key("cmd-v");
+    s.update(|e, window, cx| e.save(&Save, window, cx));
+    // A paste schedules a 450 ms format-detection callback that owns the source
+    // editor handle. Drain the simulated timer before teardown so the test runner
+    // can check that the window released its entities.
+    s.wait(500);
+    drop(s);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after, "Save must overwrite as Lawtext");
+
+    let mut reopened = open_path_in_window(&path);
+    assert!(paragraphs(&mut reopened).iter().any(|text| text.contains("新しい事項")));
+    drop(reopened);
+
+    let plain = directory.path().join("plain.txt");
+    std::fs::write(&plain, "Ordinary text.").unwrap();
+    let mut plain_editor = open_path_in_window(&plain);
+    assert!(plain_editor.with(|e, _| e.file_path().is_none() && !e.is_law_path()));
+    assert_eq!(std::fs::read_to_string(&plain).unwrap(), "Ordinary text.");
 }

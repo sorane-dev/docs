@@ -83,12 +83,20 @@ pub fn is_law_xml(data: &[u8]) -> bool {
     head.contains("<Law") && (head.contains("<LawBody") || head.contains("<LawNum"))
 }
 
+/// Native Lawtext filenames include the compound suffix `.law.txt`, not plain `.txt`.
+pub fn is_lawtext_path(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        name.ends_with(".lawtext") || name.ends_with(".law.txt")
+    })
+}
+
 /// The file `path` as Lawtext-flavoured Markdown, when it is a law and only then: a `.lawtext` or `.law.txt` file (read as Lawtext), or a `.xml` file whose content is
 /// e-Gov 法令標準XML (`<Law` ...). Any other file, whatever its content (a CSV or a text file whose first line has （）and which has a line of 第一条), gives `None` and is
 /// never looked at, so it opens as it always did; a `.xml` that is not a law (Office 2003 XML and the others) gives `None` too. An `.md` is Markdown already.
 pub fn path_input_to_markdown(path: &std::path::Path, data: &[u8]) -> Result<Option<String>, Error> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if name.ends_with(".lawtext") || name.ends_with(".law.txt") {
+    if is_lawtext_path(path) {
         let text = std::str::from_utf8(data).map_err(|_| Error::new("Lawtext が有効な UTF-8 ではありません"))?;
         return parse_lawtext(text).map(|doc| Some(to_markdown(&doc)));
     }

@@ -145,6 +145,8 @@ pub struct EditPanels {
     pub accessibility: Option<super::accessibility_panel::AccessibilityPanel>,
     /// ツール > 機械可読性チェック…
     pub machine_readability: Option<super::machine_readability_panel::MachineReadabilityPanel>,
+    /// Whether the civic data-prep guidance banner was dismissed for this workbook.
+    pub(crate) guidance_dismissed: bool,
     /// ツール > 互換性チェック…
     pub(crate) compatibility: Option<super::compatibility_panel::CompatibilityPanel>,
     /// 表示 > 選択ウィンドウ… (ワークシート上の図形・画像・グラフ一覧).

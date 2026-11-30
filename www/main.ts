@@ -10,6 +10,7 @@ import init, {
   set_start_view_config,
   set_abr_town_dataset,
   set_corporate_dataset,
+  set_invoice_dataset,
   set_host_mode,
   host_load,
   host_set_read_only,
@@ -23,6 +24,7 @@ import init, {
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
+import { loadInvoiceRegistration } from './invoice-registration.js';
 import { loadCorporateRegistration } from './corporate-registration.js';
 import { APP_VERSION } from './build-info.js';
 import { loadChunkedWasm, readManifest, type ChunkedEnv, type Manifest } from './chunked-fetch.js';
@@ -149,6 +151,14 @@ declare global {
     ibisOfficeOptions?: EmbedOptions;
     /** Called from Rust (host mode): a function of the host. `bytes` is the file's contents for saveFile, saveFileAs and printPdf. Resolves to the host's answer (or a HostFailure). */
     ibisOfficeHostCall: (method: string, params: Record<string, unknown>, bytes?: Uint8Array) => Promise<unknown>;
+    /** Installed by sorane-delivery-bridge.js for alias resolution and TOFU Vault delivery. */
+    soraneDelivery?: {
+      resolveRecipient: (didOrSubject: string, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
+      resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
+      openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
+    };
+    /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
+    soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
     ibisOfficeHostEvent: (event: Record<string, unknown>, bytes?: Uint8Array) => void;
   }
@@ -1269,6 +1279,13 @@ if (!('gpu' in navigator)) {
         pendingVaultContents.push({ relPath, content });
       }
     };
+    window.soraneResolveDeliveryAlias = (candidate = {}) => {
+      if (window.soraneDelivery?.openReconcileDeliveryModal) {
+        window.soraneDelivery.openReconcileDeliveryModal(candidate);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:reconcile-resolve-delivery', { detail: candidate }));
+    };
     if (topLevel && !hostLoader) {
       try {
         const registered = await readAbrRegistration();
@@ -1287,6 +1304,27 @@ if (!('gpu' in navigator)) {
         if (corporate) set_corporate_dataset(...corporate);
       } catch (error) {
         console.warn('Could not load the registered corporate dataset', error);
+      }
+      try {
+        const invoice = await loadInvoiceRegistration();
+        if (invoice) set_invoice_dataset(invoice);
+      } catch (error) {
+        console.warn('Could not load the registered invoice dataset', error);
+      }
+    }
+    if (!file && topLevel && !hostLoader) {
+      try {
+        const storage = window.localStorage; // host-lint-allow: standalone delivery handoff only
+        const pendingRaw = storage.getItem('sorane.delivery.pendingOpenMarkdown');
+        if (pendingRaw) {
+          storage.removeItem('sorane.delivery.pendingOpenMarkdown');
+          const pending = JSON.parse(pendingRaw) as { name?: string; content?: string };
+          if (pending?.name && typeof pending.content === 'string') {
+            file = { name: pending.name, bytes: new TextEncoder().encode(pending.content) };
+          }
+        }
+      } catch {
+        // Ignore malformed pending delivery markdown
       }
     }
     await run(base, file?.name, file?.bytes);

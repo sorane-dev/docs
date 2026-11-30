@@ -110,11 +110,31 @@ function inspect(db, design) {
     }
     table.fields.sort((a, b) => (order.get(looseIdentifier(a.name))?.index ?? Infinity) - (order.get(looseIdentifier(b.name))?.index ?? Infinity));
     table.foreign = db.selectObjects('SELECT * FROM pragma_foreign_key_list(?)', [table.name]);
+    table.beforeUpdate = binding?.web_events?.before_update ?? [];
   }
   return tables;
 }
 
-async function handle({ op, bytes, table: tableName, search, offset, values, rowKey }) {
+// Package actions are data. Each supported action is dispatched explicitly.
+function beforeUpdate(table, values) {
+  const actions = table.beforeUpdate;
+  if (!Array.isArray(actions) || actions.length > 32) throw new Error('保存前イベントの定義が不正です。');
+  for (const action of actions) {
+    if (action?.action !== 'require_integer_range' ||
+        !table.fields.some(field => field.name === action.field) ||
+        !Number.isSafeInteger(action.min) || !Number.isSafeInteger(action.max) || action.min > action.max) {
+      throw new Error('未対応の保存前イベントがあるため保存できません。');
+    }
+    const raw = Object.hasOwn(values, action.field) ? values[action.field] : null;
+    const number = typeof raw === 'string' && /^[+-]?\d+$/.test(raw.trim()) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(number) || number < action.min || number > action.max) {
+      throw new Error(typeof action.message === 'string' && action.message
+        ? action.message : `${action.field} には ${action.min}〜${action.max} の整数を入力してください。`);
+    }
+  }
+}
+
+async function handle({ op, bytes, table: tableName, search, offset, filter, values, rowKey }) {
   if (op === 'open') {
     const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
     const { parts, manifest, design } = packageParts(bytes);
@@ -139,9 +159,21 @@ async function handle({ op, bytes, table: tableName, search, offset, values, row
   if (op === 'list') {
     const visible = table.columns.filter(column => !column.hidden);
     const columns = visible.map(column => ident(column.name));
-    const and = search && columns.length ? ' WHERE ' + columns.map(column => `instr(CAST(${column} AS TEXT), ?) > 0`).join(' OR ') : '';
-    const params = and ? columns.map(() => search) : [];
-    const rows = db.selectArrays(`SELECT ${columns.join(',')} FROM ${target}${and} ORDER BY ${table.key ? ident(table.key) : '1'} LIMIT 51 OFFSET ?`, [...params, offset])
+    const terms = [];
+    const params = [];
+    if (filter) {
+      if (!table.foreign.some(link => link.from === filter.column) || filter.value == null) {
+        throw new Error('関連レコードを絞り込めません。');
+      }
+      terms.push(`${ident(filter.column)} = ?`);
+      params.push(filter.value);
+    }
+    if (search && columns.length) {
+      terms.push('(' + columns.map(column => `instr(CAST(${column} AS TEXT), ?) > 0`).join(' OR ') + ')');
+      params.push(...columns.map(() => search));
+    }
+    const where = terms.length ? ' WHERE ' + terms.join(' AND ') : '';
+    const rows = db.selectArrays(`SELECT ${columns.join(',')} FROM ${target}${where} ORDER BY ${table.key ? ident(table.key) : '1'} LIMIT 51 OFFSET ?`, [...params, offset])
       .map(values => Object.fromEntries(visible.map((column, index) => [column.name, values[index]])));
     const choices = {};
     for (const field of table.fields) {
@@ -159,6 +191,7 @@ async function handle({ op, bytes, table: tableName, search, offset, values, row
   const edit = rowKey !== undefined;
   const fields = table.fields.filter(field => Object.hasOwn(values, field.name) && (!edit || !field.pk));
   if (!fields.length || (edit && !table.key)) throw new Error('この行には保存できません。');
+  beforeUpdate(table, values);
   const previous = capi.sqlite3_js_db_export(db);
   const params = fields.map(field => values[field.name]);
   db.exec('BEGIN');

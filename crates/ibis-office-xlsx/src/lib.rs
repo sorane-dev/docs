@@ -749,6 +749,10 @@ fn outer_contexts(state: &crate::shell::menu_context::ContextState) -> Vec<crate
 }
 
 impl FormatEditor for Workbook {
+    fn top_banner(editor: &mut SlideEditor, cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
+        editor.civic_guidance_banner(cx)
+    }
+
     fn live_analysis_preview_diff(editor: &SlideEditor, args: &serde_json::Value) -> serde_json::Value {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         return crate::query_report_panel::QueryReportPanelExtCrate::live_report_preview_diff(editor, args);

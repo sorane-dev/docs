@@ -2,18 +2,24 @@
 // Browser UI controller for Distributed Document Delivery v2 tab in www/spot/index.html.
 
 import {
+  buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
+  downloadEncryptedBlobFromRelays,
+  uploadEncryptedBlobToRelays,
 } from './delivery-client.js';
 import {
   assertRecipientMatches,
   createSignedManifest,
+  decryptBlobBytes,
+  encryptBlobBytes,
   extractRecipientDidFromDocument,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  type DeliveryDocumentPayload,
   type EndpointManifest,
   type P256Jwk,
   type RelayEndpoint,
@@ -22,8 +28,14 @@ import {
   createAliasVaultStore,
   formatTrustBadgeLabel,
   resolveAliasWithVaultCache,
+  presentSdJwtWithKeyBinding,
+  stripSdJwtDisclosures,
 } from './alias-vault.js';
-import type { TrustLevel } from './alias-resolver.js';
+import {
+  corporateAliasKey,
+  derivePersonBlindAlias,
+  type TrustLevel,
+} from './alias-resolver.js';
 
 interface DeliveryIdentityState {
   rootDid: string;
@@ -58,18 +70,24 @@ function saveIdentity(state: DeliveryIdentityState): void {
 }
 
 function parseRelaysInput(text: string): RelayEndpoint[] {
+  const origin = typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+    ? location.origin
+    : '';
   const lines = text
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-  return lines.map((line, index) => {
+  return lines.map((rawLine, index) => {
+    const line = rawLine.startsWith('/') && origin ? `${origin}${rawLine}` : rawLine;
     const provider: RelayEndpoint['provider'] = line.includes('firebase') || line.includes('web.app')
       ? 'firebase'
-      : line.includes('github')
-        ? 'github-drop'
-        : line.includes('gitlab')
-          ? 'gitlab-drop'
-          : 'cloudflare';
+      : line.includes('drive.google.com') || line.includes('googleapis.com/drive') || line.startsWith('googledrive:')
+        ? 'googledrive-drop'
+        : line.includes('github')
+          ? 'github-drop'
+          : line.includes('gitlab')
+            ? 'gitlab-drop'
+            : 'cloudflare';
     return { priority: index + 1, url: line, provider };
   });
 }
@@ -147,7 +165,7 @@ export function initDeliveryPanel(): void {
     const keyHash = await keyHashFromDid(identity.rootDid);
     let okCount = 0;
     for (const relay of relays) {
-      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') continue;
+      if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') continue;
       try {
         const base = relay.url.replace(/\/+$/g, '');
         const res = await fetch(`${base}/manifests/${keyHash}`, {
@@ -232,7 +250,190 @@ export function initDeliveryPanel(): void {
     }
   });
 
+  byId<HTMLButtonElement>('btn-delivery-bind-corp').addEventListener('click', async () => {
+    if (!identity?.manifest) {
+      idStatus.textContent = '先に鍵ベース DID と Manifest を生成してください。';
+      return;
+    }
+    const rawCorp = byId<HTMLInputElement>('delivery-corp-number').value.trim();
+    const credential = byId<HTMLInputElement>('delivery-corp-vc').value.trim();
+    if (!rawCorp || !credential) {
+      idStatus.textContent = '13桁法人番号と SD-JWT VC を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const aliasKey = corporateAliasKey(rawCorp);
+      const res = await fetch(`${primary}/aliases/bind`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          alias_key: aliasKey,
+          trust_level: 'vc_attested',
+          attestation: {
+            format: 'sd-jwt',
+            credential: await presentSdJwtWithKeyBinding({
+              sdJwt: credential,
+              holderDid: identity.manifest.subject_did,
+              holderPrivateJwk: identity.rootPrivateJwk,
+              relayBaseUrl: primary,
+            }),
+          },
+          manifest: identity.manifest,
+        }),
+      });
+      const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `法人紐づけ失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
+    } catch (err) {
+      idStatus.textContent = `法人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  byId<HTMLButtonElement>('btn-delivery-bind-blind').addEventListener('click', async () => {
+    if (!identity?.manifest) {
+      idStatus.textContent = '先に鍵ベース DID と Manifest を生成してください。';
+      return;
+    }
+    const tenantId = byId<HTMLInputElement>('delivery-blind-tenant').value.trim();
+    const pepper = byId<HTMLInputElement>('delivery-blind-pepper').value;
+    const name = byId<HTMLInputElement>('delivery-blind-name').value.trim();
+    const birthDate = byId<HTMLInputElement>('delivery-blind-birth').value.trim();
+    const address = byId<HTMLInputElement>('delivery-blind-addr').value.trim();
+    const sex = byId<HTMLInputElement>('delivery-blind-sex').value.trim() || '9';
+    const rawVc = byId<HTMLInputElement>('delivery-blind-vc').value.trim();
+
+    if (!tenantId || !pepper || !name || !birthDate || !address) {
+      idStatus.textContent = 'テナントID・Pepper・氏名・生年月日・住所を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const { aliasKey } = await derivePersonBlindAlias({ name, birthDate, address, sex }, pepper);
+      const bodyPayload: Record<string, unknown> = {
+        alias_key: aliasKey,
+        tenant_id: tenantId,
+        manifest: identity.manifest,
+      };
+      if (rawVc) {
+        bodyPayload.trust_level = 'vc_attested';
+        bodyPayload.attestation = {
+          format: 'sd-jwt',
+          credential: await presentSdJwtWithKeyBinding({
+            sdJwt: stripSdJwtDisclosures(rawVc),
+            holderDid: identity.manifest.subject_did,
+            holderPrivateJwk: identity.rootPrivateJwk,
+            relayBaseUrl: primary,
+          }),
+        };
+      }
+      const res = await fetch(`${primary}/aliases/bind`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bodyPayload),
+      });
+      const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `個人紐づけ失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} (${data.binding?.trust_level ?? 'self_asserted'}) をテナント ${tenantId} に登録しました。`;
+    } catch (err) {
+      idStatus.textContent = `個人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
+  byId<HTMLButtonElement>('btn-delivery-unbind-alias').addEventListener('click', async () => {
+    if (!identity) {
+      idStatus.textContent = '先に鍵ベース DID を生成してください。';
+      return;
+    }
+    const alias = byId<HTMLInputElement>('delivery-unbind-alias').value.trim();
+    if (!alias) {
+      idStatus.textContent = '解除する AliasKey を入力してください。';
+      return;
+    }
+    const relays = parseRelaysInput(relaysInput.value);
+    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+
+    try {
+      const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, primary);
+      const res = await fetch(`${primary}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
+        method: 'DELETE',
+        headers,
+      });
+      const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
+      if (!res.ok) {
+        idStatus.textContent = `解除失敗: ${data.error ?? res.status}`;
+        return;
+      }
+      idStatus.textContent = `${data.alias_key ?? alias} の紐づけを解除しました。`;
+    } catch (err) {
+      idStatus.textContent = `解除エラー: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  });
+
   const aliasVault = createAliasVaultStore();
+  const vaultListEl = document.getElementById('delivery-vault-list');
+
+  const renderVaultList = (): void => {
+    if (!vaultListEl) return;
+    const entries = aliasVault.list();
+    if (entries.length === 0) {
+      vaultListEl.textContent = 'ピン留め済み宛先（TOFU Vault）はまだありません。';
+      return;
+    }
+    vaultListEl.innerHTML = '';
+    for (const entry of entries) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;';
+      const label = document.createElement('span');
+      label.textContent = `[${formatTrustBadgeLabel(entry.trustLevel)}] ${entry.verifiedName} (${entry.aliasKey})`;
+      const useBtn = document.createElement('button');
+      useBtn.type = 'button';
+      useBtn.className = 'secondary';
+      useBtn.textContent = '選択';
+      useBtn.addEventListener('click', () => {
+        recipientInput.value = entry.aliasKey;
+        resolvedRecipientManifest = entry.manifest;
+        docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${entry.manifest.subject_did}"\n---\nここに文書本文を入力します。`;
+        sendStatus.textContent = `ローカルVaultキャッシュから ${entry.verifiedName} [${formatTrustBadgeLabel(entry.trustLevel)}] を選択しました。`;
+      });
+      const refreshBtn = document.createElement('button');
+      refreshBtn.type = 'button';
+      refreshBtn.className = 'secondary';
+      refreshBtn.textContent = '更新';
+      refreshBtn.addEventListener('click', async () => {
+        const relays = parseRelaysInput(relaysInput.value)
+          .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
+          .map((r) => r.url);
+        await resolveAliasWithVaultCache(entry.aliasKey, {
+          vault: aliasVault,
+          relayUrls: relays.length > 0 ? relays : ['/api/delivery/v1'],
+          forceRefresh: true,
+        });
+        renderVaultList();
+      });
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'secondary';
+      removeBtn.textContent = '解除';
+      removeBtn.addEventListener('click', () => {
+        aliasVault.remove(entry.aliasKey);
+        renderVaultList();
+      });
+      row.append(label, useBtn, refreshBtn, removeBtn);
+      vaultListEl.appendChild(row);
+    }
+  };
+  renderVaultList();
 
   byId<HTMLButtonElement>('btn-delivery-resolve-recipient').addEventListener('click', async () => {
     const query = recipientInput.value.trim();
@@ -286,10 +487,24 @@ export function initDeliveryPanel(): void {
       const orgBadge = orgDomain ? ` / 組織ドメイン: ${orgDomain}` : '';
       const cacheBadge = fromCache ? ' (ローカルVaultキャッシュ)' : '';
       sendStatus.textContent = `宛先解決完了${trustBadge}${nameBadge} (${manifest.relays.length} リレー${orgBadge})${cacheBadge}。文書の recipient_did に反映しました。`;
+      renderVaultList();
     } catch (err) {
       sendStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
   });
+
+  const buildDropAuth = () => {
+    const gitProvider = (document.getElementById('delivery-git-provider') as HTMLSelectElement | null)?.value;
+    const gitToken = (document.getElementById('delivery-git-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const driveInput = (document.getElementById('delivery-drive-token') as HTMLInputElement | null)?.value.trim() || undefined;
+    const googleVault = (window as unknown as { soraneGoogleVault?: { getAccessToken?: () => string | null } }).soraneGoogleVault;
+    const googleAccessToken = driveInput || googleVault?.getAccessToken?.() || undefined;
+    return {
+      ...(gitProvider === 'github' && gitToken ? { githubToken: gitToken } : {}),
+      ...(gitProvider === 'gitlab' && gitToken ? { gitlabToken: gitToken } : {}),
+      ...(googleAccessToken ? { googleAccessToken } : {}),
+    };
+  };
 
   byId<HTMLButtonElement>('btn-delivery-send').addEventListener('click', async () => {
     if (!identity) {
@@ -312,17 +527,35 @@ export function initDeliveryPanel(): void {
 
     try {
       assertRecipientMatches(extractedDid, targetManifest.subject_did);
+      const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
+      const fileInput = document.getElementById('delivery-attachment-file') as HTMLInputElement | null;
+      const attachedFile = fileInput?.files?.[0] ?? null;
+      const payload: DeliveryDocumentPayload = { markdown: text };
+
+      if (attachedFile) {
+        const plainBytes = new Uint8Array(await attachedFile.arrayBuffer());
+        const encrypted = await encryptBlobBytes(plainBytes, {
+          filename: attachedFile.name,
+          mimeType: attachedFile.type || 'application/octet-stream',
+        });
+        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, { mode });
+        payload.blob_ref = encrypted.ref;
+      }
+
       const sealed = await sealDeliveryEnvelope({
         senderPrivateJwk: identity.rootPrivateJwk,
         senderPublicJwk: identity.rootPublicJwk,
         recipientManifest: targetManifest,
         docId: `doc-${Date.now()}`,
         contentType: 'text/markdown',
-        payload: { markdown: text },
+        payload,
       });
-      const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
-      const result = await deliverEnvelopeToRelays(targetManifest, sealed, { mode });
-      sendStatus.textContent = `送信完了 (${mode}): ${result.succeeded.length} ノード成功 / ID=${sealed.envelopeId.slice(0, 12)}...`;
+      const result = await deliverEnvelopeToRelays(targetManifest, sealed, {
+        mode,
+        dropAuth: buildDropAuth(),
+      });
+      const blobNote = payload.blob_ref ? ` + 添付Blob(${payload.blob_ref.filename})` : '';
+      sendStatus.textContent = `送信完了 (${mode}): ${result.succeeded.length} ノード成功${blobNote} / ID=${sealed.envelopeId.slice(0, 12)}...`;
     } catch (err) {
       sendStatus.textContent = `送信ブロック/エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -333,11 +566,15 @@ export function initDeliveryPanel(): void {
       inboxOutput.textContent = '先に鍵ベース DID を生成してください。';
       return;
     }
+    const actionsEl = document.getElementById('delivery-inbox-actions');
+    if (actionsEl) actionsEl.innerHTML = '';
+
     const relays = parseRelaysInput(relaysInput.value);
     const { items, errors } = await collectInboxFromRelays(
       relays,
       identity.rootPrivateJwk,
       identity.rootPublicJwk,
+      { dropAuth: buildDropAuth() },
     );
     if (items.length === 0) {
       inboxOutput.textContent = errors.length > 0
@@ -346,20 +583,108 @@ export function initDeliveryPanel(): void {
       return;
     }
 
+    const triggerDownload = (filename: string, bytes: Uint8Array, mime: string) => {
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy.buffer], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
     const lines: string[] = [];
+    const ackedIds: string[] = [];
     for (const item of items) {
       try {
-        const opened = await openDeliveryEnvelope<{ markdown?: string }>(item.envelope, {
+        const opened = await openDeliveryEnvelope<DeliveryDocumentPayload>(item.envelope, {
           recipientPrivateJwk: identity.encPrivateJwk,
           recipientDid: identity.rootDid,
         });
+        ackedIds.push(item.envelope_id);
         lines.push(
           `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
+
+        if (actionsEl) {
+          const row = document.createElement('div');
+          row.className = 'row';
+          row.style.gap = '6px';
+          if (opened.payload.markdown) {
+            const mdBytes = new TextEncoder().encode(opened.payload.markdown);
+            const saveMdBtn = document.createElement('button');
+            saveMdBtn.type = 'button';
+            saveMdBtn.className = 'secondary';
+            saveMdBtn.textContent = `Markdown 保存 (${opened.docId}.md)`;
+            saveMdBtn.addEventListener('click', () => {
+              triggerDownload(`${opened.docId}.md`, mdBytes, 'text/markdown;charset=utf-8');
+            });
+            const openEditorBtn = document.createElement('button');
+            openEditorBtn.type = 'button';
+            openEditorBtn.className = 'secondary';
+            openEditorBtn.textContent = 'soraneDocs で開く';
+            openEditorBtn.addEventListener('click', () => {
+              try {
+                localStorage.setItem('sorane.delivery.pendingOpenMarkdown', JSON.stringify({
+                  name: `${opened.docId}.md`,
+                  content: opened.payload.markdown,
+                }));
+              } catch {
+                // Ignore storage errors
+              }
+              window.open('../editor.html', '_blank', 'noopener');
+            });
+            row.append(saveMdBtn, openEditorBtn);
+          }
+          if (opened.payload.blob_ref) {
+            const ref = opened.payload.blob_ref;
+            const dlBlobBtn = document.createElement('button');
+            dlBlobBtn.type = 'button';
+            dlBlobBtn.className = 'secondary';
+            dlBlobBtn.textContent = `添付を復号保存 (${ref.filename})`;
+            dlBlobBtn.addEventListener('click', async () => {
+              const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
+              const plainBytes = await decryptBlobBytes(encBytes, ref);
+              triggerDownload(ref.filename, plainBytes, ref.mime_type);
+            });
+            row.append(dlBlobBtn);
+          }
+          if (row.childElementCount > 0) {
+            actionsEl.appendChild(row);
+          }
+        }
       } catch (err) {
         lines.push(`復号失敗 (${item.envelope_id.slice(0, 10)}): ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    inboxOutput.textContent = lines.join('\n\n---\n\n');
+
+    let ackCount = 0;
+    if (ackedIds.length > 0) {
+      for (const relay of relays) {
+        if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') {
+          continue;
+        }
+        try {
+          const base = relay.url.replace(/\/+$/g, '');
+          const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
+          const ackRes = await fetch(`${base}/inbox/ack`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', ...headers },
+            body: JSON.stringify({ envelope_ids: ackedIds }),
+          });
+          if (ackRes.ok) {
+            const ackJson = (await ackRes.json()) as { removed?: number };
+            ackCount += Number(ackJson.removed ?? 0);
+          }
+        } catch {
+          // Ignore transient relay ack failures
+        }
+      }
+    }
+
+    const ackNote = ackCount > 0 ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]` : '';
+    inboxOutput.textContent = `${lines.join('\n\n---\n\n')}${ackNote}`;
   });
 }

@@ -22,9 +22,9 @@ pub enum StructuredViewMode {
 impl StructuredViewMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Code => "構造テキスト",
-            Self::Table => "表形式",
-            Self::Document => "ドキュメント",
+            Self::Code => "元のデータ構造",
+            Self::Table => "表として編集",
+            Self::Document => "読み物として表示",
         }
     }
 }

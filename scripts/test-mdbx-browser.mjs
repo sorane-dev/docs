@@ -15,13 +15,19 @@ try {
     await tab.goto(base);
     await tab.getByRole('heading', { name: '受注入力' }).waitFor({ timeout: 15000 });
   };
-  const add = async (tab, item) => {
+  const add = async (tab, item, quantity = '4') => {
     await tab.getByLabel('得意先').selectOption({ label: 'みなと文具' });
     await tab.getByLabel('品目').fill(item);
-    await tab.getByLabel('数量').fill('4');
+    await tab.getByLabel('数量').fill(quantity);
     await tab.getByRole('button', { name: '保存', exact: true }).click();
   };
   await ready(page);
+  await add(page, '取消対象', '101');
+  await page.getByRole('status').filter({ hasText: '受注数量は1〜100の整数' }).waitFor();
+  assert.equal(await page.getByRole('cell', { name: '取消対象', exact: true }).count(), 0);
+  assert.equal(await page.getByLabel('品目').inputValue(), '取消対象');
+  await ready(page);
+  assert.equal(await page.getByRole('cell', { name: '取消対象', exact: true }).count(), 0);
   const stale = await context.newPage();
   await ready(stale);
   await add(page, 'ブラウザー試験の注文');
@@ -38,6 +44,20 @@ try {
   await page.getByRole('button', { name: '保存', exact: true }).click();
   const edited = page.getByRole('row', { name: /ブラウザー試験の注文/ });
   await edited.getByRole('cell', { name: '9', exact: true }).waitFor();
+  await page.getByRole('navigation', { name: 'テーブル' }).getByRole('button', { name: 'Customers' }).click();
+  await page.getByRole('row', { name: /みなと文具/ }).getByRole('button', { name: 'Ordersを表示' }).click();
+  await page.getByRole('button', { name: '絞り込み解除' }).waitFor();
+  await edited.getByRole('cell', { name: '9', exact: true }).waitFor();
+  assert.equal(await page.getByRole('cell', { name: 'ノート', exact: true }).count(), 0);
+  assert.equal(await page.getByLabel('得意先').inputValue(), '2');
+  await add(page, '絞り込み中の受注');
+  await page.getByRole('cell', { name: '絞り込み中の受注', exact: true }).waitFor();
+  assert.equal(await page.getByRole('cell', { name: 'ノート', exact: true }).count(), 0);
+  await page.getByLabel('検索').fill('ノート');
+  await page.getByRole('cell', { name: '絞り込み中の受注', exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('row').count(), 1);
+  await page.getByRole('button', { name: '絞り込み解除' }).click();
+  await page.getByRole('cell', { name: 'ノート', exact: true }).waitFor();
   await page.getByLabel('検索').fill('ブラウザー試験');
   await page.getByRole('cell', { name: 'ノート', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(await page.getByRole('row').count(), 2);
@@ -58,7 +78,7 @@ try {
   await fresh.locator('#file').setInputFiles({ name: exported.suggestedFilename(), mimeType: 'application/zip', buffer: bytes });
   await fresh.getByRole('row', { name: /ブラウザー試験の注文/ }).getByRole('cell', { name: '9', exact: true }).waitFor();
   assert.deepEqual(errors, []);
-  console.log('MDBX: form/FK → insert → concurrent-write guard → reload → edit/search → export → reopen passed');
+  console.log('MDBX: save cancellation, related rows, persistence, conflict handling, export and reopen passed');
 } finally {
   await browser.close();
 }

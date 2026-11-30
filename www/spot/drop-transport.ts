@@ -8,7 +8,7 @@ import {
   readGitMirrorFile,
   upsertGitMirrorFile,
   type GitMirrorTarget,
-} from '../../worker/git-provider.js';
+} from './git-mirror.js';
 import type { RelayEndpoint, SealedDeliveryEnvelope } from './delivery-envelope.js';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;

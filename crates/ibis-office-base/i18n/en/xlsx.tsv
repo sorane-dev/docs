@@ -115,6 +115,8 @@ xlsx.export-csv	CSV UTF-8 (.csv, Current Sheet)
 xlsx.export-csv-sjis	CSV Shift_JIS (.csv, Current Sheet)
 xlsx.export-tsv	Text TSV (.tsv, Current Sheet)
 xlsx.export-ods	OpenDocument Spreadsheet (.ods, Whole Workbook)
+xlsx.export-json	JSON (.json, Current Sheet)
+xlsx.export-xml	XML (.xml, Current Sheet)
 xlsx.export-html	Web Page (.html, Current Sheet)
 xlsx.insert-cells-right	Insert Cells (Shift Cells Right)
 xlsx.delete-cells-left	Delete Cells (Shift Cells Left)
@@ -3057,6 +3059,12 @@ xlsx.machine.passed-sub	No merged cells, hidden rows or columns, formulas or obj
 xlsx.machine.scope-note	Only items that can be judged from the sheet's contents are checked. Code tables, region codes, units and the like are not.
 xlsx.machine.recheck	Recheck
 xlsx.machine.recheck-done	Recheck complete
+xlsx.machine.auto-fix	Auto-Fix
+xlsx.machine.auto-fix-done	Auto-fixed ({unmerged} unmerged, {trimmed} trimmed, {numbers} numeric, {formulas} formulas frozen)
+xlsx.machine.auto-fix-none	No automatically fixable issues found
+xlsx.machine.export-public-csv	Export Public CSV…
+xlsx.machine.pii-confirm-title	Pre-export Privacy Check
+xlsx.machine.pii-confirm-proceed	Export CSV Anyway
 xlsx.machine.issue-title	[{id}] {sheet}: {title} ({count})
 xlsx.machine.examples	For example: {cells}
 xlsx.machine.multiple-tables.title	The sheet has more than one table

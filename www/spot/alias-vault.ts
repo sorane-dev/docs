@@ -13,6 +13,8 @@ import {
   type TrustLevel,
 } from './alias-resolver.js';
 import {
+  base64UrlEncodeBytes,
+  keyHashFromDid,
   verifySignedManifest,
   type EndpointManifest,
 } from './delivery-verify.js';
@@ -321,4 +323,116 @@ export function formatTrustBadgeLabel(trustLevel: TrustLevel): string {
     case 'self_asserted':
       return '自己署名・要注意';
   }
+}
+
+export interface CitizenVcClaimsInput {
+  name?: string;
+  surname?: string;
+  given_names?: string;
+  birth_date?: string;
+  birthDate?: string;
+  address?: string;
+  gender?: string;
+  sex?: string;
+}
+
+/**
+ * Derives a tenant-scoped `person:blind:<hmac>` alias from My Number Card / Driver's License /
+ * ePassport SD-JWT/mDOC claims (`name`, `birth_date`, `address`, `gender`).
+ */
+export async function deriveBlindAliasFromCitizenVcClaims(
+  claims: CitizenVcClaimsInput,
+  tenantPepper: Uint8Array | string,
+  options: { fallbackAddress?: string } = {},
+) {
+  const name = (claims.name ?? (
+    claims.surname && claims.given_names ? `${claims.surname}${claims.given_names}` : ''
+  )).trim();
+  const birthDate = (claims.birth_date ?? claims.birthDate ?? '').trim();
+  const address = (claims.address ?? options.fallbackAddress ?? '').trim();
+  const sex = (claims.gender ?? claims.sex ?? '9').trim();
+  return derivePersonBlindAlias({ name, birthDate, address, sex }, tenantPepper);
+}
+
+/**
+ * Strips sensitive SD-JWT disclosures (e.g. `name`, `address`, `birth_date`, `gender`, `my_number`)
+ * before presenting a VC to a zero-knowledge Relay for `person:blind:*` attestation.
+ */
+export function stripSdJwtDisclosures(
+  sdJwtCompact: string,
+  excludeClaimNames: readonly string[] = ['name', 'address', 'birth_date', 'gender', 'my_number', 'face_photo'],
+): string {
+  const excluded = new Set(excludeClaimNames);
+  const parts = sdJwtCompact.split('~');
+  const issuerJwt = parts[0] ?? '';
+  const trailing = parts.slice(1);
+  const last = trailing[trailing.length - 1] ?? '';
+  const hasKb = last.split('.').length === 3;
+  const disclosures = (hasKb ? trailing.slice(0, -1) : trailing).filter(Boolean);
+
+  const kept: string[] = [];
+  for (const raw of disclosures) {
+    try {
+      const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (raw.length % 4)) % 4);
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      if (Array.isArray(decoded) && typeof decoded[1] === 'string' && excluded.has(decoded[1])) {
+        continue;
+      }
+      kept.push(raw);
+    } catch {
+      // Drop malformed disclosures
+    }
+  }
+  return `${[issuerJwt, ...kept].join('~')}~`;
+}
+
+
+/**
+ * Presents an SD-JWT to a Relay's `aliases/bind` as its holder: fetches a one-time challenge for
+ * the holder's bucket (`GET {relay}/challenge`) and appends an SD-JWT key-binding JWT
+ * (`typ: kb+jwt`, ES256 by the holder key) naming the Relay's origin (`aud`), the challenge
+ * (`nonce`), the time (`iat`) and the hash of the presented SD-JWT (`sd_hash`). The Relay
+ * rejects an SD-JWT without it.
+ */
+export async function presentSdJwtWithKeyBinding(input: {
+  sdJwt: string;
+  holderDid: string;
+  holderPrivateJwk: JsonWebKey;
+  relayBaseUrl: string;
+  fetchImpl?: FetchLike;
+  nowSec?: number;
+}): Promise<string> {
+  const fetchImpl = input.fetchImpl ?? fetch;
+  const base = input.relayBaseUrl.replace(/\/+$/g, '');
+  const bucket = await keyHashFromDid(input.holderDid);
+  const res = await fetchImpl(`${base}/challenge?recipient_bucket=${bucket}`);
+  const challenge = (await res.json()) as { nonce?: string; error?: string };
+  if (!res.ok || typeof challenge.nonce !== 'string') {
+    throw new Error(`Relay challenge failed: ${challenge.error ?? res.status}`);
+  }
+  const audience = new URL(base, typeof location === 'undefined' ? undefined : location.href).origin;
+
+  // Drop any key binding already on the credential; keep the issuer JWT and disclosures.
+  const parts = input.sdJwt.split('~');
+  const last = parts[parts.length - 1] ?? '';
+  const withoutKb = parts.length > 1 && last.split('.').length === 3 ? parts.slice(0, -1) : parts;
+  const presented = `${withoutKb.filter((part, i) => i === 0 || part.length > 0).join('~')}~`;
+
+  const encoder = new TextEncoder();
+  const sdHash = base64UrlEncodeBytes(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(presented))));
+  const header = base64UrlEncodeBytes(encoder.encode(JSON.stringify({ alg: 'ES256', typ: 'kb+jwt' })));
+  const payload = base64UrlEncodeBytes(encoder.encode(JSON.stringify({
+    aud: audience,
+    nonce: challenge.nonce,
+    iat: input.nowSec ?? Math.floor(Date.now() / 1000),
+    sd_hash: sdHash,
+  })));
+  const key = await crypto.subtle.importKey('jwk', input.holderPrivateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  const signature = new Uint8Array(
+    await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, encoder.encode(`${header}.${payload}`)),
+  );
+  return `${presented}${header}.${payload}.${base64UrlEncodeBytes(signature)}`;
 }
