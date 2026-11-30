@@ -9759,6 +9759,7 @@ dependencies = [
  "notify",
  "objc",
  "pulldown-cmark",
+ "reqwest",
  "same-file",
  "serde",
  "serde_json",

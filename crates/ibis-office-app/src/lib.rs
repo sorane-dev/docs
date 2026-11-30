@@ -137,9 +137,11 @@ mod pdf_font_descriptor;
 /// character none of them (nor the bundled UI font) has is drawn as a box. Apple Symbols is there for the arrows and signs the others lack: the document's
 /// editing marks (↵ U+21B5, the paragraph's end and the line break) are in none of the others (Hiragino Sans, PingFang and SF have →, ↓ and ¶ but not ↵), where a
 /// Mac's font database finds Apple Symbols, Menlo or STIX by itself.
-pub const IOS_SYSTEM_FONTS: [&std::ffi::CStr; 6] = [
+pub const IOS_SYSTEM_FONTS: [&std::ffi::CStr; 8] = [
     c"HiraginoSans-W3",
     c"HiraginoSans-W6",
+    c"HiraMinProN-W3",
+    c"HiraMinProN-W6",
     c"PingFangSC-Regular",
     c".AppleSystemUIFont",
     // The colour emoji (sbix) (K0066).
@@ -2213,6 +2215,7 @@ mod android_entry {
             } else {
                 super::open_editor(None, None, cx);
             }
+            super::shell::font_setup_dialog::start(cx);
         });
     }
 }
@@ -2330,6 +2333,7 @@ mod ios_entry {
             } else {
                 super::open_editor(None, None, cx);
             }
+            super::shell::font_setup_dialog::start(cx);
         });
         APP_HANDLE.with(|slot| *slot.borrow_mut() = Some(handle));
     }
