@@ -31,11 +31,13 @@ const ABR_V1: [&str; 14] = [
 const MAX_CSV_BYTES: u64 = 80 * 1024 * 1024;
 
 mod corporate;
+mod invoice;
 
 #[derive(Clone, Default)]
 pub struct ReconcileDatasets {
     abr: Option<Arc<AbrSource>>,
     corporate: Option<Arc<corporate::CorporateSource>>,
+    invoice: Option<Arc<invoice::InvoiceSource>>,
 }
 
 struct AbrSource {
