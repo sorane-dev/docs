@@ -244,6 +244,66 @@ impl SlideEditor {
         cx.notify();
     }
 
+    /// 安全に直せる項目（結合セル解除＋値埋め、空白整理、純粋な数値文字列、数式の値化）をまとめて自動修正する（元に戻せる）。
+    pub fn auto_fix_machine_readability(&mut self, cx: &mut Context<Self>) {
+        let (commands, summary) = super::machine_readability::plan_auto_fix(self.presentation());
+        if commands.is_empty() || summary.total() == 0 {
+            if let Some(p) = self.wb_mut().panels.machine_readability.as_mut() {
+                p.message = text("xlsx.machine.auto-fix-none").to_string();
+            }
+            cx.notify();
+            return;
+        }
+        self.execute(commands, cx);
+        let issues = check_workbook(self.presentation());
+        let stamp = workbook_stamp(self.presentation());
+        let msg = crate::shell::i18n::format(
+            "xlsx.machine.auto-fix-done",
+            &[
+                ("unmerged", &summary.unmerged),
+                ("trimmed", &summary.trimmed),
+                ("numbers", &summary.numbers_fixed),
+                ("formulas", &summary.formulas_frozen),
+            ],
+        )
+        .to_string();
+        if let Some(p) = self.wb_mut().panels.machine_readability.as_mut() {
+            p.issues = issues;
+            p.selected_issue = None;
+            p.stamp = stamp;
+            p.message = msg;
+        }
+        cx.notify();
+    }
+
+    /// 個人情報（PII）の消し忘れを検査してから公開用 UTF-8 CSV として書き出す。
+    pub fn export_public_csv(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (message, count) = self.pii_check_message();
+        if count == 0 {
+            self.export_csv(window, cx);
+            return;
+        }
+        let handle = window.window_handle();
+        let on_ok: std::rc::Rc<dyn Fn(&mut SlideEditor, &mut Context<SlideEditor>)> =
+            std::rc::Rc::new(move |this, cx| {
+                let entity = cx.entity().clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    entity.update(cx, |this, cx| {
+                        this.export_csv(window, cx);
+                    });
+                });
+                let _ = this;
+            });
+        self.ask_with_buttons(
+            text("xlsx.machine.pii-confirm-title"),
+            message.into(),
+            text("xlsx.machine.pii-confirm-proceed"),
+            text("shell.action.cancel"),
+            on_ok,
+            cx,
+        );
+    }
+
     pub fn machine_readability_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         self.follow_machine_readability();
         let panel = self.wb().panels.machine_readability.as_ref()?;
@@ -251,6 +311,8 @@ impl SlideEditor {
         let selected = panel.selected_issue;
         let msg = panel.message.clone();
         let realtime = panel.realtime;
+        let (_, auto_fix_summary) = super::machine_readability::plan_auto_fix(self.presentation());
+        let can_auto_fix = auto_fix_summary.total() > 0;
 
         let header = div().text_sm().text_color(cx.theme().muted_foreground).child(description_text()).child(
             div().pt_2().child(crate::shell::chrome::checkbox_button("machine-realtime", text("xlsx.machine.realtime"), realtime, false, cx.listener(move |this, _, _, cx| this.set_machine_readability_realtime(!realtime, cx)))),
@@ -300,11 +362,27 @@ impl SlideEditor {
         }
 
         let note = div().text_xs().text_color(cx.theme().muted_foreground).child(text("xlsx.machine.scope-note").to_string());
-        let footer = (!realtime).then(|| crate::shell::chrome::action_bar().action(
-            crate::shell::chrome::ActionDefinition::new("machine-recheck", "", crate::shell::chrome::ActionButtonKind::Normal)
-                .label(text("xlsx.machine.recheck"))
-                .on_click(cx.listener(|this, _, _, cx| this.recheck_machine_readability(cx))),
-        ));
+        let mut footer = crate::shell::chrome::action_bar();
+        if !realtime {
+            footer = footer.action(
+                crate::shell::chrome::ActionDefinition::new("machine-recheck", "", crate::shell::chrome::ActionButtonKind::Normal)
+                    .label(text("xlsx.machine.recheck"))
+                    .on_click(cx.listener(|this, _, _, cx| this.recheck_machine_readability(cx))),
+            );
+        }
+        footer = footer
+            .action(
+                crate::shell::chrome::ActionDefinition::new("machine-auto-fix", "", crate::shell::chrome::ActionButtonKind::Normal)
+                    .label(text("xlsx.machine.auto-fix"))
+                    .disabled(!can_auto_fix)
+                    .on_click(cx.listener(|this, _, _, cx| this.auto_fix_machine_readability(cx))),
+            )
+            .action(
+                crate::shell::chrome::ActionDefinition::new("machine-export-public-csv", "", crate::shell::chrome::ActionButtonKind::Primary)
+                    .label(text("xlsx.machine.export-public-csv"))
+                    .on_click(cx.listener(|this, _, window, cx| this.export_public_csv(window, cx))),
+            );
+
         let content = v_flex()
             .gap_3()
             .p_0()
@@ -314,10 +392,6 @@ impl SlideEditor {
             .child(list)
             .child(note)
             .child(div().h_2());
-        // リアルタイム検査 on: the check follows the workbook, so there is no 再検査 (the action bar area is hidden).
-        Some(match footer {
-            Some(footer) => SidebarPanel::with_footer(text("xlsx.machine.title"), content.into_any_element(), footer),
-            None => SidebarPanel { title: text("xlsx.machine.title").into(), body: content.into_any_element() },
-        })
+        Some(SidebarPanel::with_footer(text("xlsx.machine.title"), content.into_any_element(), footer))
     }
 }
