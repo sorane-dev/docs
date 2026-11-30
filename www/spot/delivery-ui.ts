@@ -31,6 +31,7 @@ import {
   presentSdJwtWithKeyBinding,
   stripSdJwtDisclosures,
 } from './alias-vault.js';
+import { downloadBlob } from './export.js';
 import {
   corporateAliasKey,
   derivePersonBlindAlias,
@@ -586,13 +587,7 @@ export function initDeliveryPanel(): void {
     const triggerDownload = (filename: string, bytes: Uint8Array, mime: string) => {
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
-      const blob = new Blob([copy.buffer], { type: mime });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      a.click();
-      URL.revokeObjectURL(url);
+      downloadBlob(new Blob([copy.buffer], { type: mime }), filename);
     };
 
     const lines: string[] = [];
