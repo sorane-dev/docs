@@ -1312,11 +1312,12 @@ if (!('gpu' in navigator)) {
         console.warn('Could not load the registered invoice dataset', error);
       }
     }
-    if (!file && typeof localStorage !== 'undefined') {
+    if (!file && topLevel && !hostLoader) {
       try {
-        const pendingRaw = localStorage.getItem('sorane.delivery.pendingOpenMarkdown');
+        const storage = window.localStorage; // host-lint-allow: standalone delivery handoff only
+        const pendingRaw = storage.getItem('sorane.delivery.pendingOpenMarkdown');
         if (pendingRaw) {
-          localStorage.removeItem('sorane.delivery.pendingOpenMarkdown');
+          storage.removeItem('sorane.delivery.pendingOpenMarkdown');
           const pending = JSON.parse(pendingRaw) as { name?: string; content?: string };
           if (pending?.name && typeof pending.content === 'string') {
             file = { name: pending.name, bytes: new TextEncoder().encode(pending.content) };
