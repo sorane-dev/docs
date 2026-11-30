@@ -322,3 +322,68 @@ export function formatTrustBadgeLabel(trustLevel: TrustLevel): string {
       return '自己署名・要注意';
   }
 }
+
+export interface CitizenVcClaimsInput {
+  name?: string;
+  surname?: string;
+  given_names?: string;
+  birth_date?: string;
+  birthDate?: string;
+  address?: string;
+  gender?: string;
+  sex?: string;
+}
+
+/**
+ * Derives a tenant-scoped `person:blind:<hmac>` alias from My Number Card / Driver's License /
+ * ePassport SD-JWT/mDOC claims (`name`, `birth_date`, `address`, `gender`).
+ */
+export async function deriveBlindAliasFromCitizenVcClaims(
+  claims: CitizenVcClaimsInput,
+  tenantPepper: Uint8Array | string,
+  options: { fallbackAddress?: string } = {},
+) {
+  const name = (claims.name ?? (
+    claims.surname && claims.given_names ? `${claims.surname}${claims.given_names}` : ''
+  )).trim();
+  const birthDate = (claims.birth_date ?? claims.birthDate ?? '').trim();
+  const address = (claims.address ?? options.fallbackAddress ?? '').trim();
+  const sex = (claims.gender ?? claims.sex ?? '9').trim();
+  return derivePersonBlindAlias({ name, birthDate, address, sex }, tenantPepper);
+}
+
+/**
+ * Strips sensitive SD-JWT disclosures (e.g. `name`, `address`, `birth_date`, `gender`, `my_number`)
+ * before presenting a VC to a zero-knowledge Relay for `person:blind:*` attestation.
+ */
+export function stripSdJwtDisclosures(
+  sdJwtCompact: string,
+  excludeClaimNames: readonly string[] = ['name', 'address', 'birth_date', 'gender', 'my_number', 'face_photo'],
+): string {
+  const excluded = new Set(excludeClaimNames);
+  const parts = sdJwtCompact.split('~');
+  const issuerJwt = parts[0] ?? '';
+  const trailing = parts.slice(1);
+  const last = trailing[trailing.length - 1] ?? '';
+  const hasKb = last.split('.').length === 3;
+  const disclosures = (hasKb ? trailing.slice(0, -1) : trailing).filter(Boolean);
+
+  const kept: string[] = [];
+  for (const raw of disclosures) {
+    try {
+      const padded = raw.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (raw.length % 4)) % 4);
+      const bin = atob(padded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+      if (Array.isArray(decoded) && typeof decoded[1] === 'string' && excluded.has(decoded[1])) {
+        continue;
+      }
+      kept.push(raw);
+    } catch {
+      // Drop malformed disclosures
+    }
+  }
+  return `${[issuerJwt, ...kept].join('~')}~`;
+}
+

@@ -343,7 +343,9 @@ export async function verifyAliasVcAttestation(input: {
           ? claims.display_name
           : (typeof claims.family_name === 'string' && typeof claims.given_name === 'string')
             ? `${claims.family_name} ${claims.given_name}`
-            : undefined;
+            : (typeof claims.surname === 'string' && typeof claims.given_names === 'string')
+              ? `${claims.surname} ${claims.given_names}`
+              : undefined;
 
   const rawOrgDomain = claims.org_domain ?? claims.domain ?? claims.hd;
   const orgDomain = typeof rawOrgDomain === 'string' && rawOrgDomain.trim()

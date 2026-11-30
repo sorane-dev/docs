@@ -703,5 +703,133 @@ test('Production VC verifier validates SD-JWT signatures, _sd disclosures, kb-jw
   assert.equal(forgedRes.status, 401);
 });
 
+import {
+  deriveBlindAliasFromCitizenVcClaims,
+  stripSdJwtDisclosures,
+} from '../../www/spot/alias-vault.js';
+
+test('My Number Card and ePassport SD-JWT VCs bind blind person and passport aliases without leaking PII', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const holder = await generateSigningKeyPair();
+  const holderEnc = await generateEncryptionKeyPair('#enc-1');
+  const jpkiIssuer = await generateSigningKeyPair();
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const holderManifest = await createSignedManifest({
+    rootPrivateJwk: holder.privateJwk,
+    rootPublicJwk: holder.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  const makeSdDisclosure = async (salt, key, val) => {
+    const raw = base64UrlEncode(new TextEncoder().encode(JSON.stringify([salt, key, val])));
+    const digest = base64UrlEncode(
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+    );
+    return { raw, digest };
+  };
+
+  // My Number Card SD-JWT (urn:jp:go:digital:mynumber-card:v1)
+  const dName = await makeSdDisclosure('m1', 'name', '髙橋　太郎');
+  const dAddr = await makeSdDisclosure('m2', 'address', '東京都千代田区霞が関一丁目２番３号');
+  const dBirth = await makeSdDisclosure('m3', 'birth_date', '昭和60年5月3日');
+  const dGender = await makeSdDisclosure('m4', 'gender', '男');
+  const dProof = await makeSdDisclosure('m5', 'holder_binding_proof', { purpose: 'jpki-holder-passkey-binding' });
+
+  const mynaIssuerJwt = await signTestJwt(
+    {
+      iss: 'https://jpki-bridge.sorane.dev',
+      vct: 'urn:jp:go:digital:mynumber-card:v1',
+      cnf: { jwk: holder.publicJwk },
+      _sd_alg: 'sha-256',
+      _sd: [dName.digest, dAddr.digest, dBirth.digest, dGender.digest, dProof.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    jpkiIssuer.privateJwk,
+    'jpki-1',
+  );
+  const fullMynaSdJwt = `${mynaIssuerJwt}~${dName.raw}~${dAddr.raw}~${dBirth.raw}~${dGender.raw}~${dProof.raw}~`;
+
+  // Client derives person:blind:* from Basic 4 Info claims, then strips PII disclosures before sending to Relay
+  const blind = await deriveBlindAliasFromCitizenVcClaims(
+    {
+      name: '髙橋　太郎',
+      address: '東京都千代田区霞が関一丁目２番３号',
+      birth_date: '昭和60年5月3日',
+      gender: '男',
+    },
+    'city-shelter-secret-pepper-256bit',
+  );
+  const strippedMynaSdJwt = stripSdJwtDisclosures(fullMynaSdJwt);
+  assert.ok(!strippedMynaSdJwt.includes(dName.raw));
+  assert.ok(!strippedMynaSdJwt.includes(dAddr.raw));
+  assert.ok(strippedMynaSdJwt.includes(dProof.raw));
+
+  const options = {
+    nowMs: () => nowSec * 1000,
+    tenantAuthTokens: { 'shelter-1': 'shelter-token-1' },
+    trustedIssuerJwks: {
+      'https://jpki-bridge.sorane.dev': [{ ...jpkiIssuer.publicJwk, kid: 'jpki-1', alg: 'ES256' }],
+    },
+  };
+
+  const bindBlindRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: blind.aliasKey,
+        tenant_id: 'shelter-1',
+        trust_level: 'vc_attested',
+        display_name: '避難所登録者',
+        attestation: { format: 'sd-jwt', credential: strippedMynaSdJwt },
+        manifest: holderManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(bindBlindRes.status, 200);
+  const bindBlindJson = await bindBlindRes.json();
+  assert.equal(bindBlindJson.binding.trust_level, 'vc_attested');
+
+  // ePassport SD-JWT (urn:icao:9303:epassport:v1) with surname + given_names
+  const pSurname = await makeSdDisclosure('p1', 'surname', 'KUSUNOKI');
+  const pGiven = await makeSdDisclosure('p2', 'given_names', 'MASANORI');
+  const passportJwt = await signTestJwt(
+    {
+      iss: 'https://jpki-bridge.sorane.dev',
+      vct: 'urn:icao:9303:epassport:v1',
+      cnf: { jwk: holder.publicJwk },
+      _sd_alg: 'sha-256',
+      _sd: [pSurname.digest, pGiven.digest],
+      iat: nowSec - 10,
+      exp: nowSec + 600,
+    },
+    jpkiIssuer.privateJwk,
+    'jpki-1',
+  );
+  const passportRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/aliases/bind', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        alias_key: 'local:passport-holder',
+        trust_level: 'vc_attested',
+        attestation: { format: 'sd-jwt', credential: `${passportJwt}~${pSurname.raw}~${pGiven.raw}~` },
+        manifest: holderManifest,
+      }),
+    }),
+    store,
+    options,
+  );
+  assert.equal(passportRes.status, 200);
+  assert.equal((await passportRes.json()).binding.display_name, 'KUSUNOKI MASANORI');
+});
+
+
 
 
