@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
+import { createFirestoreDeliveryThreadStore } from '../../deploy/firebase/firestore-delivery-store.js';
 import {
   createSignedManifest,
   decryptBlobBytes,
@@ -255,4 +256,128 @@ test('container SQLite DeliveryThreadStore persists threads and messages across 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('firebase Firestore DeliveryThreadStore creates, appends, invites, and queries threads', async () => {
+  const collections = new Map();
+  const getCol = (name) => {
+    if (!collections.has(name)) collections.set(name, new Map());
+    return collections.get(name);
+  };
+  const makeQuery = (colMap, filters = [], order = null) => ({
+    where(field, op, value) {
+      return makeQuery(colMap, [...filters, { field, op, value }], order);
+    },
+    orderBy(field, direction = 'asc') {
+      return makeQuery(colMap, filters, { field, direction });
+    },
+    async get() {
+      let rows = [...colMap.values()];
+      for (const f of filters) {
+        rows = rows.filter((r) => {
+          if (f.op === '==') return r[f.field] === f.value;
+          if (f.op === '>=') return Number(r[f.field]) >= Number(f.value);
+          if (f.op === 'array-contains') return Array.isArray(r[f.field]) && r[f.field].includes(f.value);
+          return false;
+        });
+      }
+      if (order) {
+        rows.sort((a, b) => (
+          order.direction === 'desc'
+            ? Number(b[order.field]) - Number(a[order.field])
+            : Number(a[order.field]) - Number(b[order.field])
+        ));
+      }
+      return { docs: rows.map((r) => ({ data: () => ({ ...r }) })) };
+    },
+  });
+  const mockDb = {
+    collection(name) {
+      const colMap = getCol(name);
+      return {
+        doc(id) {
+          return {
+            async get() {
+              const data = colMap.get(id);
+              return { exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+            },
+            async set(data, options) {
+              if (options?.merge && colMap.has(id)) {
+                colMap.set(id, { ...colMap.get(id), ...data });
+              } else {
+                colMap.set(id, { ...data });
+              }
+            },
+            async delete() {
+              colMap.delete(id);
+            },
+          };
+        },
+        where(field, op, value) {
+          return makeQuery(colMap, [{ field, op, value }]);
+        },
+      };
+    },
+  };
+
+  const threadStore = createFirestoreDeliveryThreadStore(mockDb);
+  const alice = 'a'.repeat(64);
+  const bob = 'b'.repeat(64);
+  const carol = 'c'.repeat(64);
+
+  const created = await threadStore.createThread(
+    {
+      thread_id: 'th-fs-1',
+      procedure: 'school_record',
+      participants: [alice, bob],
+      status: 'submitted',
+      created_at: 1000,
+      updated_at: 1000,
+    },
+    {
+      message_id: 'm-1',
+      thread_id: 'th-fs-1',
+      sender_bucket: alice,
+      kind: 'submission',
+      envelope: 'enc-1',
+      created_at: 1000,
+    },
+  );
+  assert.equal(created, 'created');
+  assert.equal(
+    await threadStore.createThread({
+      thread_id: 'th-fs-1',
+      procedure: 'school_record',
+      participants: [alice, bob],
+      status: 'submitted',
+      created_at: 1000,
+      updated_at: 1000,
+    }),
+    'duplicate',
+  );
+
+  const appended = await threadStore.appendMessage({
+    message: {
+      message_id: 'm-2',
+      thread_id: 'th-fs-1',
+      sender_bucket: bob,
+      kind: 'handoff',
+      envelope: 'enc-2',
+      created_at: 2000,
+    },
+    nextStatus: 'escalated',
+    inviteBucket: carol,
+  });
+  assert.equal(appended.ok, true);
+  if (appended.ok) {
+    assert.equal(appended.duplicate, false);
+    assert.deepEqual(appended.thread.participants, [alice, bob, carol]);
+  }
+
+  const msgs = await threadStore.listMessages('th-fs-1', 0);
+  assert.deepEqual(msgs.map((m) => m.message_id), ['m-1', 'm-2']);
+
+  const carolThreads = await threadStore.listThreadsForParticipant(carol, 'escalated');
+  assert.equal(carolThreads.length, 1);
+  assert.equal(carolThreads[0].thread_id, 'th-fs-1');
 });

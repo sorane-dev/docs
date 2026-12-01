@@ -2,7 +2,11 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use std::{collections::BTreeMap, fmt::Write, io::Cursor};
+use std::{
+    collections::BTreeMap,
+    fmt::Write,
+    io::{Cursor, Read, Seek},
+};
 
 use image::{DynamicImage, Rgba, RgbaImage};
 use tiff::{
@@ -16,6 +20,7 @@ const PREVIEW_EDGE: u32 = 512;
 const MAX_CHUNK_BYTES: usize = 32 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 256 * 1024 * 1024;
 
+#[derive(Clone)]
 pub(super) struct Metadata {
     size: (u32, u32),
     color: ColorType,
@@ -28,7 +33,7 @@ pub(super) struct Metadata {
 }
 
 impl Metadata {
-    pub(super) fn read(tiff: &mut Reader<'_>) -> Result<Option<Self>, String> {
+    pub(super) fn read(tiff: &mut Decoder<impl Read + Seek>) -> Result<Option<Self>, String> {
         let keys = tiff
             .find_tag_unsigned_vec::<u16>(Tag::GeoKeyDirectoryTag)
             .map_err(message)?;
@@ -177,34 +182,38 @@ impl Metadata {
             writeln!(markdown, "- **NoData** {nodata}").unwrap();
         }
         if let Some(preview) = numeric {
-            if let Some((low, high)) = preview.range {
-                writeln!(markdown, "- **プレビュー標本の値域** {low} ～ {high}").unwrap();
-            }
-            writeln!(
-                markdown,
-                "- **プレビュー標本数 / 欠測** {} / {}",
-                preview.samples.len(),
-                preview.missing
-            )
-            .unwrap();
-            markdown
-                .push_str("\n| 列 | 行 | X | Y | 画素値 |\n| ---: | ---: | ---: | ---: | ---: |\n");
-            for (x, y) in [
-                (0, 0),
-                (preview.width / 2, preview.height / 2),
-                (preview.width - 1, preview.height - 1),
-            ] {
-                let column = source_pixel(x, preview.width, width);
-                let row = source_pixel(y, preview.height, height);
-                let coordinates = self
-                    .world(f64::from(column) + 0.5, f64::from(row) + 0.5)
-                    .map_or_else(|| "— | —".into(), |(x, y)| format!("{x:.10} | {y:.10}"));
-                let sample = preview.samples[(y * preview.width + x) as usize]
-                    .map_or_else(|| "欠測".into(), |value| value.to_string());
-                writeln!(markdown, "| {column} | {row} | {coordinates} | {sample} |").unwrap();
-            }
+            self.append_samples(&mut markdown, preview);
         }
         markdown
+    }
+
+    fn append_samples(&self, markdown: &mut String, preview: &NumericPreview) {
+        let (width, height) = self.size;
+        if let Some((low, high)) = preview.range {
+            writeln!(markdown, "- **プレビュー標本の値域** {low} ～ {high}").unwrap();
+        }
+        writeln!(
+            markdown,
+            "- **プレビュー標本数 / 欠測** {} / {}",
+            preview.samples.len(),
+            preview.missing
+        )
+        .unwrap();
+        markdown.push_str("\n| 列 | 行 | X | Y | 画素値 |\n| ---: | ---: | ---: | ---: | ---: |\n");
+        for (x, y) in [
+            (0, 0),
+            (preview.width / 2, preview.height / 2),
+            (preview.width - 1, preview.height - 1),
+        ] {
+            let column = source_pixel(x, preview.width, width);
+            let row = source_pixel(y, preview.height, height);
+            let coordinates = self
+                .world(f64::from(column) + 0.5, f64::from(row) + 0.5)
+                .map_or_else(|| "— | —".into(), |(x, y)| format!("{x:.10} | {y:.10}"));
+            let sample = preview.samples[(y * preview.width + x) as usize]
+                .map_or_else(|| "欠測".into(), |value| value.to_string());
+            writeln!(markdown, "| {column} | {row} | {coordinates} | {sample} |").unwrap();
+        }
     }
 }
 
@@ -212,7 +221,7 @@ fn message(error: tiff::TiffError) -> String {
     error.to_string()
 }
 
-fn numbers(tiff: &mut Reader<'_>, tag: Tag) -> Result<Option<Vec<f64>>, String> {
+fn numbers(tiff: &mut Decoder<impl Read + Seek>, tag: Tag) -> Result<Option<Vec<f64>>, String> {
     let values = tiff
         .find_tag(tag)
         .map_err(message)?
@@ -271,7 +280,7 @@ fn preview_size((width, height): (u32, u32)) -> Result<(u32, u32), String> {
 }
 
 fn for_each_sampled_pixel(
-    tiff: &mut Reader<'_>,
+    tiff: &mut Decoder<impl Read + Seek>,
     metadata: &Metadata,
     (preview_width, preview_height): (u32, u32),
     mut pixel: impl FnMut(usize, &DecodingResult, usize) -> Result<(), String>,
@@ -336,7 +345,7 @@ fn for_each_sampled_pixel(
 }
 
 pub(super) fn numeric_preview(
-    tiff: &mut Reader<'_>,
+    tiff: &mut Decoder<impl Read + Seek>,
     metadata: &Metadata,
 ) -> Result<NumericPreview, String> {
     let (preview_width, preview_height) = preview_size(metadata.size)?;
@@ -379,7 +388,7 @@ pub(super) fn numeric_preview(
 }
 
 pub(super) fn three_band_preview(
-    tiff: &mut Reader<'_>,
+    tiff: &mut Decoder<impl Read + Seek>,
     metadata: &Metadata,
 ) -> Result<DynamicImage, String> {
     if tiff
@@ -474,12 +483,83 @@ pub(crate) fn extract(bytes: &[u8]) -> Result<Option<String>, String> {
 }
 
 pub(super) fn decoder(bytes: &[u8]) -> Result<Reader<'_>, String> {
+    open_decoder(Cursor::new(bytes))
+}
+
+fn open_decoder<R: Read + Seek>(reader: R) -> Result<Decoder<R>, String> {
     let mut limits = Limits::default();
     limits.decoding_buffer_size = MAX_CHUNK_BYTES;
     limits.intermediate_buffer_size = MAX_CHUNK_BYTES;
-    Ok(Decoder::new(Cursor::new(bytes))
-        .map_err(message)?
-        .with_limits(limits))
+    Ok(Decoder::new(reader).map_err(message)?.with_limits(limits))
+}
+
+/// Decode an overview from a seekable GeoTIFF while retaining its base image georeference.
+pub(super) fn preview_reader(reader: impl Read + Seek) -> Result<String, String> {
+    let mut tiff = open_decoder(reader)?;
+    let base = Metadata::read(&mut tiff)?.ok_or("The file has no GeoTIFF tags")?;
+    let mut best_index = 0;
+    let mut best_size = base.size;
+    let score = |(w, h): (u32, u32)| {
+        let edge = w.max(h);
+        (edge.abs_diff(PREVIEW_EDGE), edge)
+    };
+    for index in 1..=16 {
+        if !tiff.more_images() {
+            break;
+        }
+        tiff.next_image().map_err(message)?;
+        let flags = tiff
+            .find_tag_unsigned::<u32>(Tag::NewSubfileType)
+            .map_err(message)?
+            .unwrap_or(0);
+        let size = tiff.dimensions().map_err(message)?;
+        if flags & 0b101 == 1
+            && size.0 > 0
+            && size.1 > 0
+            && size.0 < base.size.0
+            && size.1 < base.size.1
+            && tiff.colortype().map_err(message)? == base.color
+            && score(size) < score(best_size)
+        {
+            best_index = index;
+            best_size = size;
+        }
+    }
+    tiff.seek_to_image(best_index).map_err(message)?;
+    let mut selected = base.clone();
+    if best_index != 0 {
+        let x_scale = f64::from(base.size.0) / f64::from(best_size.0);
+        let y_scale = f64::from(base.size.1) / f64::from(best_size.1);
+        if let Some([_, a, b, _, d, e]) = selected.transform.as_mut() {
+            *a *= x_scale;
+            *d *= x_scale;
+            *b *= y_scale;
+            *e *= y_scale;
+        }
+        selected.size = best_size;
+    }
+    let mut report = base.report(None);
+    if best_index != 0 {
+        writeln!(
+            report,
+            "- **使用した縮小画像** {} × {}",
+            best_size.0, best_size.1
+        )
+        .unwrap();
+    }
+    let image = if selected.is_numeric() {
+        let numeric = numeric_preview(&mut tiff, &selected)?;
+        selected.append_samples(&mut report, &numeric);
+        numeric.image()
+    } else if selected.is_three_band() || matches!(selected.color, ColorType::RGB(8 | 16)) {
+        three_band_preview(&mut tiff, &selected)?
+    } else {
+        return Err("Remote GeoTIFF preview requires a supported grayscale or RGB raster".into());
+    };
+    let png = crate::markdown::encode_base64(&super::encode_png(image)?);
+    Ok(format!(
+        "![GeoTIFF プレビュー](data:image/png;base64,{png})\n\n{report}"
+    ))
 }
 
 #[cfg(test)]
@@ -608,5 +688,36 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+    #[test]
+    fn seekable_preview_selects_the_overview_and_preserves_base_bounds() {
+        let mut file = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file).unwrap();
+        let mut base = encoder.new_image::<GrayI16>(2048, 1024).unwrap();
+        let tags = base.encoder();
+        tags.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 1, 1, 2048, 0, 1, 4326][..],
+        )
+        .unwrap();
+        tags.write_tag(Tag::ModelPixelScaleTag, &[0.001f64, 0.001, 0.0][..])
+            .unwrap();
+        tags.write_tag(
+            Tag::ModelTiepointTag,
+            &[0.0f64, 0.0, 0.0, 140.0, 36.0, 0.0][..],
+        )
+        .unwrap();
+        base.write_data(&vec![1; 2048 * 1024]).unwrap();
+        let mut small = encoder.new_image::<GrayI16>(512, 256).unwrap();
+        small
+            .encoder()
+            .write_tag(Tag::NewSubfileType, 1u32)
+            .unwrap();
+        small.write_data(&vec![-20; 512 * 256]).unwrap();
+        let report = preview_reader(Cursor::new(file.into_inner())).unwrap();
+        assert!(report.contains("画像サイズ** 2048 × 1024"));
+        assert!(report.contains("使用した縮小画像** 512 × 256"));
+        assert!(report.contains("140.0000000000, 34.9760000000, 142.0480000000, 36.0000000000"));
+        assert!(report.contains("| 0 | 0 | 140.0020000000 | 35.9980000000 | -20 |"));
     }
 }

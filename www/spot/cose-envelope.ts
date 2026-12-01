@@ -115,7 +115,14 @@ export function encodeCbor(value: CborValue): Uint8Array {
   throw new Error('Unsupported CBOR value');
 }
 
-export function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: number; tag?: number } {
+const MAX_CBOR_DEPTH = 32;
+
+export function decodeCborAt(
+  buf: Uint8Array,
+  offset: number,
+  depth = 0,
+): { value: unknown; next: number; tag?: number } {
+  if (depth > MAX_CBOR_DEPTH) throw new Error('CBOR nesting exceeds maximum depth');
   if (offset >= buf.length) throw new Error('Unexpected end of CBOR');
   const first = buf[offset];
   const major = first >> 5;
@@ -123,11 +130,14 @@ export function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown;
   let pos = offset + 1;
   let arg = ai;
   if (ai === 24) {
+    if (pos + 1 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = buf[pos++];
   } else if (ai === 25) {
+    if (pos + 2 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = (buf[pos] << 8) | buf[pos + 1];
     pos += 2;
   } else if (ai === 26) {
+    if (pos + 4 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = ((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0;
     pos += 4;
   } else if (ai >= 27) {
@@ -152,7 +162,7 @@ export function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown;
     case 4: {
       const arr: unknown[] = [];
       for (let i = 0; i < arg; i++) {
-        const item = decodeCborAt(buf, pos);
+        const item = decodeCborAt(buf, pos, depth + 1);
         arr.push(item.value);
         pos = item.next;
       }
@@ -161,20 +171,34 @@ export function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown;
     case 5: {
       const map = new Map<number | string, unknown>();
       for (let i = 0; i < arg; i++) {
-        const k = decodeCborAt(buf, pos);
-        const v = decodeCborAt(buf, k.next);
-        map.set(k.value as number | string, v.value);
+        const k = decodeCborAt(buf, pos, depth + 1);
+        if (typeof k.value !== 'number' && typeof k.value !== 'string') {
+          throw new Error('Unsupported CBOR map key type');
+        }
+        if (map.has(k.value)) {
+          throw new Error(`Duplicate CBOR map key: ${String(k.value)}`);
+        }
+        const v = decodeCborAt(buf, k.next, depth + 1);
+        map.set(k.value, v.value);
         pos = v.next;
       }
       return { value: map, next: pos };
     }
     case 6: {
-      const inner = decodeCborAt(buf, pos);
+      const inner = decodeCborAt(buf, pos, depth + 1);
       return { value: inner.value, next: inner.next, tag: arg };
     }
     default:
       throw new Error(`Unsupported CBOR major type: ${major}`);
   }
+}
+
+export function decodeCborExact(buf: Uint8Array): { value: unknown; tag?: number } {
+  const decoded = decodeCborAt(buf, 0, 0);
+  if (decoded.next !== buf.length) {
+    throw new Error('Trailing bytes after CBOR payload');
+  }
+  return { value: decoded.value, tag: decoded.tag };
 }
 
 export async function compressPayload(raw: Uint8Array): Promise<Uint8Array> {
@@ -374,7 +398,7 @@ export async function openSpotEnvelope<T = unknown>(
   }
   const coseBytes = base64UrlDecode(envelopeStr.slice(ENVELOPE_PREFIX.length));
   const envelopeId = await sha256Hex(coseBytes);
-  const decoded = decodeCborAt(coseBytes, 0);
+  const decoded = decodeCborExact(coseBytes);
   if (decoded.tag !== COSE_ENCRYPT0_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 3) {
     throw new Error('Invalid COSE_Encrypt0 structure');
   }
@@ -384,7 +408,7 @@ export async function openSpotEnvelope<T = unknown>(
     throw new Error('Malformed COSE_Encrypt0 fields');
   }
 
-  const protectedDecoded = decodeCborAt(protectedBytes, 0).value;
+  const protectedDecoded = decodeCborExact(protectedBytes).value;
   if (!(protectedDecoded instanceof Map) || protectedDecoded.get(1) !== ALG_ECDH_ES_HKDF_256) {
     throw new Error('Unsupported COSE algorithm');
   }

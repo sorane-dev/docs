@@ -1302,3 +1302,161 @@ test('container blob store: concurrent uploads of one id leave exactly one owner
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Crypto hardening: CBOR rejects trailing bytes, duplicate map keys, deep nesting, and did:jwk rejects KEM keys', async () => {
+  const {
+    base64UrlEncode,
+    concatBytes,
+    decodeCborExact,
+    encodeCbor,
+    generateRecipientKeyPair,
+    openSpotEnvelope,
+    sealSpotEnvelope,
+  } = await import('../../www/spot/cose-envelope.js');
+  const { publicJwkFromDidJwk, signCoseSign1, verifyCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#enc-xwing', 'X-Wing');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  // 1. Trailing bytes on sdd1: COSE_Encrypt must be rejected
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'doc-cbor-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'strict cbor' },
+  });
+  const sddWithTrailing = `sdd1:${base64UrlEncode(concatBytes(sealed.bytes, new Uint8Array([0x00])))}`;
+  await assert.rejects(
+    () => openDeliveryEnvelope(sddWithTrailing, {
+      recipientPrivateJwk: recipEnc.privateJwk,
+      recipientDid: recipient.did,
+    }),
+    /Trailing bytes/,
+  );
+
+  // 2. Trailing bytes on COSE_Sign1 must be rejected
+  const sigBytes = await signCoseSign1(new TextEncoder().encode('hello'), sender.privateJwk);
+  await assert.rejects(
+    () => verifyCoseSign1(concatBytes(sigBytes, new Uint8Array([0x42])), sender.publicJwk),
+    /Trailing bytes/,
+  );
+
+  // 3. Trailing bytes on spot1: COSE_Encrypt0 must be rejected
+  const spotKey = await generateRecipientKeyPair('#spot-1');
+  const spotCtx = { tenantId: 't1', formId: 'f1', version: '1' };
+  const spotSealed = await sealSpotEnvelope(spotKey.publicJwk, spotCtx, { ok: true });
+  const spotWithTrailing = `spot1:${base64UrlEncode(concatBytes(spotSealed.bytes, new Uint8Array([0xff])))}`;
+  await assert.rejects(
+    () => openSpotEnvelope(spotWithTrailing, spotKey.privateJwk, spotCtx),
+    /Trailing bytes/,
+  );
+
+  // 4. Duplicate CBOR map key must be rejected (map of 2 pairs with same integer key 1)
+  const dupMap = new Uint8Array([0xa2, 0x01, 0x02, 0x01, 0x03]);
+  assert.throws(() => decodeCborExact(dupMap), /Duplicate CBOR map key/);
+
+  // 5. Excessive CBOR nesting depth (> 32) must be rejected
+  const deepBytes = new Uint8Array(40);
+  deepBytes.fill(0x81, 0, 39); // 39 nested 1-element arrays
+  deepBytes[39] = 0x00;
+  assert.throws(() => decodeCborExact(deepBytes), /maximum depth/);
+
+  // 6. did:jwk must reject X-Wing encryption keys
+  assert.throws(() => didJwkFromPublicJwk(recipEnc.publicJwk), /Unsupported signing JWK/);
+  const xwingDid = `did:jwk:${base64UrlEncode(new TextEncoder().encode(JSON.stringify(recipEnc.publicJwk)))}`;
+  assert.throws(() => publicJwkFromDidJwk(xwingDid), /Unsupported signing JWK/);
+  void encodeCbor;
+});
+
+test('Crypto hardening: verifyKeyChallenge enforces header size caps and does not burn nonce on bad signature', async () => {
+  const { base64UrlEncode } = await import('../../www/spot/cose-envelope.js');
+  const { signCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+  const { createMemoryDeliveryRelayStore } = await import('../../worker/delivery-relay.js');
+
+  const user = await generateSigningKeyPair();
+  const attacker = await generateSigningKeyPair();
+  const bucket = await keyHashFromDid(user.did);
+  const store = createMemoryDeliveryRelayStore();
+
+  // Issue challenge nonce
+  const chRes = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/challenge?recipient_bucket=${bucket}`),
+    store,
+    { nowMs: () => 1_700_000_000_000 },
+  );
+  assert.equal(chRes.status, 200);
+  const { nonce } = await chRes.json();
+
+  // 1. Oversized x-delivery-sig header (> 32768 chars) is rejected before decoding
+  const oversizedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': 'A'.repeat(32769),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_001_000 },
+  );
+  assert.equal(oversizedRes.status, 401);
+  assert.equal((await oversizedRes.json()).error, 'invalid_challenge_signature');
+
+  // 2. Forged signature using user's DID + valid nonce fails AND does not consume the nonce
+  const forgedSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), attacker.privateJwk);
+  const forgedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(forgedSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_002_000 },
+  );
+  assert.equal(forgedRes.status, 401);
+  assert.equal((await forgedRes.json()).error, 'invalid_challenge_signature');
+
+  // 3. Legitimate user can still authenticate with the unconsumed nonce
+  const validSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), user.privateJwk);
+  const okRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_003_000 },
+  );
+  assert.equal(okRes.status, 200);
+
+  // 4. Replay of the same nonce after valid consumption is rejected
+  const replayRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_004_000 },
+  );
+  assert.equal(replayRes.status, 401);
+  assert.equal((await replayRes.json()).error, 'invalid_or_expired_nonce');
+});
+
+

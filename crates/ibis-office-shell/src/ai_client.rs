@@ -2020,7 +2020,7 @@ async fn stream_browser_chat_completion(
     provider: BrowserProvider,
     config: &AiConfig,
     messages: &[ChatMessage],
-    _tools: Vec<ToolDefinition>,
+    tools: Vec<ToolDefinition>,
     purpose: Option<&str>,
     mut on_delta: impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
@@ -2049,19 +2049,27 @@ async fn stream_browser_chat_completion(
             on_line: &js_sys::Function,
         ) -> Result<js_sys::Promise, JsValue>;
     }
-    let outbound: Vec<ChatMessage> = messages
-        .iter()
-        .filter(|message| {
-            matches!(message.role.as_str(), "user" | "assistant")
-                && message.tool_calls.is_none()
-                && message.tool_call_id.is_none()
-        })
-        .cloned()
-        .collect();
+    let use_tools = !tools.is_empty() && provider != BrowserProvider::GitHubCopilot;
+    let outbound: Vec<ChatMessage> = if use_tools {
+        messages.to_vec()
+    } else {
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role.as_str(), "user" | "assistant")
+                    && message.tool_calls.is_none()
+                    && message.tool_call_id.is_none()
+            })
+            .cloned()
+            .collect()
+    };
     let mut payload = serde_json::json!({
         "model": config.model,
         "messages": outbound,
     });
+    if use_tools {
+        payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
+    }
     if let Some(purpose) = purpose {
         payload["purpose"] = serde_json::json!(purpose);
     }
@@ -2134,8 +2142,9 @@ async fn stream_browser_chat_completion(
         return Err(err);
     }
     let mut outcome = parser.into_outcome();
-    // The browser pane does not run tools. A tool call in the stream is ignored.
-    outcome.tool_calls.clear();
+    if !use_tools {
+        outcome.tool_calls.clear();
+    }
     Ok(outcome)
 }
 
