@@ -60,6 +60,7 @@ pub mod production_image;
 pub mod sanitize;
 pub mod mail_merge;
 pub mod consolidate;
+pub mod doc_diff;
 pub mod oasys;
 pub mod structured_preview;
 pub mod sbom_review;

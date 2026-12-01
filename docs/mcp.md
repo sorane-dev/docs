@@ -174,6 +174,10 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `archive_list_entries`: List entries/attachments inside `.zip` (with Shift_JIS/CP932 filename decoding), `.lzh`, `.7z`, `.eml`, `.msg`, `.mbox`, or `.dat` (`winmail.dat`) without extracting to disk, including email headers and body preview.
 - `archive_extract_entry`: Safely extract one or all entries/attachments into an allowed directory.
 
+### Two-document comparison (`doc_compare`)
+
+- `doc_compare`: Compare two files—cell-by-cell value & formula diff for `.xlsx`, or LCS line diff and side-by-side comparison Markdown (`shinkyu_markdown`) for `.docx`, `.pptx`, `.pdf`, `.jtd`, `.md`, `.csv`, and `.txt`.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:

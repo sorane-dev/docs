@@ -185,6 +185,10 @@ LIMIT 20
 - `archive_list_entries`: `.zip`（Shift_JIS ファイル名自動復号対応）・`.lzh`・`.7z`・`.eml`・`.msg`・`.mbox`・`.dat` 内のエントリや添付ファイル一覧（メールは件名・差出人・本文プレビュー含む）をディスク展開せずに取得します。
 - `archive_extract_entry`: 指定エントリ（または全エントリ）を許可フォルダ配下へ安全に展開します。
 
+### 2ファイルの新旧比較（`doc_compare`）
+
+- `doc_compare`: 2 つのファイル（`.xlsx` はセル値・数式の差分、`.docx` / `.pptx` / `.pdf` / `.jtd` / `.md` / `.csv` / `.txt` は行単位の LCS 差分と新旧対照表 Markdown）を比較します。
+
 ## Claude Desktop と接続する
 
 Claude Desktop が、サーバーを自分で起動します。設定ファイルは Claude Desktop から開くか（設定、開発者、設定を編集）、直接編集します。
