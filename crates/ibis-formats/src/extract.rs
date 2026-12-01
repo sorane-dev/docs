@@ -13,7 +13,7 @@ pub struct ExtractedMarkdown {
 pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<ExtractedMarkdown, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
     if ext.as_deref() == Some("zip") && crate::gis::is_shp_zip(data) {
-        let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
+        let markdown = crate::gis::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
     }
 
@@ -162,6 +162,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
     if matches!(ext.as_deref(), Some("eml" | "msg" | "mbox" | "dat")) || crate::email::is_email(data) {
         let markdown = crate::email::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "email", markdown, page_count: None });
+    }
+
+    if ext.as_deref() == Some("zip") {
+        return Err(Error::new("ZIP archive does not match a supported extraction format"));
     }
 
     let opened = crate::open(data.to_vec())?;

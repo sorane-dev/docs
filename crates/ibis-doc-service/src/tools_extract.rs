@@ -126,10 +126,6 @@ fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolEr
 
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
-    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !ibis_formats::gis::is_shp_zip(&data) {
-        return Err(ToolError::new("unsupported_format", "Only Shapefile ZIP archives are supported by this tool"));
-    }
-
 
     let (format, full_markdown, page_count) =
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) || data.starts_with(b"%PDF-") {
