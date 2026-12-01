@@ -5336,7 +5336,7 @@ impl SlideEditor {
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
             #[cfg(target_family = "wasm")]
             let ocr_setup_open = false;
-            if self.settings.is_some() || self.font_setup_is_open() || ocr_setup_open {
+            if self.settings.is_some() || self.password_dialog.is_some() || self.font_setup_is_open() || ocr_setup_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
@@ -5360,17 +5360,10 @@ impl SlideEditor {
                 .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
         }
         if let Some(view) = self.structured_code_view.clone() {
-            #[cfg(not(target_family = "wasm"))]
-            let show_dialogs = view.read(cx).is_card_evidence();
-            let d = d
+            return d
                 .child(self.render_title_row(window, cx))
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
                 .child(div().flex_1().min_h_0().w_full().child(view));
-            #[cfg(not(target_family = "wasm"))]
-            if show_dialogs {
-                return self.render_dialog_stack(d, window, cx);
-            }
-            return d;
         }
         #[cfg(target_family = "wasm")]
         if let Some(view) = self.web.structured_view.clone() {
