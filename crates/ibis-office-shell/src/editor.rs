@@ -1891,6 +1891,7 @@ impl SlideEditor {
             let mut law_source = None;
             let mut opened_import = None;
             let mut structured_source = None;
+            let mut read_only_preview = false;
             let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
@@ -1967,6 +1968,7 @@ impl SlideEditor {
                             });
                         }
                     }
+                    read_only_preview = true;
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
@@ -2027,6 +2029,11 @@ impl SlideEditor {
                         name
                     };
                     this.load(opened.presentation, doc_name, window, cx);
+                    if read_only_preview {
+                        this.structured_preview = true;
+                        this.document.set_read_only(true);
+                        this.sidebar_open = false;
+                    }
                     this.web.law_source = law_source;
                     this.structured_source = structured_source;
                     this.web.xmlss_import = opened_import == Some(crate::read_file::EditableImport::XmlSpreadsheet);

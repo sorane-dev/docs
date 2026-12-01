@@ -33,6 +33,13 @@ test('DocuWorks files are selectable in both Web file pickers', () => {
   }
 });
 
+test('OASYS online documents are selectable in both Web file pickers', () => {
+  const mime = 'application/vnd.fujitsu.oasys';
+  assert.equal(mimeForFileName('sample.OAS'), mime);
+  assert.ok(acceptAttribute().split(',').includes('.oas'));
+  assert.ok(FILE_HANDLER_GROUPS.some((group) => group.accept[mime]?.includes('.oas')));
+});
+
 test('File System Access is detected only when both pickers exist', () => {
   assert.equal(hasFileSystemAccess({}), false);
   assert.equal(hasFileSystemAccess({ showOpenFilePicker: () => {}, showSaveFilePicker: () => {} }), true);
