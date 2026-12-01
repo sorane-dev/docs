@@ -479,8 +479,9 @@ fn mobile_response(url: &str, max_seconds: u32) -> Result<reqwest::blocking::Res
     let redirect = reqwest::redirect::Policy::limited(10);
     let response = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .read_timeout(std::time::Duration::from_secs(30))
-        .timeout(std::time::Duration::from_secs(u64::from(max_seconds)))
+        // The blocking client's `timeout` bounds each wait (the response head, then every body read), not the whole
+        // transfer: a stalled read returns within 30s, and `fetch_to_file`'s deadline bounds the download.
+        .timeout(std::time::Duration::from_secs(u64::from(max_seconds.min(30))))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.url().scheme() == "https" { redirect.redirect(attempt) } else { attempt.error("redirect must use https") }
         }))

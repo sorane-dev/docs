@@ -2,6 +2,18 @@
 // Runtime-neutral verification module for Distributed Document Delivery v2.
 // Compatible with both Browser DOM and Cloudflare Workers TypeScript environments.
 
+export const ENCRYPTION_ALG_XWING = 'X-Wing';
+export const ENCRYPTION_ALG_ECDH_P256 = 'ECDH-ES+HKDF-256';
+
+export const COSE_ALG_ES256 = -7;
+export const COSE_ALG_A256GCM = 3;
+export const COSE_ALG_ECDH_ES_HKDF_256 = -29;
+export const COSE_ALG_XWING = -65537;
+
+export const XWING_PUBLIC_KEY_BYTES = 1216;
+export const XWING_SECRET_KEY_BYTES = 32;
+export const XWING_CIPHERTEXT_BYTES = 1120;
+
 export interface P256PublicJwk {
   kty: 'EC';
   crv: 'P-256';
@@ -9,6 +21,15 @@ export interface P256PublicJwk {
   y: string;
   kid?: string;
 }
+
+export interface XWingPublicJwk {
+  kty: 'AKP';
+  alg: 'X-Wing';
+  pub: string;
+  kid?: string;
+}
+
+export type DeliveryPublicJwk = P256PublicJwk | XWingPublicJwk;
 
 export interface RelayEndpoint {
   priority: number;
@@ -18,7 +39,8 @@ export interface RelayEndpoint {
 
 export interface ManifestEncryptionKey {
   id: string;
-  publicKeyJwk: P256PublicJwk;
+  alg: string;
+  publicKeyJwk: DeliveryPublicJwk | Record<string, unknown>;
 }
 
 export interface EndpointManifest {
@@ -40,7 +62,6 @@ type CborValue =
   | Map<number | string, CborValue>;
 
 const COSE_SIGN1_TAG = 18;
-const ALG_ES256 = -7;
 
 function toBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -179,8 +200,8 @@ function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: 
   }
 }
 
-export function canonicalPublicP256Jwk(jwk: { kty?: string; crv?: string; x?: string; y?: string }): P256PublicJwk {
-  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
+export function canonicalPublicP256Jwk(jwk: { kty?: unknown; crv?: unknown; x?: unknown; y?: unknown }): P256PublicJwk {
+  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || typeof jwk.x !== 'string' || !jwk.x || typeof jwk.y !== 'string' || !jwk.y) {
     throw new Error('Invalid P-256 JWK');
   }
   return {
@@ -189,6 +210,31 @@ export function canonicalPublicP256Jwk(jwk: { kty?: string; crv?: string; x?: st
     x: jwk.x,
     y: jwk.y,
   };
+}
+
+export function canonicalPublicXWingJwk(jwk: { kty?: unknown; alg?: unknown; pub?: unknown }): XWingPublicJwk {
+  if (jwk.kty !== 'AKP' || jwk.alg !== ENCRYPTION_ALG_XWING || typeof jwk.pub !== 'string' || !jwk.pub) {
+    throw new Error('Invalid X-Wing JWK');
+  }
+  const pubBytes = base64UrlDecodeBytes(jwk.pub);
+  if (pubBytes.length !== XWING_PUBLIC_KEY_BYTES) {
+    throw new Error(`Invalid X-Wing public key length: expected ${XWING_PUBLIC_KEY_BYTES}, got ${pubBytes.length}`);
+  }
+  return {
+    alg: ENCRYPTION_ALG_XWING,
+    kty: 'AKP',
+    pub: jwk.pub,
+  };
+}
+
+export function canonicalPublicJwk(jwk: Record<string, unknown>): DeliveryPublicJwk {
+  if (jwk.kty === 'EC' && jwk.crv === 'P-256') {
+    return canonicalPublicP256Jwk(jwk);
+  }
+  if (jwk.kty === 'AKP' && jwk.alg === ENCRYPTION_ALG_XWING) {
+    return canonicalPublicXWingJwk(jwk);
+  }
+  throw new Error(`Unsupported JWK type/algorithm: kty=${String(jwk.kty)} alg=${String(jwk.alg ?? jwk.crv ?? '')}`);
 }
 
 export function didJwkFromPublicJwk(publicJwk: P256PublicJwk): string {
@@ -216,12 +262,41 @@ export async function keyHashFromDid(did: string): Promise<string> {
   return sha256HexBytes(new TextEncoder().encode(JSON.stringify(canonical)));
 }
 
+interface CoseSign1Verifier {
+  verify(signingPublicJwk: Record<string, unknown>, toBeSigned: Uint8Array, signature: Uint8Array): Promise<boolean>;
+}
+
+const COSE_SIGN1_VERIFIERS = new Map<number, CoseSign1Verifier>([
+  [
+    COSE_ALG_ES256,
+    {
+      async verify(signingPublicJwk, toBeSigned, signature) {
+        const canonical = canonicalPublicP256Jwk(signingPublicJwk);
+        const publicKey = await crypto.subtle.importKey(
+          'jwk',
+          canonical,
+          { name: 'ECDSA', namedCurve: 'P-256' },
+          false,
+          ['verify'],
+        );
+        return crypto.subtle.verify(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          publicKey,
+          toBuffer(signature),
+          toBuffer(toBeSigned),
+        );
+      },
+    },
+  ],
+]);
+
 export async function verifyCoseSign1(
   coseBytes: Uint8Array,
-  signingPublicJwk: P256PublicJwk,
+  signingPublicJwk: P256PublicJwk | Record<string, unknown>,
   externalAad: Uint8Array = new Uint8Array(0),
 ): Promise<{
   payload: Uint8Array;
+  alg: number;
   kid: string | null;
   unprotected: Map<number | string, unknown>;
 }> {
@@ -239,30 +314,58 @@ export async function verifyCoseSign1(
     throw new Error('Malformed COSE_Sign1 fields');
   }
   const protectedMap = decodeCborAt(protectedBytes, 0).value;
-  if (!(protectedMap instanceof Map) || protectedMap.get(1) !== ALG_ES256) {
-    throw new Error('Unsupported COSE_Sign1 algorithm');
+  if (!(protectedMap instanceof Map)) {
+    throw new Error('Malformed COSE_Sign1 protected header');
+  }
+  const alg = protectedMap.get(1);
+  if (typeof alg !== 'number') {
+    throw new Error('Missing COSE_Sign1 algorithm');
+  }
+  const verifier = COSE_SIGN1_VERIFIERS.get(alg);
+  if (!verifier) {
+    throw new Error(`Unsupported COSE_Sign1 algorithm: ${String(alg)}`);
   }
   const rawKid = protectedMap.get(4);
   const kid = rawKid instanceof Uint8Array ? new TextDecoder().decode(rawKid) : null;
 
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    canonicalPublicP256Jwk(signingPublicJwk),
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['verify'],
-  );
   const toBeSigned = encodeCbor(['Signature1', protectedBytes, externalAad, payloadBytes]);
-  const ok = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    publicKey,
-    toBuffer(signature),
-    toBuffer(toBeSigned),
-  );
+  const ok = await verifier.verify(signingPublicJwk as Record<string, unknown>, toBeSigned, signature);
   if (!ok) {
     throw new Error('COSE_Sign1 signature verification failed');
   }
-  return { payload: payloadBytes, kid, unprotected };
+  return { payload: payloadBytes, alg, kid, unprotected };
+}
+
+function canonicalManifestEncryptionKey(k: ManifestEncryptionKey): ManifestEncryptionKey {
+  if (typeof k.id !== 'string' || !k.id) {
+    throw new Error('Manifest encryption key missing id');
+  }
+  if (typeof k.alg !== 'string' || !k.alg) {
+    throw new Error(`Manifest encryption key ${k.id} missing alg`);
+  }
+  if (!k.publicKeyJwk || typeof k.publicKeyJwk !== 'object') {
+    throw new Error(`Manifest encryption key ${k.id} missing publicKeyJwk`);
+  }
+  if (k.alg === ENCRYPTION_ALG_XWING) {
+    return {
+      id: k.id,
+      alg: k.alg,
+      publicKeyJwk: canonicalPublicXWingJwk(k.publicKeyJwk),
+    };
+  }
+  if (k.alg === ENCRYPTION_ALG_ECDH_P256) {
+    return {
+      id: k.id,
+      alg: k.alg,
+      publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
+    };
+  }
+  // Preserve unknown future algorithms intact so manifest signatures verify (forward compatibility).
+  return {
+    id: k.id,
+    alg: k.alg,
+    publicKeyJwk: k.publicKeyJwk,
+  };
 }
 
 export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, 'proof'>): Uint8Array {
@@ -272,10 +375,7 @@ export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, '
     seq: manifest.seq,
     updated_at: manifest.updated_at,
     expires_at: manifest.expires_at,
-    encryption_keys: manifest.encryption_keys.map((k) => ({
-      id: k.id,
-      publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
-    })),
+    encryption_keys: manifest.encryption_keys.map(canonicalManifestEncryptionKey),
     relays: manifest.relays.map((r) => ({
       priority: r.priority,
       url: r.url,

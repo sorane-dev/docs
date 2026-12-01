@@ -225,6 +225,8 @@ mod web_platform {
                 credentials: Vec::new(),
                 form_mappings: Vec::new(),
                 presentation_requests: Vec::new(),
+                binding_specs: Vec::new(),
+                extracted_sources: Vec::new(),
             })
         }
 

@@ -104,6 +104,12 @@ flowchart TB
   "encryption_keys": [
     {
       "id": "#enc-2026-11",
+      "alg": "X-Wing",
+      "publicKeyJwk": { "kty": "AKP", "alg": "X-Wing", "pub": "..." }
+    },
+    {
+      "id": "#enc-qr-2026-11",
+      "alg": "ECDH-ES+HKDF-256",
       "publicKeyJwk": { "kty": "EC", "crv": "P-256", "x": "...", "y": "..." }
     }
   ],
@@ -112,7 +118,7 @@ flowchart TB
     { "priority": 2, "url": "https://sorane-relay.web.app/api/delivery/v1", "provider": "firebase" },
     { "priority": 3, "url": "https://api.github.com/repos/masanork/inbox/contents", "provider": "github-drop" }
   ],
-  "proof": { "type": "COSE_Sign1", "alg": "ES256", "sig": "..." }
+  "proof": "base64url(COSE_Sign1)"
 }
 ```
 > **災害時のフォールバック動作**: 平時は `priority: 1`（Cloudflare）に送信し、タイムアウトや 5xx エラー（あるいは災害モード設定時）には自動的に `priority: 2`（Firebase）や `priority: 3`（GitHub / 任意の合意済み置き場所）へ切り替え、または複数ノードへ並列送信する。双方が合意して Manifest を更新すれば、新設した臨時ノードやローカル AP へ即座に経路を切り替えられる。
@@ -161,14 +167,14 @@ flowchart TB
   ├── protected:   { 1 (alg): A256GCM (3) }
   ├── unprotected: { 5 (iv): <12-byte IV> }
   ├── recipients:  [
-  │     COSE_recipient (宛先デバイスの公開鍵 #enc-1 宛て: ECDH-ES + HKDF-256 で CEK ラップ),
-  │     COSE_recipient (送信者自身の控え用公開鍵宛て: 任意・送信済み履歴復号用)
+  │     COSE_recipient (宛先 #enc-1: X-Wing (ML-KEM-768 + X25519, alg -65537) + HKDF-256 で CEK ラップ),
+  │     COSE_recipient (宛先 #enc-qr: ECDH-ES + HKDF-256 (P-256, alg -29) で CEK ラップ・任意)
   │   ]
   ├── External AAD: CBOR([ "sorane.delivery.v2", sender_did, recipient_did, doc_id, content_type ])
   └── ciphertext: AES-256-GCM(CEK, IV, AAD, plaintext = deflate_raw(COSE_Sign1_Bytes))
 
 [内側] COSE_Sign1 (Tag 18)
-  ├── protected:   { 1 (alg): ES256 (-7) or EdDSA (-8), 4 (kid): <sender_did#sign-1> }
+  ├── protected:   { 1 (alg): ES256 (-7), 4 (kid): <sender_did#sign-1> }
   ├── unprotected: { "iat": <unix_ts>, "doc_sha256": <32-byte> }
   └── payload:     DeliveryPayload (CBOR or JSON)
 ```
@@ -181,6 +187,19 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
   1. クライアントがランダムな `blob_key`（256-bit）と `blob_iv`（96-bit）を生成し、文書バイナリを `AES-256-GCM` で暗号化する。
   2. リレーから取得した Presigned Upload URL を使い、暗号化済み Blob を **R2 / S3 へ直接アップロード**する（リレーのメモリを経由しない）。
   3. `DeliveryPayload` には文書本体の代わりに **参照情報（`blob_url`, `blob_sha256`, `blob_key`, `blob_iv`, `filename`, `mime_type`, `size`）** を格納し、COSE Sign-then-Encrypt でリレーへ送信する。
+
+### 5.4 暗号アジリティーと耐量子計算機暗号（PQC）移行方針
+1. **アルゴリズム・レジストリと明示的 `alg`**:
+   - `EndpointManifest` の `encryption_keys[]` は `alg` フィールドを必須とし、暗号スイートを明示する。
+   - `COSE_Sign1` 検証および `COSE_Encrypt` 復号はアルゴリズム・レジストリ経由でディスパッチし、鍵種別（`kty`/`alg`）と COSE ヘッダ `alg` の不一致（Algorithm Confusion）を拒否する。
+2. **HNDL 対策としてのハイブリッド KEM（`X-Wing` 標準採用）**:
+   - 通常配信のデフォルト KEM には IETF `X-Wing`（`ML-KEM-768 + X25519`、`kty: "AKP"`）を採用し、リレー上の一時保管データに対する Harvest Now, Decrypt Later（HNDL）攻撃を防ぐ。
+   - QR コード等の超軽量オフライン経路（および既存 `spot1:` 互換）向けに、`ECDH-ES+HKDF-256`（`P-256`）もレジストリに併設する。
+   - 対称暗号・ハッシュ（`AES-256-GCM`・`SHA-256`）は量子耐性を満たすため維持する。
+3. **Forward Compatibility（前方互換性）**:
+   - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのみを優先度順に選択してラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
+4. **ML-DSA（署名 PQC 化）の段階的導入**:
+   - オンライン認証（Manifest / リレーチャレンジ）は当面コンパクトな `ES256`（`did:jwk`）を維持し、長期保存・法的証跡の要件および外部 IdP / 政府ガイドラインの成熟に合わせて `COSE_Sign1` レジストリへ ML-DSA を追加する。
 
 ---
 

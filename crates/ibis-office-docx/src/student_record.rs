@@ -20,8 +20,9 @@ use std::{
 
 #[cfg(not(target_family = "wasm"))]
 use ibis_doc_model::FlowDocument;
+use ibis_formats::form_template;
 #[cfg(not(target_family = "wasm"))]
-use ibis_formats::form_template::{self, TooLong};
+use ibis_formats::form_template::TooLong;
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
@@ -62,6 +63,32 @@ impl SlideEditor {
         state.tab_edit = None;
         self.sidebar_open = true;
         cx.notify();
+    }
+
+    pub fn focus_student_record_field(&mut self, field_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(flow) = self.flow() else {
+            return false;
+        };
+        if let Some(record) = ibis_formats::student_record::extract(flow.as_ref()) {
+            let target = match field_id {
+                "name" | "pupil_name" => Some(record.name.paragraph),
+                "birth_date" | "birthDate" => Some(record.birth_date.paragraph),
+                "next_school" | "nextSchool" => Some(record.next_school.paragraph),
+                _ => None,
+            };
+            if let Some(paragraph) = target {
+                self.set_caret(FlowPos::new(paragraph, 0), false, cx);
+                self.scroll_to_caret(cx);
+                return true;
+            }
+        }
+        let positions = ibis_formats::form_template::field_positions(flow);
+        if let Some(&pos) = positions.get(field_id) {
+            self.set_caret(pos, false, cx);
+            self.scroll_to_caret(cx);
+            return true;
+        }
+        false
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -343,11 +370,13 @@ impl SlideEditor {
                                 .and_then(|p| p.file_name())
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "school-record.docx".to_owned());
+                            let attachment_bytes = editor.current_bytes().ok();
                             crate::shell::web::open_school_record_delivery(
                                 &title,
                                 &name_text,
                                 &birth_date_text,
                                 &next_school_text,
+                                attachment_bytes.as_deref(),
                             );
                         })),
                 );

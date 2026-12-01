@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createSignedManifest,
   didJwkFromPublicJwk,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
@@ -16,17 +17,18 @@ import {
 import {
   createMemoryDeliveryRelayStore,
   createMemoryDeliveryThreadStore,
-  handleDeliveryRequest,
+  dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
 import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
 
 function createRelayFetch(store, threadStore, getNowMs) {
   return async (input, init) => {
     const req = new Request(input, init);
-    return handleDeliveryRequest(req, store, {
+    const res = await dispatchDeliveryRelay(req, store, {
       threadStore,
       nowMs: getNowMs,
     });
+    return res ?? new Response(null, { status: 404 });
   };
 }
 
@@ -165,16 +167,26 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
   const senderKeyHash = await keyHashFromDid(senderDid);
   const recipientKeyHash = await keyHashFromDid(recipientDid);
 
-  await store.putManifest(senderKeyHash, {
-    subject_did: senderDid,
-    enc_public_jwk: senderEncKeys.publicJwk,
-    relays: [relayBase],
-  });
-  await store.putManifest(recipientKeyHash, {
-    subject_did: recipientDid,
-    enc_public_jwk: recipientEncKeys.publicJwk,
-    relays: [relayBase],
-  });
+  await store.putManifest(
+    senderKeyHash,
+    await createSignedManifest({
+      rootPrivateJwk: senderKeys.privateJwk,
+      rootPublicJwk: senderKeys.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: senderEncKeys.id, publicKeyJwk: senderEncKeys.publicJwk }],
+      relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
+    }),
+  );
+  await store.putManifest(
+    recipientKeyHash,
+    await createSignedManifest({
+      rootPrivateJwk: recipientKeys.privateJwk,
+      rootPublicJwk: recipientKeys.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: recipientEncKeys.id, publicKeyJwk: recipientEncKeys.publicJwk }],
+      relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
+    }),
+  );
 
   const senderBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
   const recipientBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
@@ -187,8 +199,13 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
     recipientDidOrSubject: recipientDid,
     title: 'record-a.docx',
     fields: { name: '山田 太郎', birthDate: '2014-04-02', nextSchool: '第一中学校' },
+    attachment: {
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      filename: 'record-a.docx',
+    },
   });
   assert.equal(sent.thread.status, 'submitted');
+  assert.ok(sent.blobRef?.blob_id);
 
   nowMs += 1000;
   await recipientBridge.postSchoolRecordThreadCard({
@@ -213,4 +230,17 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
   assert.equal(fetched.cards.length, 2);
   assert.equal(fetched.cards[1].kind, 'clarification_request');
   assert.equal(fetched.cards[1].payload.field_id, 'next_school');
+
+  // Track A: e-application submission with verifiable_credentials
+  nowMs += 1000;
+  const eApp = await senderBridge.sendSchoolRecordSubmission({
+    auth: senderAuth,
+    recipientDidOrSubject: recipientDid,
+    procedure: 'e-application',
+    title: 'subsidy-application',
+    fields: { applicant_name: '山田 太郎' },
+    verifiableCredentials: ['eyJhbGciOiJFUzI1NiJ9.dummy.sig~disc~'],
+  });
+  assert.equal(eApp.thread.procedure, 'e-application');
+  assert.equal(eApp.thread.status, 'submitted');
 });
