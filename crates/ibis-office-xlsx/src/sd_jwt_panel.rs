@@ -37,6 +37,10 @@ pub(crate) enum SdJwtRoleTab {
     Verify,
 }
 
+/// Shown whenever the panel cannot build or hand out a vp_token because the request names no real verifier.
+const MISSING_AUDIENCE_MESSAGE: &str =
+    "提出先（OID4VP 要求の client_id）がないため、vp_token は作成していません。client_id を含む OID4VP 要求を貼り付けてください。";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VerifiedCredentialSummary {
     pub(crate) format: String,
@@ -147,12 +151,8 @@ impl SlideEditor {
         options.holder_public_jwk = Some(holder_loaded.key.to_public_jwk());
         let sd_out = issue_sd_jwt(&bindings, &options, &issuer_loaded.key);
         let mdoc_out = issue_mdoc(&bindings, &MdocOptions::default(), &issuer_loaded.key);
-        let kb_out = sd_out.attach_key_binding(
-            "https://verifier.example.com",
-            "n-0S6_WzA2Mj",
-            now,
-            &holder_loaded.key,
-        );
+        // No OID4VP request yet, so no verifier to bind a KB-JWT to: the vp_token is built when the SD-JWT is
+        // issued again with a request pasted.
         let using_sandbox_keys =
             issuer_loaded.backend.is_sandbox() || holder_loaded.backend.is_sandbox();
         let holder_key_info = format!(
@@ -182,7 +182,7 @@ impl SlideEditor {
             direct_post_busy: false,
             bindings,
             output: Some(sd_out),
-            kb_output: Some(kb_out),
+            kb_output: None,
             mdoc_output: Some(mdoc_out),
             last_verified: None,
             verified_tree: Vec::new(),
@@ -232,14 +232,12 @@ impl SlideEditor {
             }
         };
 
+        // The KB-JWT is only built for a real verifier (the pasted request's client_id); without one the
+        // panel shows the SD-JWT but no vp_token, instead of one bound to a placeholder audience.
         let parsed_req = Oid4vpRequest::parse(&oid4vp_val);
-        let (aud, nonce) = match &parsed_req {
-            Some(r) => (r.client_id.clone(), r.nonce.clone()),
-            None => (
-                "https://verifier.example.com".to_string(),
-                "n-0S6_WzA2Mj".to_string(),
-            ),
-        };
+        let audience = parsed_req
+            .as_ref()
+            .and_then(|r| r.presentation_audience().ok().map(|aud| (aud.to_string(), r.nonce.clone())));
 
         let slide = self.current_slide;
         let bindings = extract_sheet_claims(self.presentation(), slide).unwrap_or(
@@ -279,7 +277,9 @@ impl SlideEditor {
         }
         let mdoc_output = issue_mdoc(&bindings, &mdoc_opts, &key);
         let output = issue_sd_jwt(&bindings, &options, &key);
-        let kb_output = output.attach_key_binding(&aud, &nonce, now, &holder_loaded.key);
+        let kb_output = audience
+            .as_ref()
+            .map(|(aud, nonce)| output.attach_key_binding(aud, nonce, now, &holder_loaded.key));
         let using_sandbox_keys =
             using_demo_issuer || (include_cnf && holder_loaded.backend.is_sandbox());
         if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
@@ -288,9 +288,14 @@ impl SlideEditor {
             panel.holder_key_info = holder_key_info;
             panel.issuer_key_info = issuer_key_info;
             panel.output = Some(output);
-            panel.kb_output = Some(kb_output);
+            let missing_audience = kb_output.is_none();
+            panel.kb_output = kb_output;
             panel.mdoc_output = Some(mdoc_output);
-            panel.message.clear();
+            panel.message = if missing_audience {
+                MISSING_AUDIENCE_MESSAGE.to_string()
+            } else {
+                String::new()
+            };
             panel.is_error = false;
         }
         cx.notify();
@@ -590,8 +595,14 @@ impl SlideEditor {
             &[("aud", &req.client_id), ("count", &count_str)],
         );
         if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
-            panel.message = applied_msg;
-            panel.is_error = false;
+            if panel.kb_output.is_some() {
+                panel.message = applied_msg;
+                panel.is_error = false;
+            } else {
+                // The request parsed but names no real verifier, so no vp_token was built: say so.
+                panel.message = MISSING_AUDIENCE_MESSAGE.to_string();
+                panel.is_error = true;
+            }
         }
         cx.notify();
     }
@@ -634,6 +645,11 @@ impl SlideEditor {
             return;
         }
         let Some(vp_token) = p.kb_output.as_ref().map(|k| k.vp_token.clone()) else {
+            if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
+                panel.message = MISSING_AUDIENCE_MESSAGE.to_string();
+                panel.is_error = true;
+            }
+            cx.notify();
             return;
         };
         let form_body = req.build_direct_post_body(&vp_token);
@@ -779,11 +795,6 @@ impl SlideEditor {
             .output
             .as_ref()
             .map(|o| o.disclosed_claims.to_json_pretty())
-            .unwrap_or_default();
-        let vp_token = p
-            .kb_output
-            .as_ref()
-            .map(|k| k.vp_token.clone())
             .unwrap_or_default();
         let message = p.message.clone();
         let is_error = p.is_error;
@@ -1162,7 +1173,6 @@ impl SlideEditor {
                     }
 
                     let pres_copy = presentation_token.clone();
-                    let vp_copy = vp_token.clone();
                     body = body.child(
                         h_flex()
                             .gap_2()
@@ -1173,12 +1183,21 @@ impl SlideEditor {
                                     .label(text("xlsx.sd-jwt.copy-vp-short"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.regenerate_sd_jwt(cx);
+                                        // Only the token just built for the current request: never an older
+                                        // one captured at render time, which may be bound to another verifier.
                                         let token = this
                                             .sheet_state()
                                             .and_then(|s| s.panels.sd_jwt.as_ref())
                                             .and_then(|p| p.kb_output.as_ref())
-                                            .map(|k| k.vp_token.clone())
-                                            .unwrap_or_else(|| vp_copy.clone());
+                                            .map(|k| k.vp_token.clone());
+                                        let Some(token) = token else {
+                                            if let Some(panel) = this.wb_mut().panels.sd_jwt.as_mut() {
+                                                panel.message = MISSING_AUDIENCE_MESSAGE.to_string();
+                                                panel.is_error = true;
+                                            }
+                                            cx.notify();
+                                            return;
+                                        };
                                         cx.write_to_clipboard(ClipboardItem::new_string(token));
                                         if let Some(panel) = this.wb_mut().panels.sd_jwt.as_mut() {
                                             panel.message = text("xlsx.sd-jwt.copied").to_string();

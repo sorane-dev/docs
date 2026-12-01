@@ -12,9 +12,10 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xlsb",
     "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown",
     "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
+    "dxf", "sfc", "p21", "jww", "geojson", "shp", "dbf", "zip",
     "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
     "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "zip",
+    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff", "zip",
 ];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
@@ -30,7 +31,7 @@ const MAX_CHARS_LIMIT: usize = 120_000;
 const TOOLS: &[Tool] = &[
     Tool {
         name: "app_get_document_markdown",
-        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, BIM/GIS (.ifc/.gml/.kml/.kmz/.gpx), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
+        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, CAD (.dxf/.sfc/.p21/.jww), BIM/GIS (.ifc/.gml/.geojson/.shp/.dbf/.kml/.kmz/.gpx and Shapefile ZIP), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
         access: Access::Read,
         returns_content: true,
         schema: &|| {
@@ -271,6 +272,10 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
     }
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !ibis_formats::gis::is_shp_zip(&data) {
+        return Err(ToolError::new("unsupported_format", "Only Shapefile ZIP archives are supported by this tool"));
+    }
+
 
     if ibis_formats::ifc::is_ifc(&data) {
         let s = ibis_formats::ifc::inspect_ifc(&data)
@@ -382,6 +387,33 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_cad_and_gis_through_public_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, crate::Limits::default());
+        let cases: &[(&str, &[u8], &str, &str)] = &[
+            ("plan.dxf", b"0\nSECTION\n2\nENTITIES\n0\nLINE\n8\nWALL\n10\n0\n20\n0\n11\n100\n21\n0\n0\nENDSEC\n", "cad", "WALL"),
+            ("plan.sfc", b"SXF\nline_feature('WALL',1,1,1,0,0,100,0);", "cad", "WALL"),
+            ("plan.p21", b"ISO-10303-21;\nHEADER;\nFILE_NAME('SXF drawing');\nENDSEC;", "cad", "SXF drawing"),
+            ("points.geojson", br#"{"type":"Feature","properties":{"name":"Station"},"geometry":{"type":"Point","coordinates":[139,35]}}"#, "geo", "Station"),
+        ];
+        for (filename, content, format, expected) in cases {
+            let path = dir.path().join(filename);
+            std::fs::write(&path, content).unwrap();
+            for tool in ["app_get_document_markdown", "app_get_document_structure"] {
+                let result = service.call(tool, &json!({ "path": path })).unwrap();
+                assert_eq!(result["format"], *format);
+                assert!(result["markdown"].as_str().unwrap().contains(expected), "{filename}");
+            }
+        }
+        let unrelated = dir.path().join("generic.zip");
+        std::fs::write(&unrelated, b"not a Shapefile ZIP").unwrap();
+        for tool in ["app_get_document_markdown", "app_get_document_structure"] {
+            let error = service.call(tool, &json!({ "path": unrelated })).unwrap_err();
+            assert_eq!(error.code, "unsupported_format");
+        }
+    }
 
     #[test]
     fn extract_and_convert_extended_formats() {

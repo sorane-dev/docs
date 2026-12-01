@@ -167,9 +167,10 @@ flowchart TB
   ├── protected:   { 1 (alg): A256GCM (3) }
   ├── unprotected: { 5 (iv): <12-byte IV> }
   ├── recipients:  [
-  │     COSE_recipient (宛先 #enc-1: X-Wing (ML-KEM-768 + X25519, alg -65537) + HKDF-256 で CEK ラップ),
-  │     COSE_recipient (宛先 #enc-qr: ECDH-ES + HKDF-256 (P-256, alg -29) で CEK ラップ・任意)
-  │   ]
+  │     COSE_recipient (宛先 #enc-1: X-Wing (ML-KEM-768 + X25519, alg -65537) + HKDF-256 で CEK ラップ)
+  │     … 同じアルゴリズムの端末鍵（#pc, #mobile など）ごとに 1 つずつ
+  │   ]   ※送信側は対応済みで最優先のアルゴリズムの鍵にだけラップする。X-Wing が無い宛先に限り
+  │       #enc-qr: ECDH-ES + HKDF-256 (P-256, alg -29) を使う。受信側は複数アルゴリズムの旧封筒も開ける
   ├── External AAD: CBOR([ "sorane.delivery.v2", sender_did, recipient_did, doc_id, content_type ])
   └── ciphertext: AES-256-GCM(CEK, IV, AAD, plaintext = deflate_raw(COSE_Sign1_Bytes))
 
@@ -195,9 +196,10 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 2. **HNDL 対策としてのハイブリッド KEM（`X-Wing` 標準採用）**:
    - 通常配信のデフォルト KEM には IETF `X-Wing`（`ML-KEM-768 + X25519`、`kty: "AKP"`）を採用し、リレー上の一時保管データに対する Harvest Now, Decrypt Later（HNDL）攻撃を防ぐ。
    - QR コード等の超軽量オフライン経路（および既存 `spot1:` 互換）向けに、`ECDH-ES+HKDF-256`（`P-256`）もレジストリに併設する。
+   - Manifest に X-Wing と P-256 が並んでいても、送信側は X-Wing にだけ CEK をラップする。両方にラップすると古典暗号の P-256 だけで開けてしまい、HNDL 対策が P-256 の強度まで落ちるため。
    - 対称暗号・ハッシュ（`AES-256-GCM`・`SHA-256`）は量子耐性を満たすため維持する。
 3. **Forward Compatibility（前方互換性）**:
-   - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのみを優先度順に選択してラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
+   - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのうち最優先のもの（X-Wing が P-256 より上）を選び、そのアルゴリズムの鍵（端末ごと）にだけラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
 4. **PQC 署名（SLH-DSA / FN-DSA / 将来の ML-DSA）の暗号アジリティー対応**:
    - オンライン認証（Manifest / リレーチャレンジ）は当面コンパクトかつ高速（Cloudflare Workers 無料枠 10ms CPU 制限内）な `ES256`（`did:jwk`）をデフォルトとする。
    - 暗号アジリティーの実証として、`COSE_Sign1`・`did:jwk` レジストリに **`SLH-DSA-SHA2-128f`（`-65538`、`slh-dsa.mjs` 約 22 KB）** および **`FN-DSA-512`（`-65539`、`fn-dsa.mjs` 約 80 KB）** を実装済み。いずれも動的 `import()` により必要時のみ遅延ロードし、通常利用の初期バンドル肥大化を防ぐ。
