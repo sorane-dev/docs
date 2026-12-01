@@ -154,6 +154,8 @@ pub(crate) fn start_app_menus() -> [Menu; 4] {
             #[cfg(not(target_family = "wasm"))]
             MenuItem::action(text("file.new.visio-draft"), StartNewVisioDraft),
             MenuItem::action(text("app.file.open"), Open),
+            #[cfg(target_os = "macos")]
+            MenuItem::action(text("card-scan.title"), ReadIdentityCard),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             MenuItem::action(text("file.open-folder"), OpenFolder),
             MenuItem::submenu(Menu::new(text("file.recent")).items(recent)),

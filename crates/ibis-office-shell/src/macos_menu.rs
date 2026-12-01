@@ -202,6 +202,14 @@ pub fn sync(editor: &SlideEditor, window: &Window, cx: &mut Context<SlideEditor>
                 items.push(Item::Separator);
             }
             items.extend(projection.entries(entries));
+            if id == BarMenu::Static(MenuId::File) {
+                let index = items.iter().position(|item| matches!(item, Item::Command { id: "file.open", .. }));
+                if let Some(index) = index {
+                    let scan = crate::chrome::MenuItem::tr("card-scan.title")
+                        .on(|editor, window, cx| editor.open_card_scan(window, cx));
+                    items.insert(index + 1, projection.command(scan));
+                }
+            }
             if id == BarMenu::Static(MenuId::View) {
                 let toggle = crate::chrome::MenuItem::tr("shell.menu.window-bar")
                     .checked(editor.show_menu_bar)

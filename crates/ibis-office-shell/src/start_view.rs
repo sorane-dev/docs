@@ -451,6 +451,12 @@ impl SlideEditor {
             .child(Icon::new(Material("folder_open")).size(px(20.)).text_color(rgb(LINK_COLOR)))
             .child(crate::i18n::text("start.open"))
             .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx)));
+        #[cfg(target_os = "macos")]
+        let scan_card = Some(crate::chrome::action_button("start-card-scan")
+            .label(crate::i18n::text("card-scan.title"))
+            .on_click(cx.listener(|editor, _, window, cx| editor.open_card_scan(window, cx))));
+        #[cfg(not(target_os = "macos"))]
+        let scan_card = None::<gpui_kit::component::button::Button>;
         let select_action = start_view_config().and_then(|c| c.select_action).map(|sa| {
             let action = sa.action.clone();
             let url = sa.url.clone();
@@ -527,6 +533,7 @@ impl SlideEditor {
                             .items_center()
                             .gap_4()
                             .child(open)
+                            .children(scan_card)
                             .when_some(select_action, |row, btn| row.child(btn)),
                     )
                     .map(|d| self.recent_files_list(d, cx))

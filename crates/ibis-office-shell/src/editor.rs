@@ -530,6 +530,10 @@ pub struct SlideEditor {
     /// パスワード (the dialog that asks for or sets a password: `shell/password_window.rs`).
     #[cfg(not(target_family = "wasm"))]
     pub password_dialog: Option<crate::password_window::PasswordState>,
+    #[cfg(target_os = "macos")]
+    pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
+    #[cfg(target_os = "macos")]
+    pub(crate) card_scan_running: bool,
     /// ツール > 設定 (the modal dialog of the app's settings: `shell/settings_dialog.rs`).
     pub settings: Option<crate::settings_dialog::SettingsDialog>,
     /// Recently opened files, most recent first, for ファイル > 履歴.
@@ -990,6 +994,10 @@ impl SlideEditor {
             host: Default::default(),
             #[cfg(not(target_family = "wasm"))]
             password_dialog: None,
+            #[cfg(target_os = "macos")]
+            card_scan: None,
+            #[cfg(target_os = "macos")]
+            card_scan_running: false,
             settings: None,
             #[cfg(not(target_family = "wasm"))]
             recent_files: crate::recent_files::load(),
@@ -2398,6 +2406,18 @@ impl SlideEditor {
                 };
                 (result, sequence)
             }).await;
+            #[cfg(target_os = "macos")]
+            if result.as_ref().is_err_and(|error| error == crate::read_file::NEEDS_CARD_PASSKEY) {
+                let still_opening = this.update(cx, |this, _| {
+                    this.closed == closed && this.watch.opening_path.as_deref() == Some(path.as_path())
+                }).unwrap_or(false);
+                if !still_opening {
+                    return;
+                }
+                result = crate::card_scan_dialog::unlock_card_evidence(
+                    path.clone(), stamp_before_read.clone(), cx,
+                ).await;
+            }
             if result.as_ref().is_err_and(|error| error == DPX_NEEDS_COLOR) {
                 let Ok(Some(receiver)) = this.update_in(cx, |this, window, cx| {
                     (this.closed == closed && this.watch.opening_path.as_deref() == Some(path.as_path()))
@@ -5147,6 +5167,14 @@ impl Render for SlideEditor {
             .on_action(cx.listener(Self::delete_selection))
             .on_action(cx.listener(Self::cancel_tool))
             .on_action(cx.listener(Self::open_file))
+            .when(cfg!(target_os = "macos"), |root| {
+                root.on_action(cx.listener(|editor, _: &crate::actions::ReadIdentityCard, window, cx| {
+                    #[cfg(target_os = "macos")]
+                    editor.open_card_scan(window, cx);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = (editor, window, cx);
+                }))
+            })
             .on_action(cx.listener(|editor, _: &crate::actions::OpenFolder, window, cx| {
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 editor.pick_folder(window, cx);
@@ -5336,7 +5364,11 @@ impl SlideEditor {
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
             #[cfg(target_family = "wasm")]
             let ocr_setup_open = false;
-            if self.settings.is_some() || self.password_dialog.is_some() || self.font_setup_is_open() || ocr_setup_open {
+            #[cfg(target_os = "macos")]
+            let card_scan_open = self.card_scan.is_some();
+            #[cfg(not(target_os = "macos"))]
+            let card_scan_open = false;
+            if self.settings.is_some() || self.password_dialog.is_some() || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
@@ -5961,6 +5993,10 @@ impl SlideEditor {
                 host: _,
                 #[cfg(not(target_family = "wasm"))]
                 password_dialog: _,
+                #[cfg(target_os = "macos")]
+                card_scan: _,
+                #[cfg(target_os = "macos")]
+                card_scan_running: _,
                 settings: _,
                 #[cfg(not(target_family = "wasm"))]
                 recent_files: _,

@@ -339,6 +339,8 @@ impl SlideEditor {
             "rename_file_panel" => { self.rename_file = None; return; }
             "dicom_dialog" => { self.dicom_dialog = None; return; }
             #[cfg(not(target_family = "wasm"))]
+            #[cfg(target_os = "macos")]
+            "card_scan_dialog" => { self.card_scan = None; return; }
             "password_dialog" => { self.password_dialog = None; return; }
             "host_file_dialog" => { self.host_fd_discard(); return; }
             "zoom_dialog" => { self.zoom_dialog_open = false; return; }

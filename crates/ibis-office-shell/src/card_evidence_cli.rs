@@ -92,7 +92,7 @@ fn secret(prompt: &str) -> Result<Zeroizing<String>, String> {
         .map_err(|_| "Could not read the private terminal input".into())
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -106,6 +106,44 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn load_issuer(
+    config_path: &Path,
+    id: &str,
+    key: &Path,
+    chain: &[PathBuf],
+) -> Result<Issuer, String> {
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let jwk = Zeroizing::new(read(&dir.join(key), 16384)?);
+    let chain = chain
+        .iter()
+        .map(|path| read(&dir.join(path), 65536))
+        .collect::<Result<_, _>>()?;
+    Issuer::new(
+        id,
+        std::str::from_utf8(&jwk).map_err(|_| "Invalid JWK encoding")?,
+        chain,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_issuer_for_app(path: &Path) -> Result<(Issuer, Option<String>), String> {
+    #[derive(Deserialize)]
+    struct IssuerConfig {
+        issuer: String,
+        issuer_jwk: PathBuf,
+        signer_chain: Vec<PathBuf>,
+        reader: Option<String>,
+    }
+    let settings: IssuerConfig = config(path)?;
+    let issuer = load_issuer(
+        path,
+        &settings.issuer,
+        &settings.issuer_jwk,
+        &settings.signer_chain,
+    )?;
+    Ok((issuer, settings.reader))
+}
+
 fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     let config: Scan = config(config_path)?;
     if (!matches!(config.card, Card::MyNumber)
@@ -117,17 +155,11 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     if output.exists() {
         return Err("The evidence output file already exists".into());
     }
-    let dir = config_path.parent().unwrap_or(Path::new("."));
-    let jwk = Zeroizing::new(read(&dir.join(&config.issuer_jwk), 16384)?);
-    let chain = config
-        .signer_chain
-        .iter()
-        .map(|path| read(&dir.join(path), 65536))
-        .collect::<Result<_, _>>()?;
-    let issuer = Issuer::new(
+    let issuer = load_issuer(
+        config_path,
         &config.issuer,
-        std::str::from_utf8(&jwk).map_err(|_| "Invalid JWK encoding")?,
-        chain,
+        &config.issuer_jwk,
+        &config.signer_chain,
     )?;
     let passphrase = secret("New evidence passphrase: ")?;
     if secret("Confirm evidence passphrase: ")?.as_str() != passphrase.as_str() {

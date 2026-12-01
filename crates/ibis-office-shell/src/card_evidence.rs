@@ -24,6 +24,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::jpki_card::CardTransport;
 
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod passkey;
+
+pub(crate) const PASSKEY_EVIDENCE_HEADER: &[u8; 8] = b"SORID\x02\0\0";
 const EVIDENCE_HEADER: &[u8; 8] = b"SORID\x01\0\0";
 pub const MAX_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
 const KDF_ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
@@ -177,6 +181,36 @@ pub fn capture(
     if passphrase.chars().count() < 12 {
         return Err("Use an evidence passphrase of at least 12 characters".into());
     }
+    seal(&read_record(transport, input, issuer)?, passphrase)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn capture_with_passkey(
+    transport: &mut dyn CardTransport,
+    input: CardInput<'_>,
+    issuer: &Issuer,
+    binding: &passkey::Binding,
+    key: &[u8; 32],
+) -> Result<(Vec<u8>, CardEvidencePreview), String> {
+    let record = read_record(transport, input, issuer)?;
+    let bytes = passkey::seal(&record, binding, key)?;
+    Ok((bytes, preview_record(record)?))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn preview_with_passkey(
+    bytes: &[u8],
+    binding: &passkey::Binding,
+    key: &[u8; 32],
+) -> Result<CardEvidencePreview, String> {
+    preview_record(passkey::open(bytes, binding, key)?)
+}
+
+fn read_record(
+    transport: &mut dyn CardTransport,
+    input: CardInput<'_>,
+    issuer: &Issuer,
+) -> Result<Record, String> {
     let hidden = BTreeSet::new();
     let (kind, mut claims, assurance, number_purpose) = match input {
         CardInput::MyNumber {
@@ -235,14 +269,7 @@ pub fn capture(
             )
         }
     };
-    issue_record(
-        kind,
-        &mut claims,
-        assurance,
-        number_purpose,
-        issuer,
-        passphrase,
-    )
+    issue_record(kind, &mut claims, assurance, number_purpose, issuer)
 }
 
 fn issue_record(
@@ -251,8 +278,7 @@ fn issue_record(
     assurance: &str,
     number_purpose: Option<&str>,
     issuer: &Issuer,
-    passphrase: &str,
-) -> Result<Vec<u8>, String> {
+) -> Result<Record, String> {
     let issued = OffsetDateTime::now_utc();
     let expires = issuer.certificate_not_after;
     if expires <= issued || claims.is_empty() {
@@ -322,17 +348,14 @@ fn issue_record(
         [&signed_at, &expires_at],
         &salts,
     )?;
-    seal(
-        &Record {
-            kind,
-            number_purpose: number_purpose.map(str::to_owned),
-            expires: expires.unix_timestamp(),
-            holder: holder.d,
-            sd_jwt,
-            issuer_signed,
-        },
-        passphrase,
-    )
+    Ok(Record {
+        kind,
+        number_purpose: number_purpose.map(str::to_owned),
+        expires: expires.unix_timestamp(),
+        holder: holder.d,
+        sd_jwt,
+        issuer_signed,
+    })
 }
 
 pub enum PresentationFormat {
@@ -373,11 +396,15 @@ pub(crate) fn is_evidence_file(bytes: &[u8]) -> bool {
 }
 
 pub(crate) fn preview(evidence: &[u8], passphrase: &str) -> Result<CardEvidencePreview, String> {
+    let record =
+        open(evidence, passphrase).map_err(|_| crate::read_file::WRONG_PASSWORD.to_owned())?;
+    preview_record(record)
+}
+
+fn preview_record(record: Record) -> Result<CardEvidencePreview, String> {
     use ibis_doc_model::sd_jwt::base64url_decode;
     use ibis_doc_model::sd_jwt_import::parse_sd_jwt;
 
-    let record =
-        open(evidence, passphrase).map_err(|_| crate::read_file::WRONG_PASSWORD.to_owned())?;
     let parsed = parse_sd_jwt(&record.sd_jwt, None)?;
     if parsed.digests_total != parsed.digests_verified || parsed.vct_or_doctype != record.kind.vct()
     {
@@ -652,6 +679,61 @@ mod tests {
     fn token(result: Result<String, String>) -> String {
         let value: BTreeMap<String, Vec<String>> = serde_json::from_str(&result.unwrap()).unwrap();
         value["identity"][0].clone()
+    }
+
+    #[test]
+    fn passkey_evidence_wraps_the_card_record_and_authenticates_the_envelope() {
+        let key = Es256KeyPair::from_secret_bytes([7; 32]).unwrap();
+        let issuer = Issuer::new(
+            "https://issuer.example",
+            &key.to_private_jwk_json(),
+            vec![include_bytes!("../test/identity/signer.der").to_vec()],
+        )
+        .unwrap();
+        let mut card = MyNumberFixture::default();
+        let record = read_record(
+            &mut card,
+            CardInput::MyNumber {
+                pin: "1234",
+                number_purpose: Some(PURPOSE),
+                read_surface: false,
+            },
+            &issuer,
+        )
+        .unwrap();
+        let binding = passkey::Binding::new(vec![7, 6, 5]).unwrap();
+        let prf = [9; 32];
+        let bytes = passkey::seal(&record, &binding, &prf).unwrap();
+        assert!(passkey::binding(&bytes).unwrap() == binding);
+        #[cfg(target_os = "macos")]
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("test.sorid");
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                crate::read_file::read_file(&path).err().as_deref(),
+                Some(crate::read_file::NEEDS_CARD_PASSKEY)
+            );
+        }
+        assert_ne!(passkey::seal(&record, &binding, &prf).unwrap(), bytes);
+        assert!(!bytes.windows(NUMBER.len()).any(|window| window == NUMBER.as_bytes()));
+        let decrypted = passkey::open(&bytes, &binding, &prf).unwrap();
+        assert_eq!(decrypted.number_purpose.as_deref(), Some(PURPOSE));
+        assert_eq!(decrypted.sd_jwt, record.sd_jwt);
+        assert_eq!(decrypted.issuer_signed, record.issuer_signed);
+        assert_eq!(decrypted.holder, record.holder);
+        let preview = preview_record(decrypted).unwrap();
+        assert_eq!(preview.fields["name"], "試験 太郎");
+        assert_eq!(preview.number.as_ref().map(|value| value.as_str()), Some(NUMBER));
+        assert!(passkey::open(&bytes, &binding, &[8; 32]).is_err());
+        let mut damaged = bytes.clone();
+        for index in [0, 10, 13, 45, 57, 69, bytes.len() - 1] {
+            damaged[index] ^= 1;
+            assert!(passkey::open(&damaged, &binding, &prf).is_err());
+            damaged[index] ^= 1;
+        }
+        damaged.truncate(100);
+        assert!(passkey::binding(&damaged).is_err());
     }
 
     #[test]
