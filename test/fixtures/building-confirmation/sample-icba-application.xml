@@ -1,0 +1,45 @@
+<?xml version='1.0' encoding='utf-8'?>
+<ConfirmationApplication xmlns="urn:icba:kenchiku:shinsei:v1" schemaVersion="1">
+  <Application>
+    <Kind>new</Kind>
+    <TargetAuthority>架空市建築主事</TargetAuthority>
+    <SubmissionDate>2026-05-15</SubmissionDate>
+  </Application>
+  <Applicant>
+    <Name>架空 太郎</Name>
+    <Address>架空県架空市青葉町1丁目2番3号</Address>
+  </Applicant>
+  <Designer>
+    <LicenseClass>一級</LicenseClass>
+    <LicenseNumber>999999</LicenseNumber>
+    <Name>設計 花子</Name>
+    <OfficeName>架空建築設計事務所（一級建築士事務所）</OfficeName>
+  </Designer>
+  <Site>
+    <Address>架空県架空市みずき台4丁目5番6</Address>
+    <UseDistrict>第一種低層住居専用地域</UseDistrict>
+    <FireZone>指定なし</FireZone>
+    <SiteAreaM2>165.40</SiteAreaM2>
+  </Site>
+  <Building>
+    <Name>架空邸新築工事</Name>
+    <PrimaryUseCode>08010</PrimaryUseCode>
+    <PrimaryUseLabel>一戸建ての住宅</PrimaryUseLabel>
+    <WorkType>新築</WorkType>
+    <Structure>木造</Structure>
+    <StoriesAbove>2</StoriesAbove>
+    <StoriesBelow>0</StoriesBelow>
+    <BuildingAreaM2>64.50</BuildingAreaM2>
+    <TotalFloorAreaM2>118.25</TotalFloorAreaM2>
+    <MaxHeightM>8.45</MaxHeightM>
+    <StartDate>2026-07-01</StartDate>
+    <CompletionDate>2026-12-20</CompletionDate>
+    <EstimatedCostThousandYen>28500</EstimatedCostThousandYen>
+  </Building>
+  <Energy>
+    <CompliancePath>仕様基準</CompliancePath>
+    <ClimateZone>6</ClimateZone>
+    <UaValue>0.56</UaValue>
+    <EtaACValue>2.4</EtaACValue>
+  </Energy>
+</ConfirmationApplication>
