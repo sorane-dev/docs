@@ -7617,6 +7617,8 @@ impl SlideEditor {
                     .gap_2()
                     .child(
                         v_flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap_0p5()
                             .child(
                                 div()
@@ -7628,12 +7630,14 @@ impl SlideEditor {
                             .child(
                                 div()
                                     .text_xs()
+                                    .whitespace_normal()
                                     .text_color(theme.muted_foreground)
                                     .child("ファイル操作を意識せず、サンプル・Vault 検索・新規メモ・電子申請をチャットから始められます。"),
                             ),
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .gap_1()
                             .child(
                                 Button::new("start-chat-settings")

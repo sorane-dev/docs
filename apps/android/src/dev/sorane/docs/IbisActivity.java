@@ -68,6 +68,9 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnOpenUrl(String url);
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeComposing(String text);
+    public static native void nativeOnImeFinishComposing();
+    public static native float[] nativeSafeArea(int[] raw, float density);
+    public static native void nativeOnKeyboardChanged(float heightDp, int kind, float duration);
     public static native void nativeOnImeBackspace();
     public static native void nativeOnImeEnter();
 
@@ -552,7 +555,7 @@ public class IbisActivity extends NativeActivity {
 
                 @Override
                 public boolean finishComposingText() {
-                    nativeOnImeComposing("");
+                    nativeOnImeFinishComposing();
                     return true;
                 }
 
