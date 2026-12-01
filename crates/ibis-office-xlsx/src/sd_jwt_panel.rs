@@ -147,12 +147,8 @@ impl SlideEditor {
         options.holder_public_jwk = Some(holder_loaded.key.to_public_jwk());
         let sd_out = issue_sd_jwt(&bindings, &options, &issuer_loaded.key);
         let mdoc_out = issue_mdoc(&bindings, &MdocOptions::default(), &issuer_loaded.key);
-        let kb_out = sd_out.attach_key_binding(
-            "https://verifier.example.com",
-            "n-0S6_WzA2Mj",
-            now,
-            &holder_loaded.key,
-        );
+        // No OID4VP request yet, so no verifier to bind a KB-JWT to: the vp_token is built when the SD-JWT is
+        // issued again with a request pasted.
         let using_sandbox_keys =
             issuer_loaded.backend.is_sandbox() || holder_loaded.backend.is_sandbox();
         let holder_key_info = format!(
@@ -182,7 +178,7 @@ impl SlideEditor {
             direct_post_busy: false,
             bindings,
             output: Some(sd_out),
-            kb_output: Some(kb_out),
+            kb_output: None,
             mdoc_output: Some(mdoc_out),
             last_verified: None,
             verified_tree: Vec::new(),
@@ -232,14 +228,12 @@ impl SlideEditor {
             }
         };
 
+        // The KB-JWT is only built for a real verifier (the pasted request's client_id); without one the
+        // panel shows the SD-JWT but no vp_token, instead of one bound to a placeholder audience.
         let parsed_req = Oid4vpRequest::parse(&oid4vp_val);
-        let (aud, nonce) = match &parsed_req {
-            Some(r) => (r.client_id.clone(), r.nonce.clone()),
-            None => (
-                "https://verifier.example.com".to_string(),
-                "n-0S6_WzA2Mj".to_string(),
-            ),
-        };
+        let audience = parsed_req
+            .as_ref()
+            .and_then(|r| r.presentation_audience().ok().map(|aud| (aud.to_string(), r.nonce.clone())));
 
         let slide = self.current_slide;
         let bindings = extract_sheet_claims(self.presentation(), slide).unwrap_or(
@@ -279,7 +273,9 @@ impl SlideEditor {
         }
         let mdoc_output = issue_mdoc(&bindings, &mdoc_opts, &key);
         let output = issue_sd_jwt(&bindings, &options, &key);
-        let kb_output = output.attach_key_binding(&aud, &nonce, now, &holder_loaded.key);
+        let kb_output = audience
+            .as_ref()
+            .map(|(aud, nonce)| output.attach_key_binding(aud, nonce, now, &holder_loaded.key));
         let using_sandbox_keys =
             using_demo_issuer || (include_cnf && holder_loaded.backend.is_sandbox());
         if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
@@ -288,9 +284,14 @@ impl SlideEditor {
             panel.holder_key_info = holder_key_info;
             panel.issuer_key_info = issuer_key_info;
             panel.output = Some(output);
-            panel.kb_output = Some(kb_output);
+            let missing_audience = kb_output.is_none();
+            panel.kb_output = kb_output;
             panel.mdoc_output = Some(mdoc_output);
-            panel.message.clear();
+            panel.message = if missing_audience {
+                "提出先（OID4VP 要求の client_id）がないため、vp_token は作成していません。".to_string()
+            } else {
+                String::new()
+            };
             panel.is_error = false;
         }
         cx.notify();
@@ -634,6 +635,12 @@ impl SlideEditor {
             return;
         }
         let Some(vp_token) = p.kb_output.as_ref().map(|k| k.vp_token.clone()) else {
+            if let Some(panel) = self.wb_mut().panels.sd_jwt.as_mut() {
+                panel.message =
+                    "OID4VP 要求に提出先（client_id）がないため、vp_token を送れません。".to_string();
+                panel.is_error = true;
+            }
+            cx.notify();
             return;
         };
         let form_body = req.build_direct_post_body(&vp_token);
