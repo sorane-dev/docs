@@ -93,6 +93,7 @@ pub fn open_school_record_delivery(
     name: &str,
     birth_date: &str,
     next_school: &str,
+    attachment_bytes: Option<&[u8]>,
 ) {
     let obj = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("title"), &JsValue::from_str(title));
@@ -127,6 +128,13 @@ pub fn open_school_record_delivery(
         missing.push(&JsValue::from_str("nextSchool"));
     }
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("missingFields"), &missing.into());
+
+    if let Some(bytes) = attachment_bytes {
+        if !bytes.is_empty() {
+            let arr = js_sys::Uint8Array::from(bytes);
+            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("attachmentBytes"), &arr.into());
+        }
+    }
 
     let _ = open_school_record_delivery_js(obj.into());
 }

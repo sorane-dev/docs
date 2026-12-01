@@ -187,8 +187,13 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
     recipientDidOrSubject: recipientDid,
     title: 'record-a.docx',
     fields: { name: '山田 太郎', birthDate: '2014-04-02', nextSchool: '第一中学校' },
+    attachment: {
+      bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+      filename: 'record-a.docx',
+    },
   });
   assert.equal(sent.thread.status, 'submitted');
+  assert.ok(sent.blobRef?.blob_id);
 
   nowMs += 1000;
   await recipientBridge.postSchoolRecordThreadCard({

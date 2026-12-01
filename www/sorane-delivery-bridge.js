@@ -485,19 +485,33 @@ export function createDeliveryBridge(options = {}) {
       kind,
       recipientDidOrSubject,
       payload,
+      attachment,
       inviteBucket,
     }) {
       const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
       let envelopeText = typeof payload === 'string' ? payload : JSON.stringify(payload);
       if (recipientDidOrSubject) {
         const { manifest } = await this.resolveRecipient(recipientDidOrSubject);
+        let blobRef;
+        if (attachment?.bytes) {
+          const encrypted = await encryptBlobBytes(attachment.bytes, {
+            filename: attachment.filename || 'school-record.docx',
+            mimeType: attachment.mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          });
+          await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
+            mode: 'fallback',
+            fetchImpl,
+          });
+          blobRef = encrypted.ref;
+        }
+        const basePayload = typeof payload === 'string' ? { text: payload } : payload;
         const sealed = await sealDeliveryEnvelope({
           senderPrivateJwk: resolvedAuth.rootPrivateJwk,
           senderPublicJwk: resolvedAuth.rootPublicJwk,
           recipientManifest: manifest,
           docId: threadId,
           contentType: 'application/json',
-          payload: typeof payload === 'string' ? { text: payload } : payload,
+          payload: blobRef ? { ...basePayload, blob_ref: blobRef } : basePayload,
         });
         envelopeText = JSON.stringify(sealed);
       }
@@ -553,6 +567,24 @@ export function createDeliveryBridge(options = {}) {
       const fields = initial.fields && typeof initial.fields === 'object' ? initial.fields : {};
       const missingFields = Array.isArray(initial.missingFields) ? initial.missingFields : [];
       const docTitle = typeof initial.title === 'string' && initial.title ? initial.title : 'school-record.docx';
+      const attachmentBytes = initial.attachmentBytes instanceof Uint8Array && initial.attachmentBytes.length > 0
+        ? initial.attachmentBytes
+        : null;
+      const attachment = attachmentBytes
+        ? {
+            bytes: attachmentBytes,
+            filename: docTitle,
+            mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          }
+        : undefined;
+      const fieldLabelMap = {
+        name: '児童の氏名',
+        pupil_name: '児童の氏名',
+        birth_date: '生年月日',
+        birthDate: '生年月日',
+        next_school: '進学先',
+        nextSchool: '進学先',
+      };
 
       const overlay = document.createElement('div');
       overlay.id = 'sorane-school-record-delivery-modal';
@@ -565,7 +597,8 @@ export function createDeliveryBridge(options = {}) {
           <strong style="font-size:15px;">指導要録の確認と暗号化送信</strong>
           <button type="button" data-close style="border:0;background:transparent;font-size:18px;cursor:pointer;">✕</button>
         </div>
-        <div data-doc-title style="font-size:12px;color:#475569;margin-bottom:10px;"></div>
+        <div data-doc-title style="font-size:12px;color:#475569;margin-bottom:4px;"></div>
+        <div data-attachment-info style="font-size:12px;color:#0f766e;margin-bottom:10px;"></div>
         <div data-readiness style="padding:8px 10px;border-radius:8px;font-size:12px;margin-bottom:10px;"></div>
         <div data-fields style="display:grid;gap:6px;padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;margin-bottom:12px;"></div>
         <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">送信先（学校・教育委員会の DID / 法人番号 / アカウント）</label>
@@ -597,6 +630,10 @@ export function createDeliveryBridge(options = {}) {
       });
 
       dialog.querySelector('[data-doc-title]').textContent = `対象文書: ${docTitle}`;
+      const attachmentInfoEl = dialog.querySelector('[data-attachment-info]');
+      attachmentInfoEl.textContent = attachmentBytes
+        ? `暗号化添付: ${docTitle} (${(attachmentBytes.length / 1024).toFixed(1)} KB)`
+        : '添付バイナリなし（項目サマリーのみ送信）';
       const readinessEl = dialog.querySelector('[data-readiness]');
       if (missingFields.length > 0) {
         readinessEl.style.background = '#fffbeb';
@@ -661,21 +698,91 @@ export function createDeliveryBridge(options = {}) {
           }
           threadsBox.textContent = '';
           for (const t of threads) {
+            const cardWrap = document.createElement('div');
+            cardWrap.style.cssText = 'padding:8px;border:1px solid #e2e8f0;border-radius:6px;margin-top:6px;';
             const item = document.createElement('div');
-            item.style.cssText = 'padding:6px 8px;border:1px solid #e2e8f0;border-radius:6px;margin-top:6px;display:flex;justify-content:space-between;align-items:center;';
+            item.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;';
             const meta = document.createElement('span');
             meta.textContent = `${t.thread_id} (${t.status})`;
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.textContent = '詳細';
             btn.style.cssText = 'padding:3px 8px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;cursor:pointer;font-size:11px;';
+            const detailBox = document.createElement('div');
+            detailBox.style.cssText = 'margin-top:6px;display:grid;gap:6px;';
+
             btn.addEventListener('click', async () => {
               const detail = await this.fetchSchoolRecordThread({ threadId: t.thread_id });
               const clarCards = detail.cards.filter((c) => c.kind === 'clarification_request');
               meta.textContent = `${t.thread_id} (${t.status}) — メッセージ ${detail.cards.length}件` + (clarCards.length ? ` / 差し戻し ${clarCards.length}件` : '');
+              detailBox.textContent = '';
+              for (const card of clarCards) {
+                const payload = card.payload && typeof card.payload === 'object' ? card.payload : {};
+                const fieldId = typeof payload.field_id === 'string' ? payload.field_id : '';
+                const reason = typeof payload.reason === 'string' ? payload.reason : '差し戻し理由を確認してください';
+                const clarEl = document.createElement('div');
+                clarEl.style.cssText = 'padding:6px 8px;border-radius:6px;background:#fffbeb;border:1px solid #fde68a;font-size:11px;';
+                const titleEl = document.createElement('div');
+                titleEl.style.fontWeight = '600';
+                titleEl.textContent = fieldId ? `差し戻し対象: ${fieldLabelMap[fieldId] ?? fieldId}` : '差し戻し確認';
+                const reasonEl = document.createElement('div');
+                reasonEl.style.marginTop = '2px';
+                reasonEl.textContent = reason;
+                const actionsEl = document.createElement('div');
+                actionsEl.style.cssText = 'display:flex;gap:6px;margin-top:6px;';
+
+                if (fieldId) {
+                  const jumpBtn = document.createElement('button');
+                  jumpBtn.type = 'button';
+                  jumpBtn.textContent = '該当欄へ移動';
+                  jumpBtn.style.cssText = 'padding:3px 8px;border:1px solid #d97706;border-radius:4px;background:#fff;color:#92400e;cursor:pointer;font-size:11px;';
+                  jumpBtn.addEventListener('click', () => {
+                    close();
+                    if (typeof window !== 'undefined') {
+                      window.soraneFocusStudentRecordField?.(fieldId);
+                      window.dispatchEvent(new CustomEvent('sorane:school-record-focus-field', {
+                        detail: { fieldId, threadId: t.thread_id },
+                      }));
+                    }
+                  });
+                  actionsEl.appendChild(jumpBtn);
+                }
+
+                const target = recipientInput.value.trim();
+                const resubmitBtn = document.createElement('button');
+                resubmitBtn.type = 'button';
+                resubmitBtn.textContent = 'このスレッドに再提出';
+                resubmitBtn.style.cssText = 'padding:3px 8px;border:0;border-radius:4px;background:#0f766e;color:#fff;cursor:pointer;font-size:11px;';
+                resubmitBtn.addEventListener('click', async () => {
+                  resubmitBtn.disabled = true;
+                  try {
+                    const posted = await this.postSchoolRecordThreadCard({
+                      threadId: t.thread_id,
+                      kind: 'submission',
+                      recipientDidOrSubject: target || undefined,
+                      attachment,
+                      payload: {
+                        kind: 'submission',
+                        procedure: 'school-record-transfer',
+                        title: docTitle,
+                        fields,
+                        resubmitted_at: Date.now(),
+                      },
+                    });
+                    meta.textContent = `${t.thread_id} (${posted.thread.status}) — 再提出済み`;
+                  } finally {
+                    resubmitBtn.disabled = false;
+                  }
+                });
+                actionsEl.appendChild(resubmitBtn);
+
+                clarEl.append(titleEl, reasonEl, actionsEl);
+                detailBox.appendChild(clarEl);
+              }
             });
             item.append(meta, btn);
-            threadsBox.appendChild(item);
+            cardWrap.append(item, detailBox);
+            threadsBox.appendChild(cardWrap);
           }
         } catch (err) {
           threadsBox.textContent = `スレッド取得エラー: ${err instanceof Error ? err.message : String(err)}`;
@@ -700,6 +807,7 @@ export function createDeliveryBridge(options = {}) {
             recipientDidOrSubject: target,
             title: docTitle,
             fields,
+            attachment,
           });
           sendResult.style.background = '#f0fdf4';
           sendResult.style.borderColor = '#bbf7d0';

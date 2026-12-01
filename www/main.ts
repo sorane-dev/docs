@@ -21,6 +21,7 @@ import init, {
   open_local_file,
   set_web_vault_tree,
   hydrate_web_vault_file,
+  focus_student_record_field,
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
@@ -162,6 +163,8 @@ declare global {
     soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
     /** Dispatches a Track B school-record confirm & send modal request from Wasm. */
     soraneOpenSchoolRecordDelivery?: (payload?: Record<string, unknown>) => void;
+    /** Focuses a school-record field in the active docx editor from a clarification card. */
+    soraneFocusStudentRecordField?: (fieldId: string) => boolean;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
     ibisOfficeHostEvent: (event: Record<string, unknown>, bytes?: Uint8Array) => void;
   }
@@ -1295,6 +1298,13 @@ if (!('gpu' in navigator)) {
         return;
       }
       window.dispatchEvent(new CustomEvent('sorane:school-record-delivery', { detail: payload }));
+    };
+    window.soraneFocusStudentRecordField = (fieldId: string) => {
+      try {
+        return Boolean(focus_student_record_field(fieldId));
+      } catch {
+        return false;
+      }
     };
     if (topLevel && !hostLoader) {
       try {
