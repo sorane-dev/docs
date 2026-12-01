@@ -30,9 +30,10 @@ test('sorane-start.js configures the featured samples and all bundled files exis
   });
   const startView = win.ibisOfficeOptions?.startView;
   assert.ok(startView, 'startView config should be installed');
-  assert.equal(startView.items.length, 10);
+  assert.equal(startView.items.length, 11);
   assert.equal(startView.selectAction?.action, 'github-vault');
   for (const name of [
+    'spot-roster-template.sheet.md',
     'markdown-to-docx-proposal.md',
     'markdown-to-pptx-deck.md',
     'mynumber-law.lawtext',

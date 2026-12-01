@@ -196,6 +196,7 @@ async fn build_wasm_prepared_submission(
         KeyStorageBackend, load_webcrypto_holder_info, sign_with_webcrypto_holder,
     };
 
+    req.presentation_audience()?;
     let (holder_jwk, holder_thumbprint) = load_webcrypto_holder_info().await?;
 
     match inputs {
@@ -512,6 +513,7 @@ impl SoraneWorkspace {
         req: &Oid4vpRequest,
         cx: &App,
     ) -> Result<PreparedSubmission, String> {
+        req.presentation_audience()?;
         let holder = load_or_create_holder_key();
         let now = current_unix_timestamp();
 
@@ -936,15 +938,16 @@ impl SoraneWorkspace {
         let title = recipient
             .clone()
             .unwrap_or_else(|| "電子申請フォーム".to_string());
-        let req = req_opt.unwrap_or_else(|| Oid4vpRequest {
-            client_id: "https://verifier.example.com".to_string(),
-            nonce: generate_random_nonce(),
-            response_uri: None,
-            response_mode: Some("direct_post".to_string()),
-            state: None,
-            dcql_credential_id: None,
-            requested_claims: Vec::new(),
-        });
+        // Without an OID4VP request there is no verifier to bind the KB-JWT `aud` to; refuse rather than mint a
+        // VP for a placeholder audience.
+        let Some(req) = req_opt else {
+            self.form_assist.status_message = Some((
+                "提出先の OID4VP 要求がないため、VP 付きのスレッドは開けません。提出先の要求を読み込んでください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
 
         let inputs = match self.prepare_wasm_submission_inputs(cx) {
             Ok(i) => i,
@@ -1009,15 +1012,14 @@ impl SoraneWorkspace {
         cx: &mut Context<Self>,
     ) {
         let (req_opt, req_note) = self.active_oid4vp_request(cx);
-        let req = req_opt.unwrap_or_else(|| Oid4vpRequest {
-            client_id: "https://verifier.example.com".to_string(),
-            nonce: generate_random_nonce(),
-            response_uri: None,
-            response_mode: Some("direct_post".to_string()),
-            state: None,
-            dcql_credential_id: None,
-            requested_claims: Vec::new(),
-        });
+        let Some(req) = req_opt else {
+            self.form_assist.status_message = Some((
+                "提出先の OID4VP 要求がないため、vp_token は作成できません。提出先の要求を読み込んでください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
 
         #[cfg(target_family = "wasm")]
         {

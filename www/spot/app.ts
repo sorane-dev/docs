@@ -5,7 +5,7 @@ import {
   sealSpotEnvelope,
   type SpotRecipientJwk,
 } from './cose-envelope.js';
-import { downloadBlob, formatSpotCsv, formatSpotTsv, type SpotDecryptedRecord } from './export.js';
+import { downloadBlob, formatSpotCsv, formatSpotRosterSheetMd, formatSpotTsv, type SpotDecryptedRecord } from './export.js';
 import { renderQrSvg } from './qr.js';
 import {
   buildCompactShareableFormUrl,
@@ -25,7 +25,7 @@ import {
 interface FormField {
   id: string;
   label: string;
-  type: 'text' | 'number' | 'textarea' | 'date';
+  type: 'text' | 'number' | 'textarea' | 'date' | 'tel' | 'email';
   required?: boolean;
   placeholder?: string;
   claim_path?: string;
@@ -202,7 +202,28 @@ async function main(): Promise<void> {
     input.id = `field-${field.id}`;
     input.name = field.id;
     if (input instanceof HTMLInputElement) {
-      input.type = field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text';
+      input.type =
+        field.type === 'number'
+          ? 'number'
+          : field.type === 'date'
+            ? 'date'
+            : field.type === 'tel'
+              ? 'tel'
+              : field.type === 'email'
+                ? 'email'
+                : 'text';
+      if (field.type === 'tel' || field.id === 'phone' || field.claim_path === 'person.phone_number') {
+        input.autocomplete = 'tel';
+        input.inputMode = 'tel';
+      } else if (field.type === 'email' || field.id === 'email' || field.claim_path === 'person.email') {
+        input.autocomplete = 'email';
+      } else if (field.id === 'name' || field.claim_path === 'person.full_name') {
+        input.autocomplete = 'name';
+      } else if (field.id === 'birth_date' || field.claim_path === 'person.birth_date') {
+        input.setAttribute('autocomplete', 'bday');
+      } else if (field.id === 'address' || field.claim_path === 'person.address') {
+        input.autocomplete = 'street-address';
+      }
     }
     if (field.required) input.required = true;
     if (field.placeholder) input.placeholder = field.placeholder;
@@ -299,6 +320,15 @@ async function main(): Promise<void> {
     });
     await renderQueue();
     await flushQueue();
+    const submitStatus = document.getElementById('submit-status');
+    if (submitStatus) {
+      const items = await listQueueItems();
+      const latest = items.find((i) => i.envelope_id === sealed.envelopeId);
+      submitStatus.textContent =
+        latest?.status === 'sent'
+          ? `提出完了（送信済み）: ${sealed.envelopeId.slice(0, 12)}...`
+          : `暗号化して端末内に保存しました（オフライン待機中）: ${sealed.envelopeId.slice(0, 12)}...`;
+    }
   });
 
   document.getElementById('btn-next-companion')!.addEventListener('click', () => {
@@ -329,7 +359,16 @@ async function main(): Promise<void> {
       return;
     }
     const table = document.createElement('table');
-    table.innerHTML = '<thead><tr><th>ID</th><th>経路</th><th>復号ペイロード</th></tr></thead>';
+    const thead = document.createElement('thead');
+    const headRow = document.createElement('tr');
+    for (const label of ['ID', '経路', ...manifest.fields.map((f) => f.label), '提出時刻']) {
+      const th = document.createElement('th');
+      th.textContent = label;
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
     const tbody = document.createElement('tbody');
     for (const [id, entry] of decryptedById.entries()) {
       const tr = document.createElement('tr');
@@ -340,11 +379,25 @@ async function main(): Promise<void> {
       idCell.append(idCode);
       const sourceCell = document.createElement('td');
       sourceCell.textContent = String(entry.source);
-      const payloadCell = document.createElement('td');
-      const payloadPre = document.createElement('pre');
-      payloadPre.textContent = JSON.stringify(entry.payload, null, 2);
-      payloadCell.append(payloadPre);
-      tr.append(idCell, sourceCell, payloadCell);
+      tr.append(idCell, sourceCell);
+
+      const payloadObj =
+        entry.payload && typeof entry.payload === 'object' && !Array.isArray(entry.payload)
+          ? (entry.payload as Record<string, unknown>)
+          : {};
+      const answersObj =
+        payloadObj.answers && typeof payloadObj.answers === 'object' && !Array.isArray(payloadObj.answers)
+          ? (payloadObj.answers as Record<string, unknown>)
+          : {};
+      for (const field of manifest.fields) {
+        const td = document.createElement('td');
+        const val = answersObj[field.id];
+        td.textContent = val === null || val === undefined ? '' : String(val);
+        tr.appendChild(td);
+      }
+      const tsCell = document.createElement('td');
+      tsCell.textContent = typeof payloadObj.submitted_at === 'string' ? payloadObj.submitted_at : '';
+      tr.appendChild(tsCell);
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
@@ -509,6 +562,19 @@ async function main(): Promise<void> {
     if (records.length === 0) return;
     const csv = formatSpotCsv(records);
     downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `${manifest.tenant_id}-${manifest.form_id}.csv`);
+  });
+
+  document.getElementById('btn-download-sheet-md')?.addEventListener('click', () => {
+    const records = currentRecords();
+    if (records.length === 0) return;
+    const sheetMd = formatSpotRosterSheetMd(
+      records,
+      manifest.fields.map((f) => ({ id: f.id, label: f.label })),
+    );
+    downloadBlob(
+      new Blob([sheetMd], { type: 'text/markdown;charset=utf-8' }),
+      `${manifest.tenant_id}-${manifest.form_id}.roster.sheet.md`,
+    );
   });
 
   const setupFieldsEl = document.getElementById('setup-fields') as HTMLTextAreaElement;

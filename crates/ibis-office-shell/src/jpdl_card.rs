@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use ibis_doc_model::{DriversLicenseClaims, base64url_encode};
 
 use crate::jpki_card::{
-    CardTransport, parse_ber_tlvs, read_binary_all, select_df, select_ef, verify_pin,
+    CardTransport, parse_ber_tlvs, read_binary_all, select_df, select_ef, transmit_auto, verify_pin,
 };
 
 pub const AID_JPDL_DF1: [u8; 16] = [
@@ -19,18 +19,34 @@ pub const AID_JPDL_DF2: [u8; 16] = [
     0xA0, 0x00, 0x00, 0x02, 0x31, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
-fn decode_shift_jis(bytes: &[u8]) -> String {
+fn decode_jis(bytes: &[u8]) -> String {
     #[cfg(not(target_family = "wasm"))]
     {
-        let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(bytes);
-        cow.trim_matches(['\0', ' ', '\u{3000}']).to_string()
+        // The chip stores JIS X 0208 row/cell pairs. EUC-JP sets bit 7
+        // on each of the two JIS bytes.
+        let mut euc = Vec::with_capacity(bytes.len());
+        let mut remaining = bytes;
+        while let Some((&first, rest)) = remaining.split_first() {
+            if let (0x21..=0x7e, [second @ 0x21..=0x7e, tail @ ..]) = (first, rest) {
+                euc.extend([first | 0x80, second | 0x80]);
+                remaining = tail;
+            } else {
+                euc.push(first);
+                remaining = rest;
+            }
+        }
+        let (value, _, errors) = encoding_rs::EUC_JP.decode(&euc);
+        if errors { return String::new(); }
+        value.trim_matches(['\0', ' ', '\u{3000}']).to_owned()
     }
     #[cfg(target_family = "wasm")]
     {
-        String::from_utf8_lossy(bytes)
-            .trim_matches(['\0', ' ', '\u{3000}'])
-            .to_string()
+        String::from_utf8_lossy(bytes).trim_matches(['\0', ' ', '\u{3000}']).to_owned()
     }
+}
+
+fn ascii(bytes: &[u8]) -> String {
+    std::str::from_utf8(bytes).unwrap_or("").trim_matches(['\0', ' ']).to_owned()
 }
 
 fn category_name(tag: u32) -> Option<&'static str> {
@@ -61,8 +77,17 @@ fn category_name(tag: u32) -> Option<&'static str> {
 pub fn parse_jpdl_ef01(claims: &mut DriversLicenseClaims, raw: &[u8]) {
     let mut conditions = Vec::new();
     let mut categories = BTreeMap::new();
-    for t in parse_ber_tlvs(raw) {
-        let text = decode_shift_jis(t.value);
+    let tlvs = parse_ber_tlvs(raw);
+    let fields = match tlvs.as_slice() {
+        [container] if container.tag == 0x11 => parse_ber_tlvs(container.value),
+        _ => tlvs,
+    };
+    for t in fields {
+        let text = if matches!(t.tag, 0x12..=0x15 | 0x17 | 0x1A | 0x1C..=0x20) {
+            decode_jis(t.value)
+        } else {
+            ascii(t.value)
+        };
         match t.tag {
             0x12 => claims.name = Some(text),
             0x13 => claims.kana_name = Some(text),
@@ -99,6 +124,15 @@ pub fn read_drivers_license(
 ) -> Result<DriversLicenseClaims, String> {
     let mut claims = DriversLicenseClaims::default();
 
+    crate::jpki_card::validate_pin4(pin1)?;
+    if let Some(pin) = pin2 {
+        crate::jpki_card::validate_pin4(pin)?;
+    }
+
+    // Identify the licence application before sending a PIN to an IEF.
+    select_df(transport, &AID_JPDL_DF1)?;
+    let master = transmit_auto(transport, &[0, 0xA4, 0, 0x0C, 2, 0x3F, 0])?;
+    crate::jpki_card::check_sw(&master, "SELECT MF")?;
     // Verify PIN1 on MF IEF 0001
     select_ef(transport, [0x00, 0x01])?;
     verify_pin(transport, pin1.as_bytes())?;
@@ -114,20 +148,24 @@ pub fn read_drivers_license(
     select_ef(transport, [0x00, 0x01])?;
     let ef01 = read_binary_all(transport, 1024)?;
     parse_jpdl_ef01(&mut claims, &ef01);
+    if claims.name.as_deref().is_none_or(str::is_empty)
+        || claims.license_number.as_deref().is_none_or(|n| n.len() != 12 || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("The licence record lacks a valid name or licence number".into());
+    }
 
     if pin2.is_some() {
         select_ef(transport, [0x00, 0x02])?;
         if let Ok(ef02) = read_binary_all(transport, 128) {
             for t in parse_ber_tlvs(&ef02) {
                 if t.tag == 0x41 {
-                    claims.registered_domicile = Some(decode_shift_jis(t.value));
+                    claims.registered_domicile = Some(decode_jis(t.value));
                 }
             }
         }
     }
 
-    select_ef(transport, [0x00, 0x07])?;
-    if let Ok(ef07) = read_binary_all(transport, 1024)
+    if let Ok(ef07) = select_ef(transport, [0x00, 0x07]).and_then(|()| read_binary_all(transport, 1024))
         && !ef07.is_empty()
     {
         claims.electronic_signature_b64u = Some(base64url_encode(&ef07));
@@ -174,6 +212,10 @@ mod tests {
     impl CardTransport for MockJpdlCard {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
             match (apdu[0], apdu[1], apdu[2], apdu[3]) {
+                (0, 0xA4, 0, 0x0C) => {
+                    self.selected_df.clear();
+                    Ok(vec![0x90, 0])
+                }
                 (0x00, 0xA4, 0x04, 0x0C) => {
                     let lc = apdu[4] as usize;
                     self.selected_df = apdu[5..5 + lc].to_vec();
@@ -220,13 +262,14 @@ mod tests {
 
     #[test]
     fn mock_drivers_license_read_populates_claims() {
-        let (name_sjis, _, _) = encoding_rs::SHIFT_JIS.encode("運転 太郎");
-        let (color_sjis, _, _) = encoding_rs::SHIFT_JIS.encode("優良");
-        let (dom_sjis, _, _) = encoding_rs::SHIFT_JIS.encode("東京都");
+        let (name_sjis, _, _) = encoding_rs::EUC_JP.encode("運転 太郎");
+        let (dom_sjis, _, _) = encoding_rs::EUC_JP.encode("東京都");
+        let jis = |euc: &[u8]| euc.iter().map(|byte| byte & 0x7f).collect::<Vec<_>>();
         let mut ef01 = Vec::new();
-        ef01.extend_from_slice(&tlv(0x12, &name_sjis));
+        ef01.extend_from_slice(&tlv(0x12, &jis(&name_sjis)));
         ef01.extend_from_slice(&tlv(0x16, b"4020101"));
-        ef01.extend_from_slice(&tlv(0x1A, &color_sjis));
+        let (color, _, _) = encoding_rs::EUC_JP.encode("優良");
+        ef01.extend_from_slice(&tlv(0x1A, &jis(&color)));
         ef01.extend_from_slice(&tlv(0x1B, b"5100101"));
         ef01.extend_from_slice(&tlv(0x21, b"123456789012"));
         ef01.extend_from_slice(&tlv(0x26, b"4200101"));
@@ -235,8 +278,8 @@ mod tests {
         let mut card = MockJpdlCard {
             selected_df: Vec::new(),
             selected_ef: [0, 0],
-            ef01,
-            ef02: tlv(0x41, &dom_sjis),
+            ef01: tlv(0x11, &ef01),
+            ef02: tlv(0x41, &jis(&dom_sjis)),
             ef07: vec![0xAA; 256],
             photo: b"\x00\x00\x00\x0CjP  ".to_vec(),
         };

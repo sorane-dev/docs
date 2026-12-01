@@ -189,17 +189,58 @@ export async function compressPayload(raw: Uint8Array): Promise<Uint8Array> {
   return concatBytes(new Uint8Array([0x00]), raw);
 }
 
-export async function decompressPayload(encoded: Uint8Array): Promise<Uint8Array> {
+/** Largest payload a compressed envelope may expand to. */
+export const MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024;
+/** Largest expansion ratio allowed once the output passes {@link DECOMPRESSION_RATIO_FLOOR_BYTES}. */
+export const MAX_DECOMPRESSION_RATIO = 200;
+/** Output below this size is always allowed, whatever the ratio (small JSON compresses well). */
+export const DECOMPRESSION_RATIO_FLOOR_BYTES = 1024 * 1024;
+
+export interface InflateLimits {
+  maxBytes?: number;
+  maxRatio?: number;
+}
+
+/**
+ * Inflate raw-deflate bytes, stopping as soon as the output passes the cap so a small "deflate bomb" cannot
+ * make the reader allocate gigabytes. The cap is `min(maxBytes, max(1 MiB, input × maxRatio))`.
+ */
+export async function inflateRawCapped(compressed: Uint8Array, limits: InflateLimits = {}): Promise<Uint8Array> {
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('DecompressionStream unavailable for deflate-raw payload');
+  }
+  const maxBytes = limits.maxBytes ?? MAX_DECOMPRESSED_BYTES;
+  const maxRatio = limits.maxRatio ?? MAX_DECOMPRESSION_RATIO;
+  const cap = Math.min(maxBytes, Math.max(DECOMPRESSION_RATIO_FLOOR_BYTES, compressed.length * maxRatio));
+  const reader = new Blob([toArrayBuffer(compressed)]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`Decompressed payload exceeds ${cap} bytes`);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+export async function decompressPayload(encoded: Uint8Array, limits: InflateLimits = {}): Promise<Uint8Array> {
   if (encoded.length === 0) throw new Error('Empty payload');
   const flag = encoded[0];
   const body = encoded.slice(1);
   if (flag === 0x00) return body;
   if (flag !== 0x01) throw new Error(`Unknown compression flag: ${flag}`);
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable for deflate-raw payload');
-  }
-  const stream = new Blob([toArrayBuffer(body)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  return inflateRawCapped(body, limits);
 }
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {

@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Helpers for self-contained Form Manifest URLs (?m=...) and receiver key bundles.
 
-import { base64UrlDecode, base64UrlEncode, type SpotRecipientJwk } from './cose-envelope.js';
+import { base64UrlDecode, base64UrlEncode, inflateRawCapped, type SpotRecipientJwk } from './cose-envelope.js';
 import type { SpotSigningKey } from './relay-auth.js';
 
 export interface SpotFormField {
   id: string;
   label: string;
-  type: 'text' | 'number' | 'textarea' | 'date';
+  type: 'text' | 'number' | 'textarea' | 'date' | 'tel' | 'email';
   required?: boolean;
   placeholder?: string;
   claim_path?: string;
@@ -78,13 +78,12 @@ export async function encodeCompressedManifestParam(manifest: SpotFormManifest):
   return base64UrlEncode(compressed);
 }
 
+const MAX_MANIFEST_PARAM_BYTES = 1024 * 1024;
+
 export async function decodeCompressedManifestParam(encoded: string): Promise<SpotFormManifest> {
   const compressed = base64UrlDecode(encoded.trim());
-  if (typeof DecompressionStream === 'undefined') {
-    throw new Error('DecompressionStream unavailable for ?mz= manifest');
-  }
-  const stream = new Blob([toArrayBuffer(compressed)]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  const raw = new Uint8Array(await new Response(stream).arrayBuffer());
+  // `?mz=` comes from a link anyone can craft, so a form manifest may not expand past 1 MiB.
+  const raw = await inflateRawCapped(compressed, { maxBytes: MAX_MANIFEST_PARAM_BYTES });
   const parsed = JSON.parse(new TextDecoder().decode(raw)) as SpotFormManifest;
   if (!parsed || typeof parsed.tenant_id !== 'string' || typeof parsed.form_id !== 'string' || !Array.isArray(parsed.fields)) {
     throw new Error('Invalid compressed Spot manifest');

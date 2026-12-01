@@ -6,6 +6,7 @@ import {
   downloadBytes,
   hasFileSystemAccess,
   mimeForFileName,
+  pickLocalFile,
   saveLocalFile,
   setCurrentHandle,
   getCurrentHandle,
@@ -24,12 +25,39 @@ test('mime types and openable extensions cover Office and Markdown', () => {
   assert.ok(FILE_HANDLER_GROUPS.some((g) => g.description === 'Markdown'));
 });
 
+test('TIFF files are selectable in both Web file pickers', () => {
+  const pickerExtensions = FILE_HANDLER_GROUPS.flatMap((group) => group.accept['image/tiff'] ?? []);
+  for (const extension of ['tif', 'tiff']) {
+    assert.ok(acceptAttribute().split(',').includes(`.${extension}`));
+    assert.ok(pickerExtensions.includes(`.${extension}`));
+    assert.equal(mimeForFileName(`map.${extension}`), 'image/tiff');
+  }
+});
+
 test('DocuWorks files are selectable in both Web file pickers', () => {
   const docuWorks = FILE_HANDLER_GROUPS.find((group) => group.description === 'DocuWorks');
   for (const extension of ['xdw', 'xbd']) {
     assert.ok(OPEN_EXTENSIONS.includes(extension));
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`));
     assert.ok(Object.values(docuWorks.accept).flat().includes(`.${extension}`));
+  }
+});
+
+test('CAD and GIS files are selectable in both Web file pickers', async () => {
+  let pickerOptions;
+  const path = 'survey.geojson';
+  const picked = await pickLocalFile({ remember: false }, {
+    showOpenFilePicker: async (options) => {
+      pickerOptions = options;
+      return [{ getFile: async () => ({ name: path, arrayBuffer: async () => new ArrayBuffer(0) }) }];
+    },
+  });
+  assert.equal(picked.name, path);
+
+  const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
+  for (const extension of ['dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml', 'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip']) {
+    assert.ok(acceptAttribute().split(',').includes(`.${extension}`), extension);
+    assert.ok(offered.includes(`.${extension}`), extension);
   }
 });
 

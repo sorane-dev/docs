@@ -152,6 +152,7 @@ pub mod cad;
 pub mod access;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod mdbx;
+pub mod fgd;
 pub mod gis;
 pub mod gtfs;
 pub mod just_legacy;

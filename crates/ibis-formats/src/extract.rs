@@ -12,6 +12,11 @@ pub struct ExtractedMarkdown {
 
 pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<ExtractedMarkdown, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
+    if ext.as_deref() == Some("zip") && crate::gis::is_shp_zip(data) {
+        let markdown = crate::gis::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
+    }
+
 
     if matches!(ext.as_deref(), Some("jtd" | "jtt" | "jttc")) {
         // JTD parsing lives in ibis-jtd, which itself depends on this crate's
@@ -82,9 +87,16 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         });
     }
 
+    if let Some(markdown) = crate::production_image::geotiff::extract(data).map_err(Error::new)? {
+        return Ok(ExtractedMarkdown { format: "geotiff", markdown, page_count: None });
+    }
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         let markdown = crate::ifc::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "ifc", markdown, page_count: None });
+    }
+    if crate::fgd::is_fgd(data) {
+        let markdown = crate::fgd::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "fgd-gml", markdown, page_count: None });
     }
     if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
         let markdown = crate::citygml::to_markdown(data)?;
@@ -110,7 +122,11 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::publisher::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "publisher", markdown, page_count: None });
     }
-    if matches!(ext.as_deref(), Some("kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
+    if matches!(ext.as_deref(), Some("dxf" | "sfc" | "p21" | "jww")) {
+        let markdown = crate::cad::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "cad", markdown, page_count: None });
+    }
+    if matches!(ext.as_deref(), Some("geojson" | "shp" | "dbf" | "kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
         let markdown = crate::gis::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
     }
@@ -155,6 +171,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         return Ok(ExtractedMarkdown { format: "email", markdown, page_count: None });
     }
 
+    if ext.as_deref() == Some("zip") {
+        return Err(Error::new("ZIP archive does not match a supported extraction format"));
+    }
+
     let opened = crate::open(data.to_vec())?;
     let format = match crate::Kind::of(&opened.presentation) {
         crate::Kind::Workbook => "workbook",
@@ -181,6 +201,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         return crate::ifc::to_svg(data).map(Some);
     }
+    if crate::fgd::is_fgd(data) {
+        return crate::fgd::to_svg(data).map(Some);
+    }
     if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
         return crate::citygml::to_svg(data).map(Some);
     }
@@ -196,7 +219,10 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     if matches!(ext.as_deref(), Some("pub")) || crate::publisher::is_publisher(data) {
         return crate::publisher::to_svg(data).map(Some);
     }
-    if matches!(ext.as_deref(), Some("kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
+    if matches!(ext.as_deref(), Some("dxf" | "sfc" | "p21" | "jww")) {
+        return crate::cad::to_svg(data).map(Some);
+    }
+    if matches!(ext.as_deref(), Some("geojson" | "shp" | "dbf" | "kml" | "kmz" | "gpx")) || crate::gis::is_gis(data) {
         return crate::gis::to_svg(data).map(Some);
     }
     if matches!(ext.as_deref(), Some("vsd")) || crate::vsd::is_vsd(data) {
