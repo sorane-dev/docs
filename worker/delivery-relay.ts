@@ -119,9 +119,27 @@ export interface DeliveryRelayStore {
   ackEnvelopes(recipientBucket: string, envelopeIds: string[]): Promise<number>;
 }
 
+export interface BlobPutLimits {
+  /** Most bytes one owner may hold, counting this blob. */
+  maxOwnerBytes: number;
+}
+
+/**
+ * - `stored`: new blob, owned by `owner`.
+ * - `duplicate`: the blob already exists and `owner` owns it (same bytes, since ids are content hashes): nothing changes.
+ * - `conflict`: the blob already exists under another owner.
+ * - `quota`: storing it would take `owner` past `maxOwnerBytes`.
+ * - `full`: the store's own ceiling (when it has one) is reached.
+ * Implementations decide ownership with an exclusive create, and count quota with the new blob already reserved, so
+ * concurrent uploads cannot both become owner or together pass the quota (they may both be refused instead).
+ */
+export type BlobPutOutcome = 'stored' | 'duplicate' | 'conflict' | 'quota' | 'full';
+
 export interface DeliveryBlobStore {
-  put(blobId: string, bytes: Uint8Array): Promise<'stored' | 'duplicate'>;
+  put(blobId: string, bytes: Uint8Array, owner: string, limits: BlobPutLimits): Promise<BlobPutOutcome>;
   get(blobId: string): Promise<Uint8Array | null>;
+  /** Bucket of the key that uploaded the blob; null if missing or uploaded before owners were recorded. */
+  ownerOf(blobId: string): Promise<string | null>;
   delete(blobId: string): Promise<boolean>;
 }
 
@@ -129,6 +147,8 @@ const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_BATCH_ITEMS = 50;
 const MAX_ENVELOPE_CHARS = 128 * 1024;
 const MAX_BLOB_BYTES = 25 * 1024 * 1024;
+// Per uploading key. Keys are free to mint, so this bounds one sender, not the store; the in-memory store has its own ceiling.
+export const MAX_BLOB_BYTES_PER_KEY = 200 * 1024 * 1024;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 const CORS_HEADERS: Record<string, string> = {
@@ -348,19 +368,38 @@ async function verifyKeyChallenge(
 
 const defaultStore = createMemoryDeliveryRelayStore();
 
-export function createMemoryBlobStore(): DeliveryBlobStore {
-  const blobs = new Map<string, Uint8Array>();
+export function createMemoryBlobStore(maxTotalBytes = 256 * 1024 * 1024): DeliveryBlobStore {
+  const blobs = new Map<string, { bytes: Uint8Array; owner: string }>();
+  const ownerBytes = new Map<string, number>();
+  let totalBytes = 0;
   return {
-    async put(blobId, bytes) {
-      if (blobs.has(blobId)) return 'duplicate';
-      blobs.set(blobId, bytes);
+    // No await inside: the check and the write happen in one turn, so concurrent uploads cannot interleave.
+    async put(blobId, bytes, owner, limits) {
+      const existing = blobs.get(blobId);
+      if (existing) return existing.owner === owner ? 'duplicate' : 'conflict';
+      const used = ownerBytes.get(owner) ?? 0;
+      if (used + bytes.byteLength > limits.maxOwnerBytes) return 'quota';
+      if (totalBytes + bytes.byteLength > maxTotalBytes) return 'full';
+      blobs.set(blobId, { bytes, owner });
+      ownerBytes.set(owner, used + bytes.byteLength);
+      totalBytes += bytes.byteLength;
       return 'stored';
     },
     async get(blobId) {
-      return blobs.get(blobId) ?? null;
+      return blobs.get(blobId)?.bytes ?? null;
+    },
+    async ownerOf(blobId) {
+      return blobs.get(blobId)?.owner ?? null;
     },
     async delete(blobId) {
-      return blobs.delete(blobId);
+      const entry = blobs.get(blobId);
+      if (!entry) return false;
+      blobs.delete(blobId);
+      totalBytes -= entry.bytes.byteLength;
+      const left = (ownerBytes.get(entry.owner) ?? 0) - entry.bytes.byteLength;
+      if (left > 0) ownerBytes.set(entry.owner, left);
+      else ownerBytes.delete(entry.owner);
+      return true;
     },
   };
 }
@@ -372,6 +411,8 @@ export interface DeliveryRelayOptions {
   fetchImpl?: FetchLike;
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
+  /** Per-key blob byte cap (defaults to MAX_BLOB_BYTES_PER_KEY). */
+  maxBlobBytesPerKey?: number;
   threadStore?: DeliveryThreadStore;
   oidcJwks?: OidcJwks;
   oidcAudience?: string;
@@ -449,6 +490,9 @@ export async function dispatchDeliveryRelay(
   if (blobMatch) {
     const blobId = blobMatch[1];
     if (request.method === 'PUT') {
+      // Uploads are signed like every other relay write, so each blob has an owner who alone may delete it.
+      const auth = await verifyKeyChallenge(request, store, nowMs);
+      if (!auth.ok) return auth.response;
       const rawBuf = await readBody(request, MAX_BLOB_BYTES).catch((err) => {
         if (err instanceof BodyTooLargeError) return 'too_large' as const;
         throw err;
@@ -460,7 +504,12 @@ export async function dispatchDeliveryRelay(
       if (actualHash !== blobId) {
         return jsonResponse({ error: 'blob_hash_mismatch' }, 400);
       }
-      const outcome = await blobStore.put(blobId, bytes);
+      const outcome = await blobStore.put(blobId, bytes, auth.bucket, {
+        maxOwnerBytes: options.maxBlobBytesPerKey ?? MAX_BLOB_BYTES_PER_KEY,
+      });
+      if (outcome === 'conflict') return jsonResponse({ error: 'blob_owned_by_another_key' }, 409);
+      if (outcome === 'quota') return jsonResponse({ error: 'blob_quota_exceeded' }, 507);
+      if (outcome === 'full') return jsonResponse({ error: 'blob_store_full' }, 507);
       return jsonResponse({ ok: true, blob_id: blobId, status: outcome }, outcome === 'stored' ? 201 : 200);
     }
     if (request.method === 'GET') {
@@ -480,6 +529,9 @@ export async function dispatchDeliveryRelay(
     if (request.method === 'DELETE') {
       const auth = await verifyKeyChallenge(request, store, nowMs);
       if (!auth.ok) return auth.response;
+      const owner = await blobStore.ownerOf(blobId);
+      if (owner === null) return jsonResponse({ error: 'blob_not_found' }, 404);
+      if (owner !== auth.bucket) return jsonResponse({ error: 'forbidden' }, 403);
       const deleted = await blobStore.delete(blobId);
       return jsonResponse({ ok: true, deleted }, 200);
     }

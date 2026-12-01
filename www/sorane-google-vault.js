@@ -8,6 +8,7 @@ export function createGoogleVaultClient(fetchImpl = fetch) {
     if (!res.ok) {
       const err = new Error(data.error || `HTTP ${res.status}`);
       err.status = res.status;
+      if (data.detail) err.detail = data.detail;
       throw err;
     }
     return data;
@@ -67,12 +68,92 @@ export function createGoogleVaultClient(fetchImpl = fetch) {
         body: JSON.stringify({ model, request: requestBody }),
       });
     },
+    async getGeminiModels() {
+      const res = await fetchImpl('/api/google/gemini/models', { credentials: 'same-origin' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const code = data.error || (res.status === 401 ? 'google_login_required' : 'ai_failed');
+        throw new Error(data.detail ? `${code}: ${data.detail}` : code);
+      }
+      return res.text();
+    },
+    async streamGeminiChat(bodyJson, onLine, signal) {
+      const res = await fetchImpl('/api/google/gemini/stream', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: bodyJson,
+        signal,
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const code = data.error || (res.status === 401 ? 'google_login_required' : 'ai_failed');
+        throw new Error(data.detail ? `${code}: ${data.detail}` : code);
+      }
+      if (!res.body) throw new Error('ai_failed');
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl = buffer.indexOf('\n');
+        while (nl !== -1) {
+          onLine(buffer.slice(0, nl).replace(/\r$/, ''));
+          buffer = buffer.slice(nl + 1);
+          nl = buffer.indexOf('\n');
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.length > 0) {
+        onLine(buffer.replace(/\r$/, ''));
+      }
+    },
   };
 }
 
 function badgeFor(name) {
   const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE';
   return ext === 'MARKDOWN' ? 'MD' : ext.slice(0, 6);
+}
+
+function mimeForName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'text/markdown';
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.csv')) return 'text/csv';
+  if (lower.endsWith('.txt') || lower.endsWith('.lawtext')) return 'text/plain';
+  return 'application/octet-stream';
+}
+
+function createGoogleModalShell(titleText) {
+  const existing = document.getElementById('sorane-google-modal');
+  if (existing) existing.remove();
+  const overlay = document.createElement('div');
+  overlay.id = 'sorane-google-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(15,23,42,.48);display:flex;align-items:center;justify-content:center;padding:16px;font:14px/1.5 system-ui,-apple-system,sans-serif;color:#0f172a';
+  const dialog = document.createElement('div');
+  dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.style.cssText = 'width:min(520px,100%);max-height:86vh;overflow:auto;background:#fff;border-radius:14px;box-shadow:0 20px 50px rgba(15,23,42,.25);padding:20px 22px;display:flex;flex-direction:column;gap:14px';
+  const header = document.createElement('div');
+  header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px';
+  const title = document.createElement('h2');
+  title.textContent = titleText;
+  title.style.cssText = 'margin:0;font-size:17px;font-weight:700';
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = '✕';
+  close.setAttribute('aria-label', '閉じる');
+  close.style.cssText = 'border:0;background:transparent;font-size:18px;cursor:pointer;color:#64748b;padding:4px 8px';
+  close.onclick = () => overlay.remove();
+  overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+  header.append(title, close);
+  dialog.append(header);
+  overlay.append(dialog);
+  document.body.append(overlay);
+  return { overlay, dialog };
 }
 
 async function initBrowserGoogleVault() {
@@ -83,68 +164,348 @@ async function initBrowserGoogleVault() {
   const client = createGoogleVaultClient(window.fetch.bind(window));
   window.soraneGoogleVault = client;
 
-  let session;
-  try {
-    session = await client.getSession();
-  } catch {
-    return;
-  }
-  if (!session.authenticated) return;
+  let session = { authenticated: false, configured: false, include_gemini: false, email: null, org_domain: null, vault_folder_id: null };
+  let showingDrive = true;
+  let driveFiles = [];
+  let openedGoogleFile = null;
+  let activeGoogleAiAbort = null;
 
-  if (!session.vault_folder_id) {
-    try {
-      const initRes = await client.initVault('soraneDocs');
-      session.vault_folder_id = initRes.folder_id;
-    } catch {
-      return;
+  const publishSessionState = () => {
+    window.soraneGoogleState = session;
+    window.dispatchEvent(new CustomEvent('sorane:google-session-changed', { detail: session }));
+  };
+
+  const applyGoogleStartView = () => {
+    const base = window.soraneStartBase;
+    if (!base) return;
+    const currentListTitle = window.ibisOfficeOptions?.startView?.listTitle ?? '';
+    if (currentListTitle.startsWith('GitHub:')) return;
+
+    const currentAction = window.ibisOfficeOptions?.startView?.selectAction;
+    let selectAction = currentAction;
+    if (session.authenticated) {
+      selectAction = { label: `Google: ${session.email} ▾`, action: 'google-vault' };
+    } else if (currentAction?.action === 'google-vault') {
+      selectAction = base.selectAction;
     }
-  }
 
-  let files = [];
-  try {
-    const listRes = await client.listFiles(session.vault_folder_id);
-    files = listRes.files || [];
-  } catch {
-    return;
-  }
+    const useDrive = Boolean(session.authenticated && session.vault_folder_id && showingDrive);
+    const label = session.authenticated
+      ? `Google Drive: soraneDocs (${session.org_domain || session.email})`
+      : base.listTitle;
+    const items = useDrive
+      ? driveFiles.map((f) => ({
+          title: f.name,
+          subtitle: label,
+          name: f.name,
+          url: `/api/google/drive/file?id=${encodeURIComponent(f.id)}&name=${encodeURIComponent(f.name)}`,
+          badge: badgeFor(f.name),
+        }))
+      : base.items;
 
-  const label = `Google Drive: soraneDocs (${session.org_domain || session.email})`;
-  const relPaths = files.map((f) => f.name);
-  window.ibisOfficeSetWebVaultTree?.(label, relPaths);
-
-  const base = window.soraneStartBase;
-  const currentListTitle = window.ibisOfficeOptions?.startView?.listTitle ?? '';
-  if (base && !currentListTitle.startsWith('GitHub:')) {
-    const items = files.map((f) => ({
-      title: f.name,
-      subtitle: label,
-      name: f.name,
-      url: `/api/google/drive/file?id=${encodeURIComponent(f.id)}`,
-      badge: badgeFor(f.name),
-    }));
     const nextConfig = {
       ...base,
-      listTitle: label,
-      items: items.length > 0 ? items : base.items,
+      ...(selectAction ? { selectAction } : {}),
+      listTitle: useDrive ? label : base.listTitle,
+      items: useDrive && items.length > 0 ? items : base.items,
     };
     window.ibisOfficeOptions = {
       ...(window.ibisOfficeOptions || {}),
       startView: nextConfig,
     };
     window.ibisOfficeSetStartView?.(nextConfig);
+  };
+
+  const refreshDriveFiles = async () => {
+    if (!session.authenticated) {
+      driveFiles = [];
+      applyGoogleStartView();
+      return;
+    }
+    if (!session.vault_folder_id) {
+      try {
+        const initRes = await client.initVault('soraneDocs');
+        session.vault_folder_id = initRes.folder_id;
+      } catch {
+        return;
+      }
+    }
+    try {
+      const listRes = await client.listFiles(session.vault_folder_id);
+      driveFiles = listRes.files || [];
+    } catch {
+      driveFiles = [];
+    }
+
+    const label = `Google Drive: soraneDocs (${session.org_domain || session.email})`;
+    const relPaths = driveFiles.map((f) => f.name);
+    window.ibisOfficeSetWebVaultTree?.(label, relPaths);
+    applyGoogleStartView();
+
+    const textFiles = driveFiles
+      .filter((f) => /\.(md|markdown|lawtext|txt|sd-jwt|mdoc|json)$/i.test(f.name))
+      .slice(0, 40);
+    for (const file of textFiles) {
+      try {
+        const text = await client.readFileText(file.id);
+        window.ibisOfficeHydrateWebVaultFile?.(file.name, text);
+      } catch {
+        /* ignore transient fetch errors */
+      }
+    }
+  };
+
+  window.ibisOfficeGoogleAiAbort = () => {
+    if (activeGoogleAiAbort) {
+      activeGoogleAiAbort.abort();
+      activeGoogleAiAbort = null;
+    }
+  };
+
+  const prevAiAbort = window.ibisOfficeAiAbort;
+  window.ibisOfficeAiAbort = () => {
+    prevAiAbort?.();
+    window.ibisOfficeGoogleAiAbort?.();
+  };
+
+  window.ibisOfficeGoogleAiModels = () => client.getGeminiModels();
+
+  window.ibisOfficeGoogleAiStream = async (body, onLine) => {
+    window.ibisOfficeGoogleAiAbort?.();
+    const controller = new AbortController();
+    activeGoogleAiAbort = controller;
+    try {
+      await client.streamGeminiChat(body, onLine, controller.signal);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('aborted');
+      }
+      throw err;
+    } finally {
+      if (activeGoogleAiAbort === controller) {
+        activeGoogleAiAbort = null;
+      }
+    }
+  };
+
+  async function openGoogleModal() {
+    try {
+      session = await client.getSession();
+      publishSessionState();
+    } catch {
+      /* keep last known session */
+    }
+
+    if (!session.configured) {
+      const { dialog } = createGoogleModalShell('Google アカウント連携（未設定）');
+      const p = document.createElement('p');
+      p.style.cssText = 'margin:0;color:#475569';
+      p.textContent = 'このデプロイ先ではまだ Google OAuth が設定されていません。Cloudflare Workers に GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET / GOOGLE_SESSION_SECRET を設定すると Google ログインが有効になります。';
+      dialog.append(p);
+      return;
+    }
+
+    if (!session.authenticated) {
+      const { dialog } = createGoogleModalShell('Google アカウントでログイン');
+
+      const desc = document.createElement('p');
+      desc.style.cssText = 'margin:0;color:#475569;font-size:13px';
+      desc.textContent = 'Google Drive の専用フォルダ（soraneDocs）への文書保存と、アシスタントでの Gemini AI 連携を利用できます。';
+      dialog.append(desc);
+
+      const form = document.createElement('form');
+      form.style.cssText = 'display:flex;flex-direction:column;gap:12px';
+
+      const geminiLabel = document.createElement('label');
+      geminiLabel.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer';
+      const geminiCheck = document.createElement('input');
+      geminiCheck.type = 'checkbox';
+      geminiCheck.checked = true;
+      const geminiText = document.createElement('span');
+      geminiText.textContent = 'アシスタント機能で Gemini AI も連携する（API キー不要）';
+      geminiLabel.append(geminiCheck, geminiText);
+      form.append(geminiLabel);
+
+      const hdInput = document.createElement('input');
+      hdInput.type = 'text';
+      hdInput.placeholder = 'Google Workspace ドメイン制限（任意: example.lg.jp）';
+      hdInput.style.cssText = 'width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit';
+      form.append(hdInput);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.textContent = 'Google でログイン';
+      submitBtn.style.cssText = 'padding:10px 14px;border:0;border-radius:8px;background:#1a73e8;color:#fff;font-weight:700;cursor:pointer;font:inherit';
+      form.append(submitBtn);
+
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        location.href = client.buildLoginUrl({
+          includeGemini: geminiCheck.checked,
+          hostedDomain: hdInput.value.trim() || undefined,
+          redirect: location.pathname + location.search,
+        });
+      };
+      dialog.append(form);
+
+      if (typeof window.soraneOpenGitHubModal === 'function') {
+        const ghRow = document.createElement('div');
+        ghRow.style.cssText = 'border-top:1px solid #e2e8f0;padding-top:10px;display:flex;justify-content:flex-end';
+        const ghBtn = document.createElement('button');
+        ghBtn.type = 'button';
+        ghBtn.textContent = 'GitHub 連携を開く';
+        ghBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit;font-size:12px';
+        ghBtn.onclick = () => {
+          document.getElementById('sorane-google-modal')?.remove();
+          window.soraneOpenGitHubModal();
+        };
+        ghRow.append(ghBtn);
+        dialog.append(ghRow);
+      }
+      return;
+    }
+
+    const { overlay, dialog } = createGoogleModalShell(`Google 連携 (${session.email})`);
+
+    const infoBox = document.createElement('div');
+    infoBox.style.cssText = 'background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;font-size:13px';
+    const accountLine = document.createElement('div');
+    accountLine.textContent = `アカウント: ${session.display_name || session.email} (${session.email})`;
+    infoBox.append(accountLine);
+    if (session.org_domain) {
+      const orgLine = document.createElement('div');
+      orgLine.textContent = `組織ドメイン: ${session.org_domain}`;
+      infoBox.append(orgLine);
+    }
+    const driveLine = document.createElement('div');
+    driveLine.textContent = `Google Drive フォルダ: soraneDocs (${session.vault_folder_id ? '接続済み' : '未初期化'})`;
+    infoBox.append(driveLine);
+    const geminiLine = document.createElement('div');
+    geminiLine.textContent = `Gemini AI 連携: ${session.include_gemini ? '有効（アシスタントで利用可）' : '未許可'}`;
+    infoBox.append(geminiLine);
+    dialog.append(infoBox);
+
+    const actions = document.createElement('div');
+    actions.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.textContent = showingDrive ? 'サンプル一覧を表示' : 'Google Drive のファイルを表示';
+    toggleBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit';
+    toggleBtn.onclick = () => {
+      showingDrive = !showingDrive;
+      applyGoogleStartView();
+      overlay.remove();
+    };
+    actions.append(toggleBtn);
+
+    if (!session.include_gemini) {
+      const enableGeminiBtn = document.createElement('button');
+      enableGeminiBtn.type = 'button';
+      enableGeminiBtn.textContent = 'Gemini AI 連携を有効にする';
+      enableGeminiBtn.style.cssText = 'border:0;background:#1a73e8;color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:600';
+      enableGeminiBtn.onclick = () => {
+        location.href = client.buildLoginUrl({
+          includeGemini: true,
+          hostedDomain: session.org_domain || undefined,
+          redirect: location.pathname + location.search,
+        });
+      };
+      actions.append(enableGeminiBtn);
+    }
+
+    if (typeof window.soraneOpenGitHubModal === 'function') {
+      const ghBtn = document.createElement('button');
+      ghBtn.type = 'button';
+      ghBtn.textContent = 'GitHub 連携';
+      ghBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit';
+      ghBtn.onclick = () => {
+        overlay.remove();
+        window.soraneOpenGitHubModal();
+      };
+      actions.append(ghBtn);
+    }
+
+    const logoutBtn = document.createElement('button');
+    logoutBtn.type = 'button';
+    logoutBtn.textContent = 'ログアウト';
+    logoutBtn.style.cssText = 'margin-left:auto;border:1px solid #fecaca;background:#fff5f5;color:#b91c1c;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit';
+    logoutBtn.onclick = async () => {
+      await client.logout();
+      session = { authenticated: false, configured: session.configured, include_gemini: false, email: null, org_domain: null, vault_folder_id: null };
+      driveFiles = [];
+      openedGoogleFile = null;
+      publishSessionState();
+      applyGoogleStartView();
+      overlay.remove();
+    };
+    actions.append(logoutBtn);
+    dialog.append(actions);
   }
 
-  const textFiles = files
-    .filter((f) => /\.(md|markdown|lawtext|txt|sd-jwt|mdoc|json)$/i.test(f.name))
-    .slice(0, 40);
-  for (const file of textFiles) {
-    try {
-      const text = await client.readFileText(file.id);
-      window.ibisOfficeHydrateWebVaultFile?.(file.name, text);
-    } catch {
-      /* ignore transient fetch errors */
+  window.soraneOpenGoogleModal = openGoogleModal;
+
+  window.addEventListener('sorane:start-action', (event) => {
+    const action = event.detail?.action;
+    if (action === 'google-vault') {
+      void openGoogleModal();
+    } else if (action === 'google-login-gemini') {
+      location.href = client.buildLoginUrl({
+        includeGemini: true,
+        redirect: location.pathname + location.search,
+      });
     }
+  });
+
+  window.addEventListener('sorane:google-file-opened', (event) => {
+    openedGoogleFile = event.detail || null;
+  });
+
+  async function saveToGoogleDrive(name, bytes) {
+    if (!session.authenticated || !session.vault_folder_id) {
+      return { handled: false, name: null };
+    }
+    if (!(bytes instanceof Uint8Array)) {
+      return { handled: false, name: null };
+    }
+    let fileId = openedGoogleFile?.id || '';
+    let targetName = openedGoogleFile?.name || name || 'Untitled.md';
+    if (!fileId) {
+      const chosen = window.prompt(
+        `Google Drive (soraneDocs) へ新規保存するファイル名を入力してください。\n（キャンセルするとローカル保存になります）`,
+        targetName,
+      );
+      if (!chosen || !chosen.trim()) {
+        return { handled: false, name: null };
+      }
+      targetName = chosen.trim();
+    }
+    const saved = await client.saveFile({
+      id: fileId || undefined,
+      name: targetName,
+      content: bytes,
+      mimeType: mimeForName(targetName),
+      folderId: session.vault_folder_id,
+    });
+    if (saved && saved.id) {
+      openedGoogleFile = { id: saved.id, name: saved.name || targetName };
+      void refreshDriveFiles();
+      return { handled: true, name: openedGoogleFile.name };
+    }
+    return { handled: false, name: null };
   }
+
+  window.soraneSaveToGoogleDrive = saveToGoogleDrive;
+
+  try {
+    session = await client.getSession();
+  } catch {
+    return;
+  }
+  publishSessionState();
+  if (!session.authenticated) return;
+
+  await refreshDriveFiles();
 }
 
 void initBrowserGoogleVault();

@@ -233,15 +233,33 @@ impl Book for BookView<'_> {
     }
 
     fn corporate_number_is_listed(&self, number: &str) -> Option<bool> {
-        self.reconciliation.as_ref()?.corporate_number_is_listed(number)
+        self.reconciliation
+            .as_ref()
+            .and_then(|r| r.corporate_number_is_listed(number))
+            .or_else(|| {
+                crate::external_reconcile::ExternalReconcileRegistry::global()
+                    .corporate_number_is_listed(number)
+            })
     }
 
     fn registered_corporate_address(&self, number: &str) -> Option<String> {
-        self.reconciliation.as_ref()?.registered_corporate_address(number)
+        self.reconciliation
+            .as_ref()
+            .and_then(|r| r.registered_corporate_address(number))
+            .or_else(|| {
+                crate::external_reconcile::ExternalReconcileRegistry::global()
+                    .registered_corporate_address(number)
+            })
     }
 
     fn registered_corporate_name(&self, number: &str) -> Option<String> {
-        self.reconciliation.as_ref()?.registered_corporate_name(number)
+        self.reconciliation
+            .as_ref()
+            .and_then(|r| r.registered_corporate_name(number))
+            .or_else(|| {
+                crate::external_reconcile::ExternalReconcileRegistry::global()
+                    .registered_corporate_name(number)
+            })
     }
 
     fn reconcile_address(&self, address: &str) -> Option<ibis_calc::eval::ReconciledAddress> {
@@ -249,7 +267,9 @@ impl Book for BookView<'_> {
     }
 
     fn name_variant_cluster(&self, character: char) -> Option<u32> {
-        crate::variant_clusters::embedded()?.cluster_index(character)
+        crate::external_reconcile::ExternalReconcileRegistry::global()
+            .name_variant_cluster(character)
+            .or_else(|| crate::variant_clusters::embedded()?.cluster_index(character))
     }
 
     fn address_lookup(&self, address: &str) -> Option<ibis_calc::eval::AddressLookup> {

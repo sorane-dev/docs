@@ -80,34 +80,21 @@ fn fit(size: (u32, u32)) -> (f32, f32, f32) {
 
 impl SlideEditor {
     /// 校閲 > 医療画像（DICOM）の匿名化と挿入…: choose a DICOM file, then the dialog.
+    #[cfg(not(target_family = "wasm"))]
     pub fn insert_medical_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "scenarios")]
         if let Some((name, bytes)) = scenario_file::take() {
             self.open_dicom_dialog(&name, bytes, window, cx);
             return;
         }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(text("_shell.insert")) });
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(paths))) = picked.await else { return };
-                let Some(path) = paths.into_iter().next() else { return };
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let bytes = std::fs::read(&path);
-                this.update_in(cx, |this, window, cx| match bytes {
-                    Ok(bytes) => this.open_dicom_dialog(&name, bytes, window, cx),
-                    Err(error) => this.show_alert(dialog_title(), format("dicom.insert.read-failed", &[("error", &error)]).into(), cx),
-                })
-                .ok();
-            })
-            .detach();
-        }
-        #[cfg(target_family = "wasm")]
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, extensions: Vec::new(), multiple: false, prompt: Some(text("_shell.insert")) });
         cx.spawn_in(window, async move |this, cx| {
-            let picked = crate::web::pick_file().await;
-            this.update_in(cx, |this, window, cx| match picked {
-                Ok(Some((name, bytes))) => this.open_dicom_dialog(&name, bytes, window, cx),
-                Ok(None) => {}
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let bytes = std::fs::read(&path);
+            this.update_in(cx, |this, window, cx| match bytes {
+                Ok(bytes) => this.open_dicom_dialog(&name, bytes, window, cx),
                 Err(error) => this.show_alert(dialog_title(), format("dicom.insert.read-failed", &[("error", &error)]).into(), cx),
             })
             .ok();
@@ -502,6 +489,7 @@ impl SlideEditor {
 }
 
 /// The menu line, the same on the document and presentation screens.
+#[cfg(not(target_family = "wasm"))]
 pub fn insert_medical_image_item() -> chrome::MenuItem {
     chrome::MenuItem::tr("insert.medical-image").icon("image").on(|this, window, cx| this.insert_medical_image(window, cx))
 }

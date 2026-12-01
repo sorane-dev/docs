@@ -30,8 +30,15 @@ pub(crate) fn tools() -> Vec<Tool> {
                             "dataset",
                             json!({
                                 "type": "string",
-                                "enum": ["abr_town", "japan_post_utf_ken_all"],
-                                "description": "Dataset slot to register: abr_town (Digital Agency ABR) or japan_post_utf_ken_all (Japan Post)."
+                                "enum": [
+                                    "abr_town",
+                                    "japan_post_utf_ken_all",
+                                    "corporate_number",
+                                    "name_dictionary",
+                                    "variant_cluster",
+                                    "phone_municipality"
+                                ],
+                                "description": "Dataset slot to register: abr_town, japan_post_utf_ken_all, corporate_number, name_dictionary, variant_cluster, or phone_municipality."
                             }),
                         ),
                         ("path", string("The dataset file's path: absolute, or from `folder`.")),
@@ -57,7 +64,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_unregister_reconcile_dataset",
-            description: "Unregister an external reconciliation dataset (abr_town, japan_post_utf_ken_all, or all).",
+            description: "Unregister an external reconciliation dataset (or 'all').",
             access: Access::Edit,
             returns_content: false,
             schema: &|| {
@@ -66,7 +73,15 @@ pub(crate) fn tools() -> Vec<Tool> {
                         "dataset",
                         json!({
                             "type": "string",
-                            "enum": ["abr_town", "japan_post_utf_ken_all", "all"],
+                            "enum": [
+                                "abr_town",
+                                "japan_post_utf_ken_all",
+                                "corporate_number",
+                                "name_dictionary",
+                                "variant_cluster",
+                                "phone_municipality",
+                                "all"
+                            ],
                             "description": "Dataset slot to unregister, or 'all'."
                         }),
                     )],
@@ -86,7 +101,14 @@ pub(crate) fn tools() -> Vec<Tool> {
                         "dataset",
                         json!({
                             "type": "string",
-                            "enum": ["abr_town", "japan_post_utf_ken_all"],
+                            "enum": [
+                                "abr_town",
+                                "japan_post_utf_ken_all",
+                                "corporate_number",
+                                "name_dictionary",
+                                "variant_cluster",
+                                "phone_municipality"
+                            ],
                             "description": "Optional dataset slot to filter."
                         }),
                     )],
