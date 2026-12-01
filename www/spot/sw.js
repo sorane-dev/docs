@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-const CACHE_NAME = 'sorane-spot-poc-v8';
+const CACHE_NAME = 'sorane-spot-poc-v9';
 const PRECACHE_URLS = [
   './',
   './index.html',
@@ -10,6 +10,8 @@ const PRECACHE_URLS = [
   './relay-auth.js',
   './tenant-setup.js',
   './vendor/xwing.mjs',
+  './vendor/slh-dsa.mjs',
+  './vendor/fn-dsa.mjs',
   './manifest.webmanifest',
   './sample-manifest.json',
 ];
