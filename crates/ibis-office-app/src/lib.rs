@@ -975,7 +975,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 }
             } else if ibis_formats::landxml::is_landxml(&raw_data) {
                 ibis_formats::landxml::to_svg(&raw_data).and_then(|svg| {
-                    svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces"))
+                    svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces or straight alignments"))
                 })
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_svg(&raw_data)
