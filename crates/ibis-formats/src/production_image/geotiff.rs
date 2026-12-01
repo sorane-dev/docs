@@ -123,11 +123,23 @@ impl Metadata {
         self.black_is_zero && matches!(self.color, ColorType::Gray(bits) if bits >= 8)
     }
 
+    pub(super) fn is_three_band(&self) -> bool {
+        self.black_is_zero
+            && matches!(
+                self.color,
+                ColorType::Multiband {
+                    bit_depth: 8 | 16,
+                    num_samples: 3
+                }
+            )
+    }
+
     pub(super) fn report(&self, numeric: Option<&NumericPreview>) -> String {
         let (width, height) = self.size;
         let kind = match self.color {
             ColorType::RGB(_) | ColorType::RGBA(_) => "RGB",
             ColorType::Gray(_) => "単バンド",
+            _ if self.is_three_band() => "3 バンド（第1〜3バンドをRGB順でプレビュー）",
             _ => "その他",
         };
         let mut markdown =
@@ -247,17 +259,25 @@ fn source_pixel(preview: u32, span: u32, source: u32) -> u32 {
     (((2 * u64::from(preview) + 1) * u64::from(source)) / (2 * u64::from(span))) as u32
 }
 
-pub(super) fn numeric_preview(
-    tiff: &mut Reader<'_>,
-    metadata: &Metadata,
-) -> Result<NumericPreview, String> {
-    let (width, height) = metadata.size;
+fn preview_size((width, height): (u32, u32)) -> Result<(u32, u32), String> {
     if width == 0 || height == 0 {
         return Err("GeoTIFF raster is empty".into());
     }
     let scale = (f64::from(PREVIEW_EDGE) / f64::from(width.max(height))).min(1.0);
-    let preview_width = (f64::from(width) * scale).round().max(1.0) as u32;
-    let preview_height = (f64::from(height) * scale).round().max(1.0) as u32;
+    Ok((
+        (f64::from(width) * scale).round().max(1.0) as u32,
+        (f64::from(height) * scale).round().max(1.0) as u32,
+    ))
+}
+
+fn for_each_sampled_pixel(
+    tiff: &mut Reader<'_>,
+    metadata: &Metadata,
+    (preview_width, preview_height): (u32, u32),
+    mut pixel: impl FnMut(usize, &DecodingResult, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let (width, height) = metadata.size;
+    let channels = usize::from(metadata.color.num_samples());
     let (chunk_width, chunk_height) = tiff.chunk_dimensions();
     if chunk_width == 0 || chunk_height == 0 {
         return Err("GeoTIFF has empty strips or tiles".into());
@@ -289,16 +309,13 @@ pub(super) fn numeric_preview(
     if chunks.len() > 16_384 {
         return Err("GeoTIFF numeric preview requires too many strips or tiles".into());
     }
-    let mut samples = vec![None; (preview_width * preview_height) as usize];
     let mut total_bytes = 0;
     for (index, positions) in chunks {
         let count = u64::from((width - index % chunks_per_row * chunk_width).min(chunk_width))
             * u64::from((height - index / chunks_per_row * chunk_height).min(chunk_height));
-        let ColorType::Gray(bits) = metadata.color else {
-            return Err("Expected a single-band raster".into());
-        };
+        let bits = metadata.color.bit_depth();
         let bytes = count
-            .checked_mul(u64::from(bits.div_ceil(8)))
+            .checked_mul(u64::from(bits.div_ceil(8)) * channels as u64)
             .and_then(|value| usize::try_from(value).ok())
             .ok_or("GeoTIFF strip or tile is too large")?;
         if bytes > MAX_CHUNK_BYTES || bytes > MAX_DECODED_BYTES - total_bytes {
@@ -309,7 +326,27 @@ pub(super) fn numeric_preview(
         total_bytes += bytes;
         let decoded = tiff.read_chunk(index).map_err(message)?;
         for (target, offset) in positions {
-            let value = sample(&decoded, offset)
+            let offset = offset
+                .checked_mul(channels)
+                .ok_or("GeoTIFF tile sample index is too large")?;
+            pixel(target, &decoded, offset)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn numeric_preview(
+    tiff: &mut Reader<'_>,
+    metadata: &Metadata,
+) -> Result<NumericPreview, String> {
+    let (preview_width, preview_height) = preview_size(metadata.size)?;
+    let mut samples = vec![None; (preview_width * preview_height) as usize];
+    for_each_sampled_pixel(
+        tiff,
+        metadata,
+        (preview_width, preview_height),
+        |target, decoded, offset| {
+            let value = sample(decoded, offset)
                 .ok_or("Unsupported or truncated GeoTIFF numeric samples")?;
             let nodata = metadata.nodata.map(|nodata| match decoded {
                 DecodingResult::F32(_) => f64::from(nodata as f32),
@@ -318,8 +355,9 @@ pub(super) fn numeric_preview(
             if value.is_finite() && Some(value) != nodata {
                 samples[target] = Some(value);
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
     let mut missing = 0;
     let mut range: Option<(f64, f64)> = None;
     for value in &samples {
@@ -338,6 +376,69 @@ pub(super) fn numeric_preview(
         missing,
         range,
     })
+}
+
+pub(super) fn three_band_preview(
+    tiff: &mut Reader<'_>,
+    metadata: &Metadata,
+) -> Result<DynamicImage, String> {
+    if tiff
+        .find_tag_unsigned::<u16>(Tag::PlanarConfiguration)
+        .map_err(message)?
+        .unwrap_or(1)
+        != 1
+    {
+        return Err("GeoTIFF three-band preview requires interleaved samples".into());
+    }
+    let (width, height) = preview_size(metadata.size)?;
+    let mut pixels = vec![None; (width * height) as usize];
+    let mut max_sample = 0u16;
+    for_each_sampled_pixel(
+        tiff,
+        metadata,
+        (width, height),
+        |target, decoded, offset| {
+            let range = offset..offset + 3;
+            let samples = match decoded {
+                DecodingResult::U8(values) => {
+                    <[u8; 3]>::try_from(values.get(range).unwrap_or_default())
+                        .ok()
+                        .map(|samples| samples.map(u16::from))
+                }
+                DecodingResult::U16(values) => {
+                    <[u16; 3]>::try_from(values.get(range).unwrap_or_default()).ok()
+                }
+                _ => None,
+            }
+            .ok_or("GeoTIFF three-band preview requires unsigned 8-bit or 16-bit samples")?;
+            if samples
+                .iter()
+                .all(|&v| Some(f64::from(v)) != metadata.nodata)
+            {
+                max_sample = max_sample.max(*samples.iter().max().unwrap());
+                pixels[target] = Some(samples);
+            }
+            Ok(())
+        },
+    )?;
+    let render = |value: u16| {
+        if max_sample <= 255 {
+            value as u8
+        } else {
+            (value / 257) as u8
+        }
+    };
+    Ok(DynamicImage::ImageRgba8(RgbaImage::from_fn(
+        width,
+        height,
+        |x, y| match pixels[(y * width + x) as usize] {
+            Some(values) => {
+                let [r, g, b] = values.map(render);
+                Rgba([r, g, b, 255])
+            }
+            None => Rgba([0, 0, 0, 0]),
+        },
+    )))
 }
 
 fn sample(data: &DecodingResult, offset: usize) -> Option<f64> {
@@ -386,7 +487,7 @@ mod tests {
     use super::*;
     use tiff::encoder::{
         TiffEncoder,
-        colortype::{GrayI16, RGB8},
+        colortype::{GrayI16, RGB8, RGB16},
     };
 
     #[test]
@@ -473,6 +574,37 @@ mod tests {
         assert!(report.contains("96.0000000000, 192.0000000000, 106.0000000000, 202.0000000000"));
         assert!(
             crate::production_image::open(Some("tiff"), &bytes)
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[test]
+    fn previews_three_band_orthophotos_with_unspecified_extra_channels() {
+        let mut file = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut file).unwrap();
+        let mut image = encoder.new_image::<RGB16>(2, 1).unwrap();
+        let tags = image.encoder();
+        tags.write_tag(
+            Tag::GeoKeyDirectoryTag,
+            &[1u16, 1, 0, 1, 2048, 0, 1, 4326][..],
+        )
+        .unwrap();
+        tags.write_tag(Tag::PhotometricInterpretation, 1u16)
+            .unwrap();
+        tags.write_tag(Tag::ExtraSamples, &[0u16, 0][..]).unwrap();
+        tags.write_tag(Tag::GdalNodata, "256").unwrap();
+        image.write_data(&[121, 52, 201, 256, 256, 256]).unwrap();
+        let bytes = file.into_inner();
+        let mut tiff = decoder(&bytes).unwrap();
+        let metadata = Metadata::read(&mut tiff).unwrap().unwrap();
+        assert!(metadata.is_three_band());
+        let image = three_band_preview(&mut tiff, &metadata)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(image.get_pixel(0, 0).0, [121, 52, 201, 255]);
+        assert_eq!(image.get_pixel(1, 0).0, [0, 0, 0, 0]);
+        assert!(
+            crate::production_image::open(Some("tif"), &bytes)
                 .unwrap()
                 .is_some()
         );

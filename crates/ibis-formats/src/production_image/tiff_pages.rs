@@ -18,6 +18,12 @@ pub(super) fn open(bytes: &[u8]) -> Result<crate::Opened, String> {
             let numeric =
                 super::geotiff::numeric_preview(&mut super::geotiff::decoder(bytes)?, &metadata)?;
             (numeric.image(), metadata.report(Some(&numeric)))
+        } else if metadata.is_three_band() {
+            let image = super::geotiff::three_band_preview(
+                &mut super::geotiff::decoder(bytes)?,
+                &metadata,
+            )?;
+            (image, metadata.report(None))
         } else {
             let mut image = page_image(bytes, &mut pages)?;
             if image.width().max(image.height()) > MAX_PAGE_EDGE {
