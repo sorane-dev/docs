@@ -5364,11 +5364,15 @@ impl SlideEditor {
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
             #[cfg(target_family = "wasm")]
             let ocr_setup_open = false;
+            #[cfg(not(target_family = "wasm"))]
+            let password_dialog_open = self.password_dialog.is_some();
+            #[cfg(target_family = "wasm")]
+            let password_dialog_open = false;
             #[cfg(target_os = "macos")]
             let card_scan_open = self.card_scan.is_some();
             #[cfg(not(target_os = "macos"))]
             let card_scan_open = false;
-            if self.settings.is_some() || self.password_dialog.is_some() || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
+            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
