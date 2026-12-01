@@ -33,6 +33,7 @@ mod tools_wallet;
 mod tools_building;
 mod tools_binding;
 mod tools_prefill;
+mod tools_pdf;
 mod tools_delivery;
 mod wallet_dcql;
 mod wallet_direct_post;
