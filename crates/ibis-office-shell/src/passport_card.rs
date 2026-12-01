@@ -8,9 +8,15 @@
 
 use std::collections::BTreeMap;
 
+use p256::{AffinePoint, ProjectivePoint, EncodedPoint, Scalar};
+use p256::elliptic_curve::{Field, PrimeField, group::Group, sec1::{FromEncodedPoint, ToEncodedPoint}};
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
+
+mod bp512;
+
 use ibis_doc_model::{
-    PassportClaims, base64url_encode, p256_base_mul_uncompressed, p256_point_add_uncompressed,
-    p256_point_mul_uncompressed, sha256,
+    PassportClaims, base64url_encode, sha256,
 };
 use x509_cert::Certificate;
 use x509_cert::der::Decode;
@@ -18,7 +24,9 @@ use x509_cert::spki::AlgorithmIdentifierOwned;
 
 use crate::csca::CscaStore;
 use crate::passport_signature::{self, Hash};
-use crate::jpki_card::{CardTransport, parse_ber_tlvs, select_df, transmit_auto};
+use crate::jpki_card::{CardTransport, parse_ber_tlvs, read_binary_all, select_df, transmit_auto};
+#[cfg(test)]
+use ibis_doc_model::{p256_base_mul_uncompressed, p256_point_mul_uncompressed, p256_point_add_uncompressed};
 
 pub const AID_EPASSPORT: [u8; 7] = [0xA0, 0x00, 0x00, 0x02, 0x47, 0x10, 0x01];
 
@@ -32,229 +40,34 @@ pub const PACE_ECDH_GM_AES256_OID: [u8; 10] =
 pub const PACE_PARAM_ID_P256: u8 = 0x0C;
 
 // ---------------------------------------------------------------------------
-// Minimal Pure-Rust SHA-1 (for ICAO 9303 BAC/PACE KDF & legacy SOD)
+// Symmetric primitives for ICAO 9303 BAC and PACE
 // ---------------------------------------------------------------------------
 
 fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity((data.len() + 9 + 63) & !63);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    let mut w = [0u32; 80];
-    for chunk in padded.chunks_exact(64) {
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
-                _ => (b ^ c ^ d, 0xCA62C1D6u32),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-    }
-    let mut out = [0u8; 20];
-    for (i, word) in h.iter().enumerate() {
-        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Minimal Pure-Rust AES-128/256 + AES-CBC + AES-CMAC (FIPS 197 / RFC 4493)
-// ---------------------------------------------------------------------------
-
-#[rustfmt::skip]
-const AES_SBOX: [u8; 256] = [
-    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
-];
-
-#[rustfmt::skip]
-const AES_INV_SBOX: [u8; 256] = [
-    0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
-    0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
-    0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
-    0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
-    0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
-    0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
-    0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
-    0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
-    0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
-    0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
-    0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
-    0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
-    0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
-    0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
-    0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
-    0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d,
-];
-
-const RCON: [u8; 11] = [0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
-
-fn xtime(a: u8) -> u8 {
-    (a << 1) ^ (((a >> 7) & 1) * 0x1b)
-}
-
-fn gf_mul(mut a: u8, mut b: u8) -> u8 {
-    let mut p = 0u8;
-    for _ in 0..8 {
-        if (b & 1) != 0 {
-            p ^= a;
-        }
-        a = xtime(a);
-        b >>= 1;
-    }
-    p
-}
-
-fn aes_key_expansion(key: &[u8]) -> (Vec<[u8; 16]>, usize) {
-    let nk = key.len() / 4; // 4 for AES-128, 8 for AES-256
-    let nr = nk + 6; // 10 or 14
-    let mut w = vec![[0u8; 4]; 4 * (nr + 1)];
-    for i in 0..nk {
-        w[i] = [key[4 * i], key[4 * i + 1], key[4 * i + 2], key[4 * i + 3]];
-    }
-    for i in nk..(4 * (nr + 1)) {
-        let mut temp = w[i - 1];
-        if i % nk == 0 {
-            temp = [
-                AES_SBOX[temp[1] as usize] ^ RCON[i / nk],
-                AES_SBOX[temp[2] as usize],
-                AES_SBOX[temp[3] as usize],
-                AES_SBOX[temp[0] as usize],
-            ];
-        } else if nk > 6 && i % nk == 4 {
-            temp = [
-                AES_SBOX[temp[0] as usize],
-                AES_SBOX[temp[1] as usize],
-                AES_SBOX[temp[2] as usize],
-                AES_SBOX[temp[3] as usize],
-            ];
-        }
-        for j in 0..4 {
-            w[i][j] = w[i - nk][j] ^ temp[j];
-        }
-    }
-    let mut round_keys = Vec::with_capacity(nr + 1);
-    for r in 0..=nr {
-        let mut rk = [0u8; 16];
-        for c in 0..4 {
-            rk[c * 4..c * 4 + 4].copy_from_slice(&w[r * 4 + c]);
-        }
-        round_keys.push(rk);
-    }
-    (round_keys, nr)
+    use sha1::Digest;
+    sha1::Sha1::digest(data).into()
 }
 
 fn aes_encrypt_block(key: &[u8], block: [u8; 16]) -> [u8; 16] {
-    let (rk, nr) = aes_key_expansion(key);
-    let mut s = block;
-    for i in 0..16 {
-        s[i] ^= rk[0][i];
+    use aes::cipher::{BlockEncrypt, KeyInit};
+    let mut block = block.into();
+    if key.len() == 16 {
+        aes::Aes128::new_from_slice(key).unwrap().encrypt_block(&mut block);
+    } else {
+        aes::Aes256::new_from_slice(key).unwrap().encrypt_block(&mut block);
     }
-    for round in 1..=nr {
-        for b in &mut s {
-            *b = AES_SBOX[*b as usize];
-        }
-        // ShiftRows
-        let t1 = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t1;
-        let t2 = s[2]; s[2] = s[10]; s[10] = t2;
-        let t6 = s[6]; s[6] = s[14]; s[14] = t6;
-        let t3 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t3;
-        if round < nr {
-            for c in 0..4 {
-                let i = c * 4;
-                let (a0, a1, a2, a3) = (s[i], s[i + 1], s[i + 2], s[i + 3]);
-                s[i] = gf_mul(a0, 2) ^ gf_mul(a1, 3) ^ a2 ^ a3;
-                s[i + 1] = a0 ^ gf_mul(a1, 2) ^ gf_mul(a2, 3) ^ a3;
-                s[i + 2] = a0 ^ a1 ^ gf_mul(a2, 2) ^ gf_mul(a3, 3);
-                s[i + 3] = gf_mul(a0, 3) ^ a1 ^ a2 ^ gf_mul(a3, 2);
-            }
-        }
-        for i in 0..16 {
-            s[i] ^= rk[round][i];
-        }
-    }
-    s
+    block.into()
 }
 
 fn aes_decrypt_block(key: &[u8], block: [u8; 16]) -> [u8; 16] {
-    let (rk, nr) = aes_key_expansion(key);
-    let mut s = block;
-    for i in 0..16 {
-        s[i] ^= rk[nr][i];
+    use aes::cipher::{BlockDecrypt, KeyInit};
+    let mut block = block.into();
+    if key.len() == 16 {
+        aes::Aes128::new_from_slice(key).unwrap().decrypt_block(&mut block);
+    } else {
+        aes::Aes256::new_from_slice(key).unwrap().decrypt_block(&mut block);
     }
-    for round in (0..nr).rev() {
-        // InvShiftRows
-        let t1 = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t1;
-        let t2 = s[2]; s[2] = s[10]; s[10] = t2;
-        let t6 = s[6]; s[6] = s[14]; s[14] = t6;
-        let t3 = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t3;
-        for b in &mut s {
-            *b = AES_INV_SBOX[*b as usize];
-        }
-        for i in 0..16 {
-            s[i] ^= rk[round][i];
-        }
-        if round > 0 {
-            for c in 0..4 {
-                let i = c * 4;
-                let (a0, a1, a2, a3) = (s[i], s[i + 1], s[i + 2], s[i + 3]);
-                s[i] = gf_mul(a0, 0x0e) ^ gf_mul(a1, 0x0b) ^ gf_mul(a2, 0x0d) ^ gf_mul(a3, 0x09);
-                s[i + 1] = gf_mul(a0, 0x09) ^ gf_mul(a1, 0x0e) ^ gf_mul(a2, 0x0b) ^ gf_mul(a3, 0x0d);
-                s[i + 2] = gf_mul(a0, 0x0d) ^ gf_mul(a1, 0x09) ^ gf_mul(a2, 0x0e) ^ gf_mul(a3, 0x0b);
-                s[i + 3] = gf_mul(a0, 0x0b) ^ gf_mul(a1, 0x0d) ^ gf_mul(a2, 0x09) ^ gf_mul(a3, 0x0e);
-            }
-        }
-    }
-    s
+    block.into()
 }
 
 fn aes_cbc_encrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Vec<u8> {
@@ -289,53 +102,17 @@ fn aes_cbc_decrypt(key: &[u8], iv: &[u8; 16], data: &[u8]) -> Result<Vec<u8>, St
     Ok(out)
 }
 
-fn cmac_left_shift(block: &[u8; 16]) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    let mut carry = 0u8;
-    for i in (0..16).rev() {
-        out[i] = (block[i] << 1) | carry;
-        carry = block[i] >> 7;
-    }
-    if (block[0] & 0x80) != 0 {
-        out[15] ^= 0x87;
-    }
-    out
-}
-
 fn aes_cmac(key: &[u8], data: &[u8]) -> [u8; 16] {
-    let l = aes_encrypt_block(key, [0u8; 16]);
-    let k1 = cmac_left_shift(&l);
-    let k2 = cmac_left_shift(&k1);
-
-    let n = if data.is_empty() { 1 } else { data.len().div_ceil(16) };
-    let complete = !data.is_empty() && data.len() % 16 == 0;
-    let mut x = [0u8; 16];
-
-    for idx in 0..(n - 1) {
-        for i in 0..16 {
-            x[i] ^= data[idx * 16 + i];
-        }
-        x = aes_encrypt_block(key, x);
-    }
-
-    let mut m_last = [0u8; 16];
-    let last_start = (n - 1) * 16;
-    if complete {
-        for i in 0..16 {
-            m_last[i] = data[last_start + i] ^ k1[i];
-        }
+    use cmac::{Cmac, Mac};
+    if key.len() == 16 {
+        let mut mac = Cmac::<aes::Aes128>::new_from_slice(key).unwrap();
+        mac.update(data);
+        mac.finalize().into_bytes().into()
     } else {
-        let rem = data.len() - last_start;
-        m_last[..rem].copy_from_slice(&data[last_start..]);
-        m_last[rem] = 0x80;
-        for i in 0..16 {
-            m_last[i] ^= k2[i];
-        }
+        let mut mac = Cmac::<aes::Aes256>::new_from_slice(key).unwrap();
+        mac.update(data);
+        mac.finalize().into_bytes().into()
     }
-    for i in 0..16 {
-        x[i] ^= m_last[i];
-    }
-    aes_encrypt_block(key, x)
 }
 
 // ---------------------------------------------------------------------------
@@ -608,6 +385,13 @@ pub struct BacSession {
     pub ssc: u64,
 }
 
+impl Drop for BacSession {
+    fn drop(&mut self) {
+        self.ks_enc.zeroize();
+        self.ks_mac.zeroize();
+    }
+}
+
 impl BacSession {
     pub fn establish(transport: &mut dyn CardTransport, mrz_info: &str) -> Result<Self, String> {
         let mrz_hash = sha1(mrz_info.as_bytes());
@@ -621,7 +405,8 @@ impl BacSession {
         }
         let rnd_icc: [u8; 8] = ch_resp.data.try_into().unwrap();
 
-        let (rnd_ifd, k_ifd) = random_ifd_24();
+        let random = Zeroizing::new(random_bytes::<24>()?);
+        let (rnd_ifd, k_ifd): ([u8; 8], [u8; 16]) = (random[..8].try_into().unwrap(), random[8..].try_into().unwrap());
         let mut s = [0u8; 32];
         s[0..8].copy_from_slice(&rnd_ifd);
         s[8..16].copy_from_slice(&rnd_icc);
@@ -646,7 +431,7 @@ impl BacSession {
 
         let e_icc = &auth_resp.data[0..32];
         let m_icc = &auth_resp.data[32..40];
-        if retail_mac(&k_mac, e_icc) != m_icc {
+        if !bool::from(retail_mac(&k_mac, e_icc).as_slice().ct_eq(m_icc)) {
             return Err("BAC response MAC mismatch".into());
         }
         let r = tdes_cbc_decrypt(&k_enc, e_icc)?;
@@ -732,14 +517,14 @@ impl BacSession {
                 resp_mac_in.extend_from_slice(t.value);
             }
         }
-        if retail_mac(&self.ks_mac, &resp_mac_in) != mac_recv {
+        if !bool::from(retail_mac(&self.ks_mac, &resp_mac_in).as_slice().ct_eq(mac_recv)) {
             return Err("SM response MAC verification failed".into());
         }
 
         let inner_sw = do99_bytes
             .filter(|v| v.len() == 2)
             .map(|v| ((v[0] as u16) << 8) | (v[1] as u16))
-            .unwrap_or_else(|| resp.sw());
+            .ok_or("Secure Messaging response missing authenticated DO99")?;
 
         let plain = if let Some(enc_val) = do87_bytes {
             if enc_val.is_empty() || enc_val[0] != 0x01 {
@@ -760,6 +545,13 @@ pub struct AesSecureMessaging {
     pub k_enc: Vec<u8>,
     pub k_mac: Vec<u8>,
     pub ssc: u128,
+}
+
+impl Drop for AesSecureMessaging {
+    fn drop(&mut self) {
+        self.k_enc.zeroize();
+        self.k_mac.zeroize();
+    }
 }
 
 impl AesSecureMessaging {
@@ -817,10 +609,7 @@ impl AesSecureMessaging {
             let mut v = Vec::with_capacity(16 + mac_data.len() + 16);
             v.extend_from_slice(&self.ssc.to_be_bytes());
             v.extend_from_slice(&mac_data);
-            while v.len() % 16 != 0 {
-                v.push(0x00);
-            }
-            v
+            iso9797_pad_block(&v, 16)
         };
         let mac_full = aes_cmac(&self.k_mac, &mac_in);
         body.push(0x8E);
@@ -850,18 +639,15 @@ impl AesSecureMessaging {
                 resp_mac_in.extend_from_slice(t.value);
             }
         }
-        while resp_mac_in.len() % 16 != 0 {
-            resp_mac_in.push(0x00);
-        }
-        let expected_mac = aes_cmac(&self.k_mac, &resp_mac_in);
-        if &expected_mac[..8] != mac_recv {
+        let expected_mac = aes_cmac(&self.k_mac, &iso9797_pad_block(&resp_mac_in, 16));
+        if !bool::from(expected_mac[..8].ct_eq(mac_recv)) {
             return Err("AES SM response MAC verification failed".into());
         }
 
         let inner_sw = do99_bytes
             .filter(|v| v.len() == 2)
             .map(|v| ((v[0] as u16) << 8) | (v[1] as u16))
-            .unwrap_or_else(|| resp.sw());
+            .ok_or("Secure Messaging response missing authenticated DO99")?;
 
         let plain = if let Some(enc_val) = do87_bytes {
             if enc_val.is_empty() || enc_val[0] != 0x01 {
@@ -945,23 +731,24 @@ impl SecureSession {
 // ---------------------------------------------------------------------------
 
 fn pace_kdf(k_pi: &[u8], counter: u32, key_len: usize) -> Vec<u8> {
-    let mut input = Vec::with_capacity(k_pi.len() + 8);
+    let mut input = Zeroizing::new(Vec::with_capacity(k_pi.len() + 4));
     input.extend_from_slice(k_pi);
+    input.extend_from_slice(&counter.to_be_bytes());
     if key_len == 16 {
-        input.extend_from_slice(&counter.to_be_bytes());
         sha1(&input)[..16].to_vec()
     } else {
-        input.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]);
-        input.extend_from_slice(&counter.to_be_bytes());
-        sha256(&input).to_vec()
+        sha256(&input)[..key_len].to_vec()
     }
 }
 
 fn pace_ga_apdu(tag: u8, value: &[u8], last_round: bool) -> Vec<u8> {
     let cla = if last_round { 0x00 } else { 0x10 };
-    let mut inner = vec![tag];
-    encode_ber_len(&mut inner, value.len());
-    inner.extend_from_slice(value);
+    let mut inner = Vec::new();
+    if !value.is_empty() {
+        inner.push(tag);
+        encode_ber_len(&mut inner, value.len());
+        inner.extend_from_slice(value);
+    }
     let mut outer = vec![0x7C];
     encode_ber_len(&mut outer, inner.len());
     outer.extend_from_slice(&inner);
@@ -981,88 +768,149 @@ fn unwrap_pace_ga(data: &[u8]) -> Result<Vec<u8>, String> {
         .ok_or_else(|| "PACE GA response missing tag 7C".into())
 }
 
+#[derive(Clone, Copy)]
+enum PaceCurve {
+    P256,
+    Brainpool512,
+}
+
+impl PaceCurve {
+    fn parameter_id(self) -> u8 {
+        match self { Self::P256 => PACE_PARAM_ID_P256, Self::Brainpool512 => 0x0F }
+    }
+
+    fn random_scalar(self) -> Result<Zeroizing<Vec<u8>>, String> {
+        loop {
+            match self {
+                Self::P256 => {
+                    let bytes = Zeroizing::new(random_bytes::<32>()?);
+                    if let Some(scalar) = Option::<Scalar>::from(Scalar::from_repr((*bytes).into()))
+                        && !bool::from(scalar.is_zero())
+                    {
+                        return Ok(Zeroizing::new(bytes.to_vec()));
+                    }
+                }
+                Self::Brainpool512 => {
+                    let bytes = Zeroizing::new(random_bytes::<64>()?);
+                    if bp512::scalar_in_range(&bytes) {
+                        return Ok(Zeroizing::new(bytes.to_vec()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn multiply(self, scalar: &[u8], point: Option<&[u8]>) -> Result<Vec<u8>, String> {
+        match self {
+            Self::P256 => {
+                let bytes = Zeroizing::new(pad_scalar::<32>(scalar)?);
+                let scalar = Option::<Scalar>::from(Scalar::from_repr((*bytes).into())).ok_or("Invalid PACE scalar")?;
+                let point = match point {
+                    Some(bytes) => ProjectivePoint::from(decode_p256(bytes)?),
+                    None => ProjectivePoint::GENERATOR,
+                };
+                encode_p256(point * scalar)
+            }
+            Self::Brainpool512 => {
+                let bytes = Zeroizing::new(pad_scalar::<64>(scalar)?);
+                let point = match point {
+                    Some(point) => bp512::scalar_mul_ct(&bytes, &decode_bp512(point)?),
+                    None => bp512::base_point_mul_ct(&bytes),
+                };
+                encode_bp512(point)
+            }
+        }
+    }
+
+    fn add(self, left: &[u8], right: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::P256 => encode_p256(ProjectivePoint::from(decode_p256(left)?) + decode_p256(right)?),
+            Self::Brainpool512 => encode_bp512(bp512::point_add_ct(&decode_bp512(left)?, &decode_bp512(right)?)),
+        }
+    }
+}
+
+fn pad_scalar<const N: usize>(bytes: &[u8]) -> Result<[u8; N], String> {
+    let mut padded = [0; N];
+    let offset = N.checked_sub(bytes.len()).ok_or("Invalid PACE scalar length")?;
+    padded[offset..].copy_from_slice(bytes);
+    Ok(padded)
+}
+
+fn decode_p256(bytes: &[u8]) -> Result<AffinePoint, String> {
+    let point = EncodedPoint::from_bytes(bytes).map_err(|_| "Invalid PACE P-256 point")?;
+    if bytes.len() != 65 {
+        return Err("Expected an uncompressed PACE P-256 point".into());
+    }
+    Option::<AffinePoint>::from(AffinePoint::from_encoded_point(&point))
+        .ok_or_else(|| "PACE P-256 point is off curve".into())
+}
+
+fn encode_p256(point: ProjectivePoint) -> Result<Vec<u8>, String> {
+    if bool::from(point.is_identity()) {
+        return Err("PACE P-256 result is the identity".into());
+    }
+    Ok(point.to_affine().to_encoded_point(false).as_bytes().to_vec())
+}
+
+fn decode_bp512(bytes: &[u8]) -> Result<bp512::AffinePoint, String> {
+    bp512::AffinePoint::from_uncompressed(bytes).ok_or_else(|| "Invalid PACE brainpoolP512r1 point".into())
+}
+
+fn encode_bp512(point: bp512::AffinePoint) -> Result<Vec<u8>, String> {
+    if point.is_identity() {
+        return Err("PACE brainpoolP512r1 result is the identity".into());
+    }
+    Ok(point.to_uncompressed().to_vec())
+}
+
 fn perform_pace_with_oid(
     transport: &mut dyn CardTransport,
     mrz_info: &str,
     oid: &[u8; 10],
     key_len: usize,
+    curve: PaceCurve,
 ) -> Result<AesSecureMessaging, String> {
-    // 1. MSE:Set AT (passwordId = 0x01 MRZ, parameterId = 0x0C P-256)
-    let mut mse_data = Vec::new();
-    mse_data.push(0x80);
-    mse_data.push(oid.len() as u8);
+    let mut mse_data = vec![0x80, oid.len() as u8];
     mse_data.extend_from_slice(oid);
-    mse_data.extend_from_slice(&[0x83, 0x01, 0x01]);
-    mse_data.extend_from_slice(&[0x84, 0x01, PACE_PARAM_ID_P256]);
+    mse_data.extend_from_slice(&[0x83, 0x01, 0x01, 0x84, 0x01, curve.parameter_id()]);
     let mut mse_apdu = vec![0x00, 0x22, 0xC1, 0xA4, mse_data.len() as u8];
     mse_apdu.extend_from_slice(&mse_data);
-    let mse_resp = transmit_auto(transport, &mse_apdu)?;
-    if !mse_resp.is_ok() {
-        return Err(format!("PACE MSE:Set AT failed: SW={:04X}", mse_resp.sw()));
+    crate::jpki_card::check_sw(&transmit_auto(transport, &mse_apdu)?, "PACE MSE:Set AT")?;
+
+    fn exchange(transport: &mut dyn CardTransport, command: u8, value: &[u8], expected: u32) -> Result<Vec<u8>, String> {
+        let response = transmit_auto(transport, &pace_ga_apdu(command, value, command == 0x85))?;
+        crate::jpki_card::check_sw(&response, "PACE GENERAL AUTHENTICATE")?;
+        let inner = unwrap_pace_ga(&response.data)?;
+        parse_ber_tlvs(&inner).into_iter().find(|item| item.tag == expected)
+            .map(|item| item.value.to_vec()).ok_or_else(|| format!("PACE GA response missing tag {expected:02X}"))
     }
 
-    let k_pi = &sha1(mrz_info.as_bytes())[..16];
-    let k_enc_pi = pace_kdf(k_pi, 3, key_len);
-
-    // 2. Round 1: encrypted nonce
-    let ga1 = transmit_auto(transport, &pace_ga_apdu(0x80, &[], false))?;
-    if !ga1.is_ok() {
-        return Err(format!("PACE R1 failed: SW={:04X}", ga1.sw()));
+    let mrz_hash = Zeroizing::new(sha1(mrz_info.as_bytes()));
+    let password_key = Zeroizing::new(pace_kdf(&*mrz_hash, 3, key_len));
+    let encrypted_nonce = exchange(transport, 0x80, &[], 0x80)?;
+    if encrypted_nonce.len() != 16 {
+        return Err("Invalid PACE nonce length".into());
     }
-    let ga1_inner = unwrap_pace_ga(&ga1.data)?;
-    let enc_nonce = parse_ber_tlvs(&ga1_inner)
-        .into_iter()
-        .find(|t| t.tag == 0x80)
-        .map(|t| t.value.to_vec())
-        .ok_or_else(|| "PACE R1 missing tag 80".to_string())?;
-    let s_bytes = aes_cbc_decrypt(&k_enc_pi, &[0u8; 16], &enc_nonce)?;
-    let mut s_scalar = [0u8; 32];
-    let copy_len = s_bytes.len().min(32);
-    s_scalar[32 - copy_len..].copy_from_slice(&s_bytes[..copy_len]);
+    let nonce = Zeroizing::new(aes_cbc_decrypt(&password_key, &[0; 16], &encrypted_nonce)?);
 
-    // 3. Round 2: Generic Mapping ephemeral key exchange
-    let pcd1_priv = random_p256_scalar();
-    let pcd1_pub = p256_base_mul_uncompressed(&pcd1_priv)
-        .ok_or_else(|| "PACE R2 scalar mul failed".to_string())?;
-    let ga2 = transmit_auto(transport, &pace_ga_apdu(0x81, &pcd1_pub, false))?;
-    if !ga2.is_ok() {
-        return Err(format!("PACE R2 failed: SW={:04X}", ga2.sw()));
+    let mapping_secret = curve.random_scalar()?;
+    let mapping_key = curve.multiply(&mapping_secret, None)?;
+    let card_mapping_key = exchange(transport, 0x81, &mapping_key, 0x82)?;
+    let mapped = Zeroizing::new(curve.multiply(&mapping_secret, Some(&card_mapping_key))?);
+    let nonce_point = Zeroizing::new(curve.multiply(&nonce, None)?);
+    let generator = Zeroizing::new(curve.add(&mapped, &nonce_point)?);
+
+    let private_key = curve.random_scalar()?;
+    let pcd2_pub = curve.multiply(&private_key, Some(&generator))?;
+    let picc2_pub = exchange(transport, 0x83, &pcd2_pub, 0x84)?;
+    if pcd2_pub == picc2_pub {
+        return Err("PACE card returned the terminal's public key".into());
     }
-    let ga2_inner = unwrap_pace_ga(&ga2.data)?;
-    let picc1_pub = parse_ber_tlvs(&ga2_inner)
-        .into_iter()
-        .find(|t| t.tag == 0x82)
-        .map(|t| t.value.to_vec())
-        .ok_or_else(|| "PACE R2 missing tag 82".to_string())?;
-
-    let h = p256_point_mul_uncompressed(&pcd1_priv, &picc1_pub)
-        .ok_or_else(|| "PACE R2 invalid PICC1 point".to_string())?;
-    let sg = p256_base_mul_uncompressed(&s_scalar)
-        .ok_or_else(|| "PACE R2 s*G failed".to_string())?;
-    let g_prime = p256_point_add_uncompressed(&sg, &h)
-        .ok_or_else(|| "PACE R2 G' add failed".to_string())?;
-
-    // 4. Round 3: Ephemeral key exchange on mapped generator G'
-    let pcd2_priv = random_p256_scalar();
-    let pcd2_pub = p256_point_mul_uncompressed(&pcd2_priv, &g_prime)
-        .ok_or_else(|| "PACE R3 G' mul failed".to_string())?;
-    let ga3 = transmit_auto(transport, &pace_ga_apdu(0x83, &pcd2_pub, false))?;
-    if !ga3.is_ok() {
-        return Err(format!("PACE R3 failed: SW={:04X}", ga3.sw()));
-    }
-    let ga3_inner = unwrap_pace_ga(&ga3.data)?;
-    let picc2_pub = parse_ber_tlvs(&ga3_inner)
-        .into_iter()
-        .find(|t| t.tag == 0x84)
-        .map(|t| t.value.to_vec())
-        .ok_or_else(|| "PACE R3 missing tag 84".to_string())?;
-
-    let shared = p256_point_mul_uncompressed(&pcd2_priv, &picc2_pub)
-        .ok_or_else(|| "PACE R3 invalid PICC2 point".to_string())?;
-    let z = &shared[1..33]; // x-coordinate
-
-    let k_enc = pace_kdf(z, 1, key_len);
-    let k_mac = pace_kdf(z, 2, key_len);
+    let shared = Zeroizing::new(curve.multiply(&private_key, Some(&picc2_pub))?);
+    let z = &shared[1..1 + (shared.len() - 1) / 2];
+    let k_enc = Zeroizing::new(pace_kdf(z, 1, key_len));
+    let k_mac = Zeroizing::new(pace_kdf(z, 2, key_len));
 
     // 5. Round 4: Mutual authentication tokens (AES-CMAC over 7F49 public key TLV)
     let t_pcd_input = pace_auth_token_input(oid, &picc2_pub);
@@ -1070,22 +918,11 @@ fn perform_pace_with_oid(
     let t_picc_input = pace_auth_token_input(oid, &pcd2_pub);
     let t_picc_exp = &aes_cmac(&k_mac, &t_picc_input)[..8];
 
-    let ga4 = transmit_auto(transport, &pace_ga_apdu(0x85, t_pcd, true))?;
-    if !ga4.is_ok() {
-        return Err(format!("PACE R4 failed: SW={:04X}", ga4.sw()));
+    let t_picc = exchange(transport, 0x85, t_pcd, 0x86)?;
+    if !bool::from(t_picc.as_slice().ct_eq(t_picc_exp)) {
+        return Err("PACE mutual authentication token mismatch".into());
     }
-    let ga4_inner = unwrap_pace_ga(&ga4.data)?;
-    let t_picc = parse_ber_tlvs(&ga4_inner)
-        .into_iter()
-        .find(|t| t.tag == 0x86)
-        .map(|t| t.value.to_vec())
-        .ok_or_else(|| "PACE R4 missing tag 86".to_string())?;
-
-    if t_picc.as_slice() != t_picc_exp {
-        return Err("PACE mutual authentication T_picc mismatch".into());
-    }
-
-    AesSecureMessaging::new(k_enc, k_mac)
+    AesSecureMessaging::new(k_enc.to_vec(), k_mac.to_vec())
 }
 
 fn pace_auth_token_input(oid: &[u8], pub_point: &[u8]) -> Vec<u8> {
@@ -1103,13 +940,68 @@ fn pace_auth_token_input(oid: &[u8], pub_point: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Attempts PACE-ECDH-GM (AES-256 then AES-128 over P-256).
+// EF.CardAccess is in the MF. Distinguish a missing file on legacy cards
+// from a read error on a passport that advertises PACE.
+fn card_access(transport: &mut dyn CardTransport) -> Result<Option<Vec<u8>>, String> {
+    let _ = transmit_auto(transport, &[0, 0xA4, 0, 0x0C, 2, 0x3F, 0])?;
+    let response = transmit_auto(transport, &[0, 0xA4, 2, 0x0C, 2, 0x01, 0x1C])?;
+    if matches!(response.sw(), 0x6A82 | 0x6D00) {
+        return Ok(None);
+    }
+    crate::jpki_card::check_sw(&response, "SELECT EF.CardAccess")?;
+    let raw = read_binary_all(transport, 4096)?;
+    if raw.is_empty() {
+        return Err("EF.CardAccess is empty".into());
+    }
+    Ok(Some(raw))
+}
+
+fn pace_suite(card_access: &[u8]) -> Result<Option<(&'static [u8; 10], usize, PaceCurve)>, String> {
+    let mut advertised = false;
+    let mut suites = Vec::new();
+    let top = parse_ber_tlvs(card_access);
+    let [set] = top.as_slice() else { return Err("Invalid CardAccess SecurityInfos".into()) };
+    if set.tag != 0x31 {
+        return Err("Invalid CardAccess SecurityInfos tag".into());
+    }
+    for info in parse_ber_tlvs(set.value).into_iter().filter(|item| item.tag == 0x30) {
+        let fields = parse_ber_tlvs(info.value);
+        let Some(oid) = fields.first().filter(|item| item.tag == 0x06) else { continue };
+        if !oid.value.starts_with(&PACE_ECDH_GM_AES128_OID[..8]) {
+            continue;
+        }
+        advertised = true;
+        let [_, version, parameter] = fields.as_slice() else { continue };
+        if version.tag != 2 || version.value != [2] || parameter.tag != 2 {
+            continue;
+        }
+        let curve = match parameter.value {
+            [PACE_PARAM_ID_P256] => PaceCurve::P256,
+            [0x0F] => PaceCurve::Brainpool512,
+            _ => continue,
+        };
+        let (oid, bytes) = match oid.value {
+            value if value == PACE_ECDH_GM_AES256_OID => (&PACE_ECDH_GM_AES256_OID, 32),
+            value if value == PACE_ECDH_GM_AES128_OID => (&PACE_ECDH_GM_AES128_OID, 16),
+            _ => continue,
+        };
+        suites.push((oid, bytes, curve));
+    }
+    let best = suites.into_iter().max_by_key(|(_, bytes, curve)| (*bytes, curve.parameter_id()));
+    if advertised && best.is_none() {
+        return Err("The passport advertises PACE without a supported cipher and curve".into());
+    }
+    Ok(best)
+}
+
+/// Opens PACE using the strongest supported ECDH-GM suite in EF.CardAccess.
 pub fn establish_pace(
     transport: &mut dyn CardTransport,
     mrz_info: &str,
 ) -> Result<AesSecureMessaging, String> {
-    perform_pace_with_oid(transport, mrz_info, &PACE_ECDH_GM_AES256_OID, 32)
-        .or_else(|_| perform_pace_with_oid(transport, mrz_info, &PACE_ECDH_GM_AES128_OID, 16))
+    let access = card_access(transport)?.ok_or("This passport has no EF.CardAccess")?;
+    let (oid, key_len, curve) = pace_suite(&access)?.ok_or("This passport does not advertise PACE")?;
+    perform_pace_with_oid(transport, mrz_info, oid, key_len, curve)
 }
 
 // ---------------------------------------------------------------------------
@@ -1445,17 +1337,9 @@ pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &Csc
     let dg_hash = Hash::from_name(&sod.hash_algorithm);
     let dg_hashes_verified = match dg_hash {
         Some(hash) if !sod.dg_hashes.is_empty() => {
-            let mut all_ok = true;
-            let mut checked = 0usize;
-            for (dg_num, dg_bytes) in read_dgs {
-                if let Some(expected) = sod.dg_hashes.get(dg_num) {
-                    checked += 1;
-                    if hash.digest(dg_bytes) != *expected {
-                        all_ok = false;
-                    }
-                }
-            }
-            if checked == 0 { None } else { Some(all_ok) }
+            (!read_dgs.is_empty()).then(|| read_dgs.iter().all(|(number, bytes)| {
+                sod.dg_hashes.get(number).is_some_and(|expected| hash.digest(bytes) == *expected)
+            }))
         }
         _ => None,
     };
@@ -1486,7 +1370,7 @@ pub fn verify_passive_auth(sod: &ParsedSod, read_dgs: &[(u8, &[u8])], csca: &Csc
     }
 }
 
-/// Reads an ICAO 9303 ePassport, trying PACE (AES-CBC-CMAC) first and falling back to BAC (3DES).
+/// Reads an ICAO 9303 ePassport using advertised PACE or legacy BAC.
 /// Reads `DG1`, `DG2`, `DG11`, `DG12`, `DG14`, `DG15`, and verifies `EF.SOD` Passive Authentication.
 pub fn read_passport(
     transport: &mut dyn CardTransport,
@@ -1494,23 +1378,26 @@ pub fn read_passport(
     birth_date_yymmdd: &str,
     expiry_yymmdd: &str,
 ) -> Result<PassportClaims, String> {
-    let mrz_info = build_mrz_info(document_number, birth_date_yymmdd, expiry_yymmdd);
-
-    let (mut session, auth_protocol) = match establish_pace(transport, &mrz_info) {
-        Ok(pace_sm) => {
-            let mut sess = SecureSession::Pace(pace_sm);
-            // Select ePassport application over PACE Secure Messaging
-            let (_, sw) = sess.transmit_sm(transport, 0x00, 0xA4, 0x04, 0x0C, Some(&AID_EPASSPORT), None)?;
-            if sw != 0x9000 {
-                return Err(format!("SM SELECT ePassport failed: SW={sw:04X}"));
-            }
-            (sess, "PACE")
+    if document_number.is_empty() || document_number.len() > 9
+        || !document_number.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'<')
+        || [birth_date_yymmdd, expiry_yymmdd].iter().any(|date| date.len() != 6 || !date.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("Enter the document number and both YYMMDD dates as printed in the MRZ".into());
+    }
+    let mrz_info = Zeroizing::new(build_mrz_info(document_number, birth_date_yymmdd, expiry_yymmdd));
+    let access = card_access(transport)?;
+    let suite = access.as_deref().map(pace_suite).transpose()?.flatten();
+    let (mut session, auth_protocol) = if let Some((oid, key_len, curve)) = suite {
+        let pace = perform_pace_with_oid(transport, &mrz_info, oid, key_len, curve)?;
+        let mut session = SecureSession::Pace(pace);
+        let (_, sw) = session.transmit_sm(transport, 0, 0xA4, 0x04, 0x0C, Some(&AID_EPASSPORT), None)?;
+        if sw != 0x9000 {
+            return Err(format!("SM SELECT ePassport failed: SW={sw:04X}"));
         }
-        Err(_) => {
-            select_df(transport, &AID_EPASSPORT)?;
-            let bac = BacSession::establish(transport, &mrz_info)?;
-            (SecureSession::Bac(bac), "BAC")
-        }
+        (session, "PACE")
+    } else {
+        select_df(transport, &AID_EPASSPORT)?;
+        (SecureSession::Bac(BacSession::establish(transport, &mrz_info)?), "BAC")
     };
 
     let mut claims = PassportClaims {
@@ -1520,6 +1407,13 @@ pub fn read_passport(
 
     let dg1 = session.read_ef(transport, [0x01, 0x01], 512)?;
     parse_passport_dg1(&mut claims, &dg1);
+    if claims.document_number.as_deref() != Some(document_number.trim_end_matches('<'))
+        || claims.birth_date.as_deref() != Some(birth_date_yymmdd)
+        || claims.expiry_date.as_deref() != Some(expiry_yymmdd)
+        || claims.surname.as_deref().is_none_or(str::is_empty)
+    {
+        return Err("Passport DG1 does not match the supplied MRZ fields".into());
+    }
 
     let dg2 = session.read_ef(transport, [0x01, 0x02], 32768).ok();
     if let Some(ref d2) = dg2
@@ -1598,30 +1492,15 @@ fn encode_ber_len(out: &mut Vec<u8>, len: usize) {
     }
 }
 
-fn random_ifd_24() -> ([u8; 8], [u8; 16]) {
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
     #[cfg(not(target_family = "wasm"))]
     {
-        let mut buf = [0u8; 24];
-        if getrandom::fill(&mut buf).is_ok() {
-            return (buf[0..8].try_into().unwrap(), buf[8..24].try_into().unwrap());
-        }
+        let mut bytes = [0; N];
+        getrandom::fill(&mut bytes).map_err(|_| "OS random generator unavailable")?;
+        Ok(bytes)
     }
-    ([0x11; 8], [0x22; 16])
-}
-
-fn random_p256_scalar() -> [u8; 32] {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let mut buf = [0u8; 32];
-        if getrandom::fill(&mut buf).is_ok() {
-            buf[0] &= 0x7F;
-            buf[31] |= 0x01;
-            return buf;
-        }
-    }
-    let mut s = [0x33u8; 32];
-    s[0] = 0x11;
-    s
+    #[cfg(target_family = "wasm")]
+    Err("Passport card transport requires a native random generator".into())
 }
 
 #[cfg(test)]
@@ -1939,6 +1818,17 @@ mod tests {
     impl CardTransport for MockPacePassportCard {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
             let (cla, ins, p1, p2) = (apdu[0], apdu[1], apdu[2], apdu[3]);
+            if (cla, ins, p1, p2) == (0, 0xA4, 2, 0x0c) {
+                assert_eq!(&apdu[5..], &[1, 0x1c]);
+                return Ok(vec![0x90, 0]);
+            }
+            if (cla, ins) == (0, 0xb0) {
+                let mut fields = tlv_der(&[6], &PACE_ECDH_GM_AES256_OID);
+                fields.extend([2, 1, 2, 2, 1, PACE_PARAM_ID_P256]);
+                let mut access = tlv_der(&[0x31], &tlv_der(&[0x30], &fields));
+                access.extend([0x90, 0]);
+                return Ok(access);
+            }
             if (cla, ins) == (0x00, 0x22) {
                 return Ok(vec![0x90, 0x00]);
             }
@@ -1946,8 +1836,7 @@ mod tests {
                 let lc = apdu[4] as usize;
                 let outer = parse_ber_tlvs(&apdu[5..5 + lc]);
                 let inner = parse_ber_tlvs(outer[0].value);
-                let tag = inner[0].tag;
-                let val = inner[0].value;
+                let (tag, val) = inner.first().map(|item| (item.tag, item.value)).unwrap_or((0x80, &[]));
                 let resp_inner = match tag {
                     0x80 => {
                         let enc = aes_cbc_encrypt(&self.k_enc_pi, &[0u8; 16], &self.nonce);
@@ -2037,10 +1926,7 @@ mod tests {
                 let do99 = [0x99, 0x02, sw[0], sw[1]];
                 mac_in.extend_from_slice(&do99);
                 out.extend_from_slice(&do99);
-                while mac_in.len() % 16 != 0 {
-                    mac_in.push(0x00);
-                }
-                let mac = aes_cmac(&self.k_mac, &mac_in);
+                let mac = aes_cmac(&self.k_mac, &iso9797_pad_block(&mac_in, 16));
                 out.extend_from_slice(&[0x8E, 0x08]);
                 out.extend_from_slice(&mac[..8]);
                 out.extend_from_slice(&sw);
@@ -2048,6 +1934,42 @@ mod tests {
             }
             Ok(vec![0x6D, 0x00])
         }
+    }
+
+    #[test]
+    fn mrz_pace_kdf_matches_icao_9303_part_11_appendix_i() {
+        let seed = sha1(b"C11T002JM496081222310314");
+        assert_eq!(seed, [
+            0x89, 0x4d, 0x03, 0xf1, 0x48, 0xc6, 0x26, 0x5e, 0x89, 0x84,
+            0x5b, 0x21, 0x88, 0x56, 0xea, 0x34, 0xd0, 0x0e, 0xf8, 0xe8,
+        ]);
+        assert_eq!(pace_kdf(&seed, 3, 16), [
+            0x4e, 0x6f, 0x6f, 0xbf, 0x7b, 0xe7, 0x48, 0xb9,
+            0x32, 0xc7, 0xb7, 0x41, 0x61, 0xbb, 0xa9, 0xdf,
+        ]);
+    }
+
+    #[test]
+    fn a_passport_advertising_pace_never_retries_authentication_with_bac() {
+        struct PaceFailure;
+        impl CardTransport for PaceFailure {
+            fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
+                match apdu {
+                    [0, 0xa4, 0, 0x0c, 2, 0x3f, 0] | [0, 0xa4, 2, 0x0c, 2, 1, 0x1c] => Ok(vec![0x90, 0]),
+                    [0, 0xb0, 0, 0, 0] => {
+                        let mut fields = tlv_der(&[6], &PACE_ECDH_GM_AES256_OID);
+                        fields.extend([2, 1, 2, 2, 1, 0x0F]);
+                        let mut access = tlv_der(&[0x31], &tlv_der(&[0x30], &fields));
+                        access.extend([0x90, 0]);
+                        Ok(access)
+                    }
+                    [0, 0x22, 0xc1, 0xa4, .., 0x84, 1, 0x0f] => Ok(vec![0x69, 0x82]),
+                    _ => panic!("unexpected fallback from advertised PACE"),
+                }
+            }
+        }
+        let error = read_passport(&mut PaceFailure, "TK1234567", "900101", "300101").unwrap_err();
+        assert!(error.contains("PACE MSE:Set AT"));
     }
 
     #[test]
@@ -2090,13 +2012,13 @@ mod tests {
         assert_eq!(claims.birth_place.as_deref(), Some("TOKYO"));
         assert_eq!(claims.issue_date.as_deref(), Some("20200101"));
         assert_eq!(claims.sod_hash_algorithm.as_deref(), Some("SHA-256"));
-        assert_eq!(claims.sod_dg_hashes_verified, Some(true));
+        assert_eq!(claims.sod_dg_hashes_verified, Some(false));
     }
 
     #[test]
     fn mock_passport_pace_aes256_and_sod_hash_verification() {
         let mrz_info = build_mrz_info("TK1234567", "900101", "300101");
-        let k_pi = &sha1(mrz_info.as_bytes())[..16];
+        let k_pi = &sha1(mrz_info.as_bytes());
         let k_enc_pi = pace_kdf(k_pi, 3, 32);
 
         let line1 = "P<JPNYAMADA<<HANAKO<<<<<<<<<<<<<<<<<<<<<<<<<";

@@ -47,7 +47,7 @@ pub fn transmit_auto(transport: &mut dyn CardTransport, apdu: &[u8]) -> Result<A
     let mut sw2 = raw[raw.len() - 1];
     let mut data = raw[..raw.len() - 2].to_vec();
 
-    if sw1 == 0x6C && apdu.len() >= 5 {
+    if sw1 == 0x6C && apdu.len() == 5 {
         let mut retry = apdu.to_vec();
         let last = retry.len() - 1;
         retry[last] = sw2;
@@ -60,7 +60,12 @@ pub fn transmit_auto(transport: &mut dyn CardTransport, apdu: &[u8]) -> Result<A
         data = raw[..raw.len() - 2].to_vec();
     }
 
+    let mut remaining = 128;
     while sw1 == 0x61 {
+        if remaining == 0 {
+            return Err("Too many GET RESPONSE continuations".into());
+        }
+        remaining -= 1;
         let le = sw2;
         let get_resp = [0x00, 0xC0, 0x00, 0x00, le];
         let next = transport.transmit(&get_resp)?;
@@ -107,8 +112,13 @@ pub fn verify_pin(transport: &mut dyn CardTransport, pin: &[u8]) -> Result<(), S
     let mut apdu = Vec::with_capacity(5 + pin.len());
     apdu.extend_from_slice(&[0x00, 0x20, 0x00, 0x80, pin.len() as u8]);
     apdu.extend_from_slice(pin);
-    let resp = transmit_auto(transport, &apdu)?;
-    check_sw(&resp, "VERIFY")
+    #[cfg(not(target_family = "wasm"))]
+    let apdu = zeroize::Zeroizing::new(apdu);
+    let raw = transport.transmit(&apdu)?;
+    let [.., sw1, sw2] = raw.as_slice() else {
+        return Err("VERIFY response shorter than two bytes".into());
+    };
+    check_sw(&ApduResponse { data: Vec::new(), sw1: *sw1, sw2: *sw2 }, "VERIFY")
 }
 
 /// Reads an EF up to `max_bytes` using `READ BINARY` offset chaining.
@@ -288,30 +298,26 @@ pub(crate) fn parse_ber_tlvs(mut data: &[u8]) -> Vec<BerTlv<'_>> {
 
 /// Parses Card-AP `EF 0001` (My Number 12 digits).
 pub fn parse_my_number_ef(raw: &[u8]) -> Result<String, String> {
-    let tlvs = parse_ber_tlvs(raw);
-    for t in &tlvs {
-        if t.tag == 0x10 {
-            let inner = parse_ber_tlvs(t.value);
-            if let Some(first) = inner.first() {
-                let s = String::from_utf8_lossy(first.value).trim().to_string();
-                if s.len() == 12 && s.chars().all(|c| c.is_ascii_digit()) {
-                    return Ok(s);
-                }
-            }
-        }
-        let s = String::from_utf8_lossy(t.value).trim().to_string();
-        if s.len() == 12 && s.chars().all(|c| c.is_ascii_digit()) {
-            return Ok(s);
-        }
+    fn number(bytes: &[u8]) -> Option<&str> {
+        std::str::from_utf8(bytes).ok().filter(|value| {
+            value.len() == 12 && value.bytes().all(|byte| byte.is_ascii_digit())
+        })
     }
-    let direct = String::from_utf8_lossy(raw)
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect::<String>();
-    if direct.len() >= 12 {
-        return Ok(direct[..12].to_string());
+    if let Some(value) = number(raw) {
+        return Ok(value.to_owned());
     }
-    Err("Could not extract 12-digit My Number from EF 0001".into())
+    let records = parse_ber_tlvs(raw);
+    let elements = match records.as_slice() {
+        [container] if matches!(container.tag, 0xFF10 | 0x10) => parse_ber_tlvs(container.value),
+        _ => records,
+    };
+    let mut candidates = elements.iter()
+        .filter(|item| matches!(item.tag, 0xDF11 | 0x01))
+        .filter_map(|item| number(item.value));
+    match (candidates.next(), candidates.next()) {
+        (Some(value), None) => Ok(value.to_owned()),
+        _ => Err("EF 0001 does not contain a single 12-digit My Number".into()),
+    }
 }
 
 /// Basic 4 Info extracted from Card-AP `EF 0002`.
@@ -328,7 +334,7 @@ pub fn parse_basic_4_info_ef(raw: &[u8]) -> Result<Basic4Info, String> {
     let outer = parse_ber_tlvs(raw);
     let container = outer
         .iter()
-        .find(|t| t.tag == 0x20 || t.tag == 0x30)
+        .find(|t| matches!(t.tag, 0xFF20 | 0x20 | 0x30))
         .map(|t| parse_ber_tlvs(t.value))
         .unwrap_or(outer);
 
@@ -338,20 +344,25 @@ pub fn parse_basic_4_info_ef(raw: &[u8]) -> Result<Basic4Info, String> {
     let mut gender = None;
 
     for t in container {
-        let text = String::from_utf8_lossy(t.value).trim().to_string();
-        match t.tag & 0xFF {
-            0x22 => name = Some(text),
-            0x23 => address = Some(text),
-            0x24 => birth_date = Some(text),
-            0x25 => gender = Some(text),
+        let text = std::str::from_utf8(t.value).unwrap_or("").trim().to_string();
+        match t.tag {
+            0xDF22 => name = Some(text),
+            0xDF23 => address = Some(text),
+            0xDF24 => birth_date = text.get(..8).filter(|s| s.bytes().all(|b| b.is_ascii_digit())).map(str::to_owned),
+            0xDF25 => gender = match t.value.first() {
+                Some(b'1' | 1) => Some("1".into()),
+                Some(b'2' | 2) => Some("2".into()),
+                Some(b'9' | 9) => Some("9".into()),
+                _ => None,
+            },
             _ => {}
         }
     }
 
     Ok(Basic4Info {
-        name: name.ok_or_else(|| "Basic 4 Info missing name (tag DF22)".to_string())?,
-        address: address.unwrap_or_default(),
-        birth_date: birth_date.unwrap_or_default(),
+        name: name.filter(|s| !s.is_empty()).ok_or("Basic 4 Info missing name")?,
+        address: address.filter(|s| !s.is_empty()).ok_or("Basic 4 Info missing address")?,
+        birth_date: birth_date.ok_or("Basic 4 Info missing birth date")?,
         gender: gender.unwrap_or_default(),
     })
 }
@@ -435,6 +446,76 @@ pub fn sign_with_jpki_sign_key(
     let resp = transmit_auto(transport, &apdu)?;
     check_sw(&resp, "JPKI COMPUTE DIGITAL SIGNATURE")?;
     Ok((resp.data, sign_cert, sign_ca_cert))
+}
+
+pub(crate) fn validate_pin4(pin: &str) -> Result<(), String> {
+    if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("The card PIN must be four ASCII digits".into());
+    }
+    Ok(())
+}
+
+// The Card-AP supports READ BINARY by short EF identifier. Offset-based
+// reads continue on that EF, including the remainder of a long address.
+fn read_card_ap_ef(transport: &mut dyn CardTransport, id: u8) -> Result<Vec<u8>, String> {
+    let first = transmit_auto(transport, &[0, 0xB0, 0x80 | id, 0, 0])?;
+    let mut sw = first.sw();
+    if matches!(sw, 0x6A82 | 0x6A86 | 0x6B00) {
+        select_ef(transport, [0, id])?;
+        return read_binary_all(transport, 8192);
+    }
+    let mut last_size = first.data.len();
+    let mut data = first.data;
+    while sw == 0x9000 && last_size == 256 && data.len() < 8192 {
+        let offset = (data.len() as u16).to_be_bytes();
+        let response = transmit_auto(transport, &[0, 0xB0, offset[0], offset[1], 0])?;
+        sw = response.sw();
+        last_size = response.data.len();
+        data.extend_from_slice(&response.data);
+    }
+    match sw {
+        0x9000 | 0x6282 if last_size < 256 && !data.is_empty() => Ok(data),
+        0x6B00 if !data.is_empty() => Ok(data),
+        _ => Err(format!("Card-AP READ BINARY EF {id:02X}: SW={sw:04X}")),
+    }
+}
+
+pub fn read_mynumber_attributes(
+    transport: &mut dyn CardTransport,
+    pin: &str,
+    retain_number: bool,
+    read_surface: bool,
+) -> Result<MyNumberCardClaims, String> {
+    validate_pin4(pin)?;
+    if read_surface && !retain_number {
+        return Err("The number is needed to access the face image".into());
+    }
+    select_df(transport, &AID_CARD_AP)?;
+    select_ef(transport, [0, 0x11])?;
+    verify_pin(transport, pin.as_bytes())?;
+    let info = parse_basic_4_info_ef(&read_card_ap_ef(transport, 2)?)?;
+    let mut claims = MyNumberCardClaims {
+        name: Some(info.name),
+        address: Some(info.address),
+        birth_date: Some(info.birth_date),
+        gender: (!info.gender.is_empty()).then_some(info.gender),
+        ..Default::default()
+    };
+    if retain_number {
+        let number = parse_my_number_ef(&read_card_ap_ef(transport, 1)?)?;
+        if read_surface {
+            select_df(transport, &AID_SURFACE_AP)?;
+            select_ef(transport, [0, 0x13])?;
+            verify_pin(transport, number.as_bytes())?;
+            let raw = read_tlv_ef(transport, [0, 2], 16384)?;
+            populate_surface_claims(&mut claims, &raw);
+            if claims.face_photo_b64u.is_none() {
+                return Err("The card surface data did not contain a face image".into());
+            }
+        }
+        claims.my_number = Some(number);
+    }
+    Ok(claims)
 }
 
 /// Reads all available My Number Card data (JPKI certs, Card-AP 4-info & My Number,
@@ -528,7 +609,7 @@ pub fn read_mynumber_card(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod pcsc_native {
-    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ffi::{CString, c_char, c_void};
     use super::CardTransport;
 
     #[cfg(target_os = "macos")]
@@ -539,10 +620,10 @@ pub mod pcsc_native {
         pub type DWord = u32;
         pub type Long = i32;
         pub const SCARD_SCOPE_SYSTEM: DWord = 2;
-        pub const SCARD_SHARE_SHARED: DWord = 2;
+        pub const SCARD_SHARE_EXCLUSIVE: DWord = 1;
         pub const SCARD_PROTOCOL_T0: DWord = 1;
         pub const SCARD_PROTOCOL_T1: DWord = 2;
-        pub const SCARD_LEAVE_CARD: DWord = 0;
+        pub const SCARD_RESET_CARD: DWord = 1;
 
         #[repr(C)]
         pub struct SCardIoRequest {
@@ -596,10 +677,10 @@ pub mod pcsc_native {
         pub type DWord = u32;
         pub type Long = i32;
         pub const SCARD_SCOPE_SYSTEM: DWord = 2;
-        pub const SCARD_SHARE_SHARED: DWord = 2;
+        pub const SCARD_SHARE_EXCLUSIVE: DWord = 1;
         pub const SCARD_PROTOCOL_T0: DWord = 1;
         pub const SCARD_PROTOCOL_T1: DWord = 2;
-        pub const SCARD_LEAVE_CARD: DWord = 0;
+        pub const SCARD_RESET_CARD: DWord = 1;
 
         #[repr(C)]
         pub struct SCardIoRequest {
@@ -647,14 +728,16 @@ pub mod pcsc_native {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    #[path = "linux.rs"]
+    mod sys;
+
     pub struct PcscCardTransport {
         ctx: sys::SCardContext,
         card: sys::SCardHandle,
         protocol: sys::DWord,
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     impl PcscCardTransport {
         pub fn list_readers() -> Result<Vec<String>, String> {
             unsafe {
@@ -685,16 +768,9 @@ pub mod pcsc_native {
                 if rc3 != 0 {
                     return Err(format!("SCardListReaders failed: 0x{rc3:08X}"));
                 }
-                let mut readers = Vec::new();
-                let mut idx = 0usize;
-                while idx < buf.len() && buf[idx] != 0 {
-                    let cstr = CStr::from_ptr(buf[idx..].as_ptr() as *const c_char);
-                    if let Ok(s) = cstr.to_str() {
-                        readers.push(s.to_string());
-                    }
-                    idx += cstr.to_bytes_with_nul().len();
-                }
-                Ok(readers)
+                buf.truncate(len as usize);
+                Ok(buf.split(|&b| b == 0).take_while(|name| !name.is_empty())
+                    .map(|name| String::from_utf8_lossy(name).into_owned()).collect())
             }
         }
 
@@ -723,7 +799,7 @@ pub mod pcsc_native {
                 let rc2 = sys::SCardConnect(
                     ctx,
                     c_reader.as_ptr(),
-                    sys::SCARD_SHARE_SHARED,
+                    sys::SCARD_SHARE_EXCLUSIVE,
                     sys::SCARD_PROTOCOL_T0 | sys::SCARD_PROTOCOL_T1,
                     &mut card,
                     &mut proto,
@@ -741,7 +817,6 @@ pub mod pcsc_native {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     impl CardTransport for PcscCardTransport {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
             unsafe {
@@ -770,35 +845,16 @@ pub mod pcsc_native {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     impl Drop for PcscCardTransport {
         fn drop(&mut self) {
             unsafe {
-                sys::SCardDisconnect(self.card, sys::SCARD_LEAVE_CARD);
+                sys::SCardDisconnect(self.card, sys::SCARD_RESET_CARD);
                 sys::SCardReleaseContext(self.ctx);
             }
         }
     }
 
-    #[cfg(target_os = "linux")]
-    pub struct PcscCardTransport;
 
-    #[cfg(target_os = "linux")]
-    impl PcscCardTransport {
-        pub fn list_readers() -> Result<Vec<String>, String> {
-            Err("Linux PC/SC reader enumeration requires libpcsclite runtime integration".into())
-        }
-        pub fn connect(_reader_name: Option<&str>) -> Result<Self, String> {
-            Err("Linux PC/SC connection requires libpcsclite runtime integration".into())
-        }
-    }
-
-    #[cfg(target_os = "linux")]
-    impl CardTransport for PcscCardTransport {
-        fn transmit(&mut self, _apdu: &[u8]) -> Result<Vec<u8>, String> {
-            Err("Linux PC/SC transmit not available".into())
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
