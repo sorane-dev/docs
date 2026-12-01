@@ -2183,9 +2183,19 @@ pub(crate) fn prefill_sheet(
     }
     sheet.grow_dimension(&bounds);
 
+    // Array and data-table output cells can have a cached value with no
+    // formula element of their own.
+    let formula_ranges: Vec<_> = sheet.doc.descendants(sheet.data).into_iter()
+        .filter(|&node| sheet.doc.local_name(node) == "f" && sheet.doc.namespace(node) == Some(MAIN_NS))
+        .filter(|&node| matches!(sheet.doc.attr(node, "t"), Some("array" | "dataTable")))
+        .filter_map(|node| crate::xlsx::parse_range(sheet.doc.attr(node, "ref")?))
+        .collect();
     for (&(row, column), value) in cells {
         let cell = sheet.cell(row, column);
-        if sheet.formula(cell).is_some() {
+        if sheet.formula(cell).is_some() || formula_ranges.iter().any(|range| {
+            (range.first_row..=range.last_row).contains(&row)
+                && (range.first_column..=range.last_column).contains(&column)
+        }) {
             return Err(Error::new(format!(
                 "Cannot prefill formula cell {}",
                 cell_name(column, row),

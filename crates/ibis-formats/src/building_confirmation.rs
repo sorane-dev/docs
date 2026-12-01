@@ -613,6 +613,7 @@ pub fn prefill_xlsx_bytes(
     let mut cells = BTreeMap::new();
     for (field, rule) in &mapping.fields {
         let (column, row) = crate::xlsx::cell_ref(&rule.cell)
+            .filter(|&(column, row)| ibis_doc_model::cell_name(column, row) == rule.cell)
             .ok_or_else(|| Error::new(format!("Invalid cell reference: {}", rule.cell)))?;
         let value = match lookup_dotted_value(&json_data, field)? {
             Value::String(text) => PrefillValue::Text(text.clone()),
@@ -901,8 +902,18 @@ mod tests {
             r#"<worksheet xmlns="{SS_NS}"><sheetData><row r="4"><c r="D4"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"#
         ));
         assert!(prefill_xlsx_bytes(&formula_sheet, &data, &mapping).unwrap_err().to_string().contains("formula cell D4"));
-        mapping.fields.get_mut("applicant.name").unwrap().cell = "XFE4".into();
-        assert!(prefill_xlsx_bytes(&template, &data, &mapping).unwrap_err().to_string().contains("Invalid cell reference"));
+        for formula_type in ["array", "dataTable"] {
+            let formula_sheet = template_with_worksheet(&format!(
+                r#"<worksheet xmlns="{SS_NS}"><sheetData><row r="3"><c r="D3"><f t="{formula_type}" ref="D3:D4">1+1</f><v>2</v></c></row><row r="4"><c r="D4"><v>2</v></c></row></sheetData></worksheet>"#
+            ));
+            let error = prefill_xlsx_bytes(&formula_sheet, &data, &mapping).unwrap_err();
+            assert!(error.to_string().contains("formula cell D4"));
+        }
+        for invalid_cell in ["XFE4", "D04"] {
+            mapping.fields.get_mut("applicant.name").unwrap().cell = invalid_cell.into();
+            let error = prefill_xlsx_bytes(&template, &data, &mapping).unwrap_err();
+            assert!(error.to_string().contains("Invalid cell reference"));
+        }
     }
 
     #[test]
