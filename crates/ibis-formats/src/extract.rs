@@ -86,6 +86,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::ifc::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "ifc", markdown, page_count: None });
     }
+    if crate::fgd::is_fgd(data) {
+        let markdown = crate::fgd::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "fgd-gml", markdown, page_count: None });
+    }
     if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
         let markdown = crate::citygml::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "citygml", markdown, page_count: None });
@@ -180,6 +184,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     let ext = extension.map(str::to_ascii_lowercase);
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         return crate::ifc::to_svg(data).map(Some);
+    }
+    if crate::fgd::is_fgd(data) {
+        return crate::fgd::to_svg(data).map(Some);
     }
     if matches!(ext.as_deref(), Some("gml" | "citygml")) || crate::citygml::is_citygml(data) {
         return crate::citygml::to_svg(data).map(Some);
