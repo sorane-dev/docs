@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "application": {
+    "kind": "new",
+    "targetAuthority": "架空市建築主事",
+    "submissionDate": "2026-05-15"
+  },
+  "applicant": {
+    "name": "架空 太郎",
+    "address": "架空県架空市青葉町1丁目2番3号"
+  },
+  "designer": {
+    "licenseClass": "一級",
+    "licenseNumber": "999999",
+    "name": "設計 花子",
+    "officeName": "架空建築設計事務所（一級建築士事務所）"
+  },
+  "site": {
+    "address": "架空県架空市みずき台4丁目5番6",
+    "useDistrict": "第一種低層住居専用地域",
+    "fireZone": "指定なし",
+    "siteAreaM2": 165.4
+  },
+  "building": {
+    "name": "架空邸新築工事",
+    "primaryUseCode": "08010",
+    "primaryUseLabel": "一戸建ての住宅",
+    "workType": "新築",
+    "structure": "木造",
+    "storiesAbove": 2,
+    "storiesBelow": 0,
+    "buildingAreaM2": 64.5,
+    "totalFloorAreaM2": 118.25,
+    "maxHeightM": 8.45,
+    "startDate": "2026-07-01",
+    "completionDate": "2026-12-20",
+    "estimatedCostThousandYen": 28500
+  },
+  "energy": {
+    "compliancePath": "仕様基準",
+    "climateZone": 6,
+    "uaValue": 0.56,
+    "etaACValue": 2.4
+  }
+}

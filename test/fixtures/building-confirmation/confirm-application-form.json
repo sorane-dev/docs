@@ -1,0 +1,30 @@
+{
+  "form": {
+    "id": "building-confirmation-application",
+    "version": 1
+  },
+  "fields": {
+    "application.kind": "text",
+    "application.targetAuthority": "text",
+    "application.submissionDate": "text",
+    "applicant.name": "text",
+    "applicant.address": "text",
+    "designer.license": "text",
+    "designer.name": "text",
+    "designer.officeName": "text",
+    "site.address": "text",
+    "site.useDistrict": "text",
+    "site.fireZone": "text",
+    "site.siteAreaM2": "text",
+    "building.name": "text",
+    "building.primaryUse": "text",
+    "building.workType": "text",
+    "building.structure": "text",
+    "building.stories": "text",
+    "building.buildingAreaM2": "text",
+    "building.totalFloorAreaM2": "text",
+    "building.maxHeightM": "text",
+    "energy.compliancePath": "text"
+  },
+  "templateSha256": "edc6395e70cb514c071fcc50d62b662cb99c440e3ca4305963a85dfba5a45831"
+}

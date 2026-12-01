@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "建築確認 共通物件データスキーマ v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "application",
+    "applicant",
+    "designer",
+    "site",
+    "building",
+    "energy"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "targetAuthority", "submissionDate"],
+      "properties": {
+        "kind": {
+          "enum": ["new", "amendment"]
+        },
+        "targetAuthority": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "submissionDate": {
+          "type": "string",
+          "format": "date"
+        }
+      }
+    },
+    "applicant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "address"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "address": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    },
+    "designer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["licenseClass", "licenseNumber", "name", "officeName"],
+      "properties": {
+        "licenseClass": {
+          "enum": ["一級", "二級", "木造"]
+        },
+        "licenseNumber": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "officeName": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    },
+    "site": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["address", "useDistrict", "fireZone", "siteAreaM2"],
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "useDistrict": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "fireZone": {
+          "enum": ["指定なし", "準防火地域", "防火地域"]
+        },
+        "siteAreaM2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "building": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "primaryUseCode",
+        "primaryUseLabel",
+        "workType",
+        "structure",
+        "storiesAbove",
+        "storiesBelow",
+        "buildingAreaM2",
+        "totalFloorAreaM2",
+        "maxHeightM",
+        "startDate",
+        "completionDate",
+        "estimatedCostThousandYen"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "primaryUseCode": {
+          "type": "string",
+          "pattern": "^[0-9]{5}$"
+        },
+        "primaryUseLabel": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "workType": {
+          "enum": ["新築", "増築", "改築", "移転"]
+        },
+        "structure": {
+          "enum": ["木造", "鉄骨造", "鉄筋コンクリート造", "鉄骨鉄筋コンクリート造"]
+        },
+        "storiesAbove": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "storiesBelow": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "buildingAreaM2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "totalFloorAreaM2": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "maxHeightM": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "completionDate": {
+          "type": "string",
+          "format": "date"
+        },
+        "estimatedCostThousandYen": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "energy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compliancePath", "climateZone", "uaValue", "etaACValue"],
+      "properties": {
+        "compliancePath": {
+          "enum": ["仕様基準", "標準計算", "省エネ適判"]
+        },
+        "climateZone": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+        },
+        "uaValue": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "etaACValue": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    }
+  }
+}

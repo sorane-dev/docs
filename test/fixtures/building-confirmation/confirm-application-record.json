@@ -1,0 +1,29 @@
+{
+  "form": {
+    "id": "building-confirmation-application",
+    "version": 1
+  },
+  "data": {
+    "application.kind": "確認申請",
+    "application.targetAuthority": "架空市建築主事",
+    "application.submissionDate": "2026-05-15",
+    "applicant.name": "架空 太郎",
+    "applicant.address": "架空県架空市青葉町1丁目2番3号",
+    "designer.license": "一級建築士 登録第 999999 号",
+    "designer.name": "設計 花子",
+    "designer.officeName": "架空建築設計事務所（一級建築士事務所）",
+    "site.address": "架空県架空市みずき台4丁目5番6",
+    "site.useDistrict": "第一種低層住居専用地域",
+    "site.fireZone": "指定なし",
+    "site.siteAreaM2": "165.40",
+    "building.name": "架空邸新築工事",
+    "building.primaryUse": "一戸建ての住宅 (08010)",
+    "building.workType": "新築",
+    "building.structure": "木造",
+    "building.stories": "地上 2 階 / 地下 0 階",
+    "building.buildingAreaM2": "64.50",
+    "building.totalFloorAreaM2": "118.25",
+    "building.maxHeightM": "8.45",
+    "energy.compliancePath": "仕様基準 (UA=0.56, ηAC=2.4)"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "template": "省エネ仕様基準 仕様表（木造戸建て住宅用 模擬様式）",
+  "sheet": "仕様表",
+  "fields": {
+    "building.name": { "cell": "C4", "type": "text" },
+    "site.address": { "cell": "C5", "type": "text" },
+    "energy.climateZone": { "cell": "C7", "type": "integer" },
+    "energy.compliancePath": { "cell": "F7", "type": "text" },
+    "energy.uaValue": { "cell": "C9", "type": "number" },
+    "energy.etaACValue": { "cell": "F9", "type": "number" },
+    "designer.name": { "cell": "C11", "type": "text" },
+    "designer.licenseNumber": { "cell": "F11", "type": "text" }
+  }
+}
