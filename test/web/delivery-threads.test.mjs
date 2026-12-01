@@ -173,7 +173,7 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
       rootPrivateJwk: senderKeys.privateJwk,
       rootPublicJwk: senderKeys.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: senderEncKeys.id, publicKeyJwk: senderEncKeys.publicJwk }],
+      encryptionKeys: [{ id: senderEncKeys.id, alg: senderEncKeys.alg, publicKeyJwk: senderEncKeys.publicJwk }],
       relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
     }),
   );
@@ -183,7 +183,7 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
       rootPrivateJwk: recipientKeys.privateJwk,
       rootPublicJwk: recipientKeys.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: recipientEncKeys.id, publicKeyJwk: recipientEncKeys.publicJwk }],
+      encryptionKeys: [{ id: recipientEncKeys.id, alg: recipientEncKeys.alg, publicKeyJwk: recipientEncKeys.publicJwk }],
       relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
     }),
   );

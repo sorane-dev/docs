@@ -5,14 +5,25 @@
 export const ENCRYPTION_ALG_XWING = 'X-Wing';
 export const ENCRYPTION_ALG_ECDH_P256 = 'ECDH-ES+HKDF-256';
 
+export const SIGNING_ALG_ES256 = 'ES256';
+export const SIGNING_ALG_SLH_DSA_SHA2_128F = 'SLH-DSA-SHA2-128f';
+export const SIGNING_ALG_FN_DSA_512 = 'FN-DSA-512';
+
 export const COSE_ALG_ES256 = -7;
 export const COSE_ALG_A256GCM = 3;
 export const COSE_ALG_ECDH_ES_HKDF_256 = -29;
 export const COSE_ALG_XWING = -65537;
+export const COSE_ALG_SLH_DSA_SHA2_128F = -65538;
+export const COSE_ALG_FN_DSA_512 = -65539;
 
 export const XWING_PUBLIC_KEY_BYTES = 1216;
 export const XWING_SECRET_KEY_BYTES = 32;
 export const XWING_CIPHERTEXT_BYTES = 1120;
+
+export const SLH_DSA_SHA2_128F_PUBLIC_KEY_BYTES = 32;
+export const SLH_DSA_SHA2_128F_SECRET_KEY_BYTES = 64;
+export const FN_DSA_512_PUBLIC_KEY_BYTES = 897;
+export const FN_DSA_512_SECRET_KEY_BYTES = 1281;
 
 export interface P256PublicJwk {
   kty: 'EC';
@@ -29,7 +40,21 @@ export interface XWingPublicJwk {
   kid?: string;
 }
 
-export type DeliveryPublicJwk = P256PublicJwk | XWingPublicJwk;
+export interface SlhDsaPublicJwk {
+  kty: 'AKP';
+  alg: 'SLH-DSA-SHA2-128f';
+  pub: string;
+  kid?: string;
+}
+
+export interface FnDsaPublicJwk {
+  kty: 'AKP';
+  alg: 'FN-DSA-512';
+  pub: string;
+  kid?: string;
+}
+
+export type DeliveryPublicJwk = P256PublicJwk | XWingPublicJwk | SlhDsaPublicJwk | FnDsaPublicJwk;
 
 export interface RelayEndpoint {
   priority: number;
@@ -227,6 +252,40 @@ export function canonicalPublicXWingJwk(jwk: { kty?: unknown; alg?: unknown; pub
   };
 }
 
+export function canonicalPublicSlhDsaJwk(jwk: { kty?: unknown; alg?: unknown; pub?: unknown }): SlhDsaPublicJwk {
+  if (jwk.kty !== 'AKP' || jwk.alg !== SIGNING_ALG_SLH_DSA_SHA2_128F || typeof jwk.pub !== 'string' || !jwk.pub) {
+    throw new Error('Invalid SLH-DSA-SHA2-128f JWK');
+  }
+  const pubBytes = base64UrlDecodeBytes(jwk.pub);
+  if (pubBytes.length !== SLH_DSA_SHA2_128F_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `Invalid SLH-DSA-SHA2-128f public key length: expected ${SLH_DSA_SHA2_128F_PUBLIC_KEY_BYTES}, got ${pubBytes.length}`,
+    );
+  }
+  return {
+    alg: SIGNING_ALG_SLH_DSA_SHA2_128F,
+    kty: 'AKP',
+    pub: jwk.pub,
+  };
+}
+
+export function canonicalPublicFnDsaJwk(jwk: { kty?: unknown; alg?: unknown; pub?: unknown }): FnDsaPublicJwk {
+  if (jwk.kty !== 'AKP' || jwk.alg !== SIGNING_ALG_FN_DSA_512 || typeof jwk.pub !== 'string' || !jwk.pub) {
+    throw new Error('Invalid FN-DSA-512 JWK');
+  }
+  const pubBytes = base64UrlDecodeBytes(jwk.pub);
+  if (pubBytes.length !== FN_DSA_512_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `Invalid FN-DSA-512 public key length: expected ${FN_DSA_512_PUBLIC_KEY_BYTES}, got ${pubBytes.length}`,
+    );
+  }
+  return {
+    alg: SIGNING_ALG_FN_DSA_512,
+    kty: 'AKP',
+    pub: jwk.pub,
+  };
+}
+
 export function canonicalPublicJwk(jwk: Record<string, unknown>): DeliveryPublicJwk {
   if (jwk.kty === 'EC' && jwk.crv === 'P-256') {
     return canonicalPublicP256Jwk(jwk);
@@ -234,22 +293,28 @@ export function canonicalPublicJwk(jwk: Record<string, unknown>): DeliveryPublic
   if (jwk.kty === 'AKP' && jwk.alg === ENCRYPTION_ALG_XWING) {
     return canonicalPublicXWingJwk(jwk);
   }
+  if (jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_SLH_DSA_SHA2_128F) {
+    return canonicalPublicSlhDsaJwk(jwk);
+  }
+  if (jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_FN_DSA_512) {
+    return canonicalPublicFnDsaJwk(jwk);
+  }
   throw new Error(`Unsupported JWK type/algorithm: kty=${String(jwk.kty)} alg=${String(jwk.alg ?? jwk.crv ?? '')}`);
 }
 
-export function didJwkFromPublicJwk(publicJwk: P256PublicJwk): string {
-  const canonical = canonicalPublicP256Jwk(publicJwk);
+export function didJwkFromPublicJwk(publicJwk: DeliveryPublicJwk | Record<string, unknown>): string {
+  const canonical = canonicalPublicJwk(publicJwk as Record<string, unknown>);
   const bytes = new TextEncoder().encode(JSON.stringify(canonical));
   return `did:jwk:${base64UrlEncodeBytes(bytes)}`;
 }
 
-export function publicJwkFromDidJwk(did: string): P256PublicJwk {
+export function publicJwkFromDidJwk(did: string): DeliveryPublicJwk {
   if (!did.startsWith('did:jwk:')) {
     throw new Error(`Unsupported DID method (expected did:jwk): ${did}`);
   }
   const encoded = did.slice('did:jwk:'.length).split('#')[0];
-  const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecodeBytes(encoded))) as P256PublicJwk;
-  return canonicalPublicP256Jwk(parsed);
+  const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecodeBytes(encoded))) as Record<string, unknown>;
+  return canonicalPublicJwk(parsed);
 }
 
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
@@ -258,7 +323,7 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
 }
 
 export async function keyHashFromDid(did: string): Promise<string> {
-  const canonical = canonicalPublicP256Jwk(publicJwkFromDidJwk(did));
+  const canonical = canonicalPublicJwk(publicJwkFromDidJwk(did) as unknown as Record<string, unknown>);
   return sha256HexBytes(new TextEncoder().encode(JSON.stringify(canonical)));
 }
 
@@ -288,11 +353,31 @@ const COSE_SIGN1_VERIFIERS = new Map<number, CoseSign1Verifier>([
       },
     },
   ],
+  [
+    COSE_ALG_SLH_DSA_SHA2_128F,
+    {
+      async verify(signingPublicJwk, toBeSigned, signature) {
+        const canonical = canonicalPublicSlhDsaJwk(signingPublicJwk);
+        const { slh_dsa_sha2_128f } = await import('./vendor/slh-dsa.mjs');
+        return slh_dsa_sha2_128f.verify(signature, toBeSigned, base64UrlDecodeBytes(canonical.pub));
+      },
+    },
+  ],
+  [
+    COSE_ALG_FN_DSA_512,
+    {
+      async verify(signingPublicJwk, toBeSigned, signature) {
+        const canonical = canonicalPublicFnDsaJwk(signingPublicJwk);
+        const { falcon512 } = await import('./vendor/fn-dsa.mjs');
+        return falcon512.verify(signature, toBeSigned, base64UrlDecodeBytes(canonical.pub));
+      },
+    },
+  ],
 ]);
 
 export async function verifyCoseSign1(
   coseBytes: Uint8Array,
-  signingPublicJwk: P256PublicJwk | Record<string, unknown>,
+  signingPublicJwk: DeliveryPublicJwk | Record<string, unknown>,
   externalAad: Uint8Array = new Uint8Array(0),
 ): Promise<{
   payload: Uint8Array;

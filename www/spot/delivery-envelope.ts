@@ -21,13 +21,23 @@ import {
   COSE_ALG_A256GCM,
   COSE_ALG_ECDH_ES_HKDF_256,
   COSE_ALG_ES256,
+  COSE_ALG_FN_DSA_512,
+  COSE_ALG_SLH_DSA_SHA2_128F,
   COSE_ALG_XWING,
   ENCRYPTION_ALG_ECDH_P256,
   ENCRYPTION_ALG_XWING,
+  FN_DSA_512_SECRET_KEY_BYTES,
+  SIGNING_ALG_ES256,
+  SIGNING_ALG_FN_DSA_512,
+  SIGNING_ALG_SLH_DSA_SHA2_128F,
+  SLH_DSA_SHA2_128F_SECRET_KEY_BYTES,
   XWING_CIPHERTEXT_BYTES,
   XWING_SECRET_KEY_BYTES,
   canonicalManifestPayloadBytes,
+  canonicalPublicFnDsaJwk,
+  canonicalPublicJwk,
   canonicalPublicP256Jwk,
+  canonicalPublicSlhDsaJwk,
   canonicalPublicXWingJwk,
   didJwkFromPublicJwk,
   keyHashFromDid,
@@ -36,9 +46,11 @@ import {
   verifySignedManifest,
   type DeliveryPublicJwk,
   type EndpointManifest,
+  type FnDsaPublicJwk,
   type ManifestEncryptionKey,
   type P256PublicJwk,
   type RelayEndpoint,
+  type SlhDsaPublicJwk,
   type XWingPublicJwk,
 } from './delivery-verify.js';
 import { ml_kem768_x25519 } from './vendor/xwing.mjs';
@@ -47,9 +59,14 @@ export {
   COSE_ALG_A256GCM,
   COSE_ALG_ECDH_ES_HKDF_256,
   COSE_ALG_ES256,
+  COSE_ALG_FN_DSA_512,
+  COSE_ALG_SLH_DSA_SHA2_128F,
   COSE_ALG_XWING,
   ENCRYPTION_ALG_ECDH_P256,
   ENCRYPTION_ALG_XWING,
+  SIGNING_ALG_ES256,
+  SIGNING_ALG_FN_DSA_512,
+  SIGNING_ALG_SLH_DSA_SHA2_128F,
   didJwkFromPublicJwk,
   keyHashFromDid,
   publicJwkFromDidJwk,
@@ -59,9 +76,11 @@ export {
 export type {
   DeliveryPublicJwk,
   EndpointManifest,
+  FnDsaPublicJwk,
   ManifestEncryptionKey,
   P256PublicJwk,
   RelayEndpoint,
+  SlhDsaPublicJwk,
   XWingPublicJwk,
 };
 
@@ -82,8 +101,30 @@ export interface XWingJwk {
   kid?: string;
 }
 
+export interface SlhDsaJwk {
+  kty: 'AKP';
+  alg: 'SLH-DSA-SHA2-128f';
+  pub: string;
+  priv?: string;
+  kid?: string;
+}
+
+export interface FnDsaJwk {
+  kty: 'AKP';
+  alg: 'FN-DSA-512';
+  pub: string;
+  priv?: string;
+  kid?: string;
+}
+
 export type DeliveryPrivateJwk = P256Jwk | XWingJwk;
+export type DeliverySigningPublicJwk = P256PublicJwk | SlhDsaPublicJwk | FnDsaPublicJwk;
+export type DeliverySigningPrivateJwk = P256Jwk | SlhDsaJwk | FnDsaJwk;
 export type DeliveryEncryptionAlg = typeof ENCRYPTION_ALG_XWING | typeof ENCRYPTION_ALG_ECDH_P256;
+export type DeliverySigningAlg =
+  | typeof SIGNING_ALG_ES256
+  | typeof SIGNING_ALG_SLH_DSA_SHA2_128F
+  | typeof SIGNING_ALG_FN_DSA_512;
 
 export interface DeliveryEnvelopeContext {
   senderDid: string;
@@ -113,25 +154,58 @@ const SDD_PREFIX = 'sdd1:';
 const COSE_SIGN1_TAG = 18;
 const COSE_ENCRYPT_TAG = 96;
 
-export async function generateSigningKeyPair(): Promise<{
+export async function generateSigningKeyPair(
+  alg: DeliverySigningAlg = SIGNING_ALG_ES256,
+): Promise<{
   did: string;
-  publicJwk: P256Jwk;
-  privateJwk: P256Jwk;
+  alg: DeliverySigningAlg;
+  publicJwk: DeliverySigningPublicJwk;
+  privateJwk: DeliverySigningPrivateJwk;
 }> {
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const publicJwk = canonicalPublicP256Jwk(
-    (await crypto.subtle.exportKey('jwk', pair.publicKey)) as P256Jwk,
-  );
-  const privateJwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as P256Jwk;
-  return {
-    did: didJwkFromPublicJwk(publicJwk),
-    publicJwk,
-    privateJwk,
-  };
+  if (alg === SIGNING_ALG_ES256) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    );
+    const publicJwk = canonicalPublicP256Jwk(
+      (await crypto.subtle.exportKey('jwk', pair.publicKey)) as P256Jwk,
+    );
+    const privateJwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as P256Jwk;
+    return {
+      did: didJwkFromPublicJwk(publicJwk),
+      alg: SIGNING_ALG_ES256,
+      publicJwk,
+      privateJwk,
+    };
+  }
+  if (alg === SIGNING_ALG_SLH_DSA_SHA2_128F) {
+    const { slh_dsa_sha2_128f } = await import('./vendor/slh-dsa.mjs');
+    const pair = slh_dsa_sha2_128f.keygen();
+    const pub = base64UrlEncode(pair.publicKey);
+    const priv = base64UrlEncode(pair.secretKey);
+    const publicJwk: SlhDsaPublicJwk = canonicalPublicSlhDsaJwk({ kty: 'AKP', alg: SIGNING_ALG_SLH_DSA_SHA2_128F, pub });
+    return {
+      did: didJwkFromPublicJwk(publicJwk),
+      alg: SIGNING_ALG_SLH_DSA_SHA2_128F,
+      publicJwk,
+      privateJwk: { ...publicJwk, priv },
+    };
+  }
+  if (alg === SIGNING_ALG_FN_DSA_512) {
+    const { falcon512 } = await import('./vendor/fn-dsa.mjs');
+    const pair = falcon512.keygen();
+    const pub = base64UrlEncode(pair.publicKey);
+    const priv = base64UrlEncode(pair.secretKey);
+    const publicJwk: FnDsaPublicJwk = canonicalPublicFnDsaJwk({ kty: 'AKP', alg: SIGNING_ALG_FN_DSA_512, pub });
+    return {
+      did: didJwkFromPublicJwk(publicJwk),
+      alg: SIGNING_ALG_FN_DSA_512,
+      publicJwk,
+      privateJwk: { ...publicJwk, priv },
+    };
+  }
+  throw new Error(`Unsupported signing key algorithm: ${String(alg)}`);
 }
 
 export async function generateEncryptionKeyPair(
@@ -175,40 +249,92 @@ function buildSigStructure(protectedBytes: Uint8Array, externalAad: Uint8Array, 
   return encodeCbor(['Signature1', protectedBytes, externalAad, payloadBytes]);
 }
 
+interface CoseSign1Signer {
+  coseAlgId: number;
+  matchesPrivateKey(jwk: DeliverySigningPrivateJwk): boolean;
+  sign(signingPrivateJwk: DeliverySigningPrivateJwk, toBeSigned: Uint8Array): Promise<Uint8Array>;
+}
+
+const COSE_SIGN1_SIGNERS: CoseSign1Signer[] = [
+  {
+    coseAlgId: COSE_ALG_ES256,
+    matchesPrivateKey(jwk): jwk is P256Jwk {
+      return jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.d === 'string' && jwk.d.length > 0;
+    },
+    async sign(signingPrivateJwk, toBeSigned) {
+      const privateKey = await crypto.subtle.importKey(
+        'jwk',
+        signingPrivateJwk as P256Jwk,
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        false,
+        ['sign'],
+      );
+      return new Uint8Array(
+        await crypto.subtle.sign(
+          { name: 'ECDSA', hash: 'SHA-256' },
+          privateKey,
+          toArrayBuffer(toBeSigned),
+        ),
+      );
+    },
+  },
+  {
+    coseAlgId: COSE_ALG_SLH_DSA_SHA2_128F,
+    matchesPrivateKey(jwk): jwk is SlhDsaJwk {
+      return jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_SLH_DSA_SHA2_128F && typeof jwk.priv === 'string' && jwk.priv.length > 0;
+    },
+    async sign(signingPrivateJwk, toBeSigned) {
+      const jwk = signingPrivateJwk as SlhDsaJwk;
+      const privBytes = base64UrlDecode(jwk.priv ?? '');
+      if (privBytes.length !== SLH_DSA_SHA2_128F_SECRET_KEY_BYTES) {
+        throw new Error('Invalid SLH-DSA-SHA2-128f private key length');
+      }
+      const { slh_dsa_sha2_128f } = await import('./vendor/slh-dsa.mjs');
+      return slh_dsa_sha2_128f.sign(toBeSigned, privBytes);
+    },
+  },
+  {
+    coseAlgId: COSE_ALG_FN_DSA_512,
+    matchesPrivateKey(jwk): jwk is FnDsaJwk {
+      return jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_FN_DSA_512 && typeof jwk.priv === 'string' && jwk.priv.length > 0;
+    },
+    async sign(signingPrivateJwk, toBeSigned) {
+      const jwk = signingPrivateJwk as FnDsaJwk;
+      const privBytes = base64UrlDecode(jwk.priv ?? '');
+      if (privBytes.length !== FN_DSA_512_SECRET_KEY_BYTES) {
+        throw new Error('Invalid FN-DSA-512 private key length');
+      }
+      const { falcon512 } = await import('./vendor/fn-dsa.mjs');
+      return falcon512.sign(toBeSigned, privBytes);
+    },
+  },
+];
+
 export async function signCoseSign1(
   payloadBytes: Uint8Array,
-  signingPrivateJwk: P256Jwk,
+  signingPrivateJwk: DeliverySigningPrivateJwk,
   options: { kid?: string; externalAad?: Uint8Array; unprotected?: Map<number | string, number | string | Uint8Array> } = {},
 ): Promise<Uint8Array> {
-  const privateKey = await crypto.subtle.importKey(
-    'jwk',
-    signingPrivateJwk,
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['sign'],
-  );
-  const protectedMap = new Map<number | string, number | string | Uint8Array>([[1, COSE_ALG_ES256]]);
+  const signer = COSE_SIGN1_SIGNERS.find((s) => s.matchesPrivateKey(signingPrivateJwk));
+  if (!signer) {
+    throw new Error(`Unsupported signing private key: kty=${String(signingPrivateJwk.kty)}`);
+  }
+  const protectedMap = new Map<number | string, number | string | Uint8Array>([[1, signer.coseAlgId]]);
   if (options.kid) {
     protectedMap.set(4, new TextEncoder().encode(options.kid));
   }
   const protectedBytes = encodeCbor(protectedMap);
   const externalAad = options.externalAad ?? new Uint8Array(0);
   const toBeSigned = buildSigStructure(protectedBytes, externalAad, payloadBytes);
-  const signature = new Uint8Array(
-    await crypto.subtle.sign(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      privateKey,
-      toArrayBuffer(toBeSigned),
-    ),
-  );
+  const signature = await signer.sign(signingPrivateJwk, toBeSigned);
   const unprotected = options.unprotected ?? new Map();
   const body = encodeCbor([protectedBytes, unprotected, payloadBytes, signature]);
   return concatBytes(encodeHeader(6, COSE_SIGN1_TAG), body);
 }
 
 export async function createSignedManifest(input: {
-  rootPrivateJwk: P256Jwk;
-  rootPublicJwk?: P256Jwk;
+  rootPrivateJwk: DeliverySigningPrivateJwk;
+  rootPublicJwk?: DeliverySigningPublicJwk;
   seq: number;
   encryptionKeys: ManifestEncryptionKey[];
   relays: RelayEndpoint[];
@@ -217,7 +343,7 @@ export async function createSignedManifest(input: {
 }): Promise<EndpointManifest> {
   const now = input.now ?? Math.floor(Date.now() / 1000);
   const ttl = input.ttlSeconds ?? 60 * 60 * 24 * 90;
-  const publicJwk = input.rootPublicJwk ?? canonicalPublicP256Jwk(input.rootPrivateJwk);
+  const publicJwk = input.rootPublicJwk ?? canonicalPublicJwk(input.rootPrivateJwk as unknown as Record<string, unknown>);
   const subjectDid = didJwkFromPublicJwk(publicJwk);
   const body: Omit<EndpointManifest, 'proof'> = {
     schema: 'sorane.delivery.manifest.v2',
@@ -438,8 +564,8 @@ const KEM_BY_COSE_ALG = new Map<number, KemProvider>(
 );
 
 export async function sealDeliveryEnvelope(input: {
-  senderPrivateJwk: P256Jwk;
-  senderPublicJwk?: P256Jwk;
+  senderPrivateJwk: DeliverySigningPrivateJwk;
+  senderPublicJwk?: DeliverySigningPublicJwk;
   recipientManifest: EndpointManifest;
   docId: string;
   contentType: string;
@@ -450,7 +576,7 @@ export async function sealDeliveryEnvelope(input: {
   const now = input.now ?? Math.floor(Date.now() / 1000);
   await verifySignedManifest(input.recipientManifest, now);
 
-  const senderPublic = input.senderPublicJwk ?? canonicalPublicP256Jwk(input.senderPrivateJwk);
+  const senderPublic = input.senderPublicJwk ?? canonicalPublicJwk(input.senderPrivateJwk as unknown as Record<string, unknown>);
   const senderDid = didJwkFromPublicJwk(senderPublic);
   const recipientDid = input.recipientManifest.subject_did;
 

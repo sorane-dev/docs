@@ -1117,3 +1117,89 @@ test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg fo
   void base64UrlDecode;
 });
 
+test('Crypto-agility signing: SLH-DSA-SHA2-128f and FN-DSA-512 did:jwk + Manifest + COSE_Sign1 + X-Wing round-trip', async () => {
+  const { signCoseSign1, verifyCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+  const slhSender = await generateSigningKeyPair('SLH-DSA-SHA2-128f');
+  const fnRecipient = await generateSigningKeyPair('FN-DSA-512');
+  const esSender = await generateSigningKeyPair('ES256');
+  const recipEnc = await generateEncryptionKeyPair('#enc-xwing', 'X-Wing');
+
+  assert.equal(slhSender.alg, 'SLH-DSA-SHA2-128f');
+  assert.equal(slhSender.publicJwk.kty, 'AKP');
+  assert.equal(fnRecipient.alg, 'FN-DSA-512');
+  assert.equal(fnRecipient.publicJwk.kty, 'AKP');
+
+  // FN-DSA-512 signed EndpointManifest with X-Wing encryption key
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: fnRecipient.privateJwk,
+    rootPublicJwk: fnRecipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+  await verifySignedManifest(manifest);
+
+  // Tampered FN-DSA manifest must fail verification
+  const tamperedManifest = structuredClone(manifest);
+  tamperedManifest.seq = 2;
+  await assert.rejects(
+    () => verifySignedManifest(tamperedManifest),
+    /mismatch|verification failed/i,
+  );
+
+  // SLH-DSA-SHA2-128f inner COSE_Sign1 + X-Wing outer COSE_Encrypt
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: slhSender.privateJwk,
+    senderPublicJwk: slhSender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'doc-pqc-sig-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'signed with SLH-DSA, encrypted with X-Wing' },
+  });
+  const opened = await openDeliveryEnvelope(sealed.envelope, {
+    recipientPrivateJwk: recipEnc.privateJwk,
+    recipientDid: fnRecipient.did,
+    expectedSenderDid: slhSender.did,
+  });
+  assert.equal(opened.senderDid, slhSender.did);
+  assert.equal(opened.recipientDid, fnRecipient.did);
+  assert.equal(opened.payload.markdown, 'signed with SLH-DSA, encrypted with X-Wing');
+
+  // FN-DSA-512 sender -> SLH-DSA-SHA2-128f recipient also round-trips
+  const slhManifest = await createSignedManifest({
+    rootPrivateJwk: slhSender.privateJwk,
+    rootPublicJwk: slhSender.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
+    relays: manifest.relays,
+  });
+  const sealedFn = await sealDeliveryEnvelope({
+    senderPrivateJwk: fnRecipient.privateJwk,
+    senderPublicJwk: fnRecipient.publicJwk,
+    recipientManifest: slhManifest,
+    docId: 'doc-pqc-sig-002',
+    contentType: 'text/markdown',
+    payload: { markdown: 'signed with FN-DSA-512' },
+  });
+  const openedFn = await openDeliveryEnvelope(sealedFn.envelope, {
+    recipientPrivateJwk: recipEnc.privateJwk,
+    recipientDid: slhSender.did,
+    expectedSenderDid: fnRecipient.did,
+  });
+  assert.equal(openedFn.payload.markdown, 'signed with FN-DSA-512');
+
+  // COSE_Sign1 Algorithm Confusion prevention: ES256 key cannot verify SLH-DSA or FN-DSA signature
+  const slhSig = await signCoseSign1(new TextEncoder().encode('hello'), slhSender.privateJwk);
+  const verifiedSlh = await verifyCoseSign1(slhSig, slhSender.publicJwk);
+  assert.equal(verifiedSlh.alg, -65538);
+  await assert.rejects(
+    () => verifyCoseSign1(slhSig, esSender.publicJwk),
+    /Invalid SLH-DSA-SHA2-128f JWK/,
+  );
+  await assert.rejects(
+    () => verifyCoseSign1(slhSig, fnRecipient.publicJwk),
+    /Invalid SLH-DSA-SHA2-128f JWK/,
+  );
+});
+
+
