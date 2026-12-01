@@ -33,6 +33,17 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 
 設定する環境変数はありません。
 
+### リモートの GeoTIFF をプレビューする
+
+コマンドラインから HTTPS の COG を読み込み、画像と座標情報を Markdown に書き出せます。STAC Item を指定すると日時・範囲・配布元も記録します。複数の GeoTIFF アセットがある場合は `--asset` でキーを選びます。
+
+```sh
+ibisOffice --mcp --preview-cog 'https://example.org/raster.tif' > preview.md
+ibisOffice --mcp --preview-cog --stac 'https://example.org/item.json' --asset red > preview.md
+```
+
+Windows では `ibisOffice-mcp.exe --preview-cog` を使います。生成した Markdown は ibisOffice で開けます。この操作では指定した配布先に接続し、サーバーの HTTP Range 応答を使って TIFF の必要な範囲を取得します。
+
 ## Coding agent と設定を共有する
 
 リポジトリの [ibis-office スキル](../.agents/skills/ibis-office/SKILL.md) は、ディスク上の文書と起動中の GUI を操作する手順をまとめています。`.agents/skills/ibis-office/` をフォルダーごとクライアントのスキル探索先に置くと、接続例とサンプルも一緒に使えます。 [Codex・OpenCode・Claude Code の接続例](../.agents/skills/ibis-office/references/mcp-setup.md)

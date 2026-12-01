@@ -9502,11 +9502,14 @@ name = "ibis-mcp"
 version = "0.8.0"
 dependencies = [
  "ibis-doc-service",
+ "ibis-formats",
  "ibis-test-support",
  "libc",
  "serde_json",
  "tempfile",
  "tiny_http",
+ "ureq",
+ "url",
 ]
 
 [[package]]
