@@ -29,6 +29,7 @@ export interface GoogleSessionPayload {
   displayName: string;
   orgDomain?: string;
   vaultFolderId: string | null;
+  hasGeminiScope?: boolean;
   iat: number;
   exp: number;
 }
@@ -38,6 +39,7 @@ interface GoogleStatePayload {
   nonce: string;
   codeVerifier: string;
   redirectAfter: string;
+  includeGemini?: boolean;
   iat: number;
 }
 
@@ -190,6 +192,7 @@ export async function dispatchGoogleVault(
       nonce,
       codeVerifier,
       redirectAfter,
+      includeGemini,
       iat: nowSec,
     } satisfies GoogleStatePayload);
 
@@ -236,6 +239,10 @@ export async function dispatchGoogleVault(
     const refreshToken = typeof tokenJson.refresh_token === 'string' ? tokenJson.refresh_token : undefined;
     const expiresIn = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : undefined;
     const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
+    const grantedScope = typeof tokenJson.scope === 'string' ? tokenJson.scope : '';
+    const hasGeminiScope = grantedScope
+      ? grantedScope.split(/\s+/).includes('https://www.googleapis.com/auth/generative-language.retriever')
+      : Boolean(savedState.includeGemini);
     if (!accessToken || !idToken) {
       return json({ error: 'missing_google_tokens' }, 401);
     }
@@ -271,6 +278,7 @@ export async function dispatchGoogleVault(
       displayName: identity.displayName,
       orgDomain: identity.orgDomain,
       vaultFolderId: existing?.email === email ? existing.vaultFolderId : null,
+      hasGeminiScope,
       iat: nowSec,
       exp: nowSec + SESSION_MAX_AGE,
     };
@@ -345,7 +353,7 @@ export async function dispatchGoogleVault(
 
   if (url.pathname === '/api/google/auth/session' && request.method === 'GET') {
     if (!activeSession) {
-      return json({ authenticated: false, configured: isConfigured(env) });
+      return json({ authenticated: false, configured: isConfigured(env), include_gemini: false });
     }
     return withRefreshedCookie(json({
       authenticated: true,
@@ -355,10 +363,14 @@ export async function dispatchGoogleVault(
       org_domain: activeSession.orgDomain ?? null,
       vault_folder_id: activeSession.vaultFolderId,
       has_id_token: Boolean(activeSession.idToken),
+      include_gemini: Boolean(activeSession.hasGeminiScope),
     }));
   }
 
   if (!activeSession) {
+    if (url.pathname.startsWith('/api/google/gemini/')) {
+      return json({ error: isConfigured(env) ? 'google_login_required' : 'google_oauth_not_configured' }, 401);
+    }
     return json({ error: 'unauthorized' }, 401);
   }
 
@@ -501,6 +513,184 @@ export async function dispatchGoogleVault(
     });
     if (!createRes.ok) return json({ error: 'drive_upload_failed', status: createRes.status }, 502);
     return json(await createRes.json(), 201);
+  }
+
+  if (url.pathname === '/api/google/gemini/models' && request.method === 'GET') {
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    const fallbackModels = [
+      { key: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', fast: true },
+      { key: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { key: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', fast: true },
+    ];
+    try {
+      const modelsRes = await fetchImpl(`${GEMINI_API}/models`, {
+        headers: { authorization: `Bearer ${activeSession.accessToken}` },
+      });
+      if (modelsRes.status === 401 || modelsRes.status === 403) {
+        return json({ error: 'gemini_scope_required' }, 403);
+      }
+      if (modelsRes.ok) {
+        const data = (await modelsRes.json()) as {
+          models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }>;
+        };
+        const listed = (data.models ?? [])
+          .filter((m) =>
+            typeof m.name === 'string'
+            && m.name.startsWith('models/gemini-')
+            && (!Array.isArray(m.supportedGenerationMethods)
+              || m.supportedGenerationMethods.includes('generateContent')),
+          )
+          .map((m) => {
+            const key = m.name!.slice('models/'.length);
+            return {
+              key,
+              label: typeof m.displayName === 'string' && m.displayName ? m.displayName : key,
+              fast: key.includes('flash'),
+            };
+          });
+        if (listed.length > 0) {
+          const defaultModel = listed.some((m) => m.key === 'gemini-2.5-flash')
+            ? 'gemini-2.5-flash'
+            : listed[0].key;
+          return json({ models: listed, default_model: defaultModel, csrf: '' }, 200);
+        }
+      }
+    } catch {
+      // Fall back to curated Gemini models on transient catalog fetch errors.
+    }
+    return json({ models: fallbackModels, default_model: 'gemini-2.5-flash', csrf: '' }, 200);
+  }
+
+  if (url.pathname === '/api/google/gemini/stream' && request.method === 'POST') {
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    const body = await readJsonObject(request, MAX_GEMINI_REQ_BYTES).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
+    if (!body) return json({ error: 'invalid_json' }, 400);
+
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'gemini-2.5-flash';
+    if (!SAFE_MODEL_RE.test(model)) {
+      return json({ error: 'invalid_model' }, 400);
+    }
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    const systemTexts: string[] = [];
+    for (const item of rawMessages) {
+      if (!item || typeof item !== 'object') continue;
+      const msg = item as { role?: unknown; content?: unknown };
+      const text = typeof msg.content === 'string' ? msg.content : '';
+      if (!text) continue;
+      if (msg.role === 'system') {
+        systemTexts.push(text);
+      } else if (msg.role === 'assistant') {
+        contents.push({ role: 'model', parts: [{ text }] });
+      } else if (msg.role === 'user') {
+        contents.push({ role: 'user', parts: [{ text }] });
+      }
+    }
+    if (contents.length === 0) {
+      return json({ error: 'invalid_message' }, 400);
+    }
+
+    const geminiPayload: Record<string, unknown> = { contents };
+    if (systemTexts.length > 0) {
+      geminiPayload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+    }
+
+    const geminiRes = await fetchImpl(
+      `${GEMINI_API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${activeSession.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(geminiPayload),
+      },
+    );
+    if (!geminiRes.ok) {
+      const detail = await geminiRes.text().catch(() => '');
+      if (geminiRes.status === 401 || geminiRes.status === 403) {
+        return json({ error: 'gemini_scope_required', detail: detail.slice(0, 240) }, 403);
+      }
+      if (geminiRes.status === 429) {
+        return json({ error: 'rate_limited', detail: detail.slice(0, 240) }, 429);
+      }
+      return json({ error: 'ai_failed', detail: detail.slice(0, 240) || `HTTP ${geminiRes.status}` }, 502);
+    }
+    if (!geminiRes.body) {
+      return json({ error: 'ai_failed' }, 502);
+    }
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const transform = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let nl = buffer.indexOf('\n');
+        while (nl !== -1) {
+          const line = buffer.slice(0, nl).replace(/\r$/, '');
+          buffer = buffer.slice(nl + 1);
+          if (line.startsWith('data:')) {
+            const raw = line.slice(5).trim();
+            if (raw && raw !== '[DONE]') {
+              try {
+                const parsed = JSON.parse(raw) as {
+                  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+                };
+                const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+                const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
+                if (text) {
+                  controller.enqueue(
+                    encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
+                  );
+                }
+              } catch {
+                // Ignore malformed partial SSE JSON
+              }
+            }
+          }
+          nl = buffer.indexOf('\n');
+        }
+      },
+      flush(controller) {
+        if (buffer.trim().startsWith('data:')) {
+          const raw = buffer.trim().slice(5).trim();
+          if (raw && raw !== '[DONE]') {
+            try {
+              const parsed = JSON.parse(raw) as {
+                candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+              };
+              const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+              const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
+              if (text) {
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
+                );
+              }
+            } catch {
+              // Ignore trailing malformed JSON
+            }
+          }
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      },
+    });
+
+    return new Response(geminiRes.body.pipeThrough(transform), {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+    });
   }
 
   if (url.pathname === '/api/google/gemini/generate' && request.method === 'POST') {
