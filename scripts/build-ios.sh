@@ -37,7 +37,17 @@ done
 echo "1. Building libibis_office_app.a ($TARGET, $PROFILE)..."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-ios.md"
 IBIS_IOS_TARGET="$TARGET" python3 scripts/gen-web-licenses.py ios
-IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo rustc --locked -p ibis-office-app --no-default-features --lib --crate-type staticlib --target "$TARGET" ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
+IOS_RUSTFLAGS="${RUSTFLAGS:-}"
+IOS_LINK_FLAGS=()
+if [[ "$PROFILE" == "release" ]]; then
+  source scripts/dist-profile.sh
+  # Strip the final linked Mach-O executable after clang links the staticlib rather than stripping objects inside .a.
+  export CARGO_PROFILE_RELEASE_STRIP=none
+  REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
+  IOS_RUSTFLAGS="${IOS_RUSTFLAGS:+$IOS_RUSTFLAGS }$REMAP"
+  IOS_LINK_FLAGS+=(-Wl,-dead_strip)
+fi
+RUSTFLAGS="$IOS_RUSTFLAGS" IPHONEOS_DEPLOYMENT_TARGET=16.0 cargo rustc --locked -p ibis-office-app --no-default-features --lib --crate-type staticlib --target "$TARGET" ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"}
 
 LIB_PATH="target/$TARGET/$PROFILE/libibis_office_app.a"
 APP_DIR="target/ios-app/IbisOffice.app"
@@ -48,6 +58,7 @@ SDK_PATH=$(xcrun --sdk "$SDK" --show-sdk-path)
 
 echo "2. Compiling Objective-C UIKit host and linking IbisOffice.app..."
 clang -fobjc-arc -arch arm64 -isysroot "$SDK_PATH" "$MIN_VERSION_FLAG" \
+  ${IOS_LINK_FLAGS[@]+"${IOS_LINK_FLAGS[@]}"} \
   apps/ios/main.m "$LIB_PATH" \
   -framework UIKit \
   -framework Foundation \
@@ -61,6 +72,11 @@ clang -fobjc-arc -arch arm64 -isysroot "$SDK_PATH" "$MIN_VERSION_FLAG" \
   -framework SystemConfiguration \
   -lc++ -lz -liconv \
   -o "$APP_DIR/IbisOffice"
+
+if [[ "$PROFILE" == "release" ]]; then
+  # Remove local/non-exported symbol tables from the Mach-O binary before codesign.
+  strip "$APP_DIR/IbisOffice"
+fi
 
 cp apps/ios/Info.plist "$APP_DIR/Info.plist"
 IOS_VERSION=$(awk -F '\t' '$1=="iOS"{print $2}' version.txt 2>/dev/null || true)

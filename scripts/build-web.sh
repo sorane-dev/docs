@@ -17,6 +17,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 # The distribution keeps the release defaults (no incremental, default LTO); Cargo.toml's release profile is for development.
 source scripts/dist-profile.sh
+# Preserve wasm-bindgen custom sections during rustc/wasm-ld; wasm-opt handles stripping later.
+unset CARGO_PROFILE_RELEASE_STRIP
 
 WEB_TOOLCHAIN=nightly-2026-09-17
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-$WEB_TOOLCHAIN}"

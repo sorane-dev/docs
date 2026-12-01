@@ -29,7 +29,7 @@ done
 # The distribution keeps the release defaults (no incremental, default LTO); Cargo.toml's release profile is for development.
 source scripts/dist-profile.sh
 # --quick builds the everyday target/release, with the development profile (Cargo.toml) and the planned menu lines shown.
-[[ -z $QUICK ]] || unset CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_RELEASE_LTO IBIS_OFFICE_DIST
+[[ -z $QUICK ]] || unset CARGO_PROFILE_RELEASE_INCREMENTAL CARGO_PROFILE_RELEASE_LTO CARGO_PROFILE_RELEASE_STRIP IBIS_OFFICE_DIST
 
 PROFILE=debug
 FLAGS=()

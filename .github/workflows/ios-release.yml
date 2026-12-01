@@ -15,6 +15,7 @@ on:
       - "scripts/set-apple-export-compliance.py"
       - "apps/ios/**"
       - "scripts/build-ios.sh"
+      - "scripts/dist-profile.sh"
       - ".github/workflows/ios-release.yml"
   workflow_dispatch:
     inputs:
