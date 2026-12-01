@@ -77,6 +77,34 @@ impl Request {
         }
     }
 
+    pub(crate) fn validate_sensitive_recipient(&self) -> Result<(), String> {
+        if !self.claims.contains("my_number") {
+            return Ok(());
+        }
+        let path = crate::app_data::base()
+            .ok_or_else(|| crate::i18n::text("card-presentation.untrusted").to_string())?
+            .join("ibisOffice/card-evidence/trusted-verifiers.json");
+        self.validate_trusted_recipient(&path)
+    }
+
+    fn validate_trusted_recipient(&self, path: &Path) -> Result<(), String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TrustedVerifier {
+            client_id: String,
+            response_uri: String,
+        }
+
+        let untrusted = || crate::i18n::text("card-presentation.untrusted").to_string();
+        let verifiers: Vec<TrustedVerifier> = config(path).map_err(|_| untrusted())?;
+        if !verifiers.iter().any(|entry| {
+            entry.client_id == self.client_id && entry.response_uri == self.response_uri
+        }) {
+            return Err(untrusted());
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn format_name(&self) -> &'static str {
         match self.format {
@@ -257,6 +285,7 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
 
 fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(), String> {
     let request = Request::load(request_path)?;
+    request.validate_sensitive_recipient()?;
     eprintln!(
         "Create a presentation for {:?} at {:?} with {:?}.",
         request.client_id, request.response_uri, request.claims
@@ -303,4 +332,33 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
         _ => return Err(HELP.into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_number_verifier_requires_the_configured_id_and_exact_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trusted-verifiers.json");
+        let mut request: Request = serde_json::from_value(serde_json::json!({
+            "format": "sd_jwt",
+            "credential_id": "identity",
+            "client_id": "verifier.example",
+            "nonce": "synthetic",
+            "response_uri": "https://verifier.example/response",
+            "claims": ["my_number"],
+            "number_purpose": "synthetic purpose"
+        }))
+        .unwrap();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+        std::fs::write(&path, br#"[{"client_id":"verifier.example","response_uri":"https://verifier.example/response"}]"#).unwrap();
+        assert!(request.validate_trusted_recipient(&path).is_ok());
+        request.response_uri = "https://verifier.example/other".into();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+        request.response_uri = "https://verifier.example/response".into();
+        request.client_id = "another-verifier.example".into();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+    }
 }

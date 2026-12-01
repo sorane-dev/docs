@@ -2167,6 +2167,9 @@ card-presentation.saved	VP saved
 card-presentation.failed	Could not create the VP
 card-presentation.invalid	Check the verification request. Its recipient and disclosures must fit in the confirmation dialog.
 card-presentation.format	Format
+card-presentation.untrusted	A VP containing My Number requires a verifier ID and response URL registered in the trusted verifier settings.
+card-presentation.cleartext-output	The VP containing the selected disclosures will be saved as an unencrypted JSON file.
+card-presentation.output-location	Save to
 card-presentation.verifier	Verifier ID
 card-presentation.endpoint	Response URL
 card-presentation.claims	Claims
