@@ -2184,3 +2184,6 @@ card-scan.select-reader	カードリーダーを選択
 card-scan.no-readers	カードリーダーを接続して一覧を更新してください。
 card-scan.checking-readers	カードリーダーを確認中…
 card-scan.working	処理中…
+card-scan.configure-wallet-folder	Wallet フォルダーを設定…（任意）
+card-scan.reset-wallet-folder	Wallet フォルダーの設定を解除
+card-scan.wallet-folder-encoding	このフォルダー名は設定に記録できません。

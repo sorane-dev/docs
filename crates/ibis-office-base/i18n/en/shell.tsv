@@ -2186,3 +2186,6 @@ card-scan.select-reader	Choose a card reader
 card-scan.no-readers	Connect a card reader and refresh this list.
 card-scan.checking-readers	Checking for card readers…
 card-scan.working	Working…
+card-scan.configure-wallet-folder	Set Wallet folder… (optional)
+card-scan.reset-wallet-folder	Clear Wallet folder preference
+card-scan.wallet-folder-encoding	This folder name cannot be saved in settings.

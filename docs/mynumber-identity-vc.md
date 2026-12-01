@@ -10,6 +10,8 @@ Docs は PC/SC リーダーを使ってマイナンバーカード、IC 運転�
 4. **Passkey で保護して保存…** を押し、保存先フォルダーを選びます。macOS の画面で Passkey を作成または選択し、本人確認を済ませると Docs がカードを読み取り、証跡を暗号化して開きます。
 5. 次回は **ファイル → 開く** から `.sorid` を選び、保存時に使った Passkey で本人確認します。
 
+暗号化した証跡は、毎回 macOS のフォルダー選択画面で保存場所を選びます。読取画面の **Wallet フォルダーを設定…（任意）** を使うと、そのフォルダーが保存画面の初期表示になります。**Wallet フォルダーの設定を解除** で macOS の既定動作に戻ります。提示用の VP ファイルは提示ごとに保存先を選びます。
+
 macOS 15 以降と PRF 対応の Passkey プロバイダーが必要です。配布版は `dev.sorane.docs` の Associated Domains 対応プロビジョニングプロファイルで署名し、`docs.sorane.dev` で Apple の関連付けファイルを配信します。Passkey PRF の結果からファイルごとの保護鍵を導出し、その鍵で証跡を暗号化するランダムな鍵を包みます。復号には保存時の Passkey が必要です。[Apple の Passkey 対応](https://developer.apple.com/documentation/authenticationservices/supporting-passkeys)
 
 ## コマンドライン版

@@ -8,6 +8,7 @@ use gpui_kit::*;
 use zeroize::Zeroizing;
 
 use crate::card_evidence::{self, CardInput};
+use crate::card_wallet_location;
 use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
 use crate::editor::SlideEditor;
 use crate::i18n::text;
@@ -43,6 +44,7 @@ pub(crate) struct CardScanDialog {
     issuer_directory: Option<PathBuf>,
     issuer_name: Entity<InputState>,
     output_name: Entity<InputState>,
+    wallet_folder: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -134,6 +136,7 @@ impl SlideEditor {
             issuer_directory: None,
             issuer_name: cx.new(|cx| InputState::new(window, cx).default_value("scan.json")),
             output_name: cx.new(|cx| InputState::new(window, cx).default_value("identity.sorid")),
+            wallet_folder: card_wallet_location::configured_folder(),
             error: None,
         });
         self.sidebar_open = true;
@@ -211,6 +214,42 @@ impl SlideEditor {
                     state.error = None;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn choose_wallet_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.card_scan.as_ref() else {
+            return;
+        };
+        let form = state.issuer_name.entity_id();
+        let picked = card_wallet_location::pick_folder(
+            state.wallet_folder.as_deref(),
+            &text("card-scan.configure-wallet-folder"),
+        );
+        cx.spawn_in(window, async move |editor, cx| {
+            let Ok(selection) = picked.await else { return };
+            let _ = editor.update(cx, |editor, cx| {
+                let Some(state) = editor
+                    .card_scan
+                    .as_mut()
+                    .filter(|state| state.issuer_name.entity_id() == form)
+                else {
+                    return;
+                };
+                match selection {
+                    Ok(Some(folder)) => match card_wallet_location::set_folder(folder.path()) {
+                        Ok(()) => {
+                            state.wallet_folder = Some(folder.path().to_owned());
+                            state.error = None;
+                        }
+                        Err(error) => state.error = Some(error),
+                    },
+                    Ok(None) => return,
+                    Err(error) => state.error = Some(error),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -371,9 +410,42 @@ impl SlideEditor {
                     .full_width()
                     .disabled(self.card_scan_running),
             );
-        body = body.children(crate::chrome::panel_message(
-            state.error.as_deref().unwrap_or(""),
-        ));
+        body = body
+            .child(
+                gpui_kit::component::h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        crate::chrome::action_button("card-scan-wallet-folder")
+                            .disabled(self.card_scan_running)
+                            .label(text("card-scan.configure-wallet-folder"))
+                            .on_click(cx.listener(|editor, _, window, cx| {
+                                editor.choose_wallet_folder(window, cx)
+                            })),
+                    )
+                    .children(state.wallet_folder.as_ref().map(|_| {
+                        crate::chrome::action_button("card-scan-wallet-folder-reset")
+                            .disabled(self.card_scan_running)
+                            .label(text("card-scan.reset-wallet-folder"))
+                            .on_click(cx.listener(|editor, _, _, cx| {
+                                if let Some(state) = editor.card_scan.as_mut() {
+                                    card_wallet_location::reset_folder();
+                                    state.wallet_folder = None;
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+            .children(
+                state
+                    .wallet_folder
+                    .as_ref()
+                    .map(|path| crate::chrome::panel_note(path.to_string_lossy().into_owned())),
+            )
+            .children(crate::chrome::panel_message(
+                state.error.as_deref().unwrap_or(""),
+            ));
+
         let actions = crate::chrome::action_bar()
             .action(
                 ActionDefinition::new(
@@ -450,13 +522,10 @@ impl SlideEditor {
         }
         // A folder grant lets the App Sandbox create the temporary and final
         // files in the same directory for an atomic, no-clobber save.
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            extensions: Vec::new(),
-            multiple: false,
-            prompt: Some(text("card-scan.save-folder").into()),
-        });
+        let picked = card_wallet_location::pick_folder(
+            state.wallet_folder.as_deref(),
+            &text("card-scan.save-folder"),
+        );
         state.secrets =
             std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
         state.error = None;
@@ -467,13 +536,11 @@ impl SlideEditor {
             let result = async {
                 let Some(directory) = picked
                     .await
-                    .map_err(|_| "Could not select the evidence path")?
-                    .map_err(|error| error.to_string())?
-                    .and_then(|paths| paths.into_iter().next())
+                    .map_err(|_| "Could not select the evidence path")??
                 else {
                     return Ok::<_, String>(None);
                 };
-                let output = directory.join(output_name);
+                let output = directory.path().join(output_name);
                 let destination = output.clone();
                 let (issuer, _) = cx
                     .background_executor()
@@ -515,14 +582,14 @@ impl SlideEditor {
                 cx.background_executor()
                     .spawn(async move { crate::card_evidence_cli::write_new(&destination, &bytes) })
                     .await?;
-                Ok(Some((output, loaded)))
+                Ok(Some((output, loaded, directory)))
             }
             .await;
             let _ = this.update_in(cx, |editor, window, cx| {
                 editor.card_scan_running = false;
                 if editor.closed == closed && editor.card_scan.is_some() {
                     match result {
-                        Ok(Some((path, loaded))) => {
+                        Ok(Some((path, loaded, grant))) => {
                             editor.close_dialog(window, cx);
                             if editor.has_document {
                                 crate::app::open_tab_or_window_with(
@@ -535,10 +602,12 @@ impl SlideEditor {
                                             window,
                                             cx,
                                         );
+                                        drop(grant);
                                     },
                                 );
                             } else {
                                 editor.open_read(path, move || Ok(loaded), None, window, cx);
+                                drop(grant);
                             }
                         }
                         Ok(None) => {}
