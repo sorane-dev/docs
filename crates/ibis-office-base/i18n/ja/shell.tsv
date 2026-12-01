@@ -1663,6 +1663,7 @@ file.copy-download	コピーの保存（ダウンロード）
 structured-preview.xml-retry	再試行
 structured-preview.xml-definition-conflict	共有XML表示定義が競合しています（{files}）。共通フォルダーから不要な定義を外し、XMLを開き直してください。
 structured-preview.title	構造化データのプレビュー
+oasys.text-preview	OASYS 本文プレビュー。元の書式や図は省略し、未対応の文字は「�」で表示しています。
 structured-preview.read-only	読み取り専用のプレビューです
 structured-preview.credential-type	資格情報の種類
 structured-preview.issuer	ファイルに記載された発行元

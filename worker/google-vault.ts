@@ -83,8 +83,10 @@ function cookieFlags(request: Request): string {
   return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
 }
 
+const GOOGLE_COOKIE_KDF_DOMAIN = 'sorane.google-vault.cookie.v1\u0000';
+
 async function deriveCookieKey(secret: string): Promise<CryptoKey> {
-  const raw = new TextEncoder().encode(secret);
+  const raw = new TextEncoder().encode(`${GOOGLE_COOKIE_KDF_DOMAIN}${secret}`);
   const digest = await crypto.subtle.digest('SHA-256', raw);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
@@ -103,6 +105,7 @@ async function unsealCookie<T>(secret: string, token: string | undefined): Promi
   if (dot <= 0) return null;
   try {
     const iv = base64UrlDecodeBytes(token.slice(0, dot));
+    if (iv.length !== 12) return null;
     const ct = base64UrlDecodeBytes(token.slice(dot + 1));
     const key = await deriveCookieKey(secret);
     const ivCopy = new Uint8Array(iv.byteLength);
@@ -578,20 +581,97 @@ export async function dispatchGoogleVault(
     if (!SAFE_MODEL_RE.test(model)) {
       return json({ error: 'invalid_model' }, 400);
     }
+    const sanitizeSchema = (schema: unknown): unknown => {
+      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+      const obj = schema as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === '$schema' || k === 'additionalProperties') continue;
+        if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+          const props: Record<string, unknown> = {};
+          for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+            props[pk] = sanitizeSchema(pv);
+          }
+          out[k] = props;
+        } else if (k === 'items') {
+          out[k] = sanitizeSchema(v);
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    };
+
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
     const systemTexts: string[] = [];
+    const toolCallIdToName = new Map<string, string>();
+
     for (const item of rawMessages) {
       if (!item || typeof item !== 'object') continue;
-      const msg = item as { role?: unknown; content?: unknown };
+      const msg = item as {
+        role?: unknown;
+        content?: unknown;
+        tool_calls?: unknown;
+        tool_call_id?: unknown;
+        name?: unknown;
+      };
       const text = typeof msg.content === 'string' ? msg.content : '';
-      if (!text) continue;
       if (msg.role === 'system') {
-        systemTexts.push(text);
+        if (text) systemTexts.push(text);
       } else if (msg.role === 'assistant') {
-        contents.push({ role: 'model', parts: [{ text }] });
+        const parts: Array<Record<string, unknown>> = [];
+        if (text) parts.push({ text });
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            if (!tc || typeof tc !== 'object') continue;
+            const call = tc as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+            const fnName = typeof call.function?.name === 'string' ? call.function.name : '';
+            if (!fnName) continue;
+            if (typeof call.id === 'string' && call.id) {
+              toolCallIdToName.set(call.id, fnName);
+            }
+            let argsObj: Record<string, unknown> = {};
+            if (typeof call.function?.arguments === 'string' && call.function.arguments.trim()) {
+              try {
+                const parsed = JSON.parse(call.function.arguments);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  argsObj = parsed as Record<string, unknown>;
+                }
+              } catch {
+                // Keep empty args on invalid JSON
+              }
+            }
+            parts.push({ functionCall: { name: fnName, args: argsObj } });
+          }
+        }
+        if (parts.length > 0) {
+          contents.push({ role: 'model', parts });
+        }
+      } else if (msg.role === 'tool') {
+        const callId = typeof msg.tool_call_id === 'string' ? msg.tool_call_id : '';
+        const fnName = (callId ? toolCallIdToName.get(callId) : undefined)
+          ?? (typeof msg.name === 'string' ? msg.name : '')
+          ?? 'tool';
+        let responseObj: Record<string, unknown> = { result: text };
+        if (text.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              responseObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Keep string wrapper
+          }
+        }
+        contents.push({
+          role: 'user',
+          parts: [{ functionResponse: { name: fnName, response: responseObj } }],
+        });
       } else if (msg.role === 'user') {
-        contents.push({ role: 'user', parts: [{ text }] });
+        if (text) {
+          contents.push({ role: 'user', parts: [{ text }] });
+        }
       }
     }
     if (contents.length === 0) {
@@ -601,6 +681,25 @@ export async function dispatchGoogleVault(
     const geminiPayload: Record<string, unknown> = { contents };
     if (systemTexts.length > 0) {
       geminiPayload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+    }
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      const declarations: Array<Record<string, unknown>> = [];
+      for (const tool of body.tools) {
+        if (!tool || typeof tool !== 'object') continue;
+        const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
+        if (!fn || typeof fn.name !== 'string' || !fn.name) continue;
+        const decl: Record<string, unknown> = {
+          name: fn.name,
+          description: typeof fn.description === 'string' ? fn.description : '',
+        };
+        if (fn.parameters && typeof fn.parameters === 'object') {
+          decl.parameters = sanitizeSchema(fn.parameters);
+        }
+        declarations.push(decl);
+      }
+      if (declarations.length > 0) {
+        geminiPayload.tools = [{ functionDeclarations: declarations }];
+      }
     }
 
     const geminiRes = await fetchImpl(
@@ -631,6 +730,57 @@ export async function dispatchGoogleVault(
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let buffer = '';
+    let nextToolIndex = 0;
+    const emitGeminiData = (raw: string, controller: TransformStreamDefaultController<Uint8Array>) => {
+      if (!raw || raw === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(raw) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                text?: string;
+                functionCall?: { name?: string; args?: unknown };
+              }>;
+            };
+          }>;
+        };
+        const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text === 'string' && part.text) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: part.text } }] })}\n\n`),
+            );
+          }
+          if (part.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+            const idx = nextToolIndex++;
+            const id = `call_${idx}_${part.functionCall.name}`;
+            const argsJson = JSON.stringify(part.functionCall.args ?? {});
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: idx,
+                            id,
+                            function: { name: part.functionCall.name, arguments: argsJson },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`,
+              ),
+            );
+          }
+        }
+      } catch {
+        // Ignore malformed partial SSE JSON
+      }
+    };
+
     const transform = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         buffer += decoder.decode(chunk, { stream: true });
@@ -639,46 +789,14 @@ export async function dispatchGoogleVault(
           const line = buffer.slice(0, nl).replace(/\r$/, '');
           buffer = buffer.slice(nl + 1);
           if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim();
-            if (raw && raw !== '[DONE]') {
-              try {
-                const parsed = JSON.parse(raw) as {
-                  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-                };
-                const parts = parsed.candidates?.[0]?.content?.parts ?? [];
-                const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-                if (text) {
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
-                  );
-                }
-              } catch {
-                // Ignore malformed partial SSE JSON
-              }
-            }
+            emitGeminiData(line.slice(5).trim(), controller);
           }
           nl = buffer.indexOf('\n');
         }
       },
       flush(controller) {
         if (buffer.trim().startsWith('data:')) {
-          const raw = buffer.trim().slice(5).trim();
-          if (raw && raw !== '[DONE]') {
-            try {
-              const parsed = JSON.parse(raw) as {
-                candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-              };
-              const parts = parsed.candidates?.[0]?.content?.parts ?? [];
-              const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-              if (text) {
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
-                );
-              }
-            } catch {
-              // Ignore trailing malformed JSON
-            }
-          }
+          emitGeminiData(buffer.trim().slice(5).trim(), controller);
         }
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       },

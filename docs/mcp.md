@@ -53,10 +53,12 @@ Open a file with `app_open_document`. It returns a `document_id` that goes into 
 
 | Group | Tools |
 |---|---|
-| App (all formats) | `app_get_version`, `app_list_documents`, `app_open_document`, `app_get_document_info`, `app_save_document`, `app_close_document`, `app_export_document` (PDF or PNG pages), `app_undo_document`, `app_redo_document`, `app_get_document_markdown` (PDF/Ichitaro/HWP/WPD/UOF/EPUB/ODF/Office to Markdown) |
+| App (all formats) | `app_get_version`, `app_list_documents`, `app_open_document`, `app_get_document_info`, `app_save_document`, `app_close_document`, `app_export_document` (PDF or PNG pages), `app_undo_document`, `app_redo_document`, `app_get_document_markdown` (PDF/Ichitaro/OASYS/HWP/WPD/UOF/EPUB/DICOM/ODF/Office to Markdown), `app_export_office_file` |
+| CAD, BIM and GIS | `app_get_document_markdown` and `app_get_document_structure` extract DXF, SXF (`.sfc` and `.p21`), JWW, IFC, CityGML, GSI FGD GML, GeoTIFF, GeoJSON, Shapefile/DBF, Shapefile ZIP, GTFS ZIP, KML/KMZ and GPX. SXF `.p21` extraction returns header information. |
 | Word (.docx) | Read: `docx_get_outline`, `docx_get_text` (Markdown or plain text), `docx_list_paragraphs`, `docx_get_paragraph`, `docx_list_tables`, `docx_find_text`. Edit: `docx_insert_text`, `docx_delete_text`, `docx_replace_text`, `docx_set_paragraph_text`, `docx_set_paragraph_format`, `docx_set_paragraph_alignment`, `docx_set_run_format`, `docx_insert_table` |
 | Excel (.xlsx) | Read: `xlsx_list_sheets`, `xlsx_get_used_range`, `xlsx_get_cells`, `xlsx_find_text`, `xlsx_find_machine_readability_issues`, `xlsx_get_formula_trace`, `xlsx_list_sheet_rules`, `xlsx_list_pivots`, `xlsx_list_query_reports`. Edit: `xlsx_set_cells` (`=` followed by formula text enters a formula), `xlsx_clear_cells`, `xlsx_set_format`, `xlsx_add_sheet`, `xlsx_delete_sheet`, `xlsx_rename_sheet`, `xlsx_calculate_workbook`, `xlsx_insert_linked_chart`, `xlsx_set_validation`, `xlsx_set_range_validation`, `xlsx_clear_validation`, `xlsx_insert_pivot_table`, `xlsx_refresh_pivot_table`, `xlsx_set_query_report_checks` |
 | SQLite (.sqlite, .sqlite3, .db), Access (.mdb, .accdb), OPC DB (.mdbx), dBase (.dbf), Fixed-Width (.dat, .txt), BSON (.bson), Tensors (.npy, .npz, .safetensors), ESE (.edb, .sdb), Outlook (.ost, .pst) & Legacy XML (.dxl, .xml) | Read: `app_list_sqlite_tables`, `app_get_sqlite_table_schema`, `app_get_sqlite_dataset_schema`, `app_get_sqlite_row_counts`, `app_get_sqlite_query_result`, `app_get_jet_schema`, `app_get_jet_migration_markdown`, `app_get_jet_vba`, `app_get_jet_vba_javascript`, `app_get_jet_form`, `app_export_jet_bundle`, `app_get_jet_sqlite_verification`, `app_get_dbf_schema`, `app_get_fixed_width_rows`, `app_get_bson_schema`, `app_get_tensor_info`, `app_get_ese_schema`, `app_list_pst_folders`, `app_get_legacy_xml_structure`. Edit/Export: `app_apply_sqlite_statements`, `app_export_jet_sqlite`, `app_export_jet_attachments`, `app_export_jet_html`, `app_export_jet_reports_html`, `app_export_database_xlsx`, `app_export_database_web_app`, `app_export_database_mdbx`, `app_apply_xlsx_to_sqlite`, `app_export_dbf_sqlite`, `app_export_fixed_width_sqlite`, `app_export_bson_sqlite`, `app_export_ese_sqlite`, `app_export_pst_sqlite`, `xlsx_insert_sqlite_query_table`, `xlsx_refresh_query_table`, `xlsx_refresh_query_reports` |
+| Building Confirmation (JSON, ICBA XML, XLSX, IFC) | Validate/Convert/Inspect: `app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_inspect_building_ifc`. XLSX Prefill Export: `app_prefill_building_xlsx` |
 
 When converting Access to SQLite, `app_export_jet_sqlite` reports the source SHA-256, exported and skipped rows per table, unselected tables, and linked-table metadata. Set `report_output` to a new `.json` path to save a report with value verification. You can also run `app_get_jet_sqlite_verification` separately. A `value_status` of `unverified` means that some checks could not complete, for example because there is no primary key, the comparison limit was reached, or some values are unsupported. Extract binary and attachment payloads separately.
 | PowerPoint (.pptx) | Read: `pptx_list_slides`, `pptx_get_slide`, `pptx_get_shape_text`, `pptx_get_notes`, `pptx_list_layouts`. Edit: `pptx_set_shape_text`, `pptx_replace_text`, `pptx_set_run_format`, `pptx_set_notes`, `pptx_add_slide`, `pptx_delete_slide`, `pptx_move_slide`, `pptx_set_frame`, `pptx_delete_shape` |
@@ -143,6 +145,42 @@ Compare the results with the master keys. For example, an unmatched integer `1` 
 On desktop, use **Data → Queries & Connections → Refresh SQL reports** to select reports, bind files, optionally compare numeric columns and review checks. Each report lists its saved checks, maximums and diagnostic availability before preview. Use **Show check SQL** to inspect the count and diagnostic queries. Applying uses exactly the results shown in the preview.
 
 The tools do not correspond one to one to the menu commands: they cover reading and the common edits, with the same tool names whatever the format. With `--read-only`, only the read tools are available.
+
+### PDF page operations & redaction (`pdf_*`)
+
+- `pdf_get_info`: Inspect page count, page dimensions (pt), rotation, encryption, revision count, and signature count.
+- `pdf_merge`: Merge multiple PDF files in order into a single PDF file.
+- `pdf_transform_pages`: Extract, reorder, delete omitted pages (purging unreferenced objects), and/or rotate pages in 90-degree steps.
+- `pdf_split`: Split a PDF file into multiple output PDF files by 1-based page groups.
+- `pdf_redact`: True PDF redaction—removes matching text operators (by `boxes` or text `queries`) and intersecting annotations from content streams, paints solid black boxes, and performs a full rewrite (`strip_metadata` enabled by default).
+
+### Pre-publication risk inspection & sanitization (`doc_*`)
+
+- `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
+- `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file.
+
+### Generic DOCX mail merge (`docx_*`)
+
+- `docx_list_merge_fields`: List all `{{field}}` placeholders in a `.docx` template (including split Word runs).
+- `docx_mail_merge`: Merge a `.docx` template with a UTF-8/Shift_JIS `.csv` or `.xlsx` roster into either a single combined `.docx` (separated by page breaks) or individual `.docx` files (`|wareki`, `|sama`, `|onchu` filters supported).
+
+### Batch file consolidation (`xlsx_consolidate_*`)
+
+- `xlsx_consolidate_tables`: Vertically stack matching table rows across multiple collected `.xlsx` or `.csv` files into a single `.xlsx` or `.csv` with a `_source_file` provenance column.
+- `xlsx_consolidate_forms`: Extract specified A1 cell coordinates (e.g. `C4`, `E10`) from multiple fixed-form `.xlsx` files into one summary table.
+
+### Email & Archive inspection/extraction (`archive_*`)
+
+- `archive_list_entries`: List entries/attachments inside `.zip` (with Shift_JIS/CP932 filename decoding), `.lzh`, `.7z`, `.eml`, `.msg`, `.mbox`, or `.dat` (`winmail.dat`) without extracting to disk, including email headers and body preview.
+- `archive_extract_entry`: Safely extract one or all entries/attachments into an allowed directory.
+
+### Two-document comparison (`doc_compare`)
+
+- `doc_compare`: Compare two files—cell-by-cell value & formula diff for `.xlsx`, or LCS line diff and side-by-side comparison Markdown (`shinkyu_markdown`) for `.docx`, `.pptx`, `.pdf`, `.jtd`, `.md`, `.csv`, and `.txt`.
+
+### Static VBA macro inspection (`vba_inspect`)
+
+- `vba_inspect`: Extract VBA modules/source from `.xlsm`, `.docm`, `.pptm`, or `vbaProject.bin`, flag Win32/Shell/network APIs, and suggest native `soraneDocs` / Google Workspace replacements.
 
 ## Connecting Claude Desktop
 

@@ -1040,7 +1040,8 @@ test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg fo
   const verifiedManifest = await verifySignedManifest(manifest);
   assert.equal(verifiedManifest.encryption_keys.length, 3);
 
-  // Sender skips unknown #enc-future and wraps for both X-Wing (prioritized) and P-256
+  // Sender skips unknown #enc-future and wraps only for X-Wing: wrapping to P-256 as well would let the
+  // classical key open the envelope (harvest-now-decrypt-later).
   const sealed = await sealDeliveryEnvelope({
     senderPrivateJwk: sender.privateJwk,
     senderPublicJwk: sender.publicJwk,
@@ -1050,27 +1051,50 @@ test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg fo
     payload: { markdown: 'post-quantum ready' },
   });
 
-  // Inspect COSE_Encrypt recipients order: X-Wing (-65537) should come first, then ECDH-ES (-29)
   const decoded = decodeCborAt(sealed.bytes, 0);
-  const recipients = decoded.value[3];
-  assert.equal(recipients.length, 2);
-  assert.equal(decodeCborAt(recipients[0][0], 0).value.get(1), -65537);
-  assert.equal(decodeCborAt(recipients[1][0], 0).value.get(1), -29);
+  const sealedRecipients = decoded.value[3];
+  assert.equal(sealedRecipients.length, 1);
+  assert.equal(decodeCborAt(sealedRecipients[0][0], 0).value.get(1), -65537);
 
-  // Both X-Wing and P-256 private keys can decrypt
   const openedXWing = await openDeliveryEnvelope(sealed.envelope, {
     recipientPrivateJwk: xwingKey.privateJwk,
     recipientDid: recipient.did,
   });
   assert.equal(openedXWing.payload.markdown, 'post-quantum ready');
+  await assert.rejects(
+    () => openDeliveryEnvelope(sealed.envelope, { recipientPrivateJwk: p256Key.privateJwk, recipientDid: recipient.did }),
+    /Unable to unwrap CEK/,
+  );
 
-  const openedP256 = await openDeliveryEnvelope(sealed.envelope, {
+  // A P-256-only manifest still works (QR / legacy path).
+  const p256OnlyManifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 3,
+    encryptionKeys: [{ id: p256Key.id, alg: p256Key.alg, publicKeyJwk: p256Key.publicJwk }],
+    relays: manifest.relays,
+  });
+  const p256Sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: p256OnlyManifest,
+    docId: 'doc-p256-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'classical only' },
+  });
+  const p256Recipients = decodeCborAt(p256Sealed.bytes, 0).value[3];
+
+  assert.equal(p256Recipients.length, 1);
+  assert.equal(decodeCborAt(p256Recipients[0][0], 0).value.get(1), -29);
+  const openedP256 = await openDeliveryEnvelope(p256Sealed.envelope, {
     recipientPrivateJwk: p256Key.privateJwk,
     recipientDid: recipient.did,
   });
-  assert.equal(openedP256.payload.markdown, 'post-quantum ready');
+  assert.equal(openedP256.payload.markdown, 'classical only');
+  const recipients = sealedRecipients;
 
-  // Receiver forward compatibility: prepend an unknown COSE_recipient alg (-99999)
+  // Receiver forward compatibility (and multi-recipient envelopes sealed before this change): open() walks every
+  // COSE_recipient and every candidate key. Prepend an unknown COSE_recipient alg (-99999).
   const unknownRecipProtected = encodeCbor(new Map([[1, -99999], [4, new TextEncoder().encode('#future')]]));
   const unknownRecipUnprotected = new Map([[-1, new Uint8Array([1, 2, 3])], [5, new Uint8Array(12)]]);
   const [encProtected, encUnprotected, ciphertext] = decoded.value;
@@ -1278,3 +1302,303 @@ test('container blob store: concurrent uploads of one id leave exactly one owner
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Crypto hardening: CBOR rejects trailing bytes, duplicate map keys, deep nesting, and did:jwk rejects KEM keys', async () => {
+  const {
+    base64UrlEncode,
+    concatBytes,
+    decodeCborExact,
+    encodeCbor,
+    generateRecipientKeyPair,
+    openSpotEnvelope,
+    sealSpotEnvelope,
+  } = await import('../../www/spot/cose-envelope.js');
+  const { publicJwkFromDidJwk, signCoseSign1, verifyCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipEnc = await generateEncryptionKeyPair('#enc-xwing', 'X-Wing');
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  // 1. Trailing bytes on sdd1: COSE_Encrypt must be rejected
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'doc-cbor-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'strict cbor' },
+  });
+  const sddWithTrailing = `sdd1:${base64UrlEncode(concatBytes(sealed.bytes, new Uint8Array([0x00])))}`;
+  await assert.rejects(
+    () => openDeliveryEnvelope(sddWithTrailing, {
+      recipientPrivateJwk: recipEnc.privateJwk,
+      recipientDid: recipient.did,
+    }),
+    /Trailing bytes/,
+  );
+
+  // 2. Trailing bytes on COSE_Sign1 must be rejected
+  const sigBytes = await signCoseSign1(new TextEncoder().encode('hello'), sender.privateJwk);
+  await assert.rejects(
+    () => verifyCoseSign1(concatBytes(sigBytes, new Uint8Array([0x42])), sender.publicJwk),
+    /Trailing bytes/,
+  );
+
+  // 3. Trailing bytes on spot1: COSE_Encrypt0 must be rejected
+  const spotKey = await generateRecipientKeyPair('#spot-1');
+  const spotCtx = { tenantId: 't1', formId: 'f1', version: '1' };
+  const spotSealed = await sealSpotEnvelope(spotKey.publicJwk, spotCtx, { ok: true });
+  const spotWithTrailing = `spot1:${base64UrlEncode(concatBytes(spotSealed.bytes, new Uint8Array([0xff])))}`;
+  await assert.rejects(
+    () => openSpotEnvelope(spotWithTrailing, spotKey.privateJwk, spotCtx),
+    /Trailing bytes/,
+  );
+
+  // 4. Duplicate CBOR map key must be rejected (map of 2 pairs with same integer key 1)
+  const dupMap = new Uint8Array([0xa2, 0x01, 0x02, 0x01, 0x03]);
+  assert.throws(() => decodeCborExact(dupMap), /Duplicate CBOR map key/);
+
+  // 5. Excessive CBOR nesting depth (> 32) must be rejected
+  const deepBytes = new Uint8Array(40);
+  deepBytes.fill(0x81, 0, 39); // 39 nested 1-element arrays
+  deepBytes[39] = 0x00;
+  assert.throws(() => decodeCborExact(deepBytes), /maximum depth/);
+
+  // 6. did:jwk must reject X-Wing encryption keys
+  assert.throws(() => didJwkFromPublicJwk(recipEnc.publicJwk), /Unsupported signing JWK/);
+  const xwingDid = `did:jwk:${base64UrlEncode(new TextEncoder().encode(JSON.stringify(recipEnc.publicJwk)))}`;
+  assert.throws(() => publicJwkFromDidJwk(xwingDid), /Unsupported signing JWK/);
+  void encodeCbor;
+});
+
+test('Crypto hardening: verifyKeyChallenge enforces header size caps and does not burn nonce on bad signature', async () => {
+  const { base64UrlEncode } = await import('../../www/spot/cose-envelope.js');
+  const { signCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+  const { createMemoryDeliveryRelayStore } = await import('../../worker/delivery-relay.js');
+
+  const user = await generateSigningKeyPair();
+  const attacker = await generateSigningKeyPair();
+  const bucket = await keyHashFromDid(user.did);
+  const store = createMemoryDeliveryRelayStore();
+
+  // Issue challenge nonce
+  const chRes = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/challenge?recipient_bucket=${bucket}`),
+    store,
+    { nowMs: () => 1_700_000_000_000 },
+  );
+  assert.equal(chRes.status, 200);
+  const { nonce } = await chRes.json();
+
+  // 1. Oversized x-delivery-sig header (> 32768 chars) is rejected before decoding
+  const oversizedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': 'A'.repeat(32769),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_001_000 },
+  );
+  assert.equal(oversizedRes.status, 401);
+  assert.equal((await oversizedRes.json()).error, 'invalid_challenge_signature');
+
+  // 2. Forged signature using user's DID + valid nonce fails AND does not consume the nonce
+  const forgedSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), attacker.privateJwk);
+  const forgedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(forgedSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_002_000 },
+  );
+  assert.equal(forgedRes.status, 401);
+  assert.equal((await forgedRes.json()).error, 'invalid_challenge_signature');
+
+  // 3. Legitimate user can still authenticate with the unconsumed nonce
+  const validSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), user.privateJwk);
+  const okRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_003_000 },
+  );
+  assert.equal(okRes.status, 200);
+
+  // 4. Replay of the same nonce after valid consumption is rejected
+  const replayRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_004_000 },
+  );
+  assert.equal(replayRes.status, 401);
+  assert.equal((await replayRes.json()).error, 'invalid_or_expired_nonce');
+});
+
+test('Post-delivery cleanup: receiveToVault + inbox/ack delete authorized blobs, reject third-party blob delete, and prune expired items', async () => {
+  const { createMemoryDeliveryRelayStore, DEFAULT_DELIVERY_TTL_MS } = await import('../../worker/delivery-relay.js');
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipientEnc = await generateEncryptionKeyPair('#enc-1', 'X-Wing');
+  const bystander = await generateSigningKeyPair();
+  const bystanderEnc = await generateEncryptionKeyPair('#enc-b', 'X-Wing');
+
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  let nowMs = Date.now();
+  const fetchImpl = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, { blobStore, nowMs: () => nowMs });
+
+  const recipientManifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipientEnc.id, alg: recipientEnc.alg, publicKeyJwk: recipientEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+    now: Math.floor(nowMs / 1000),
+  });
+  const bystanderManifest = await createSignedManifest({
+    rootPrivateJwk: bystander.privateJwk,
+    rootPublicJwk: bystander.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: bystanderEnc.id, alg: bystanderEnc.alg, publicKeyJwk: bystanderEnc.publicJwk }],
+    relays: recipientManifest.relays,
+    now: Math.floor(nowMs / 1000),
+  });
+
+  // Register recipient & bystander manifests on relay
+  for (const m of [recipientManifest, bystanderManifest]) {
+    const kh = await keyHashFromDid(m.subject_did);
+    const putRes = await fetchImpl(`https://relay.example/api/delivery/v1/manifests/${kh}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(m),
+    });
+    assert.equal(putRes.status, 200);
+  }
+
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl,
+  });
+
+  // 1. Send document with attachment via bridge (authorizes recipientBucket on blob upload)
+  const md = `---\nrecipient_did: "${recipient.did}"\n---\n添付付き文書です。`;
+  const sent = await bridge.sendVaultDocument({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientDidOrSubject: recipient.did,
+    docId: 'cleanup-doc-1',
+    markdownText: md,
+    attachment: {
+      filename: 'secret.bin',
+      mimeType: 'application/octet-stream',
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+    },
+  });
+  assert.ok(sent.blobRef?.blob_id);
+  const blobId = sent.blobRef.blob_id;
+
+  // 2. Bystander tries to delete recipient's blob via DELETE or via their own inbox/ack -> must NOT delete
+  const bystanderBucket = await keyHashFromDid(bystander.did);
+  const bystanderHeaders = await buildChallengeHeaders(bystander.privateJwk, bystander.publicJwk, 'https://relay.example/api/delivery/v1', fetchImpl);
+  const delByBystander = await fetchImpl(`https://relay.example/api/delivery/v1/blobs/${blobId}`, {
+    method: 'DELETE',
+    headers: bystanderHeaders,
+  });
+  assert.equal(delByBystander.status, 403);
+
+  // Even if bystander has a valid envelope in their own inbox and passes recipient's blob_id in inbox/ack, it must not delete
+  const bystanderSealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: bystanderManifest,
+    docId: 'bystander-doc',
+    contentType: 'text/markdown',
+    payload: { markdown: 'hi' },
+    now: Math.floor(nowMs / 1000),
+  });
+  await fetchImpl('https://relay.example/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      recipient_bucket: bystanderBucket,
+      items: [{ envelope_id: bystanderSealed.envelopeId, envelope: bystanderSealed.envelope }],
+    }),
+  });
+  const bystanderAckHeaders = await buildChallengeHeaders(bystander.privateJwk, bystander.publicJwk, 'https://relay.example/api/delivery/v1', fetchImpl);
+  const bystanderAckRes = await fetchImpl('https://relay.example/api/delivery/v1/inbox/ack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...bystanderAckHeaders },
+    body: JSON.stringify({ envelope_ids: [bystanderSealed.envelopeId], blob_ids: [blobId] }),
+  });
+  assert.equal(bystanderAckRes.status, 200);
+  const bystanderAckJson = await bystanderAckRes.json();
+  assert.equal(bystanderAckJson.removed, 1);
+  assert.equal(bystanderAckJson.blobs_deleted, 0);
+  assert.ok(await blobStore.get(blobId));
+
+  // 3. Recipient receives via bridge -> automatically acks envelope AND deletes encrypted blob
+  const recv = await bridge.receiveToVault({
+    relays: recipientManifest.relays,
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    encPrivateJwk: recipientEnc.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(recv.received.length, 1);
+  assert.deepEqual(Array.from(recv.received[0].attachment.bytes), [1, 2, 3, 4, 5]);
+  assert.equal(recv.acked.removed, 1);
+  assert.equal(recv.acked.blobsDeleted, 1);
+  assert.equal(await blobStore.get(blobId), null);
+
+  // 4. TTL pruning: unacked envelope and blob older than DEFAULT_DELIVERY_TTL_MS are pruned
+  const recipientBucket = await keyHashFromDid(recipient.did);
+  const staleSealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest,
+    docId: 'stale-doc',
+    contentType: 'text/markdown',
+    payload: { markdown: 'stale' },
+    now: Math.floor(nowMs / 1000),
+  });
+  await fetchImpl('https://relay.example/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      recipient_bucket: recipientBucket,
+      items: [{ envelope_id: staleSealed.envelopeId, envelope: staleSealed.envelope }],
+    }),
+  });
+  nowMs += DEFAULT_DELIVERY_TTL_MS + 1000;
+  const inboxAfterTtl = await collectInboxFromRelays(recipientManifest.relays, recipient.privateJwk, recipient.publicJwk, { fetchImpl });
+  assert.equal(inboxAfterTtl.items.length, 0);
+});
+
+
+

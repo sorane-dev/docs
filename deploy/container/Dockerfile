@@ -6,7 +6,7 @@ COPY www/spot ./www/spot
 COPY worker ./worker
 RUN npx tsc --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --strict --skipLibCheck \
     www/spot/delivery-verify.ts www/spot/alias-normalization.ts www/spot/git-mirror.ts \
-    worker/git-provider.ts worker/oidc-provider.ts worker/vc-direct-post.ts worker/vc-verifier.ts worker/request-body.ts worker/delivery-relay.ts
+    worker/git-provider.ts worker/oidc-provider.ts worker/vc-direct-post.ts worker/vc-verifier.ts worker/request-body.ts worker/delivery-threads.ts worker/delivery-relay.ts
 
 FROM node:22-alpine
 WORKDIR /app

@@ -1034,6 +1034,121 @@ pub fn vc_public_keys_json(which: &str) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SearchVaultArgs {
+    pub query: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OpenDocumentArgs {
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateNoteArgs {
+    pub title: String,
+    #[serde(default)]
+    pub content: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartElectronicFilingArgs {
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+pub fn is_launcher_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_vault_and_samples"
+            | "search_vault"
+            | "open_document"
+            | "create_note"
+            | "start_electronic_filing"
+    )
+}
+
+pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
+    vec![
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "list_vault_and_samples",
+                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in sample documents.",
+                parameters: json!({
+                    "type": "object",
+                    "properties": {}
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "search_vault",
+                description: "Search the user's Vault filenames and hydrated text content for a keyword.",
+                parameters: json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "Keyword or phrase to search for." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum number of hits to return." }
+                    }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "open_document",
+                description: "Open a document from the user's Vault or a built-in sample in the editor.",
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Relative path or filename in the Vault." },
+                        "url": { "type": "string", "description": "Same-origin URL from list_vault_and_samples (e.g. /samples/... or /api/google/drive/file?...)." },
+                        "name": { "type": "string", "description": "Display filename when opening by URL." }
+                    }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "create_note",
+                description: "Create a new Markdown note in the Vault with an auto-generated filename and open it in the editor without prompting the user for a path.",
+                parameters: json!({
+                    "type": "object",
+                    "required": ["title"],
+                    "properties": {
+                        "title": { "type": "string", "description": "Document title (used to generate the filename and heading)." },
+                        "content": { "type": "string", "description": "Optional Markdown body content." }
+                    }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "start_electronic_filing",
+                description: "Launch the electronic filing / form-assist / document delivery workflow.",
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Optional procedure, form, or recipient description." }
+                    }
+                }),
+            },
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1049,6 +1164,16 @@ A --> C
         assert!(replace_unique_source("aaaa", "aaa", "x").is_err());
         assert!(replace_unique_source("本文", "", "x").is_err());
         assert!(replace_unique_source("本文", "なし", "x").is_err());
+    }
+
+    #[test]
+    fn launcher_tools_cover_vault_open_create_and_filing() {
+        let defs = launcher_tool_definitions();
+        assert_eq!(defs.len(), 5);
+        for def in &defs {
+            assert!(is_launcher_tool(def.function.name));
+        }
+        assert!(!is_launcher_tool("unknown_tool"));
     }
 
     #[cfg(not(target_family = "wasm"))]

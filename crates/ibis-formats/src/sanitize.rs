@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Pre-publication / pre-submission risk inspection and sanitization for OOXML
+//! documents (`.xlsx`, `.docx`, `.pptx`): metadata, hidden sheets/rows/cols,
+//! comments, tracked changes, speaker notes, and PII pattern detection.
+
+use ibis_ooxml::package::{Package, SaveOptions};
+use ibis_ooxml::xml::{Document, NodeId};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MetadataRisk {
+    pub creator: Option<String>,
+    pub last_modified_by: Option<String>,
+    pub company: Option<String>,
+    pub manager: Option<String>,
+    pub has_custom_props: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PiiFinding {
+    /// `"email"`, `"phone_jp"`, or `"mynumber_candidate"`.
+    pub kind: String,
+    /// Part name (e.g. `xl/sharedStrings.xml`, `word/document.xml`).
+    pub location: String,
+    /// Masked preview so logs/reports do not leak raw PII.
+    pub masked_preview: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RiskReport {
+    pub format: String,
+    pub metadata: MetadataRisk,
+    pub hidden_sheets: Vec<String>,
+    pub hidden_rows_count: usize,
+    pub hidden_cols_count: usize,
+    pub comments_count: usize,
+    pub tracked_changes_count: usize,
+    pub speaker_notes_count: usize,
+    pub pii_findings: Vec<PiiFinding>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SanitizeOptions {
+    pub strip_metadata: bool,
+    pub remove_comments: bool,
+    pub remove_hidden_sheets: bool,
+    pub remove_hidden_rows_cols: bool,
+    pub accept_tracked_changes: bool,
+    pub remove_speaker_notes: bool,
+}
+
+impl Default for SanitizeOptions {
+    fn default() -> Self {
+        Self {
+            strip_metadata: true,
+            remove_comments: true,
+            remove_hidden_sheets: true,
+            remove_hidden_rows_cols: false,
+            accept_tracked_changes: true,
+            remove_speaker_notes: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SanitizeResult {
+    pub cleared_metadata_fields: usize,
+    pub removed_comment_parts: usize,
+    pub removed_hidden_sheets: usize,
+    pub removed_hidden_rows: usize,
+    pub removed_hidden_cols: usize,
+    pub accepted_tracked_changes: usize,
+    pub removed_speaker_notes: usize,
+}
+
+fn detect_format(pkg: &Package) -> &'static str {
+    if pkg.contains("xl/workbook.xml") {
+        "xlsx"
+    } else if pkg.contains("word/document.xml") {
+        "docx"
+    } else if pkg.contains("ppt/presentation.xml") {
+        "pptx"
+    } else {
+        "ooxml"
+    }
+}
+
+fn first_child_text(doc: &Document, parent: NodeId, local_name: &str) -> Option<String> {
+    let node = doc.children_named(parent, local_name).next()?;
+    let txt = doc.text(node);
+    let trimmed = txt.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn clear_child_text(doc: &mut Document, parent: NodeId, local_name: &str) -> bool {
+    let nodes: Vec<NodeId> = doc.children_named(parent, local_name).collect();
+    let mut changed = false;
+    for n in nodes {
+        if !doc.text(n).trim().is_empty() {
+            doc.detach(n);
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Inspect an OOXML package (`.xlsx`, `.docx`, `.pptx`) for pre-publication risks.
+pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
+    let pkg = Package::open(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let format = detect_format(&pkg).to_string();
+    let mut report = RiskReport {
+        format,
+        ..Default::default()
+    };
+
+    // 1. Metadata
+    if pkg.contains("docProps/core.xml")
+        && let Ok(doc) = pkg.xml("docProps/core.xml")
+        && let Some(root) = doc.root_element()
+    {
+        report.metadata.creator = first_child_text(&doc, root, "creator");
+        report.metadata.last_modified_by = first_child_text(&doc, root, "lastModifiedBy");
+    }
+    if pkg.contains("docProps/app.xml")
+        && let Ok(doc) = pkg.xml("docProps/app.xml")
+        && let Some(root) = doc.root_element()
+    {
+        report.metadata.company = first_child_text(&doc, root, "Company");
+        report.metadata.manager = first_child_text(&doc, root, "Manager");
+    }
+    report.metadata.has_custom_props = pkg.contains("docProps/custom.xml");
+
+    let part_names: Vec<String> = pkg.names().map(str::to_string).collect();
+
+    // 2. Hidden sheets & rows/cols (XLSX)
+    if pkg.contains("xl/workbook.xml")
+        && let Ok(wb) = pkg.xml("xl/workbook.xml")
+        && let Some(root) = wb.root_element()
+        && let Some(sheets_el) = wb.children_named(root, "sheets").next()
+    {
+        for s in wb.children_named(sheets_el, "sheet") {
+            let state = wb.attr(s, "state").unwrap_or("visible");
+            if state == "hidden" || state == "veryHidden" {
+                let name = wb.attr(s, "name").unwrap_or("(unnamed)").to_string();
+                report.hidden_sheets.push(name);
+            }
+        }
+    }
+
+    for name in &part_names {
+        if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml")
+            && let Ok(ws) = pkg.xml(name)
+        {
+            for id in ws.descendants(Document::ROOT) {
+                match ws.local_name(id) {
+                    "row" if ws.attr(id, "hidden") == Some("1") || ws.attr(id, "hidden") == Some("true") => {
+                        report.hidden_rows_count += 1;
+                    }
+                    "col" if ws.attr(id, "hidden") == Some("1") || ws.attr(id, "hidden") == Some("true") => {
+                        report.hidden_cols_count += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // 3. Comments
+        if is_comment_part(name) {
+            if let Ok(cdoc) = pkg.xml(name) {
+                let count = cdoc
+                    .descendants(Document::ROOT)
+                    .into_iter()
+                    .filter(|&id| matches!(cdoc.local_name(id), "comment" | "threadedComment" | "cm"))
+                    .count();
+                report.comments_count += count.max(1);
+            } else {
+                report.comments_count += 1;
+            }
+        }
+
+        // 4. Tracked changes (DOCX)
+        if name.starts_with("word/") && name.ends_with(".xml") && !name.contains("_rels")
+            && let Ok(wdoc) = pkg.xml(name)
+        {
+            report.tracked_changes_count += wdoc
+                .descendants(Document::ROOT)
+                .into_iter()
+                .filter(|&id| matches!(wdoc.local_name(id), "ins" | "del" | "moveFrom" | "moveTo"))
+                .count();
+        }
+
+        // 5. Speaker notes (PPTX)
+        if name.starts_with("ppt/notesSlides/notesSlide") && name.ends_with(".xml")
+            && let Ok(ndoc) = pkg.xml(name)
+        {
+            let txt = collect_all_text(&ndoc);
+            if !txt.trim().is_empty() {
+                report.speaker_notes_count += 1;
+            }
+        }
+
+        // 6. PII scan on text-bearing XML parts
+        if is_text_scan_part(name)
+            && let Ok(doc) = pkg.xml(name)
+        {
+            let text = collect_all_text(&doc);
+            scan_pii_in_text(&text, name, &mut report.pii_findings);
+        }
+    }
+
+    Ok(report)
+}
+
+/// Sanitize an OOXML package (`.xlsx`, `.docx`, `.pptx`) according to `opts`.
+pub fn sanitize_ooxml(bytes: &[u8], opts: SanitizeOptions) -> Result<(Vec<u8>, SanitizeResult), String> {
+    let mut pkg = Package::open(bytes.to_vec()).map_err(|e| e.to_string())?;
+    let mut res = SanitizeResult::default();
+
+    // 1. Metadata
+    if opts.strip_metadata {
+        if pkg.contains("docProps/core.xml") {
+            let doc = pkg.xml_mut("docProps/core.xml").map_err(|e| e.to_string())?;
+            if let Some(root) = doc.root_element() {
+                for field in ["creator", "lastModifiedBy", "keywords", "description", "subject"] {
+                    if clear_child_text(doc, root, field) {
+                        res.cleared_metadata_fields += 1;
+                    }
+                }
+            }
+        }
+        if pkg.contains("docProps/app.xml") {
+            let doc = pkg.xml_mut("docProps/app.xml").map_err(|e| e.to_string())?;
+            if let Some(root) = doc.root_element() {
+                for field in ["Company", "Manager", "Template"] {
+                    if clear_child_text(doc, root, field) {
+                        res.cleared_metadata_fields += 1;
+                    }
+                }
+            }
+        }
+        if pkg.contains("docProps/custom.xml") {
+            pkg.remove("docProps/custom.xml");
+            let _ = pkg.remove_override("docProps/custom.xml");
+            res.cleared_metadata_fields += 1;
+        }
+    }
+
+    let part_names: Vec<String> = pkg.names().map(str::to_string).collect();
+
+    // 2. Comments
+    if opts.remove_comments {
+        for name in &part_names {
+            if is_comment_part(name) || name == "ppt/authors.xml" {
+                pkg.remove(name);
+                let _ = pkg.remove_override(name);
+                res.removed_comment_parts += 1;
+            }
+        }
+        // Clean dangling comment relationships in all .rels parts
+        let rels_parts: Vec<String> = pkg
+            .names()
+            .filter(|n| n.ends_with(".rels"))
+            .map(str::to_string)
+            .collect();
+        for rpart in rels_parts {
+            if let Ok(doc) = pkg.xml_mut(&rpart)
+                && let Some(root) = doc.root_element()
+            {
+                let to_remove: Vec<NodeId> = doc
+                    .children_named(root, "Relationship")
+                    .filter(|&r| {
+                        doc.attr(r, "Type").is_some_and(|t| {
+                            t.ends_with("/comments")
+                                || t.ends_with("/threadedComment")
+                                || t.ends_with("/commentAuthors")
+                                || t.ends_with("/vmlDrawing")
+                        })
+                    })
+                    .collect();
+                for r in to_remove {
+                    doc.detach(r);
+                }
+            }
+        }
+    }
+
+    // 3. Hidden sheets (XLSX)
+    if opts.remove_hidden_sheets && pkg.contains("xl/workbook.xml") {
+        let mut hidden_rids = Vec::new();
+        {
+            let wb = pkg.xml_mut("xl/workbook.xml").map_err(|e| e.to_string())?;
+            let sheets_el = wb
+                .root_element()
+                .and_then(|root| wb.children_named(root, "sheets").next());
+            if let Some(sheets_el) = sheets_el {
+                let hidden_nodes: Vec<NodeId> = wb
+                    .children_named(sheets_el, "sheet")
+                    .filter(|&s| matches!(wb.attr(s, "state"), Some("hidden" | "veryHidden")))
+                    .collect();
+                for s in hidden_nodes {
+                    if let Some(rid) = wb.attr(s, "id") {
+                        hidden_rids.push(rid.to_string());
+                    }
+                    wb.detach(s);
+                    res.removed_hidden_sheets += 1;
+                }
+            }
+        }
+        if !hidden_rids.is_empty() {
+            if let Ok(rels) = pkg.relationships("xl/workbook.xml") {
+                for r in rels {
+                    if hidden_rids.contains(&r.id) {
+                        if let Some(target) = r.target_part("xl/workbook.xml") {
+                            pkg.remove(&target);
+                            let _ = pkg.remove_override(&target);
+                        }
+                        let _ = pkg.remove_relationship("xl/workbook.xml", &r.id);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Hidden rows/cols (XLSX)
+    if opts.remove_hidden_rows_cols {
+        for name in &part_names {
+            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") && pkg.contains(name)
+                && let Ok(ws) = pkg.xml_mut(name)
+            {
+                let hidden_rows: Vec<NodeId> = ws
+                    .descendants(Document::ROOT)
+                    .into_iter()
+                    .filter(|&id| {
+                        ws.local_name(id) == "row"
+                            && matches!(ws.attr(id, "hidden"), Some("1" | "true"))
+                    })
+                    .collect();
+                for r in hidden_rows {
+                    ws.detach(r);
+                    res.removed_hidden_rows += 1;
+                }
+                let hidden_cols: Vec<NodeId> = ws
+                    .descendants(Document::ROOT)
+                    .into_iter()
+                    .filter(|&id| {
+                        ws.local_name(id) == "col"
+                            && matches!(ws.attr(id, "hidden"), Some("1" | "true"))
+                    })
+                    .collect();
+                for c in hidden_cols {
+                    ws.detach(c);
+                    res.removed_hidden_cols += 1;
+                }
+            }
+        }
+    }
+
+    // 5. Accept tracked changes (DOCX): unwrap <w:ins>, delete <w:del>
+    if opts.accept_tracked_changes {
+        for name in &part_names {
+            if name.starts_with("word/") && name.ends_with(".xml") && !name.contains("_rels") && pkg.contains(name)
+                && let Ok(wdoc) = pkg.xml_mut(name)
+            {
+                let dels: Vec<NodeId> = wdoc
+                    .descendants(Document::ROOT)
+                    .into_iter()
+                    .filter(|&id| matches!(wdoc.local_name(id), "del" | "moveFrom"))
+                    .collect();
+                for d in dels {
+                    wdoc.detach(d);
+                    res.accepted_tracked_changes += 1;
+                }
+                // For <w:ins> and <w:moveTo>, move children before node then detach wrapper
+                loop {
+                    let next_ins = wdoc
+                        .descendants(Document::ROOT)
+                        .into_iter()
+                        .find(|&id| matches!(wdoc.local_name(id), "ins" | "moveTo"));
+                    let Some(ins_id) = next_ins else {
+                        break;
+                    };
+                    let children: Vec<NodeId> = wdoc.children(ins_id).to_vec();
+                    for ch in children {
+                        wdoc.insert_before(ins_id, ch);
+                    }
+                    wdoc.detach(ins_id);
+                    res.accepted_tracked_changes += 1;
+                }
+            }
+        }
+    }
+
+    // 6. Remove speaker notes (PPTX)
+    if opts.remove_speaker_notes {
+        for name in &part_names {
+            if name.starts_with("ppt/notesSlides/notesSlide") && name.ends_with(".xml") && pkg.contains(name) {
+                pkg.remove(name);
+                let _ = pkg.remove_override(name);
+                res.removed_speaker_notes += 1;
+            }
+        }
+    }
+
+    let out = pkg.save(SaveOptions::default()).map_err(|e| e.to_string())?;
+    Ok((out, res))
+}
+
+fn is_comment_part(name: &str) -> bool {
+    (name.starts_with("xl/comments") && name.ends_with(".xml"))
+        || (name.starts_with("xl/threadedComments/") && name.ends_with(".xml"))
+        || (name.starts_with("word/comments") && name.ends_with(".xml"))
+        || (name.starts_with("ppt/comments/") && name.ends_with(".xml"))
+}
+
+fn is_text_scan_part(name: &str) -> bool {
+    name == "xl/sharedStrings.xml"
+        || (name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml"))
+        || name == "word/document.xml"
+        || (name.starts_with("ppt/slides/slide") && name.ends_with(".xml"))
+}
+
+fn collect_all_text(doc: &Document) -> String {
+    doc.root_element()
+        .map(|r| doc.text(r))
+        .unwrap_or_default()
+}
+
+/// Official Japanese My Number (12-digit Individual Number) check-digit validator.
+pub fn is_valid_mynumber_12(digits: &str) -> bool {
+    let bytes = digits.as_bytes();
+    if bytes.len() != 12 || !bytes.iter().all(u8::is_ascii_digit) {
+        return false;
+    }
+    // Reject trivial repeated digits like 000000000000
+    if bytes.iter().all(|&b| b == bytes[0]) {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for n in 1..=11usize {
+        let p = (bytes[11 - n] - b'0') as u32;
+        let q = if n <= 6 { (n + 1) as u32 } else { (n - 5) as u32 };
+        sum += p * q;
+    }
+    let rem = sum % 11;
+    let check = if rem <= 1 { 0 } else { 11 - rem };
+    (bytes[11] - b'0') as u32 == check
+}
+
+fn scan_pii_in_text(text: &str, location: &str, out: &mut Vec<PiiFinding>) {
+    // Cap per part to avoid huge reports
+    let mut count = 0usize;
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '、' | '。' | '(' | ')' | '（' | '）' | '<' | '>')) {
+        if count >= 20 {
+            break;
+        }
+        let t = token.trim_matches(|c: char| matches!(c, '"' | '\'' | '.' | ':'));
+        if t.is_empty() {
+            continue;
+        }
+        // Email
+        if let Some((local, domain)) = t.split_once('@')
+            && !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+            && t.bytes().all(|b| b.is_ascii_graphic())
+        {
+            let prefix: String = local.chars().take(2).collect();
+            out.push(PiiFinding {
+                kind: "email".to_string(),
+                location: location.to_string(),
+                masked_preview: format!("{prefix}***@{domain}"),
+            });
+            count += 1;
+            continue;
+        }
+        // Digits-only extraction for phone / My Number
+        let digits: String = t.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() == 12 && is_valid_mynumber_12(&digits) {
+            out.push(PiiFinding {
+                kind: "mynumber_candidate".to_string(),
+                location: location.to_string(),
+                masked_preview: format!("{}-****-{}", &digits[..4], &digits[8..]),
+            });
+            count += 1;
+            continue;
+        }
+        if t.starts_with('0')
+            && t.contains('-')
+            && (10..=11).contains(&digits.len())
+            && t.chars().all(|c| c.is_ascii_digit() || c == '-')
+        {
+            out.push(PiiFinding {
+                kind: "phone_jp".to_string(),
+                location: location.to_string(),
+                masked_preview: format!("{}-****-{}", &digits[..3], &digits[digits.len() - 4..]),
+            });
+            count += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ibis_ooxml::zip::{EntryMeta, Writer};
+
+    fn make_test_xlsx() -> Vec<u8> {
+        let mut w = Writer::new();
+        w.add(
+            "[Content_Types].xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/comments1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>
+  <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
+</Types>"#,
+        ).unwrap();
+        w.add(
+            "_rels/.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add(
+            "docProps/core.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:creator>Taro Yamada</dc:creator>
+  <cp:lastModifiedBy>Hanako Sato</cp:lastModifiedBy>
+</cp:coreProperties>"#,
+        ).unwrap();
+        w.add(
+            "xl/workbook.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Public" sheetId="1" r:id="rId1"/>
+    <sheet name="HiddenRoster" sheetId="2" state="hidden" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+        ).unwrap();
+        w.add(
+            "xl/_rels/workbook.xml.rels",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#,
+        ).unwrap();
+        w.add(
+            "xl/worksheets/sheet1.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="inlineStr"><is><t>Contact: clerk@city.example.jp 03-1234-5678</t></is></c></row>
+    <row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>SecretRow</t></is></c></row>
+  </sheetData>
+</worksheet>"#,
+        ).unwrap();
+        w.add(
+            "xl/worksheets/sheet2.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#,
+        ).unwrap();
+        w.add(
+            "xl/comments1.xml",
+            EntryMeta::new(),
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><commentList><comment ref="A1"><text><t>Internal note</t></text></comment></commentList></comments>"#,
+        ).unwrap();
+        w.finish().unwrap()
+    }
+
+    #[test]
+    fn mynumber_check_digit_validation() {
+        // Compute a valid 12-digit My Number from 11 digits: 12345678901
+        // n=1..11 from right: p = [1,0,9,8,7,6,5,4,3,2,1], q = [2,3,4,5,6,7,2,3,4,5,6]
+        // sum = 1*2 + 0*3 + 9*4 + 8*5 + 7*6 + 6*7 + 5*2 + 4*3 + 3*4 + 2*5 + 1*6
+        //     = 2 + 0 + 36 + 40 + 42 + 42 + 10 + 12 + 12 + 10 + 6 = 212
+        // 212 % 11 = 3 -> check = 11 - 3 = 8
+        assert!(is_valid_mynumber_12("123456789018"));
+        assert!(!is_valid_mynumber_12("123456789019"));
+        assert!(!is_valid_mynumber_12("000000000000"));
+    }
+
+    #[test]
+    fn inspect_and_sanitize_xlsx() {
+        let raw = make_test_xlsx();
+        let report = inspect_ooxml_risks(&raw).unwrap();
+        assert_eq!(report.format, "xlsx");
+        assert_eq!(report.metadata.creator.as_deref(), Some("Taro Yamada"));
+        assert_eq!(report.hidden_sheets, vec!["HiddenRoster"]);
+        assert_eq!(report.hidden_rows_count, 1);
+        assert_eq!(report.comments_count, 1);
+        assert!(report.pii_findings.iter().any(|p| p.kind == "email"));
+        assert!(report.pii_findings.iter().any(|p| p.kind == "phone_jp"));
+
+        let (sanitized, res) = sanitize_ooxml(
+            &raw,
+            SanitizeOptions {
+                strip_metadata: true,
+                remove_comments: true,
+                remove_hidden_sheets: true,
+                remove_hidden_rows_cols: true,
+                accept_tracked_changes: true,
+                remove_speaker_notes: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(res.cleared_metadata_fields, 2);
+        assert_eq!(res.removed_comment_parts, 1);
+        assert_eq!(res.removed_hidden_sheets, 1);
+        assert_eq!(res.removed_hidden_rows, 1);
+
+        let after = inspect_ooxml_risks(&sanitized).unwrap();
+        assert!(after.metadata.creator.is_none());
+        assert!(after.hidden_sheets.is_empty());
+        assert_eq!(after.hidden_rows_count, 0);
+        assert_eq!(after.comments_count, 0);
+    }
+}

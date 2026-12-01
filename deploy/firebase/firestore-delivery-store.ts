@@ -10,6 +10,13 @@ import type {
   DeliveryRelayStore,
   DeliveryStoredEnvelope,
 } from '../../worker/delivery-relay.js';
+import type {
+  DeliveryThreadMessage,
+  DeliveryThreadMessageKind,
+  DeliveryThreadRecord,
+  DeliveryThreadStatus,
+  DeliveryThreadStore,
+} from '../../worker/delivery-threads.js';
 import type { EndpointManifest } from '../../www/spot/delivery-verify.js';
 
 export interface FirestoreDocSnapshotLike {
@@ -28,14 +35,14 @@ export interface FirestoreQuerySnapshotLike {
 }
 
 export interface FirestoreQueryLike {
-  where(field: string, op: '>=' | '==', value: unknown): FirestoreQueryLike;
+  where(field: string, op: '>=' | '==' | 'array-contains', value: unknown): FirestoreQueryLike;
   orderBy(field: string, direction?: 'asc' | 'desc'): FirestoreQueryLike;
   get(): Promise<FirestoreQuerySnapshotLike>;
 }
 
 export interface FirestoreCollectionLike {
   doc(id: string): FirestoreDocRefLike;
-  where(field: string, op: '>=' | '==', value: unknown): FirestoreQueryLike;
+  where(field: string, op: '>=' | '==' | 'array-contains', value: unknown): FirestoreQueryLike;
 }
 
 export interface FirestoreLike {
@@ -176,6 +183,133 @@ export function createFirestoreDeliveryRelayStore(
         }
       }
       return removed;
+    },
+  };
+}
+
+export function createFirestoreDeliveryThreadStore(
+  db: FirestoreLike,
+  prefix = 'sdd_',
+): DeliveryThreadStore {
+  const threadsCol = () => db.collection(`${prefix}threads`);
+  const messagesCol = (threadId: string) => db.collection(`${prefix}thread_msgs_${threadId}`);
+
+  const docToThread = (data: Record<string, unknown> | undefined): DeliveryThreadRecord => ({
+    thread_id: String(data?.thread_id ?? ''),
+    procedure: String(data?.procedure ?? ''),
+    participants: Array.isArray(data?.participants)
+      ? data.participants.map((p) => String(p))
+      : [],
+    status: String(data?.status ?? 'submitted') as DeliveryThreadStatus,
+    created_at: Number(data?.created_at ?? 0),
+    updated_at: Number(data?.updated_at ?? 0),
+  });
+
+  return {
+    async createThread(record, initialMessage) {
+      const ref = threadsCol().doc(record.thread_id);
+      const snap = await ref.get();
+      if (snap.exists) {
+        return 'duplicate';
+      }
+      const participants = [...new Set(record.participants)];
+      await ref.set({
+        thread_id: record.thread_id,
+        procedure: record.procedure,
+        participants,
+        status: record.status,
+        created_at: record.created_at,
+        updated_at: record.updated_at,
+      });
+      if (initialMessage) {
+        await messagesCol(record.thread_id).doc(initialMessage.message_id).set({
+          message_id: initialMessage.message_id,
+          thread_id: initialMessage.thread_id,
+          sender_bucket: initialMessage.sender_bucket,
+          kind: initialMessage.kind,
+          envelope: initialMessage.envelope,
+          created_at: initialMessage.created_at,
+        });
+      }
+      return 'created';
+    },
+
+    async getThread(threadId) {
+      const snap = await threadsCol().doc(threadId).get();
+      if (!snap.exists) return null;
+      return docToThread(snap.data());
+    },
+
+    async appendMessage({ message, nextStatus, inviteBucket }) {
+      const threadRef = threadsCol().doc(message.thread_id);
+      const threadSnap = await threadRef.get();
+      if (!threadSnap.exists) {
+        return { ok: false, reason: 'not_found' };
+      }
+      const thread = docToThread(threadSnap.data());
+      if (!thread.participants.includes(message.sender_bucket)) {
+        return { ok: false, reason: 'forbidden' };
+      }
+      const msgRef = messagesCol(message.thread_id).doc(message.message_id);
+      const msgSnap = await msgRef.get();
+      if (msgSnap.exists) {
+        return { ok: true, thread, duplicate: true };
+      }
+      const addsParticipant = Boolean(inviteBucket && !thread.participants.includes(inviteBucket));
+      if (addsParticipant && thread.participants.length >= 16) {
+        return { ok: false, reason: 'full' };
+      }
+      if (addsParticipant && inviteBucket) {
+        thread.participants.push(inviteBucket);
+      }
+      await msgRef.set({
+        message_id: message.message_id,
+        thread_id: message.thread_id,
+        sender_bucket: message.sender_bucket,
+        kind: message.kind,
+        envelope: message.envelope,
+        created_at: message.created_at,
+      });
+      await threadRef.set(
+        {
+          participants: thread.participants,
+          status: nextStatus,
+          updated_at: message.created_at,
+        },
+        { merge: true },
+      );
+      thread.status = nextStatus;
+      thread.updated_at = message.created_at;
+      return { ok: true, thread, duplicate: false };
+    },
+
+    async listMessages(threadId, since) {
+      const q = await messagesCol(threadId)
+        .where('created_at', '>=', since)
+        .orderBy('created_at', 'asc')
+        .get();
+      return q.docs.map((doc) => {
+        const d = doc.data();
+        return {
+          message_id: String(d.message_id),
+          thread_id: String(d.thread_id),
+          sender_bucket: String(d.sender_bucket),
+          kind: String(d.kind) as DeliveryThreadMessageKind,
+          envelope: String(d.envelope),
+          created_at: Number(d.created_at),
+        } satisfies DeliveryThreadMessage;
+      });
+    },
+
+    async listThreadsForParticipant(bucket, status) {
+      let query = threadsCol().where('participants', 'array-contains', bucket);
+      if (status) {
+        query = query.where('status', '==', status);
+      }
+      const q = await query.get();
+      return q.docs
+        .map((doc) => docToThread(doc.data()))
+        .sort((a, b) => b.updated_at - a.updated_at);
     },
   };
 }
