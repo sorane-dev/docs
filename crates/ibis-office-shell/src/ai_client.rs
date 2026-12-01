@@ -280,7 +280,6 @@ pub struct CompletionOutcome {
 }
 
 impl CompletionOutcome {
-    #[cfg(not(target_family = "wasm"))]
     pub fn assistant_message(&self) -> ChatMessage {
         let content = (!self.content.is_empty()).then(|| self.content.clone());
         let mut message = ChatMessage::assistant(content, self.tool_calls.clone());

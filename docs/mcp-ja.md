@@ -157,6 +157,42 @@ LIMIT 20
 
 ツールはメニューのコマンドと 1 対 1 で対応してはいません。読み取りと、よく使う編集をそろえたもので、形式が違っても同じツール名です。`--read-only` のときは、読み取りツールだけが利用できます。
 
+### PDF ページ操作と墨消し（`pdf_*`）
+
+- `pdf_get_info`: ページ数、各ページのサイズ（pt）・回転角、暗号化、リビジョン数、電子署名数を取得します。
+- `pdf_merge`: 複数の PDF ファイルを指定順に結合して 1 つの PDF に書き出します。
+- `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
+- `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
+- `pdf_redact`: 指定矩形（`boxes`）または検索文字列（`queries`）に該当するテキスト描画命令と注釈をコンテンツストリームから削除し、黒塗り矩形を描画したうえで完全再書き出し（`strip_metadata` 既定有効）を行います。
+
+### 提出前リスク検査とサニタイズ（`doc_*`）
+
+- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
+- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します。
+
+### 汎用・差し込み印刷（`docx_*`）
+
+- `docx_list_merge_fields`: `.docx` テンプレート内の `{{項目名}}` プレースホルダー（Word で分割されたランを含む）を一覧表示します。
+- `docx_mail_merge`: `.docx` テンプレートと UTF-8 / Shift_JIS の `.csv` または `.xlsx` 名簿から、結合済み DOCX（改ページ区切り）またはレコード別 DOCX を一括生成します（`|wareki`・`|sama`・`|onchu` フィルタ対応）。
+
+### 回収ファイルの一括串刺し集計（`xlsx_consolidate_*`）
+
+- `xlsx_consolidate_tables`: 各課・各団体から回収した同一様式の複数 `.xlsx` / `.csv` ファイルの明細行を `_source_file` 列付きで縦に統合し、1 つの `.xlsx` または `.csv` に出力します。
+- `xlsx_consolidate_forms`: 定型照会様式（複数の `.xlsx`）から指定セル番地（例: `C4`, `E10`）を抽出して 1 ファイル＝1 行の集計表を作成します。
+
+### メール（`.eml` / `.msg` / `winmail.dat`）とアーカイブ（Shift_JIS ZIP / LZH / 7z）
+
+- `archive_list_entries`: `.zip`（Shift_JIS ファイル名自動復号対応）・`.lzh`・`.7z`・`.eml`・`.msg`・`.mbox`・`.dat` 内のエントリや添付ファイル一覧（メールは件名・差出人・本文プレビュー含む）をディスク展開せずに取得します。
+- `archive_extract_entry`: 指定エントリ（または全エントリ）を許可フォルダ配下へ安全に展開します。
+
+### 2ファイルの新旧比較（`doc_compare`）
+
+- `doc_compare`: 2 つのファイル（`.xlsx` はセル値・数式の差分、`.docx` / `.pptx` / `.pdf` / `.jtd` / `.md` / `.csv` / `.txt` は行単位の LCS 差分と新旧対照表 Markdown）を比較します。
+
+### VBA マクロ静的解析・移行支援（`vba_inspect`）
+
+- `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
+
 ## Claude Desktop と接続する
 
 Claude Desktop が、サーバーを自分で起動します。設定ファイルは Claude Desktop から開くか（設定、開発者、設定を編集）、直接編集します。
