@@ -2235,8 +2235,11 @@ mod android_entry {
         > = Default::default();
         let handed = opener.clone();
         app.on_open_urls(move |urls| {
-            let paths: Vec<std::path::PathBuf> =
-                urls.iter().filter_map(|u| super::url_path(u)).collect();
+            let paths: Vec<std::path::PathBuf> = urls
+                .iter()
+                .filter(|url| !super::shell::mobile_google::receive_callback(url))
+                .filter_map(|url| super::url_path(url))
+                .collect();
             let mut state = handed.borrow_mut();
             match state.0.clone() {
                 Some(cx) => {
@@ -2352,8 +2355,11 @@ mod ios_entry {
             Default::default();
         let handed = opener.clone();
         app.on_open_urls(move |urls| {
-            let paths: Vec<std::path::PathBuf> =
-                urls.iter().filter_map(|u| super::url_path(u)).collect();
+            let paths: Vec<std::path::PathBuf> = urls
+                .iter()
+                .filter(|url| !super::shell::mobile_google::receive_callback(url))
+                .filter_map(|url| super::url_path(url))
+                .collect();
             let mut state = handed.borrow_mut();
             match state.0.clone() {
                 Some(cx) => {
