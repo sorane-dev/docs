@@ -485,16 +485,22 @@ fn read_card_ap_ef(transport: &mut dyn CardTransport, id: u8) -> Result<Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub enum MyNumberPortrait<'a> {
+    None,
+    UseMyNumber,
+    CodeB(&'a str),
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn read_mynumber_attributes(
     transport: &mut dyn CardTransport,
     pin: &str,
     retain_number: bool,
-    read_surface: bool,
-    surface_code_b: Option<&str>,
+    portrait: MyNumberPortrait<'_>,
 ) -> Result<MyNumberCardClaims, String> {
     validate_pin4(pin)?;
-    if read_surface && !retain_number {
-        validate_surface_code_b(surface_code_b.unwrap_or_default())?;
+    if let MyNumberPortrait::CodeB(code) = portrait {
+        validate_surface_code_b(code)?;
     }
     select_df(transport, &AID_CARD_AP)?;
     select_ef(transport, [0, 0x11])?;
@@ -507,19 +513,22 @@ pub fn read_mynumber_attributes(
         gender: (!info.gender.is_empty()).then_some(info.gender),
         ..Default::default()
     };
-    let mut number = if retain_number {
+    let mut number = if retain_number || matches!(portrait, MyNumberPortrait::UseMyNumber) {
         let raw = zeroize::Zeroizing::new(read_card_ap_ef(transport, 1)?);
         Some(zeroize::Zeroizing::new(parse_my_number_ef(&raw)?))
     } else {
         None
     };
-    if read_surface {
+    let access = match portrait {
+        MyNumberPortrait::None => None,
+        MyNumberPortrait::UseMyNumber => Some((
+            0x13,
+            number.as_ref().ok_or("Missing My Number for the portrait")?.as_bytes(),
+        )),
+        MyNumberPortrait::CodeB(code) => Some((0x12, code.as_bytes())),
+    };
+    if let Some((reference, password)) = access {
         select_df(transport, &AID_SURFACE_AP)?;
-        // Surface-AP code B opens the front of the card without reading My Number.
-        let (reference, password) = match number.as_ref() {
-            Some(number) => (0x13, number.as_bytes()),
-            None => (0x12, surface_code_b.unwrap_or_default().as_bytes()),
-        };
         select_ef(transport, [0, reference])?;
         verify_pin(transport, password)?;
         let raw = zeroize::Zeroizing::new(read_tlv_ef(transport, [0, 2], 16384)?);
@@ -529,7 +538,9 @@ pub fn read_mynumber_attributes(
             .ok_or("The card surface data did not contain a face image")?;
         populate_surface_photo(&mut claims, photo.value);
     }
-    claims.my_number = number.as_mut().map(|number| std::mem::take(&mut **number));
+    if retain_number {
+        claims.my_number = number.as_mut().map(|number| std::mem::take(&mut **number));
+    }
     Ok(claims)
 }
 

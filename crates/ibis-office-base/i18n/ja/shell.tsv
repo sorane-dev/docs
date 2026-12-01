@@ -2168,14 +2168,14 @@ card-presentation.format	形式
 card-presentation.untrusted	個人番号を含む VP には、信頼済み検証者設定に登録した検証者 ID と応答先 URL が必要です。
 card-presentation.cleartext-output	選択した開示項目を含む VP は、暗号化されていない JSON ファイルとして保存されます。
 card-presentation.output-location	保存先
+card-presentation.purpose-required	個人番号の提出目的を指定してください。
 card-presentation.verifier	検証者 ID
 card-presentation.endpoint	応答先 URL
 card-presentation.claims	開示項目
 card-presentation.metadata	カードの読取時刻と検証状態も含まれます。
 card-presentation.number	この提示には、次の法令に基づく事務のために個人番号が含まれます。
-card-scan.number-purpose	個人番号の法令に基づく利用目的
 card-scan.retain-number	個人番号を証跡に保存する
-card-scan.number-purpose-required	保存する個人番号の利用目的を入力してください。
+card-scan.photo-use-number	自分のカードの個人番号を写真の読取にだけ使う
 card-scan.surface-code	照合番号 B（数字14桁）
 card-scan.surface-code-help	券面の生年月日6桁、有効期限の西暦4桁、セキュリティコード4桁を続けて入力します。
 card-scan.invalid-surface-code	照合番号 B を数字14桁で入力してください。

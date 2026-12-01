@@ -2170,14 +2170,14 @@ card-presentation.format	Format
 card-presentation.untrusted	A VP containing My Number requires a verifier ID and response URL registered in the trusted verifier settings.
 card-presentation.cleartext-output	The VP containing the selected disclosures will be saved as an unencrypted JSON file.
 card-presentation.output-location	Save to
+card-presentation.purpose-required	Specify the purpose for presenting My Number.
 card-presentation.verifier	Verifier ID
 card-presentation.endpoint	Response URL
 card-presentation.claims	Claims
 card-presentation.metadata	Card read time and verification status are also included.
 card-presentation.number	This presentation includes My Number for the following statutory purpose.
-card-scan.number-purpose	Statutory purpose for retaining My Number
 card-scan.retain-number	Save My Number in the evidence
-card-scan.number-purpose-required	Enter the statutory purpose for saving My Number.
+card-scan.photo-use-number	Use My Number on my card only to read its portrait
 card-scan.surface-code	Verification code B (14 digits)
 card-scan.surface-code-help	Enter the six-digit birth date, four-digit expiration year, and four-digit security code from the card front.
 card-scan.invalid-surface-code	Enter all 14 digits of verification code B.

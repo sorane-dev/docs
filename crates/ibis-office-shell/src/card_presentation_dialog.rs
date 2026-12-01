@@ -11,6 +11,7 @@ use crate::i18n::text;
 use crate::structured_code_view::StructuredCodeView;
 
 fn review(request: &Request) -> Result<String, String> {
+    request.presentation().validate_number_purpose()?;
     // Keep the complete review visible in the native dialog. Prevent request
     // text from supplying a new line or changing the direction of the labels.
     let safe = |value: &str, maximum: usize| {

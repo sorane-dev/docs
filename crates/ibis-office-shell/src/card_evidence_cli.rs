@@ -30,7 +30,12 @@ struct Scan {
     issuer: String,
     issuer_jwk: PathBuf,
     signer_chain: Vec<PathBuf>,
+    // Older scan configurations opted in by supplying this field.
     number_purpose: Option<String>,
+    #[serde(default)]
+    retain_number: bool,
+    #[serde(default)]
+    photo_with_number: bool,
     #[serde(default)]
     read_surface: bool,
     #[serde(default)]
@@ -203,8 +208,10 @@ pub(crate) fn load_issuer_for_app(path: &Path) -> Result<(Issuer, Option<String>
 
 fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     let config: Scan = config(config_path)?;
+    let retain_number = config.retain_number || config.number_purpose.is_some();
     if (!matches!(config.card, Card::MyNumber)
-        && (config.number_purpose.is_some() || config.read_surface))
+        && (retain_number || config.read_surface || config.photo_with_number))
+        || (config.photo_with_number && !config.read_surface)
         || (!matches!(config.card, Card::DriverLicense) && config.use_license_pin2)
     {
         return Err("Card options do not match the selected card".into());
@@ -225,23 +232,36 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     let mut reader = PcscCardTransport::connect(config.reader.as_deref())?;
     let evidence = match config.card {
         Card::MyNumber => {
-            if let Some(purpose) = &config.number_purpose {
-                eprintln!("Capture and store My Number for statutory purpose {purpose:?}.");
+            use crate::jpki_card::MyNumberPortrait;
+            if retain_number || config.photo_with_number {
+                let notice = if retain_number {
+                    "Capture and save My Number in the encrypted evidence."
+                } else {
+                    "Use My Number locally to read the portrait and discard it afterwards."
+                };
+                eprintln!("{notice}");
                 if secret("Type YES to confirm: ")?.as_str() != "YES" {
                     return Err("Number capture was cancelled".into());
                 }
             }
             let pin = secret("My Number Card input-assistance PIN: ")?;
-            let surface_code_b = (config.read_surface && config.number_purpose.is_none())
-                .then(|| secret("Card front verification code B (14 digits): "))
-                .transpose()?;
+            let surface_code_b =
+                (config.read_surface && !retain_number && !config.photo_with_number)
+                    .then(|| secret("Card front verification code B (14 digits): "))
+                    .transpose()?;
+            let portrait = if let Some(code) = surface_code_b.as_ref() {
+                MyNumberPortrait::CodeB(code)
+            } else if config.read_surface {
+                MyNumberPortrait::UseMyNumber
+            } else {
+                MyNumberPortrait::None
+            };
             card_evidence::capture(
                 &mut reader,
                 CardInput::MyNumber {
                     pin: &pin,
-                    number_purpose: config.number_purpose.as_deref(),
-                    read_surface: config.read_surface,
-                    surface_code_b: surface_code_b.as_ref().map(|code| code.as_str()),
+                    retain_number,
+                    portrait,
                 },
                 &issuer,
                 &passphrase,
@@ -285,6 +305,7 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
 
 fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(), String> {
     let request = Request::load(request_path)?;
+    request.presentation().validate_number_purpose()?;
     request.validate_sensitive_recipient()?;
     eprintln!(
         "Create a presentation for {:?} at {:?} with {:?}.",

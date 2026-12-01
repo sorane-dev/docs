@@ -11,6 +11,7 @@ use crate::card_evidence::{self, CardInput};
 use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
 use crate::editor::SlideEditor;
 use crate::i18n::text;
+use crate::jpki_card::MyNumberPortrait;
 use crate::jpki_card::pcsc_native::PcscCardTransport;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -34,9 +35,9 @@ impl Card {
 pub(crate) struct CardScanDialog {
     card: Card,
     secrets: [Entity<InputState>; 3],
-    purpose: Entity<InputState>,
     retain_number: bool,
     photo: bool,
+    photo_with_number: bool,
     readers: Option<Result<Vec<String>, String>>,
     reader: Option<String>,
     issuer_directory: Option<PathBuf>,
@@ -48,8 +49,9 @@ pub(crate) struct CardScanDialog {
 struct ScanValues {
     card: Card,
     values: [Zeroizing<String>; 3],
-    purpose: Option<String>,
+    retain_number: bool,
     photo: bool,
+    photo_with_number: bool,
 }
 
 impl ScanValues {
@@ -58,7 +60,7 @@ impl ScanValues {
         match self.card {
             Card::MyNumber => {
                 crate::jpki_card::validate_pin4(first)?;
-                if self.photo && self.purpose.is_none() {
+                if self.photo && !self.retain_number && !self.photo_with_number {
                     crate::jpki_card::validate_surface_code_b(second)
                         .map_err(|_| text("card-scan.invalid-surface-code").to_string())?;
                 }
@@ -90,9 +92,14 @@ impl ScanValues {
         match self.card {
             Card::MyNumber => CardInput::MyNumber {
                 pin: first,
-                number_purpose: self.purpose.as_deref(),
-                read_surface: self.photo,
-                surface_code_b: (self.photo && self.purpose.is_none()).then(|| second.as_str()),
+                retain_number: self.retain_number,
+                portrait: if !self.photo {
+                    MyNumberPortrait::None
+                } else if self.retain_number || self.photo_with_number {
+                    MyNumberPortrait::UseMyNumber
+                } else {
+                    MyNumberPortrait::CodeB(second)
+                },
             },
             Card::Licence => CardInput::DriverLicense {
                 pin1: first,
@@ -119,9 +126,9 @@ impl SlideEditor {
         self.card_scan = Some(CardScanDialog {
             card: Card::MyNumber,
             secrets: std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true))),
-            purpose: cx.new(|cx| InputState::new(window, cx)),
             retain_number: false,
             photo: false,
+            photo_with_number: false,
             readers: None,
             reader: None,
             issuer_directory: None,
@@ -292,15 +299,6 @@ impl SlideEditor {
                             }
                         })),
                 )
-                .children(state.retain_number.then(|| {
-                    crate::chrome::panel_form()
-                        .child(div().text_sm().child(text("card-scan.number-purpose")))
-                        .child(
-                            crate::chrome::transient_text_field(&state.purpose)
-                                .full_width()
-                                .disabled(self.card_scan_running),
-                        )
-                }))
                 .child(
                     crate::chrome::action_button("card-scan-photo")
                         .selected(state.photo)
@@ -314,17 +312,31 @@ impl SlideEditor {
                         })),
                 )
                 .children((state.photo && !state.retain_number).then(|| {
-                    crate::chrome::panel_form()
-                        .child(div().text_sm().child(text("card-scan.surface-code")))
-                        .child(
-                            crate::chrome::transient_text_field(&state.secrets[1])
-                                .full_width()
-                                .disabled(self.card_scan_running),
-                        )
-                        .child(crate::chrome::panel_note(text(
-                            "card-scan.surface-code-help",
-                        )))
-                }));
+                    crate::chrome::action_button("card-scan-photo-use-number")
+                        .selected(state.photo_with_number)
+                        .disabled(self.card_scan_running)
+                        .label(text("card-scan.photo-use-number"))
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            if let Some(state) = editor.card_scan.as_mut() {
+                                state.photo_with_number = !state.photo_with_number;
+                                cx.notify();
+                            }
+                        }))
+                }))
+                .children(
+                    (state.photo && !state.retain_number && !state.photo_with_number).then(|| {
+                        crate::chrome::panel_form()
+                            .child(div().text_sm().child(text("card-scan.surface-code")))
+                            .child(
+                                crate::chrome::transient_text_field(&state.secrets[1])
+                                    .full_width()
+                                    .disabled(self.card_scan_running),
+                            )
+                            .child(crate::chrome::panel_note(text(
+                                "card-scan.surface-code-help",
+                            )))
+                    }),
+                );
         }
         body = body.child(
             gpui_kit::component::h_flex()
@@ -421,25 +433,15 @@ impl SlideEditor {
         {
             output_name.add_extension("sorid");
         }
-        let purpose = if state.card == Card::MyNumber && state.retain_number {
-            let purpose = state.purpose.read(cx).value().trim().to_owned();
-            if purpose.is_empty() {
-                state.error = Some(text("card-scan.number-purpose-required").to_string());
-                cx.notify();
-                return;
-            }
-            Some(purpose)
-        } else {
-            None
-        };
         let input = ScanValues {
             card: state.card,
             values: state
                 .secrets
                 .each_ref()
                 .map(|input| Zeroizing::new(input.read(cx).value().to_string())),
-            purpose,
+            retain_number: state.retain_number,
             photo: state.photo,
+            photo_with_number: state.photo_with_number,
         };
         if let Err(error) = input.validate() {
             state.error = Some(error);
