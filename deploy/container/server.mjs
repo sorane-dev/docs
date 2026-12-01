@@ -159,6 +159,172 @@ export function createSqliteDeliveryRelayStore(dbPath) {
 }
 
 /**
+ * @param {string} dbPath
+ * @returns {import('../../worker/delivery-threads.js').DeliveryThreadStore & { close(): void }}
+ */
+export function createSqliteDeliveryThreadStore(dbPath) {
+  if (dbPath !== ':memory:') {
+    mkdirSync(dirname(dbPath), { recursive: true });
+  }
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS delivery_threads (
+      thread_id TEXT PRIMARY KEY,
+      procedure TEXT NOT NULL,
+      participants_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS delivery_thread_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      sender_bucket TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      envelope TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_delivery_thread_messages_thread_time
+      ON delivery_thread_messages(thread_id, created_at);
+  `);
+
+  const stmtGetThread = db.prepare(
+    'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_threads WHERE thread_id = ? LIMIT 1',
+  );
+  const stmtInsertThread = db.prepare(
+    'INSERT INTO delivery_threads (thread_id, procedure, participants_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const stmtUpdateThread = db.prepare(
+    'UPDATE delivery_threads SET participants_json = ?, status = ?, updated_at = ? WHERE thread_id = ?',
+  );
+  const stmtHasMessage = db.prepare(
+    'SELECT 1 FROM delivery_thread_messages WHERE message_id = ? AND thread_id = ? LIMIT 1',
+  );
+  const stmtInsertMessage = db.prepare(
+    'INSERT INTO delivery_thread_messages (message_id, thread_id, sender_bucket, kind, envelope, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  const stmtListMessages = db.prepare(
+    'SELECT message_id, thread_id, sender_bucket, kind, envelope, created_at FROM delivery_thread_messages WHERE thread_id = ? AND created_at >= ? ORDER BY created_at ASC',
+  );
+  const stmtListThreadsAll = db.prepare(
+    'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_threads ORDER BY updated_at DESC',
+  );
+  const stmtListThreadsByStatus = db.prepare(
+    'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_threads WHERE status = ? ORDER BY updated_at DESC',
+  );
+
+  const rowToThread = (row) => ({
+    thread_id: String(row.thread_id),
+    procedure: String(row.procedure),
+    participants: JSON.parse(String(row.participants_json)),
+    status: String(row.status),
+    created_at: Number(row.created_at),
+    updated_at: Number(row.updated_at),
+  });
+
+  return {
+    async createThread(record, initialMessage) {
+      if (stmtGetThread.get(record.thread_id)) {
+        return 'duplicate';
+      }
+      const participants = [...new Set(record.participants)];
+      stmtInsertThread.run(
+        record.thread_id,
+        record.procedure,
+        JSON.stringify(participants),
+        record.status,
+        record.created_at,
+        record.updated_at,
+      );
+      if (initialMessage) {
+        stmtInsertMessage.run(
+          initialMessage.message_id,
+          initialMessage.thread_id,
+          initialMessage.sender_bucket,
+          initialMessage.kind,
+          initialMessage.envelope,
+          initialMessage.created_at,
+        );
+      }
+      return 'created';
+    },
+
+    async getThread(threadId) {
+      const row = stmtGetThread.get(threadId);
+      return row ? rowToThread(row) : null;
+    },
+
+    async appendMessage({ message, nextStatus, inviteBucket }) {
+      const row = stmtGetThread.get(message.thread_id);
+      if (!row) {
+        return { ok: false, reason: 'not_found' };
+      }
+      const thread = rowToThread(row);
+      if (!thread.participants.includes(message.sender_bucket)) {
+        return { ok: false, reason: 'forbidden' };
+      }
+      if (stmtHasMessage.get(message.message_id, message.thread_id)) {
+        return { ok: true, thread, duplicate: true };
+      }
+      const addsParticipant = Boolean(inviteBucket && !thread.participants.includes(inviteBucket));
+      if (addsParticipant && thread.participants.length >= 16) {
+        return { ok: false, reason: 'full' };
+      }
+      if (addsParticipant && inviteBucket) {
+        thread.participants.push(inviteBucket);
+      }
+      stmtInsertMessage.run(
+        message.message_id,
+        message.thread_id,
+        message.sender_bucket,
+        message.kind,
+        message.envelope,
+        message.created_at,
+      );
+      stmtUpdateThread.run(
+        JSON.stringify(thread.participants),
+        nextStatus,
+        message.created_at,
+        message.thread_id,
+      );
+      thread.status = nextStatus;
+      thread.updated_at = message.created_at;
+      return { ok: true, thread, duplicate: false };
+    },
+
+    async listMessages(threadId, since) {
+      const rows = stmtListMessages.all(threadId, since);
+      return rows.map((row) => ({
+        message_id: String(row.message_id),
+        thread_id: String(row.thread_id),
+        sender_bucket: String(row.sender_bucket),
+        kind: String(row.kind),
+        envelope: String(row.envelope),
+        created_at: Number(row.created_at),
+      }));
+    },
+
+    async listThreadsForParticipant(bucket, status) {
+      const rows = status ? stmtListThreadsByStatus.all(status) : stmtListThreadsAll.all();
+      const out = [];
+      for (const row of rows) {
+        const thread = rowToThread(row);
+        if (thread.participants.includes(bucket)) {
+          out.push(thread);
+        }
+      }
+      return out;
+    },
+
+    close() {
+      db.close();
+    },
+  };
+}
+
+/**
  * @param {string} rootDir
  * @param {number} [maxTotalBytes] ceiling for all blobs on this disk (default 10 GiB, `BLOB_MAX_TOTAL_BYTES`)
  * @returns {import('../../worker/delivery-relay.js').DeliveryBlobStore}
@@ -263,13 +429,17 @@ export function startContainerServer(options = {}) {
   const blobDir = options.blobDir ?? process.env.BLOB_DIR ?? '/tmp/sorane-delivery-blobs';
   const dbPath = options.dbPath ?? process.env.DB_PATH ?? '/tmp/sorane-delivery.sqlite';
   const store = createSqliteDeliveryRelayStore(dbPath);
+  const threadStore = createSqliteDeliveryThreadStore(dbPath);
   const blobStore = createFileBlobStore(blobDir);
-  const relayOptions = deliveryRelayOptionsFromEnv(process.env, {
-    blobStore,
-    trustedIssuerJwks: options.trustedIssuerJwks,
-    tenantAuthTokens: options.tenantAuthTokens,
-    blindAliasReadToken: options.blindAliasReadToken,
-  });
+  const relayOptions = {
+    ...deliveryRelayOptionsFromEnv(process.env, {
+      blobStore,
+      trustedIssuerJwks: options.trustedIssuerJwks,
+      tenantAuthTokens: options.tenantAuthTokens,
+      blindAliasReadToken: options.blindAliasReadToken,
+    }),
+    threadStore,
+  };
 
   const server = createServer(async (req, res) => {
     const host = req.headers.host ?? `127.0.0.1:${port}`;
@@ -316,6 +486,7 @@ export function startContainerServer(options = {}) {
   });
 
   server.on('close', () => {
+    threadStore.close();
     store.close();
   });
 

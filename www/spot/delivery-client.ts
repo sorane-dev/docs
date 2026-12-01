@@ -464,4 +464,177 @@ export async function listDeliveryThreads(
   return data.items;
 }
 
+function sortHttpRelays(relays: RelayEndpoint[]): RelayEndpoint[] {
+  const httpOnly = relays.filter((r) => !isAdHocDropProvider(r.provider));
+  if (httpOnly.length === 0) {
+    throw new Error('No HTTP relay endpoints configured for thread operation');
+  }
+  return [...httpOnly].sort((a, b) => a.priority - b.priority);
+}
+
+export async function createDeliveryThreadOnRelays(
+  relays: RelayEndpoint[],
+  auth: ThreadAuth,
+  input: {
+    threadId: string;
+    procedure: string;
+    participants: string[];
+    messageId?: string;
+    envelope?: string;
+  },
+  options: { mode?: 'fallback' | 'fanout'; fetchImpl?: FetchLike } = {},
+): Promise<{ thread: ThreadRecord; results: Array<{ relay: string; ok: boolean; error?: string }> }> {
+  const targets = sortHttpRelays(relays);
+  const mode = options.mode ?? 'fallback';
+
+  if (mode === 'fanout') {
+    let firstThread: ThreadRecord | null = null;
+    const results = await Promise.all(
+      targets.map(async (relay) => {
+        try {
+          const thread = await createDeliveryThread(relay.url, auth, input, { fetchImpl: options.fetchImpl });
+          if (!firstThread) firstThread = thread;
+          return { relay: relay.url, ok: true };
+        } catch (err) {
+          return { relay: relay.url, ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }),
+    );
+    if (!firstThread) {
+      throw new Error(`All relays failed to create thread: ${results.map((r) => r.error).join('; ')}`);
+    }
+    return { thread: firstThread, results };
+  }
+
+  const results: Array<{ relay: string; ok: boolean; error?: string }> = [];
+  for (const relay of targets) {
+    try {
+      const thread = await createDeliveryThread(relay.url, auth, input, { fetchImpl: options.fetchImpl });
+      results.push({ relay: relay.url, ok: true });
+      return { thread, results };
+    } catch (err) {
+      results.push({ relay: relay.url, ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  throw new Error(`All relays failed to create thread: ${results.map((r) => r.error).join('; ')}`);
+}
+
+export async function postDeliveryThreadMessageOnRelays(
+  relays: RelayEndpoint[],
+  auth: ThreadAuth,
+  input: {
+    threadId: string;
+    messageId: string;
+    kind: ThreadMessageKind;
+    envelope: string;
+    inviteBucket?: string;
+  },
+  options: { mode?: 'fallback' | 'fanout'; fetchImpl?: FetchLike } = {},
+): Promise<{ thread: ThreadRecord; duplicate: boolean; results: Array<{ relay: string; ok: boolean; duplicate?: boolean; error?: string }> }> {
+  const targets = sortHttpRelays(relays);
+  const mode = options.mode ?? 'fallback';
+
+  if (mode === 'fanout') {
+    let first: { thread: ThreadRecord; duplicate: boolean } | null = null;
+    const results = await Promise.all(
+      targets.map(async (relay) => {
+        try {
+          const res = await postDeliveryThreadMessage(relay.url, auth, input, { fetchImpl: options.fetchImpl });
+          if (!first) first = res;
+          return { relay: relay.url, ok: true, duplicate: res.duplicate };
+        } catch (err) {
+          return { relay: relay.url, ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      }),
+    );
+    if (!first) {
+      throw new Error(`All relays failed to post thread message: ${results.map((r) => r.error).join('; ')}`);
+    }
+    const chosen: { thread: ThreadRecord; duplicate: boolean } = first;
+    return { thread: chosen.thread, duplicate: chosen.duplicate, results };
+  }
+
+  const results: Array<{ relay: string; ok: boolean; duplicate?: boolean; error?: string }> = [];
+  for (const relay of targets) {
+    try {
+      const res = await postDeliveryThreadMessage(relay.url, auth, input, { fetchImpl: options.fetchImpl });
+      results.push({ relay: relay.url, ok: true, duplicate: res.duplicate });
+      return { thread: res.thread, duplicate: res.duplicate, results };
+    } catch (err) {
+      results.push({ relay: relay.url, ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  throw new Error(`All relays failed to post thread message: ${results.map((r) => r.error).join('; ')}`);
+}
+
+export async function getDeliveryThreadFromRelays(
+  relays: RelayEndpoint[],
+  auth: ThreadAuth,
+  threadId: string,
+  options: { since?: number; fetchImpl?: FetchLike } = {},
+): Promise<{ thread: ThreadRecord; items: ThreadMessageItem[]; errors: Array<{ relay: string; error: string }> }> {
+  const targets = sortHttpRelays(relays);
+  const errors: Array<{ relay: string; error: string }> = [];
+  let freshestThread: ThreadRecord | null = null;
+  const seen = new Map<string, ThreadMessageItem>();
+
+  await Promise.all(
+    targets.map(async (relay) => {
+      try {
+        const res = await getDeliveryThread(relay.url, auth, threadId, options);
+        if (!freshestThread || res.thread.updated_at > freshestThread.updated_at) {
+          freshestThread = res.thread;
+        }
+        for (const item of res.items) {
+          if (!seen.has(item.message_id)) {
+            seen.set(item.message_id, item);
+          }
+        }
+      } catch (err) {
+        errors.push({ relay: relay.url, error: err instanceof Error ? err.message : String(err) });
+      }
+    }),
+  );
+
+  if (!freshestThread) {
+    throw new Error(`All relays failed to fetch thread: ${errors.map((e) => e.error).join('; ')}`);
+  }
+  const items = [...seen.values()].sort((a, b) => a.created_at - b.created_at);
+  return { thread: freshestThread, items, errors };
+}
+
+export async function listDeliveryThreadsFromRelays(
+  relays: RelayEndpoint[],
+  auth: ThreadAuth,
+  options: { status?: ThreadStatus; fetchImpl?: FetchLike } = {},
+): Promise<{ items: ThreadRecord[]; errors: Array<{ relay: string; error: string }> }> {
+  const targets = sortHttpRelays(relays);
+  const errors: Array<{ relay: string; error: string }> = [];
+  const seen = new Map<string, ThreadRecord>();
+  let okCount = 0;
+
+  await Promise.all(
+    targets.map(async (relay) => {
+      try {
+        const items = await listDeliveryThreads(relay.url, auth, options);
+        okCount += 1;
+        for (const t of items) {
+          const prev = seen.get(t.thread_id);
+          if (!prev || t.updated_at > prev.updated_at) {
+            seen.set(t.thread_id, t);
+          }
+        }
+      } catch (err) {
+        errors.push({ relay: relay.url, error: err instanceof Error ? err.message : String(err) });
+      }
+    }),
+  );
+
+  if (okCount === 0) {
+    throw new Error(`All relays failed to list threads: ${errors.map((e) => e.error).join('; ')}`);
+  }
+  const items = [...seen.values()].sort((a, b) => b.updated_at - a.updated_at);
+  return { items, errors };
+}
+
 
