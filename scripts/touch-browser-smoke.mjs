@@ -455,7 +455,7 @@ sys.stdout.buffer.write(buf.getvalue())
     if (process.env.IBIS_TOUCH_ARTIFACTS) await editing.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/editing-filechooser-failure.png` });
     throw err;
   });
-  await editingTap(11, 80, 414); // Open (2nd item in upward-opening File menu)
+  await editingTap(11, 80, 380); // Open in the upward-opening File menu
   await editing.waitForTimeout(1000);
   // Downloading a copy leaves the edited file dirty. Acknowledge the save prompt
   // before opening another local document in this browser tab.
