@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Preview for GSI Fundamental Geospatial Data (JPGIS2014).
+//! Preview for GSI base map vector data (JPGIS2014).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,6 +12,7 @@ use crate::Error;
 use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_markdown, dataset_to_svg};
 
 const FGD: &str = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
+const DKGD: &str = "http://dkgd.gsi.go.jp/spec/2012/DKGD_GMLSchema";
 const GML: &str = "http://www.opengis.net/gml/3.2";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const MAX_XML_FILES: usize = 128;
@@ -23,16 +24,47 @@ fn document(data: &[u8]) -> Result<Document<'_>, Error> {
     Document::parse(text).map_err(|err| Error::new(format!("Invalid FGD GML: {err}")))
 }
 
-pub fn is_fgd(data: &[u8]) -> bool {
-    is_fgd_xml(data) || fgd_archive(data).is_some()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Schema {
+    Fgd,
+    Dkgd,
 }
 
-fn mesh(name: &str) -> Option<&str> {
+impl Schema {
+    fn namespace(self) -> &'static str {
+        match self {
+            Self::Fgd => FGD,
+            Self::Dkgd => DKGD,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Fgd => "基盤地図情報",
+            Self::Dkgd => "数値地図（国土基本情報）",
+        }
+    }
+}
+
+pub fn format_id(data: &[u8]) -> Option<&'static str> {
+    let schema = xml_schema(data).or_else(|| fgd_archive(data).map(|(_, _, schema)| schema))?;
+    Some(match schema {
+        Schema::Fgd => "fgd-gml",
+        Schema::Dkgd => "dkgd-gml",
+    })
+}
+
+pub fn is_gsi_vector(data: &[u8]) -> bool {
+    format_id(data).is_some()
+}
+
+fn file_schema_and_mesh(name: &str) -> Option<(Schema, &str)> {
     let file = name.rsplit('/').next()?;
-    let mut parts = file
-        .strip_prefix("FG-GML-")?
-        .strip_suffix(".xml")?
-        .split('-');
+    let (schema, remainder) = match file.strip_prefix("FG-GML-") {
+        Some(rest) => (Schema::Fgd, rest),
+        None => (Schema::Dkgd, file.strip_prefix("DKG-GML-")?),
+    };
+    let mut parts = remainder.strip_suffix(".xml")?.split('-');
     let mesh = parts.next()?;
     let class = parts.next()?;
     let date = parts.next()?;
@@ -45,37 +77,41 @@ fn mesh(name: &str) -> Option<&str> {
         && digits(date, 8)
         && digits(sequence, 4)
         && parts.next().is_none())
-    .then_some(mesh)
+    .then_some((schema, mesh))
 }
 
-fn fgd_archive(data: &[u8]) -> Option<(crate::zip::Archive<'_>, Vec<String>)> {
+fn fgd_archive(data: &[u8]) -> Option<(crate::zip::Archive<'_>, Vec<String>, Schema)> {
     if !data.starts_with(b"PK\x03\x04") {
         return None;
     }
     let archive = crate::zip::Archive::new(data).ok()?;
     let mut names = archive.names();
-    names.retain(|name| mesh(name).is_some());
+    names.retain(|name| file_schema_and_mesh(name).is_some());
     names.sort_unstable();
-    (!names.is_empty()).then_some((archive, names))
+    let schema = file_schema_and_mesh(names.first()?)?.0;
+    Some((archive, names, schema))
 }
 
-fn is_fgd_xml(data: &[u8]) -> bool {
+fn xml_schema(data: &[u8]) -> Option<Schema> {
     let header = data.get(..4096).unwrap_or(data);
-    if !header
-        .windows(FGD.len())
-        .any(|candidate| candidate == FGD.as_bytes())
-    {
-        return false;
+    let text = String::from_utf8_lossy(header);
+    if !text.contains(FGD) && !text.contains(DKGD) {
+        return None;
     }
     let mut reader = NsReader::from_reader(header);
     loop {
         match reader.read_resolved_event() {
-            Ok((namespace, Event::Start(element) | Event::Empty(element))) => {
-                return matches!(namespace, ResolveResult::Bound(ns) if ns.as_ref() == FGD)
-                    && element.local_name().as_ref() == "Dataset";
+            Ok((ResolveResult::Bound(ns), Event::Start(element) | Event::Empty(element)))
+                if element.local_name().as_ref() == "Dataset" =>
+            {
+                return match ns.as_ref() {
+                    FGD => Some(Schema::Fgd),
+                    DKGD => Some(Schema::Dkgd),
+                    _ => None,
+                };
             }
             Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_) | Event::Text(_))) => {}
-            _ => return false,
+            _ => return None,
         }
     }
 }
@@ -225,22 +261,26 @@ fn geometry(node: Node<'_, '_>, source: &str, curves: &Curves<'_>) -> Option<Gis
     }
 }
 
-fn parse_xml(data: &[u8], source: &str, curves: &Curves<'_>) -> Result<GisDataset, Error> {
+fn parse_xml(
+    data: &[u8],
+    source: &str,
+    curves: &Curves<'_>,
+    schema: Schema,
+) -> Result<GisDataset, Error> {
     let doc = document(data)?;
     let root = doc.root_element();
-    if !root.has_tag_name((FGD, "Dataset")) {
-        return Err(Error::new(
-            "Expected a GSI Fundamental Geospatial Data Dataset",
-        ));
+    let namespace = schema.namespace();
+    if !root.has_tag_name((namespace, "Dataset")) {
+        return Err(Error::new("Expected a matching GSI vector Dataset"));
     }
     let mut dataset = GisDataset {
-        format: "基盤地図情報（JPGIS GML）".into(),
+        format: format!("{}（JPGIS GML）", schema.title()),
         ..Default::default()
     };
     let mut keys = BTreeSet::new();
     for node in root
         .children()
-        .filter(|n| n.tag_name().namespace() == Some(FGD))
+        .filter(|n| n.tag_name().namespace() == Some(namespace))
     {
         if node.has_tag_name((FGD, "DEM")) {
             return Err(Error::new(
@@ -253,7 +293,7 @@ fn parse_xml(data: &[u8], source: &str, curves: &Curves<'_>) -> Result<GisDatase
             .insert("地物種別".into(), node.tag_name().name().into());
         for attr in node
             .children()
-            .filter(|n| n.tag_name().namespace() == Some(FGD))
+            .filter(|n| n.tag_name().namespace() == Some(namespace))
         {
             if let Some(spatial) = attr.children().find(|n| {
                 n.tag_name().namespace() == Some(GML)
@@ -277,6 +317,14 @@ fn parse_xml(data: &[u8], source: &str, curves: &Curves<'_>) -> Result<GisDatase
         }
         if let Some(id) = node.attribute((GML, "id")) {
             feature.properties.insert("gml:id".into(), id.into());
+        }
+        if node.has_tag_name((DKGD, "Anno"))
+            && let Some(name) = feature
+                .properties
+                .get("knj")
+                .or_else(|| feature.properties.get("kana"))
+        {
+            feature.properties.insert("name".into(), name.clone());
         }
         keys.extend(feature.properties.keys().cloned());
         dataset.features.push(feature);
@@ -325,9 +373,10 @@ fn build_curve_index<'a>(sources: &[(&'a str, &[u8])]) -> Result<Curves<'a>, Err
 }
 
 fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
-    let Some((archive, names)) = fgd_archive(data) else {
+    let Some((archive, names, schema)) = fgd_archive(data) else {
+        let schema = xml_schema(data).ok_or_else(|| Error::new("Expected a GSI vector Dataset"))?;
         let curves = build_curve_index(&[("", data)])?;
-        return Ok((parse_xml(data, "", &curves)?, Vec::new()));
+        return Ok((parse_xml(data, "", &curves, schema)?, Vec::new()));
     };
     if names.len() > MAX_XML_FILES {
         return Err(Error::new("基盤地図情報 ZIP に含まれる XML が多すぎます"));
@@ -347,13 +396,13 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
         .collect();
     let curves = build_curve_index(&sources)?;
     let mut dataset = GisDataset {
-        format: "基盤地図情報（JPGIS GML ZIP）".into(),
+        format: format!("{}（JPGIS GML ZIP）", schema.title()),
         ..Default::default()
     };
     let mut keys = BTreeSet::new();
     let mut layers = Vec::new();
     for (name, bytes) in sources {
-        let part = parse_xml(bytes, name, &curves)?;
+        let part = parse_xml(bytes, name, &curves, schema)?;
         layers.push(Layer {
             name: name.into(),
             count: part.features.len(),
@@ -391,7 +440,7 @@ fn markdown(dataset: &GisDataset, layers: &[Layer]) -> String {
             let name = layer.name.replace('|', "\\|").replace(['\r', '\n'], " ");
             markdown.push_str(&format!(
                 "| {} | {name} | {} | {} |\n",
-                mesh(&layer.name).unwrap_or_default(),
+                file_schema_and_mesh(&layer.name).map_or("", |(_, mesh)| mesh),
                 layer.count,
                 layer.omitted
             ));
@@ -464,7 +513,7 @@ mod tests {
             .err()
             .expect("DEM should have its own diagnostic");
         assert!(err.to_string().contains("数値標高モデル"));
-        assert!(!is_fgd(
+        assert!(!is_gsi_vector(
             format!(r#"<Dataset xmlns:fgd="{FGD}"/>"#).as_bytes()
         ));
     }
@@ -523,7 +572,28 @@ mod tests {
         let broken = archive(&[(area_name, &surface)]);
         let (_, layers) = parse(&broken).unwrap();
         assert_eq!(layers[0].omitted, 1);
-        assert!(!is_fgd(&archive(&[("doc.kml", "<kml/>")])));
-        assert!(!is_fgd(&archive(&[("shape.shp", "")])));
+        assert!(!is_gsi_vector(&archive(&[("doc.kml", "<kml/>")])));
+        assert!(!is_gsi_vector(&archive(&[("shape.shp", "")])));
+    }
+    #[test]
+    fn dkgd_annotation_retains_position_and_label() {
+        let xml = format!(
+            r#"<Dataset xmlns="{DKGD}" xmlns:gml="{GML}">
+<Anno gml:id="a"><rID>record-1</rID><ftCode>0110</ftCode><pos>
+<gml:Point srsName="fguuid:jgd2011.bl"><gml:pos>36 140</gml:pos></gml:Point>
+</pos><knj>石岡</knj><kana>いしおか</kana></Anno>
+</Dataset>"#
+        );
+        let zip = archive(&[("544022/DKG-GML-544022-Anno-20250114-0001.xml", &xml)]);
+        for data in [xml.as_bytes(), zip.as_slice()] {
+            let result = crate::extract::extract_to_markdown(None, data).unwrap();
+            assert_eq!(result.format, "dkgd-gml");
+            for value in ["record-1", "0110", "石岡"] {
+                assert!(result.markdown.contains(value));
+            }
+            let svg = to_svg(data).unwrap();
+            assert!(svg.contains("cx=\"140.000000\" cy=\"-36.000000\""));
+            assert!(svg.contains(">石岡</text>"));
+        }
     }
 }
