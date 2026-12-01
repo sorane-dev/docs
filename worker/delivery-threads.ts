@@ -39,7 +39,7 @@ export interface DeliveryThreadStore {
   createThread(
     record: DeliveryThreadRecord,
     initialMessage?: DeliveryThreadMessage,
-  ): Promise<'created' | 'duplicate'>;
+  ): Promise<'created' | 'duplicate' | 'full'>;
   getThread(threadId: string): Promise<DeliveryThreadRecord | null>;
   appendMessage(input: {
     message: DeliveryThreadMessage;
@@ -47,7 +47,7 @@ export interface DeliveryThreadStore {
     inviteBucket?: string;
   }): Promise<
     | { ok: true; thread: DeliveryThreadRecord; duplicate: boolean }
-    | { ok: false; reason: 'not_found' | 'forbidden' }
+    | { ok: false; reason: 'not_found' | 'forbidden' | 'full' }
   >;
   listMessages(threadId: string, since: number): Promise<DeliveryThreadMessage[]>;
   listThreadsForParticipant(
@@ -59,6 +59,8 @@ export interface DeliveryThreadStore {
 const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
 const THREAD_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const MAX_THREAD_ENVELOPE_CHARS = 256 * 1024;
+// A thread is a handful of parties; this also stops a creator from filling arbitrary buckets' lists.
+const MAX_THREAD_PARTICIPANTS = 16;
 const VALID_KINDS = new Set<DeliveryThreadMessageKind>([
   'submission',
   'validation_report',
@@ -74,15 +76,33 @@ const VALID_STATUSES = new Set<DeliveryThreadStatus>([
   'accepted',
 ]);
 
-export function createMemoryDeliveryThreadStore(): DeliveryThreadStore {
+export interface MemoryDeliveryThreadStoreLimits {
+  maxThreads?: number;
+  maxMessagesPerThread?: number;
+  maxEnvelopeChars?: number;
+}
+
+// Keys are free to mint, so the in-isolate store needs hard ceilings rather than per-key quotas.
+export function createMemoryDeliveryThreadStore(
+  limits: MemoryDeliveryThreadStoreLimits = {},
+): DeliveryThreadStore {
+  const maxThreads = limits.maxThreads ?? 2_000;
+  const maxMessagesPerThread = limits.maxMessagesPerThread ?? 200;
+  const maxEnvelopeChars = limits.maxEnvelopeChars ?? 64 * 1024 * 1024;
   const threads = new Map<string, DeliveryThreadRecord>();
   const messages = new Map<string, DeliveryThreadMessage[]>();
+  let envelopeChars = 0;
 
   return {
     async createThread(record, initialMessage) {
       if (threads.has(record.thread_id)) {
         return 'duplicate';
       }
+      const initialChars = initialMessage?.envelope.length ?? 0;
+      if (threads.size >= maxThreads || envelopeChars + initialChars > maxEnvelopeChars) {
+        return 'full';
+      }
+      envelopeChars += initialChars;
       threads.set(record.thread_id, {
         ...record,
         participants: [...new Set(record.participants)],
@@ -112,9 +132,18 @@ export function createMemoryDeliveryThreadStore(): DeliveryThreadStore {
           duplicate: true,
         };
       }
+      const addsParticipant = Boolean(inviteBucket && !thread.participants.includes(inviteBucket));
+      if (
+        list.length >= maxMessagesPerThread
+        || envelopeChars + message.envelope.length > maxEnvelopeChars
+        || (addsParticipant && thread.participants.length >= MAX_THREAD_PARTICIPANTS)
+      ) {
+        return { ok: false, reason: 'full' };
+      }
+      envelopeChars += message.envelope.length;
       list.push(message);
       messages.set(message.thread_id, list);
-      if (inviteBucket && !thread.participants.includes(inviteBucket)) {
+      if (inviteBucket && addsParticipant) {
         thread.participants.push(inviteBucket);
       }
       thread.status = nextStatus;
@@ -201,6 +230,9 @@ export async function handleDeliveryThreadRoutes(
       }
       participants.add(entry.toLowerCase());
     }
+    if (participants.size > MAX_THREAD_PARTICIPANTS) {
+      return jsonResponse({ error: 'too_many_participants' }, 400);
+    }
 
     let initialMessage: DeliveryThreadMessage | undefined;
     if (body.envelope !== undefined || body.message_id !== undefined) {
@@ -230,6 +262,9 @@ export async function handleDeliveryThreadRoutes(
     const outcome = await threadStore.createThread(record, initialMessage);
     if (outcome === 'duplicate') {
       return jsonResponse({ error: 'thread_already_exists' }, 409);
+    }
+    if (outcome === 'full') {
+      return jsonResponse({ error: 'thread_store_full' }, 507);
     }
     return jsonResponse({ ok: true, thread: record }, 201);
   }
@@ -291,6 +326,9 @@ export async function handleDeliveryThreadRoutes(
       nextStatus,
       inviteBucket,
     });
+    if (!result.ok && result.reason === 'full') {
+      return jsonResponse({ error: 'thread_full' }, 507);
+    }
     if (!result.ok) {
       return jsonResponse(
         { error: result.reason === 'not_found' ? 'thread_not_found' : 'forbidden' },
