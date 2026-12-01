@@ -2161,7 +2161,7 @@ pub fn parse_presentation_request_markdown(
     let purpose = get_str("purpose");
     let client_id = get_str("client_id")
         .or_else(|| parsed_uri.as_ref().map(|r| r.client_id.clone()))
-        .unwrap_or_else(|| "https://verifier.example.com".to_string());
+        .unwrap_or_else(|| ibis_doc_model::PLACEHOLDER_VERIFIER_CLIENT_ID.to_string());
     let response_uri = get_str("response_uri")
         .or_else(|| get_str("redirect_uri"))
         .or_else(|| parsed_uri.as_ref().and_then(|r| r.response_uri.clone()));
