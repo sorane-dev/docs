@@ -31,6 +31,25 @@ pub(crate) struct DocumentInspection {
     pub(crate) header_footer_count: usize,
     /// 隠し文字の箇所数
     pub(crate) hidden_text_count: usize,
+    /// 個人情報の消し忘れ候補（マイナンバー・患者ID・非表示情報など）
+    pub(crate) pii_findings: Vec<String>,
+    /// PII 検査で一括除去できる項目があるか
+    pub(crate) pii_removable: bool,
+}
+
+/// プレゼンテーション全体の個人情報候補も含めてドキュメントを検査する
+pub(crate) fn inspect_presentation(presentation: &ibis_doc_model::Presentation, doc: &FlowDocument) -> DocumentInspection {
+    let mut insp = inspect_document(doc);
+    let report = ibis_formats::pii_preflight::inspect_presentation_pii(presentation);
+    insp.pii_findings = report
+        .findings
+        .iter()
+        .take(8)
+        .map(|f| format!("{}: {}", f.location, f.detail))
+        .collect();
+    let (commands, _) = ibis_formats::pii_preflight::plan_pii_sanitize(presentation);
+    insp.pii_removable = !commands.is_empty();
+    insp
 }
 
 /// ドキュメントをスキャンして個人情報・非表示要素を検査する
@@ -112,6 +131,8 @@ pub(crate) fn inspect_document(doc: &FlowDocument) -> DocumentInspection {
         has_headers_footers,
         header_footer_count,
         hidden_text_count,
+        pii_findings: Vec::new(),
+        pii_removable: false,
     }
 }
 
@@ -132,7 +153,7 @@ impl SlideEditor {
     pub fn open_doc_inspect_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s)=self.doc_state_mut(){s.tab_edit=None;}
         let Some(doc) = self.flow() else { return };
-        let inspection = inspect_document(doc);
+        let inspection = inspect_presentation(self.presentation(), doc);
         let panel = DocInspectState {
             inspection,
             properties_removed: false,
@@ -175,7 +196,7 @@ impl SlideEditor {
     /// 検査を再実行
     pub(crate) fn recheck_doc_inspection(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.flow() else { return };
-        let inspection = inspect_document(doc);
+        let inspection = inspect_presentation(self.presentation(), doc);
         if let Some(p) = self.doc_state_mut().and_then(|s| s.inspect_panel.as_mut()) {
             p.inspection = inspection;
             p.message = text("docx.inspect-panel.reinspection-complete").to_string();
@@ -508,6 +529,50 @@ impl SlideEditor {
                 )
         };
 
+        // 6. 個人情報の消し忘れ（マイナンバー・患者ID・非表示領域等）
+        let pii_item = {
+            let found = !insp.pii_findings.is_empty();
+            let status_text = if found {
+                insp.pii_findings.join(" / ")
+            } else {
+                crate::shell::i18n::text("pii.clean").to_string()
+            };
+            let remove_btn = (found && insp.pii_removable).then(|| {
+                crate::shell::chrome::destructive_button("inspect-remove-pii", cx)
+                    .label(text("pii.remove"))
+                    .small()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pii_remove(cx);
+                        this.recheck_doc_inspection(cx);
+                    }))
+            });
+            v_flex()
+                .p_2()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if found { cx.theme().danger.opacity(0.3) } else { cx.theme().border })
+                .bg(if found { cx.theme().danger.opacity(0.05) } else { cx.theme().background })
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_sm()
+                                .child("個人情報の消し忘れ候補"),
+                        )
+                        .children(remove_btn),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(if found { cx.theme().danger } else { cx.theme().muted_foreground })
+                        .child(status_text),
+                )
+        };
+
         // メッセージ通知表示
         let message_box = (!msg.is_empty()).then(|| {
             div()
@@ -539,6 +604,7 @@ impl SlideEditor {
             .child(revision_item)
             .child(header_footer_item)
             .child(hidden_text_item)
+            .child(pii_item)
             ;
 
         let panel_terminal_actions = footer;

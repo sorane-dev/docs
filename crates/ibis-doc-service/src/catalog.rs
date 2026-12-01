@@ -69,6 +69,7 @@ pub fn catalog() -> &'static [Tool] {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         all.extend(crate::tools_reconcile::tools());
         all.extend(crate::tools_wallet::tools());
+        all.extend(crate::tools_binding::tools());
         all.extend(document_tools(ibis_formats::Kind::Document).copied());
         all.extend(tools_docx_read::tools());
         all.extend(tools_docx_layout::edit_tools());
@@ -83,6 +84,8 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(tools_xlsx_chart::edit_tools());
         all.push(crate::tools_prefill::tool());
         all.push(crate::tools_prefill::apply_tool());
+        all.push(crate::tools_delivery::validate_tool());
+        all.push(crate::tools_delivery::card_tool());
         all.extend(document_tools(ibis_formats::Kind::Presentation).copied());
         all.extend(tools_pptx_b::tools());
         // Design 159, 3.3: every tool that changes an open document or a file (but not an export, which writes a copy) takes `expected_revision`.

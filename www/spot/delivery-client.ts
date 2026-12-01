@@ -292,3 +292,164 @@ export async function downloadEncryptedBlobFromRelays(
   throw new Error(`Unable to download blob ${blobId} from any relay`);
 }
 
+export type ThreadStatus =
+  | 'submitted'
+  | 'needs_clarification'
+  | 'escalated'
+  | 'resubmitted'
+  | 'accepted';
+
+export type ThreadMessageKind =
+  | 'submission'
+  | 'validation_report'
+  | 'clarification_request'
+  | 'handoff'
+  | 'acceptance';
+
+export interface ThreadRecord {
+  thread_id: string;
+  procedure: string;
+  participants: string[];
+  status: ThreadStatus;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ThreadMessageItem {
+  message_id: string;
+  thread_id: string;
+  sender_bucket: string;
+  kind: ThreadMessageKind;
+  envelope: string;
+  created_at: number;
+}
+
+export interface ThreadAuth {
+  rootPrivateJwk: P256Jwk;
+  rootPublicJwk: P256Jwk;
+}
+
+export async function createDeliveryThread(
+  relayBaseUrl: string,
+  auth: ThreadAuth,
+  input: {
+    threadId: string;
+    procedure: string;
+    participants: string[];
+    messageId?: string;
+    envelope?: string;
+  },
+  options: { fetchImpl?: FetchLike } = {},
+): Promise<ThreadRecord> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const base = normalizeRelayBase(relayBaseUrl);
+  const headers = await buildChallengeHeaders(
+    auth.rootPrivateJwk,
+    auth.rootPublicJwk,
+    base,
+    fetchImpl,
+  );
+  const res = await fetchImpl(`${base}/threads`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({
+      thread_id: input.threadId,
+      procedure: input.procedure,
+      participants: input.participants,
+      ...(input.messageId ? { message_id: input.messageId } : {}),
+      ...(input.envelope ? { envelope: input.envelope } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Thread creation failed (${res.status}): ${await res.text()}`);
+  }
+  const data = (await res.json()) as { thread: ThreadRecord };
+  return data.thread;
+}
+
+export async function postDeliveryThreadMessage(
+  relayBaseUrl: string,
+  auth: ThreadAuth,
+  input: {
+    threadId: string;
+    messageId: string;
+    kind: ThreadMessageKind;
+    envelope: string;
+    inviteBucket?: string;
+  },
+  options: { fetchImpl?: FetchLike } = {},
+): Promise<{ thread: ThreadRecord; duplicate: boolean }> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const base = normalizeRelayBase(relayBaseUrl);
+  const headers = await buildChallengeHeaders(
+    auth.rootPrivateJwk,
+    auth.rootPublicJwk,
+    base,
+    fetchImpl,
+  );
+  const res = await fetchImpl(`${base}/threads/message`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify({
+      thread_id: input.threadId,
+      message_id: input.messageId,
+      kind: input.kind,
+      envelope: input.envelope,
+      ...(input.inviteBucket ? { invite_bucket: input.inviteBucket } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Thread message post failed (${res.status}): ${await res.text()}`);
+  }
+  const data = (await res.json()) as { thread: ThreadRecord; duplicate: boolean };
+  return { thread: data.thread, duplicate: data.duplicate };
+}
+
+export async function getDeliveryThread(
+  relayBaseUrl: string,
+  auth: ThreadAuth,
+  threadId: string,
+  options: { since?: number; fetchImpl?: FetchLike } = {},
+): Promise<{ thread: ThreadRecord; items: ThreadMessageItem[] }> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const base = normalizeRelayBase(relayBaseUrl);
+  const headers = await buildChallengeHeaders(
+    auth.rootPrivateJwk,
+    auth.rootPublicJwk,
+    base,
+    fetchImpl,
+  );
+  const since = options.since ?? 0;
+  const res = await fetchImpl(
+    `${base}/threads?thread_id=${encodeURIComponent(threadId)}&since=${since}`,
+    { headers },
+  );
+  if (!res.ok) {
+    throw new Error(`Thread fetch failed (${res.status}): ${await res.text()}`);
+  }
+  return (await res.json()) as { thread: ThreadRecord; items: ThreadMessageItem[] };
+}
+
+export async function listDeliveryThreads(
+  relayBaseUrl: string,
+  auth: ThreadAuth,
+  options: { status?: ThreadStatus; fetchImpl?: FetchLike } = {},
+): Promise<ThreadRecord[]> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const base = normalizeRelayBase(relayBaseUrl);
+  const headers = await buildChallengeHeaders(
+    auth.rootPrivateJwk,
+    auth.rootPublicJwk,
+    base,
+    fetchImpl,
+  );
+  const qs = options.status ? `?status=${encodeURIComponent(options.status)}` : '';
+  const res = await fetchImpl(`${base}/threads/list${qs}`, { headers });
+  if (!res.ok) {
+    throw new Error(`Thread list failed (${res.status}): ${await res.text()}`);
+  }
+  const data = (await res.json()) as { items: ThreadRecord[] };
+  return data.items;
+}
+
+

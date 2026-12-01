@@ -184,7 +184,7 @@ test('Relay API /api/delivery/v1/aliases/* enforces trust levels, blind alias au
     rootPrivateJwk: alice.privateJwk,
     rootPublicJwk: alice.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+    encryptionKeys: [{ id: aliceEnc.id, alg: aliceEnc.alg, publicKeyJwk: aliceEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -477,7 +477,7 @@ test('AliasVaultStore TOFU cache resolves offline after initial Relay/reconcile 
     rootPrivateJwk: agency.privateJwk,
     rootPublicJwk: agency.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: agencyEnc.id, publicKeyJwk: agencyEnc.publicJwk }],
+    encryptionKeys: [{ id: agencyEnc.id, alg: agencyEnc.alg, publicKeyJwk: agencyEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -577,14 +577,14 @@ test('Production VC verifier validates SD-JWT signatures, _sd disclosures, kb-jw
     rootPrivateJwk: alice.privateJwk,
     rootPublicJwk: alice.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+    encryptionKeys: [{ id: aliceEnc.id, alg: aliceEnc.alg, publicKeyJwk: aliceEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
   const thiefManifest = await createSignedManifest({
     rootPrivateJwk: thief.privateJwk,
     rootPublicJwk: thief.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: thiefEnc.id, publicKeyJwk: thiefEnc.publicJwk }],
+    encryptionKeys: [{ id: thiefEnc.id, alg: thiefEnc.alg, publicKeyJwk: thiefEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -742,7 +742,7 @@ test('My Number Card and ePassport SD-JWT VCs bind blind person and passport ali
     rootPrivateJwk: holder.privateJwk,
     rootPublicJwk: holder.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    encryptionKeys: [{ id: holderEnc.id, alg: holderEnc.alg, publicKeyJwk: holderEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -869,7 +869,7 @@ test('DeliveryBridge.bindCitizenVcAlias binds My Number Card SD-JWT with strippe
     rootPrivateJwk: holder.privateJwk,
     rootPublicJwk: holder.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: holderEnc.id, publicKeyJwk: holderEnc.publicJwk }],
+    encryptionKeys: [{ id: holderEnc.id, alg: holderEnc.alg, publicKeyJwk: holderEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -955,7 +955,7 @@ test('DeliveryBridge.sendVaultDocument and receiveToVault round-trip encrypted b
     rootPrivateJwk: recip.privateJwk,
     rootPublicJwk: recip.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
   });
   const recipBucket = await keyHashFromDid(recip.did);
@@ -1022,7 +1022,7 @@ test('vc_attested binding requires a fresh, single-use SD-JWT key binding, an ex
       rootPrivateJwk: keys.privateJwk,
       rootPublicJwk: keys.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+      encryptionKeys: [{ id: enc.id, alg: enc.alg, publicKeyJwk: enc.publicJwk }],
       relays: [{ priority: 1, url: RELAY_BASE, provider: 'cloudflare' }],
     });
     return { ...keys, manifest };
@@ -1114,7 +1114,7 @@ test('Relay API /api/delivery/v1/aliases/bind does not let a caller vouch for it
       rootPrivateJwk: root.privateJwk,
       rootPublicJwk: root.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+      encryptionKeys: [{ id: enc.id, alg: enc.alg, publicKeyJwk: enc.publicJwk }],
       relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
     });
   };

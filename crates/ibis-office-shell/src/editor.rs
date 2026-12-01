@@ -739,6 +739,7 @@ pub struct SlideEditor {
     /// A Standard-encrypted document remains read-only until saved as a copy.
     pub standard_read_only: bool,
     pub(crate) structured_preview: bool,
+    pub is_help_document: bool,
     pub(crate) structured_code_view: Option<Entity<crate::structured_code_view::StructuredCodeView>>,
     pub(crate) structured_source: Option<crate::structured_code_view::StructuredSource>,
     #[cfg(not(target_family = "wasm"))]
@@ -1110,6 +1111,7 @@ impl SlideEditor {
             resumable_visio: Default::default(),
             standard_read_only: false,
             structured_preview: false,
+            is_help_document: false,
             structured_code_view: None,
             structured_source: None,
             #[cfg(not(target_family = "wasm"))]
@@ -1500,6 +1502,7 @@ impl SlideEditor {
         self.visio_draft = false;
         self.resumable_visio = Default::default();
         self.structured_preview = false;
+        self.is_help_document = false;
         #[cfg(not(target_family = "wasm"))]
         { self.bom_source = None; }
         #[cfg(target_family = "wasm")]

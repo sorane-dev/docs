@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Distributed Document Delivery v2: key-based DID (did:jwk), signed Endpoint Manifest,
-// document-bound recipient extraction, and COSE Sign-then-Encrypt (COSE_Sign1 + COSE_Encrypt).
+// document-bound recipient extraction, crypto-agility KEM registry (X-Wing + P-256),
+// and COSE Sign-then-Encrypt (COSE_Sign1 + COSE_Encrypt).
 
 import {
   base64UrlDecode,
@@ -16,6 +17,53 @@ import {
   sha256Hex,
   toArrayBuffer,
 } from './cose-envelope.js';
+import {
+  COSE_ALG_A256GCM,
+  COSE_ALG_ECDH_ES_HKDF_256,
+  COSE_ALG_ES256,
+  COSE_ALG_XWING,
+  ENCRYPTION_ALG_ECDH_P256,
+  ENCRYPTION_ALG_XWING,
+  XWING_CIPHERTEXT_BYTES,
+  XWING_SECRET_KEY_BYTES,
+  canonicalManifestPayloadBytes,
+  canonicalPublicP256Jwk,
+  canonicalPublicXWingJwk,
+  didJwkFromPublicJwk,
+  keyHashFromDid,
+  publicJwkFromDidJwk,
+  verifyCoseSign1,
+  verifySignedManifest,
+  type DeliveryPublicJwk,
+  type EndpointManifest,
+  type ManifestEncryptionKey,
+  type P256PublicJwk,
+  type RelayEndpoint,
+  type XWingPublicJwk,
+} from './delivery-verify.js';
+import { ml_kem768_x25519 } from './vendor/xwing.mjs';
+
+export {
+  COSE_ALG_A256GCM,
+  COSE_ALG_ECDH_ES_HKDF_256,
+  COSE_ALG_ES256,
+  COSE_ALG_XWING,
+  ENCRYPTION_ALG_ECDH_P256,
+  ENCRYPTION_ALG_XWING,
+  didJwkFromPublicJwk,
+  keyHashFromDid,
+  publicJwkFromDidJwk,
+  verifyCoseSign1,
+  verifySignedManifest,
+};
+export type {
+  DeliveryPublicJwk,
+  EndpointManifest,
+  ManifestEncryptionKey,
+  P256PublicJwk,
+  RelayEndpoint,
+  XWingPublicJwk,
+};
 
 export interface P256Jwk extends JsonWebKey {
   kty: 'EC';
@@ -26,27 +74,16 @@ export interface P256Jwk extends JsonWebKey {
   kid?: string;
 }
 
-export interface RelayEndpoint {
-  priority: number;
-  url: string;
-  provider: 'cloudflare' | 'firebase' | 'github-drop' | 'gitlab-drop' | 'googledrive-drop' | 'govcloud' | 'custom';
+export interface XWingJwk {
+  kty: 'AKP';
+  alg: 'X-Wing';
+  pub: string;
+  priv?: string;
+  kid?: string;
 }
 
-export interface ManifestEncryptionKey {
-  id: string;
-  publicKeyJwk: P256Jwk;
-}
-
-export interface EndpointManifest {
-  schema: 'sorane.delivery.manifest.v2';
-  subject_did: string;
-  seq: number;
-  updated_at: number;
-  expires_at: number;
-  encryption_keys: ManifestEncryptionKey[];
-  relays: RelayEndpoint[];
-  proof: string; // base64url(COSE_Sign1)
-}
+export type DeliveryPrivateJwk = P256Jwk | XWingJwk;
+export type DeliveryEncryptionAlg = typeof ENCRYPTION_ALG_XWING | typeof ENCRYPTION_ALG_ECDH_P256;
 
 export interface DeliveryEnvelopeContext {
   senderDid: string;
@@ -75,41 +112,6 @@ export interface OpenedDeliveryEnvelope<T = unknown> {
 const SDD_PREFIX = 'sdd1:';
 const COSE_SIGN1_TAG = 18;
 const COSE_ENCRYPT_TAG = 96;
-const ALG_ES256 = -7;
-const ALG_A256GCM = 3;
-const ALG_ECDH_ES_HKDF_256 = -29;
-
-function canonicalPublicP256Jwk(jwk: P256Jwk): P256Jwk {
-  if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.x || !jwk.y) {
-    throw new Error('Invalid P-256 JWK');
-  }
-  return {
-    crv: 'P-256',
-    kty: 'EC',
-    x: jwk.x,
-    y: jwk.y,
-  };
-}
-
-export function didJwkFromPublicJwk(publicJwk: P256Jwk): string {
-  const canonical = canonicalPublicP256Jwk(publicJwk);
-  const bytes = new TextEncoder().encode(JSON.stringify(canonical));
-  return `did:jwk:${base64UrlEncode(bytes)}`;
-}
-
-export function publicJwkFromDidJwk(did: string): P256Jwk {
-  if (!did.startsWith('did:jwk:')) {
-    throw new Error(`Unsupported DID method (expected did:jwk): ${did}`);
-  }
-  const encoded = did.slice('did:jwk:'.length).split('#')[0];
-  const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecode(encoded))) as P256Jwk;
-  return canonicalPublicP256Jwk(parsed);
-}
-
-export async function keyHashFromDid(did: string): Promise<string> {
-  const canonical = canonicalPublicP256Jwk(publicJwkFromDidJwk(did));
-  return sha256Hex(new TextEncoder().encode(JSON.stringify(canonical)));
-}
 
 export async function generateSigningKeyPair(): Promise<{
   did: string;
@@ -132,23 +134,41 @@ export async function generateSigningKeyPair(): Promise<{
   };
 }
 
-export async function generateEncryptionKeyPair(id = '#enc-1'): Promise<{
+export async function generateEncryptionKeyPair(
+  id = '#enc-1',
+  alg: DeliveryEncryptionAlg = ENCRYPTION_ALG_XWING,
+): Promise<{
   id: string;
-  publicJwk: P256Jwk;
-  privateJwk: P256Jwk;
+  alg: DeliveryEncryptionAlg;
+  publicJwk: DeliveryPublicJwk;
+  privateJwk: DeliveryPrivateJwk;
 }> {
-  const pair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveBits'],
-  );
-  const publicJwk = canonicalPublicP256Jwk(
-    (await crypto.subtle.exportKey('jwk', pair.publicKey)) as P256Jwk,
-  );
-  publicJwk.kid = id;
-  const privateJwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as P256Jwk;
-  privateJwk.kid = id;
-  return { id, publicJwk, privateJwk };
+  if (alg === ENCRYPTION_ALG_XWING) {
+    const pair = ml_kem768_x25519.keygen();
+    const pub = base64UrlEncode(pair.publicKey);
+    const priv = base64UrlEncode(pair.secretKey);
+    return {
+      id,
+      alg: ENCRYPTION_ALG_XWING,
+      publicJwk: { kty: 'AKP', alg: ENCRYPTION_ALG_XWING, pub, kid: id },
+      privateJwk: { kty: 'AKP', alg: ENCRYPTION_ALG_XWING, pub, priv, kid: id },
+    };
+  }
+  if (alg === ENCRYPTION_ALG_ECDH_P256) {
+    const pair = await crypto.subtle.generateKey(
+      { name: 'ECDH', namedCurve: 'P-256' },
+      true,
+      ['deriveBits'],
+    );
+    const publicJwk = canonicalPublicP256Jwk(
+      (await crypto.subtle.exportKey('jwk', pair.publicKey)) as P256Jwk,
+    );
+    publicJwk.kid = id;
+    const privateJwk = (await crypto.subtle.exportKey('jwk', pair.privateKey)) as P256Jwk;
+    privateJwk.kid = id;
+    return { id, alg: ENCRYPTION_ALG_ECDH_P256, publicJwk, privateJwk };
+  }
+  throw new Error(`Unsupported encryption key algorithm: ${String(alg)}`);
 }
 
 function buildSigStructure(protectedBytes: Uint8Array, externalAad: Uint8Array, payloadBytes: Uint8Array): Uint8Array {
@@ -167,7 +187,7 @@ export async function signCoseSign1(
     false,
     ['sign'],
   );
-  const protectedMap = new Map<number | string, number | string | Uint8Array>([[1, ALG_ES256]]);
+  const protectedMap = new Map<number | string, number | string | Uint8Array>([[1, COSE_ALG_ES256]]);
   if (options.kid) {
     protectedMap.set(4, new TextEncoder().encode(options.kid));
   }
@@ -184,75 +204,6 @@ export async function signCoseSign1(
   const unprotected = options.unprotected ?? new Map();
   const body = encodeCbor([protectedBytes, unprotected, payloadBytes, signature]);
   return concatBytes(encodeHeader(6, COSE_SIGN1_TAG), body);
-}
-
-export async function verifyCoseSign1(
-  coseBytes: Uint8Array,
-  signingPublicJwk: P256Jwk,
-  externalAad: Uint8Array = new Uint8Array(0),
-): Promise<{
-  payload: Uint8Array;
-  kid: string | null;
-  unprotected: Map<number | string, unknown>;
-}> {
-  const decoded = decodeCborAt(coseBytes, 0);
-  if (decoded.tag !== COSE_SIGN1_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 4) {
-    throw new Error('Invalid COSE_Sign1 structure');
-  }
-  const [protectedBytes, unprotected, payloadBytes, signature] = decoded.value;
-  if (
-    !(protectedBytes instanceof Uint8Array)
-    || !(unprotected instanceof Map)
-    || !(payloadBytes instanceof Uint8Array)
-    || !(signature instanceof Uint8Array)
-  ) {
-    throw new Error('Malformed COSE_Sign1 fields');
-  }
-  const protectedMap = decodeCborAt(protectedBytes, 0).value;
-  if (!(protectedMap instanceof Map) || protectedMap.get(1) !== ALG_ES256) {
-    throw new Error('Unsupported COSE_Sign1 algorithm');
-  }
-  const rawKid = protectedMap.get(4);
-  const kid = rawKid instanceof Uint8Array ? new TextDecoder().decode(rawKid) : null;
-
-  const publicKey = await crypto.subtle.importKey(
-    'jwk',
-    canonicalPublicP256Jwk(signingPublicJwk),
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['verify'],
-  );
-  const toBeSigned = buildSigStructure(protectedBytes, externalAad, payloadBytes);
-  const ok = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    publicKey,
-    toArrayBuffer(signature),
-    toArrayBuffer(toBeSigned),
-  );
-  if (!ok) {
-    throw new Error('COSE_Sign1 signature verification failed');
-  }
-  return { payload: payloadBytes, kid, unprotected };
-}
-
-function canonicalManifestPayload(manifest: Omit<EndpointManifest, 'proof'>): Uint8Array {
-  const ordered = {
-    schema: manifest.schema,
-    subject_did: manifest.subject_did,
-    seq: manifest.seq,
-    updated_at: manifest.updated_at,
-    expires_at: manifest.expires_at,
-    encryption_keys: manifest.encryption_keys.map((k) => ({
-      id: k.id,
-      publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
-    })),
-    relays: manifest.relays.map((r) => ({
-      priority: r.priority,
-      url: r.url,
-      provider: r.provider,
-    })),
-  };
-  return new TextEncoder().encode(JSON.stringify(ordered));
 }
 
 export async function createSignedManifest(input: {
@@ -276,46 +227,22 @@ export async function createSignedManifest(input: {
     expires_at: now + ttl,
     encryption_keys: input.encryptionKeys.map((k) => ({
       id: k.id,
-      publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
+      alg: k.alg,
+      publicKeyJwk: k.alg === ENCRYPTION_ALG_XWING
+        ? canonicalPublicXWingJwk(k.publicKeyJwk)
+        : k.alg === ENCRYPTION_ALG_ECDH_P256
+          ? canonicalPublicP256Jwk(k.publicKeyJwk)
+          : k.publicKeyJwk,
     })),
     relays: [...input.relays].sort((a, b) => a.priority - b.priority),
   };
-  const coseSig = await signCoseSign1(canonicalManifestPayload(body), input.rootPrivateJwk, {
+  const coseSig = await signCoseSign1(canonicalManifestPayloadBytes(body), input.rootPrivateJwk, {
     kid: `${subjectDid}#root`,
   });
   return {
     ...body,
     proof: base64UrlEncode(coseSig),
   };
-}
-
-export async function verifySignedManifest(
-  manifest: EndpointManifest,
-  now = Math.floor(Date.now() / 1000),
-): Promise<EndpointManifest> {
-  if (manifest.schema !== 'sorane.delivery.manifest.v2') {
-    throw new Error('Invalid manifest schema');
-  }
-  if (!Number.isInteger(manifest.seq) || manifest.seq < 1) {
-    throw new Error('Invalid manifest seq');
-  }
-  if (manifest.expires_at <= now) {
-    throw new Error('Manifest has expired');
-  }
-  if (!Array.isArray(manifest.encryption_keys) || manifest.encryption_keys.length === 0) {
-    throw new Error('Manifest has no encryption keys');
-  }
-  const rootPublicJwk = publicJwkFromDidJwk(manifest.subject_did);
-  const { proof, ...body } = manifest;
-  const verified = await verifyCoseSign1(base64UrlDecode(proof), rootPublicJwk);
-  const expectedBytes = canonicalManifestPayload(body);
-  if (
-    verified.payload.length !== expectedBytes.length
-    || verified.payload.some((b, i) => b !== expectedBytes[i])
-  ) {
-    throw new Error('Manifest payload mismatch');
-  }
-  return manifest;
 }
 
 export function extractRecipientDidFromDocument(
@@ -364,17 +291,17 @@ function buildDeliveryExternalAad(ctx: DeliveryEnvelopeContext): Uint8Array {
   ]);
 }
 
-async function deriveKek(
-  privateKey: CryptoKey,
-  publicKey: CryptoKey,
+async function deriveKekFromSharedSecret(
+  sharedSecret: Uint8Array | ArrayBuffer,
   recipProtectedBytes: Uint8Array,
 ): Promise<CryptoKey> {
-  const sharedBits = await crypto.subtle.deriveBits(
-    { name: 'ECDH', public: publicKey },
-    privateKey,
-    256,
+  const hkdfKey = await crypto.subtle.importKey(
+    'raw',
+    sharedSecret instanceof Uint8Array ? toArrayBuffer(sharedSecret) : sharedSecret,
+    'HKDF',
+    false,
+    ['deriveKey'],
   );
-  const hkdfKey = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
   const info = encodeCbor(['sorane.delivery.kek.v2', recipProtectedBytes]);
   return crypto.subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(32), info: toArrayBuffer(info) },
@@ -384,6 +311,131 @@ async function deriveKek(
     ['encrypt', 'decrypt'],
   );
 }
+
+interface KemProvider {
+  algName: DeliveryEncryptionAlg;
+  coseAlgId: number;
+  priority: number;
+  matchesPrivateKey(jwk: DeliveryPrivateJwk): boolean;
+  encapsulate(
+    recipientPublicJwk: Record<string, unknown>,
+    recipProtectedBytes: Uint8Array,
+  ): Promise<{
+    kek: CryptoKey;
+    unprotectedKeyHeader: unknown;
+  }>;
+  decapsulate(
+    recipientPrivateJwk: DeliveryPrivateJwk,
+    recipUnprotected: Map<number | string, unknown>,
+    recipProtectedBytes: Uint8Array,
+  ): Promise<CryptoKey>;
+}
+
+const KEM_PROVIDERS: KemProvider[] = [
+  {
+    algName: ENCRYPTION_ALG_XWING,
+    coseAlgId: COSE_ALG_XWING,
+    priority: 100,
+    matchesPrivateKey(jwk): jwk is XWingJwk {
+      return jwk.kty === 'AKP' && jwk.alg === ENCRYPTION_ALG_XWING && typeof jwk.priv === 'string' && jwk.priv.length > 0;
+    },
+    async encapsulate(recipientPublicJwk, recipProtectedBytes) {
+      const canonical = canonicalPublicXWingJwk(recipientPublicJwk);
+      const pubBytes = base64UrlDecode(canonical.pub);
+      const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(pubBytes);
+      const kek = await deriveKekFromSharedSecret(sharedSecret, recipProtectedBytes);
+      return {
+        kek,
+        unprotectedKeyHeader: cipherText,
+      };
+    },
+    async decapsulate(recipientPrivateJwk, recipUnprotected, recipProtectedBytes) {
+      if (recipientPrivateJwk.kty !== 'AKP' || recipientPrivateJwk.alg !== ENCRYPTION_ALG_XWING || !recipientPrivateJwk.priv) {
+        throw new Error('Private key is not an X-Wing AKP key');
+      }
+      const privBytes = base64UrlDecode(recipientPrivateJwk.priv);
+      if (privBytes.length !== XWING_SECRET_KEY_BYTES) {
+        throw new Error('Invalid X-Wing private key length');
+      }
+      const cipherText = recipUnprotected.get(-1);
+      if (!(cipherText instanceof Uint8Array) || cipherText.length !== XWING_CIPHERTEXT_BYTES) {
+        throw new Error('Missing or invalid X-Wing ciphertext');
+      }
+      const sharedSecret = ml_kem768_x25519.decapsulate(cipherText, privBytes);
+      return deriveKekFromSharedSecret(sharedSecret, recipProtectedBytes);
+    },
+  },
+  {
+    algName: ENCRYPTION_ALG_ECDH_P256,
+    coseAlgId: COSE_ALG_ECDH_ES_HKDF_256,
+    priority: 50,
+    matchesPrivateKey(jwk): jwk is P256Jwk {
+      return jwk.kty === 'EC' && jwk.crv === 'P-256' && typeof jwk.d === 'string' && jwk.d.length > 0;
+    },
+    async encapsulate(recipientPublicJwk, recipProtectedBytes) {
+      const canonical = canonicalPublicP256Jwk(recipientPublicJwk);
+      const recipPub = await crypto.subtle.importKey(
+        'jwk',
+        canonical,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        [],
+      );
+      const eph = await crypto.subtle.generateKey(
+        { name: 'ECDH', namedCurve: 'P-256' },
+        true,
+        ['deriveBits'],
+      );
+      const ephPubJwk = await crypto.subtle.exportKey('jwk', eph.publicKey);
+      const sharedBits = await crypto.subtle.deriveBits(
+        { name: 'ECDH', public: recipPub },
+        eph.privateKey,
+        256,
+      );
+      const kek = await deriveKekFromSharedSecret(sharedBits, recipProtectedBytes);
+      return {
+        kek,
+        unprotectedKeyHeader: coseKeyFromP256Jwk(ephPubJwk),
+      };
+    },
+    async decapsulate(recipientPrivateJwk, recipUnprotected, recipProtectedBytes) {
+      if (recipientPrivateJwk.kty !== 'EC' || recipientPrivateJwk.crv !== 'P-256' || !recipientPrivateJwk.d) {
+        throw new Error('Private key is not a P-256 ECDH key');
+      }
+      const epkCose = recipUnprotected.get(-1);
+      if (!(epkCose instanceof Map)) {
+        throw new Error('Missing ECDH ephemeral public key');
+      }
+      const recipientPrivKey = await crypto.subtle.importKey(
+        'jwk',
+        recipientPrivateJwk,
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        ['deriveBits'],
+      );
+      const ephPubKey = await crypto.subtle.importKey(
+        'jwk',
+        p256JwkFromCoseKey(epkCose),
+        { name: 'ECDH', namedCurve: 'P-256' },
+        false,
+        [],
+      );
+      const sharedBits = await crypto.subtle.deriveBits(
+        { name: 'ECDH', public: ephPubKey },
+        recipientPrivKey,
+        256,
+      );
+      return deriveKekFromSharedSecret(sharedBits, recipProtectedBytes);
+    },
+  },
+];
+
+const KEM_BY_ALG_NAME = new Map<string, KemProvider>(
+  KEM_PROVIDERS.map((p) => [p.algName, p]),
+);
+const KEM_BY_COSE_ALG = new Map<number, KemProvider>(
+  KEM_PROVIDERS.map((p) => [p.coseAlgId, p]),
+);
 
 export async function sealDeliveryEnvelope(input: {
   senderPrivateJwk: P256Jwk;
@@ -431,7 +483,7 @@ export async function sealDeliveryEnvelope(input: {
     ['encrypt'],
   );
 
-  const encProtectedBytes = encodeCbor(new Map<number | string, number>([[1, ALG_A256GCM]]));
+  const encProtectedBytes = encodeCbor(new Map<number | string, number>([[1, COSE_ALG_A256GCM]]));
   const encIv = crypto.getRandomValues(new Uint8Array(12));
   const encAad = encodeCbor(['Encrypt', encProtectedBytes, externalAad]);
   const ciphertext = new Uint8Array(
@@ -442,29 +494,31 @@ export async function sealDeliveryEnvelope(input: {
     ),
   );
 
+  const supportedEntries = input.recipientManifest.encryption_keys
+    .map((keyEntry) => ({
+      keyEntry,
+      provider: KEM_BY_ALG_NAME.get(keyEntry.alg),
+    }))
+    .filter((item): item is { keyEntry: ManifestEncryptionKey; provider: KemProvider } => Boolean(item.provider))
+    .sort((a, b) => b.provider.priority - a.provider.priority);
+
+  if (supportedEntries.length === 0) {
+    throw new Error('No supported encryption key algorithm found in recipient manifest');
+  }
+
   const recipients: unknown[] = [];
-  for (const keyEntry of input.recipientManifest.encryption_keys) {
-    const recipPub = await crypto.subtle.importKey(
-      'jwk',
-      canonicalPublicP256Jwk(keyEntry.publicKeyJwk),
-      { name: 'ECDH', namedCurve: 'P-256' },
-      false,
-      [],
-    );
-    const eph = await crypto.subtle.generateKey(
-      { name: 'ECDH', namedCurve: 'P-256' },
-      true,
-      ['deriveBits'],
-    );
-    const ephPubJwk = await crypto.subtle.exportKey('jwk', eph.publicKey);
+  for (const { keyEntry, provider } of supportedEntries) {
     const recipProtected = encodeCbor(
       new Map<number | string, number | Uint8Array>([
-        [1, ALG_ECDH_ES_HKDF_256],
+        [1, provider.coseAlgId],
         [4, new TextEncoder().encode(keyEntry.id)],
       ]),
     );
     const wrapIv = crypto.getRandomValues(new Uint8Array(12));
-    const kek = await deriveKek(eph.privateKey, recipPub, recipProtected);
+    const { kek, unprotectedKeyHeader } = await provider.encapsulate(
+      keyEntry.publicKeyJwk as Record<string, unknown>,
+      recipProtected,
+    );
     const wrappedCek = new Uint8Array(
       await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv: toArrayBuffer(wrapIv), additionalData: toArrayBuffer(recipProtected) },
@@ -473,7 +527,7 @@ export async function sealDeliveryEnvelope(input: {
       ),
     );
     const recipUnprotected = new Map<number | string, unknown>([
-      [-1, coseKeyFromP256Jwk(ephPubJwk)],
+      [-1, unprotectedKeyHeader],
       [5, wrapIv],
     ]);
     recipients.push([recipProtected, recipUnprotected, wrappedCek]);
@@ -505,7 +559,7 @@ export async function sealDeliveryEnvelope(input: {
 export async function openDeliveryEnvelope<T = unknown>(
   envelopeStr: string,
   input: {
-    recipientPrivateJwk: P256Jwk;
+    recipientPrivateJwk: DeliveryPrivateJwk | DeliveryPrivateJwk[];
     recipientDid: string;
     expectedSenderDid?: string;
     docSha256?: string;
@@ -528,6 +582,10 @@ export async function openDeliveryEnvelope<T = unknown>(
     || !Array.isArray(recipients)
   ) {
     throw new Error('Malformed COSE_Encrypt fields');
+  }
+  const encProtectedMap = decodeCborAt(encProtectedBytes, 0).value;
+  if (!(encProtectedMap instanceof Map) || encProtectedMap.get(1) !== COSE_ALG_A256GCM) {
+    throw new Error('Unsupported COSE_Encrypt content encryption algorithm');
   }
 
   const senderDid = encUnprotected.get('sender_did');
@@ -552,13 +610,9 @@ export async function openDeliveryEnvelope<T = unknown>(
     throw new Error(`Unexpected sender DID: ${senderDid}`);
   }
 
-  const recipientPrivKey = await crypto.subtle.importKey(
-    'jwk',
-    input.recipientPrivateJwk,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits'],
-  );
+  const candidatePrivateKeys = Array.isArray(input.recipientPrivateJwk)
+    ? input.recipientPrivateJwk
+    : [input.recipientPrivateJwk];
 
   let cekRaw: Uint8Array | null = null;
   for (const recip of recipients) {
@@ -571,30 +625,44 @@ export async function openDeliveryEnvelope<T = unknown>(
     ) {
       continue;
     }
-    const epkCose = recipUnprotected.get(-1);
     const wrapIv = recipUnprotected.get(5);
-    if (!(epkCose instanceof Map) || !(wrapIv instanceof Uint8Array) || wrapIv.length !== 12) {
+    if (!(wrapIv instanceof Uint8Array) || wrapIv.length !== 12) {
       continue;
     }
+    let recipProtectedMap: unknown;
     try {
-      const ephPubKey = await crypto.subtle.importKey(
-        'jwk',
-        p256JwkFromCoseKey(epkCose),
-        { name: 'ECDH', namedCurve: 'P-256' },
-        false,
-        [],
-      );
-      const kek = await deriveKek(recipientPrivKey, ephPubKey, recipProtected);
-      const unwrapped = await crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: toArrayBuffer(wrapIv), additionalData: toArrayBuffer(recipProtected) },
-        kek,
-        toArrayBuffer(wrappedCek),
-      );
-      cekRaw = new Uint8Array(unwrapped);
-      break;
+      recipProtectedMap = decodeCborAt(recipProtected, 0).value;
     } catch {
-      // Try next COSE_recipient entry
+      continue;
     }
+    if (!(recipProtectedMap instanceof Map)) continue;
+    const recipAlg = recipProtectedMap.get(1);
+    if (typeof recipAlg !== 'number') continue;
+    const provider = KEM_BY_COSE_ALG.get(recipAlg);
+    if (!provider) {
+      // Unknown future KEM algorithm: skip for forward compatibility.
+      continue;
+    }
+    const rawKid = recipProtectedMap.get(4);
+    const recipKid = rawKid instanceof Uint8Array ? new TextDecoder().decode(rawKid) : null;
+
+    for (const privKey of candidatePrivateKeys) {
+      if (!provider.matchesPrivateKey(privKey)) continue;
+      if (recipKid && privKey.kid && privKey.kid !== recipKid) continue;
+      try {
+        const kek = await provider.decapsulate(privKey, recipUnprotected, recipProtected);
+        const unwrapped = await crypto.subtle.decrypt(
+          { name: 'AES-GCM', iv: toArrayBuffer(wrapIv), additionalData: toArrayBuffer(recipProtected) },
+          kek,
+          toArrayBuffer(wrappedCek),
+        );
+        cekRaw = new Uint8Array(unwrapped);
+        break;
+      } catch {
+        // Try next key or COSE_recipient entry
+      }
+    }
+    if (cekRaw) break;
   }
   if (!cekRaw) {
     throw new Error('Unable to unwrap CEK with provided recipient private key');

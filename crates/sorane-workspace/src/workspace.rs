@@ -91,6 +91,8 @@ mod web_platform {
         credentials: Vec<ibis_formats::form_assist::VaultCredentialSummary>,
         form_mappings: Vec<ibis_formats::form_assist::FormMapping>,
         presentation_requests: Vec<ibis_formats::form_assist::PresentationRequestNote>,
+        binding_specs: Vec<ibis_formats::binding_ir::BindingSpec>,
+        extracted_sources: Vec<ibis_formats::binding_ir::VaultExtractedSource>,
     }
 
     fn extract_tags(content: &str) -> Vec<String> {
@@ -223,6 +225,8 @@ mod web_platform {
                 credentials: Vec::new(),
                 form_mappings: Vec::new(),
                 presentation_requests: Vec::new(),
+                binding_specs: Vec::new(),
+                extracted_sources: Vec::new(),
             })
         }
 
@@ -247,6 +251,8 @@ mod web_platform {
                 credentials: Vec::new(),
                 form_mappings: Vec::new(),
                 presentation_requests: Vec::new(),
+                binding_specs: Vec::new(),
+                extracted_sources: Vec::new(),
             };
             folder.rebuild_index();
             folder
@@ -284,6 +290,38 @@ mod web_platform {
             self.credentials.clear();
             self.form_mappings.clear();
             self.presentation_requests.clear();
+            self.binding_specs.clear();
+            self.extracted_sources.clear();
+
+            let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
+            for (rel, content) in &self.contents {
+                if ibis_formats::binding_ir::is_vault_binding_spec_path(rel)
+                    && let Some(spec) =
+                        ibis_formats::binding_ir::load_vault_binding_spec(rel, content.as_bytes())
+                {
+                    spec_pairs.push((rel.clone(), spec));
+                }
+            }
+            if !spec_pairs.is_empty() {
+                for (rel, content) in &self.contents {
+                    let ext = Path::new(rel)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .unwrap_or_default();
+                    if ext == "xml"
+                        && let Some(src) = ibis_formats::binding_ir::extract_vault_source_bytes(
+                            rel,
+                            &ext,
+                            content.as_bytes(),
+                            &spec_pairs,
+                        )
+                    {
+                        self.extracted_sources.push(src);
+                    }
+                }
+            }
+            self.binding_specs = spec_pairs.into_iter().map(|(_, s)| s).collect();
 
             for (rel, content) in &self.contents {
                 let ext = Path::new(rel)
@@ -444,6 +482,39 @@ mod web_platform {
             &self,
         ) -> &[ibis_formats::form_assist::PresentationRequestNote] {
             &self.presentation_requests
+        }
+
+        pub fn vault_binding_specs(&self) -> &[ibis_formats::binding_ir::BindingSpec] {
+            &self.binding_specs
+        }
+
+        pub fn vault_extracted_sources(
+            &self,
+        ) -> &[ibis_formats::binding_ir::VaultExtractedSource] {
+            &self.extracted_sources
+        }
+
+        pub fn matching_binding_specs_for_sheet(
+            &self,
+            presentation: &ibis_doc_model::Presentation,
+            slide: ibis_doc_model::SlideId,
+            file_sha256: Option<&str>,
+        ) -> Vec<ibis_formats::binding_ir::BindingSpec> {
+            let mut scored: Vec<(u32, ibis_formats::binding_ir::BindingSpec)> = self
+                .binding_specs
+                .iter()
+                .filter_map(|s| {
+                    ibis_formats::binding_ir::score_binding_spec_for_sheet(
+                        s,
+                        presentation,
+                        slide,
+                        file_sha256,
+                    )
+                    .map(|score| (score, s.clone()))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+            scored.into_iter().map(|(_, s)| s).collect()
         }
 
         pub fn matching_form_mappings_for_sheet(

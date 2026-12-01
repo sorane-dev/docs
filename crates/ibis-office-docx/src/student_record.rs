@@ -2,7 +2,6 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
@@ -21,8 +20,9 @@ use std::{
 
 #[cfg(not(target_family = "wasm"))]
 use ibis_doc_model::FlowDocument;
+use ibis_formats::form_template;
 #[cfg(not(target_family = "wasm"))]
-use ibis_formats::form_template::{self, TooLong};
+use ibis_formats::form_template::TooLong;
 
 #[cfg(not(target_family = "wasm"))]
 #[derive(Default)]
@@ -63,6 +63,32 @@ impl SlideEditor {
         state.tab_edit = None;
         self.sidebar_open = true;
         cx.notify();
+    }
+
+    pub fn focus_student_record_field(&mut self, field_id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(flow) = self.flow() else {
+            return false;
+        };
+        if let Some(record) = ibis_formats::student_record::extract(flow.as_ref()) {
+            let target = match field_id {
+                "name" | "pupil_name" => Some(record.name.paragraph),
+                "birth_date" | "birthDate" => Some(record.birth_date.paragraph),
+                "next_school" | "nextSchool" => Some(record.next_school.paragraph),
+                _ => None,
+            };
+            if let Some(paragraph) = target {
+                self.set_caret(FlowPos::new(paragraph, 0), false, cx);
+                self.scroll_to_caret(cx);
+                return true;
+            }
+        }
+        let positions = ibis_formats::form_template::field_positions(flow);
+        if let Some(&pos) = positions.get(field_id) {
+            self.set_caret(pos, false, cx);
+            self.scroll_to_caret(cx);
+            return true;
+        }
+        false
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -270,6 +296,27 @@ impl SlideEditor {
             .map(AsRef::as_ref)
             .and_then(ibis_formats::student_record::extract)
         {
+            let name_text = record.name.text.clone();
+            let birth_date_text = record.birth_date.text.clone();
+            let next_school_text = record.next_school.text.clone();
+            let all_filled = !name_text.trim().is_empty()
+                && !birth_date_text.trim().is_empty()
+                && !next_school_text.trim().is_empty();
+
+            body = body.child(
+                div()
+                    .text_sm()
+                    .text_color(if all_filled {
+                        rgb(0x137333)
+                    } else {
+                        rgb(0xb06000)
+                    })
+                    .child(text(if all_filled {
+                        "docx.student-record.ready-to-send"
+                    } else {
+                        "docx.student-record.missing-fields"
+                    })),
+            );
             body = body.child(
                 div()
                     .text_sm()
@@ -306,6 +353,31 @@ impl SlideEditor {
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.set_caret(at, false, cx);
                             editor.scroll_to_caret(cx);
+                        })),
+                );
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                use crate::shell::chrome::action_button;
+                body = body.child(
+                    action_button("student-record-confirm-send")
+                        .small()
+                        .label(text("docx.student-record.confirm-send"))
+                        .on_click(cx.listener(move |editor, _, _, _| {
+                            let title = editor
+                                .file_path()
+                                .as_deref()
+                                .and_then(|p| p.file_name())
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "school-record.docx".to_owned());
+                            let attachment_bytes = editor.current_bytes().ok();
+                            crate::shell::web::open_school_record_delivery(
+                                &title,
+                                &name_text,
+                                &birth_date_text,
+                                &next_school_text,
+                                attachment_bytes.as_deref(),
+                            );
                         })),
                 );
             }

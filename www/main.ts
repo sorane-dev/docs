@@ -21,6 +21,7 @@ import init, {
   open_local_file,
   set_web_vault_tree,
   hydrate_web_vault_file,
+  focus_student_record_field,
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
@@ -156,9 +157,17 @@ declare global {
       resolveRecipient: (didOrSubject: string, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
       resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
       openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
+      openSchoolRecordDeliveryModal?: (payload?: Record<string, unknown>) => void;
+      openFormAssistDeliveryModal?: (payload?: Record<string, unknown>) => void;
     };
     /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
     soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
+    /** Dispatches a Track B school-record confirm & send modal request from Wasm. */
+    soraneOpenSchoolRecordDelivery?: (payload?: Record<string, unknown>) => void;
+    /** Dispatches a Track A form-assist delivery thread modal request from Wasm. */
+    soraneOpenFormAssistDelivery?: (payload?: Record<string, unknown>) => void;
+    /** Focuses a school-record field in the active docx editor from a clarification card. */
+    soraneFocusStudentRecordField?: (fieldId: string) => boolean;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
     ibisOfficeHostEvent: (event: Record<string, unknown>, bytes?: Uint8Array) => void;
   }
@@ -1285,6 +1294,27 @@ if (!('gpu' in navigator)) {
         return;
       }
       window.dispatchEvent(new CustomEvent('sorane:reconcile-resolve-delivery', { detail: candidate }));
+    };
+    window.soraneOpenSchoolRecordDelivery = (payload = {}) => {
+      if (window.soraneDelivery?.openSchoolRecordDeliveryModal) {
+        window.soraneDelivery.openSchoolRecordDeliveryModal(payload);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:school-record-delivery', { detail: payload }));
+    };
+    window.soraneOpenFormAssistDelivery = (payload = {}) => {
+      if (window.soraneDelivery?.openFormAssistDeliveryModal) {
+        window.soraneDelivery.openFormAssistDeliveryModal(payload);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:form-assist-delivery', { detail: payload }));
+    };
+    window.soraneFocusStudentRecordField = (fieldId: string) => {
+      try {
+        return Boolean(focus_student_record_field(fieldId));
+      } catch {
+        return false;
+      }
     };
     if (topLevel && !hostLoader) {
       try {

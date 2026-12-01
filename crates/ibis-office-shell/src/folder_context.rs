@@ -768,6 +768,38 @@ impl Folder {
         self.markdown_index.presentation_requests()
     }
 
+    pub fn vault_binding_specs(&self) -> &[ibis_formats::binding_ir::BindingSpec] {
+        self.markdown_index.binding_specs()
+    }
+
+    pub fn vault_extracted_sources(&self) -> &[ibis_formats::binding_ir::VaultExtractedSource] {
+        self.markdown_index.extracted_sources()
+    }
+
+    pub fn matching_binding_specs_for_sheet(
+        &self,
+        presentation: &ibis_doc_model::Presentation,
+        slide: ibis_doc_model::SlideId,
+        file_sha256: Option<&str>,
+    ) -> Vec<ibis_formats::binding_ir::BindingSpec> {
+        let mut scored: Vec<(u32, ibis_formats::binding_ir::BindingSpec)> = self
+            .markdown_index
+            .binding_specs()
+            .iter()
+            .filter_map(|s| {
+                ibis_formats::binding_ir::score_binding_spec_for_sheet(
+                    s,
+                    presentation,
+                    slide,
+                    file_sha256,
+                )
+                .map(|score| (score, s.clone()))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        scored.into_iter().map(|(_, s)| s).collect()
+    }
+
     pub fn matching_form_mappings_for_sheet(
         &self,
         presentation: &ibis_doc_model::Presentation,

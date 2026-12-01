@@ -32,7 +32,7 @@ const aliceManifest = await createSignedManifest({
   rootPrivateJwk: alice.privateJwk,
   rootPublicJwk: alice.publicJwk,
   seq: 1,
-  encryptionKeys: [{ id: aliceEnc.id, publicKeyJwk: aliceEnc.publicJwk }],
+  encryptionKeys: [{ id: aliceEnc.id, alg: aliceEnc.alg, publicKeyJwk: aliceEnc.publicJwk }],
   relays: [{ priority: 1, url: 'http://127.0.0.1/api/delivery/v1', provider: 'cloudflare' }],
 });
 
