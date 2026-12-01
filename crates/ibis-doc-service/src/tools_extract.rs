@@ -14,7 +14,7 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
     "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
     "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf",
+    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
 ];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[

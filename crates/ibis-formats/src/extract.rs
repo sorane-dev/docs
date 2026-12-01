@@ -82,6 +82,9 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         });
     }
 
+    if let Some(markdown) = crate::production_image::geotiff::extract(data).map_err(Error::new)? {
+        return Ok(ExtractedMarkdown { format: "geotiff", markdown, page_count: None });
+    }
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         let markdown = crate::ifc::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "ifc", markdown, page_count: None });
