@@ -86,6 +86,18 @@ Passkey で保存した証跡を Docs で開き、**VP を作成…** から検�
 
 ### マイナンバーを提出する場合
 
+個人番号を含む VP を作るには、組織の管理者など信頼できる経路で確認した検証者 ID と応答先 URL を、Docs のアプリデータ内の `ibisOffice/card-evidence/trusted-verifiers.json` に登録します。検証者から届く要求 JSON とは別のファイルです。アプリデータは `IBIS_DATA_DIR` の指定先、または macOS ではアプリが使用するホームディレクトリの `Library/Application Support` です。
+
+```json
+[
+  {
+    "client_id": "x509_san_dns:verifier.example",
+    "response_uri": "https://verifier.example/response"
+  }
+]
+```
+
+
 法令に基づいて個人番号を取り扱う事務では、`scan.json` の `number_purpose` にその事務を記載し、端末で取得を確認します。読み取った12桁は文字列として暗号化保存されます。提出時は `claims` に `my_number` を追加し、`request.json` の `number_purpose` に読取時と同じ事務を指定します。端末で受領者と開示内容を確認すると、番号を含む VP を作成できます。個人番号を含む出力ファイルも特定個人情報として扱ってください。[個人情報保護委員会の研修資料](https://www.ppc.go.jp/files/pdf/mynumber_kensyuu.pdf#page=18)
 
 ## 仕様

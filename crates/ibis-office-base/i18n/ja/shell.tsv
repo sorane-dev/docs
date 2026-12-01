@@ -2172,3 +2172,6 @@ card-presentation.endpoint	応答先 URL
 card-presentation.claims	開示項目
 card-presentation.metadata	カードの読取時刻と検証状態も含まれます。
 card-presentation.number	この提示には、次の法令に基づく事務のために個人番号が含まれます。
+card-presentation.untrusted	個人番号を含む VP には、信頼済み検証者設定に登録した検証者 ID と応答先 URL が必要です。
+card-presentation.cleartext-output	選択した開示項目を含む VP は、暗号化されていない JSON ファイルとして保存されます。
+card-presentation.output-location	保存先

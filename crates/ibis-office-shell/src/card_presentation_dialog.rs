@@ -106,6 +106,7 @@ pub(crate) fn export(
                 .background_executor()
                 .spawn(async move {
                     let request = Request::load(&request_path)?;
+                    request.validate_sensitive_recipient()?;
                     let message = review(&request)?;
                     let bytes = crate::read_file::read_card_evidence_bytes(&evidence_path)?;
                     if card_evidence::passkey_digest(&bytes) != expected_digest {
@@ -115,24 +116,6 @@ pub(crate) fn export(
                     Ok::<_, String>((request, message, bytes, binding))
                 })
                 .await?;
-            let buttons = [
-                PromptButton::ok(text("card-presentation.save")),
-                PromptButton::cancel(text("_shell.cancel")),
-            ];
-            let Ok(confirmation) = view.update_in(cx, |_, window, cx| {
-                window.prompt(
-                    PromptLevel::Warning,
-                    &text("card-presentation.confirm"),
-                    Some(&message),
-                    &buttons,
-                    cx,
-                )
-            }) else {
-                return Ok(None);
-            };
-            if confirmation.await.ok() != Some(0) {
-                return Ok(None);
-            }
             let selected_folder = cx
                 .update(|_, cx| {
                     cx.prompt_for_paths(PathPromptOptions {
@@ -153,6 +136,30 @@ pub(crate) fn export(
                 return Ok(None);
             };
             let output = folder.join(filename);
+            let mut message = message;
+            message.push_str(&format!(
+                "\n\n{}\n{}  {output:?}",
+                text("card-presentation.cleartext-output"),
+                text("card-presentation.output-location"),
+            ));
+            let buttons = [
+                PromptButton::ok(text("card-presentation.save")),
+                PromptButton::cancel(text("_shell.cancel")),
+            ];
+            let Ok(confirmation) = view.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    &text("card-presentation.confirm"),
+                    Some(&message),
+                    &buttons,
+                    cx,
+                )
+            }) else {
+                return Ok(None);
+            };
+            if confirmation.await.ok() != Some(0) {
+                return Ok(None);
+            }
             if view.update(cx, |_, _| ()).is_err() {
                 return Ok(None);
             }
@@ -162,6 +169,7 @@ pub(crate) fn export(
             }
             cx.background_executor()
                 .spawn(async move {
+                    request.validate_sensitive_recipient()?;
                     let vp = Zeroizing::new(card_evidence::present_with_passkey(
                         &bytes,
                         &binding,
