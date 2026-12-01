@@ -1,0 +1,1093 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! PDF page manipulation (merge, split, extract, reorder, rotate, delete)
+//! and true content-stream redaction (removing underlying text/annotations
+//! rather than merely drawing opaque boxes over them).
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::container::PdfContainer;
+use crate::cos::{CosDict, CosObj, CosString, Lexer, ObjectId, StreamData, Token, write_cos};
+use crate::scene::{PageInfo, PdfRect, collect_pages};
+use crate::xref::decode_stream_bytes;
+use crate::{Error, Result};
+
+/// Specification for keeping/reordering/rotating a single page (1-based index).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageTransformSpec {
+    pub page_1based: usize,
+    /// Rotation delta in degrees (must be a multiple of 90; e.g. 0, 90, 180, 270, -90).
+    pub rotate_delta_deg: i32,
+}
+
+/// Rectangular redaction target on a 1-based page in PDF user-space points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedactionBox {
+    pub page_1based: usize,
+    pub rect: PdfRect,
+}
+
+/// Options controlling PDF redaction and metadata sanitization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RedactionOptions {
+    /// Remove `/Info` trailer dictionary and `/Metadata` / `/PieceInfo` from `/Root`.
+    pub strip_metadata: bool,
+    /// Paint solid black rectangles over the redacted areas.
+    pub draw_black_box: bool,
+}
+
+impl Default for RedactionOptions {
+    fn default() -> Self {
+        Self {
+            strip_metadata: true,
+            draw_black_box: true,
+        }
+    }
+}
+
+/// Summary of redactions applied to a PDF.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RedactionReport {
+    pub redacted_pages: usize,
+    pub removed_text_ops: usize,
+    pub removed_annots: usize,
+    pub boxes_applied: usize,
+}
+
+/// Simple clean PDF builder that only emits reachable objects, guaranteeing
+/// deleted pages and unreferenced streams are completely purged.
+struct PdfBuilder {
+    objects: BTreeMap<ObjectId, CosObj>,
+    next_num: u32,
+}
+
+impl PdfBuilder {
+    fn new() -> Self {
+        Self {
+            objects: BTreeMap::new(),
+            next_num: 1,
+        }
+    }
+
+    fn alloc(&mut self, obj: CosObj) -> ObjectId {
+        let id = ObjectId::new(self.next_num, 0);
+        self.next_num += 1;
+        self.objects.insert(id, obj);
+        id
+    }
+
+    fn set(&mut self, id: ObjectId, obj: CosObj) {
+        self.objects.insert(id, obj);
+    }
+
+    fn clone_object(
+        &mut self,
+        src: &mut PdfContainer,
+        src_id: ObjectId,
+        id_map: &mut HashMap<ObjectId, ObjectId>,
+        skip_parent: bool,
+    ) -> Result<ObjectId> {
+        if let Some(&mapped) = id_map.get(&src_id) {
+            return Ok(mapped);
+        }
+        let new_id = ObjectId::new(self.next_num, 0);
+        self.next_num += 1;
+        id_map.insert(src_id, new_id);
+
+        let obj = src.resolve(src_id)?;
+        let cloned = self.clone_value(src, obj, id_map, skip_parent)?;
+        self.objects.insert(new_id, cloned);
+        Ok(new_id)
+    }
+
+    fn clone_value(
+        &mut self,
+        src: &mut PdfContainer,
+        obj: CosObj,
+        id_map: &mut HashMap<ObjectId, ObjectId>,
+        skip_parent: bool,
+    ) -> Result<CosObj> {
+        match obj {
+            CosObj::Null | CosObj::Bool(_) | CosObj::Int(_) | CosObj::Real(_) | CosObj::Name(_) | CosObj::Str(_) => {
+                Ok(obj)
+            }
+            CosObj::Ref(id) => {
+                let mapped = self.clone_object(src, id, id_map, false)?;
+                Ok(CosObj::Ref(mapped))
+            }
+            CosObj::Array(arr) => {
+                let mut out = Vec::with_capacity(arr.len());
+                for item in arr {
+                    out.push(self.clone_value(src, item, id_map, false)?);
+                }
+                Ok(CosObj::Array(out))
+            }
+            CosObj::Dict(dict) => {
+                let mut out = CosDict::new();
+                for (k, v) in dict.entries() {
+                    if skip_parent && k.as_slice() == b"Parent" {
+                        continue;
+                    }
+                    let cloned_v = self.clone_value(src, v.clone(), id_map, false)?;
+                    out.set(k.clone(), cloned_v);
+                }
+                Ok(CosObj::Dict(out))
+            }
+            CosObj::Stream { dict, data } => {
+                let mut out_dict = CosDict::new();
+                for (k, v) in dict.entries() {
+                    let cloned_v = self.clone_value(src, v.clone(), id_map, false)?;
+                    out_dict.set(k.clone(), cloned_v);
+                }
+                let owned_data = match data {
+                    StreamData::RawSlice { range, encoded } => StreamData::Owned {
+                        bytes: src.raw_bytes().get(range).unwrap_or_default().to_vec(),
+                        encoded,
+                    },
+                    StreamData::Owned { bytes, encoded } => StreamData::Owned { bytes, encoded },
+                };
+                Ok(CosObj::Stream {
+                    dict: out_dict,
+                    data: owned_data,
+                })
+            }
+        }
+    }
+
+    fn finish(&self, root_id: ObjectId, info_id: Option<ObjectId>) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut out = Vec::with_capacity(4096);
+        out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
+
+        let mut offsets: BTreeMap<u32, usize> = BTreeMap::new();
+        for (&id, obj) in &self.objects {
+            let offset = out.len();
+            let _ = writeln!(out, "{} {} obj", id.num, id.generation);
+            write_cos(obj, &[], &mut out);
+            out.extend_from_slice(b"\nendobj\n");
+            offsets.insert(id.num, offset);
+        }
+
+        let max_num = offsets.keys().next_back().copied().unwrap_or(0) + 1;
+        let xref_offset = out.len();
+        let _ = writeln!(out, "xref\n0 {max_num}");
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for num in 1..max_num {
+            if let Some(&offset) = offsets.get(&num) {
+                let _ = writeln!(out, "{offset:010} 00000 n ");
+            } else {
+                out.extend_from_slice(b"0000000000 00000 f \n");
+            }
+        }
+
+        let mut trailer = CosDict::new();
+        trailer.set(b"Size".to_vec(), CosObj::Int(max_num as i64));
+        trailer.set(b"Root".to_vec(), CosObj::Ref(root_id));
+        if let Some(info) = info_id {
+            trailer.set(b"Info".to_vec(), CosObj::Ref(info));
+        }
+        out.extend_from_slice(b"trailer\n");
+        write_cos(&CosObj::Dict(trailer), &[], &mut out);
+        let _ = write!(out, "\nstartxref\n{xref_offset}\n%%EOF\n");
+        out
+    }
+}
+
+/// Resolve inherited `/Resources` (if missing directly on the page dict) by walking `/Parent`.
+fn resolve_inherited_resources(src: &mut PdfContainer, page_id: ObjectId) -> Result<Option<CosObj>> {
+    let mut current = Some(page_id);
+    let mut depth = 0;
+    while let Some(id) = current {
+        depth += 1;
+        if depth > 64 {
+            break;
+        }
+        let obj = src.resolve(id)?;
+        let Some(dict) = obj.as_dict() else {
+            break;
+        };
+        if let Some(res) = dict.get(b"Resources") {
+            return Ok(Some(res.clone()));
+        }
+        current = dict.get_ref(b"Parent");
+    }
+    Ok(None)
+}
+
+fn rect_to_cos_array(r: PdfRect) -> CosObj {
+    CosObj::Array(vec![
+        CosObj::Real(r.x0 as f64),
+        CosObj::Real(r.y0 as f64),
+        CosObj::Real(r.x1 as f64),
+        CosObj::Real(r.y1 as f64),
+    ])
+}
+
+fn copy_page_into_builder(
+    builder: &mut PdfBuilder,
+    src: &mut PdfContainer,
+    page_info: &PageInfo,
+    pages_root_id: ObjectId,
+    rotate_delta_deg: i32,
+    id_map: &mut HashMap<ObjectId, ObjectId>,
+) -> Result<ObjectId> {
+    let new_page_id = builder.clone_object(src, page_info.object_id, id_map, true)?;
+    let inherited_res = resolve_inherited_resources(src, page_info.object_id)?;
+
+    let mut page_dict = builder
+        .objects
+        .get(&new_page_id)
+        .and_then(|o| o.as_dict())
+        .cloned()
+        .ok_or_else(|| Error::new("cloned page is not a dictionary"))?;
+
+    page_dict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+    page_dict.set(b"Parent".to_vec(), CosObj::Ref(pages_root_id));
+
+    if page_dict.get(b"MediaBox").is_none() {
+        page_dict.set(b"MediaBox".to_vec(), rect_to_cos_array(page_info.media_box));
+    }
+    if page_dict.get(b"Resources").is_none()
+        && let Some(res) = inherited_res
+    {
+        let cloned_res = builder.clone_value(src, res, id_map, false)?;
+        page_dict.set(b"Resources".to_vec(), cloned_res);
+    }
+
+    let new_rot = (page_info.rotate as i32 + rotate_delta_deg).rem_euclid(360);
+    if new_rot != 0 {
+        page_dict.set(b"Rotate".to_vec(), CosObj::Int(new_rot as i64));
+    } else {
+        page_dict.remove(b"Rotate");
+    }
+
+    builder.set(new_page_id, CosObj::Dict(page_dict));
+    Ok(new_page_id)
+}
+
+/// Merge multiple PDF byte slices in order into a single PDF document.
+pub fn merge_pdfs(inputs: &[&[u8]]) -> Result<Vec<u8>> {
+    if inputs.is_empty() {
+        return Err(Error::new("merge_pdfs requires at least one input PDF"));
+    }
+    let mut builder = PdfBuilder::new();
+    let pages_root_id = builder.alloc(CosObj::Null);
+    let mut kids: Vec<CosObj> = Vec::new();
+
+    for (idx, bytes) in inputs.iter().enumerate() {
+        let mut src = PdfContainer::from_bytes(bytes.to_vec())
+            .map_err(|e| Error::new(format!("input PDF #{}: {e}", idx + 1)))?;
+        let pages = collect_pages(&mut src)?;
+        let mut id_map = HashMap::new();
+        for page_info in &pages {
+            let pid = copy_page_into_builder(&mut builder, &mut src, page_info, pages_root_id, 0, &mut id_map)?;
+            kids.push(CosObj::Ref(pid));
+        }
+    }
+
+    let mut pages_dict = CosDict::new();
+    pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+    pages_dict.set(b"Count".to_vec(), CosObj::Int(kids.len() as i64));
+    pages_dict.set(b"Kids".to_vec(), CosObj::Array(kids));
+    builder.set(pages_root_id, CosObj::Dict(pages_dict));
+
+    let mut catalog = CosDict::new();
+    catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+    catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_root_id));
+    let root_id = builder.alloc(CosObj::Dict(catalog));
+
+    Ok(builder.finish(root_id, None))
+}
+
+/// Extract, reorder, delete, or rotate pages of a PDF.
+/// Only pages listed in `specs` are included in the output, and unreferenced
+/// objects from omitted pages are completely purged.
+pub fn transform_pages(
+    bytes: &[u8],
+    specs: &[PageTransformSpec],
+    strip_metadata: bool,
+) -> Result<Vec<u8>> {
+    if specs.is_empty() {
+        return Err(Error::new("transform_pages requires at least one page spec"));
+    }
+    let mut src = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut src)?;
+    let page_count = pages.len();
+
+    for spec in specs {
+        if spec.page_1based == 0 || spec.page_1based > page_count {
+            return Err(Error::new(format!(
+                "page {} out of range (document has {page_count} pages)",
+                spec.page_1based
+            )));
+        }
+        if spec.rotate_delta_deg % 90 != 0 {
+            return Err(Error::new(format!(
+                "rotation {} must be a multiple of 90 degrees",
+                spec.rotate_delta_deg
+            )));
+        }
+    }
+
+    let mut builder = PdfBuilder::new();
+    let pages_root_id = builder.alloc(CosObj::Null);
+    let mut id_map = HashMap::new();
+    let mut kids = Vec::with_capacity(specs.len());
+
+    for spec in specs {
+        let page_info = &pages[spec.page_1based - 1];
+        let pid = copy_page_into_builder(
+            &mut builder,
+            &mut src,
+            page_info,
+            pages_root_id,
+            spec.rotate_delta_deg,
+            &mut id_map,
+        )?;
+        kids.push(CosObj::Ref(pid));
+    }
+
+    let mut pages_dict = CosDict::new();
+    pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+    pages_dict.set(b"Count".to_vec(), CosObj::Int(kids.len() as i64));
+    pages_dict.set(b"Kids".to_vec(), CosObj::Array(kids));
+    builder.set(pages_root_id, CosObj::Dict(pages_dict));
+
+    let mut catalog = CosDict::new();
+    catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+    catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_root_id));
+    let root_id = builder.alloc(CosObj::Dict(catalog));
+
+    let info_id = if strip_metadata {
+        None
+    } else {
+        let latest = &src.revisions()[src.latest_revision_index()];
+        if let Some(info_ref) = latest.trailer.get_ref(b"Info") {
+            Some(builder.clone_object(&mut src, info_ref, &mut id_map, false)?)
+        } else {
+            None
+        }
+    };
+
+    Ok(builder.finish(root_id, info_id))
+}
+
+/// Split a PDF into multiple PDFs, one per list of 1-based page numbers.
+pub fn split_pdf(
+    bytes: &[u8],
+    page_groups: &[Vec<usize>],
+    strip_metadata: bool,
+) -> Result<Vec<Vec<u8>>> {
+    if page_groups.is_empty() {
+        return Err(Error::new("split_pdf requires at least one page group"));
+    }
+    let mut outputs = Vec::with_capacity(page_groups.len());
+    for group in page_groups {
+        let specs: Vec<PageTransformSpec> = group
+            .iter()
+            .map(|&p| PageTransformSpec {
+                page_1based: p,
+                rotate_delta_deg: 0,
+            })
+            .collect();
+        outputs.push(transform_pages(bytes, &specs, strip_metadata)?);
+    }
+    Ok(outputs)
+}
+
+/// Redact rectangular regions on specified 1-based pages, removing underlying
+/// text operators and annotations that intersect the regions, painting black
+/// boxes, and performing a full rewrite to purge prior revisions.
+pub fn redact_boxes(
+    bytes: &[u8],
+    boxes: &[RedactionBox],
+    opts: RedactionOptions,
+) -> Result<(Vec<u8>, RedactionReport)> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    let page_count = pages.len();
+
+    let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
+    for b in boxes {
+        if b.page_1based == 0 || b.page_1based > page_count {
+            return Err(Error::new(format!(
+                "redaction page {} out of range (document has {page_count} pages)",
+                b.page_1based
+            )));
+        }
+        let norm = PdfRect {
+            x0: b.rect.x0.min(b.rect.x1),
+            y0: b.rect.y0.min(b.rect.y1),
+            x1: b.rect.x0.max(b.rect.x1),
+            y1: b.rect.y0.max(b.rect.y1),
+        };
+        by_page.entry(b.page_1based - 1).or_default().push(norm);
+    }
+
+    let mut report = RedactionReport::default();
+
+    for (&page_idx, rects) in &by_page {
+        let page_id = pages[page_idx].object_id;
+        let page_obj = container.resolve(page_id)?;
+        let mut page_dict = page_obj
+            .as_dict()
+            .cloned()
+            .ok_or_else(|| Error::new("page is not a dictionary"))?;
+
+        // 1. Decode and redact /Contents
+        let raw_content = read_page_contents(&mut container, &page_dict)?;
+        let (redacted_stream, removed_ops) =
+            redact_content_stream(&raw_content, rects, opts.draw_black_box);
+        report.removed_text_ops += removed_ops;
+
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&redacted_stream, 6);
+        let mut stream_dict = CosDict::new();
+        stream_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+        stream_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+        let new_stream_id = container.alloc_object(CosObj::Stream {
+            dict: stream_dict,
+            data: StreamData::Owned {
+                bytes: compressed,
+                encoded: true,
+            },
+        });
+        page_dict.set(b"Contents".to_vec(), CosObj::Ref(new_stream_id));
+
+        // 2. Remove intersecting /Annots
+        if let Some(annots_obj) = page_dict.get(b"Annots").cloned() {
+            let resolved_annots = container.deref(&annots_obj)?;
+            if let CosObj::Array(arr) = resolved_annots {
+                let mut kept = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let annot_obj = container.deref(&item)?;
+                    let intersects = annot_obj
+                        .as_dict()
+                        .and_then(|d| d.get_array(b"Rect"))
+                        .and_then(parse_pdf_rect)
+                        .is_some_and(|r| rects.iter().any(|rb| rects_intersect(r, *rb)));
+                    if intersects {
+                        report.removed_annots += 1;
+                    } else {
+                        kept.push(item);
+                    }
+                }
+                if kept.is_empty() {
+                    page_dict.remove(b"Annots");
+                } else {
+                    page_dict.set(b"Annots".to_vec(), CosObj::Array(kept));
+                }
+            }
+        }
+
+        container.set_object(page_id, CosObj::Dict(page_dict));
+        report.redacted_pages += 1;
+        report.boxes_applied += rects.len();
+    }
+
+    // Full rewrite via transform_pages to purge old content streams and optionally metadata.
+    let specs: Vec<PageTransformSpec> = (1..=page_count)
+        .map(|p| PageTransformSpec {
+            page_1based: p,
+            rotate_delta_deg: 0,
+        })
+        .collect();
+    let intermediate = container.save(crate::container::SaveMode::FullRewrite)?;
+    let out = transform_pages(&intermediate, &specs, opts.strip_metadata)?;
+    Ok((out, report))
+}
+
+/// Find occurrences of `queries` in the PDF text (using `interpret_page_scene`)
+/// and redact their bounding boxes from the PDF content streams.
+#[cfg(feature = "interpret")]
+pub fn redact_text_queries(
+    bytes: &[u8],
+    pages_filter: Option<&[usize]>,
+    queries: &[&str],
+    opts: RedactionOptions,
+) -> Result<(Vec<u8>, RedactionReport)> {
+    use crate::interpret::interpret_page_scene;
+
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    let mut boxes = Vec::new();
+
+    for page_info in &pages {
+        let page_1 = page_info.index + 1;
+        if let Some(filter) = pages_filter
+            && !filter.contains(&page_1)
+        {
+            continue;
+        }
+        let scene = interpret_page_scene(&mut container, page_info.index)?;
+        let page_text: String = scene.text_index.chars.iter().map(|c| c.ch).collect();
+        let char_offsets = char_byte_offsets(&page_text);
+        for &query in queries {
+            if query.is_empty() {
+                continue;
+            }
+            let mut search_from = 0;
+            while let Some(rel) = page_text[search_from..].find(query) {
+                let start_byte = search_from + rel;
+                let end_byte = start_byte + query.len();
+                let start_char = char_offsets.partition_point(|&b| b < start_byte);
+                let end_char = char_offsets.partition_point(|&b| b < end_byte);
+
+                let mut union: Option<PdfRect> = None;
+                for c in scene.text_index.chars.get(start_char..end_char).unwrap_or_default() {
+                    if c.rect_pt.width() <= 0.0 && c.rect_pt.height() <= 0.0 {
+                        continue;
+                    }
+                    union = Some(match union {
+                        None => c.rect_pt,
+                        Some(u) => PdfRect {
+                            x0: u.x0.min(c.rect_pt.x0),
+                            y0: u.y0.min(c.rect_pt.y0),
+                            x1: u.x1.max(c.rect_pt.x1),
+                            y1: u.y1.max(c.rect_pt.y1),
+                        },
+                    });
+                }
+                if let Some(r) = union {
+                    // Convert from top-down PageScene coords (if y0 < y1, PageScene uses PDF or top-down?)
+                    // Note: scene.chars rect_pt is in PDF user-space or top-down depending on interpreter;
+                    // let's check both or convert via page_info.crop_box!
+                    let pdf_rect = scene_rect_to_pdf_rect(r, page_info);
+                    boxes.push(RedactionBox {
+                        page_1based: page_1,
+                        rect: PdfRect {
+                            x0: pdf_rect.x0 - 1.0,
+                            y0: pdf_rect.y0 - 1.0,
+                            x1: pdf_rect.x1 + 1.0,
+                            y1: pdf_rect.y1 + 1.0,
+                        },
+                    });
+                }
+                search_from = end_byte;
+            }
+        }
+    }
+
+    redact_boxes(bytes, &boxes, opts)
+}
+
+#[cfg(feature = "interpret")]
+fn char_byte_offsets(s: &str) -> Vec<usize> {
+    s.char_indices().map(|(i, _)| i).collect()
+}
+
+#[cfg(feature = "interpret")]
+fn scene_rect_to_pdf_rect(r: PdfRect, page_info: &PageInfo) -> PdfRect {
+    // PageScene uses top-left origin relative to crop_box (y increases downward):
+    // pdf_y = crop_box.y1 - scene_y, pdf_x = crop_box.x0 + scene_x.
+    let cb = page_info.crop_box;
+    PdfRect {
+        x0: cb.x0 + r.x0,
+        y0: cb.y1 - r.y1,
+        x1: cb.x0 + r.x1,
+        y1: cb.y1 - r.y0,
+    }
+}
+
+fn read_page_contents(container: &mut PdfContainer, page_dict: &CosDict) -> Result<Vec<u8>> {
+    let Some(contents_obj) = page_dict.get(b"Contents").cloned() else {
+        return Ok(Vec::new());
+    };
+    let resolved = container.deref(&contents_obj)?;
+    match resolved {
+        CosObj::Stream { dict, data } => decode_stream_bytes(&dict, &data, container.raw_bytes()),
+        CosObj::Array(arr) => {
+            let mut combined = Vec::new();
+            for item in arr {
+                let item_obj = container.deref(&item)?;
+                if let CosObj::Stream { dict, data } = item_obj {
+                    let part = decode_stream_bytes(&dict, &data, container.raw_bytes())?;
+                    if !combined.is_empty() && !combined.ends_with(b"\n") {
+                        combined.push(b'\n');
+                    }
+                    combined.extend_from_slice(&part);
+                }
+            }
+            Ok(combined)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn parse_pdf_rect(arr: &[CosObj]) -> Option<PdfRect> {
+    if arr.len() < 4 {
+        return None;
+    }
+    let x0 = arr[0].as_f64()? as f32;
+    let y0 = arr[1].as_f64()? as f32;
+    let x1 = arr[2].as_f64()? as f32;
+    let y1 = arr[3].as_f64()? as f32;
+    Some(PdfRect {
+        x0: x0.min(x1),
+        y0: y0.min(y1),
+        x1: x0.max(x1),
+        y1: y0.max(y1),
+    })
+}
+
+fn rects_intersect(a: PdfRect, b: PdfRect) -> bool {
+    a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Matrix([f32; 6]);
+
+impl Matrix {
+    fn identity() -> Self {
+        Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+    }
+
+    fn mul(self, rhs: Self) -> Self {
+        let [a1, b1, c1, d1, e1, f1] = self.0;
+        let [a2, b2, c2, d2, e2, f2] = rhs.0;
+        Self([
+            a1 * a2 + b1 * c2,
+            a1 * b2 + b1 * d2,
+            c1 * a2 + d1 * c2,
+            c1 * b2 + d1 * d2,
+            e1 * a2 + f1 * c2 + e2,
+            e1 * b2 + f1 * d2 + f2,
+        ])
+    }
+
+    fn transform_point(self, x: f32, y: f32) -> (f32, f32) {
+        let [a, b, c, d, e, f] = self.0;
+        (a * x + c * y + e, b * x + d * y + f)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct GState {
+    ctm: Matrix,
+    font_size: f32,
+    leading: f32,
+    h_scale: f32,
+}
+
+impl Default for GState {
+    fn default() -> Self {
+        Self {
+            ctm: Matrix::identity(),
+            font_size: 12.0,
+            leading: 0.0,
+            h_scale: 100.0,
+        }
+    }
+}
+
+struct ContentOp {
+    operands: Vec<CosObj>,
+    op: Vec<u8>,
+}
+
+fn parse_content_ops(stream: &[u8]) -> Vec<ContentOp> {
+    let mut ops = Vec::new();
+    let mut operands = Vec::new();
+    let mut lexer = Lexer::new(stream, 0);
+
+    loop {
+        match lexer.next_token() {
+            Ok(Token::End) | Err(_) => break,
+            Ok(Token::Obj(obj)) => operands.push(obj),
+            Ok(Token::Keyword(kw)) => {
+                if kw == b"BI" {
+                    // Skip inline image until EI
+                    let mut pos = lexer.pos;
+                    while pos + 2 <= stream.len() {
+                        if stream[pos..].starts_with(b"EI")
+                            && (pos == 0 || stream[pos - 1].is_ascii_whitespace())
+                            && (pos + 2 == stream.len() || stream[pos + 2].is_ascii_whitespace())
+                        {
+                            pos += 2;
+                            break;
+                        }
+                        pos += 1;
+                    }
+                    let raw_inline = stream[lexer.pos..pos].to_vec();
+                    operands.clear();
+                    ops.push(ContentOp {
+                        operands: vec![CosObj::Str(CosString::Literal(raw_inline))],
+                        op: b"BI_RAW".to_vec(),
+                    });
+                    lexer = Lexer::new(stream, pos);
+                } else {
+                    ops.push(ContentOp {
+                        operands: std::mem::take(&mut operands),
+                        op: kw,
+                    });
+                }
+            }
+        }
+    }
+    ops
+}
+
+fn estimate_str_advance(s: &CosString, font_size: f32, h_scale: f32) -> f32 {
+    let bytes = s.as_bytes();
+    // Conservative glyph count: UTF-16BE / CID 2-byte vs 1-byte
+    let glyph_count = if bytes.len() >= 2 && bytes.iter().filter(|&&b| b == 0).count() > bytes.len() / 4 {
+        (bytes.len() / 2).max(1)
+    } else {
+        bytes.len().max(1)
+    };
+    glyph_count as f32 * font_size * 0.65 * (h_scale / 100.0)
+}
+
+fn text_bbox(ctm: Matrix, tm: Matrix, font_size: f32, width: f32) -> PdfRect {
+    let m = tm.mul(ctm);
+    let corners = [
+        m.transform_point(0.0, -0.3 * font_size),
+        m.transform_point(width.max(font_size * 0.5), -0.3 * font_size),
+        m.transform_point(0.0, 1.0 * font_size),
+        m.transform_point(width.max(font_size * 0.5), 1.0 * font_size),
+    ];
+    let mut x0 = f32::INFINITY;
+    let mut y0 = f32::INFINITY;
+    let mut x1 = f32::NEG_INFINITY;
+    let mut y1 = f32::NEG_INFINITY;
+    for (x, y) in corners {
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    PdfRect { x0, y0, x1, y1 }
+}
+
+fn redact_content_stream(
+    stream: &[u8],
+    rects: &[PdfRect],
+    draw_black_box: bool,
+) -> (Vec<u8>, usize) {
+    let ops = parse_content_ops(stream);
+    let mut out = Vec::with_capacity(stream.len() + rects.len() * 64);
+    let mut stack: Vec<GState> = Vec::new();
+    let mut gs = GState::default();
+    let mut tm = Matrix::identity();
+    let mut tlm = Matrix::identity();
+    let mut removed_ops = 0usize;
+
+    for item in ops {
+        let op = item.op.as_slice();
+        if op == b"BI_RAW" {
+            out.extend_from_slice(b"BI");
+            if let Some(CosObj::Str(CosString::Literal(raw))) = item.operands.first() {
+                out.extend_from_slice(raw);
+            }
+            out.push(b'\n');
+            continue;
+        }
+
+        match op {
+            b"q" => stack.push(gs),
+            b"Q" => {
+                if let Some(prev) = stack.pop() {
+                    gs = prev;
+                }
+            }
+            b"cm" if item.operands.len() >= 6 => {
+                if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (
+                    item.operands[0].as_f64(),
+                    item.operands[1].as_f64(),
+                    item.operands[2].as_f64(),
+                    item.operands[3].as_f64(),
+                    item.operands[4].as_f64(),
+                    item.operands[5].as_f64(),
+                ) {
+                    let m = Matrix([a as f32, b as f32, c as f32, d as f32, e as f32, f as f32]);
+                    gs.ctm = m.mul(gs.ctm);
+                }
+            }
+            b"BT" => {
+                tm = Matrix::identity();
+                tlm = Matrix::identity();
+            }
+            b"Tm" if item.operands.len() >= 6 => {
+                if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (
+                    item.operands[0].as_f64(),
+                    item.operands[1].as_f64(),
+                    item.operands[2].as_f64(),
+                    item.operands[3].as_f64(),
+                    item.operands[4].as_f64(),
+                    item.operands[5].as_f64(),
+                ) {
+                    tm = Matrix([a as f32, b as f32, c as f32, d as f32, e as f32, f as f32]);
+                    tlm = tm;
+                }
+            }
+            b"Td" if item.operands.len() >= 2 => {
+                if let (Some(tx), Some(ty)) = (item.operands[0].as_f64(), item.operands[1].as_f64()) {
+                    let m = Matrix([1.0, 0.0, 0.0, 1.0, tx as f32, ty as f32]);
+                    tlm = m.mul(tlm);
+                    tm = tlm;
+                }
+            }
+            b"TD" if item.operands.len() >= 2 => {
+                if let (Some(tx), Some(ty)) = (item.operands[0].as_f64(), item.operands[1].as_f64()) {
+                    gs.leading = -(ty as f32);
+                    let m = Matrix([1.0, 0.0, 0.0, 1.0, tx as f32, ty as f32]);
+                    tlm = m.mul(tlm);
+                    tm = tlm;
+                }
+            }
+            b"T*" => {
+                let m = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading]);
+                tlm = m.mul(tlm);
+                tm = tlm;
+            }
+            b"Tf" if item.operands.len() >= 2 => {
+                if let Some(sz) = item.operands[1].as_f64() {
+                    gs.font_size = (sz as f32).abs().max(1.0);
+                }
+            }
+            b"TL" if !item.operands.is_empty() => {
+                if let Some(l) = item.operands[0].as_f64() {
+                    gs.leading = l as f32;
+                }
+            }
+            b"Tz" if !item.operands.is_empty() => {
+                if let Some(z) = item.operands[0].as_f64() {
+                    gs.h_scale = z as f32;
+                }
+            }
+            b"Tj" | b"'" | b"\"" => {
+                if op == b"'" || op == b"\"" {
+                    let m = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading]);
+                    tlm = m.mul(tlm);
+                    tm = tlm;
+                }
+                let str_op = item.operands.last().and_then(|o| match o {
+                    CosObj::Str(s) => Some(s),
+                    _ => None,
+                });
+                let width = str_op.map_or(gs.font_size, |s| {
+                    estimate_str_advance(s, gs.font_size, gs.h_scale)
+                });
+                let bbox = text_bbox(gs.ctm, tm, gs.font_size, width);
+                let hit = rects.iter().any(|r| rects_intersect(bbox, *r));
+                // Advance tm
+                tm = Matrix([1.0, 0.0, 0.0, 1.0, width, 0.0]).mul(tm);
+                if hit {
+                    removed_ops += 1;
+                    // If `'` or `"`, preserve the line advance via T*
+                    if op == b"'" || op == b"\"" {
+                        out.extend_from_slice(b"T*\n");
+                    }
+                    continue;
+                }
+            }
+            b"TJ" => {
+                if let Some(CosObj::Array(arr)) = item.operands.first() {
+                    let mut kept_arr = Vec::with_capacity(arr.len());
+                    let mut local_tm = tm;
+                    let mut removed_any = false;
+                    for elem in arr {
+                        match elem {
+                            CosObj::Str(s) => {
+                                let w = estimate_str_advance(s, gs.font_size, gs.h_scale);
+                                let bbox = text_bbox(gs.ctm, local_tm, gs.font_size, w);
+                                local_tm = Matrix([1.0, 0.0, 0.0, 1.0, w, 0.0]).mul(local_tm);
+                                if rects.iter().any(|r| rects_intersect(bbox, *r)) {
+                                    removed_any = true;
+                                    // Replace with equivalent kerning space so following glyphs stay aligned
+                                    let kern = -(w / gs.font_size * 1000.0) as i64;
+                                    kept_arr.push(CosObj::Int(kern));
+                                } else {
+                                    kept_arr.push(elem.clone());
+                                }
+                            }
+                            other => {
+                                if let Some(n) = other.as_f64() {
+                                    let dx = -(n as f32 / 1000.0) * gs.font_size * (gs.h_scale / 100.0);
+                                    local_tm = Matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0]).mul(local_tm);
+                                }
+                                kept_arr.push(other.clone());
+                            }
+                        }
+                    }
+                    tm = local_tm;
+                    if removed_any {
+                        removed_ops += 1;
+                        let has_str = kept_arr.iter().any(|o| matches!(o, CosObj::Str(_)));
+                        if has_str {
+                            write_cos(&CosObj::Array(kept_arr), &[], &mut out);
+                            out.extend_from_slice(b" TJ\n");
+                        }
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        for operand in &item.operands {
+            write_cos(operand, &[], &mut out);
+            out.push(b' ');
+        }
+        out.extend_from_slice(&item.op);
+        out.push(b'\n');
+    }
+
+    if draw_black_box {
+        use std::io::Write as _;
+        for r in rects {
+            let w = (r.x1 - r.x0).max(0.5);
+            let h = (r.y1 - r.y0).max(0.5);
+            let _ = writeln!(out, "q 0 0 0 rg {:.3} {:.3} {:.3} {:.3} re f Q", r.x0, r.y0, w, h);
+        }
+    }
+
+    (out, removed_ops)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_pdf(page_texts: &[&str]) -> Vec<u8> {
+        let mut builder = PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+
+        let mut font_dict = CosDict::new();
+        font_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        font_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+        font_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"Helvetica".to_vec()));
+        let font_id = builder.alloc(CosObj::Dict(font_dict));
+
+        let mut f1 = CosDict::new();
+        f1.set(b"F1".to_vec(), CosObj::Ref(font_id));
+        let mut res = CosDict::new();
+        res.set(b"Font".to_vec(), CosObj::Dict(f1));
+        let res_id = builder.alloc(CosObj::Dict(res));
+
+        let mut kids = Vec::new();
+        for text in page_texts {
+            let stream_bytes = format!("BT /F1 12 Tf 72 720 Td ({text}) Tj ET\n").into_bytes();
+            let mut sdict = CosDict::new();
+            sdict.set(b"Length".to_vec(), CosObj::Int(stream_bytes.len() as i64));
+            let content_id = builder.alloc(CosObj::Stream {
+                dict: sdict,
+                data: StreamData::Owned {
+                    bytes: stream_bytes,
+                    encoded: false,
+                },
+            });
+
+            let mut pdict = CosDict::new();
+            pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+            pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+            pdict.set(
+                b"MediaBox".to_vec(),
+                rect_to_cos_array(PdfRect {
+                    x0: 0.0,
+                    y0: 0.0,
+                    x1: 595.0,
+                    y1: 842.0,
+                }),
+            );
+            pdict.set(b"Resources".to_vec(), CosObj::Ref(res_id));
+            pdict.set(b"Contents".to_vec(), CosObj::Ref(content_id));
+            let pid = builder.alloc(CosObj::Dict(pdict));
+            kids.push(CosObj::Ref(pid));
+        }
+
+        let mut pages_dict = CosDict::new();
+        pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages_dict.set(b"Count".to_vec(), CosObj::Int(kids.len() as i64));
+        pages_dict.set(b"Kids".to_vec(), CosObj::Array(kids));
+        builder.set(pages_id, CosObj::Dict(pages_dict));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+
+        let mut info = CosDict::new();
+        info.set(
+            b"Author".to_vec(),
+            CosObj::Str(CosString::Literal(b"MunicipalClerk".to_vec())),
+        );
+        let info_id = builder.alloc(CosObj::Dict(info));
+
+        builder.finish(root_id, Some(info_id))
+    }
+
+    #[test]
+    fn merge_split_reorder_rotate_and_purge_deleted_pages() {
+        let pdf_a = make_test_pdf(&["PageA1", "SECRET_A2"]);
+        let pdf_b = make_test_pdf(&["PageB1"]);
+
+        let merged = merge_pdfs(&[&pdf_a, &pdf_b]).unwrap();
+        let mut c = PdfContainer::from_bytes(merged.clone()).unwrap();
+        let pages = collect_pages(&mut c).unwrap();
+        assert_eq!(pages.len(), 3);
+
+        // Keep page 3 rotated 90 deg and page 1, dropping page 2 (SECRET_A2)
+        let transformed = transform_pages(
+            &merged,
+            &[
+                PageTransformSpec {
+                    page_1based: 3,
+                    rotate_delta_deg: 90,
+                },
+                PageTransformSpec {
+                    page_1based: 1,
+                    rotate_delta_deg: 0,
+                },
+            ],
+            true,
+        )
+        .unwrap();
+
+        let mut c2 = PdfContainer::from_bytes(transformed.clone()).unwrap();
+        let pages2 = collect_pages(&mut c2).unwrap();
+        assert_eq!(pages2.len(), 2);
+        assert_eq!(pages2[0].rotate, 90);
+        assert_eq!(pages2[1].rotate, 0);
+        // Deleted page's text must not exist anywhere in the output bytes
+        assert!(!transformed.windows(b"SECRET_A2".len()).any(|w| w == b"SECRET_A2"));
+
+        let splits = split_pdf(&merged, &[vec![1], vec![2, 3]], true).unwrap();
+        assert_eq!(splits.len(), 2);
+        assert_eq!(collect_pages(&mut PdfContainer::from_bytes(splits[0].clone()).unwrap()).unwrap().len(), 1);
+        assert_eq!(collect_pages(&mut PdfContainer::from_bytes(splits[1].clone()).unwrap()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn redact_boxes_removes_text_and_metadata() {
+        let pdf = make_test_pdf(&["MyNumber: 1234-5678-9012"]);
+        let (redacted, report) = redact_boxes(
+            &pdf,
+            &[RedactionBox {
+                page_1based: 1,
+                rect: PdfRect {
+                    x0: 70.0,
+                    y0: 715.0,
+                    x1: 250.0,
+                    y1: 735.0,
+                },
+            }],
+            RedactionOptions::default(),
+        )
+        .unwrap();
+
+        assert_eq!(report.redacted_pages, 1);
+        assert_eq!(report.removed_text_ops, 1);
+
+        let mut c = PdfContainer::from_bytes(redacted).unwrap();
+        let pages = collect_pages(&mut c).unwrap();
+        assert_eq!(pages.len(), 1);
+        let pdict = c.resolve(pages[0].object_id).unwrap();
+        let content = read_page_contents(&mut c, pdict.as_dict().unwrap()).unwrap();
+        let text = String::from_utf8_lossy(&content);
+        assert!(!text.contains("1234-5678-9012"), "redacted text leaked: {text}");
+        assert!(text.contains("0 0 0 rg"), "missing black redaction box");
+        // /Info stripped
+        assert!(c.revisions()[c.latest_revision_index()].trailer.get(b"Info").is_none());
+    }
+}
