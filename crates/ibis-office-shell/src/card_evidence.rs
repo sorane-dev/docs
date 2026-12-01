@@ -1,0 +1,764 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+//! Local issuance and presentation of evidence derived from a physical card.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+
+use ibis_doc_model::SlideId;
+use ibis_doc_model::sd_jwt::{
+    Es256KeyPair, SdJwtOptions, base64url_encode, issue_sd_jwt, list_sd_jwt_disclosure_paths,
+    present_existing_sd_jwt,
+};
+use ibis_doc_model::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings};
+use ibis_doc_model::sd_jwt_mdoc::{
+    MdocOptions, issue_holder_bound_mdoc, present_holder_bound_mdoc,
+};
+use ring::{aead, pbkdf2};
+use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use x509_cert::{Certificate, der::Decode};
+use zeroize::{Zeroize, Zeroizing};
+
+use crate::jpki_card::CardTransport;
+
+const EVIDENCE_HEADER: &[u8; 8] = b"SORID\x01\0\0";
+pub const MAX_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
+const KDF_ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
+
+pub enum CardInput<'a> {
+    MyNumber {
+        pin: &'a str,
+        number_purpose: Option<&'a str>,
+        read_surface: bool,
+    },
+    DriverLicense {
+        pin1: &'a str,
+        pin2: Option<&'a str>,
+    },
+    Passport {
+        number: &'a str,
+        birth: &'a str,
+        expiry: &'a str,
+    },
+}
+
+pub struct Issuer {
+    id: String,
+    key: Es256KeyPair,
+    certificate_chain: Vec<Vec<u8>>,
+    certificate_not_after: OffsetDateTime,
+}
+
+impl Issuer {
+    pub fn new(
+        id: &str,
+        private_jwk: &str,
+        certificate_chain: Vec<Vec<u8>>,
+    ) -> Result<Self, String> {
+        let url = url::Url::parse(id).map_err(|_| "Invalid issuer identifier")?;
+        if url.scheme() != "https"
+            || url.host().is_none()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(
+                "The issuer identifier must be an HTTPS URL without credentials or a fragment"
+                    .into(),
+            );
+        }
+        let key =
+            Es256KeyPair::from_jwk_json(private_jwk).ok_or("Invalid issuer P-256 private JWK")?;
+        if key == Es256KeyPair::demo_issuer_key() || key == Es256KeyPair::demo_holder_key() {
+            return Err("A provisioned issuer key is required".into());
+        }
+        let mut spki = vec![4];
+        spki.extend_from_slice(&key.x);
+        spki.extend_from_slice(&key.y);
+        let mut expires = OffsetDateTime::UNIX_EPOCH;
+        for (index, der) in certificate_chain.iter().enumerate() {
+            let certificate =
+                Certificate::from_der(der).map_err(|_| "Invalid issuer certificate DER")?;
+            if index == 0 {
+                let public_key = certificate
+                    .tbs_certificate
+                    .subject_public_key_info
+                    .subject_public_key;
+                if public_key.as_bytes() != Some(spki.as_slice()) {
+                    return Err("The document signer certificate and issuer key differ".into());
+                }
+                let validity = certificate.tbs_certificate.validity;
+                let now = OffsetDateTime::now_utc().unix_timestamp() as u64;
+                if !(validity.not_before.to_unix_duration().as_secs()
+                    ..validity.not_after.to_unix_duration().as_secs())
+                    .contains(&now)
+                {
+                    return Err(
+                        "The document signer certificate is outside its validity period".into(),
+                    );
+                }
+                expires = OffsetDateTime::from_unix_timestamp(
+                    validity.not_after.to_unix_duration().as_secs() as i64,
+                )
+                .map_err(|_| "Invalid document signer certificate expiration")?;
+            }
+        }
+        if certificate_chain.is_empty() {
+            return Err("A document signer certificate is required".into());
+        }
+        Ok(Self {
+            id: id.into(),
+            key,
+            certificate_chain,
+            certificate_not_after: expires,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum DocumentKind {
+    MyNumber,
+    DriverLicense,
+    Passport,
+}
+
+impl DocumentKind {
+    // These identifiers describe locally issued read evidence. Verifiers must
+    // configure trust in the issuer and these claim profiles.
+    fn vct(self) -> &'static str {
+        match self {
+            Self::MyNumber => "urn:sorane:card-evidence:mynumber:1",
+            Self::DriverLicense => "urn:sorane:card-evidence:jpdl:1",
+            Self::Passport => "urn:sorane:card-evidence:mrtd:1",
+        }
+    }
+
+    fn mdoc(self) -> MdocOptions {
+        let identifier = match self {
+            Self::MyNumber => "dev.sorane.card-evidence.mynumber.1",
+            Self::DriverLicense => "dev.sorane.card-evidence.jpdl.1",
+            Self::Passport => "dev.sorane.card-evidence.mrtd.1",
+        };
+        MdocOptions {
+            doc_type: identifier.into(),
+            name_space: identifier.into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    kind: DocumentKind,
+    number_purpose: Option<String>,
+    expires: i64,
+    holder: [u8; 32],
+    sd_jwt: String,
+    issuer_signed: Vec<u8>,
+}
+
+impl Drop for Record {
+    fn drop(&mut self) {
+        self.holder.zeroize();
+        self.sd_jwt.zeroize();
+        self.issuer_signed.zeroize();
+        self.number_purpose.zeroize();
+    }
+}
+
+pub fn capture(
+    transport: &mut dyn CardTransport,
+    input: CardInput<'_>,
+    issuer: &Issuer,
+    passphrase: &str,
+) -> Result<Vec<u8>, String> {
+    if passphrase.chars().count() < 12 {
+        return Err("Use an evidence passphrase of at least 12 characters".into());
+    }
+    let hidden = BTreeSet::new();
+    let (kind, mut claims, assurance, number_purpose) = match input {
+        CardInput::MyNumber {
+            pin,
+            number_purpose,
+            read_surface,
+        } => {
+            let purpose = number_purpose.map(str::trim);
+            if purpose == Some("") || (read_surface && purpose.is_none()) {
+                return Err("Number access requires an explicit statutory purpose".into());
+            }
+            let claims = crate::jpki_card::read_mynumber_attributes(
+                transport,
+                pin,
+                purpose.is_some(),
+                read_surface,
+            )?;
+            (
+                DocumentKind::MyNumber,
+                claims.to_bound_claims(Some(&hidden)),
+                "card_read",
+                purpose,
+            )
+        }
+        CardInput::DriverLicense { pin1, pin2 } => {
+            let claims = crate::jpdl_card::read_drivers_license(transport, pin1, pin2)?;
+            (
+                DocumentKind::DriverLicense,
+                claims.to_bound_claims(Some(&hidden)),
+                "card_read",
+                None,
+            )
+        }
+        CardInput::Passport {
+            number,
+            birth,
+            expiry,
+        } => {
+            let claims = crate::passport_card::read_passport(transport, number, birth, expiry)?;
+            if claims.sod_dg_hashes_verified == Some(false) {
+                return Err("The passport data groups do not match the Security Object".into());
+            }
+            let assurance = if claims.sod_csca_chain_valid == Some(true)
+                && claims.sod_dsc_signature_valid == Some(true)
+                && claims.sod_dg_hashes_verified == Some(true)
+            {
+                "icao_passive_authentication"
+            } else {
+                "card_read"
+            };
+            (
+                DocumentKind::Passport,
+                claims.to_bound_claims(Some(&hidden)),
+                assurance,
+                None,
+            )
+        }
+    };
+    issue_record(
+        kind,
+        &mut claims,
+        assurance,
+        number_purpose,
+        issuer,
+        passphrase,
+    )
+}
+
+fn issue_record(
+    kind: DocumentKind,
+    claims: &mut Vec<BoundClaim>,
+    assurance: &str,
+    number_purpose: Option<&str>,
+    issuer: &Issuer,
+    passphrase: &str,
+) -> Result<Vec<u8>, String> {
+    let issued = OffsetDateTime::now_utc();
+    let expires = issuer.certificate_not_after;
+    if expires <= issued || claims.is_empty() {
+        return Err(
+            "The signer certificate has expired or the card contained no identity claims".into(),
+        );
+    }
+    let holder = loop {
+        if let Some(key) = Es256KeyPair::from_secret_bytes(random()?) {
+            break key;
+        }
+    };
+    for (path, value) in [
+        ("source_assurance", ClaimValue::String(assurance.into())),
+        ("card_read_at", ClaimValue::Int(issued.unix_timestamp())),
+    ] {
+        claims.push(BoundClaim {
+            path: vec![path.into()],
+            path_str: path.into(),
+            selective: false,
+            disclose: true,
+            value,
+            source: claims[0].source.clone(),
+        });
+    }
+    let bindings = SheetClaimBindings {
+        slide: SlideId(0),
+        claims: std::mem::take(claims),
+        disclosures: BTreeMap::new(),
+    };
+    let salts: Vec<[u8; 16]> = (0..bindings.claims.len())
+        .map(|_| random())
+        .collect::<Result<_, _>>()?;
+    let salt_overrides = bindings
+        .claims
+        .iter()
+        .zip(&salts)
+        .map(|(claim, salt)| (claim.path_str.clone(), base64url_encode(salt)))
+        .collect();
+    let options = SdJwtOptions {
+        default_iss: Some(issuer.id.clone()),
+        default_vct: Some(kind.vct().into()),
+        default_iat: Some(issued.unix_timestamp()),
+        default_exp: Some(expires.unix_timestamp()),
+        holder_public_jwk: Some(holder.to_public_jwk()),
+        salt_overrides,
+        ..Default::default()
+    };
+    let sd_jwt = issue_sd_jwt(&bindings, &options, &issuer.key).sd_jwt_all;
+    // Generate distinct salts so a disclosure in one format cannot be used
+    // to test for the presence of that value in the other format.
+    let salts: Vec<[u8; 16]> = (0..bindings.claims.len())
+        .map(|_| random())
+        .collect::<Result<_, _>>()?;
+    let signed_at = issued
+        .format(&Rfc3339)
+        .map_err(|_| "Invalid issuance time")?;
+    let expires_at = expires
+        .format(&Rfc3339)
+        .map_err(|_| "Invalid expiration time")?;
+    let issuer_signed = issue_holder_bound_mdoc(
+        &bindings,
+        &kind.mdoc(),
+        &issuer.key,
+        &holder,
+        &issuer.certificate_chain,
+        [&signed_at, &expires_at],
+        &salts,
+    )?;
+    seal(
+        &Record {
+            kind,
+            number_purpose: number_purpose.map(str::to_owned),
+            expires: expires.unix_timestamp(),
+            holder: holder.d,
+            sd_jwt,
+            issuer_signed,
+        },
+        passphrase,
+    )
+}
+
+pub enum PresentationFormat {
+    SdJwt,
+    Mdoc,
+}
+
+pub struct PresentationRequest<'a> {
+    pub format: PresentationFormat,
+    pub credential_id: &'a str,
+    pub client_id: &'a str,
+    pub nonce: &'a str,
+    pub response_uri: &'a str,
+    pub claims: &'a BTreeSet<String>,
+    pub number_purpose: Option<&'a str>,
+}
+
+/// Lists the available claim identifiers, without printing the values.
+pub fn claim_names(evidence: &[u8], passphrase: &str) -> Result<Vec<String>, String> {
+    let record = open(evidence, passphrase)?;
+    Ok(list_sd_jwt_disclosure_paths(&record.sd_jwt)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect())
+}
+
+/// Creates the OpenID4VP 1.0 DCQL vp_token JSON value for a single credential.
+/// The caller supplies transaction parameters obtained from the receiving verifier.
+pub fn present(
+    evidence: &[u8],
+    passphrase: &str,
+    request: &PresentationRequest<'_>,
+) -> Result<String, String> {
+    let endpoint =
+        url::Url::parse(request.response_uri).map_err(|_| "Invalid verifier response URI")?;
+    if endpoint.scheme() != "https"
+        || endpoint.host().is_none()
+        || endpoint.fragment().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || request.client_id.trim().is_empty()
+        || request.nonce.trim().is_empty()
+        || request.credential_id.trim().is_empty()
+        || request.claims.is_empty()
+    {
+        return Err("Specify a credential ID, verifier client ID, fresh nonce, HTTPS response URI and claim identifiers".into());
+    }
+    let record = open(evidence, passphrase)?;
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    if now >= record.expires {
+        return Err("Card evidence has expired; scan the card again".into());
+    }
+    if request.claims.contains("my_number")
+        && (record.number_purpose.is_none()
+            || request.number_purpose.map(str::trim) != record.number_purpose.as_deref())
+    {
+        return Err(
+            "Disclosing my_number requires the statutory purpose specified at capture".into(),
+        );
+    }
+    let holder =
+        Es256KeyPair::from_secret_bytes(record.holder).ok_or("Invalid evidence holder key")?;
+    let token = match request.format {
+        PresentationFormat::SdJwt => {
+            let selected: Vec<_> = request.claims.iter().cloned().collect();
+            let output = present_existing_sd_jwt(
+                &record.sd_jwt,
+                Some(&selected),
+                request.client_id,
+                request.nonce,
+                now,
+                &holder,
+            )?;
+            if output.holder_cnf_matches != Some(true)
+                || output.disclosed_paths.len() != selected.len()
+            {
+                return Err(
+                    "A requested claim is unavailable or the holder key does not match".into(),
+                );
+            }
+            output.kb.vp_token
+        }
+        PresentationFormat::Mdoc => {
+            let mut selected = request.claims.clone();
+            selected.extend(["source_assurance".into(), "card_read_at".into()]);
+            base64url_encode(&present_holder_bound_mdoc(
+                &record.issuer_signed,
+                &record.kind.mdoc(),
+                &selected,
+                request.client_id,
+                request.nonce,
+                request.response_uri,
+                &holder,
+            )?)
+        }
+    };
+    serde_json::to_string(&BTreeMap::from([(request.credential_id, vec![token])]))
+        .map_err(|_| "Could not encode vp_token".into())
+}
+
+fn random<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|_| "OS random generator unavailable")?;
+    Ok(bytes)
+}
+
+fn key(passphrase: &str, salt: &[u8]) -> Result<aead::LessSafeKey, String> {
+    let mut key = Zeroizing::new([0; 32]);
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        KDF_ITERATIONS,
+        salt,
+        passphrase.as_bytes(),
+        &mut *key,
+    );
+    aead::UnboundKey::new(&aead::AES_256_GCM, &*key)
+        .map(aead::LessSafeKey::new)
+        .map_err(|_| "Could not initialize evidence encryption".into())
+}
+
+fn seal(record: &Record, passphrase: &str) -> Result<Vec<u8>, String> {
+    let salt: [u8; 16] = random()?;
+    let nonce: [u8; 12] = random()?;
+    let mut bytes =
+        Zeroizing::new(serde_json::to_vec(record).map_err(|_| "Could not encode evidence")?);
+    if bytes.len() + 52 > MAX_EVIDENCE_BYTES {
+        return Err("Card evidence exceeds the supported file size".into());
+    }
+    key(passphrase, &salt)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(EVIDENCE_HEADER),
+            &mut *bytes,
+        )
+        .map_err(|_| "Could not encrypt evidence")?;
+    Ok([EVIDENCE_HEADER.as_slice(), &salt, &nonce, &bytes].concat())
+}
+
+fn open(bytes: &[u8], passphrase: &str) -> Result<Record, String> {
+    if bytes.len() < 52 || bytes.len() > MAX_EVIDENCE_BYTES || !bytes.starts_with(EVIDENCE_HEADER) {
+        return Err("Invalid or unsupported card evidence file".into());
+    }
+    let mut buffer = Zeroizing::new(bytes[36..].to_vec());
+    let payload = key(passphrase, &bytes[8..24])?
+        .open_in_place(
+            aead::Nonce::try_assume_unique_for_key(&bytes[24..36])
+                .map_err(|_| "Invalid encryption nonce")?,
+            aead::Aad::from(EVIDENCE_HEADER),
+            &mut buffer,
+        )
+        .map_err(|_| "Incorrect passphrase or damaged card evidence")?;
+    serde_json::from_slice(payload).map_err(|_| "Invalid card evidence contents".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ibis_doc_model::sd_jwt::{base64url_decode, sha256, verify_es256};
+    use ibis_doc_model::sd_jwt_import::{CborValue, decode_cbor, encode_cbor, parse_sd_jwt};
+
+    const PASSPHRASE: &str = "synthetic card fixture passphrase";
+    const NUMBER: &str = "000000000000";
+    const PURPOSE: &str = "synthetic statutory purpose fixture";
+
+    #[derive(Default)]
+    struct MyNumberFixture {
+        pin_verified: bool,
+        number_reads: usize,
+    }
+
+    impl CardTransport for MyNumberFixture {
+        fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
+            let mut result = match apdu {
+                [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_CARD_AP => vec![],
+                [0, 0xa4, 2, 0x0c, 2, 0, 0x11] => vec![],
+                [0, 0x20, 0, 0x80, 4, b'1', b'2', b'3', b'4'] => {
+                    self.pin_verified = true;
+                    vec![]
+                }
+                [0, 0xb0, 0x81, 0, 0] if self.pin_verified => {
+                    self.number_reads += 1;
+                    [
+                        vec![0xff, 0x10, 15, 0xdf, 0x11, 12],
+                        NUMBER.as_bytes().to_vec(),
+                    ]
+                    .concat()
+                }
+                [0, 0xb0, 0x82, 0, 0] if self.pin_verified => {
+                    let mut fields = Vec::new();
+                    for (tag, value) in [
+                        (0x22, "試験 太郎"),
+                        (0x23, "架空住所"),
+                        (0x24, "19900101"),
+                        (0x25, "1"),
+                    ] {
+                        fields.extend([0xdf, tag, value.len() as u8]);
+                        fields.extend_from_slice(value.as_bytes());
+                    }
+                    [vec![0xff, 0x20, fields.len() as u8], fields].concat()
+                }
+                _ => return Err("Unexpected command in synthetic My Number APDU transcript".into()),
+            };
+            result.extend([0x90, 0]);
+            Ok(result)
+        }
+    }
+
+    fn token(result: Result<String, String>) -> String {
+        let value: BTreeMap<String, Vec<String>> = serde_json::from_str(&result.unwrap()).unwrap();
+        value["identity"][0].clone()
+    }
+
+    #[test]
+    fn card_ap_number_can_be_retained_and_disclosed_only_explicitly() {
+        let key = Es256KeyPair::from_secret_bytes([7; 32]).unwrap();
+        let cert = include_bytes!("../test/identity/signer.der");
+        let issuer = Issuer::new(
+            "https://issuer.example",
+            &key.to_private_jwk_json(),
+            vec![cert.to_vec()],
+        )
+        .unwrap();
+        let mut card = MyNumberFixture::default();
+        let evidence = capture(
+            &mut card,
+            CardInput::MyNumber {
+                pin: "1234",
+                number_purpose: None,
+                read_surface: false,
+            },
+            &issuer,
+            PASSPHRASE,
+        )
+        .unwrap();
+        assert_eq!(card.number_reads, 0);
+        assert!(
+            !claim_names(&evidence, PASSPHRASE)
+                .unwrap()
+                .contains(&"my_number".into())
+        );
+
+        let evidence = capture(
+            &mut card,
+            CardInput::MyNumber {
+                pin: "1234",
+                number_purpose: Some(PURPOSE),
+                read_surface: false,
+            },
+            &issuer,
+            PASSPHRASE,
+        )
+        .unwrap();
+        assert_eq!(card.number_reads, 1);
+        assert!(
+            !evidence
+                .windows(NUMBER.len())
+                .any(|window| window == NUMBER.as_bytes())
+        );
+        let mut damaged = evidence.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(claim_names(&damaged, PASSPHRASE).is_err());
+        assert!(claim_names(&evidence, "incorrect passphrase").is_err());
+
+        let name_only = BTreeSet::from(["name".into()]);
+        let number = BTreeSet::from(["my_number".into()]);
+        let request = PresentationRequest {
+            format: PresentationFormat::SdJwt,
+            credential_id: "identity",
+            client_id: "x509_san_dns:verifier.example",
+            nonce: "synthetic-verifier-nonce",
+            response_uri: "https://verifier.example/response",
+            claims: &name_only,
+            number_purpose: None,
+        };
+
+        let sd_jwt = token(present(&evidence, PASSPHRASE, &request));
+        let parsed = parse_sd_jwt(&sd_jwt, Some(&issuer.key.to_public_jwk_json())).unwrap();
+        assert_eq!(parsed.signature_valid, Some(true));
+        assert_eq!(parsed.kb_sd_hash_valid, Some(true));
+        assert!(
+            parsed
+                .claims
+                .iter()
+                .any(|claim| claim.path == "name" && claim.value.as_str() == Some("試験 太郎"))
+        );
+        assert!(
+            parsed
+                .claims
+                .iter()
+                .all(|claim| claim.path != "my_number" && claim.path != "address")
+        );
+        let record = open(&evidence, PASSPHRASE).unwrap();
+        let holder = Es256KeyPair::from_secret_bytes(record.holder).unwrap();
+        let kb = sd_jwt.rsplit_once('~').unwrap().1;
+        let (message, signature) = kb.rsplit_once('.').unwrap();
+        let sig = base64url_decode(signature).unwrap().try_into().unwrap();
+        assert!(verify_es256(&holder.x, &holder.y, message.as_bytes(), &sig));
+        let kb = base64url_decode(message.split('.').nth(1).unwrap()).unwrap();
+        let kb: serde_json::Value = serde_json::from_slice(&kb).unwrap();
+        assert_eq!(kb["nonce"], request.nonce);
+        assert_eq!(kb["aud"], request.client_id);
+
+        for format in [PresentationFormat::SdJwt, PresentationFormat::Mdoc] {
+            assert!(
+                present(
+                    &evidence,
+                    PASSPHRASE,
+                    &PresentationRequest {
+                        format,
+                        claims: &number,
+                        number_purpose: None,
+                        ..request
+                    }
+                )
+                .is_err()
+            );
+        }
+        let disclosed = token(present(
+            &evidence,
+            PASSPHRASE,
+            &PresentationRequest {
+                format: PresentationFormat::SdJwt,
+                claims: &number,
+                number_purpose: Some(PURPOSE),
+                ..request
+            },
+        ));
+        let parsed = parse_sd_jwt(&disclosed, Some(&issuer.key.to_public_jwk_json())).unwrap();
+        assert!(
+            parsed
+                .claims
+                .iter()
+                .any(|claim| claim.path == "my_number" && claim.value.as_str() == Some(NUMBER))
+        );
+
+        let mdoc = token(present(
+            &evidence,
+            PASSPHRASE,
+            &PresentationRequest {
+                format: PresentationFormat::Mdoc,
+                claims: &number,
+                number_purpose: Some(PURPOSE),
+                ..request
+            },
+        ));
+        let response = decode_cbor(&base64url_decode(&mdoc).unwrap()).unwrap();
+        let document = &response.map_get("documents").unwrap().as_array().unwrap()[0];
+        let issuer_signed = document.map_get("issuerSigned").unwrap();
+        let profile = record.kind.mdoc();
+        let items = issuer_signed
+            .map_get("nameSpaces")
+            .unwrap()
+            .map_get(&profile.name_space)
+            .unwrap()
+            .as_array()
+            .unwrap();
+        let mut found_number = false;
+        for item in items {
+            let CborValue::Tag(24, encoded) = item else {
+                panic!("unwrapped mdoc item")
+            };
+            let item = decode_cbor(encoded.as_bytes().unwrap()).unwrap();
+            match item
+                .map_get("elementIdentifier")
+                .unwrap()
+                .as_text()
+                .unwrap()
+            {
+                "my_number" => {
+                    assert_eq!(
+                        item.map_get("elementValue").unwrap().as_text(),
+                        Some(NUMBER)
+                    );
+                    found_number = true;
+                }
+                "source_assurance" | "card_read_at" => {}
+                other => panic!("Unrequested mdoc disclosure {other}"),
+            }
+        }
+        assert!(found_number);
+
+        let device = document.map_get("deviceSigned").unwrap();
+        let device_namespaces = device.map_get("nameSpaces").unwrap();
+        let sign1 = device
+            .map_get("deviceAuth")
+            .unwrap()
+            .map_get("deviceSignature")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(sign1[2], CborValue::Null);
+        let text = |value: &str| CborValue::Text(value.into());
+        let info = encode_cbor(&CborValue::Array(vec![
+            text(request.client_id),
+            text(request.nonce),
+            CborValue::Null,
+            text(request.response_uri),
+        ]));
+        let transcript = CborValue::Array(vec![
+            CborValue::Null,
+            CborValue::Null,
+            CborValue::Array(vec![
+                text("OpenID4VPHandover"),
+                CborValue::Bytes(sha256(&info).to_vec()),
+            ]),
+        ]);
+        let authentication = CborValue::Array(vec![
+            text("DeviceAuthentication"),
+            transcript,
+            text(&profile.doc_type),
+            device_namespaces.clone(),
+        ]);
+        let tagged = CborValue::Tag(24, Box::new(CborValue::Bytes(encode_cbor(&authentication))));
+        let message = encode_cbor(&CborValue::Array(vec![
+            text("Signature1"),
+            sign1[0].clone(),
+            CborValue::Bytes(vec![]),
+            CborValue::Bytes(encode_cbor(&tagged)),
+        ]));
+        let signature = sign1[3].as_bytes().unwrap().try_into().unwrap();
+        assert!(verify_es256(&holder.x, &holder.y, &message, &signature));
+        assert!(!verify_es256(
+            &issuer.key.x,
+            &issuer.key.y,
+            &message,
+            &signature
+        ));
+    }
+}

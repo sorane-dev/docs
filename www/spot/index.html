@@ -53,12 +53,13 @@
       <p class="muted">PoC 用にブラウザ内で受付側 P-256 鍵ペアを生成し、暗号化と復号を単体確認できます。</p>
     </div>
 
-    <form id="spot-form" class="card">
+    <form id="spot-form" class="card" autocomplete="on">
       <div id="form-fields"></div>
       <label for="relay-override">送信先リレー URL（オフライン時はローカル AP 等へ変更可）</label>
       <input id="relay-override" type="text" value="/api/relay/v1/submit" />
       <button class="primary" type="submit">COSE 暗号化して提出（オフライン時はキュー保存）</button>
       <button id="btn-next-companion" class="secondary" type="button" style="width: 100%; margin-top: 8px;">住所・拠点・入力補助者を引き継いで同行者を続けて入力</button>
+      <div id="submit-status" class="muted" style="margin-top: 8px;" aria-live="polite"></div>
     </form>
 
     <div class="card">
@@ -97,13 +98,14 @@
 
     <div class="card">
       <div class="row" style="justify-content: space-between;">
-        <strong>復号済み一覧（envelope_id で重複排除）</strong>
+        <strong>復号済み名簿（envelope_id で重複排除）</strong>
         <div class="row">
           <button id="btn-copy-tsv" class="secondary" type="button">TSV コピー（Raw 用）</button>
           <button id="btn-download-csv" class="secondary" type="button">CSV ダウンロード</button>
+          <button id="btn-download-sheet-md" class="secondary" type="button">名簿 (.sheet.md)</button>
         </div>
       </div>
-      <div id="inbox-list" class="muted" style="margin-top: 8px;">まだデータがありません。</div>
+      <div id="inbox-list" class="muted" style="margin-top: 8px; overflow-x: auto;">まだデータがありません。</div>
     </div>
   </section>
 

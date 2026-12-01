@@ -6,6 +6,7 @@ import {
   downloadBytes,
   hasFileSystemAccess,
   mimeForFileName,
+  pickLocalFile,
   saveLocalFile,
   setCurrentHandle,
   getCurrentHandle,
@@ -39,6 +40,36 @@ test('DocuWorks files are selectable in both Web file pickers', () => {
     assert.ok(OPEN_EXTENSIONS.includes(extension));
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`));
     assert.ok(Object.values(docuWorks.accept).flat().includes(`.${extension}`));
+  }
+});
+
+test('CAD and GIS files are selectable in both Web file pickers', async () => {
+  let pickerOptions;
+  const path = 'survey.geojson';
+  const picked = await pickLocalFile({ remember: false }, {
+    showOpenFilePicker: async (options) => {
+      pickerOptions = options;
+      return [{ getFile: async () => ({ name: path, arrayBuffer: async () => new ArrayBuffer(0) }) }];
+    },
+  });
+  assert.equal(picked.name, path);
+
+  const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
+  for (const extension of ['dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml', 'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip']) {
+    assert.ok(acceptAttribute().split(',').includes(`.${extension}`), extension);
+    assert.ok(offered.includes(`.${extension}`), extension);
+  }
+});
+
+test('OASYS documents are selectable in both Web file pickers', () => {
+  for (const [extension, mime] of [
+    ['oas', 'application/vnd.fujitsu.oasys'],
+    ['oa2', 'application/vnd.fujitsu.oasys2'],
+  ]) {
+    const suffix = `.${extension}`;
+    assert.equal(mimeForFileName(`sample.${extension.toUpperCase()}`), mime);
+    assert.ok(acceptAttribute().split(',').includes(suffix));
+    assert.ok(FILE_HANDLER_GROUPS.some((group) => group.accept[mime]?.includes(suffix)));
   }
 });
 

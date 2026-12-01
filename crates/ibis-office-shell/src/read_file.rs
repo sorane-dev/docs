@@ -111,6 +111,14 @@ pub(crate) fn open_document_bytes_with_password(
     }
     let virtual_path = std::path::Path::new(name);
     let extension = virtual_path.extension().and_then(|ext| ext.to_str());
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("oas") || ext.eq_ignore_ascii_case("oa2"))
+        || (extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
+            && ibis_formats::oasys::has_online_signature(data))
+    {
+        let notice = crate::i18n::text("oasys.text-preview");
+        let opened = ibis_formats::oasys::open(data, &notice)?;
+        return Ok(Some(CommonOpen::StructuredPreview(opened)));
+    }
     let external_document_format = DocxConvertFormat::from_path(virtual_path);
     let editable_import = EditableImport::detect(extension, data).filter(|format| {
         matches!(format, EditableImport::Hancom(_) | EditableImport::Uot | EditableImport::Epub | EditableImport::WordPerfect)
@@ -368,6 +376,25 @@ mod stack_tests {
             assert_eq!(detected, EditableImport::OpenDocument(format));
             assert_eq!(detected.save_extension(), extension);
             assert_eq!(detected.open(&bytes, None).unwrap().source.kind(), kind);
+        }
+    }
+
+    #[test]
+    fn oasys_opens_via_the_read_only_preview_route() {
+        let online = include_bytes!("../../../test/fixtures/oasys/synthetic.oas");
+        let oa2 = include_bytes!("../../../test/fixtures/oasys/synthetic.oa2");
+        for (name, bytes) in [
+            ("sample.OAS", online.as_slice()),
+            ("sample.BIN", online.as_slice()),
+            ("sample.OA2", oa2.as_slice()),
+        ] {
+            let result = super::open_document_bytes(name, None, bytes).unwrap();
+            assert!(matches!(result, Some(super::CommonOpen::StructuredPreview(_))));
+        }
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures/oasys");
+        for name in ["synthetic.oas", "synthetic.oa2"] {
+            assert!(super::read_file(&fixtures.join(name)).unwrap().structured_preview);
         }
     }
 

@@ -744,3 +744,21 @@ fn external_signer_re_presents_existing_sd_jwt() {
     assert!(parsed.claims.iter().any(|c| c.path == "address.region"));
     assert!(!parsed.claims.iter().any(|c| c.path == "given_name"));
 }
+
+#[test]
+fn presentation_audience_refuses_placeholder_or_missing_client_id() {
+    use ibis_doc_model::{Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID};
+
+    // A request that names claims and a nonce but no verifier parses, but cannot be presented.
+    let no_client = Oid4vpRequest::parse(r#"{"nonce":"abc","dcql_query":{"credentials":[{"id":"c","claims":[{"path":["family_name"]}]}]}}"#)
+        .expect("request without client_id still parses");
+    assert_eq!(no_client.client_id, PLACEHOLDER_VERIFIER_CLIENT_ID);
+    assert!(no_client.presentation_audience().is_err());
+
+    let explicit_placeholder = Oid4vpRequest::parse("openid4vp://?client_id=https%3A%2F%2Fverifier.example.com&nonce=n1")
+        .expect("parses");
+    assert!(explicit_placeholder.presentation_audience().is_err());
+
+    let real = Oid4vpRequest::parse("openid4vp://?client_id=https%3A%2F%2Fcity.example.jp%2Fverifier&nonce=n1").expect("parses");
+    assert_eq!(real.presentation_audience(), Ok("https://city.example.jp/verifier"));
+}

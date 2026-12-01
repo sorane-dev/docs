@@ -973,6 +973,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::fgd::is_fgd(&raw_data) {
+                ibis_formats::fgd::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -1014,6 +1016,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if matches!(format, "md" | "markdown")
             && (ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
+                || ibis_formats::fgd::is_fgd(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
                 || ibis_formats::idml::is_idml(&raw_data)
@@ -1041,6 +1044,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)
+            } else if ibis_formats::fgd::is_fgd(&raw_data) {
+                ibis_formats::fgd::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_markdown(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -1546,6 +1551,15 @@ fn install_native_panic_log_hook() {
 
 #[cfg(all(not(target_family = "wasm"), not(target_os = "android"), not(target_os = "ios")))]
 pub fn run_native() {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--card")) {
+        // Evidence commands keep PINs and card data out of the GUI panic log.
+        if let Err(error) = shell::card_evidence_cli::run(std::env::args_os().skip(2)) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     install_native_panic_log_hook();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if std::env::args().nth(1).as_deref() == Some("--assistant-acp-workbook") {

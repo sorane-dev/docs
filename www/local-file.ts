@@ -20,9 +20,11 @@ export const OPEN_EXTENSIONS = [
   'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot',
   'odp', 'otp', 'ods', 'ots',
   'md', 'markdown', 'tif', 'tiff',
-  'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc',
+  'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
+  'dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml',
+  'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
 ] as const;
 
 export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, string[]> }[] = [
@@ -81,6 +83,27 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
       'application/epub+zip': ['.epub'],
       'application/pdf': ['.pdf'],
       'image/tiff': ['.tif', '.tiff'],
+      'application/vnd.fujitsu.oasys': ['.oas'],
+      'application/vnd.fujitsu.oasys2': ['.oa2'],
+    },
+  },
+];
+
+const OPEN_FILE_GROUPS = [
+  ...FILE_HANDLER_GROUPS,
+  {
+    description: 'CAD / BIM',
+    accept: { 'application/octet-stream': ['.dxf', '.sfc', '.p21', '.jww', '.ifc'] },
+  },
+  {
+    description: 'GIS',
+    accept: {
+      'application/octet-stream': ['.shp', '.dbf'],
+      'application/xml': ['.gml', '.citygml', '.gpx'],
+      'application/geo+json': ['.geojson'],
+      'application/vnd.google-earth.kml+xml': ['.kml'],
+      'application/vnd.google-earth.kmz': ['.kmz'],
+      'application/zip': ['.zip'],
     },
   },
 ];
@@ -91,6 +114,8 @@ const MIME_BY_EXT: Record<string, string> = {
   dotx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
   dotm: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template',
   doc: 'application/msword',
+  oas: 'application/vnd.fujitsu.oasys',
+  oa2: 'application/vnd.fujitsu.oasys2',
   dot: 'application/msword',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   xlsm: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -167,7 +192,7 @@ export async function pickLocalFile(
       const [handle] = await api.showOpenFilePicker({
         id: 'sorane-docs-open',
         multiple: false,
-        types: FILE_HANDLER_GROUPS,
+        types: OPEN_FILE_GROUPS,
         excludeAcceptAllOption: false,
       });
       const picked = await fileFromHandle(handle);
