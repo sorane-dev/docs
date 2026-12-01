@@ -1995,13 +1995,10 @@ mod web {
 
     #[wasm_bindgen]
     pub fn focus_student_record_field(field_id: String) -> Result<bool, JsValue> {
+        use crate::docx::ext::*;
         let focused = with_app(|cx| {
             crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
-                crate::docx::ext::StudentRecordExt::focus_student_record_field(
-                    editor,
-                    &field_id,
-                    cx,
-                )
+                editor.focus_student_record_field(&field_id, cx)
             })
         });
         match focused.flatten() {

@@ -7,8 +7,9 @@ import {
   didJwkFromPublicJwk,
   keyHashFromDid,
   signCoseSign1,
+  type DeliverySigningPrivateJwk,
+  type DeliverySigningPublicJwk,
   type EndpointManifest,
-  type P256Jwk,
   type RelayEndpoint,
   type SealedDeliveryEnvelope,
 } from './delivery-envelope.js';
@@ -122,8 +123,8 @@ export async function deliverEnvelopeToRelays(
 }
 
 export async function buildChallengeHeaders(
-  rootPrivateJwk: P256Jwk,
-  rootPublicJwk: P256Jwk,
+  rootPrivateJwk: DeliverySigningPrivateJwk,
+  rootPublicJwk: DeliverySigningPublicJwk,
   relayBaseUrl: string,
   fetchImpl: FetchLike = fetch,
 ): Promise<Record<string, string>> {
@@ -146,8 +147,8 @@ export async function buildChallengeHeaders(
 
 export async function collectInboxFromRelays(
   relays: RelayEndpoint[],
-  rootPrivateJwk: P256Jwk,
-  rootPublicJwk: P256Jwk,
+  rootPrivateJwk: DeliverySigningPrivateJwk,
+  rootPublicJwk: DeliverySigningPublicJwk,
   options: { since?: number; fetchImpl?: FetchLike; dropAuth?: DropAuthOptions } = {},
 ): Promise<{
   items: CollectedInboxItem[];
@@ -325,8 +326,8 @@ export interface ThreadMessageItem {
 }
 
 export interface ThreadAuth {
-  rootPrivateJwk: P256Jwk;
-  rootPublicJwk: P256Jwk;
+  rootPrivateJwk: DeliverySigningPrivateJwk;
+  rootPublicJwk: DeliverySigningPublicJwk;
 }
 
 export async function createDeliveryThread(

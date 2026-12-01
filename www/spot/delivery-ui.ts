@@ -23,8 +23,9 @@ import {
   type DeliveryEncryptionAlg,
   type DeliveryPrivateJwk,
   type DeliveryPublicJwk,
+  type DeliverySigningPrivateJwk,
+  type DeliverySigningPublicJwk,
   type EndpointManifest,
-  type P256Jwk,
   type RelayEndpoint,
 } from './delivery-envelope.js';
 import {
@@ -43,8 +44,8 @@ import {
 
 interface DeliveryIdentityState {
   rootDid: string;
-  rootPublicJwk: P256Jwk;
-  rootPrivateJwk: P256Jwk;
+  rootPublicJwk: DeliverySigningPublicJwk;
+  rootPrivateJwk: DeliverySigningPrivateJwk;
   encId: string;
   encAlg: DeliveryEncryptionAlg;
   encPublicJwk: DeliveryPublicJwk;
