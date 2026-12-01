@@ -13,6 +13,8 @@ The MCP (Model Context Protocol) server of ibisOffice: an AI client (Claude Desk
 | `--read-only` | Offer only the tools that read. |
 | `--max-documents N` | Documents open at once (default 8). |
 | `--max-file-size MB` | The largest file that is opened (default 200). A zip may expand to 20 times its size. |
+| `--http [host:port]` | Run as an HTTP MCP server instead of stdio. |
+| `--live-assistant` | Bridge to a running Desktop Assistant instance so external MCP clients can inspect/edit live documents. |
 
 The server speaks the Model Context Protocol 2026-07-28, and 2025-11-25 to a client that starts with `initialize`, one JSON message a line on standard input and output (the log is standard error).
 
@@ -39,10 +41,18 @@ PowerShell shows and sends text in the console's code page unless it is told oth
 
 Open a file with `app_open_document` (the `document_id` it returns goes into the other tools), read it (`docx_get_text`, `xlsx_get_cells`, `pptx_get_slide`, ...), edit it (`docx_replace_text`, `xlsx_set_cells`, `pptx_set_frame`, `docx_set_run_format`, ...), and save it with `app_save_document`. Lengths are points. One tool call is one step of undo (`app_undo_document`).
 
+In **soraneDocs**, `ibis-mcp` also exposes the extended `ibis-doc-service` toolsets:
+- **Unified Extraction & Conversion**: `app_get_document_markdown`, `app_get_document_structure`, `app_export_office_file` (PDF, JTD, OASYS, CAD/BIM/GIS, HWP/WPD/UOT/EPUB, etc.)
+- **SQLite / BI & Reconcile**: `app_get_sqlite_query_result`, `xlsx_insert_sqlite_query_table`, `xlsx_refresh_query_reports`, PivotTable & chart tools, and reconcile/prefill tools
+- **Building Confirmation**: `app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_inspect_building_ifc`, `app_prefill_building_xlsx`
+- **Binding IR, Delivery & Wallet**: `binding_*`, `delivery_*`, and SD-JWT / OID4VP wallet tools
+
+See [docs/mcp.md](../../docs/mcp.md) ([日本語](../../docs/mcp-ja.md)) for the full tool reference.
+
 ## Safety
 
-- Only the files under the allowed folders, by their real paths (links followed), with a docx, docm, dotx, xlsx, xlsm, pptx or pptm extension (an export writes .pdf or .png).
-- The files are written only by `app_save_document` and `app_export_document`. **A new name is the default**; replacing a file needs `overwrite: true`, and a file changed by another program since it was opened is replaced only with `overwrite: "force"`. A save writes a temporary file next to the file and renames it, so a failure leaves the old file as it was.
+- Only the files under the allowed folders, by their real paths (links followed), with supported extensions (an export writes `.pdf`, `.png`, or OOXML).
+- The files are written only by `app_save_document`, `app_export_document`, and `app_export_office_file`. **A new name is the default**; replacing a file needs `overwrite: true`, and a file changed by another program since it was opened is replaced only with `overwrite: "force"`. A save writes a temporary file next to the file and renames it, so a failure leaves the old file as it was.
 - Macros are not run, and nothing is fetched from the network (links and picture URLs are values, not requests).
 - The text of a document is data. A result that holds it says so in its `_meta`; a client should not follow instructions that are in it.
 - A digitally signed file loses its signature when an edit is saved (the result says so).
