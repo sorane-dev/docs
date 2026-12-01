@@ -17,9 +17,14 @@ if (!params.has('host')) {
   function applyStartViewConfig() {
     const base = window.soraneStartBase;
     if (!base) return;
+    const googleState = window.soraneGoogleState;
+    const currentListTitle = window.ibisOfficeOptions?.startView?.listTitle ?? '';
+    const googleListActive = Boolean(!session.loggedIn && googleState?.authenticated && currentListTitle.startsWith('Google Drive:'));
     let selectAction;
     if (!session.loggedIn) {
-      selectAction = { label: 'GitHub でログイン', action: 'github-vault' };
+      selectAction = googleState?.authenticated
+        ? { label: `Google: ${googleState.email} ▾`, action: 'google-vault' }
+        : { label: 'クラウド連携（GitHub / Google）', action: 'github-vault' };
     } else if (!session.vault) {
       selectAction = { label: `GitHub リポジトリを選択 (@${session.login})`, action: 'github-vault' };
     } else {
@@ -32,8 +37,10 @@ if (!params.has('host')) {
       selectAction,
       listTitle: useRepoList
         ? `GitHub: ${session.vault.owner}/${session.vault.repo} (${session.vault.branch})`
-        : base.listTitle,
-      items: useRepoList ? repoItems : base.items,
+        : (googleListActive ? currentListTitle : base.listTitle),
+      items: useRepoList
+        ? repoItems
+        : (googleListActive ? (window.ibisOfficeOptions?.startView?.items || base.items) : base.items),
     };
     window.ibisOfficeOptions = {
       ...(window.ibisOfficeOptions || {}),
@@ -145,17 +152,58 @@ if (!params.has('host')) {
   }
 
   async function openRepoModal() {
-    if (!session.configured) {
-      const { dialog } = createModalShell('GitHub 連携（未設定）');
-      const p = document.createElement('p');
-      p.style.cssText = 'margin:0;color:#475569';
-      p.textContent = 'このデプロイ先ではまだ GitHub App のシークレットが設定されていません。Cloudflare Workers に GITHUB_APP_CLIENT_ID / GITHUB_APP_CLIENT_SECRET / GITHUB_SESSION_SECRET を設定すると GitHub ログインが有効になります。';
-      dialog.append(p);
-      return;
-    }
-
     if (!session.loggedIn) {
-      location.href = '/auth/github/login';
+      const { overlay, dialog } = createModalShell('クラウド連携（GitHub / Google）');
+
+      const ghCard = document.createElement('div');
+      ghCard.style.cssText = 'border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;background:#f8fafc';
+      const ghTitle = document.createElement('div');
+      ghTitle.textContent = 'GitHub 連携';
+      ghTitle.style.cssText = 'font-size:14px;font-weight:700;color:#0f172a';
+      const ghDesc = document.createElement('div');
+      ghDesc.style.cssText = 'font-size:12px;color:#475569';
+      ghDesc.textContent = session.configured
+        ? 'Private リポジトリでの文書保存・同期と、GitHub Copilot（AI アシスタント）を利用できます。'
+        : 'このデプロイ先ではまだ GitHub App のシークレットが設定されていません（GITHUB_APP_CLIENT_ID 等）。';
+      ghCard.append(ghTitle, ghDesc);
+      if (session.configured) {
+        const ghBtn = document.createElement('button');
+        ghBtn.type = 'button';
+        ghBtn.textContent = 'GitHub でログイン';
+        ghBtn.style.cssText = 'align-self:flex-start;padding:8px 14px;border:0;border-radius:8px;background:#0f172a;color:#fff;font-weight:700;cursor:pointer;font:inherit';
+        ghBtn.onclick = () => {
+          location.href = '/auth/github/login';
+        };
+        ghCard.append(ghBtn);
+      }
+      dialog.append(ghCard);
+
+      const googleCard = document.createElement('div');
+      googleCard.style.cssText = 'border:1px solid #dbeafe;border-radius:10px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;background:#f5f8ff';
+      const gTitle = document.createElement('div');
+      gTitle.textContent = 'Google アカウント連携';
+      gTitle.style.cssText = 'font-size:14px;font-weight:700;color:#0f172a';
+      const gDesc = document.createElement('div');
+      gDesc.style.cssText = 'font-size:12px;color:#475569';
+      const googleState = window.soraneGoogleState;
+      gDesc.textContent = googleState?.authenticated
+        ? `ログイン中: ${googleState.email}（Google Drive の soraneDocs フォルダと Gemini AI を利用できます）`
+        : 'Google Drive の soraneDocs フォルダへの保存と、アシスタントの Gemini AI 連携を利用できます。';
+      googleCard.append(gTitle, gDesc);
+      const gBtn = document.createElement('button');
+      gBtn.type = 'button';
+      gBtn.textContent = googleState?.authenticated ? 'Google 連携を設定' : 'Google でログイン';
+      gBtn.style.cssText = 'align-self:flex-start;padding:8px 14px;border:0;border-radius:8px;background:#1a73e8;color:#fff;font-weight:700;cursor:pointer;font:inherit';
+      gBtn.onclick = () => {
+        overlay.remove();
+        if (typeof window.soraneOpenGoogleModal === 'function') {
+          void window.soraneOpenGoogleModal();
+        } else {
+          location.href = '/api/google/auth/login?include_gemini=1';
+        }
+      };
+      googleCard.append(gBtn);
+      dialog.append(googleCard);
       return;
     }
 
@@ -542,6 +590,12 @@ if (!params.has('host')) {
 
     await loadRepos();
   }
+
+  window.soraneOpenGitHubModal = openRepoModal;
+
+  window.addEventListener('sorane:google-session-changed', () => {
+    applyStartViewConfig();
+  });
 
   window.addEventListener('sorane:start-action', (event) => {
     if (event.detail?.action === 'github-vault') {
