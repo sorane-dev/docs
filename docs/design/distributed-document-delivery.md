@@ -262,6 +262,7 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 1. **呼び出し元指定 OIDC 鍵の信頼禁止（#304）**: `POST /api/delivery/v1/accounts/bind-oidc` および `/aliases/bind` では、リクエストボディ由来の任意 `jwks_uri`・`accepted_issuers` 等で検証鍵を差し替えられないようサーバー設定プリセットを優先し、未検証 VC も拒否する。
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
+   - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
 4. **自動検証スイート**:
    - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）

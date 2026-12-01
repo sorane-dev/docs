@@ -671,6 +671,55 @@ export function extractTenantDomainsAndIssuers(
   return { issuers: [...issuers], domains: [...domains] };
 }
 
+// A tenant bearer JWT is a proof of possession only if it is fresh and used once: it must say when it was made (iat),
+// live at most TENANT_JWT_MAX_LIFETIME_SEC (5 minutes, the relay's challenge TTL), and carry a jti the relay has not seen.
+export const TENANT_JWT_MAX_LIFETIME_SEC = 300;
+const TENANT_JWT_CLOCK_SKEW_SEC = 60;
+const TENANT_JWT_JTI_RE = /^[\x21-\x7e]{16,256}$/;
+const TENANT_JWT_REPLAY_CACHE_MAX = 10_000;
+
+/** Remembers used jti values until their token expires. `claim` returns false when the key was already used. */
+export interface TenantJwtReplayCache {
+  claim(key: string, expiresAtSec: number, nowSec: number): boolean;
+}
+
+// Per isolate: a token replayed to another isolate within its (at most 5-minute) lifetime is not caught.
+export function createTenantJwtReplayCache(maxEntries = TENANT_JWT_REPLAY_CACHE_MAX): TenantJwtReplayCache {
+  const seen = new Map<string, number>();
+  return {
+    claim(key, expiresAtSec, nowSec) {
+      const known = seen.get(key);
+      if (known !== undefined && known >= nowSec) return false;
+      if (seen.size >= maxEntries) {
+        for (const [k, exp] of seen) {
+          if (exp < nowSec) seen.delete(k);
+        }
+        // Still full of live tokens: drop the oldest insertions (Map keeps insertion order).
+        for (const k of seen.keys()) {
+          if (seen.size < maxEntries) break;
+          seen.delete(k);
+        }
+      }
+      seen.delete(key);
+      seen.set(key, expiresAtSec);
+      return true;
+    },
+  };
+}
+
+const defaultTenantJwtReplayCache = createTenantJwtReplayCache();
+
+function validateTenantJwtFreshness(claims: Record<string, unknown>, nowSec: number): number {
+  const { iat, exp } = claims;
+  if (typeof iat !== 'number' || !Number.isFinite(iat) || typeof exp !== 'number' || !Number.isFinite(exp)) {
+    throw new Error('tenant JWT needs iat and exp');
+  }
+  if (iat > nowSec + TENANT_JWT_CLOCK_SKEW_SEC) throw new Error('tenant JWT issued in the future');
+  if (exp <= iat || exp - iat > TENANT_JWT_MAX_LIFETIME_SEC) throw new Error('tenant JWT lifetime too long');
+  if (typeof claims.jti !== 'string' || !TENANT_JWT_JTI_RE.test(claims.jti)) throw new Error('tenant JWT needs a jti');
+  return exp;
+}
+
 export async function verifyTenantBearerJwt(input: {
   token: string;
   tenantId?: string;
@@ -679,6 +728,7 @@ export async function verifyTenantBearerJwt(input: {
   trustedIssuerJwks?: TrustedIssuerJwksMap;
   fetchImpl?: typeof fetch;
   nowSec?: number;
+  replayCache?: TenantJwtReplayCache;
 }): Promise<{ issuer: string; sub?: string } | null> {
   const parts = input.token.split('.');
   if (parts.length !== 3) return null;
@@ -707,6 +757,7 @@ export async function verifyTenantBearerJwt(input: {
   const nowSec = input.nowSec ?? Math.floor(Date.now() / 1000);
   try {
     validateTimeClaims(claims, nowSec);
+    const exp = validateTenantJwtFreshness(claims, nowSec);
     const keys = await resolveTrustedKeysForIssuer(
       normalizedIss,
       input.trustedIssuerJwks,
@@ -721,6 +772,9 @@ export async function verifyTenantBearerJwt(input: {
       keys,
     );
     if (!sigOk) return null;
+    // Only signed tokens reach the cache, so nobody but the issuer can fill it.
+    const cache = input.replayCache ?? defaultTenantJwtReplayCache;
+    if (!cache.claim(`${normalizedIss}\n${claims.jti as string}`, exp + TENANT_JWT_CLOCK_SKEW_SEC, nowSec)) return null;
     return {
       issuer: normalizedIss,
       sub: typeof claims.sub === 'string' ? claims.sub : undefined,
