@@ -154,6 +154,11 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `pdf_split`: Split a PDF file into multiple output PDF files by 1-based page groups.
 - `pdf_redact`: True PDF redaction—removes matching text operators (by `boxes` or text `queries`) and intersecting annotations from content streams, paints solid black boxes, and performs a full rewrite (`strip_metadata` enabled by default).
 
+### Pre-publication risk inspection & sanitization (`doc_*`)
+
+- `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
+- `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:
