@@ -507,12 +507,7 @@ mod tests {
     }
 
     #[test]
-    fn fgd_reports_dem_and_distinguishes_other_xml() {
-        let xml = dataset("<DEM/>");
-        let err = crate::extract::extract_to_markdown(Some("gml"), xml.as_bytes())
-            .err()
-            .expect("DEM should have its own diagnostic");
-        assert!(err.to_string().contains("数値標高モデル"));
+    fn fgd_distinguishes_other_xml() {
         assert!(!is_gsi_vector(
             format!(r#"<Dataset xmlns:fgd="{FGD}"/>"#).as_bytes()
         ));

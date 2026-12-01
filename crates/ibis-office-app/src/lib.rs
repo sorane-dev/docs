@@ -973,6 +973,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
+                ibis_formats::gsi_dem::to_svg(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
@@ -1016,6 +1018,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if matches!(format, "md" | "markdown")
             && (ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
+                || ibis_formats::gsi_dem::is_dem(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
@@ -1044,6 +1047,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)
+            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
+                ibis_formats::gsi_dem::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
