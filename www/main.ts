@@ -158,11 +158,14 @@ declare global {
       resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
       openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
       openSchoolRecordDeliveryModal?: (payload?: Record<string, unknown>) => void;
+      openFormAssistDeliveryModal?: (payload?: Record<string, unknown>) => void;
     };
     /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
     soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
     /** Dispatches a Track B school-record confirm & send modal request from Wasm. */
     soraneOpenSchoolRecordDelivery?: (payload?: Record<string, unknown>) => void;
+    /** Dispatches a Track A form-assist delivery thread modal request from Wasm. */
+    soraneOpenFormAssistDelivery?: (payload?: Record<string, unknown>) => void;
     /** Focuses a school-record field in the active docx editor from a clarification card. */
     soraneFocusStudentRecordField?: (fieldId: string) => boolean;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
@@ -1298,6 +1301,13 @@ if (!('gpu' in navigator)) {
         return;
       }
       window.dispatchEvent(new CustomEvent('sorane:school-record-delivery', { detail: payload }));
+    };
+    window.soraneOpenFormAssistDelivery = (payload = {}) => {
+      if (window.soraneDelivery?.openFormAssistDeliveryModal) {
+        window.soraneDelivery.openFormAssistDeliveryModal(payload);
+        return;
+      }
+      window.dispatchEvent(new CustomEvent('sorane:form-assist-delivery', { detail: payload }));
     };
     window.soraneFocusStudentRecordField = (fieldId: string) => {
       try {

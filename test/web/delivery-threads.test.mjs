@@ -218,4 +218,17 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
   assert.equal(fetched.cards.length, 2);
   assert.equal(fetched.cards[1].kind, 'clarification_request');
   assert.equal(fetched.cards[1].payload.field_id, 'next_school');
+
+  // Track A: e-application submission with verifiable_credentials
+  nowMs += 1000;
+  const eApp = await senderBridge.sendSchoolRecordSubmission({
+    auth: senderAuth,
+    recipientDidOrSubject: recipientDid,
+    procedure: 'e-application',
+    title: 'subsidy-application',
+    fields: { applicant_name: '山田 太郎' },
+    verifiableCredentials: ['eyJhbGciOiJFUzI1NiJ9.dummy.sig~disc~'],
+  });
+  assert.equal(eApp.thread.procedure, 'e-application');
+  assert.equal(eApp.thread.status, 'submitted');
 });

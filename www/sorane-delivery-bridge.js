@@ -413,6 +413,7 @@ export function createDeliveryBridge(options = {}) {
       title = 'school-record.docx',
       fields = {},
       attachment,
+      verifiableCredentials = [],
     }) {
       const resolvedAuth = await this.getOrCreateSessionThreadAuth(auth);
       const { manifest, orgDomain, trustLevel, verifiedName } = await this.resolveRecipient(recipientDidOrSubject);
@@ -442,6 +443,9 @@ export function createDeliveryBridge(options = {}) {
         fields,
         submitted_at: Date.now(),
         ...(blobRef ? { blob_ref: blobRef } : {}),
+        ...(Array.isArray(verifiableCredentials) && verifiableCredentials.length > 0
+          ? { verifiable_credentials: verifiableCredentials }
+          : {}),
       };
 
       const sealed = await sealDeliveryEnvelope({
@@ -559,14 +563,38 @@ export function createDeliveryBridge(options = {}) {
       return listDeliveryThreads(deliveryBaseUrl, resolvedAuth, { status, fetchImpl });
     },
 
+    openFormAssistDeliveryModal(initial = {}) {
+      return this.openSchoolRecordDeliveryModal({
+        procedure: 'e-application',
+        ...initial,
+      });
+    },
+
     openSchoolRecordDeliveryModal(initial = {}) {
       if (typeof document === 'undefined') return;
       const existing = document.getElementById('sorane-school-record-delivery-modal');
       if (existing) existing.remove();
 
-      const fields = initial.fields && typeof initial.fields === 'object' ? initial.fields : {};
+      let fields = initial.fields && typeof initial.fields === 'object' ? initial.fields : {};
+      if (typeof initial.fieldsJson === 'string' && initial.fieldsJson.trim()) {
+        try {
+          const parsed = JSON.parse(initial.fieldsJson);
+          if (parsed && typeof parsed === 'object') fields = parsed;
+        } catch {
+          // keep fallback fields
+        }
+      }
+      const procedure = typeof initial.procedure === 'string' && initial.procedure
+        ? initial.procedure
+        : 'school-record-transfer';
+      const isSchoolRecord = procedure === 'school-record-transfer';
+      const verifiableCredentials = Array.isArray(initial.verifiableCredentials)
+        ? initial.verifiableCredentials.filter((v) => typeof v === 'string' && v.trim())
+        : [];
       const missingFields = Array.isArray(initial.missingFields) ? initial.missingFields : [];
-      const docTitle = typeof initial.title === 'string' && initial.title ? initial.title : 'school-record.docx';
+      const docTitle = typeof initial.title === 'string' && initial.title
+        ? initial.title
+        : (isSchoolRecord ? 'school-record.docx' : 'e-application');
       const attachmentBytes = initial.attachmentBytes instanceof Uint8Array && initial.attachmentBytes.length > 0
         ? initial.attachmentBytes
         : null;
@@ -594,14 +622,14 @@ export function createDeliveryBridge(options = {}) {
       dialog.style.cssText = 'width:min(580px,100%);max-height:90vh;overflow:auto;background:#fff;color:#0f172a;border-radius:12px;padding:20px;box-shadow:0 24px 64px rgba(0,0,0,.32);font-family:system-ui,sans-serif;';
       dialog.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
-          <strong style="font-size:15px;">指導要録の確認と暗号化送信</strong>
+          <strong data-modal-heading style="font-size:15px;"></strong>
           <button type="button" data-close style="border:0;background:transparent;font-size:18px;cursor:pointer;">✕</button>
         </div>
         <div data-doc-title style="font-size:12px;color:#475569;margin-bottom:4px;"></div>
         <div data-attachment-info style="font-size:12px;color:#0f766e;margin-bottom:10px;"></div>
         <div data-readiness style="padding:8px 10px;border-radius:8px;font-size:12px;margin-bottom:10px;"></div>
         <div data-fields style="display:grid;gap:6px;padding:10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;margin-bottom:12px;"></div>
-        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">送信先（学校・教育委員会の DID / 法人番号 / アカウント）</label>
+        <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">送信先（学校・教育委員会・提出先機関の DID / 法人番号 / アカウント）</label>
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input data-recipient type="text" placeholder="corp:jp:... / did:jwk:... / github:..." style="flex:1;padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font:inherit;" />
           <button type="button" data-resolve style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;cursor:pointer;">宛先確認</button>
@@ -629,11 +657,21 @@ export function createDeliveryBridge(options = {}) {
         if (e.target === overlay) close();
       });
 
-      dialog.querySelector('[data-doc-title]').textContent = `対象文書: ${docTitle}`;
+      dialog.querySelector('[data-modal-heading]').textContent = isSchoolRecord
+        ? '指導要録の確認と暗号化送信'
+        : '電子申請の確認と暗号化送信';
+      dialog.querySelector('[data-doc-title]').textContent = `対象手続き: ${docTitle}`;
       const attachmentInfoEl = dialog.querySelector('[data-attachment-info]');
-      attachmentInfoEl.textContent = attachmentBytes
-        ? `暗号化添付: ${docTitle} (${(attachmentBytes.length / 1024).toFixed(1)} KB)`
-        : '添付バイナリなし（項目サマリーのみ送信）';
+      const infoParts = [];
+      if (attachmentBytes) {
+        infoParts.push(`暗号化添付: ${docTitle} (${(attachmentBytes.length / 1024).toFixed(1)} KB)`);
+      }
+      if (verifiableCredentials.length > 0) {
+        infoParts.push(`検証済み VC 同梱: ${verifiableCredentials.length}件`);
+      }
+      attachmentInfoEl.textContent = infoParts.length > 0
+        ? infoParts.join(' / ')
+        : '項目サマリーのみ送信';
       const readinessEl = dialog.querySelector('[data-readiness]');
       if (missingFields.length > 0) {
         readinessEl.style.background = '#fffbeb';
@@ -644,15 +682,17 @@ export function createDeliveryBridge(options = {}) {
         readinessEl.style.background = '#f0fdf4';
         readinessEl.style.border = '1px solid #bbf7d0';
         readinessEl.style.color = '#166534';
-        readinessEl.textContent = '必須項目が入力済みです。送信先を確認して「確定して送信」を押してください。';
+        readinessEl.textContent = '送信準備が整っています。送信先を確認して「確定して送信」を押してください。';
       }
 
       const fieldsEl = dialog.querySelector('[data-fields]');
-      const rows = [
-        ['児童の氏名', fields.name],
-        ['生年月日', fields.birthDate],
-        ['進学先', fields.nextSchool],
-      ];
+      const rows = isSchoolRecord
+        ? [
+            ['児童の氏名', fields.name],
+            ['生年月日', fields.birthDate],
+            ['進学先', fields.nextSchool],
+          ]
+        : Object.entries(fields).map(([k, v]) => [fieldLabelMap[k] ?? k, String(v ?? '')]);
       for (const [label, val] of rows) {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;justify-content:space-between;gap:12px;';
@@ -763,10 +803,11 @@ export function createDeliveryBridge(options = {}) {
                       attachment,
                       payload: {
                         kind: 'submission',
-                        procedure: 'school-record-transfer',
+                        procedure,
                         title: docTitle,
                         fields,
                         resubmitted_at: Date.now(),
+                        ...(verifiableCredentials.length > 0 ? { verifiable_credentials: verifiableCredentials } : {}),
                       },
                     });
                     meta.textContent = `${t.thread_id} (${posted.thread.status}) — 再提出済み`;
@@ -805,9 +846,11 @@ export function createDeliveryBridge(options = {}) {
         try {
           const res = await this.sendSchoolRecordSubmission({
             recipientDidOrSubject: target,
+            procedure,
             title: docTitle,
             fields,
             attachment,
+            verifiableCredentials,
           });
           sendResult.style.background = '#f0fdf4';
           sendResult.style.borderColor = '#bbf7d0';
@@ -836,12 +879,18 @@ if (typeof window !== 'undefined') {
     const detail = (event && typeof event === 'object' && 'detail' in event) ? event.detail : {};
     bridge.openSchoolRecordDeliveryModal(detail ?? {});
   });
+  window.addEventListener('sorane:form-assist-delivery', (event) => {
+    const detail = (event && typeof event === 'object' && 'detail' in event) ? event.detail : {};
+    bridge.openFormAssistDeliveryModal(detail ?? {});
+  });
   window.addEventListener('sorane:start-action', (event) => {
     const action = (event && typeof event === 'object' && 'detail' in event) ? event.detail?.action : '';
     if (action === 'delivery-resolve') {
       bridge.openReconcileDeliveryModal({});
     } else if (action === 'school-record-delivery') {
       bridge.openSchoolRecordDeliveryModal({});
+    } else if (action === 'form-assist-delivery') {
+      bridge.openFormAssistDeliveryModal({});
     }
   });
 }
