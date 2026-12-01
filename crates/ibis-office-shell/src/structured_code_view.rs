@@ -48,6 +48,10 @@ struct CardView {
     show_number: bool,
     portrait: Option<Result<Arc<Image>, ()>>,
     portrait_loading: bool,
+    #[cfg(target_os = "macos")]
+    path: std::path::PathBuf,
+    #[cfg(target_os = "macos")]
+    exporting_vp: bool,
 }
 
 pub struct StructuredCodeView {
@@ -126,6 +130,7 @@ impl StructuredCodeView {
     pub(crate) fn for_card<T: 'static>(
         title: SharedString,
         mut evidence: crate::card_evidence::CardEvidencePreview,
+        #[cfg(target_os = "macos")] path: std::path::PathBuf,
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Result<Entity<Self>, String> {
@@ -150,6 +155,10 @@ impl StructuredCodeView {
                 show_number: false,
                 portrait: None,
                 portrait_loading: false,
+                #[cfg(target_os = "macos")]
+                path,
+                #[cfg(target_os = "macos")]
+                exporting_vp: false,
             });
             view
         }))
@@ -234,6 +243,24 @@ impl StructuredCodeView {
                     .text_color(theme.muted_foreground)
                     .child(text(card.evidence.assurance_key)),
             );
+        #[cfg(target_os = "macos")]
+        if let Some(digest) = card.evidence.passkey_digest.filter(|_| !card.evidence.expired) {
+            let path = card.path.clone();
+            header = header.child(
+                Button::new("card-present")
+                    .xsmall()
+                    .outline()
+                    .label(text("card-presentation.action"))
+                    .disabled(card.exporting_vp)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp) {
+                            card.exporting_vp = true;
+                            crate::card_presentation_dialog::export(path.clone(), digest, window, cx);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
         if let Some(number) = &card.evidence.number {
             header = header.child(
                 h_flex()
@@ -291,6 +318,14 @@ impl StructuredCodeView {
             }
         }
         Some(header)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn finish_card_presentation(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = self.card.as_mut() {
+            card.exporting_vp = false;
+            cx.notify();
+        }
     }
 
     fn refresh_visible(&mut self) {

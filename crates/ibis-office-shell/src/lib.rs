@@ -85,6 +85,8 @@ pub mod jpki_card;
 pub mod card_evidence;
 #[cfg(target_os = "macos")]
 mod card_scan_dialog;
+#[cfg(target_os = "macos")]
+mod card_presentation_dialog;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod card_evidence_cli;
 pub mod csca;

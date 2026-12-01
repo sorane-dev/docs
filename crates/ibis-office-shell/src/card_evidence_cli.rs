@@ -47,14 +47,43 @@ enum Card {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     format: Format,
     credential_id: String,
-    client_id: String,
+    pub(crate) client_id: String,
     nonce: String,
-    response_uri: String,
-    claims: BTreeSet<String>,
-    number_purpose: Option<String>,
+    pub(crate) response_uri: String,
+    pub(crate) claims: BTreeSet<String>,
+    pub(crate) number_purpose: Option<String>,
+}
+
+impl Request {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        config(path)
+    }
+
+    pub(crate) fn presentation(&self) -> PresentationRequest<'_> {
+        PresentationRequest {
+            format: match self.format {
+                Format::SdJwt => PresentationFormat::SdJwt,
+                Format::Mdoc => PresentationFormat::Mdoc,
+            },
+            credential_id: &self.credential_id,
+            client_id: &self.client_id,
+            nonce: &self.nonce,
+            response_uri: &self.response_uri,
+            claims: &self.claims,
+            number_purpose: self.number_purpose.as_deref(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn format_name(&self) -> &'static str {
+        match self.format {
+            Format::SdJwt => "SD-JWT",
+            Format::Mdoc => "mdoc",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -223,7 +252,7 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
 }
 
 fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(), String> {
-    let request: Request = config(request_path)?;
+    let request = Request::load(request_path)?;
     eprintln!(
         "Create a presentation for {:?} at {:?} with {:?}.",
         request.client_id, request.response_uri, request.claims
@@ -242,18 +271,7 @@ fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(
     let token = Zeroizing::new(card_evidence::present(
         &evidence,
         &secret,
-        &PresentationRequest {
-            format: match request.format {
-                Format::SdJwt => PresentationFormat::SdJwt,
-                Format::Mdoc => PresentationFormat::Mdoc,
-            },
-            credential_id: &request.credential_id,
-            client_id: &request.client_id,
-            nonce: &request.nonce,
-            response_uri: &request.response_uri,
-            claims: &request.claims,
-            number_purpose: request.number_purpose.as_deref(),
-        },
+        &request.presentation(),
     )?);
     write_new(output, token.as_bytes())
 }

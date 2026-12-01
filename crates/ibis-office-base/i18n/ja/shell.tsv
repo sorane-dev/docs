@@ -2158,3 +2158,17 @@ card-scan.output-name	証跡のファイル名
 card-scan.save-folder	証跡の保存先フォルダーを選択
 card-scan.invalid-filename	フォルダーのパスを含まないファイル名を入力してください。
 card-scan.changed	証跡を開いている間にファイルが変更されました。
+card-presentation.action	VP を作成…
+card-presentation.request	検証者から受け取った要求 JSON を選択
+card-presentation.confirm	提示内容を確認
+card-presentation.save	VP を保存…
+card-presentation.folder	VP の保存先フォルダーを選択
+card-presentation.saved	VP を保存しました
+card-presentation.failed	VP を作成できませんでした
+card-presentation.invalid	検証要求を確認してください。提出先と開示内容は確認画面に収まる長さにしてください。
+card-presentation.format	形式
+card-presentation.verifier	検証者 ID
+card-presentation.endpoint	応答先 URL
+card-presentation.claims	開示項目
+card-presentation.metadata	カードの読取時刻と検証状態も含まれます。
+card-presentation.number	この提示には、次の法令に基づく事務のために個人番号が含まれます。

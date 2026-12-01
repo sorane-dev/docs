@@ -194,7 +194,9 @@ pub(crate) fn capture_with_passkey(
 ) -> Result<(Vec<u8>, CardEvidencePreview), String> {
     let record = read_record(transport, input, issuer)?;
     let bytes = passkey::seal(&record, binding, key)?;
-    Ok((bytes, preview_record(record)?))
+    let mut preview = preview_record(record)?;
+    preview.passkey_digest = Some(passkey_digest(&bytes));
+    Ok((bytes, preview))
 }
 
 #[cfg(target_os = "macos")]
@@ -203,7 +205,27 @@ pub(crate) fn preview_with_passkey(
     binding: &passkey::Binding,
     key: &[u8; 32],
 ) -> Result<CardEvidencePreview, String> {
-    preview_record(passkey::open(bytes, binding, key)?)
+    let mut preview = preview_record(passkey::open(bytes, binding, key)?)?;
+    preview.passkey_digest = Some(passkey_digest(bytes));
+    Ok(preview)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn passkey_digest(bytes: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 output length")
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn present_with_passkey(
+    bytes: &[u8],
+    binding: &passkey::Binding,
+    key: &[u8; 32],
+    request: &PresentationRequest<'_>,
+) -> Result<String, String> {
+    present_record(passkey::open(bytes, binding, key)?, request)
 }
 
 fn read_record(
@@ -376,6 +398,8 @@ pub struct PresentationRequest<'a> {
 /// Display data for one unlocked record. The view never receives the holder
 /// key, the full credentials, or the statutory purpose.
 pub(crate) struct CardEvidencePreview {
+    #[cfg(target_os = "macos")]
+    pub passkey_digest: Option<[u8; 32]>,
     pub title_key: &'static str,
     pub issuer: String,
     pub expires_at: String,
@@ -475,6 +499,8 @@ fn preview_record(record: Record) -> Result<CardEvidencePreview, String> {
         DocumentKind::Passport => "card-evidence.passport",
     };
     Ok(CardEvidencePreview {
+        #[cfg(target_os = "macos")]
+        passkey_digest: None,
         title_key,
         issuer: parsed.issuer.ok_or("Missing evidence issuer")?,
         expires_at,
@@ -502,6 +528,10 @@ pub fn present(
     passphrase: &str,
     request: &PresentationRequest<'_>,
 ) -> Result<String, String> {
+    present_record(open(evidence, passphrase)?, request)
+}
+
+fn present_record(record: Record, request: &PresentationRequest<'_>) -> Result<String, String> {
     let endpoint =
         url::Url::parse(request.response_uri).map_err(|_| "Invalid verifier response URI")?;
     if endpoint.scheme() != "https"
@@ -516,7 +546,6 @@ pub fn present(
     {
         return Err("Specify a credential ID, verifier client ID, fresh nonce, HTTPS response URI and claim identifiers".into());
     }
-    let record = open(evidence, passphrase)?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     if now >= record.expires {
         return Err("Card evidence has expired; scan the card again".into());
@@ -714,6 +743,41 @@ mod tests {
                 crate::read_file::read_file(&path).err().as_deref(),
                 Some(crate::read_file::NEEDS_CARD_PASSKEY)
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let claims = BTreeSet::from(["my_number".into()]);
+            let mut request = PresentationRequest {
+                format: PresentationFormat::SdJwt,
+                credential_id: "identity",
+                client_id: "x509_san_dns:verifier.example",
+                nonce: "synthetic-verifier-nonce",
+                response_uri: "https://verifier.example/response",
+                claims: &claims,
+                number_purpose: Some("different purpose"),
+            };
+            for format in [PresentationFormat::SdJwt, PresentationFormat::Mdoc] {
+                request.format = format;
+                assert!(present_with_passkey(&bytes, &binding, &prf, &request).is_err());
+            }
+            request.format = PresentationFormat::SdJwt;
+            request.number_purpose = Some(PURPOSE);
+            let sd_jwt = token(present_with_passkey(&bytes, &binding, &prf, &request));
+            let parsed = parse_sd_jwt(&sd_jwt, Some(&issuer.key.to_public_jwk_json())).unwrap();
+            assert_eq!(parsed.signature_valid, Some(true));
+            assert_eq!(parsed.kb_sd_hash_valid, Some(true));
+            assert!(parsed.claims.iter().any(|claim| {
+                claim.path == "my_number" && claim.value.as_str() == Some(NUMBER)
+            }));
+            assert!(parsed.claims.iter().all(|claim| claim.path != "address"));
+
+            request.format = PresentationFormat::Mdoc;
+            let mdoc = token(present_with_passkey(&bytes, &binding, &prf, &request));
+            let response = decode_cbor(&base64url_decode(&mdoc).unwrap()).unwrap();
+            let document = &response.map_get("documents").unwrap().as_array().unwrap()[0];
+            assert!(document.map_get("issuerSigned").is_some());
+            assert!(document.map_get("deviceSigned").is_some());
+            assert!(present_with_passkey(&bytes, &binding, &[8; 32], &request).is_err());
         }
         assert_ne!(passkey::seal(&record, &binding, &prf).unwrap(), bytes);
         assert!(!bytes.windows(NUMBER.len()).any(|window| window == NUMBER.as_bytes()));

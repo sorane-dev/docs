@@ -2504,7 +2504,10 @@ impl SlideEditor {
                 Ok(loaded) => {
                     if let Some(evidence) = loaded.card_evidence {
                         match crate::structured_code_view::StructuredCodeView::for_card(
-                            name.clone(), evidence, window, cx,
+                            name.clone(), evidence,
+                            #[cfg(target_os = "macos")]
+                            path.clone(),
+                            window, cx,
                         ) {
                             Ok(view) => {
                                 this.load(loaded.presentation, name, window, cx);
