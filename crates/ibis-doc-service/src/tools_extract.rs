@@ -15,7 +15,7 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "dxf", "sfc", "p21", "jww", "geojson", "shp", "dbf", "zip",
     "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
     "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf",
+    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
 ];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
