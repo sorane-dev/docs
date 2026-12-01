@@ -13,7 +13,7 @@ pub struct ExtractedMarkdown {
 pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<ExtractedMarkdown, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
     if ext.as_deref() == Some("zip") && crate::gis::is_shp_zip(data) {
-        let markdown = crate::gis::to_markdown(data)?;
+        let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
         return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
     }
 
@@ -166,6 +166,26 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::techdoc::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "techdoc", markdown, page_count: None });
     }
+    if matches!(ext.as_deref(), Some("oas" | "oa2"))
+        || (matches!(ext.as_deref(), Some("bin")) && crate::oasys::has_online_signature(data))
+    {
+        let opened = crate::oasys::open(data, "OASYS text preview").map_err(Error::new)?;
+        let markdown = export_presentation_to_markdown(&opened.presentation)?;
+        return Ok(ExtractedMarkdown {
+            format: "oasys",
+            markdown,
+            page_count: None,
+        });
+    }
+
+    if let Some(markdown) = crate::dicom::input_to_markdown(data)? {
+        return Ok(ExtractedMarkdown {
+            format: "dicom",
+            markdown,
+            page_count: None,
+        });
+    }
+
     if matches!(ext.as_deref(), Some("lzh" | "7z")) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
         let markdown = crate::archive::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "archive", markdown, page_count: None });
@@ -176,6 +196,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
     }
 
     if ext.as_deref() == Some("zip") {
+        if crate::gtfs::is_gtfs(data) {
+            let markdown = crate::gtfs::to_markdown(data)?;
+            return Ok(ExtractedMarkdown { format: "gtfs", markdown, page_count: None });
+        }
         return Err(Error::new("ZIP archive does not match a supported extraction format"));
     }
 

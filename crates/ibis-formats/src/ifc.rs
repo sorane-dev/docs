@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::Error;
 
+mod building;
+pub use building::{IfcBuildingMetadata, IfcStoreyMetadata, extract_ifc_building_metadata};
+
 /// Extracted property set summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IfcPropertySetSummary {
@@ -248,40 +251,8 @@ fn parse_step(data: &[u8]) -> Result<ParsedStep, Error> {
         if summary.property_sets.len() >= 20 {
             break;
         }
-        let Some((_, args_str)) = entities.get(&pid) else {
-            continue;
-        };
-        let args = split_top_level_args(args_str);
-        let pset_name = args
-            .get(2)
-            .and_then(|a| parse_step_string(a))
-            .unwrap_or_else(|| format!("PropertySet #{pid}"));
-        let prop_refs = args.get(4).map(|a| parse_ref_list(a)).unwrap_or_default();
-        let mut props = Vec::new();
-        for prid in prop_refs {
-            let Some((pname_type, pargs_str)) = entities.get(&prid) else {
-                continue;
-            };
-            if pname_type != "IFCPROPERTYSINGLEVALUE" {
-                continue;
-            }
-            let pargs = split_top_level_args(pargs_str);
-            let Some(key) = pargs.first().and_then(|a| parse_step_string(a)) else {
-                continue;
-            };
-            let val = pargs
-                .get(2)
-                .map(|a| format_step_typed_value(a))
-                .unwrap_or_default();
-            if !val.is_empty() {
-                props.push((key, val));
-            }
-        }
-        if !props.is_empty() {
-            summary.property_sets.push(IfcPropertySetSummary {
-                name: pset_name,
-                properties: props,
-            });
+        if let Some(set) = property_set(&entities, pid) {
+            summary.property_sets.push(set);
         }
     }
 
@@ -294,6 +265,33 @@ fn parse_step(data: &[u8]) -> Result<ParsedStep, Error> {
         entities,
         elem_to_storey,
     })
+}
+
+fn property_set(entities: &HashMap<u64, (String, String)>, id: u64) -> Option<IfcPropertySetSummary> {
+    let (kind, args) = entities.get(&id)?;
+    if kind != "IFCPROPERTYSET" {
+        return None;
+    }
+    let args = split_top_level_args(args);
+    let name = args.get(2).and_then(|arg| parse_step_string(arg))
+        .unwrap_or_else(|| format!("PropertySet #{id}"));
+    let mut properties = Vec::new();
+    for id in parse_ref_list(args.get(4)?) {
+        let Some((kind, args)) = entities.get(&id) else { continue };
+        if kind != "IFCPROPERTYSINGLEVALUE" {
+            continue;
+        }
+        let args = split_top_level_args(args);
+        if let [key, _, value, ..] = args.as_slice()
+            && let Some(key) = parse_step_string(key)
+        {
+            let value = format_step_typed_value(value);
+            if !value.is_empty() {
+                properties.push((key, value));
+            }
+        }
+    }
+    (!properties.is_empty()).then_some(IfcPropertySetSummary { name, properties })
 }
 
 /// Inspects an IFC STEP file and extracts header metadata, spatial hierarchy, property sets, and entity counts.

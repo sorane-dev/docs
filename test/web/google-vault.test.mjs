@@ -505,5 +505,106 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   assert.ok(lines.includes('data: [DONE]'));
 });
 
+test('Google Vault Gemini SSE stream translates tools, functionCall, and functionResponse', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'tool-client.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'tool-secret',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+  const rsaPair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-kid-tool';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+  const signJwt = async (claims) => {
+    const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-kid-tool' })));
+    const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${base64UrlEncode(sig)}`;
+  };
+  const loginRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/auth/login?include_gemini=1'),
+    env,
+  );
+  const loc = new URL(loginRes.headers.get('location'));
+  const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const idToken = await signJwt({
+    iss: 'https://accounts.google.com',
+    aud: env.GOOGLE_OAUTH_CLIENT_ID,
+    sub: 'sub-tool',
+    email: 'tool@city.example.lg.jp',
+    email_verified: true,
+    nonce: loc.searchParams.get('nonce'),
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+  const cbRes = await dispatchGoogleVault(
+    new Request(`https://docs.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
+      headers: { cookie: stateCookie },
+    }),
+    env,
+    {
+      oidcJwks: jwks,
+      fetchImpl: async () => new Response(JSON.stringify({
+        access_token: 'g-tool-tok',
+        id_token: idToken,
+        scope: 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/generative-language.retriever',
+      }), { status: 200 }),
+    },
+  );
+  const cookie = extractCookiesFromSetCookie(cbRes.headers);
+
+  let seenBody = null;
+  const mockFetch = async (_url, init) => {
+    seenBody = JSON.parse(init.body);
+    return new Response(
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"open_document","args":{"name":"urban-comfort-analysis.xlsx"}}}]}}]}\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+
+  const res = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/stream', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-2.5-flash',
+        tools: [{
+          type: 'function',
+          function: {
+            name: 'open_document',
+            description: 'Open document',
+            parameters: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } },
+          },
+        }],
+        messages: [
+          { role: 'user', content: '一覧を見せて' },
+          { role: 'assistant', content: null, tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'list_vault_and_samples', arguments: '{}' } }] },
+          { role: 'tool', tool_call_id: 'call_0', content: '{"samples":["urban-comfort-analysis.xlsx"]}' },
+          { role: 'user', content: 'それを開いて' },
+        ],
+      }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(res.status, 200);
+  const sse = await res.text();
+  assert.ok(sse.includes('"tool_calls"'));
+  assert.ok(sse.includes('"name":"open_document"'));
+  assert.ok(sse.includes('urban-comfort-analysis.xlsx'));
+  assert.equal(seenBody.tools[0].functionDeclarations[0].name, 'open_document');
+  assert.equal(seenBody.tools[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+  assert.equal(seenBody.contents[1].role, 'model');
+  assert.equal(seenBody.contents[1].parts[0].functionCall.name, 'list_vault_and_samples');
+  assert.equal(seenBody.contents[2].role, 'user');
+  assert.equal(seenBody.contents[2].parts[0].functionResponse.name, 'list_vault_and_samples');
+});
+
 
 

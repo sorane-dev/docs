@@ -396,6 +396,9 @@ pub fn open_progressive_with_options(
                 Some(crate::cad::to_markdown(&data)?),
                 crate::cad::to_svg(&data).ok(),
             )
+        } else if crate::gis::is_shp_zip(&data) {
+            let (markdown, svg) = crate::gis::preview_shp_zip(&data)?;
+            (Some(markdown), svg)
         } else if crate::gis::is_gis(&data) {
             (
                 Some(crate::gis::to_markdown(&data)?),

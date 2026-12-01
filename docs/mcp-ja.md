@@ -33,6 +33,17 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 
 設定する環境変数はありません。
 
+### リモートの GeoTIFF をプレビューする
+
+コマンドラインから HTTPS の COG を読み込み、画像と座標情報を Markdown に書き出せます。STAC Item を指定すると日時・範囲・配布元も記録します。複数の GeoTIFF アセットがある場合は `--asset` でキーを選びます。
+
+```sh
+ibisOffice --mcp --preview-cog 'https://example.org/raster.tif' > preview.md
+ibisOffice --mcp --preview-cog --stac 'https://example.org/item.json' --asset red > preview.md
+```
+
+Windows では `ibisOffice-mcp.exe --preview-cog` を使います。生成した Markdown は ibisOffice で開けます。この操作では指定した配布先に接続し、サーバーの HTTP Range 応答を使って TIFF の必要な範囲を取得します。
+
 ## Coding agent と設定を共有する
 
 リポジトリの [ibis-office スキル](../.agents/skills/ibis-office/SKILL.md) は、ディスク上の文書と起動中の GUI を操作する手順をまとめています。`.agents/skills/ibis-office/` をフォルダーごとクライアントのスキル探索先に置くと、接続例とサンプルも一緒に使えます。 [Codex・OpenCode・Claude Code の接続例](../.agents/skills/ibis-office/references/mcp-setup.md)
@@ -53,8 +64,8 @@ sorane 独自ツールの名前は上流の命名規則にそろえて変更し�
 
 | 区分 | ツール |
 |---|---|
-| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`app_get_document_markdown`（PDF・一太郎・HWP・WPD・UOF・EPUB・ODF・Office の Markdown 抽出） |
-| CAD・BIM・GIS | `app_get_document_markdown` と `app_get_document_structure` で、DXF・SXF（`.sfc`・`.p21`）・JWW・IFC・CityGML・GeoJSON・Shapefile／DBF・Shapefile ZIP・KML／KMZ・GPX を抽出できます。SXF `.p21` はヘッダー情報を返します。 |
+| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`app_get_document_markdown`（PDF・一太郎・OASYS・HWP・WPD・UOF・EPUB・DICOM・ODF・Office の Markdown 抽出）、`app_export_office_file` |
+| CAD・BIM・GIS | `app_get_document_markdown` と `app_get_document_structure` で、DXF・SXF（`.sfc`・`.p21`）・JWW・IFC・CityGML・基盤地図情報 GML・GeoTIFF・GeoJSON・Shapefile／DBF・Shapefile ZIP・GTFS ZIP・KML／KMZ・GPX を抽出できます。SXF `.p21` はヘッダー情報を返します。 |
 | Word（.docx） | 読む：`docx_get_outline`、`docx_get_text`（Markdown またはプレーンテキスト）、`docx_list_paragraphs`、`docx_get_paragraph`、`docx_list_tables`、`docx_find_text`。編集：`docx_insert_text`、`docx_delete_text`、`docx_replace_text`、`docx_set_paragraph_text`、`docx_set_paragraph_format`, `docx_set_paragraph_alignment`、`docx_set_run_format`、`docx_insert_table` |
 | Excel（.xlsx） | 読む：`xlsx_list_sheets`、`xlsx_get_used_range`、`xlsx_get_cells`、`xlsx_find_text`、`xlsx_find_machine_readability_issues`、`xlsx_get_formula_trace`、`xlsx_list_sheet_rules`、`xlsx_list_pivots`、`xlsx_list_query_reports`。編集：`xlsx_set_cells`（`=` に続けて数式を指定）、`xlsx_clear_cells`、`xlsx_set_format`、`xlsx_add_sheet`、`xlsx_delete_sheet`、`xlsx_rename_sheet`、`xlsx_calculate_workbook`、`xlsx_insert_linked_chart`、`xlsx_set_validation`, `xlsx_set_range_validation`、`xlsx_clear_validation`、`xlsx_insert_pivot_table`、`xlsx_refresh_pivot_table`、`xlsx_set_query_report_checks` |
 | SQLite（.sqlite、.sqlite3、.db）、Access（.mdb、.accdb）、OPC DB（.mdbx）、dBase（.dbf）、固定長（.dat、.txt）、BSON（.bson）、テンソル（.npy、.npz、.safetensors）、ESE（.edb、.sdb）、Outlook（.ost、.pst）およびレガシー XML（.dxl、.xml） | 読む：`app_list_sqlite_tables`、`app_get_sqlite_table_schema`、`app_get_sqlite_dataset_schema`、`app_get_sqlite_row_counts`、`app_get_sqlite_query_result`、`app_get_jet_schema`、`app_get_jet_migration_markdown`、`app_get_jet_vba`、`app_get_jet_vba_javascript`、`app_get_jet_form`、`app_export_jet_bundle`、`app_get_jet_sqlite_verification`、`app_get_dbf_schema`、`app_get_fixed_width_rows`、`app_get_bson_schema`、`app_get_tensor_info`、`app_get_ese_schema`、`app_list_pst_folders`、`app_get_legacy_xml_structure`。編集・書き出し：`app_apply_sqlite_statements`、`app_export_jet_sqlite`、`app_export_jet_attachments`、`app_export_jet_html`、`app_export_jet_reports_html`、`app_export_database_xlsx`、`app_export_database_web_app`、`app_export_database_mdbx`、`app_apply_xlsx_to_sqlite`、`app_export_dbf_sqlite`、`app_export_fixed_width_sqlite`、`app_export_bson_sqlite`、`app_export_ese_sqlite`、`app_export_pst_sqlite`、`xlsx_insert_sqlite_query_table`、`xlsx_refresh_query_table`、`xlsx_refresh_query_reports` |

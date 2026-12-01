@@ -461,16 +461,16 @@ async function initBrowserGoogleVault() {
     openedGoogleFile = event.detail || null;
   });
 
-  async function saveToGoogleDrive(name, bytes) {
+  async function saveToGoogleDrive(name, bytes, options = {}) {
     if (!session.authenticated || !session.vault_folder_id) {
       return { handled: false, name: null };
     }
     if (!(bytes instanceof Uint8Array)) {
       return { handled: false, name: null };
     }
-    let fileId = openedGoogleFile?.id || '';
-    let targetName = openedGoogleFile?.name || name || 'Untitled.md';
-    if (!fileId) {
+    let fileId = options.silent ? '' : (openedGoogleFile?.id || '');
+    let targetName = (options.silent ? name : (openedGoogleFile?.name || name)) || 'Untitled.md';
+    if (!fileId && !options.silent) {
       const chosen = window.prompt(
         `Google Drive (soraneDocs) へ新規保存するファイル名を入力してください。\n（キャンセルするとローカル保存になります）`,
         targetName,
@@ -496,6 +496,9 @@ async function initBrowserGoogleVault() {
   }
 
   window.soraneSaveToGoogleDrive = saveToGoogleDrive;
+  window.soraneSilentVaultSave = (name, bytes) => {
+    void saveToGoogleDrive(name, bytes, { silent: true }).catch(() => {});
+  };
 
   try {
     session = await client.getSession();

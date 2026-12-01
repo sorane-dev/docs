@@ -13,8 +13,9 @@ use roxmltree::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::Error;
+pub use crate::ifc::{IfcBuildingMetadata, IfcStoreyMetadata, extract_ifc_building_metadata};
 use crate::save::xlsx::{PrefillValue, prefill_sheet};
-use crate::{Error, ifc};
 
 const ICBA_NS: &str = "urn:icba:kenchiku:shinsei:v1";
 const SS_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -115,17 +116,6 @@ pub struct XlsxCellMapping {
     pub template: String,
     pub sheet: String,
     pub fields: BTreeMap<String, XlsxFieldRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IfcBuildingMetadata {
-    pub ifc_schema: String,
-    pub project_name: Option<String>,
-    pub building_name: Option<String>,
-    pub stories_above: usize,
-    pub stories_below: usize,
-    pub building_properties: BTreeMap<String, Value>,
 }
 
 fn require_nonempty(val: &str, path: &str) -> Result<(), Error> {
@@ -685,46 +675,6 @@ pub fn read_xlsx_cells_bytes(
     Ok(cells)
 }
 
-/// Extract building confirmation metadata from an IFC STEP file using `crate::ifc::inspect_ifc`.
-pub fn extract_ifc_building_metadata(ifc_bytes: &[u8]) -> Result<IfcBuildingMetadata, Error> {
-    let summary = ifc::inspect_ifc(ifc_bytes)?;
-    let stories_above = summary
-        .storeys
-        .iter()
-        .filter(|(_, elev)| elev.unwrap_or(0.0) >= 0.0)
-        .count();
-    let stories_below = summary
-        .storeys
-        .iter()
-        .filter(|(_, elev)| elev.unwrap_or(0.0) < 0.0)
-        .count();
-
-    let mut building_properties = BTreeMap::new();
-    for pset in &summary.property_sets {
-        for (k, v) in &pset.properties {
-            let val = if let Ok(i) = v.parse::<i64>() {
-                Value::Number(i.into())
-            } else if let Ok(f) = v.parse::<f64>()
-                && let Some(num) = serde_json::Number::from_f64(f)
-            {
-                Value::Number(num)
-            } else {
-                Value::String(v.clone())
-            };
-            building_properties.insert(k.clone(), val);
-        }
-    }
-
-    Ok(IfcBuildingMetadata {
-        ifc_schema: summary.schema,
-        project_name: summary.projects.into_iter().next(),
-        building_name: summary.buildings.into_iter().next(),
-        stories_above,
-        stories_below,
-        building_properties,
-    })
-}
-
 /// Helper to build a JSON summary of extracted XLSX mapped fields.
 pub fn extract_mapped_xlsx_fields(
     cells: &BTreeMap<String, Value>,
@@ -923,5 +873,59 @@ mod tests {
         assert_eq!(meta.building_name.as_deref(), Some("架空邸新築工事"));
         assert_eq!(meta.stories_above, 2);
         assert_eq!(meta.stories_below, 0);
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert_eq!(meta.storeys[1].gross_floor_area_m2, Some(58.25));
+        assert_eq!(meta.total_floor_area_m2, Some(118.25));
+    }
+
+    #[test]
+    fn ifc_scopes_building_and_storeys_and_converts_units() {
+        let source = std::str::from_utf8(SAMPLE_IFC).unwrap()
+            .replace("#1=IFCPROJECT('0001',$,'架空邸新築計画',$,$,$,$,$,$);",
+                     "#1=IFCPROJECT('0001',$,'架空邸新築計画',$,$,$,$,$,#101);")
+            .replace("'GrossFloorArea',$,$,60.00", "'GrossFloorArea',$,$,60000000.")
+            .replace("'GrossFloorArea',$,$,58.25", "'GrossFloorArea',$,#104,100.")
+            .replace("$,$,$,2.9);", "$,$,$,2900.);")
+            .replace("ENDSEC;\nEND-ISO", concat!(r#"
+#35=IFCRELAGGREGATES('project',$,$,$,#1,(#2));
+#36=IFCRELAGGREGATES('site',$,$,$,#2,(#3,#90));
+#37=IFCRELAGGREGATES('building',$,$,$,#3,(#4,#5));
+#40=IFCPROPERTYSINGLEVALUE('Structure',$,IFCLABEL('別の構造'),$);
+#41=IFCPROPERTYSET('wall',$,'Pset_WallCommon',$,(#40));
+#42=IFCWALL('wall',$,'wall',$,$,$,$,$,$);
+#43=IFCRELDEFINESBYPROPERTIES('wallpset',$,$,$,(#42),#41);
+#44=IFCRELDEFINESBYPROPERTIES('storeypset',$,$,$,(#4),#41);
+#45=IFCQUANTITYAREA('GrossFloorArea',$,#105,80.);
+#46=IFCELEMENTQUANTITY('buildingarea',$,'Qto_BuildingBaseQuantities',$,$,(#45));
+#47=IFCRELDEFINESBYPROPERTIES('buildingqto',$,$,$,(#3),#46);
+#90=IFCBUILDING('other',$,'別棟',$,$,$,$,$,$,$,$,$);
+#91=IFCBUILDINGSTOREY('other floor',$,'別棟1階',$,$,$,$,$,$,-5000.);
+#92=IFCRELAGGREGATES('otherrel',$,$,$,#90,(#91));
+#101=IFCUNITASSIGNMENT((#102,#103));
+#102=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);
+#103=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#104=IFCCONVERSIONBASEDUNIT(#106,.AREAUNIT.,'square foot',#107);
+#105=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+#106=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);
+#107=IFCMEASUREWITHUNIT(IFCAREAMEASURE(0.09290304),#105);
+"#, "ENDSEC;\nEND-ISO"));
+        let meta = extract_ifc_building_metadata(source.as_bytes()).unwrap();
+        assert_eq!(meta.building_properties["Structure"], json!("木造"));
+        assert_eq!(meta.storeys[0].properties["Structure"], json!("別の構造"));
+        assert_eq!(meta.storeys.len(), 2);
+        assert_eq!(meta.storeys[1].elevation_m, Some(2.9));
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert!((meta.storeys[1].gross_floor_area_m2.unwrap() - 9.290304).abs() < 1e-10);
+        assert!((meta.total_floor_area_m2.unwrap() - 69.290304).abs() < 1e-10);
+        assert_eq!(meta.building_gross_floor_area_m2, Some(80.0));
+        assert_eq!(meta.stories_below, 0);
+
+        let unknown = source.replace(".AREAUNIT.,'square foot',#107", ".AREAUNIT.,'square foot',#999")
+            .replace("$,$,$,2900.);", "$,$,$,$);");
+        let meta = extract_ifc_building_metadata(unknown.as_bytes()).unwrap();
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert_eq!(meta.storeys[1].gross_floor_area_m2, None);
+        assert_eq!(meta.total_floor_area_m2, None);
+        assert_eq!(meta.stories_unknown, 1);
     }
 }

@@ -15,6 +15,7 @@ import {
   verifyEmbeddedSdJwtHolderBinding,
 } from './spot/delivery-envelope.js';
 import {
+  ackInboxEnvelopes,
   collectInboxFromRelays,
   createDeliveryThread,
   deliverEnvelopeToRelays,
@@ -122,7 +123,8 @@ export function createDeliveryBridge(options = {}) {
         await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode,
           fetchImpl,
-          auth: { rootPrivateJwk: senderPrivateJwk, rootPublicJwk: senderPublicJwk },
+          auth: { rootPrivateJwk: senderPrivateJwk, rootPublicJwk: senderPublicJwk ?? senderPrivateJwk },
+          recipientBuckets: [await keyHashFromDid(manifest.subject_did)],
         });
         blobRef = encrypted.ref;
       }
@@ -159,6 +161,7 @@ export function createDeliveryBridge(options = {}) {
       recipientDid,
       issuerPublicJwks = {},
       saveToGoogleDrive = false,
+      acknowledge = true,
       dropAuth,
     }) {
       const { items, errors } = await collectInboxFromRelays(relays, rootPrivateJwk, rootPublicJwk, {
@@ -167,6 +170,8 @@ export function createDeliveryBridge(options = {}) {
       });
 
       const received = [];
+      const ackedEnvelopeIds = [];
+      const ackedBlobIds = [];
       for (const item of items) {
         const opened = await openDeliveryEnvelope(item.envelope, {
           recipientPrivateJwk: encPrivateJwk,
@@ -191,6 +196,7 @@ export function createDeliveryBridge(options = {}) {
           const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id, { fetchImpl });
           const plainBytes = await decryptBlobBytes(encBytes, ref);
           attachment = { filename: ref.filename, mimeType: ref.mime_type, bytes: plainBytes };
+          ackedBlobIds.push(ref.blob_id);
         }
 
         let savedDriveFile = null;
@@ -202,6 +208,7 @@ export function createDeliveryBridge(options = {}) {
           });
         }
 
+        ackedEnvelopeIds.push(opened.envelopeId);
         received.push({
           envelopeId: opened.envelopeId,
           senderDid: opened.senderDid,
@@ -214,7 +221,15 @@ export function createDeliveryBridge(options = {}) {
         });
       }
 
-      return { received, errors };
+      let acked = { removed: 0, blobsDeleted: 0 };
+      if (acknowledge && ackedEnvelopeIds.length > 0) {
+        acked = await ackInboxEnvelopes(relays, rootPrivateJwk, rootPublicJwk, ackedEnvelopeIds, {
+          blobIds: ackedBlobIds,
+          fetchImpl,
+        });
+      }
+
+      return { received, errors, acked };
     },
 
     extractSdJwtClaims(sdJwtCompact) {

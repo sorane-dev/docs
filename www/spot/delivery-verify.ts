@@ -163,7 +163,14 @@ function encodeCbor(value: CborValue): Uint8Array {
   throw new Error('Unsupported CBOR value');
 }
 
-function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: number; tag?: number } {
+const MAX_CBOR_DEPTH = 32;
+
+function decodeCborAt(
+  buf: Uint8Array,
+  offset: number,
+  depth = 0,
+): { value: unknown; next: number; tag?: number } {
+  if (depth > MAX_CBOR_DEPTH) throw new Error('CBOR nesting exceeds maximum depth');
   if (offset >= buf.length) throw new Error('Unexpected end of CBOR');
   const first = buf[offset];
   const major = first >> 5;
@@ -171,11 +178,14 @@ function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: 
   let pos = offset + 1;
   let arg = ai;
   if (ai === 24) {
+    if (pos + 1 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = buf[pos++];
   } else if (ai === 25) {
+    if (pos + 2 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = (buf[pos] << 8) | buf[pos + 1];
     pos += 2;
   } else if (ai === 26) {
+    if (pos + 4 > buf.length) throw new Error('Unexpected end of CBOR integer');
     arg = ((buf[pos] << 24) | (buf[pos + 1] << 16) | (buf[pos + 2] << 8) | buf[pos + 3]) >>> 0;
     pos += 4;
   } else if (ai >= 27) {
@@ -200,7 +210,7 @@ function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: 
     case 4: {
       const arr: unknown[] = [];
       for (let i = 0; i < arg; i++) {
-        const item = decodeCborAt(buf, pos);
+        const item = decodeCborAt(buf, pos, depth + 1);
         arr.push(item.value);
         pos = item.next;
       }
@@ -209,20 +219,34 @@ function decodeCborAt(buf: Uint8Array, offset: number): { value: unknown; next: 
     case 5: {
       const map = new Map<number | string, unknown>();
       for (let i = 0; i < arg; i++) {
-        const k = decodeCborAt(buf, pos);
-        const v = decodeCborAt(buf, k.next);
-        map.set(k.value as number | string, v.value);
+        const k = decodeCborAt(buf, pos, depth + 1);
+        if (typeof k.value !== 'number' && typeof k.value !== 'string') {
+          throw new Error('Unsupported CBOR map key type');
+        }
+        if (map.has(k.value)) {
+          throw new Error(`Duplicate CBOR map key: ${String(k.value)}`);
+        }
+        const v = decodeCborAt(buf, k.next, depth + 1);
+        map.set(k.value, v.value);
         pos = v.next;
       }
       return { value: map, next: pos };
     }
     case 6: {
-      const inner = decodeCborAt(buf, pos);
+      const inner = decodeCborAt(buf, pos, depth + 1);
       return { value: inner.value, next: inner.next, tag: arg };
     }
     default:
       throw new Error(`Unsupported CBOR major type: ${major}`);
   }
+}
+
+function decodeCborExact(buf: Uint8Array): { value: unknown; tag?: number } {
+  const decoded = decodeCborAt(buf, 0, 0);
+  if (decoded.next !== buf.length) {
+    throw new Error('Trailing bytes after CBOR payload');
+  }
+  return { value: decoded.value, tag: decoded.tag };
 }
 
 export function canonicalPublicP256Jwk(jwk: { kty?: unknown; crv?: unknown; x?: unknown; y?: unknown }): P256PublicJwk {
@@ -302,19 +326,32 @@ export function canonicalPublicJwk(jwk: Record<string, unknown>): DeliveryPublic
   throw new Error(`Unsupported JWK type/algorithm: kty=${String(jwk.kty)} alg=${String(jwk.alg ?? jwk.crv ?? '')}`);
 }
 
+export function canonicalPublicSigningJwk(jwk: Record<string, unknown>): P256PublicJwk | SlhDsaPublicJwk | FnDsaPublicJwk {
+  if (jwk.kty === 'EC' && jwk.crv === 'P-256') {
+    return canonicalPublicP256Jwk(jwk);
+  }
+  if (jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_SLH_DSA_SHA2_128F) {
+    return canonicalPublicSlhDsaJwk(jwk);
+  }
+  if (jwk.kty === 'AKP' && jwk.alg === SIGNING_ALG_FN_DSA_512) {
+    return canonicalPublicFnDsaJwk(jwk);
+  }
+  throw new Error(`Unsupported signing JWK for did:jwk: kty=${String(jwk.kty)} alg=${String(jwk.alg ?? jwk.crv ?? '')}`);
+}
+
 export function didJwkFromPublicJwk(publicJwk: DeliveryPublicJwk | Record<string, unknown>): string {
-  const canonical = canonicalPublicJwk(publicJwk as Record<string, unknown>);
+  const canonical = canonicalPublicSigningJwk(publicJwk as Record<string, unknown>);
   const bytes = new TextEncoder().encode(JSON.stringify(canonical));
   return `did:jwk:${base64UrlEncodeBytes(bytes)}`;
 }
 
-export function publicJwkFromDidJwk(did: string): DeliveryPublicJwk {
+export function publicJwkFromDidJwk(did: string): P256PublicJwk | SlhDsaPublicJwk | FnDsaPublicJwk {
   if (!did.startsWith('did:jwk:')) {
     throw new Error(`Unsupported DID method (expected did:jwk): ${did}`);
   }
   const encoded = did.slice('did:jwk:'.length).split('#')[0];
   const parsed = JSON.parse(new TextDecoder().decode(base64UrlDecodeBytes(encoded))) as Record<string, unknown>;
-  return canonicalPublicJwk(parsed);
+  return canonicalPublicSigningJwk(parsed);
 }
 
 export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
@@ -323,7 +360,7 @@ export async function sha256HexBytes(bytes: Uint8Array): Promise<string> {
 }
 
 export async function keyHashFromDid(did: string): Promise<string> {
-  const canonical = canonicalPublicJwk(publicJwkFromDidJwk(did) as unknown as Record<string, unknown>);
+  const canonical = canonicalPublicSigningJwk(publicJwkFromDidJwk(did) as unknown as Record<string, unknown>);
   return sha256HexBytes(new TextEncoder().encode(JSON.stringify(canonical)));
 }
 
@@ -385,7 +422,7 @@ export async function verifyCoseSign1(
   kid: string | null;
   unprotected: Map<number | string, unknown>;
 }> {
-  const decoded = decodeCborAt(coseBytes, 0);
+  const decoded = decodeCborExact(coseBytes);
   if (decoded.tag !== COSE_SIGN1_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 4) {
     throw new Error('Invalid COSE_Sign1 structure');
   }
@@ -398,7 +435,7 @@ export async function verifyCoseSign1(
   ) {
     throw new Error('Malformed COSE_Sign1 fields');
   }
-  const protectedMap = decodeCborAt(protectedBytes, 0).value;
+  const protectedMap = decodeCborExact(protectedBytes).value;
   if (!(protectedMap instanceof Map)) {
     throw new Error('Malformed COSE_Sign1 protected header');
   }

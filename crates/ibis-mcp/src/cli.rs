@@ -144,6 +144,21 @@ fn exporter() -> Option<PathBuf> {
 
 /// Run the server on the standard input and output; the exit code.
 pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
+    let mut args = args.into_iter().peekable();
+    if args.peek().is_some_and(|arg| arg == "--preview-cog") {
+        args.next();
+        let rest: Vec<_> = args.collect();
+        return match crate::cog::run(&rest) {
+            Ok(markdown) => {
+                print!("{markdown}");
+                0
+            }
+            Err(error) => {
+                eprintln!("ibisOffice --mcp --preview-cog: {error}");
+                1
+            }
+        };
+    }
     match parse(args) {
         Err(message) => {
             eprintln!("ibisOffice --mcp: {message}");
@@ -151,6 +166,7 @@ pub fn run_from_args(args: impl IntoIterator<Item = String>) -> i32 {
         }
         Ok(None) => {
             print!("{HELP}");
+            println!("ibisOffice --mcp --preview-cog URL | --preview-cog --stac ITEM_URL [--asset KEY]");
             0
         }
         Ok(Some(Options { dirs, read_only, limits, assistant_socket, assistant_workspace, http, allowed_origins, call })) => {

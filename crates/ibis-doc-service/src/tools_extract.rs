@@ -8,19 +8,23 @@ use crate::service::{Args, Service};
 use crate::{ToolError, paths};
 
 const EXTRACTABLE_EXTENSIONS: &[&str] = &[
-    "pdf", "jtd", "jtt", "jttc", "hwp", "hwpx", "wpd", "wp6", "uot", "epub", "odt", "ott", "ods",
-    "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xlsb",
-    "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown",
-    "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
-    "dxf", "sfc", "p21", "jww", "geojson", "shp", "dbf", "zip",
-    "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
-    "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff", "zip",
+    "pdf", "jtd", "jtt", "jttc", "oas", "oa2", "hwp", "hwpx", "wpd", "wp6", "uot", "epub",
+    "odt", "ott", "ods", "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot",
+    "xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlk", "csv", "tsv", "tab",
+    "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
+    "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
+    "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
+    "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
+    "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
+    "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
+    "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
+    "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde",
 ];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
-    "jhd", "hanako", "jsd", "sanshiro", "drawio", "dio", "dot", "xbrl",
+    "jhd", "jhb", "hanako", "jsd", "jst", "sanshiro", "drawio", "dio", "dot", "xbrl",
+    "wpd", "wp6", "hwp", "hwpx", "uot", "epub",
 ];
 
 const OFFICE_OUTPUT_EXTENSIONS: &[&str] = &["docx", "xlsx", "pptx"];
@@ -126,6 +130,15 @@ fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolEr
 
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+        && !ibis_formats::gis::is_shp_zip(&data)
+        && !ibis_formats::gtfs::is_gtfs(&data)
+    {
+        return Err(ToolError::new(
+            "unsupported_format",
+            "Only Shapefile and GTFS ZIP archives are supported by this tool",
+        ));
+    }
 
     let (format, full_markdown, page_count) =
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) || data.starts_with(b"%PDF-") {
@@ -202,6 +215,11 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         ));
     }
 
+    let src_ext = src_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     let data = std::fs::read(&src_path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let opened = if ibis_formats::ms_project::is_ms_project(&data) {
         ibis_formats::ms_project::open_workbook(&data)
@@ -217,6 +235,20 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         ibis_formats::xbrl::open_workbook(&data)
     } else if ibis_formats::iwork::is_iwork(&data) {
         ibis_formats::iwork::open_iwork(&data)
+    } else if src_ext == "hwp" {
+        ibis_formats::hwp::open(&data)
+    } else if src_ext == "hwpx" {
+        ibis_formats::hwpx::open(&data)
+    } else if matches!(src_ext.as_str(), "wpd" | "wp6") {
+        ibis_formats::wpd::open(&data)
+    } else if src_ext == "uot" || ibis_formats::uot::is_uot(&data) {
+        ibis_formats::uot::open(&data)
+    } else if src_ext == "epub" || ibis_formats::epub::is_epub(&data) {
+        ibis_formats::epub::open(&data)
+    } else if matches!(src_ext.as_str(), "jhd" | "jhb" | "hanako") {
+        ibis_formats::just_legacy::open_hanako(&data)
+    } else if matches!(src_ext.as_str(), "jsd" | "jst" | "sanshiro") {
+        ibis_formats::just_legacy::open_sanshiro(&data)
     } else {
         ibis_formats::open(data)
     }

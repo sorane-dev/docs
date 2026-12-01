@@ -5336,6 +5336,7 @@ impl SlideEditor {
             let show_start_title = embedded.is_none_or(|p| p.show_title_row);
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !narrow_phone && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
+            self.ensure_start_ai_assistant(window, cx);
             let d = d
                 .when(show_start_title, |d| d.child(self.render_title_row(window, cx)))
                 .when(show_start_menu && !at_bottom, |d| d.child(self.render_menu_bar(window, cx)));

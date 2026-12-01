@@ -9,7 +9,7 @@ import {
   compressPayload,
   concatBytes,
   coseKeyFromP256Jwk,
-  decodeCborAt,
+  decodeCborExact,
   decompressPayload,
   encodeCbor,
   encodeHeader,
@@ -701,7 +701,7 @@ export async function openDeliveryEnvelope<T = unknown>(
   }
   const coseBytes = base64UrlDecode(envelopeStr.slice(SDD_PREFIX.length));
   const envelopeId = await sha256Hex(coseBytes);
-  const decoded = decodeCborAt(coseBytes, 0);
+  const decoded = decodeCborExact(coseBytes);
   if (decoded.tag !== COSE_ENCRYPT_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 4) {
     throw new Error('Invalid COSE_Encrypt structure');
   }
@@ -714,7 +714,7 @@ export async function openDeliveryEnvelope<T = unknown>(
   ) {
     throw new Error('Malformed COSE_Encrypt fields');
   }
-  const encProtectedMap = decodeCborAt(encProtectedBytes, 0).value;
+  const encProtectedMap = decodeCborExact(encProtectedBytes).value;
   if (!(encProtectedMap instanceof Map) || encProtectedMap.get(1) !== COSE_ALG_A256GCM) {
     throw new Error('Unsupported COSE_Encrypt content encryption algorithm');
   }
@@ -762,7 +762,7 @@ export async function openDeliveryEnvelope<T = unknown>(
     }
     let recipProtectedMap: unknown;
     try {
-      recipProtectedMap = decodeCborAt(recipProtected, 0).value;
+      recipProtectedMap = decodeCborExact(recipProtected).value;
     } catch {
       continue;
     }

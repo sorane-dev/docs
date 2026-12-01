@@ -297,6 +297,26 @@ export class SpotTenantRelay extends DurableObject {
     }
     return removed;
   }
+
+  async pruneExpiredDeliveryEnvelopes(recipientBucket: string, cutoffMs: number): Promise<number> {
+    this.ensureSchema();
+    const countRows = this.ctx.storage.sql
+      .exec(
+        'SELECT COUNT(*) AS cnt FROM delivery_envelopes WHERE recipient_bucket = ?1 AND received_at <= ?2',
+        recipientBucket,
+        cutoffMs,
+      )
+      .toArray();
+    const count = Number(countRows[0]?.cnt ?? 0);
+    if (count > 0) {
+      this.ctx.storage.sql.exec(
+        'DELETE FROM delivery_envelopes WHERE recipient_bucket = ?1 AND received_at <= ?2',
+        recipientBucket,
+        cutoffMs,
+      );
+    }
+    return count;
+  }
 }
 
 export function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
@@ -357,6 +377,9 @@ export function createDurableDeliveryStore(namespace: DurableObjectNamespace<Spo
     ackEnvelopes(recipientBucket, envelopeIds) {
       return bucketStub(recipientBucket).ackDeliveryEnvelopes(recipientBucket, envelopeIds);
     },
+    pruneExpiredEnvelopes(recipientBucket, cutoffMs) {
+      return bucketStub(recipientBucket).pruneExpiredDeliveryEnvelopes(recipientBucket, cutoffMs);
+    },
   };
 }
 
@@ -388,8 +411,12 @@ export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
         await bucket.delete(marker(owner, blobId));
         return 'quota';
       }
+      const recipientsCsv = (limits.recipients ?? []).join(',');
       const created = await bucket.put(blobId, bytes, {
-        customMetadata: { owner },
+        customMetadata: {
+          owner,
+          ...(recipientsCsv ? { recipients: recipientsCsv } : {}),
+        },
         onlyIf: new Headers({ 'If-None-Match': '*' }),
       });
       if (created) return 'stored';
@@ -405,6 +432,13 @@ export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
       return new Uint8Array(await obj.arrayBuffer());
     },
     ownerOf,
+    async canDelete(blobId, callerBucket) {
+      const head = await bucket.head(blobId);
+      if (!head) return false;
+      if (head.customMetadata?.owner === callerBucket) return true;
+      const recipients = (head.customMetadata?.recipients ?? '').split(',').filter(Boolean);
+      return recipients.includes(callerBucket);
+    },
     async delete(blobId) {
       const head = await bucket.head(blobId);
       const owner = head?.customMetadata?.owner;
