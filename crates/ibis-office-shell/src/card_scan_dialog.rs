@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::*;
 use zeroize::Zeroizing;
 
@@ -37,6 +37,8 @@ pub(crate) struct CardScanDialog {
     purpose: Entity<InputState>,
     retain_number: bool,
     photo: bool,
+    readers: Option<Result<Vec<String>, String>>,
+    reader: Option<String>,
     issuer_directory: Option<PathBuf>,
     issuer_name: Entity<InputState>,
     output_name: Entity<InputState>,
@@ -120,13 +122,51 @@ impl SlideEditor {
             purpose: cx.new(|cx| InputState::new(window, cx)),
             retain_number: false,
             photo: false,
+            readers: None,
+            reader: None,
             issuer_directory: None,
             issuer_name: cx.new(|cx| InputState::new(window, cx).default_value("scan.json")),
             output_name: cx.new(|cx| InputState::new(window, cx).default_value("identity.sorid")),
             error: None,
         });
         self.sidebar_open = true;
+        self.refresh_card_readers(window, cx);
+    }
+
+    fn refresh_card_readers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.card_scan.as_mut() else {
+            return;
+        };
+        let form = state.issuer_name.entity_id();
+        state.readers = None;
         cx.notify();
+        let readers = cx
+            .background_executor()
+            .spawn(async { PcscCardTransport::list_readers() });
+        cx.spawn_in(window, async move |this, cx| {
+            let readers = readers.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(state) = this
+                    .card_scan
+                    .as_mut()
+                    .filter(|state| state.issuer_name.entity_id() == form)
+                else {
+                    return;
+                };
+                if let Ok(names) = &readers {
+                    state.reader = state
+                        .reader
+                        .take()
+                        .filter(|name| names.contains(name))
+                        .or_else(|| (names.len() == 1).then(|| names[0].clone()));
+                } else {
+                    state.reader = None;
+                }
+                state.readers = Some(readers);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn select_card_kind(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,23 +212,56 @@ impl SlideEditor {
     pub(crate) fn card_scan_panel(&self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let state = self.card_scan.as_ref()?;
         let card = state.card;
-        let mut body = crate::chrome::panel_form()
-            .child(crate::chrome::panel_note(text("card-scan.card-prompt")))
-            .child(
-                gpui_kit::component::h_flex().gap_2().flex_wrap().children(
-                    [Card::MyNumber, Card::Licence, Card::Passport]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, kind)| {
-                            crate::chrome::action_button(("card-scan-type", index))
-                                .selected(kind == card)
-                                .label(text(kind.title()))
-                                .on_click(cx.listener(move |editor, _, window, cx| {
-                                    editor.select_card_kind(kind, window, cx)
-                                }))
-                        }),
-                ),
-            );
+        let mut body =
+            crate::chrome::panel_form()
+                .child(crate::chrome::panel_note(text("card-scan.card-prompt")))
+                .child(
+                    crate::chrome::action_button("card-scan-refresh-readers")
+                        .label(text("card-scan.refresh-readers"))
+                        .disabled(self.card_scan_running || state.readers.is_none())
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.refresh_card_readers(window, cx)
+                        })),
+                );
+        body = match state.readers.as_ref() {
+            Some(Ok(readers)) if !readers.is_empty() => body
+                .child(crate::chrome::panel_note(text("card-scan.select-reader")))
+                .children(readers.iter().enumerate().map(|(index, name)| {
+                    let name = name.clone();
+                    crate::chrome::action_button(("card-scan-reader", index))
+                        .selected(state.reader.as_ref() == Some(&name))
+                        .disabled(self.card_scan_running)
+                        .label(name.clone())
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            if let Some(state) = editor.card_scan.as_mut() {
+                                state.reader = Some(name.clone());
+                                state.error = None;
+                                cx.notify();
+                            }
+                        }))
+                })),
+            Some(Ok(_)) => body.child(crate::chrome::panel_note(text("card-scan.no-readers"))),
+            Some(Err(error)) => body.child(crate::chrome::panel_note(error.clone())),
+            None => body.child(crate::chrome::panel_note(text(
+                "card-scan.checking-readers",
+            ))),
+        };
+        body = body.child(
+            gpui_kit::component::h_flex().gap_2().flex_wrap().children(
+                [Card::MyNumber, Card::Licence, Card::Passport]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, kind)| {
+                        crate::chrome::action_button(("card-scan-type", index))
+                            .selected(kind == card)
+                            .disabled(self.card_scan_running)
+                            .label(text(kind.title()))
+                            .on_click(cx.listener(move |editor, _, window, cx| {
+                                editor.select_card_kind(kind, window, cx)
+                            }))
+                    }),
+            ),
+        );
         let labels: &[&str] = match card {
             Card::MyNumber => &["card-scan.my-number-pin"],
             Card::Licence => &["card-scan.licence-pin1", "card-scan.licence-pin2"],
@@ -199,15 +272,18 @@ impl SlideEditor {
             ],
         };
         for (label, field) in labels.iter().zip(&state.secrets) {
-            body = body
-                .child(div().text_sm().child(text(*label)))
-                .child(crate::chrome::transient_text_field(field).full_width());
+            body = body.child(div().text_sm().child(text(*label))).child(
+                crate::chrome::transient_text_field(field)
+                    .full_width()
+                    .disabled(self.card_scan_running),
+            );
         }
         if card == Card::MyNumber {
             body = body
                 .child(
                     crate::chrome::action_button("card-scan-retain-number")
                         .selected(state.retain_number)
+                        .disabled(self.card_scan_running)
                         .label(text("card-scan.retain-number"))
                         .on_click(cx.listener(|editor, _, _, cx| {
                             if let Some(state) = editor.card_scan.as_mut() {
@@ -219,11 +295,16 @@ impl SlideEditor {
                 .children(state.retain_number.then(|| {
                     crate::chrome::panel_form()
                         .child(div().text_sm().child(text("card-scan.number-purpose")))
-                        .child(crate::chrome::transient_text_field(&state.purpose).full_width())
+                        .child(
+                            crate::chrome::transient_text_field(&state.purpose)
+                                .full_width()
+                                .disabled(self.card_scan_running),
+                        )
                 }))
                 .child(
                     crate::chrome::action_button("card-scan-photo")
                         .selected(state.photo)
+                        .disabled(self.card_scan_running)
                         .label(text("card-scan.include-photo"))
                         .on_click(cx.listener(|editor, _, _, cx| {
                             if let Some(state) = editor.card_scan.as_mut() {
@@ -235,7 +316,11 @@ impl SlideEditor {
                 .children((state.photo && !state.retain_number).then(|| {
                     crate::chrome::panel_form()
                         .child(div().text_sm().child(text("card-scan.surface-code")))
-                        .child(crate::chrome::transient_text_field(&state.secrets[1]).full_width())
+                        .child(
+                            crate::chrome::transient_text_field(&state.secrets[1])
+                                .full_width()
+                                .disabled(self.card_scan_running),
+                        )
                         .child(crate::chrome::panel_note(text(
                             "card-scan.surface-code-help",
                         )))
@@ -248,6 +333,7 @@ impl SlideEditor {
                 .child(
                     crate::chrome::action_button("card-scan-issuer")
                         .label(text("card-scan.select-issuer"))
+                        .disabled(self.card_scan_running)
                         .on_click(cx.listener(|editor, _, window, cx| {
                             editor.choose_card_issuer(window, cx)
                         })),
@@ -262,9 +348,17 @@ impl SlideEditor {
         );
         body = body
             .child(div().text_sm().child(text("card-scan.issuer-name")))
-            .child(crate::chrome::transient_text_field(&state.issuer_name).full_width())
+            .child(
+                crate::chrome::transient_text_field(&state.issuer_name)
+                    .full_width()
+                    .disabled(self.card_scan_running),
+            )
             .child(div().text_sm().child(text("card-scan.output-name")))
-            .child(crate::chrome::transient_text_field(&state.output_name).full_width());
+            .child(
+                crate::chrome::transient_text_field(&state.output_name)
+                    .full_width()
+                    .disabled(self.card_scan_running),
+            );
         body = body.children(crate::chrome::panel_message(
             state.error.as_deref().unwrap_or(""),
         ));
@@ -272,8 +366,15 @@ impl SlideEditor {
             .action(
                 ActionDefinition::new(
                     "card-scan-save",
-                    text("card-scan.save"),
+                    text(if self.card_scan_running {
+                        "card-scan.working"
+                    } else {
+                        "card-scan.save"
+                    }),
                     ActionButtonKind::Primary,
+                )
+                .disabled(
+                    self.card_scan_running || state.readers.is_none() || state.reader.is_none(),
                 )
                 .on_click(
                     cx.listener(|editor, _, window, cx| editor.scan_card_to_file(window, cx)),
@@ -292,6 +393,9 @@ impl SlideEditor {
             return;
         }
         let Some(state) = self.card_scan.as_mut() else {
+            return;
+        };
+        let Some(reader) = state.reader.clone() else {
             return;
         };
         let Some(issuer_directory) = state.issuer_directory.as_ref() else {
@@ -351,8 +455,11 @@ impl SlideEditor {
             multiple: false,
             prompt: Some(text("card-scan.save-folder").into()),
         });
-        self.close_dialog(window, cx);
+        state.secrets =
+            std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        state.error = None;
         self.card_scan_running = true;
+        cx.notify();
         let closed = self.closed;
         cx.spawn_in(window, async move |this, cx| {
             let result = async {
@@ -366,7 +473,7 @@ impl SlideEditor {
                 };
                 let output = directory.join(output_name);
                 let destination = output.clone();
-                let (issuer, reader) = cx
+                let (issuer, _) = cx
                     .background_executor()
                     .spawn(async move {
                         if destination.exists() {
@@ -375,12 +482,20 @@ impl SlideEditor {
                         crate::card_evidence_cli::load_issuer_for_app(&config)
                     })
                     .await?;
+                let active = |editor: &mut Self, _: &mut Context<Self>| {
+                    editor.closed == closed && editor.card_scan.is_some()
+                };
+                if !this.update(cx, active).unwrap_or(false) {
+                    return Ok(None);
+                }
                 let (binding, key) = card_evidence::passkey::mac::for_new_evidence().await?;
-                let destination = output.clone();
-                let loaded = cx
+                if !this.update(cx, active).unwrap_or(false) {
+                    return Ok(None);
+                }
+                let (bytes, loaded) = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut reader = PcscCardTransport::connect(reader.as_deref())?;
+                        let mut reader = PcscCardTransport::connect(Some(&reader))?;
                         let (bytes, preview) = card_evidence::capture_with_passkey(
                             &mut reader,
                             input.card_input(),
@@ -388,29 +503,49 @@ impl SlideEditor {
                             &binding,
                             &key,
                         )?;
-                        crate::card_evidence_cli::write_new(&destination, &bytes)?;
-                        crate::read_file::load_card_preview(preview)
+                        Ok::<_, String>((bytes, crate::read_file::load_card_preview(preview)?))
                     })
+                    .await?;
+                if !this.update(cx, active).unwrap_or(false) {
+                    return Ok(None);
+                }
+                let destination = output.clone();
+                cx.background_executor()
+                    .spawn(async move { crate::card_evidence_cli::write_new(&destination, &bytes) })
                     .await?;
                 Ok(Some((output, loaded)))
             }
             .await;
             let _ = this.update_in(cx, |editor, window, cx| {
                 editor.card_scan_running = false;
-                if editor.closed != closed {
-                    return;
-                }
-                match result {
-                    Ok(Some((path, loaded))) if !editor.has_document => {
-                        editor.open_read(path, move || Ok(loaded), None, window, cx);
+                if editor.closed == closed && editor.card_scan.is_some() {
+                    match result {
+                        Ok(Some((path, loaded))) => {
+                            editor.close_dialog(window, cx);
+                            if editor.has_document {
+                                crate::app::open_tab_or_window_with(
+                                    cx,
+                                    move |editor, window, cx| {
+                                        editor.open_read(
+                                            path,
+                                            move || Ok(loaded),
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                );
+                            } else {
+                                editor.open_read(path, move || Ok(loaded), None, window, cx);
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            if let Some(state) = editor.card_scan.as_mut() {
+                                state.error = Some(error);
+                            }
+                        }
                     }
-                    Ok(Some((path, loaded))) => {
-                        crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                            editor.open_read(path, move || Ok(loaded), None, window, cx);
-                        });
-                    }
-                    Ok(None) => {}
-                    Err(error) => editor.show_alert(text("card-scan.title"), error.into(), cx),
                 }
                 cx.notify();
             });

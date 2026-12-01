@@ -2178,3 +2178,8 @@ card-scan.number-purpose-required	Enter the statutory purpose for saving My Numb
 card-scan.surface-code	Verification code B (14 digits)
 card-scan.surface-code-help	Enter the six-digit birth date, four-digit expiration year, and four-digit security code from the card front.
 card-scan.invalid-surface-code	Enter all 14 digits of verification code B.
+card-scan.refresh-readers	Refresh readers
+card-scan.select-reader	Choose a card reader
+card-scan.no-readers	Connect a card reader and refresh this list.
+card-scan.checking-readers	Checking for card readers…
+card-scan.working	Working…

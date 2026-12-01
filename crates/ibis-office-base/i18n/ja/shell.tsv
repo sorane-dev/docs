@@ -2176,3 +2176,8 @@ card-scan.number-purpose-required	保存する個人番号の利用目的を入�
 card-scan.surface-code	照合番号 B（数字14桁）
 card-scan.surface-code-help	券面の生年月日6桁、有効期限の西暦4桁、セキュリティコード4桁を続けて入力します。
 card-scan.invalid-surface-code	照合番号 B を数字14桁で入力してください。
+card-scan.refresh-readers	リーダーの一覧を更新
+card-scan.select-reader	カードリーダーを選択
+card-scan.no-readers	カードリーダーを接続して一覧を更新してください。
+card-scan.checking-readers	カードリーダーを確認中…
+card-scan.working	処理中…
