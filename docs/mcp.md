@@ -164,6 +164,11 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `docx_list_merge_fields`: List all `{{field}}` placeholders in a `.docx` template (including split Word runs).
 - `docx_mail_merge`: Merge a `.docx` template with a UTF-8/Shift_JIS `.csv` or `.xlsx` roster into either a single combined `.docx` (separated by page breaks) or individual `.docx` files (`|wareki`, `|sama`, `|onchu` filters supported).
 
+### Batch file consolidation (`xlsx_consolidate_*`)
+
+- `xlsx_consolidate_tables`: Vertically stack matching table rows across multiple collected `.xlsx` or `.csv` files into a single `.xlsx` or `.csv` with a `_source_file` provenance column.
+- `xlsx_consolidate_forms`: Extract specified A1 cell coordinates (e.g. `C4`, `E10`) from multiple fixed-form `.xlsx` files into one summary table.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:
