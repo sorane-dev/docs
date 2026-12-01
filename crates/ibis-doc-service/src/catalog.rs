@@ -69,6 +69,7 @@ pub fn catalog() -> &'static [Tool] {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         all.extend(crate::tools_reconcile::tools());
         all.extend(crate::tools_wallet::tools());
+        all.extend(crate::tools_building::tools());
         all.extend(crate::tools_binding::tools());
         all.extend(document_tools(ibis_formats::Kind::Document).copied());
         all.extend(tools_docx_read::tools());
