@@ -22,7 +22,9 @@ pub fn available() -> bool {
 pub(crate) fn check(text: &str, language: Option<&str>) -> Vec<Misspelling> {
     #[cfg(target_os = "macos")]
     return mac::check(text, language);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    return ios::check(text, language);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = language;
         offline::check(text)
@@ -53,7 +55,9 @@ fn keeps(settings: &crate::autocorrect::AutoCorrect, word: &str) -> bool {
 pub fn suggestions(text: &str, start: usize, end: usize, language: Option<&str>) -> Vec<String> {
     #[cfg(target_os = "macos")]
     return mac::suggestions(text, start, end, language);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "ios")]
+    return ios::suggestions(text, start, end, language);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = language;
         offline::suggestions(text, start, end)
@@ -66,13 +70,15 @@ pub fn learn(word: &str) {
     #[cfg(any(test, feature = "scenarios"))]
     {
         LEARNED.with(|l| l.borrow_mut().push(word.to_string()));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         offline::learn(word);
         return;
     }
     #[cfg(all(target_os = "macos", not(any(test, feature = "scenarios"))))]
     mac::learn(word);
-    #[cfg(all(not(target_os = "macos"), not(any(test, feature = "scenarios"))))]
+    #[cfg(all(target_os = "ios", not(any(test, feature = "scenarios"))))]
+    ios::learn(word);
+    #[cfg(all(not(any(target_os = "macos", target_os = "ios")), not(any(test, feature = "scenarios"))))]
     offline::learn(word);
 }
 
@@ -87,14 +93,14 @@ pub fn learned_in_tests() -> Vec<String> {
     LEARNED.with(|l| l.borrow().clone())
 }
 
-/// The offset in UTF-16 units that characters `chars` of `text` come to (for the macOS spell checker, `mac`).
-#[cfg(any(target_os = "macos", test))]
+/// The offset in UTF-16 units that characters `chars` of `text` come to (for the Apple spell checkers, `mac` / `ios`).
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) fn utf16_offset(text: &str, chars: usize) -> usize {
     text.chars().take(chars).map(char::len_utf16).sum()
 }
 
 /// The character count that UTF-16 offset `units` of `text` is.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 pub(crate) fn char_offset(text: &str, units: usize) -> usize {
     let mut seen = 0;
     for (i, c) in text.chars().enumerate() {
@@ -223,7 +229,135 @@ mod mac {
     const _: BOOL = NO;
 }
 
-#[cfg(all(not(target_os = "macos"), target_family = "wasm"))]
+#[cfg(target_os = "ios")]
+#[allow(unexpected_cfgs)]
+mod ios {
+    use std::ffi::c_void;
+
+    use objc::runtime::{BOOL, NO, Object};
+    use objc::{Encode, Encoding, class, msg_send, sel, sel_impl};
+
+    use super::{Misspelling, char_offset, utf16_offset};
+
+    type Id = *mut Object;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct NSRange {
+        location: usize,
+        length: usize,
+    }
+
+    unsafe impl Encode for NSRange {
+        fn encode() -> Encoding {
+            unsafe { Encoding::from_str("{_NSRange=QQ}") }
+        }
+    }
+
+    #[link(name = "UIKit", kind = "framework")]
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {}
+
+    const NOT_FOUND: usize = isize::MAX as usize;
+
+    fn string(text: &str) -> Id {
+        unsafe {
+            let s: Id = msg_send![class!(NSString), alloc];
+            let s: Id = msg_send![s, initWithBytes: text.as_ptr() as *const c_void length: text.len() encoding: 4usize];
+            msg_send![s, autorelease]
+        }
+    }
+
+    fn rust_string(s: Id) -> String {
+        unsafe {
+            let bytes: *const std::os::raw::c_char = msg_send![s, UTF8String];
+            if bytes.is_null() {
+                return String::new();
+            }
+            std::ffi::CStr::from_ptr(bytes).to_string_lossy().into_owned()
+        }
+    }
+
+    fn checker() -> Id {
+        unsafe {
+            let c: Id = msg_send![class!(UITextChecker), alloc];
+            let c: Id = msg_send![c, init];
+            msg_send![c, autorelease]
+        }
+    }
+
+    fn language_arg(language: Option<&str>) -> Id {
+        // UITextChecker requires a non-nil BCP-47/underscore language identifier.
+        let lang = language.filter(|s| !s.is_empty()).unwrap_or("en_US");
+        string(lang)
+    }
+
+    pub(super) fn check(text: &str, language: Option<&str>) -> Vec<Misspelling> {
+        let mut found = Vec::new();
+        if text.trim().is_empty() {
+            return found;
+        }
+        unsafe {
+            let pool: Id = msg_send![class!(NSAutoreleasePool), new];
+            let checker = checker();
+            let ns = string(text);
+            let language = language_arg(language);
+            let total = utf16_offset(text, usize::MAX);
+            let full = NSRange { location: 0, length: total };
+            let mut at = 0usize;
+            while at < total {
+                let range: NSRange = msg_send![checker, rangeOfMisspelledWordInString: ns range: full startingAt: at as isize wrap: NO language: language];
+                if range.location >= NOT_FOUND || range.length == 0 {
+                    break;
+                }
+                let next = range.location.saturating_add(range.length);
+                if next <= at {
+                    break;
+                }
+                let (start, end) = (char_offset(text, range.location), char_offset(text, next));
+                let word: String = text.chars().skip(start).take(end - start).collect();
+                found.push(Misspelling { start, end, word });
+                at = next;
+            }
+            let _: () = msg_send![pool, drain];
+        }
+        found
+    }
+
+    pub(super) fn suggestions(text: &str, start: usize, end: usize, language: Option<&str>) -> Vec<String> {
+        let mut out = Vec::new();
+        unsafe {
+            let pool: Id = msg_send![class!(NSAutoreleasePool), new];
+            let checker = checker();
+            let (a, b) = (utf16_offset(text, start), utf16_offset(text, end));
+            let range = NSRange { location: a, length: b.saturating_sub(a) };
+            let guesses: Id = msg_send![checker, guessesForWordRange: range inString: string(text) language: language_arg(language)];
+            if !guesses.is_null() {
+                let count: usize = msg_send![guesses, count];
+                for i in 0..count.min(8) {
+                    let item: Id = msg_send![guesses, objectAtIndex: i];
+                    out.push(rust_string(item));
+                }
+            }
+            let _: () = msg_send![pool, drain];
+        }
+        out
+    }
+
+    #[cfg_attr(any(test, feature = "scenarios"), allow(dead_code))]
+    pub(super) fn learn(word: &str) {
+        unsafe {
+            let pool: Id = msg_send![class!(NSAutoreleasePool), new];
+            let _: () = msg_send![class!(UITextChecker), learnWord: string(word)];
+            let _: () = msg_send![pool, drain];
+        }
+    }
+
+    #[allow(dead_code)]
+    const _: BOOL = NO;
+}
+
+#[cfg(all(not(any(target_os = "macos", target_os = "ios")), target_family = "wasm"))]
 mod offline {
     use super::Misspelling;
 
@@ -238,7 +372,7 @@ mod offline {
     pub(super) fn learn(_word: &str) {}
 }
 
-#[cfg(all(not(target_os = "macos"), not(target_family = "wasm")))]
+#[cfg(all(not(any(target_os = "macos", target_os = "ios")), not(target_family = "wasm")))]
 mod offline {
     use std::collections::HashSet;
     use std::sync::{Arc, OnceLock, RwLock};

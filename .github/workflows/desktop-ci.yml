@@ -216,6 +216,12 @@ jobs:
           $env:IBIS_THIRD_PARTY_NOTICES = Join-Path (Get-Location) 'target/third-party-windows.md'
           python scripts/gen-web-licenses.py windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CARGO_PROFILE_RELEASE_INCREMENTAL = 'false'
+          $env:CARGO_PROFILE_RELEASE_LTO = 'false'
+          $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
+          $env:IBIS_OFFICE_DIST = '1'
+          $repoPath = (Get-Location).Path
+          $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo\registry\src=crates.io --remap-path-prefix=$env:USERPROFILE\.cargo\git\checkouts=git --remap-path-prefix=$env:USERPROFILE\.rustup=rustup --remap-path-prefix=$repoPath=."
           cargo build --release --locked -p ibis-office-app -p ibis-office-updater
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = 'ci-package/ibisOffice'

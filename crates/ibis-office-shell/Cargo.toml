@@ -63,9 +63,11 @@ gix = { version = "0.90", default-features = false, features = ["sha1"] }
 similar = { version = "2.7", default-features = false, features = ["text"] }
 turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"] }
 
-[target.'cfg(not(target_family = "wasm"))'.dependencies]
-# Offline English spell checking (Apache-2.0; pulls in burn via harper-brill, excluded on Wasm to keep binary lean).
+[target.'cfg(not(any(target_os = "macos", target_os = "ios", target_family = "wasm")))'.dependencies]
+# Offline English spell checking (Apache-2.0; pulls in burn via harper-brill, excluded on Wasm/macOS/iOS where OS or no checker is used).
 harper-core = { version = "3.2", default-features = false }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"] }
 ibis-doc-service.workspace = true
 base64 = "0.22"
@@ -81,9 +83,11 @@ ibis-office-updater = { path = "../ibis-office-updater" }
 notify = "7"
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc = "0.2.7"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui-pre-macos = { version = "=0.3.6", optional = true }
-objc = "0.2.7"
 core-foundation = "0.10.1"
 core-text = "21"
 core-graphics = "0.24"
