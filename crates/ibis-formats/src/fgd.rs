@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Preview for standalone GSI Fundamental Geospatial Data (JPGIS2014).
+//! Preview for GSI Fundamental Geospatial Data (JPGIS2014).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use quick_xml::{NsReader, events::Event, name::ResolveResult};
 use roxmltree::{Document, Node};
@@ -13,6 +13,10 @@ use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_markdown, datas
 
 const FGD: &str = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
 const GML: &str = "http://www.opengis.net/gml/3.2";
+const XLINK: &str = "http://www.w3.org/1999/xlink";
+const MAX_XML_FILES: usize = 128;
+const MAX_XML_BYTES: usize = 96 * 1024 * 1024; // GSI splits basic-item XML at about 90 MB.
+const MAX_ARCHIVE_XML_BYTES: usize = 256 * 1024 * 1024;
 
 fn document(data: &[u8]) -> Result<Document<'_>, Error> {
     let text = std::str::from_utf8(data).map_err(|_| Error::new("FGD GML requires UTF-8"))?;
@@ -20,6 +24,42 @@ fn document(data: &[u8]) -> Result<Document<'_>, Error> {
 }
 
 pub fn is_fgd(data: &[u8]) -> bool {
+    is_fgd_xml(data) || fgd_archive(data).is_some()
+}
+
+fn mesh(name: &str) -> Option<&str> {
+    let file = name.rsplit('/').next()?;
+    let mut parts = file
+        .strip_prefix("FG-GML-")?
+        .strip_suffix(".xml")?
+        .split('-');
+    let mesh = parts.next()?;
+    let class = parts.next()?;
+    let date = parts.next()?;
+    let sequence = parts.next()?;
+    let digits =
+        |value: &str, length| value.len() == length && value.bytes().all(|b| b.is_ascii_digit());
+    (digits(mesh, 6)
+        && !class.is_empty()
+        && !class.starts_with("DEM")
+        && digits(date, 8)
+        && digits(sequence, 4)
+        && parts.next().is_none())
+    .then_some(mesh)
+}
+
+fn fgd_archive(data: &[u8]) -> Option<(crate::zip::Archive<'_>, Vec<String>)> {
+    if !data.starts_with(b"PK\x03\x04") {
+        return None;
+    }
+    let archive = crate::zip::Archive::new(data).ok()?;
+    let mut names = archive.names();
+    names.retain(|name| mesh(name).is_some());
+    names.sort_unstable();
+    (!names.is_empty()).then_some((archive, names))
+}
+
+fn is_fgd_xml(data: &[u8]) -> bool {
     let header = data.get(..4096).unwrap_or(data);
     if !header
         .windows(FGD.len())
@@ -68,12 +108,79 @@ fn curve_points(curve: Node<'_, '_>) -> Option<Vec<Position>> {
     (points.len() >= 2).then_some(points)
 }
 
-fn ring_points(boundary: Node<'_, '_>) -> Option<Vec<Position>> {
+// A curve ID is scoped to its XML document. A duplicate ID is ambiguous.
+type Curves<'a> = BTreeMap<&'a str, BTreeMap<String, Option<(String, Vec<Position>)>>>;
+
+fn target_path(source: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') || target.contains([':', '?', '\\']) {
+        return None;
+    }
+    if target.is_empty() {
+        return Some(source.into());
+    }
+    let mut segments: Vec<_> = source.split('/').collect();
+    segments.pop();
+    for component in target.split('/') {
+        match component {
+            "." | "" => {}
+            ".." => {
+                segments.pop()?;
+            }
+            part => segments.push(part),
+        }
+    }
+    Some(segments.join("/"))
+}
+
+fn referenced_curve(
+    href: &str,
+    source: &str,
+    crs: &str,
+    curves: &Curves<'_>,
+) -> Option<Vec<Position>> {
+    let (target, id) = href.split_once('#')?;
+    let path = target_path(source, target)?;
+    let (curve_crs, points) = curves.get(path.as_str())?.get(id)?.as_ref()?;
+    (curve_crs == crs).then(|| points.clone())
+}
+
+fn member_points(
+    member: Node<'_, '_>,
+    source: &str,
+    crs: &str,
+    curves: &Curves<'_>,
+) -> Option<Vec<Position>> {
+    if let Some(href) = member.attribute((XLINK, "href")) {
+        return referenced_curve(href, source, crs, curves);
+    }
+    if let Some(curve) = gml_child(member, "Curve") {
+        return curve_points(curve);
+    }
+    let oriented = gml_child(member, "OrientableCurve")?;
+    let base = gml_child(oriented, "baseCurve")?;
+    let mut points = match base.attribute((XLINK, "href")) {
+        Some(href) => referenced_curve(href, source, crs, curves)?,
+        None => curve_points(gml_child(base, "Curve")?)?,
+    };
+    if oriented.attribute("orientation") == Some("-") {
+        points.reverse();
+    }
+    Some(points)
+}
+
+fn ring_points(
+    boundary: Node<'_, '_>,
+    source: &str,
+    crs: &str,
+    curves: &Curves<'_>,
+) -> Option<Vec<Position>> {
     let ring = gml_child(boundary, "Ring")?;
     let mut points = Vec::new();
-    for member in ring.children().filter(Node::is_element) {
-        // A reference-based ring needs the source datasets to resolve its curves.
-        let part = curve_points(gml_child(member, "Curve")?)?;
+    for member in ring
+        .children()
+        .filter(|n| n.has_tag_name((GML, "curveMember")))
+    {
+        let part = member_points(member, source, crs, curves)?;
         match points.last() {
             None => points.extend(part),
             Some(end) if *end == part[0] => points.extend(part.into_iter().skip(1)),
@@ -83,11 +190,9 @@ fn ring_points(boundary: Node<'_, '_>) -> Option<Vec<Position>> {
     (points.len() >= 4 && points.first() == points.last()).then_some(points)
 }
 
-fn geometry(node: Node<'_, '_>) -> Option<GisGeometry> {
-    if !matches!(
-        node.attribute("srsName"),
-        Some("fguuid:jgd2011.bl" | "fguuid:jgd2024.bl")
-    ) {
+fn geometry(node: Node<'_, '_>, source: &str, curves: &Curves<'_>) -> Option<GisGeometry> {
+    let crs = node.attribute("srsName")?;
+    if !matches!(crs, "fguuid:jgd2011.bl" | "fguuid:jgd2024.bl") {
         return None;
     }
     match node.tag_name().name() {
@@ -96,14 +201,23 @@ fn geometry(node: Node<'_, '_>) -> Option<GisGeometry> {
             _ => None,
         },
         "Curve" => Some(GisGeometry::LineString(curve_points(node)?)),
-        "Surface" => {
-            let patch = gml_child(gml_child(node, "patches")?, "PolygonPatch")?;
-            let mut rings = vec![ring_points(gml_child(patch, "exterior")?)?];
+        "Surface" | "PolyhedralSurface" => {
+            let patch = if node.has_tag_name((GML, "Surface")) {
+                gml_child(gml_child(node, "patches")?, "PolygonPatch")?
+            } else {
+                gml_child(gml_child(node, "polygonPatches")?, "PolygonPatch")?
+            };
+            let mut rings = vec![ring_points(
+                gml_child(patch, "exterior")?,
+                source,
+                crs,
+                curves,
+            )?];
             for boundary in patch
                 .children()
                 .filter(|n| n.has_tag_name((GML, "interior")))
             {
-                rings.push(ring_points(boundary)?);
+                rings.push(ring_points(boundary, source, crs, curves)?);
             }
             Some(GisGeometry::Polygon(rings))
         }
@@ -111,7 +225,7 @@ fn geometry(node: Node<'_, '_>) -> Option<GisGeometry> {
     }
 }
 
-fn parse(data: &[u8]) -> Result<GisDataset, Error> {
+fn parse_xml(data: &[u8], source: &str, curves: &Curves<'_>) -> Result<GisDataset, Error> {
     let doc = document(data)?;
     let root = doc.root_element();
     if !root.has_tag_name((FGD, "Dataset")) {
@@ -148,7 +262,7 @@ fn parse(data: &[u8]) -> Result<GisDataset, Error> {
                         "Point" | "Curve" | "Surface" | "PolyhedralSurface"
                     )
             }) {
-                feature.geometries.extend(geometry(spatial));
+                feature.geometries.extend(geometry(spatial, source, curves));
                 if let Some(crs) = spatial.attribute("srsName") {
                     feature.properties.insert("srsName".into(), crs.into());
                 }
@@ -175,11 +289,93 @@ fn parse(data: &[u8]) -> Result<GisDataset, Error> {
     Ok(dataset)
 }
 
-pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    Ok(markdown(&parse(data)?))
+struct Layer {
+    name: String,
+    count: usize,
+    omitted: usize,
 }
 
-fn markdown(dataset: &GisDataset) -> String {
+fn build_curve_index<'a>(sources: &[(&'a str, &[u8])]) -> Result<Curves<'a>, Error> {
+    let mut curves = Curves::new();
+    let has_references = sources.iter().any(|(_, bytes)| {
+        std::str::from_utf8(bytes).is_ok_and(|xml| xml.contains("PolyhedralSurface"))
+    });
+    if !has_references {
+        return Ok(curves);
+    }
+    for &(name, bytes) in sources {
+        let doc = document(bytes)?;
+        let mut entries = BTreeMap::new();
+        for curve in doc.descendants().filter(|n| n.has_tag_name((GML, "Curve"))) {
+            let Some(id) = curve.attribute((GML, "id")) else {
+                continue;
+            };
+            let Some(crs) = curve.attribute("srsName") else {
+                continue;
+            };
+            let points = curve_points(curve).map(|points| (crs.into(), points));
+            entries
+                .entry(id.into())
+                .and_modify(|value| *value = None)
+                .or_insert(points);
+        }
+        curves.insert(name, entries);
+    }
+    Ok(curves)
+}
+
+fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
+    let Some((archive, names)) = fgd_archive(data) else {
+        let curves = build_curve_index(&[("", data)])?;
+        return Ok((parse_xml(data, "", &curves)?, Vec::new()));
+    };
+    if names.len() > MAX_XML_FILES {
+        return Err(Error::new("基盤地図情報 ZIP に含まれる XML が多すぎます"));
+    }
+    let mut remaining = MAX_ARCHIVE_XML_BYTES;
+    let mut files = Vec::new();
+    for name in &names {
+        let bytes = archive
+            .read_bounded(name, remaining.min(MAX_XML_BYTES))?
+            .ok_or_else(|| Error::new(format!("{name} が ZIP にありません")))?;
+        remaining -= bytes.len();
+        files.push((name.as_str(), bytes));
+    }
+    let sources: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect();
+    let curves = build_curve_index(&sources)?;
+    let mut dataset = GisDataset {
+        format: "基盤地図情報（JPGIS GML ZIP）".into(),
+        ..Default::default()
+    };
+    let mut keys = BTreeSet::new();
+    let mut layers = Vec::new();
+    for (name, bytes) in sources {
+        let part = parse_xml(bytes, name, &curves)?;
+        layers.push(Layer {
+            name: name.into(),
+            count: part.features.len(),
+            omitted: part
+                .features
+                .iter()
+                .filter(|f| f.geometries.is_empty())
+                .count(),
+        });
+        keys.extend(part.property_keys);
+        dataset.features.extend(part.features);
+    }
+    dataset.property_keys.extend(keys);
+    Ok((dataset, layers))
+}
+
+pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    let (dataset, layers) = parse(data)?;
+    Ok(markdown(&dataset, &layers))
+}
+
+fn markdown(dataset: &GisDataset, layers: &[Layer]) -> String {
     let omitted = dataset
         .features
         .iter()
@@ -189,16 +385,28 @@ fn markdown(dataset: &GisDataset) -> String {
     if omitted > 0 {
         markdown.push_str(&format!("\n- **描画できなかった地物:** {omitted}\n"));
     }
+    if !layers.is_empty() {
+        markdown.push_str("\n## 地物ファイル\n\n| メッシュ | XML | 地物 | 描画できなかった地物 |\n| --- | --- | ---: | ---: |\n");
+        for layer in layers {
+            let name = layer.name.replace('|', "\\|").replace(['\r', '\n'], " ");
+            markdown.push_str(&format!(
+                "| {} | {name} | {} | {} |\n",
+                mesh(&layer.name).unwrap_or_default(),
+                layer.count,
+                layer.omitted
+            ));
+        }
+    }
     markdown
 }
 
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    dataset_to_svg(&parse(data)?)
+    dataset_to_svg(&parse(data)?.0)
 }
 
 pub(crate) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
-    let dataset = parse(data)?;
-    Ok((markdown(&dataset), dataset_to_svg(&dataset).ok()))
+    let (dataset, layers) = parse(data)?;
+    Ok((markdown(&dataset, &layers), dataset_to_svg(&dataset).ok()))
 }
 
 #[cfg(test)]
@@ -222,7 +430,7 @@ mod tests {
 <AdmArea gml:id="r"><area><gml:PolyhedralSurface srsName="fguuid:jgd2024.bl"/></area></AdmArea>"#,
         );
         let bytes = xml.as_bytes();
-        let parsed = parse(bytes).unwrap();
+        let (parsed, _) = parse(bytes).unwrap();
         assert_eq!(parsed.features.len(), 4);
         assert_eq!(
             parsed.features[0].geometries,
@@ -259,5 +467,63 @@ mod tests {
         assert!(!is_fgd(
             format!(r#"<Dataset xmlns:fgd="{FGD}"/>"#).as_bytes()
         ));
+    }
+    fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = ibis_ooxml::zip::Writer::new();
+        for &(name, xml) in entries {
+            zip.add(name, ibis_ooxml::zip::EntryMeta::new(), xml.as_bytes())
+                .unwrap();
+        }
+        zip.finish().unwrap()
+    }
+
+    #[test]
+    fn fgd_zip_resolves_cross_file_curves_with_orientation() {
+        let boundary = dataset(
+            r#"<AdmBdry><loc>
+<gml:Curve gml:id="a" srsName="fguuid:jgd2011.bl"><gml:segments><gml:LineStringSegment>
+<gml:posList>35 139 36 139 36 140</gml:posList>
+</gml:LineStringSegment></gml:segments></gml:Curve>
+</loc></AdmBdry>"#,
+        );
+        let surface = dataset(
+            r#"<AdmArea xmlns:xlink="http://www.w3.org/1999/xlink"><area>
+<gml:PolyhedralSurface srsName="fguuid:jgd2011.bl"><gml:polygonPatches><gml:PolygonPatch><gml:exterior><gml:Ring>
+<gml:curveMember><gml:Curve><gml:segments><gml:LineStringSegment><gml:posList>35 139 36 140</gml:posList></gml:LineStringSegment></gml:segments></gml:Curve></gml:curveMember>
+<gml:curveMember><gml:OrientableCurve orientation="-"><gml:baseCurve xlink:href="../lines/FG-GML-544022-AdmBdry-20260101-0001.xml#a"/></gml:OrientableCurve></gml:curveMember>
+</gml:Ring></gml:exterior></gml:PolygonPatch></gml:polygonPatches></gml:PolyhedralSurface>
+</area></AdmArea>"#,
+        );
+        let line_name = "lines/FG-GML-544022-AdmBdry-20260101-0001.xml";
+        let area_name = "areas/FG-GML-544022-AdmArea-20260101-0001.xml";
+        let zip = archive(&[
+            (line_name, &boundary),
+            (area_name, &surface),
+            ("meta.xml", "<metadata/>"),
+        ]);
+        let (ds, layers) = parse(&zip).unwrap();
+        assert_eq!(layers.len(), 2);
+        assert_eq!(layers[0].omitted, 0);
+        assert_eq!(
+            ds.features[0].geometries,
+            [GisGeometry::Polygon(vec![vec![
+                (139.0, 35.0),
+                (140.0, 36.0),
+                (139.0, 36.0),
+                (139.0, 35.0),
+            ]])]
+        );
+        let md = crate::extract::extract_to_markdown(Some("zip"), &zip)
+            .unwrap()
+            .markdown;
+        assert!(md.contains(area_name));
+        assert!(md.contains(line_name));
+        assert!(crate::save::open(zip).is_ok());
+
+        let broken = archive(&[(area_name, &surface)]);
+        let (_, layers) = parse(&broken).unwrap();
+        assert_eq!(layers[0].omitted, 1);
+        assert!(!is_fgd(&archive(&[("doc.kml", "<kml/>")])));
+        assert!(!is_fgd(&archive(&[("shape.shp", "")])));
     }
 }
