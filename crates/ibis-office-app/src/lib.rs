@@ -973,6 +973,10 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::landxml::is_landxml(&raw_data) {
+                ibis_formats::landxml::to_svg(&raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces"))
+                })
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
@@ -1022,6 +1026,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
+                || ibis_formats::landxml::is_landxml(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
@@ -1060,6 +1065,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)
+            } else if ibis_formats::landxml::is_landxml(&raw_data) {
+                ibis_formats::landxml::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {

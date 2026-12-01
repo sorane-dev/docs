@@ -320,6 +320,9 @@ pub fn open_progressive_with_options(
             (Some(crate::email::to_markdown(&data)?), None)
         } else if crate::etax::is_etax(&data) {
             (Some(crate::etax::to_markdown(&data)?), None)
+        } else if crate::landxml::is_landxml(&data) {
+            let (markdown, svg) = crate::landxml::preview(&data)?;
+            (Some(markdown), svg)
         } else if crate::fgd::is_gsi_vector(&data) {
             let (markdown, svg) = crate::fgd::preview(&data)?;
             (Some(markdown), svg)
