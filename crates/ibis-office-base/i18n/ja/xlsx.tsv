@@ -3287,6 +3287,10 @@ xlsx.reconcile-datasets.title	外部名寄せデータセット…
 xlsx.reconcile-datasets.explanation	SORANE.FIELDMATCH で参照する外部データセット（ABR town / 日本郵便 utf_ken_all の CSV・Parquet・SQLite）を登録します。登録時は読み込まず、初回参照時に遅延読込します。
 xlsx.reconcile-datasets.abr-title	アドレス・ベース・レジストリ（ABR town）
 xlsx.reconcile-datasets.postal-title	日本郵便 郵便番号データ（utf_ken_all）
+xlsx.reconcile-datasets.corporate-title	国税庁 法人番号データ（corporate_number）
+xlsx.reconcile-datasets.name-title	氏名辞書（name_dictionary）
+xlsx.reconcile-datasets.variant-title	異体字クラスタ（variant_cluster）
+xlsx.reconcile-datasets.phone-title	市外局番と市区町村（phone_municipality）
 xlsx.reconcile-datasets.not-registered	未登録
 xlsx.reconcile-datasets.registered-lazy	登録済み（初回参照時に遅延読込）
 xlsx.reconcile-datasets.loaded	読込済み
