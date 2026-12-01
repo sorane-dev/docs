@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! One finger on the page selects and moves; two fingers scroll it (K0065; design `tasks/doc/design/2026-11-24-k0065-touch-scroll.md`).
+//! One finger on an editable page selects and moves; two fingers scroll it (K0065; design `tasks/doc/design/2026-11-24-k0065-touch-scroll.md`).
 //!
 //! gpui's touch recognizer (`forks/gpui-pre/src/gestures.rs`) reads the raw touches of every platform alike: a tap, a pan (a scroll of one
 //! finger with its coasting, `touch_fingers` 1), and two fingers moving together (a scroll with `touch_fingers` 2, with coasting too; the first
-//! finger's gesture is taken back as #209 says). What this module decides is what **one finger on the page** (the document, the grid, the
+//! finger's gesture is taken back as #209 says). What this module decides is what **one finger on an editable page** (the document, the grid, the
 //! slide) is: not a scroll but the mouse. The window offers each touch as a *touch drag* before it is anything else
 //! (`TouchDragEvent`); the window's root claims it when it began on the page, and the page gets the press, the moves and the release of the mouse
 //! at the finger's places, so a drag selects text or cells and moves shapes, and a tap places the caret (double and triple taps count as the
 //! mouse's clicks do).
 //!
-//! A touch that began outside the page (a panel, a list, a bar) is not claimed: it scrolls, and coasts and stretches at the end as
+//! A touch on a read-only page or outside the page (a panel, a list, a bar) scrolls, coasts and stretches at the end as
 //! `UIScrollView` does.
 
 use gpui_kit::*;
@@ -55,8 +55,7 @@ impl SlideEditor {
     /// Whether a finger that goes down at `position` is the mouse for the page.
     fn finger_drags_at(&self, position: Point<Pixels>, cx: &App) -> bool {
         self.is_touch_device()
-            && !self.phone_view_only()
-            && !crate::embed::is_view_only()
+            && !self.is_read_only()
             && !self.dialog_is_modal()
             && self.workspace_bounds.is_some_and(|bounds| bounds.contains(&position))
             && !self.popup_at(position, cx)

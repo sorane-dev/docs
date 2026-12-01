@@ -121,6 +121,13 @@ jobs:
           cargo test --locked -p ibis-formats --test import_db_workbook
           cargo test --locked -p ibis-formats --lib mdbx_design_json_restores_sheets_and_save_as_sqlite
           cargo test --locked -p ibis-office-app --test scenarios -- shell::sqlite_bounded_workbook_save_as
+      - name: Verify registered ABR address ambiguity
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ibis-doc-model --lib external_reconcile::tests::registered_abr_rejects_ambiguous_town_keys_in_either_row_order -- --exact | tee "$RUNNER_TEMP/registered-abr-test.log"
+          grep -F 'test result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/registered-abr-test.log"
       - name: Verify variant input and save round trips
         if: matrix.platform == 'macos-arm64'
         run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- xlsx::variant_input_roundtrip shell::variant_input_docx_pptx_roundtrip

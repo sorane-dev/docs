@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! K0065: on a touch device one finger on the main content selects and moves (never scrolls), two fingers scroll, and every scroll has
+//! K0065: on a touch device one finger on editable content selects and moves, two fingers scroll, and every scroll has
 //! inertia and a bounce at the edge that match the iPhone (design: `tasks/doc/test-design/K0065.md`; the numbers Q1... are that document's).
 //! Every test is in `all()` (K0065 is implemented; before it Q1, Q3, Q4 and Q6 to Q8 failed).
 //!
@@ -23,6 +23,7 @@ use crate::shell::scenario::Scenario;
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     vec![
         ("shell::k0065_q1_one_finger_on_the_body_selects_and_does_not_scroll", q1_one_finger_selects),
+        ("shell::k0065_one_finger_scrolls_read_only_jtd", one_finger_scrolls_read_only_jtd),
         ("shell::k0065_q2_two_fingers_scroll_the_body_on_the_three_screens", q2_two_fingers_scroll),
         ("shell::k0065_q3_one_finger_outside_the_body_scrolls_with_inertia", q3_outside_the_body),
         ("shell::k0065_q4_a_fling_coasts_as_uiscrollview_does", q4_fling_distance),
@@ -178,6 +179,37 @@ fn q1_one_finger_selects() {
         assert_eq!(scrolled(&mut s), before.1, "{kind}: one finger on the body does not scroll it (not even by coasting)");
         assert_ne!(selection_of(&mut s, kind), before.0, "{kind}: the drag selects or moves something");
     }
+}
+
+fn one_finger_scrolls_read_only_jtd() {
+    let mut s = Scenario::start_view();
+    let path = crate::shell::scenario::repo_root().join("test/fixtures/jtd/synthetic.jtd");
+    let loaded = crate::shell::read_file::read_file(&path).expect("open synthetic JTD");
+    s.size(1024., 768.);
+    s.update(move |e, window, cx| {
+        e.load_jtd(loaded.presentation, "synthetic.jtd".into(), loaded.jtd_original.expect("JTD source"), loaded.jtd_gallery, window, cx);
+        e.set_zoom(Some(3.0), window, cx);
+        e.touch_seen = true;
+    });
+    s.settle();
+    s.update(|e, _, cx| {
+        e.workspace_scroll.set_offset(Point::default());
+        cx.notify();
+    });
+    s.settle();
+    assert!(s.with(|e, _| e.is_jtd_read_only() && !e.phone_view_only()));
+    assert!(s.with(|e, _| e.workspace_scroll.max_offset().y > px(300.)));
+    let start = s.with(|e, _| e.workspace_bounds.unwrap().center());
+    let end = point(start.x, start.y - px(160.));
+    let before = scrolled(&mut s);
+    one_finger(&mut s, start, end, 160, false);
+    let during = scrolled(&mut s);
+    assert!((during - before - 160.0).abs() < 8.0, "the page follows the finger: {before} -> {during}");
+    assert!(!s.with(|e, _| e.touch_dragging_for_scenario()));
+
+    s.dispatch(vec![touch(1, TouchPhase::Ended, end)]);
+    run(&mut s, 96);
+    assert!(scrolled(&mut s) > during + 10.0, "the page keeps coasting after release");
 }
 
 /// Q2: two fingers moving up 200 px scroll the body down by 200 px (the content follows the fingers) on the three screens, and sideways too.

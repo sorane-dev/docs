@@ -3759,8 +3759,15 @@ impl SlideEditor {
             self.push_ai_error(message, cx);
             return;
         }
+        if provider == BrowserProvider::GoogleGeminiOAuth
+            && panel.browser_models.is_empty()
+            && !panel.browser_status.is_empty()
+        {
+            self.push_ai_error(panel.browser_status.clone(), cx);
+            return;
+        }
         let active_model = AiConfig::load_saved().model;
-        let model_known = if provider == BrowserProvider::GitHubCopilot {
+        let model_known = if matches!(provider, BrowserProvider::GitHubCopilot | BrowserProvider::GoogleGeminiOAuth) {
             !active_model.is_empty()
                 && panel.browser_models.iter().any(|model| model.key == active_model)
         } else {
@@ -6403,6 +6410,38 @@ impl SlideEditor {
                                     .label("GitHub で PAT を作成")
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.open_url(sorane_github::GITHUB_FINE_GRAINED_PAT_NEW_URL);
+                                    })),
+                            ),
+                    );
+            } else if provider == BrowserProvider::GoogleGeminiOAuth {
+                box_ui = box_ui
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Google アカウントでログインすると、API キーなしで Gemini を利用できます（未ログインまたは権限不足の場合は下から認証してください）。"),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("ai-browser-google-login")
+                                    .primary()
+                                    .small()
+                                    .disabled(streaming)
+                                    .label("Google でログイン（Gemini 連携）")
+                                    .on_click(cx.listener(|_, _, _, _| {
+                                        crate::web::trigger_start_action("google-login-gemini");
+                                    })),
+                            )
+                            .child(
+                                Button::new("ai-browser-google-refresh")
+                                    .outline()
+                                    .small()
+                                    .disabled(streaming)
+                                    .label("モデル一覧を再取得")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.load_ai_browser_catalog(cx);
                                     })),
                             ),
                     );

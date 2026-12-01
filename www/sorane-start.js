@@ -80,7 +80,7 @@
     listTitle: 'サンプルデータ（クリックして体験）',
     items: [...featuredItems],
     selectAction: {
-      label: 'クラウド保存（GitHub 連携）',
+      label: 'クラウド連携（GitHub / Google）',
       action: 'github-vault',
     },
     panel: {
