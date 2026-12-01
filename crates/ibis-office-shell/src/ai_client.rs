@@ -44,14 +44,16 @@ pub const DEFAULT_MODEL: &str = "gpt-6.1-terra";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserProvider {
     GitHubCopilot,
+    GoogleGeminiOAuth,
     OpenAi,
     Gemini,
     Anthropic,
 }
 
 impl BrowserProvider {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::GitHubCopilot,
+        Self::GoogleGeminiOAuth,
         Self::OpenAi,
         Self::Gemini,
         Self::Anthropic,
@@ -60,6 +62,7 @@ impl BrowserProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::GitHubCopilot => "github-copilot",
+            Self::GoogleGeminiOAuth => "google-gemini-oauth",
             Self::OpenAi => "openai",
             Self::Gemini => "gemini",
             Self::Anthropic => "anthropic",
@@ -68,6 +71,7 @@ impl BrowserProvider {
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "google-gemini-oauth" | "google-oauth" | "google" => Self::GoogleGeminiOAuth,
             "openai" | "custom" => Self::OpenAi,
             "gemini" => Self::Gemini,
             "anthropic" | "claude" => Self::Anthropic,
@@ -78,15 +82,16 @@ impl BrowserProvider {
     pub fn label(self) -> &'static str {
         match self {
             Self::GitHubCopilot => "GitHub Copilot（ログイン済み）",
+            Self::GoogleGeminiOAuth => "Google Gemini（ログイン済み）",
             Self::OpenAi => "OpenAI 互換 API",
-            Self::Gemini => "Google Gemini API",
+            Self::Gemini => "Google Gemini API（API キー）",
             Self::Anthropic => "Claude (Anthropic API)",
         }
     }
 
     pub fn default_base_url(self) -> &'static str {
         match self {
-            Self::GitHubCopilot => "",
+            Self::GitHubCopilot | Self::GoogleGeminiOAuth => "",
             Self::OpenAi => DEFAULT_BASE_URL,
             Self::Gemini => GEMINI_BASE_URL,
             Self::Anthropic => ANTHROPIC_BASE_URL,
@@ -1837,6 +1842,9 @@ pub fn explain_ai_error(raw: &str) -> String {
         Some((c, d)) if matches!(
             c,
             "login_required"
+                | "google_login_required"
+                | "gemini_scope_required"
+                | "google_oauth_not_configured"
                 | "invalid_csrf"
                 | "invalid_origin"
                 | "invalid_model"
@@ -1856,7 +1864,10 @@ pub fn explain_ai_error(raw: &str) -> String {
         _ => (raw, None),
     };
     let base = match code {
-        "login_required" => "ログインが必要です。スタート画面の「GitHub でログイン」からログインするか、設定で Copilot PAT (github_pat_...) を入力してください。".to_string(),
+        "login_required" => "ログインが必要です。スタート画面の「クラウド連携」からログインするか、設定で Copilot PAT (github_pat_...) を入力してください。".to_string(),
+        "google_login_required" => "Google アカウントでのログインが必要です。アシスタントの「設定」またはスタート画面の「クラウド連携」から Google でログインしてください。".to_string(),
+        "gemini_scope_required" => "Gemini API の利用権限が許可されていません。アシスタントの「設定」の「Google でログイン（Gemini 連携）」から再認証してください。".to_string(),
+        "google_oauth_not_configured" => "このデプロイ先では Google OAuth が設定されていません。".to_string(),
         "invalid_csrf" => "ログイン情報を確認できませんでした。アシスタントを開き直してください。".to_string(),
         "invalid_origin" => "このページからはアシスタントを使えません。docs.sorane.dev で開いてください。".to_string(),
         "invalid_model" => "選んだモデルは使えません。モデル一覧を再取得して選択し直してください。".to_string(),
@@ -1925,6 +1936,8 @@ pub async fn load_browser_catalog_for(
     extern "C" {
         #[wasm_bindgen(catch, js_name = ibisOfficeAiModels)]
         fn ai_models_js(copilot_token: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_name = ibisOfficeGoogleAiModels)]
+        fn google_ai_models_js() -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(catch, js_name = ibisOfficeAiDirectModels)]
         fn ai_direct_models_js(
             provider: &str,
@@ -1937,6 +1950,7 @@ pub async fn load_browser_catalog_for(
             let copilot_token = load_saved_copilot_token();
             ai_models_js(&copilot_token).map_err(js_error)?
         }
+        BrowserProvider::GoogleGeminiOAuth => google_ai_models_js().map_err(js_error)?,
         BrowserProvider::OpenAi | BrowserProvider::Gemini | BrowserProvider::Anthropic => {
             let base = if config.base_url.trim().is_empty() {
                 provider.default_base_url()
@@ -2021,6 +2035,11 @@ async fn stream_browser_chat_completion(
             on_line: &js_sys::Function,
             copilot_token: &str,
         ) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_name = ibisOfficeGoogleAiStream)]
+        fn google_ai_stream_js(
+            body: &str,
+            on_line: &js_sys::Function,
+        ) -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(catch, js_name = ibisOfficeAiDirectStream)]
         fn ai_direct_stream_js(
             provider: &str,
@@ -2062,6 +2081,9 @@ async fn stream_browser_chat_completion(
                 return Err("login_required".to_string());
             }
             ai_stream_js(&body, &csrf, on_line_fn, &copilot_token).map_err(js_error)?
+        }
+        BrowserProvider::GoogleGeminiOAuth => {
+            google_ai_stream_js(&body, on_line_fn).map_err(js_error)?
         }
         BrowserProvider::OpenAi | BrowserProvider::Gemini | BrowserProvider::Anthropic => {
             let base = if config.base_url.trim().is_empty() {
@@ -2223,7 +2245,9 @@ pub(crate) async fn complete_inline_suggestion(prefix: &str, suffix: &str) -> Re
         _ => match load_browser_catalog_for(provider, &saved).await {
             Ok(c) => Some(c),
             Err(err) => {
-                if provider == BrowserProvider::GitHubCopilot || saved.model.trim().is_empty() {
+                if matches!(provider, BrowserProvider::GitHubCopilot | BrowserProvider::GoogleGeminiOAuth)
+                    || saved.model.trim().is_empty()
+                {
                     return Err(err);
                 }
                 None
@@ -2599,6 +2623,15 @@ mod tests {
         assert_eq!(connection.caption(), ("Google Gemini（環境変数）", "gemini-example".into()));
         assert_eq!(connection.endpoint(), Some("generativelanguage.googleapis.com"));
         assert!(ConnectionChoice::Gemini.resolve(&saved, |_| None).is_err());
+    }
+
+    #[test]
+    fn google_gemini_oauth_provider_parses_and_explains_errors() {
+        assert_eq!(BrowserProvider::parse("google-gemini-oauth"), BrowserProvider::GoogleGeminiOAuth);
+        assert_eq!(BrowserProvider::parse("google"), BrowserProvider::GoogleGeminiOAuth);
+        assert_eq!(BrowserProvider::GoogleGeminiOAuth.as_str(), "google-gemini-oauth");
+        assert!(explain_ai_error("google_login_required").contains("Google"));
+        assert!(explain_ai_error("gemini_scope_required").contains("Gemini"));
     }
 
     #[cfg(not(target_family = "wasm"))]
