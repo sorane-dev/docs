@@ -178,6 +178,10 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 
 - `doc_compare`: Compare two files—cell-by-cell value & formula diff for `.xlsx`, or LCS line diff and side-by-side comparison Markdown (`shinkyu_markdown`) for `.docx`, `.pptx`, `.pdf`, `.jtd`, `.md`, `.csv`, and `.txt`.
 
+### Static VBA macro inspection (`vba_inspect`)
+
+- `vba_inspect`: Extract VBA modules/source from `.xlsm`, `.docm`, `.pptm`, or `vbaProject.bin`, flag Win32/Shell/network APIs, and suggest native `soraneDocs` / Google Workspace replacements.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:

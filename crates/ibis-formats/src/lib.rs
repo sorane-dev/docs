@@ -61,6 +61,7 @@ pub mod sanitize;
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;
+pub mod vba_inspect;
 pub mod oasys;
 pub mod structured_preview;
 pub mod sbom_review;
