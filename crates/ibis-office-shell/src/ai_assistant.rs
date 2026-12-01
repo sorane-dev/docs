@@ -2245,6 +2245,109 @@ impl SlideEditor {
         cx.notify();
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn connect_mobile_google(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else { return };
+        if panel.streaming || panel.connecting || panel.assistant_review.is_some() {
+            return;
+        }
+        let login = match crate::mobile_google::begin_login() {
+            Ok(login) => login,
+            Err(error) => {
+                panel.connection_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let panel_id = panel.prompt_input.entity_id();
+        panel.connecting = true;
+        panel.connection_error = None;
+        cx.open_url(login.url.as_str());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = login.finish(cx).await;
+            let _ = this.update(cx, |editor, cx| {
+                let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                if panel.prompt_input.entity_id() != panel_id {
+                    return;
+                }
+                panel.connecting = false;
+                match result.and_then(crate::mobile_google::install_session) {
+                    Ok(()) => {
+                        panel.connection_choice = ConnectionChoice::Auto;
+                        panel.connection = ConnectionChoice::Auto.load().ok();
+                        panel.history.clear();
+                        panel.history_checkpoint = None;
+                        panel.pending_old_lawtext = None;
+                    }
+                    Err(error) => panel.connection_error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn render_mobile_google_settings(
+        &self,
+        login_id: &'static str,
+        logout_id: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        use gpui_kit::component::Disableable as _;
+        let panel = self.ai_assistant.as_ref().expect("Assistant settings have a panel");
+        let disabled = panel.streaming || panel.connecting || panel.assistant_review.is_some();
+        let account = crate::mobile_google::account();
+        let text = if panel.connecting {
+            "ブラウザで Google にログインし、soraneDocs に戻ってください。".into()
+        } else if let Some((email, model)) = &account {
+            format!("Google: {email} · {model}")
+        } else {
+            "Google アカウントで Gemini に接続できます。".into()
+        };
+        v_flex()
+            .gap_2()
+            .child(div().text_xs().child(text))
+            .child(
+                Button::new(login_id)
+                    .primary()
+                    .small()
+                    .disabled(disabled)
+                    .label(if account.is_some() { "Google アカウントを切り替える" } else { "Google でログイン（Gemini 連携）" })
+                    .on_click(cx.listener(|this, _, _, cx| this.connect_mobile_google(cx))),
+            )
+            .when(panel.connecting && crate::mobile_google::login_pending(), |view| view.child(
+                Button::new(format!("{login_id}-cancel"))
+                    .outline()
+                    .small()
+                    .label("ログインをキャンセル")
+                    .on_click(cx.listener(|_, _, _, _| crate::mobile_google::cancel_login())),
+            ))
+            .when(account.is_some(), |view| view.child(
+                Button::new(logout_id)
+                    .outline()
+                    .small()
+                    .disabled(disabled)
+                    .label("Gemini の接続を解除")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(panel) = this.ai_assistant.as_mut() {
+                            match crate::mobile_google::sign_out() {
+                                Ok(()) => {
+                                    panel.connection = None;
+                                    panel.connection_choice = ConnectionChoice::Auto;
+                                    panel.connection_error = None;
+                                    panel.history.clear();
+                                    panel.history_checkpoint = None;
+                                    panel.pending_old_lawtext = None;
+                                }
+                                Err(error) => panel.connection_error = Some(error),
+                            }
+                        }
+                        cx.notify();
+                    })),
+            ))
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn connect_ai_assistant(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else {
@@ -6341,6 +6444,10 @@ impl SlideEditor {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.4));
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let box_ui = box_ui.child(self.render_mobile_google_settings(
+                "assistant-mobile-google-login", "assistant-mobile-google-logout", cx,
+            ));
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let box_ui = box_ui.child(
                 h_flex()
@@ -7601,7 +7708,17 @@ impl SlideEditor {
             card = card.child(settings_col);
         }
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if show_settings {
+            card = card.child(self.render_mobile_google_settings(
+                "start-mobile-google-login", "start-mobile-google-logout", cx,
+            ));
+            if let Some(error) = &panel.connection_error {
+                card = card.child(div().text_xs().text_color(gpui::rgb(0xb91c1c)).child(error.clone()));
+            }
+        }
+
+        #[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
         if show_settings {
             card = card.child(
                 div()

@@ -3,6 +3,7 @@
 #import <CoreText/CoreText.h>
 #import <CoreNFC/CoreNFC.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <Security/Security.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +17,7 @@ extern void ibis_ios_memory_warning(void);
 extern void ibis_ios_on_file_picked(int64_t request_id, const char *path);
 extern void ibis_ios_on_save_path_picked(int64_t request_id, const char *path);
 extern void ibis_ios_on_open_path(const char *path);
+extern void ibis_ios_on_open_url(const char *url);
 extern void ibis_ios_ime_commit(const char *text);
 extern void ibis_ios_ime_backspace(void);
 extern void ibis_ios_ime_enter(void);
@@ -229,6 +231,17 @@ static NSString *CopyUrlToOpenedStorage(NSURL *url) {
 @property (nonatomic, strong) UIWindow *window;
 @end
 
+static void DispatchSceneUrl(NSURL *url) {
+    if ([url.scheme.lowercaseString isEqualToString:@"dev.sorane.docs"]) {
+        ibis_ios_on_open_url(url.absoluteString.UTF8String);
+        return;
+    }
+    NSString *path = CopyUrlToOpenedStorage(url);
+    if (path) {
+        ibis_ios_on_open_path(path.UTF8String);
+    }
+}
+
 @implementation IbisSceneDelegate
 
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)connectionOptions {
@@ -241,19 +254,13 @@ static NSString *CopyUrlToOpenedStorage(NSURL *url) {
     [self.window makeKeyAndVisible];
 
     for (UIOpenURLContext *ctx in connectionOptions.URLContexts) {
-        NSString *path = CopyUrlToOpenedStorage(ctx.URL);
-        if (path) {
-            ibis_ios_on_open_path([path UTF8String]);
-        }
+        DispatchSceneUrl(ctx.URL);
     }
 }
 
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)URLContexts {
     for (UIOpenURLContext *ctx in URLContexts) {
-        NSString *path = CopyUrlToOpenedStorage(ctx.URL);
-        if (path) {
-            ibis_ios_on_open_path([path UTF8String]);
-        }
+        DispatchSceneUrl(ctx.URL);
     }
 }
 
@@ -336,6 +343,42 @@ char *ibis_ios_get_clipboard_text(void) {
 
 void ibis_ios_free_c_string(char *ptr) {
     free(ptr);
+}
+
+static NSDictionary *GoogleSessionKeychainQuery(void) {
+    return @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"dev.sorane.docs.google-gemini",
+        (__bridge id)kSecAttrAccount: @"session",
+    };
+}
+
+char *ibis_ios_load_google_session(void) {
+    NSMutableDictionary *query = [GoogleSessionKeychainQuery() mutableCopy];
+    query[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef result = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &result) != errSecSuccess) {
+        return NULL;
+    }
+    NSData *data = CFBridgingRelease(result);
+    NSString *value = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return value ? strdup(value.UTF8String) : NULL;
+}
+
+bool ibis_ios_store_google_session(const char *value) {
+    NSDictionary *query = GoogleSessionKeychainQuery();
+    if (!value) {
+        OSStatus status = SecItemDelete((__bridge CFDictionaryRef)query);
+        return status == errSecSuccess || status == errSecItemNotFound;
+    }
+    NSData *data = [[NSString stringWithUTF8String:value] dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *attributes = @{(__bridge id)kSecValueData: data};
+    OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)attributes);
+    if (status != errSecItemNotFound) return status == errSecSuccess;
+    NSMutableDictionary *entry = [query mutableCopy];
+    [entry addEntriesFromDictionary:attributes];
+    entry[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+    return SecItemAdd((__bridge CFDictionaryRef)entry, NULL) == errSecSuccess;
 }
 
 char *ibis_ios_find_font_path(const char *name) {

@@ -16,6 +16,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.AtomicFile;
 import android.system.Os;
 import android.text.InputType;
 import android.util.Log;
@@ -33,6 +36,12 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -56,6 +65,7 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnFilePicked(long requestId, String path);
     public static native void nativeOnSavePathPicked(long requestId, String path);
     public static native void nativeOnOpenPath(String path);
+    public static native void nativeOnOpenUrl(String url);
     public static native void nativeOnImeCommit(String text);
     public static native void nativeOnImeComposing(String text);
     public static native void nativeOnImeBackspace();
@@ -160,12 +170,75 @@ public class IbisActivity extends NativeActivity {
     }
 
     private void dispatchOpenUri(final Uri uri) {
+        if ("dev.sorane.docs".equals(uri.getScheme())) {
+            nativeOnOpenUrl(uri.toString());
+            return;
+        }
         new Thread(() -> {
             String path = copyUriToStorage(uri);
             if (path != null) {
                 nativeOnOpenPath(path);
             }
         }).start();
+    }
+
+    private static final String GOOGLE_SESSION_ALIAS = "dev.sorane.docs.google-gemini";
+
+    private AtomicFile googleSessionFile() {
+        return new AtomicFile(new File(getNoBackupFilesDir(), "google-gemini.session"));
+    }
+
+    public String loadGoogleSession() {
+        try {
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            SecretKey key = (SecretKey) keys.getKey(GOOGLE_SESSION_ALIAS, null);
+            if (key == null) return null;
+            byte[] encrypted = googleSessionFile().readFully();
+            if (encrypted.length <= 28) return null;
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, encrypted, 0, 12));
+            return new String(cipher.doFinal(encrypted, 12, encrypted.length - 12), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public boolean storeGoogleSession(String value) {
+        AtomicFile file = googleSessionFile();
+        FileOutputStream out = null;
+        try {
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            if (value == null) {
+                keys.deleteEntry(GOOGLE_SESSION_ALIAS);
+                file.delete();
+                return true;
+            }
+            SecretKey key = (SecretKey) keys.getKey(GOOGLE_SESSION_ALIAS, null);
+            if (key == null) {
+                KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+                generator.init(new KeyGenParameterSpec.Builder(GOOGLE_SESSION_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build());
+                key = generator.generateKey();
+            }
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            if (iv.length != 12) return false;
+            byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+            out = file.startWrite();
+            out.write(iv);
+            out.write(encrypted);
+            file.finishWrite(out);
+            return true;
+        } catch (Exception e) {
+            if (out != null) file.failWrite(out);
+            return false;
+        }
     }
 
     public void showKeyboard() {
