@@ -522,6 +522,7 @@ impl SlideEditor {
                     .when(!narrow, |column| column.px_8())
                     .pb(px(BOTTOM_MARGIN))
                     .children(self.render_crash_report_banner(cx))
+                    .child(self.render_start_chat_card(narrow, cx))
                     .child(section_title("start.new", BOTTOM_MARGIN, 0.0))
                     .child(new_files)
                     // The pages' padding (their hover) is part of the space above 選択.
@@ -682,7 +683,8 @@ impl SlideEditor {
             .gap_3()
             .overflow_y_scroll()
             .track_scroll(&self.recent_scroll)
-            .children(self.render_crash_report_banner(cx));
+            .children(self.render_crash_report_banner(cx))
+            .child(self.render_start_chat_card(true, cx));
 
         #[cfg(not(target_family = "wasm"))]
         if !recents_empty {

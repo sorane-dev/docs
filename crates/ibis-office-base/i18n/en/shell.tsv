@@ -1665,6 +1665,7 @@ file.copy-download	Save a Copy (Download)
 structured-preview.xml-retry	Retry
 structured-preview.xml-definition-conflict	Shared XML view definitions conflict ({files}). Remove the extra definitions from the shared folder, then reopen the XML.
 structured-preview.title	Structured data preview
+oasys.text-preview	OASYS text preview. Original formatting and graphics are omitted. Unsupported characters appear as �.
 structured-preview.read-only	Read-only preview
 structured-preview.credential-type	Credential type
 structured-preview.issuer	Issuer identifier in the file

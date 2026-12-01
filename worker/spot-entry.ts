@@ -297,6 +297,26 @@ export class SpotTenantRelay extends DurableObject {
     }
     return removed;
   }
+
+  async pruneExpiredDeliveryEnvelopes(recipientBucket: string, cutoffMs: number): Promise<number> {
+    this.ensureSchema();
+    const countRows = this.ctx.storage.sql
+      .exec(
+        'SELECT COUNT(*) AS cnt FROM delivery_envelopes WHERE recipient_bucket = ?1 AND received_at <= ?2',
+        recipientBucket,
+        cutoffMs,
+      )
+      .toArray();
+    const count = Number(countRows[0]?.cnt ?? 0);
+    if (count > 0) {
+      this.ctx.storage.sql.exec(
+        'DELETE FROM delivery_envelopes WHERE recipient_bucket = ?1 AND received_at <= ?2',
+        recipientBucket,
+        cutoffMs,
+      );
+    }
+    return count;
+  }
 }
 
 export function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
@@ -357,28 +377,77 @@ export function createDurableDeliveryStore(namespace: DurableObjectNamespace<Spo
     ackEnvelopes(recipientBucket, envelopeIds) {
       return bucketStub(recipientBucket).ackDeliveryEnvelopes(recipientBucket, envelopeIds);
     },
+    pruneExpiredEnvelopes(recipientBucket, cutoffMs) {
+      return bucketStub(recipientBucket).pruneExpiredDeliveryEnvelopes(recipientBucket, cutoffMs);
+    },
   };
 }
 
+// A blob is stored under its id with its owner in customMetadata, plus an empty `owners/<bucket>/<id>` marker holding
+// its size, so one owner's usage is a prefix listing (R2 listing is strongly consistent).
+// Upload order: reserve the marker, count usage with it included (refuse and drop it if over), then create the blob with
+// `If-None-Match: *` so only one uploader can ever create it. Concurrent uploads by one key may both be refused near the
+// cap, never both accepted past it. There is no bucket-wide byte cap here: summing it would list every marker on each
+// upload, and R2 has no cheap counter; bound total storage with R2 bucket lifecycle rules / billing alerts instead.
 export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+  const marker = (owner: string, blobId: string) => `owners/${owner}/${blobId}`;
+  const usage = async (owner: string) => {
+    let sum = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await bucket.list({ prefix: `owners/${owner}/`, cursor, include: ['customMetadata'] });
+      for (const obj of page.objects) sum += Number(obj.customMetadata?.size ?? 0) || 0;
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return sum;
+  };
+  const ownerOf = async (blobId: string) => (await bucket.head(blobId))?.customMetadata?.owner ?? null;
   return {
-    async put(blobId, bytes) {
-      const existing = await bucket.head(blobId);
-      if (existing) return 'duplicate';
-      await bucket.put(blobId, bytes);
-      return 'stored';
+    async put(blobId, bytes, owner, limits) {
+      const current = await ownerOf(blobId);
+      if (current !== null) return current === owner ? 'duplicate' : 'conflict';
+      await bucket.put(marker(owner, blobId), new Uint8Array(0), { customMetadata: { size: String(bytes.byteLength) } });
+      if (await usage(owner) > limits.maxOwnerBytes) {
+        await bucket.delete(marker(owner, blobId));
+        return 'quota';
+      }
+      const recipientsCsv = (limits.recipients ?? []).join(',');
+      const created = await bucket.put(blobId, bytes, {
+        customMetadata: {
+          owner,
+          ...(recipientsCsv ? { recipients: recipientsCsv } : {}),
+        },
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+      });
+      if (created) return 'stored';
+      // Someone created it between our check and our put.
+      const winner = await ownerOf(blobId);
+      if (winner === owner) return 'duplicate';
+      await bucket.delete(marker(owner, blobId));
+      return 'conflict';
     },
     async get(blobId) {
       const obj = await bucket.get(blobId);
       if (!obj) return null;
       return new Uint8Array(await obj.arrayBuffer());
     },
+    ownerOf,
+    async canDelete(blobId, callerBucket) {
+      const head = await bucket.head(blobId);
+      if (!head) return false;
+      if (head.customMetadata?.owner === callerBucket) return true;
+      const recipients = (head.customMetadata?.recipients ?? '').split(',').filter(Boolean);
+      return recipients.includes(callerBucket);
+    },
     async delete(blobId) {
-      await bucket.delete(blobId);
-      return true;
+      const head = await bucket.head(blobId);
+      const owner = head?.customMetadata?.owner;
+      await bucket.delete(owner ? [blobId, marker(owner, blobId)] : [blobId]);
+      return Boolean(head);
     },
   };
 }
+
 
 export default {
   async fetch(request: Request, env: SpotEntryEnv): Promise<Response> {

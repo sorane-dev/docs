@@ -973,6 +973,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
+                ibis_formats::fgd::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -1011,9 +1013,16 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             println!("{}", out_path.display());
             return Ok(());
         }
+        let is_oasys = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("oas") || e.eq_ignore_ascii_case("oa2"))
+            || (path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bin")) && ibis_formats::oasys::has_online_signature(&raw_data));
+        let is_wpd = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wpd") || e.eq_ignore_ascii_case("wp6"));
         if matches!(format, "md" | "markdown")
-            && (ibis_formats::email::is_email(&raw_data)
+            && (is_oasys
+                || is_wpd
+                || ibis_formats::dicom::is_dicom(&raw_data)
+                || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
+                || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
                 || ibis_formats::idml::is_idml(&raw_data)
@@ -1037,10 +1046,22 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::archive::is_lzh(&raw_data)
                 || ibis_formats::archive::is_7z(&raw_data))
         {
-            let md = if ibis_formats::email::is_email(&raw_data) {
+            let md = if is_oasys {
+                ibis_formats::oasys::open(&raw_data, "OASYS text preview")
+                    .map_err(ibis_formats::Error::new)
+                    .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
+            } else if is_wpd {
+                ibis_formats::wpd::open(&raw_data)
+                    .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
+            } else if ibis_formats::dicom::is_dicom(&raw_data) {
+                ibis_formats::dicom::input_to_markdown(&raw_data)
+                    .map(|opt| opt.unwrap_or_default())
+            } else if ibis_formats::email::is_email(&raw_data) {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)
+            } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
+                ibis_formats::fgd::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_markdown(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {

@@ -9420,6 +9420,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "pure_jpegls",
+ "quick-xml 0.42.0",
  "roxmltree 0.21.1",
  "rustybuzz",
  "serde",
@@ -9501,11 +9502,14 @@ name = "ibis-mcp"
 version = "0.8.0"
 dependencies = [
  "ibis-doc-service",
+ "ibis-formats",
  "ibis-test-support",
  "libc",
  "serde_json",
  "tempfile",
  "tiny_http",
+ "ureq",
+ "url",
 ]
 
 [[package]]

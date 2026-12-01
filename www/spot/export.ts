@@ -71,6 +71,120 @@ export function formatSpotCsv(records: SpotDecryptedRecord[]): string {
   return `\uFEFF${lines.join('\r\n')}\r\n`;
 }
 
+export interface SpotRosterFieldDef {
+  id: string;
+  label: string;
+}
+
+const DEFAULT_ROSTER_FIELDS: SpotRosterFieldDef[] = [
+  { id: 'name', label: '氏名' },
+  { id: 'birth_date', label: '生年月日' },
+  { id: 'phone', label: '携帯電話番号' },
+  { id: 'address', label: '住所' },
+  { id: 'shelter', label: '拠点' },
+  { id: 'needs', label: '要配慮事項' },
+  { id: 'input_helper', label: '入力補助者' },
+  { id: 'group_id', label: 'グループID' },
+];
+
+function sanitizeMdCell(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\|/g, '\\|');
+}
+
+function columnLetters(zeroBasedIndex: number): string {
+  let n = zeroBasedIndex + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+/**
+ * Build a ready-to-open `.sheet.md` workbook (`Raw` + `一覧` + `突合・抽出` + `集計`)
+ * populated with decrypted Spot records for soraneDocs.
+ */
+export function formatSpotRosterSheetMd(
+  records: SpotDecryptedRecord[],
+  fields: SpotRosterFieldDef[] = DEFAULT_ROSTER_FIELDS,
+): string {
+  const activeFields = fields.length > 0 ? fields : DEFAULT_ROSTER_FIELDS;
+  const rawRows = records.map((rec) => {
+    const submittedAt = typeof rec.payload.submitted_at === 'string' ? rec.payload.submitted_at : '';
+    // Escape '|' inside JSON as \u007c so it remains valid JSON while keeping Markdown table rows intact.
+    const safeJson = JSON.stringify(rec.payload).replace(/\|/g, '\\u007c');
+    return `| ${sanitizeMdCell(rec.envelope_id)} | ${sanitizeMdCell(submittedAt)} | ${safeJson} |`;
+  });
+
+  const listHeaders = ['記録ID', ...activeFields.map((f) => sanitizeMdCell(f.label)), '本人確認', '提出時刻'];
+  const listPaths = [
+    'record_id',
+    ...activeFields.map((f) => `answers.${f.id}`),
+    'verification.trust_status',
+    'submitted_at',
+  ];
+  const lastCol = columnLetters(listHeaders.length - 1);
+  const formulaRow = [
+    '=FILTER(Raw!A2:A1000,Raw!A2:A1000<>"")',
+    `=SORANE.JSONTABLE(FILTER(Raw!C2:C1000,Raw!C2:C1000<>""),B2:${lastCol}2)`,
+    ...Array.from({ length: Math.max(0, listHeaders.length - 2) }, () => ''),
+  ];
+
+  const nameIdx = activeFields.findIndex((f) => f.id === 'name');
+  const nameCol = columnLetters(nameIdx >= 0 ? nameIdx + 1 : 1);
+  const shelterIdx = activeFields.findIndex((f) => f.id === 'shelter');
+  const trustCol = columnLetters(activeFields.length + 1);
+
+  const lines: string[] = [
+    '---',
+    'ibis-workbook: true',
+    '---',
+    '',
+    '<!-- ibis-sheet: Raw -->',
+    '',
+    '# Raw',
+    '',
+    '| record_id | source_ts | payload_json |',
+    '| --- | --- | --- |',
+    ...rawRows,
+    '',
+    '<!-- ibis-sheet: 一覧 -->',
+    '',
+    '# 一覧',
+    '',
+    `| ${listHeaders.join(' | ')} |`,
+    `| ${listHeaders.map(() => '---').join(' | ')} |`,
+    `| ${listPaths.join(' | ')} |`,
+    `| ${formulaRow.join(' | ')} |`,
+    '',
+    '<!-- ibis-sheet: 突合・抽出 -->',
+    '',
+    '# 突合・抽出',
+    '',
+    '| 対象氏名 | 基準氏名 | 判定 |',
+    '| --- | --- | ---: |',
+    `| =FILTER(一覧!${nameCol}3:${nameCol}1000,一覧!${nameCol}3:${nameCol}1000<>"") | 高橋 一郎 | =SORANE.FIELDMATCH(A2:A100,B2,"name") |`,
+  ];
+
+  if (shelterIdx >= 0) {
+    const shelterCol = columnLetters(shelterIdx + 1);
+    lines.push(
+      '',
+      '<!-- ibis-sheet: 集計 -->',
+      '',
+      '# 集計',
+      '',
+      '| 拠点 | 人数 | 本人確認済 |',
+      '| --- | ---: | ---: |',
+      `| =UNIQUE(FILTER(一覧!${shelterCol}3:${shelterCol}1000,一覧!${shelterCol}3:${shelterCol}1000<>"")) | =COUNTIF(一覧!${shelterCol}3:${shelterCol}1000,A2#) | =COUNTIFS(一覧!${shelterCol}3:${shelterCol}1000,A2#,一覧!${trustCol}3:${trustCol}1000,"verified") |`,
+    );
+  }
+
+  return `${lines.join('\n')}\n`;
+}
+
 /** How long a download's object URL stays alive after the click. */
 export const DOWNLOAD_URL_LIFETIME_MS = 60_000;
 

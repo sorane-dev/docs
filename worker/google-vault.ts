@@ -29,6 +29,7 @@ export interface GoogleSessionPayload {
   displayName: string;
   orgDomain?: string;
   vaultFolderId: string | null;
+  hasGeminiScope?: boolean;
   iat: number;
   exp: number;
 }
@@ -38,6 +39,7 @@ interface GoogleStatePayload {
   nonce: string;
   codeVerifier: string;
   redirectAfter: string;
+  includeGemini?: boolean;
   iat: number;
 }
 
@@ -81,8 +83,10 @@ function cookieFlags(request: Request): string {
   return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
 }
 
+const GOOGLE_COOKIE_KDF_DOMAIN = 'sorane.google-vault.cookie.v1\u0000';
+
 async function deriveCookieKey(secret: string): Promise<CryptoKey> {
-  const raw = new TextEncoder().encode(secret);
+  const raw = new TextEncoder().encode(`${GOOGLE_COOKIE_KDF_DOMAIN}${secret}`);
   const digest = await crypto.subtle.digest('SHA-256', raw);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
@@ -101,6 +105,7 @@ async function unsealCookie<T>(secret: string, token: string | undefined): Promi
   if (dot <= 0) return null;
   try {
     const iv = base64UrlDecodeBytes(token.slice(0, dot));
+    if (iv.length !== 12) return null;
     const ct = base64UrlDecodeBytes(token.slice(dot + 1));
     const key = await deriveCookieKey(secret);
     const ivCopy = new Uint8Array(iv.byteLength);
@@ -190,6 +195,7 @@ export async function dispatchGoogleVault(
       nonce,
       codeVerifier,
       redirectAfter,
+      includeGemini,
       iat: nowSec,
     } satisfies GoogleStatePayload);
 
@@ -236,6 +242,10 @@ export async function dispatchGoogleVault(
     const refreshToken = typeof tokenJson.refresh_token === 'string' ? tokenJson.refresh_token : undefined;
     const expiresIn = typeof tokenJson.expires_in === 'number' ? tokenJson.expires_in : undefined;
     const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
+    const grantedScope = typeof tokenJson.scope === 'string' ? tokenJson.scope : '';
+    const hasGeminiScope = grantedScope
+      ? grantedScope.split(/\s+/).includes('https://www.googleapis.com/auth/generative-language.retriever')
+      : Boolean(savedState.includeGemini);
     if (!accessToken || !idToken) {
       return json({ error: 'missing_google_tokens' }, 401);
     }
@@ -271,6 +281,7 @@ export async function dispatchGoogleVault(
       displayName: identity.displayName,
       orgDomain: identity.orgDomain,
       vaultFolderId: existing?.email === email ? existing.vaultFolderId : null,
+      hasGeminiScope,
       iat: nowSec,
       exp: nowSec + SESSION_MAX_AGE,
     };
@@ -345,7 +356,7 @@ export async function dispatchGoogleVault(
 
   if (url.pathname === '/api/google/auth/session' && request.method === 'GET') {
     if (!activeSession) {
-      return json({ authenticated: false, configured: isConfigured(env) });
+      return json({ authenticated: false, configured: isConfigured(env), include_gemini: false });
     }
     return withRefreshedCookie(json({
       authenticated: true,
@@ -355,10 +366,14 @@ export async function dispatchGoogleVault(
       org_domain: activeSession.orgDomain ?? null,
       vault_folder_id: activeSession.vaultFolderId,
       has_id_token: Boolean(activeSession.idToken),
+      include_gemini: Boolean(activeSession.hasGeminiScope),
     }));
   }
 
   if (!activeSession) {
+    if (url.pathname.startsWith('/api/google/gemini/')) {
+      return json({ error: isConfigured(env) ? 'google_login_required' : 'google_oauth_not_configured' }, 401);
+    }
     return json({ error: 'unauthorized' }, 401);
   }
 
@@ -501,6 +516,299 @@ export async function dispatchGoogleVault(
     });
     if (!createRes.ok) return json({ error: 'drive_upload_failed', status: createRes.status }, 502);
     return json(await createRes.json(), 201);
+  }
+
+  if (url.pathname === '/api/google/gemini/models' && request.method === 'GET') {
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    const fallbackModels = [
+      { key: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', fast: true },
+      { key: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+      { key: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', fast: true },
+    ];
+    try {
+      const modelsRes = await fetchImpl(`${GEMINI_API}/models`, {
+        headers: { authorization: `Bearer ${activeSession.accessToken}` },
+      });
+      if (modelsRes.status === 401 || modelsRes.status === 403) {
+        return json({ error: 'gemini_scope_required' }, 403);
+      }
+      if (modelsRes.ok) {
+        const data = (await modelsRes.json()) as {
+          models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }>;
+        };
+        const listed = (data.models ?? [])
+          .filter((m) =>
+            typeof m.name === 'string'
+            && m.name.startsWith('models/gemini-')
+            && (!Array.isArray(m.supportedGenerationMethods)
+              || m.supportedGenerationMethods.includes('generateContent')),
+          )
+          .map((m) => {
+            const key = m.name!.slice('models/'.length);
+            return {
+              key,
+              label: typeof m.displayName === 'string' && m.displayName ? m.displayName : key,
+              fast: key.includes('flash'),
+            };
+          });
+        if (listed.length > 0) {
+          const defaultModel = listed.some((m) => m.key === 'gemini-2.5-flash')
+            ? 'gemini-2.5-flash'
+            : listed[0].key;
+          return json({ models: listed, default_model: defaultModel, csrf: '' }, 200);
+        }
+      }
+    } catch {
+      // Fall back to curated Gemini models on transient catalog fetch errors.
+    }
+    return json({ models: fallbackModels, default_model: 'gemini-2.5-flash', csrf: '' }, 200);
+  }
+
+  if (url.pathname === '/api/google/gemini/stream' && request.method === 'POST') {
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    const body = await readJsonObject(request, MAX_GEMINI_REQ_BYTES).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
+    if (!body) return json({ error: 'invalid_json' }, 400);
+
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'gemini-2.5-flash';
+    if (!SAFE_MODEL_RE.test(model)) {
+      return json({ error: 'invalid_model' }, 400);
+    }
+    const sanitizeSchema = (schema: unknown): unknown => {
+      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+      const obj = schema as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === '$schema' || k === 'additionalProperties') continue;
+        if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+          const props: Record<string, unknown> = {};
+          for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+            props[pk] = sanitizeSchema(pv);
+          }
+          out[k] = props;
+        } else if (k === 'items') {
+          out[k] = sanitizeSchema(v);
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    };
+
+    const rawMessages = Array.isArray(body.messages) ? body.messages : [];
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+    const systemTexts: string[] = [];
+    const toolCallIdToName = new Map<string, string>();
+
+    for (const item of rawMessages) {
+      if (!item || typeof item !== 'object') continue;
+      const msg = item as {
+        role?: unknown;
+        content?: unknown;
+        tool_calls?: unknown;
+        tool_call_id?: unknown;
+        name?: unknown;
+      };
+      const text = typeof msg.content === 'string' ? msg.content : '';
+      if (msg.role === 'system') {
+        if (text) systemTexts.push(text);
+      } else if (msg.role === 'assistant') {
+        const parts: Array<Record<string, unknown>> = [];
+        if (text) parts.push({ text });
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            if (!tc || typeof tc !== 'object') continue;
+            const call = tc as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+            const fnName = typeof call.function?.name === 'string' ? call.function.name : '';
+            if (!fnName) continue;
+            if (typeof call.id === 'string' && call.id) {
+              toolCallIdToName.set(call.id, fnName);
+            }
+            let argsObj: Record<string, unknown> = {};
+            if (typeof call.function?.arguments === 'string' && call.function.arguments.trim()) {
+              try {
+                const parsed = JSON.parse(call.function.arguments);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  argsObj = parsed as Record<string, unknown>;
+                }
+              } catch {
+                // Keep empty args on invalid JSON
+              }
+            }
+            parts.push({ functionCall: { name: fnName, args: argsObj } });
+          }
+        }
+        if (parts.length > 0) {
+          contents.push({ role: 'model', parts });
+        }
+      } else if (msg.role === 'tool') {
+        const callId = typeof msg.tool_call_id === 'string' ? msg.tool_call_id : '';
+        const fnName = (callId ? toolCallIdToName.get(callId) : undefined)
+          ?? (typeof msg.name === 'string' ? msg.name : '')
+          ?? 'tool';
+        let responseObj: Record<string, unknown> = { result: text };
+        if (text.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              responseObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Keep string wrapper
+          }
+        }
+        contents.push({
+          role: 'user',
+          parts: [{ functionResponse: { name: fnName, response: responseObj } }],
+        });
+      } else if (msg.role === 'user') {
+        if (text) {
+          contents.push({ role: 'user', parts: [{ text }] });
+        }
+      }
+    }
+    if (contents.length === 0) {
+      return json({ error: 'invalid_message' }, 400);
+    }
+
+    const geminiPayload: Record<string, unknown> = { contents };
+    if (systemTexts.length > 0) {
+      geminiPayload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+    }
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      const declarations: Array<Record<string, unknown>> = [];
+      for (const tool of body.tools) {
+        if (!tool || typeof tool !== 'object') continue;
+        const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
+        if (!fn || typeof fn.name !== 'string' || !fn.name) continue;
+        const decl: Record<string, unknown> = {
+          name: fn.name,
+          description: typeof fn.description === 'string' ? fn.description : '',
+        };
+        if (fn.parameters && typeof fn.parameters === 'object') {
+          decl.parameters = sanitizeSchema(fn.parameters);
+        }
+        declarations.push(decl);
+      }
+      if (declarations.length > 0) {
+        geminiPayload.tools = [{ functionDeclarations: declarations }];
+      }
+    }
+
+    const geminiRes = await fetchImpl(
+      `${GEMINI_API}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${activeSession.accessToken}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(geminiPayload),
+      },
+    );
+    if (!geminiRes.ok) {
+      const detail = await geminiRes.text().catch(() => '');
+      if (geminiRes.status === 401 || geminiRes.status === 403) {
+        return json({ error: 'gemini_scope_required', detail: detail.slice(0, 240) }, 403);
+      }
+      if (geminiRes.status === 429) {
+        return json({ error: 'rate_limited', detail: detail.slice(0, 240) }, 429);
+      }
+      return json({ error: 'ai_failed', detail: detail.slice(0, 240) || `HTTP ${geminiRes.status}` }, 502);
+    }
+    if (!geminiRes.body) {
+      return json({ error: 'ai_failed' }, 502);
+    }
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let nextToolIndex = 0;
+    const emitGeminiData = (raw: string, controller: TransformStreamDefaultController<Uint8Array>) => {
+      if (!raw || raw === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(raw) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                text?: string;
+                functionCall?: { name?: string; args?: unknown };
+              }>;
+            };
+          }>;
+        };
+        const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text === 'string' && part.text) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: part.text } }] })}\n\n`),
+            );
+          }
+          if (part.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+            const idx = nextToolIndex++;
+            const id = `call_${idx}_${part.functionCall.name}`;
+            const argsJson = JSON.stringify(part.functionCall.args ?? {});
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: idx,
+                            id,
+                            function: { name: part.functionCall.name, arguments: argsJson },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`,
+              ),
+            );
+          }
+        }
+      } catch {
+        // Ignore malformed partial SSE JSON
+      }
+    };
+
+    const transform = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        buffer += decoder.decode(chunk, { stream: true });
+        let nl = buffer.indexOf('\n');
+        while (nl !== -1) {
+          const line = buffer.slice(0, nl).replace(/\r$/, '');
+          buffer = buffer.slice(nl + 1);
+          if (line.startsWith('data:')) {
+            emitGeminiData(line.slice(5).trim(), controller);
+          }
+          nl = buffer.indexOf('\n');
+        }
+      },
+      flush(controller) {
+        if (buffer.trim().startsWith('data:')) {
+          emitGeminiData(buffer.trim().slice(5).trim(), controller);
+        }
+        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      },
+    });
+
+    return new Response(geminiRes.body.pipeThrough(transform), {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-store',
+      },
+    });
   }
 
   if (url.pathname === '/api/google/gemini/generate' && request.method === 'POST') {

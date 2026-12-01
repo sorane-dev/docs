@@ -1,6 +1,6 @@
 # Distributed Document Delivery（汎用分散文書配信基盤）設計書
 
-> **ステータス**: Draft（設計策定 / 2026-11-29）  
+> **ステータス**: 実装中（Phase 1–3・R2 Blob・PQC・双方向スレッド実装済み、Durable Object スレッド永続化は [#380](https://github.com/sorane-dev/docs/issues/380) で追跡 / 更新 2026-12-01）  
 > **関連ドキュメント**: [DID 名前解決＆表記揺らぎ正規化設計書](did-name-resolution.md) / [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
 
 ---
@@ -167,9 +167,10 @@ flowchart TB
   ├── protected:   { 1 (alg): A256GCM (3) }
   ├── unprotected: { 5 (iv): <12-byte IV> }
   ├── recipients:  [
-  │     COSE_recipient (宛先 #enc-1: X-Wing (ML-KEM-768 + X25519, alg -65537) + HKDF-256 で CEK ラップ),
-  │     COSE_recipient (宛先 #enc-qr: ECDH-ES + HKDF-256 (P-256, alg -29) で CEK ラップ・任意)
-  │   ]
+  │     COSE_recipient (宛先 #enc-1: X-Wing (ML-KEM-768 + X25519, alg -65537) + HKDF-256 で CEK ラップ)
+  │     … 同じアルゴリズムの端末鍵（#pc, #mobile など）ごとに 1 つずつ
+  │   ]   ※送信側は対応済みで最優先のアルゴリズムの鍵にだけラップする。X-Wing が無い宛先に限り
+  │       #enc-qr: ECDH-ES + HKDF-256 (P-256, alg -29) を使う。受信側は複数アルゴリズムの旧封筒も開ける
   ├── External AAD: CBOR([ "sorane.delivery.v2", sender_did, recipient_did, doc_id, content_type ])
   └── ciphertext: AES-256-GCM(CEK, IV, AAD, plaintext = deflate_raw(COSE_Sign1_Bytes))
 
@@ -195,9 +196,10 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 2. **HNDL 対策としてのハイブリッド KEM（`X-Wing` 標準採用）**:
    - 通常配信のデフォルト KEM には IETF `X-Wing`（`ML-KEM-768 + X25519`、`kty: "AKP"`）を採用し、リレー上の一時保管データに対する Harvest Now, Decrypt Later（HNDL）攻撃を防ぐ。
    - QR コード等の超軽量オフライン経路（および既存 `spot1:` 互換）向けに、`ECDH-ES+HKDF-256`（`P-256`）もレジストリに併設する。
+   - Manifest に X-Wing と P-256 が並んでいても、送信側は X-Wing にだけ CEK をラップする。両方にラップすると古典暗号の P-256 だけで開けてしまい、HNDL 対策が P-256 の強度まで落ちるため。
    - 対称暗号・ハッシュ（`AES-256-GCM`・`SHA-256`）は量子耐性を満たすため維持する。
 3. **Forward Compatibility（前方互換性）**:
-   - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのみを優先度順に選択してラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
+   - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのうち最優先のもの（X-Wing が P-256 より上）を選び、そのアルゴリズムの鍵（端末ごと）にだけラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
 4. **PQC 署名（SLH-DSA / FN-DSA / 将来の ML-DSA）の暗号アジリティー対応**:
    - オンライン認証（Manifest / リレーチャレンジ）は当面コンパクトかつ高速（Cloudflare Workers 無料枠 10ms CPU 制限内）な `ES256`（`did:jwk`）をデフォルトとする。
    - 暗号アジリティーの実証として、`COSE_Sign1`・`did:jwk` レジストリに **`SLH-DSA-SHA2-128f`（`-65538`、`slh-dsa.mjs` 約 22 KB）** および **`FN-DSA-512`（`-65539`、`fn-dsa.mjs` 約 80 KB）** を実装済み。いずれも動的 `import()` により必要時のみ遅延ロードし、通常利用の初期バンドル肥大化を防ぐ。
@@ -214,10 +216,11 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 | `PUT /api/delivery/v1/manifests/:key_hash` | Manifest 本体の `COSE_Sign1` 署名検証 | 署名付き **Endpoint Manifest**（暗号化鍵＋優先リレー一覧）を登録・更新（`seq` 単調増加で巻き戻し防止） |
 | `GET /api/delivery/v1/manifests/:key_hash` | 公開 | キャッシュ・ミラー用の最新 Endpoint Manifest を取得 |
 | `POST /api/delivery/v1/accounts/bind` | IdP OAuth (GitHub / g-Biz ID 等) | 認証済みアカウントとルート鍵（`did:jwk`）の紐づけ証明を登録（`did:web` エイリアス解決用） |
-| `POST /api/delivery/v1/blobs/upload-url` | 送信者署名チャレンジ（または PoW） | 大容量暗号化 Blob 用の署名付きアップロード URL（R2 / Firebase Storage / S3）発行 |
+| `PUT` / `GET /api/delivery/v1/blobs/:blob_id` | 送信者署名検証（削除は所有者のみ・容量上限あり） | Content-addressed 大容量暗号化 Blob（R2 等）の登録・取得 |
 | `POST /api/delivery/v1/submit` | 送信者署名チャレンジ（オープン受付時は不要） | 暗号化済み COSE 封筒（`envelope_id`, `recipient_bucket`, `envelope`）の冪等登録 |
 | `GET /api/delivery/v1/inbox` | **鍵所有権証明**（ルート鍵によるチャレンジ署名） | 自分宛ての未読封筒一覧を取得（サーバーは中身を読めない・IdP 停止時も鍵のみで回収可能） |
 | `POST /api/delivery/v1/inbox/ack` | 同上 | 復号・保存完了した封筒の既読マーク・削除（および紐づく Blob 削除） |
+| `POST` / `GET /api/delivery/v1/threads*` | 鍵所有権証明 | ゼロ知識双方向配送スレッドの作成・メッセージ送受信・一覧取得 |
 
 ### 6.1 受信認可の独立性（IdP が落ちていても受信できる）
 Inbox の読み取り認可を「IdP セッションのみ」に依存させると、災害時に GitHub や OIDC プロバイダが停止した際に自分の Inbox を回収できなくなる。
@@ -264,6 +267,7 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
    - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
+   - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。容量は保存前にマーカー/サイドカーを置いてから数えるので、同じ鍵の同時アップロードが合わせて上限を超えることはない（上限付近では両方拒否されうる）。R2 のバケット全体上限は持たない（毎回全マーカーの列挙が要るため。ライフサイクルルールと課金アラートで抑える）。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
 4. **自動検証スイート**:
    - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）

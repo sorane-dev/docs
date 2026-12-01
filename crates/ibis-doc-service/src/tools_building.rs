@@ -169,7 +169,7 @@ pub(crate) fn tools() -> [Tool; 4] {
         },
         Tool {
             name: "app_inspect_building_ifc",
-            description: "Extract building confirmation metadata (schema, building name, storeys, property sets) from an IFC STEP file.",
+            description: "Extract building confirmation metadata from an IFC STEP file, including storey floor areas in square metres and properties attached to the building and its storeys.",
             access: Access::Read,
             returns_content: true,
             schema: &|| {

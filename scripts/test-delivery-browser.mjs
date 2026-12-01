@@ -201,12 +201,19 @@ try {
   await page.click('#btn-delivery-fetch-inbox');
   await page.waitForFunction(() => {
     const t = document.getElementById('delivery-inbox-list')?.textContent ?? '';
-    return t.includes('受信確認 ack: 1 件をリレーから削除済み');
+    return t.includes('添付あり 1 件: 添付の復号保存後にリレーから削除されます');
   });
   const actionsText = await page.textContent('#delivery-inbox-actions');
   assert.ok(actionsText.includes('Markdown 保存'));
   assert.ok(actionsText.includes('soraneDocs で開く'));
   assert.ok(actionsText.includes('添付を復号保存 (e2e-doc.txt)'));
+
+  // Downloading and decrypting the attachment triggers inbox/ack + encrypted blob deletion
+  await page.click('#delivery-inbox-actions button:has-text("添付を復号保存 (e2e-doc.txt)")');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-inbox-actions')?.textContent ?? '';
+    return t.includes('保存・リレー削除済み (e2e-doc.txt)');
+  });
 
   // Second fetch must show empty inbox because ack deleted the envelope
   await page.click('#btn-delivery-fetch-inbox');

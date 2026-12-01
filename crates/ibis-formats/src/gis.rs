@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Pure-Rust GIS reader for GeoJSON (`.geojson`), ESRI Shapefile (`.shp`), and dBase (`.dbf`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -55,11 +55,7 @@ pub fn is_geojson(data: &[u8]) -> bool {
     let trimmed = data
         .strip_prefix(b"\xEF\xBB\xBF")
         .unwrap_or(data);
-    let Ok(text) = std::str::from_utf8(&trimmed[..trimmed.len().min(4096)]) else {
-        return false;
-    };
-    let t = text.trim_start();
-    if !t.starts_with('{') {
+    if trimmed.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'{') {
         return false;
     }
     let Ok(val) = serde_json::from_slice::<Value>(trimmed) else {
@@ -76,13 +72,19 @@ pub fn is_geojson(data: &[u8]) -> bool {
                 | "MultiLineString"
                 | "Polygon"
                 | "MultiPolygon"
+                | "GeometryCollection"
         )
     )
 }
 
-pub fn is_kml(data: &[u8]) -> bool {
+fn xml_header(data: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
+    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
     let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.contains('<') && (head.contains("<kml") || head.contains("opengis.net/kml"))
+    head.trim_start().starts_with('<').then_some(head)
+}
+
+pub fn is_kml(data: &[u8]) -> bool {
+    xml_header(data).is_some_and(|head| head.contains("<kml") || head.contains("opengis.net/kml"))
 }
 
 pub fn is_kmz(data: &[u8]) -> bool {
@@ -99,8 +101,7 @@ pub fn is_kmz(data: &[u8]) -> bool {
 }
 
 pub fn is_gpx(data: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.contains('<') && (head.contains("<gpx") || head.contains("topografix.com/GPX"))
+    xml_header(data).is_some_and(|head| head.contains("<gpx") || head.contains("topografix.com/GPX"))
 }
 
 pub fn is_shp_zip(data: &[u8]) -> bool {
@@ -313,6 +314,13 @@ pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
 }
 
 pub fn parse_dbf(data: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), Error> {
+    let (headers, rows) = parse_dbf_records(data)?;
+    Ok((headers, rows.into_iter().flatten().collect()))
+}
+
+type DbfRecords = (Vec<String>, Vec<Option<Vec<String>>>);
+
+fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
     if !is_dbf(data) {
         return Err(Error::new("not a dBase (.dbf) file"));
     }
@@ -340,6 +348,7 @@ pub fn parse_dbf(data: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), Error> 
         let rec = &data[rec_off..rec_off + record_len];
         rec_off += record_len;
         if rec[0] == b'*' {
+            rows.push(None);
             continue;
         }
         let mut row = Vec::with_capacity(fields.len());
@@ -348,11 +357,13 @@ pub fn parse_dbf(data: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), Error> 
             if f_off + *flen > rec.len() {
                 row.push(String::new());
             } else {
-                row.push(decode_dbf_str(&rec[f_off..f_off + *flen]).trim().to_string());
+                row.push(decode_dbf_str(&rec[f_off..f_off + *flen])
+                    .trim_matches(|ch: char| ch == '\0' || ch.is_whitespace())
+                    .to_string());
             }
             f_off += *flen;
         }
-        rows.push(row);
+        rows.push(Some(row));
     }
     Ok((headers, rows))
 }
@@ -589,15 +600,16 @@ pub fn parse_gpx(data: &[u8]) -> Result<GisDataset, Error> {
 
 pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, Error> {
     let mut ds = parse_shp(shp)?;
-    if let Some(dbf_bytes) = dbf {
-        if let Ok((headers, rows)) = parse_dbf(dbf_bytes) {
-            ds.format = "ESRI Shapefile (.shp + .dbf)".into();
-            ds.property_keys = headers.clone();
-            for (feat, row) in ds.features.iter_mut().zip(rows.iter()) {
-                for (k, v) in headers.iter().zip(row.iter()) {
-                    if !v.is_empty() {
-                        feat.properties.insert(k.clone(), v.clone());
-                    }
+    if let Some(dbf_bytes) = dbf
+        && let Ok((headers, rows)) = parse_dbf_records(dbf_bytes)
+    {
+        ds.format = "ESRI Shapefile (.shp + .dbf)".into();
+        ds.property_keys = headers.clone();
+        for (feat, row) in ds.features.iter_mut().zip(rows.into_iter()) {
+            let Some(row) = row else { continue };
+            for (key, value) in headers.iter().zip(row) {
+                if !value.is_empty() {
+                    feat.properties.insert(key.clone(), value);
                 }
             }
         }
@@ -605,28 +617,94 @@ pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, 
     Ok(ds)
 }
 
-pub fn parse_shp_zip(data: &[u8]) -> Result<GisDataset, Error> {
+struct ShapefileLayer {
+    name: String,
+    dataset: GisDataset,
+}
+
+fn shapefile_layers(data: &[u8]) -> Result<Vec<ShapefileLayer>, Error> {
+    const MAX_LAYERS: usize = 128;
+    const MAX_EXPANSION: usize = 256 * 1024 * 1024;
     let archive = crate::zip::Archive::new(data)?;
-    let names = archive.names();
-    let shp_name = names
-        .iter()
-        .find(|n| n.to_ascii_lowercase().ends_with(".shp"))
-        .cloned()
-        .ok_or_else(|| Error::new("ZIP archive does not contain a .shp file"))?;
-    let stem = shp_name
-        .strip_suffix(".shp")
-        .or_else(|| shp_name.strip_suffix(".SHP"))
-        .unwrap_or(&shp_name);
-    let dbf_name = names
-        .iter()
-        .find(|n| n.eq_ignore_ascii_case(&format!("{stem}.dbf")))
-        .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().ends_with(".dbf")))
-        .cloned();
-    let shp_bytes = archive
-        .read(&shp_name)?
-        .ok_or_else(|| Error::new("Missing .shp entry in ZIP"))?;
-    let dbf_bytes = dbf_name.and_then(|n| archive.read(&n).ok().flatten());
-    parse_shp_with_dbf(&shp_bytes, dbf_bytes.as_deref())
+    let mut names = archive.names();
+    names.sort_unstable();
+    let shapes: Vec<_> = names.iter()
+        .filter(|name| name.to_ascii_lowercase().ends_with(".shp")).collect();
+    if shapes.is_empty() {
+        return Err(Error::new("ZIP archive does not contain a .shp file"));
+    }
+    if shapes.len() > MAX_LAYERS {
+        return Err(Error::new("ZIP archive contains too many Shapefile layers"));
+    }
+    let mut remaining = MAX_EXPANSION;
+    let mut read = |name: &str| -> Result<Vec<u8>, Error> {
+        let bytes = archive.read_bounded(name, remaining)?
+            .ok_or_else(|| Error::new(format!("Missing ZIP entry: {name}")))?;
+        remaining -= bytes.len();
+        Ok(bytes)
+    };
+    let mut layers = Vec::with_capacity(shapes.len());
+    for name in shapes {
+        let (stem, _) = name.rsplit_once('.').expect("matched the Shapefile suffix");
+        let expected_dbf = format!("{stem}.dbf");
+        let shp = read(name)?;
+        let dbf = names.iter()
+            .find(|other| other.as_str() == expected_dbf)
+            .or_else(|| {
+                let mut matches = names.iter().filter(|other| other.eq_ignore_ascii_case(&expected_dbf));
+                matches.next().filter(|_| matches.next().is_none())
+            }).map(|name| read(name)).transpose()?;
+        layers.push(ShapefileLayer {
+            name: name.clone(),
+            dataset: parse_shp_with_dbf(&shp, dbf.as_deref())?,
+        });
+    }
+    Ok(layers)
+}
+
+fn merge_shapefile_layers(mut layers: Vec<ShapefileLayer>) -> GisDataset {
+    if layers.len() == 1 {
+        return layers.pop().expect("one layer").dataset;
+    }
+    let mut result = GisDataset { format: "ESRI Shapefile ZIP".into(), ..Default::default() };
+    let mut keys = BTreeSet::new();
+    for layer in layers {
+        keys.extend(layer.dataset.property_keys);
+        result.features.extend(layer.dataset.features);
+    }
+    result.property_keys.extend(keys);
+    result
+}
+
+pub fn parse_shp_zip(data: &[u8]) -> Result<GisDataset, Error> {
+    Ok(merge_shapefile_layers(shapefile_layers(data)?))
+}
+
+fn shapefile_layers_markdown(layers: &[ShapefileLayer]) -> String {
+    if let [layer] = layers {
+        return dataset_to_markdown(&layer.dataset);
+    }
+    let count: usize = layers.iter().map(|layer| layer.dataset.features.len()).sum();
+    let mut markdown = format!("# ESRI Shapefile ZIP\n\n- **Features:** {count}\n");
+    let rows_per_layer = (500 / layers.len()).max(1);
+    for layer in layers {
+        let name = layer.name.replace(['\n', '\r'], " ");
+        let count = layer.dataset.features.len();
+        markdown.push_str(&format!("\n## {name}\n\n- **Features:** {count}\n"));
+        let keys = &layer.dataset.property_keys;
+        if !keys.is_empty() {
+            markdown.push('\n');
+            let rows = attribute_rows(&layer.dataset, rows_per_layer);
+            markdown.push_str(&render_table_markdown("Attributes", keys, &rows));
+        }
+    }
+    markdown
+}
+
+pub(crate) fn preview_shp_zip(data: &[u8]) -> Result<(String, Option<String>), Error> {
+    let layers = shapefile_layers(data)?;
+    let markdown = shapefile_layers_markdown(&layers);
+    Ok((markdown, dataset_to_svg(&merge_shapefile_layers(layers)).ok()))
 }
 
 fn feature_label(f: &GisFeature) -> Option<&str> {
@@ -776,23 +854,26 @@ pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
     Ok(svg)
 }
 
-pub fn to_svg(data: &[u8]) -> Result<String, Error> {
-    let ds = if is_shp(data) {
-        parse_shp(data)?
+fn parse_vector_data(data: &[u8]) -> Result<GisDataset, Error> {
+    if is_shp(data) {
+        parse_shp(data)
     } else if is_shp_zip(data) {
-        parse_shp_zip(data)?
+        parse_shp_zip(data)
     } else if is_geojson(data) {
-        parse_geojson(data)?
+        parse_geojson(data)
     } else if is_kml(data) {
-        parse_kml(data)?
+        parse_kml(data)
     } else if is_kmz(data) {
-        parse_kmz(data)?
+        parse_kmz(data)
     } else if is_gpx(data) {
-        parse_gpx(data)?
+        parse_gpx(data)
     } else {
-        return Err(Error::new("SVG export requires GeoJSON, Shapefile, KML, KMZ, or GPX"));
-    };
-    dataset_to_svg(&ds)
+        Err(Error::new("unsupported GIS vector format"))
+    }
+}
+
+pub fn to_svg(data: &[u8]) -> Result<String, Error> {
+    dataset_to_svg(&parse_vector_data(data)?)
 }
 
 pub fn to_svg_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
@@ -800,20 +881,18 @@ pub fn to_svg_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
     dataset_to_svg(&ds)
 }
 
+fn attribute_rows(ds: &GisDataset, limit: usize) -> Vec<Vec<String>> {
+    ds.features.iter().take(limit).map(|feature| {
+        ds.property_keys.iter().map(|key| {
+            feature.properties.get(key).cloned().unwrap_or_default()
+        }).collect()
+    }).collect()
+}
+
 pub fn dataset_to_markdown(ds: &GisDataset) -> String {
     let mut md = format!("# {}\n\n- **Features:** {}\n", ds.format, ds.features.len());
     if !ds.property_keys.is_empty() {
-        let rows: Vec<Vec<String>> = ds
-            .features
-            .iter()
-            .take(500)
-            .map(|f| {
-                ds.property_keys
-                    .iter()
-                    .map(|k| f.properties.get(k).cloned().unwrap_or_default())
-                    .collect()
-            })
-            .collect();
+        let rows = attribute_rows(ds, 500);
         md.push('\n');
         md.push_str(&render_table_markdown("Attributes", &ds.property_keys, &rows));
     }
@@ -821,26 +900,14 @@ pub fn dataset_to_markdown(ds: &GisDataset) -> String {
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    if is_shp_zip(data) {
+        return Ok(shapefile_layers_markdown(&shapefile_layers(data)?));
+    }
     if is_dbf(data) {
         let (headers, rows) = parse_dbf(data)?;
         return Ok(render_table_markdown("dBase (.dbf) Attribute Table", &headers, &rows));
     }
-    let ds = if is_shp(data) {
-        parse_shp(data)?
-    } else if is_shp_zip(data) {
-        parse_shp_zip(data)?
-    } else if is_geojson(data) {
-        parse_geojson(data)?
-    } else if is_kml(data) {
-        parse_kml(data)?
-    } else if is_kmz(data) {
-        parse_kmz(data)?
-    } else if is_gpx(data) {
-        parse_gpx(data)?
-    } else {
-        return Err(Error::new("unsupported GIS format"));
-    };
-    Ok(dataset_to_markdown(&ds))
+    Ok(dataset_to_markdown(&parse_vector_data(data)?))
 }
 
 pub fn to_markdown_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
@@ -919,7 +986,7 @@ mod tests {
         dbf[32 + 16] = 10;
         dbf[64] = 0x0D;
         dbf[65] = b' ';
-        dbf[66..76].copy_from_slice(b"Tokyo     ");
+        dbf[66..76].copy_from_slice(b"Tokyo\0 \0  ");
         assert!(is_dbf(&dbf));
         let (headers, rows) = parse_dbf(&dbf).unwrap();
         assert_eq!(headers, vec!["NAME"]);
@@ -962,6 +1029,28 @@ mod tests {
     }
 
     #[test]
+    fn reads_stored_kmz_as_an_archive() {
+        use ibis_ooxml::zip::{EntryMeta, Writer, crc32};
+
+        let kml = br#"<kml xmlns="http://www.opengis.net/kml/2.2"><Placemark><name>Station</name><Point><coordinates>139,35</coordinates></Point></Placemark></kml>"#;
+        let mut writer = Writer::new();
+        writer.add_raw("doc.kml", EntryMeta::new(), 0, crc32(kml), kml.len(), kml).unwrap();
+        let kmz = writer.finish().unwrap();
+        assert!(is_kmz(&kmz));
+        assert!(!is_kml(&kmz));
+        assert!(to_svg(&kmz).unwrap().contains("<circle"));
+        assert!(to_markdown(&kmz).unwrap().contains("Station"));
+    }
+
+    #[test]
+    fn sniffs_geojson_collections_and_a_utf8_character_split_at_the_old_boundary() {
+        let prefix = r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[139,35]}],"name":""#;
+        let source = format!("{prefix}{}日\"}}", " ".repeat(4095 - prefix.len()));
+        assert!(is_geojson(source.as_bytes()));
+        assert!(to_svg(source.as_bytes()).unwrap().contains("<circle"));
+    }
+
+    #[test]
     fn joins_shp_with_dbf_and_labels_svg() {
         let mut shp = vec![0u8; 100 + 28];
         shp[0..4].copy_from_slice(&9994u32.to_be_bytes());
@@ -983,7 +1072,7 @@ mod tests {
         dbf[32 + 16] = 10;
         dbf[64] = 0x0D;
         dbf[65] = b' ';
-        dbf[66..76].copy_from_slice(b"Tokyo     ");
+        dbf[66..76].copy_from_slice(b"Tokyo\0 \0  ");
 
         let svg = to_svg_with_dbf(&shp, &dbf).expect("to_svg_with_dbf");
         assert!(svg.contains("<circle"));
@@ -993,5 +1082,48 @@ mod tests {
         let md = to_markdown_with_dbf(&shp, &dbf).expect("to_markdown_with_dbf");
         assert!(md.contains("ESRI Shapefile (.shp + .dbf)"));
         assert!(md.contains("Tokyo"));
+
+        // Deleted attributes keep their record positions in the join.
+        let first_record = shp[100..].to_vec();
+        shp.extend_from_slice(&first_record);
+        shp[128..132].copy_from_slice(&2u32.to_be_bytes());
+        let mut deleted_record = dbf[65..].to_vec();
+        deleted_record[0] = b'*';
+        dbf.splice(65..65, deleted_record);
+        dbf[4..8].copy_from_slice(&2u32.to_le_bytes());
+        let ds = parse_shp_with_dbf(&shp, Some(&dbf)).unwrap();
+        assert!(ds.features[0].properties.is_empty());
+        assert_eq!(ds.features[1].properties["NAME"], "Tokyo");
+        assert_eq!(parse_dbf(&dbf).unwrap().1.len(), 1);
+
+        let mut zip = ibis_ooxml::zip::Writer::new();
+        let meta = ibis_ooxml::zip::EntryMeta::new();
+        zip.add("data/test.ShP", meta, &shp).unwrap();
+        zip.add("data/Test.DBF", meta, &dbf).unwrap();
+        zip.add("other.dbf", meta, b"unrelated").unwrap();
+        let zip = zip.finish().unwrap();
+        let ds = parse_shp_zip(&zip).unwrap();
+        assert!(ds.features[0].properties.is_empty());
+        assert_eq!(ds.features[1].properties["NAME"], "Tokyo");
+        let mut multi = ibis_ooxml::zip::Writer::new();
+        multi.add("a/point.shp", meta, &shp).unwrap();
+        multi.add("a/point.dbf", meta, &dbf).unwrap();
+        multi.add("b/point.shp", meta, &shp).unwrap();
+        multi.add("c/point.shp", meta, &shp).unwrap();
+        dbf[77..87].copy_from_slice(b"Osaka     ");
+        multi.add("c/point.dbf", meta, &dbf).unwrap();
+        let multi = multi.finish().unwrap();
+        let layers = shapefile_layers(&multi).unwrap();
+        assert_eq!(layers.len(), 3);
+        assert!(layers[1].dataset.features.iter().all(|f| f.properties.is_empty()));
+        assert_eq!(layers[0].dataset.features[1].properties["NAME"], "Tokyo");
+        assert_eq!(layers[2].dataset.features[1].properties["NAME"], "Osaka");
+        let md = to_markdown(&multi).unwrap();
+        for name in ["a/point.shp", "b/point.shp", "c/point.shp", "Tokyo", "Osaka"] {
+            assert!(md.contains(name));
+        }
+        assert!(!md.contains('\0'));
+        assert_eq!(to_svg(&multi).unwrap().matches("<circle ").count(), 6);
+
     }
 }

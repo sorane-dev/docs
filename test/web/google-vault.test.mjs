@@ -342,4 +342,269 @@ test('Google Vault requests access_type=offline and auto-refreshes expired acces
   assert.ok(extractCookiesFromSetCookie(filesRes.headers).includes('sorane_google_session='));
 });
 
+test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages and enforce scope', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'assist-client.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'assist-secret',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+
+  // Unauthenticated request returns google_login_required
+  const unauthModels = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/models'),
+    env,
+  );
+  assert.equal(unauthModels.status, 401);
+  assert.equal((await unauthModels.json()).error, 'google_login_required');
+
+  const rsaPair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-kid-3';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+  const signJwt = async (claims) => {
+    const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-kid-3' })));
+    const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${base64UrlEncode(sig)}`;
+  };
+
+  const loginAndGetCookie = async (includeGemini) => {
+    const loginRes = await dispatchGoogleVault(
+      new Request(`https://ibis.sorane.dev/api/google/auth/login${includeGemini ? '?include_gemini=1' : ''}`),
+      env,
+    );
+    const loc = new URL(loginRes.headers.get('location'));
+    const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const idToken = await signJwt({
+      iss: 'https://accounts.google.com',
+      aud: env.GOOGLE_OAUTH_CLIENT_ID,
+      sub: 'sub-assist',
+      email: 'assist@city.example.lg.jp',
+      email_verified: true,
+      nonce: loc.searchParams.get('nonce'),
+      iat: nowSec,
+      exp: nowSec + 3600,
+    });
+    const cbRes = await dispatchGoogleVault(
+      new Request(`https://ibis.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
+        headers: { cookie: stateCookie },
+      }),
+      env,
+      {
+        oidcJwks: jwks,
+        fetchImpl: async () => new Response(JSON.stringify({
+          access_token: 'g-assist-tok',
+          id_token: idToken,
+          scope: includeGemini
+            ? 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/generative-language.retriever'
+            : 'openid email profile https://www.googleapis.com/auth/drive.file',
+        }), { status: 200 }),
+      },
+    );
+    return extractCookiesFromSetCookie(cbRes.headers);
+  };
+
+  // Logged in WITHOUT Gemini scope -> 403 gemini_scope_required
+  const noGeminiCookie = await loginAndGetCookie(false);
+  const noScopeSess = await (await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/auth/session', { headers: { cookie: noGeminiCookie } }),
+    env,
+  )).json();
+  assert.equal(noScopeSess.include_gemini, false);
+  const noScopeModels = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: noGeminiCookie } }),
+    env,
+  );
+  assert.equal(noScopeModels.status, 403);
+  assert.equal((await noScopeModels.json()).error, 'gemini_scope_required');
+
+  // Logged in WITH Gemini scope -> models + SSE stream work
+  const geminiCookie = await loginAndGetCookie(true);
+  const mockFetch = async (url, init) => {
+    if (url === 'https://generativelanguage.googleapis.com/v1beta/models') {
+      assert.equal(init?.headers?.authorization, 'Bearer g-assist-tok');
+      return new Response(JSON.stringify({
+        models: [
+          { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/embedding-001', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
+        ],
+      }), { status: 200 });
+    }
+    if (url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse') {
+      const sent = JSON.parse(init.body);
+      assert.deepEqual(sent.contents, [
+        { role: 'user', parts: [{ text: 'こんにちは' }] },
+        { role: 'model', parts: [{ text: 'はい' }] },
+        { role: 'user', parts: [{ text: '要約して' }] },
+      ]);
+      const sseBody = [
+        'data: {"candidates":[{"content":{"parts":[{"text":"了解"}]}}]}\n\n',
+        'data: {"candidates":[{"content":{"parts":[{"text":"しました。"}]}}]}\n\n',
+      ].join('');
+      return new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const modelsRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(modelsRes.status, 200);
+  const modelsJson = await modelsRes.json();
+  assert.equal(modelsJson.default_model, 'gemini-2.5-flash');
+  assert.equal(modelsJson.models.length, 1);
+  assert.equal(modelsJson.models[0].key, 'gemini-2.5-flash');
+
+  const streamRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/stream', {
+      method: 'POST',
+      headers: { cookie: geminiCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-2.5-flash',
+        messages: [
+          { role: 'user', content: 'こんにちは' },
+          { role: 'assistant', content: 'はい' },
+          { role: 'user', content: '要約して' },
+        ],
+      }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(streamRes.status, 200);
+  const streamText = await streamRes.text();
+  assert.ok(streamText.includes('"content":"了解"'));
+  assert.ok(streamText.includes('"content":"しました。"'));
+  assert.ok(streamText.includes('data: [DONE]'));
+
+  // Client wrapper streamGeminiChat + getGeminiModels
+  const client = createGoogleVaultClient(async (input, init) => {
+    const req = new Request(`https://ibis.sorane.dev${input}`, {
+      method: init?.method ?? 'GET',
+      headers: { ...(init?.headers ?? {}), cookie: geminiCookie },
+      body: init?.body,
+    });
+    return dispatchGoogleVault(req, env, { fetchImpl: mockFetch });
+  });
+  const catalogText = await client.getGeminiModels();
+  assert.equal(JSON.parse(catalogText).default_model, 'gemini-2.5-flash');
+  const lines = [];
+  await client.streamGeminiChat(
+    JSON.stringify({ model: 'gemini-2.5-flash', messages: [{ role: 'user', content: 'こんにちは' }, { role: 'assistant', content: 'はい' }, { role: 'user', content: '要約して' }] }),
+    (line) => lines.push(line),
+  );
+  assert.ok(lines.some((l) => l.includes('"content":"了解"')));
+  assert.ok(lines.includes('data: [DONE]'));
+});
+
+test('Google Vault Gemini SSE stream translates tools, functionCall, and functionResponse', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'tool-client.apps.googleusercontent.com',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'tool-secret',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+  const rsaPair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-kid-tool';
+  rsaPubJwk.alg = 'RS256';
+  const jwks = { keys: [rsaPubJwk] };
+  const signJwt = async (claims) => {
+    const h = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-kid-tool' })));
+    const p = base64UrlEncode(new TextEncoder().encode(JSON.stringify(claims)));
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${base64UrlEncode(sig)}`;
+  };
+  const loginRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/auth/login?include_gemini=1'),
+    env,
+  );
+  const loc = new URL(loginRes.headers.get('location'));
+  const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const idToken = await signJwt({
+    iss: 'https://accounts.google.com',
+    aud: env.GOOGLE_OAUTH_CLIENT_ID,
+    sub: 'sub-tool',
+    email: 'tool@city.example.lg.jp',
+    email_verified: true,
+    nonce: loc.searchParams.get('nonce'),
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+  const cbRes = await dispatchGoogleVault(
+    new Request(`https://docs.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
+      headers: { cookie: stateCookie },
+    }),
+    env,
+    {
+      oidcJwks: jwks,
+      fetchImpl: async () => new Response(JSON.stringify({
+        access_token: 'g-tool-tok',
+        id_token: idToken,
+        scope: 'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/generative-language.retriever',
+      }), { status: 200 }),
+    },
+  );
+  const cookie = extractCookiesFromSetCookie(cbRes.headers);
+
+  let seenBody = null;
+  const mockFetch = async (_url, init) => {
+    seenBody = JSON.parse(init.body);
+    return new Response(
+      'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"open_document","args":{"name":"urban-comfort-analysis.xlsx"}}}]}}]}\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+
+  const res = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/stream', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'gemini-2.5-flash',
+        tools: [{
+          type: 'function',
+          function: {
+            name: 'open_document',
+            description: 'Open document',
+            parameters: { type: 'object', additionalProperties: false, properties: { name: { type: 'string' } } },
+          },
+        }],
+        messages: [
+          { role: 'user', content: '一覧を見せて' },
+          { role: 'assistant', content: null, tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'list_vault_and_samples', arguments: '{}' } }] },
+          { role: 'tool', tool_call_id: 'call_0', content: '{"samples":["urban-comfort-analysis.xlsx"]}' },
+          { role: 'user', content: 'それを開いて' },
+        ],
+      }),
+    }),
+    env,
+    { fetchImpl: mockFetch },
+  );
+  assert.equal(res.status, 200);
+  const sse = await res.text();
+  assert.ok(sse.includes('"tool_calls"'));
+  assert.ok(sse.includes('"name":"open_document"'));
+  assert.ok(sse.includes('urban-comfort-analysis.xlsx'));
+  assert.equal(seenBody.tools[0].functionDeclarations[0].name, 'open_document');
+  assert.equal(seenBody.tools[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+  assert.equal(seenBody.contents[1].role, 'model');
+  assert.equal(seenBody.contents[1].parts[0].functionCall.name, 'list_vault_and_samples');
+  assert.equal(seenBody.contents[2].role, 'user');
+  assert.equal(seenBody.contents[2].parts[0].functionResponse.name, 'list_vault_and_samples');
+});
+
+
 
