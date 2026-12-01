@@ -3290,6 +3290,10 @@ xlsx.reconcile-datasets.title	External Reconcile Datasets…
 xlsx.reconcile-datasets.explanation	Register external ABR town or Japan Post utf_ken_all datasets (CSV, Parquet, or SQLite) for SORANE.FIELDMATCH. Files are loaded lazily on first lookup.
 xlsx.reconcile-datasets.abr-title	Address Base Registry (ABR town)
 xlsx.reconcile-datasets.postal-title	Japan Post Postal Codes (utf_ken_all)
+xlsx.reconcile-datasets.corporate-title	NTA Corporate Numbers (corporate_number)
+xlsx.reconcile-datasets.name-title	Name Dictionary (name_dictionary)
+xlsx.reconcile-datasets.variant-title	Character Variant Clusters (variant_cluster)
+xlsx.reconcile-datasets.phone-title	Area Codes to Municipalities (phone_municipality)
 xlsx.reconcile-datasets.not-registered	Not registered
 xlsx.reconcile-datasets.registered-lazy	Registered (lazy load on first lookup)
 xlsx.reconcile-datasets.loaded	Loaded

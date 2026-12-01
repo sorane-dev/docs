@@ -813,6 +813,7 @@ pub(crate) fn menus(editor: &SlideEditor, menus: &mut Menus) {
     // 互換性チェック（PPTX-FILE-007）
     menus.connect("review.compatibility-check", |this, window, cx| this.open_pptx_compatibility_panel(window, cx));
     menus.connect("review.pii-check", |this, _, cx| this.pii_check(cx));
+    #[cfg(not(target_family = "wasm"))]
     menus.connect("insert.medical-image", |this, window, cx| this.insert_medical_image(window, cx));
     // 最終版としてマーク & 読み取り専用を推奨（ファイルメニュー）.
     menus.connect("pptx.mark-as-final", |this, _, cx| this.toggle_pptx_mark_as_final(cx));
@@ -867,6 +868,7 @@ pub(crate) fn menus(editor: &SlideEditor, menus: &mut Menus) {
         );
     }
     menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
+    #[cfg(not(target_family = "wasm"))]
     menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(MenuId::Tools).push(
         MenuItem::tr("review.accessibility-check")
