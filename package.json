@@ -18,6 +18,7 @@
     "test:pwa-offline": "node scripts/test-pwa-offline.mjs"
   },
   "devDependencies": {
+    "@noble/post-quantum": "0.7.1",
     "playwright-core": "1.64.1",
     "typescript": "7.0.2",
     "wrangler": "4.153.0"

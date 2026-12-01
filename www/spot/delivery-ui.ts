@@ -20,6 +20,9 @@ import {
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
   type DeliveryDocumentPayload,
+  type DeliveryEncryptionAlg,
+  type DeliveryPrivateJwk,
+  type DeliveryPublicJwk,
   type EndpointManifest,
   type P256Jwk,
   type RelayEndpoint,
@@ -43,8 +46,9 @@ interface DeliveryIdentityState {
   rootPublicJwk: P256Jwk;
   rootPrivateJwk: P256Jwk;
   encId: string;
-  encPublicJwk: P256Jwk;
-  encPrivateJwk: P256Jwk;
+  encAlg: DeliveryEncryptionAlg;
+  encPublicJwk: DeliveryPublicJwk;
+  encPrivateJwk: DeliveryPrivateJwk;
   seq: number;
   manifest: EndpointManifest | null;
 }
@@ -127,7 +131,7 @@ export function initDeliveryPanel(): void {
       rootPrivateJwk: root.privateJwk,
       rootPublicJwk: root.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+      encryptionKeys: [{ id: enc.id, alg: enc.alg, publicKeyJwk: enc.publicJwk }],
       relays,
     });
     identity = {
@@ -135,6 +139,7 @@ export function initDeliveryPanel(): void {
       rootPublicJwk: root.publicJwk,
       rootPrivateJwk: root.privateJwk,
       encId: enc.id,
+      encAlg: enc.alg,
       encPublicJwk: enc.publicJwk,
       encPrivateJwk: enc.privateJwk,
       seq: 1,
@@ -142,7 +147,7 @@ export function initDeliveryPanel(): void {
     };
     saveIdentity(identity);
     renderIdentity();
-    idStatus.textContent = 'did:jwk と署名付き Endpoint Manifest を生成しました。';
+    idStatus.textContent = `did:jwk と署名付き Endpoint Manifest（${enc.alg}）を生成しました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-publish-manifest').addEventListener('click', async () => {
@@ -156,7 +161,7 @@ export function initDeliveryPanel(): void {
       rootPrivateJwk: identity.rootPrivateJwk,
       rootPublicJwk: identity.rootPublicJwk,
       seq: nextSeq,
-      encryptionKeys: [{ id: identity.encId, publicKeyJwk: identity.encPublicJwk }],
+      encryptionKeys: [{ id: identity.encId, alg: identity.encAlg, publicKeyJwk: identity.encPublicJwk }],
       relays,
     });
     identity.seq = nextSeq;
