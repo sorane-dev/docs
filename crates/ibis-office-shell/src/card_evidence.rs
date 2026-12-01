@@ -37,6 +37,7 @@ pub enum CardInput<'a> {
         pin: &'a str,
         number_purpose: Option<&'a str>,
         read_surface: bool,
+        surface_code_b: Option<&'a str>,
     },
     DriverLicense {
         pin1: &'a str,
@@ -239,16 +240,18 @@ fn read_record(
             pin,
             number_purpose,
             read_surface,
+            surface_code_b,
         } => {
             let purpose = number_purpose.map(str::trim);
-            if purpose == Some("") || (read_surface && purpose.is_none()) {
-                return Err("Number access requires an explicit statutory purpose".into());
+            if purpose == Some("") {
+                return Err("Retaining My Number requires an explicit statutory purpose".into());
             }
             let claims = crate::jpki_card::read_mynumber_attributes(
                 transport,
                 pin,
                 purpose.is_some(),
                 read_surface,
+                surface_code_b,
             )?;
             (
                 DocumentKind::MyNumber,
@@ -666,13 +669,36 @@ mod tests {
     struct MyNumberFixture {
         pin_verified: bool,
         number_reads: usize,
+        surface_pin_reference: u8,
+        surface_verified: bool,
     }
 
     impl CardTransport for MyNumberFixture {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
             let mut result = match apdu {
                 [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_CARD_AP => vec![],
+                [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_SURFACE_AP => vec![],
                 [0, 0xa4, 2, 0x0c, 2, 0, 0x11] => vec![],
+                [0, 0xa4, 2, 0x0c, 2, 0, reference @ (0x12 | 0x13)] => {
+                    self.surface_pin_reference = *reference;
+                    vec![]
+                }
+                [0, 0x20, 0, 0x80, 14, code @ ..]
+                    if self.surface_pin_reference == 0x12 && code == b"90010120350001" =>
+                {
+                    self.surface_verified = true;
+                    vec![]
+                }
+                [0, 0x20, 0, 0x80, 12, code @ ..]
+                    if self.surface_pin_reference == 0x13 && code == NUMBER.as_bytes() =>
+                {
+                    self.surface_verified = true;
+                    vec![]
+                }
+                [0, 0xa4, 2, 0x0c, 2, 0, 2] if self.surface_verified => vec![],
+                [0, 0xb0, 0, 0, 16] if self.surface_verified => {
+                    vec![0xff, 0x20, 11, 0xdf, 0x27, 4, 0xff, 0xd8, 0xff, 0xd9, 0xdf, 0x2a, 1, b'Z']
+                }
                 [0, 0x20, 0, 0x80, 4, b'1', b'2', b'3', b'4'] => {
                     self.pin_verified = true;
                     vec![]
@@ -711,6 +737,30 @@ mod tests {
     }
 
     #[test]
+    fn card_portrait_preserves_only_the_selected_number_claim() {
+        for retain in [false, true] {
+            let mut card = MyNumberFixture::default();
+            let claims = crate::jpki_card::read_mynumber_attributes(
+                &mut card,
+                "1234",
+                retain,
+                true,
+                (!retain).then_some("90010120350001"),
+            )
+            .unwrap();
+            assert_eq!(card.number_reads, usize::from(retain));
+            assert_eq!(card.surface_pin_reference, if retain { 0x13 } else { 0x12 });
+            assert_eq!(claims.my_number.as_deref(), retain.then_some(NUMBER));
+            assert_eq!(claims.face_photo_media_type.as_deref(), Some("image/jpeg"));
+            assert!(claims.surface_additional_code.is_none());
+        }
+        let mut card = MyNumberFixture::default();
+        assert!(crate::jpki_card::read_mynumber_attributes(&mut card, "1234", false, true, None).is_err());
+        assert!(!card.pin_verified);
+        assert_eq!(card.number_reads, 0);
+    }
+
+    #[test]
     fn passkey_evidence_wraps_the_card_record_and_authenticates_the_envelope() {
         let key = Es256KeyPair::from_secret_bytes([7; 32]).unwrap();
         let issuer = Issuer::new(
@@ -726,6 +776,7 @@ mod tests {
                 pin: "1234",
                 number_purpose: Some(PURPOSE),
                 read_surface: false,
+                surface_code_b: None,
             },
             &issuer,
         )
@@ -817,6 +868,7 @@ mod tests {
                 pin: "1234",
                 number_purpose: None,
                 read_surface: false,
+                surface_code_b: None,
             },
             &issuer,
             PASSPHRASE,
@@ -835,6 +887,7 @@ mod tests {
                 pin: "1234",
                 number_purpose: Some(PURPOSE),
                 read_surface: false,
+                surface_code_b: None,
             },
             &issuer,
             PASSPHRASE,

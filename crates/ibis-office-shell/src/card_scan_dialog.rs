@@ -35,6 +35,7 @@ pub(crate) struct CardScanDialog {
     card: Card,
     secrets: [Entity<InputState>; 3],
     purpose: Entity<InputState>,
+    retain_number: bool,
     photo: bool,
     issuer_directory: Option<PathBuf>,
     issuer_name: Entity<InputState>,
@@ -56,7 +57,8 @@ impl ScanValues {
             Card::MyNumber => {
                 crate::jpki_card::validate_pin4(first)?;
                 if self.photo && self.purpose.is_none() {
-                    return Err(text("card-scan.photo-needs-purpose").to_string());
+                    crate::jpki_card::validate_surface_code_b(second)
+                        .map_err(|_| text("card-scan.invalid-surface-code").to_string())?;
                 }
             }
             Card::Licence => {
@@ -88,6 +90,7 @@ impl ScanValues {
                 pin: first,
                 number_purpose: self.purpose.as_deref(),
                 read_surface: self.photo,
+                surface_code_b: (self.photo && self.purpose.is_none()).then(|| second.as_str()),
             },
             Card::Licence => CardInput::DriverLicense {
                 pin1: first,
@@ -115,6 +118,7 @@ impl SlideEditor {
             card: Card::MyNumber,
             secrets: std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true))),
             purpose: cx.new(|cx| InputState::new(window, cx)),
+            retain_number: false,
             photo: false,
             issuer_directory: None,
             issuer_name: cx.new(|cx| InputState::new(window, cx).default_value("scan.json")),
@@ -201,8 +205,22 @@ impl SlideEditor {
         }
         if card == Card::MyNumber {
             body = body
-                .child(div().text_sm().child(text("card-scan.number-purpose")))
-                .child(crate::chrome::transient_text_field(&state.purpose).full_width())
+                .child(
+                    crate::chrome::action_button("card-scan-retain-number")
+                        .selected(state.retain_number)
+                        .label(text("card-scan.retain-number"))
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            if let Some(state) = editor.card_scan.as_mut() {
+                                state.retain_number = !state.retain_number;
+                                cx.notify();
+                            }
+                        })),
+                )
+                .children(state.retain_number.then(|| {
+                    crate::chrome::panel_form()
+                        .child(div().text_sm().child(text("card-scan.number-purpose")))
+                        .child(crate::chrome::transient_text_field(&state.purpose).full_width())
+                }))
                 .child(
                     crate::chrome::action_button("card-scan-photo")
                         .selected(state.photo)
@@ -213,7 +231,15 @@ impl SlideEditor {
                                 cx.notify();
                             }
                         })),
-                );
+                )
+                .children((state.photo && !state.retain_number).then(|| {
+                    crate::chrome::panel_form()
+                        .child(div().text_sm().child(text("card-scan.surface-code")))
+                        .child(crate::chrome::transient_text_field(&state.secrets[1]).full_width())
+                        .child(crate::chrome::panel_note(text(
+                            "card-scan.surface-code-help",
+                        )))
+                }));
         }
         body = body.child(
             gpui_kit::component::h_flex()
@@ -291,14 +317,24 @@ impl SlideEditor {
         {
             output_name.add_extension("sorid");
         }
-        let purpose = state.purpose.read(cx).value().trim().to_owned();
+        let purpose = if state.card == Card::MyNumber && state.retain_number {
+            let purpose = state.purpose.read(cx).value().trim().to_owned();
+            if purpose.is_empty() {
+                state.error = Some(text("card-scan.number-purpose-required").to_string());
+                cx.notify();
+                return;
+            }
+            Some(purpose)
+        } else {
+            None
+        };
         let input = ScanValues {
             card: state.card,
             values: state
                 .secrets
                 .each_ref()
                 .map(|input| Zeroizing::new(input.read(cx).value().to_string())),
-            purpose: (!purpose.is_empty()).then_some(purpose),
+            purpose,
             photo: state.photo,
         };
         if let Err(error) = input.validate() {

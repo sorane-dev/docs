@@ -2148,9 +2148,7 @@ card-scan.licence-pin2	PIN 2 (optional, for domicile and portrait)
 card-scan.passport-number	Passport number from the MRZ
 card-scan.passport-birth	Date of birth from the MRZ (YYMMDD)
 card-scan.passport-expiry	Expiration from the MRZ (YYMMDD)
-card-scan.number-purpose	Statutory purpose for retaining My Number (optional)
 card-scan.include-photo	Read the card portrait as well
-card-scan.photo-needs-purpose	Specify the statutory purpose for handling My Number to read the card portrait.
 card-scan.invalid-mrz	Enter the MRZ passport number and six-digit dates.
 card-scan.select-issuer	Choose issuer folder…
 card-scan.issuer-required	Select the folder containing the issuer configuration, key and certificates.
@@ -2174,3 +2172,9 @@ card-presentation.endpoint	Response URL
 card-presentation.claims	Claims
 card-presentation.metadata	Card read time and verification status are also included.
 card-presentation.number	This presentation includes My Number for the following statutory purpose.
+card-scan.number-purpose	Statutory purpose for retaining My Number
+card-scan.retain-number	Save My Number in the evidence
+card-scan.number-purpose-required	Enter the statutory purpose for saving My Number.
+card-scan.surface-code	Verification code B (14 digits)
+card-scan.surface-code-help	Enter the six-digit birth date, four-digit expiration year, and four-digit security code from the card front.
+card-scan.invalid-surface-code	Enter all 14 digits of verification code B.

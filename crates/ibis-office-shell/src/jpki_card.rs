@@ -367,16 +367,28 @@ pub fn parse_basic_4_info_ef(raw: &[u8]) -> Result<Basic4Info, String> {
     })
 }
 
-/// Parses Surface-AP `EF 0002` (`FF20` container) into `MyNumberCardClaims` fields.
-pub fn populate_surface_claims(claims: &mut MyNumberCardClaims, ef0002: &[u8]) {
+fn surface_entries(ef0002: &[u8]) -> Vec<BerTlv<'_>> {
     let outer = parse_ber_tlvs(ef0002);
-    let entries = outer
+    outer
         .iter()
         .find(|t| t.tag == 0xFF20)
         .map(|t| parse_ber_tlvs(t.value))
-        .unwrap_or(outer);
+        .unwrap_or(outer)
+}
 
-    for t in entries {
+fn populate_surface_photo(claims: &mut MyNumberCardClaims, photo: &[u8]) {
+    let media_type = if photo.starts_with(&[0xFF, 0xD8]) {
+        "image/jpeg"
+    } else {
+        "image/jp2"
+    };
+    claims.face_photo_b64u = Some(base64url_encode(photo));
+    claims.face_photo_media_type = Some(media_type.to_string());
+}
+
+/// Parses Surface-AP `EF 0002` (`FF20` container) into `MyNumberCardClaims` fields.
+pub fn populate_surface_claims(claims: &mut MyNumberCardClaims, ef0002: &[u8]) {
+    for t in surface_entries(ef0002) {
         match t.tag {
             0xDF22 if claims.birth_date.is_none() => {
                 claims.birth_date = Some(String::from_utf8_lossy(t.value).trim().to_string());
@@ -398,15 +410,7 @@ pub fn populate_surface_claims(claims: &mut MyNumberCardClaims, ef0002: &[u8]) {
             0xDF26 => {
                 claims.address_image_b64u = Some(base64url_encode(t.value));
             }
-            0xDF27 => {
-                let media_type = if t.value.starts_with(&[0xFF, 0xD8]) {
-                    "image/jpeg"
-                } else {
-                    "image/jp2"
-                };
-                claims.face_photo_b64u = Some(base64url_encode(t.value));
-                claims.face_photo_media_type = Some(media_type.to_string());
-            }
+            0xDF27 => populate_surface_photo(claims, t.value),
             0xDF28 => {
                 claims.surface_signature_b64u = Some(base64url_encode(t.value));
             }
@@ -480,15 +484,17 @@ fn read_card_ap_ef(transport: &mut dyn CardTransport, id: u8) -> Result<Vec<u8>,
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn read_mynumber_attributes(
     transport: &mut dyn CardTransport,
     pin: &str,
     retain_number: bool,
     read_surface: bool,
+    surface_code_b: Option<&str>,
 ) -> Result<MyNumberCardClaims, String> {
     validate_pin4(pin)?;
     if read_surface && !retain_number {
-        return Err("The number is needed to access the face image".into());
+        validate_surface_code_b(surface_code_b.unwrap_or_default())?;
     }
     select_df(transport, &AID_CARD_AP)?;
     select_ef(transport, [0, 0x11])?;
@@ -501,21 +507,38 @@ pub fn read_mynumber_attributes(
         gender: (!info.gender.is_empty()).then_some(info.gender),
         ..Default::default()
     };
-    if retain_number {
-        let number = parse_my_number_ef(&read_card_ap_ef(transport, 1)?)?;
-        if read_surface {
-            select_df(transport, &AID_SURFACE_AP)?;
-            select_ef(transport, [0, 0x13])?;
-            verify_pin(transport, number.as_bytes())?;
-            let raw = read_tlv_ef(transport, [0, 2], 16384)?;
-            populate_surface_claims(&mut claims, &raw);
-            if claims.face_photo_b64u.is_none() {
-                return Err("The card surface data did not contain a face image".into());
-            }
-        }
-        claims.my_number = Some(number);
+    let mut number = if retain_number {
+        let raw = zeroize::Zeroizing::new(read_card_ap_ef(transport, 1)?);
+        Some(zeroize::Zeroizing::new(parse_my_number_ef(&raw)?))
+    } else {
+        None
+    };
+    if read_surface {
+        select_df(transport, &AID_SURFACE_AP)?;
+        // Surface-AP code B opens the front of the card without reading My Number.
+        let (reference, password) = match number.as_ref() {
+            Some(number) => (0x13, number.as_bytes()),
+            None => (0x12, surface_code_b.unwrap_or_default().as_bytes()),
+        };
+        select_ef(transport, [0, reference])?;
+        verify_pin(transport, password)?;
+        let raw = zeroize::Zeroizing::new(read_tlv_ef(transport, [0, 2], 16384)?);
+        let photo = surface_entries(&raw)
+            .into_iter()
+            .find(|field| field.tag == 0xDF27 && !field.value.is_empty())
+            .ok_or("The card surface data did not contain a face image")?;
+        populate_surface_photo(&mut claims, photo.value);
     }
+    claims.my_number = number.as_mut().map(|number| std::mem::take(&mut **number));
     Ok(claims)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn validate_surface_code_b(code: &str) -> Result<(), String> {
+    if code.len() != 14 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("Enter all 14 digits of My Number Card verification code B".into());
+    }
+    Ok(())
 }
 
 /// Reads all available My Number Card data (JPKI certs, Card-AP 4-info & My Number,

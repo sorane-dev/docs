@@ -204,12 +204,16 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
                 }
             }
             let pin = secret("My Number Card input-assistance PIN: ")?;
+            let surface_code_b = (config.read_surface && config.number_purpose.is_none())
+                .then(|| secret("Card front verification code B (14 digits): "))
+                .transpose()?;
             card_evidence::capture(
                 &mut reader,
                 CardInput::MyNumber {
                     pin: &pin,
                     number_purpose: config.number_purpose.as_deref(),
                     read_surface: config.read_surface,
+                    surface_code_b: surface_code_b.as_ref().map(|code| code.as_str()),
                 },
                 &issuer,
                 &passphrase,
