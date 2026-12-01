@@ -31,11 +31,16 @@ their redistribution terms have not been established.
 | [prty001.oa2](https://mfe.sakura.ne.jp/cg/prty001.oa2) | 5,409 | `ba78f49d270dfca87f1820e91a3170974635c021d956c55fcedcf4bab9cd2a72` | 25 |
 | [prty002.oa2](https://mfe.sakura.ne.jp/cg/prty002.oa2) | 6,952 | `70ec3b04e3f3e75e23ad883784d2a03bf47402b4162796cb5e870165c5cc867c` | 46 |
 
-Both originals contain a format section, a graphics section, and a
-`5DOSTXT` section containing CP932 text, CRLF line breaks, and a DOS EOF
-byte. The preview reads the text section and maps the eight frame codes
-observed at the top, sides, and bottom of both samples. It does not render
-the graphics section or reproduce the original page layout.
+Both originals contain format (`1OAS2FMT`), graphics (`1OAS2GRP`), and
+DOS text (`5DOSTXT`) sections. After the four-byte file header, each
+section starts with `F7 7E 80 00`. Its `F1 11` descriptor and
+`F0 04` payload records give their lengths as big-endian 16-bit values.
+The first `F4 00` descriptor field identifies the payload type.
+
+The preview reads CP932 text with CRLF line breaks and DOS EOF from
+`5DOSTXT`. It maps the eight frame codes (`FC 9F` through `FC A6`)
+observed at the top, sides, and bottom of both samples. The graphics
+section and the original page layout are outside the text preview.
 
 The [2009 manual inquiry](https://w.atwiki.jp/ooooasys/pages/21.html)
 identifies the February 1992 manual (99FR-8370-1) for OAS, FMT, and OA2.

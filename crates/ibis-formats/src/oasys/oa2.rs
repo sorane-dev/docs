@@ -3,18 +3,21 @@
 
 use super::{INVALID, LIMIT, LIMIT_LINES};
 
-const HEADER: &[u8] = &[0xf1, 0x10, 0x80, 0x00, 0xf7, 0x7e, 0x80, 0x00];
+const HEADER: &[u8] = &[0xf1, 0x10, 0x80, 0x00];
+const DESCRIPTOR_START: &[u8] = &[0xf7, 0x7e, 0x80, 0x00];
 const SECTION_START: &[u8] = &[0xf1, 0x04, 0x80, 0x00];
 const DOS_TEXT: &[u8] = &[0x35, 0xc4, 0xd6, 0xe2, 0xe3, 0xe7, 0xe3, 0x40, 0x40];
 
 pub(super) fn matches_header(data: &[u8]) -> bool {
-    data.starts_with(HEADER)
+    data.strip_prefix(HEADER)
+        .is_some_and(|body| body.starts_with(DESCRIPTOR_START))
 }
 
 pub(super) fn lines(data: &[u8]) -> Result<Vec<String>, &'static str> {
     let mut remaining = data.strip_prefix(HEADER).ok_or(INVALID)?;
     let mut text = None;
     while !remaining.is_empty() {
+        remaining = remaining.strip_prefix(DESCRIPTOR_START).ok_or(INVALID)?;
         let mut descriptor = take_record(&mut remaining, [0xf1, 0x11])?;
         let is_text = take_record(&mut descriptor, [0xf4, 0x00])? == DOS_TEXT;
         remaining = remaining.strip_prefix(SECTION_START).ok_or(INVALID)?;
