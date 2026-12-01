@@ -13,7 +13,7 @@ pub struct ExtractedMarkdown {
 pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<ExtractedMarkdown, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
     if ext.as_deref() == Some("zip") && crate::gis::is_shp_zip(data) {
-        let markdown = crate::gis::to_markdown(data)?;
+        let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
         return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
     }
 
