@@ -49,6 +49,12 @@ Linux では PC/SC サービスと `libpcsclite.so.1` が必要です。複数�
 | 運転免許証 | `urn:sorane:card-evidence:jpdl:1` | `dev.sorane.card-evidence.jpdl.1` |
 | パスポート | `urn:sorane:card-evidence:mrtd:1` | `dev.sorane.card-evidence.mrtd.1` |
 
+### 保存した証跡を閲覧する
+
+デスクトップ版の **ファイル → 開く** から `.sorid` を選び、保存時のパスフレーズを入力します。証跡の種類、発行者、有効期限、取得時の検証状態が表示されます。項目ツリーを展開すると、入れ子の値とそのパスを確認できます。
+
+個人番号と顔写真は開いたときに伏せられます。**個人番号を表示**、**顔写真を表示**を押すと、そのウィンドウで確認できます。閲覧に使うツリーは読み取り専用です。
+
 ### VP を作成する
 
 検証者から受け取った取引の値を `request.json` に指定します。`credential_id` は DCQL の credential query ID です。`claims` に指定できる名前は `claims` コマンドで確認できます。

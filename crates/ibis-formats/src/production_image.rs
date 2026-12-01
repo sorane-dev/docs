@@ -389,6 +389,16 @@ fn decode_psd(bytes: &[u8]) -> Result<DynamicImage, String> {
         .ok_or_else(|| "Invalid PSD composite pixel buffer".into())
 }
 
+/// Decode a card portrait for a compact on-screen preview.
+pub fn card_portrait_png(media_type: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let image = match media_type {
+        "image/jpeg" => decode_raster(bytes, ImageFormat::Jpeg, 4)?,
+        "image/jp2" => decode_jpeg2000(bytes)?,
+        _ => return Err("Unsupported card portrait format".into()),
+    };
+    encode_png(image.thumbnail(384, 384))
+}
+
 fn decode_jpeg2000(bytes: &[u8]) -> Result<DynamicImage, String> {
     use j2k_rs::ColorSpace;
     let decoded =

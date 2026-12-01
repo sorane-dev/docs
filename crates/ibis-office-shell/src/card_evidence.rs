@@ -350,6 +350,115 @@ pub struct PresentationRequest<'a> {
     pub number_purpose: Option<&'a str>,
 }
 
+/// Display data for one unlocked record. The view never receives the holder
+/// key, the full credentials, or the statutory purpose.
+pub(crate) struct CardEvidencePreview {
+    pub title_key: &'static str,
+    pub issuer: String,
+    pub expires_at: String,
+    pub expired: bool,
+    pub assurance_key: &'static str,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+    pub number: Option<Zeroizing<String>>,
+    pub photo: Option<Portrait>,
+}
+
+pub(crate) struct Portrait {
+    pub media_type: String,
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+pub(crate) fn is_evidence_file(bytes: &[u8]) -> bool {
+    (52..=MAX_EVIDENCE_BYTES).contains(&bytes.len()) && bytes.starts_with(EVIDENCE_HEADER)
+}
+
+pub(crate) fn preview(evidence: &[u8], passphrase: &str) -> Result<CardEvidencePreview, String> {
+    use ibis_doc_model::sd_jwt::base64url_decode;
+    use ibis_doc_model::sd_jwt_import::parse_sd_jwt;
+
+    let record =
+        open(evidence, passphrase).map_err(|_| crate::read_file::WRONG_PASSWORD.to_owned())?;
+    let parsed = parse_sd_jwt(&record.sd_jwt, None)?;
+    if parsed.digests_total != parsed.digests_verified || parsed.vct_or_doctype != record.kind.vct()
+    {
+        return Err("Card evidence claims do not match the stored credential".into());
+    }
+    let mut fields = serde_json::Map::new();
+    let mut number = None;
+    let mut photo = None;
+    let mut assurance = "card-evidence.assurance-unknown";
+    for claim in parsed.claims {
+        match claim.path.as_str() {
+            "my_number" => {
+                number = claim
+                    .value
+                    .as_str()
+                    .map(|value| Zeroizing::new(value.to_owned()));
+            }
+            "face_photo" => {
+                photo = claim.value.as_object().and_then(|value| {
+                    let media_type = value.get("media_type")?.as_str()?.to_owned();
+                    let bytes = base64url_decode(value.get("data")?.as_str()?)?;
+                    Some(Portrait {
+                        media_type,
+                        bytes: Zeroizing::new(bytes),
+                    })
+                });
+            }
+            "source_assurance" => {
+                assurance = match claim.value.as_str() {
+                    Some("icao_passive_authentication") => "card-evidence.assurance-passport",
+                    Some("card_read") => "card-evidence.assurance-read",
+                    _ => "card-evidence.assurance-unknown",
+                };
+            }
+            "card_read_at" => {
+                fields.insert(
+                    claim.path,
+                    serde_json::from_str(&claim.value.to_json())
+                        .map_err(|_| "Invalid evidence read time")?,
+                );
+            }
+            "surface_name_image" | "surface_address_image" => {
+                fields.insert(
+                    claim.path,
+                    serde_json::Value::String(
+                        crate::i18n::text("card-evidence.image-field").to_string(),
+                    ),
+                );
+            }
+            _ if claim.selective => {
+                fields.insert(
+                    claim.path,
+                    serde_json::from_str(&claim.value.to_json())
+                        .map_err(|_| "Invalid evidence claim value")?,
+                );
+            }
+            _ => {}
+        }
+    }
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let expires_at = OffsetDateTime::from_unix_timestamp(record.expires)
+        .map_err(|_| "Invalid evidence expiration")?
+        .format(&Rfc3339)
+        .map_err(|_| "Invalid evidence expiration")?;
+    let title_key = match record.kind {
+        DocumentKind::MyNumber => "card-evidence.my-number-card",
+        DocumentKind::DriverLicense => "card-evidence.driver-license",
+        DocumentKind::Passport => "card-evidence.passport",
+    };
+    Ok(CardEvidencePreview {
+        title_key,
+        issuer: parsed.issuer.ok_or("Missing evidence issuer")?,
+        expires_at,
+        expired: now >= record.expires,
+        assurance_key: assurance,
+        fields,
+        number,
+        photo,
+    })
+}
+
 /// Lists the available claim identifiers, without printing the values.
 pub fn claim_names(evidence: &[u8], passphrase: &str) -> Result<Vec<String>, String> {
     let record = open(evidence, passphrase)?;
@@ -591,6 +700,30 @@ mod tests {
                 .windows(NUMBER.len())
                 .any(|window| window == NUMBER.as_bytes())
         );
+        let unlocked = preview(&evidence, PASSPHRASE).unwrap();
+        assert_eq!(unlocked.title_key, "card-evidence.my-number-card");
+        assert_eq!(unlocked.issuer, "https://issuer.example");
+        assert_eq!(unlocked.assurance_key, "card-evidence.assurance-read");
+        assert_eq!(unlocked.fields["name"], "試験 太郎");
+        assert!(unlocked.fields.get("my_number").is_none());
+        assert_eq!(unlocked.number.as_deref().map(String::as_str), Some(NUMBER));
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("test.sorid");
+            std::fs::write(&path, &evidence).unwrap();
+            assert!(
+                matches!(crate::read_file::read_file(&path), Err(err) if err == crate::read_file::NEEDS_PASSWORD)
+            );
+            assert!(
+                matches!(crate::read_file::read_file_with(&path, Some("wrong")), Err(err) if err == crate::read_file::WRONG_PASSWORD)
+            );
+            let loaded = crate::read_file::read_file_with(&path, Some(PASSPHRASE)).unwrap();
+            assert!(loaded.structured_preview);
+            assert!(loaded.structured_bytes.is_none());
+            assert!(loaded.password.is_none());
+            assert_eq!(loaded.card_evidence.unwrap().fields["name"], "試験 太郎");
+        }
         let mut damaged = evidence.clone();
         *damaged.last_mut().unwrap() ^= 1;
         assert!(claim_names(&damaged, PASSPHRASE).is_err());
