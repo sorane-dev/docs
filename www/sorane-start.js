@@ -5,6 +5,13 @@
 
   const featuredItems = [
     {
+      title: 'Spot 受付名簿テンプレート（JSON 展開・名寄せ）',
+      subtitle: 'Sorane Spot の受付フォームから回収した JSON を SORANE.JSONTABLE・FIELDMATCH で一覧・集計',
+      name: 'spot-roster-template.sheet.md',
+      url: '/samples/spot-roster-template.sheet.md',
+      badge: '名簿',
+    },
+    {
       title: '自治体連携標準 CSV（294列・構造化ビュー）',
       subtitle: '横長の繰り返し列を持つ行政 CSV を文字化けなく開き、項目を整理して閲覧・検索',
       name: 'standard-linkage.csv',

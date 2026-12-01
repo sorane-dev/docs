@@ -5,6 +5,7 @@
 
 mod cineon;
 mod dpx;
+pub(crate) mod geotiff;
 mod large_tiff;
 mod tiff_pages;
 #[cfg(target_os = "macos")]

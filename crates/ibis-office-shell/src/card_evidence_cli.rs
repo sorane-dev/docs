@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+use crate::card_evidence::{
+    self, CardInput, Issuer, MAX_EVIDENCE_BYTES, PresentationFormat, PresentationRequest,
+};
+use crate::jpki_card::pcsc_native::PcscCardTransport;
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+const HELP: &str = "sorane-card readers
+sorane-card scan SCAN.json EVIDENCE.sorid
+sorane-card claims EVIDENCE.sorid
+sorane-card present EVIDENCE.sorid REQUEST.json VP.json
+
+Card PINs, passport MRZ fields and evidence passphrases are prompted privately.
+The presentation command writes a vp_token JSON value for the named verifier.
+See docs/mynumber-identity-vc.md for the input file formats.";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scan {
+    card: Card,
+    reader: Option<String>,
+    issuer: String,
+    issuer_jwk: PathBuf,
+    signer_chain: Vec<PathBuf>,
+    number_purpose: Option<String>,
+    #[serde(default)]
+    read_surface: bool,
+    #[serde(default)]
+    use_license_pin2: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Card {
+    MyNumber,
+    DriverLicense,
+    Passport,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    format: Format,
+    credential_id: String,
+    client_id: String,
+    nonce: String,
+    response_uri: String,
+    claims: BTreeSet<String>,
+    number_purpose: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Format {
+    SdJwt,
+    Mdoc,
+}
+
+fn read(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take((limit + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|error| format!("Could not read {} ({error})", path.display()))?;
+    if bytes.len() > limit {
+        return Err(format!("{} exceeds the file size limit", path.display()));
+    }
+    Ok(bytes)
+}
+
+fn config<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, String> {
+    serde_json::from_slice(&read(path, 65536)?).map_err(|error| {
+        format!(
+            "Invalid JSON in {} at line {}, column {}",
+            path.display(),
+            error.line(),
+            error.column()
+        )
+    })
+}
+
+fn secret(prompt: &str) -> Result<Zeroizing<String>, String> {
+    rpassword::prompt_password(prompt)
+        .map(Zeroizing::new)
+        .map_err(|_| "Could not read the private terminal input".into())
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|error| error.to_string())?;
+    file.write_all(bytes)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|error| error.to_string())?;
+    file.persist_noclobber(path)
+        .map_err(|error| format!("Could not save {} ({})", path.display(), error.error))?;
+    Ok(())
+}
+
+fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
+    let config: Scan = config(config_path)?;
+    if (!matches!(config.card, Card::MyNumber)
+        && (config.number_purpose.is_some() || config.read_surface))
+        || (!matches!(config.card, Card::DriverLicense) && config.use_license_pin2)
+    {
+        return Err("Card options do not match the selected card".into());
+    }
+    if output.exists() {
+        return Err("The evidence output file already exists".into());
+    }
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let jwk = Zeroizing::new(read(&dir.join(&config.issuer_jwk), 16384)?);
+    let chain = config
+        .signer_chain
+        .iter()
+        .map(|path| read(&dir.join(path), 65536))
+        .collect::<Result<_, _>>()?;
+    let issuer = Issuer::new(
+        &config.issuer,
+        std::str::from_utf8(&jwk).map_err(|_| "Invalid JWK encoding")?,
+        chain,
+    )?;
+    let passphrase = secret("New evidence passphrase: ")?;
+    if secret("Confirm evidence passphrase: ")?.as_str() != passphrase.as_str() {
+        return Err("The evidence passphrases differ".into());
+    }
+    let mut reader = PcscCardTransport::connect(config.reader.as_deref())?;
+    let evidence = match config.card {
+        Card::MyNumber => {
+            if let Some(purpose) = &config.number_purpose {
+                eprintln!("Capture and store My Number for statutory purpose {purpose:?}.");
+                if secret("Type YES to confirm: ")?.as_str() != "YES" {
+                    return Err("Number capture was cancelled".into());
+                }
+            }
+            let pin = secret("My Number Card input-assistance PIN: ")?;
+            card_evidence::capture(
+                &mut reader,
+                CardInput::MyNumber {
+                    pin: &pin,
+                    number_purpose: config.number_purpose.as_deref(),
+                    read_surface: config.read_surface,
+                },
+                &issuer,
+                &passphrase,
+            )?
+        }
+        Card::DriverLicense => {
+            let pin1 = secret("Driving licence PIN 1: ")?;
+            let pin2 = config
+                .use_license_pin2
+                .then(|| secret("Driving licence PIN 2: "))
+                .transpose()?;
+            card_evidence::capture(
+                &mut reader,
+                CardInput::DriverLicense {
+                    pin1: &pin1,
+                    pin2: pin2.as_ref().map(|pin| pin.as_str()),
+                },
+                &issuer,
+                &passphrase,
+            )?
+        }
+        Card::Passport => {
+            let number = secret("Passport document number as printed in the MRZ: ")?;
+            let birth = secret("Passport birth date (YYMMDD): ")?;
+            let expiry = secret("Passport expiry date (YYMMDD): ")?;
+            card_evidence::capture(
+                &mut reader,
+                CardInput::Passport {
+                    number: &number,
+                    birth: &birth,
+                    expiry: &expiry,
+                },
+                &issuer,
+                &passphrase,
+            )?
+        }
+    };
+    drop(reader);
+    write_new(output, &evidence)
+}
+
+fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(), String> {
+    let request: Request = config(request_path)?;
+    eprintln!(
+        "Create a presentation for {:?} at {:?} with {:?}.",
+        request.client_id, request.response_uri, request.claims
+    );
+    if request.claims.contains("my_number") {
+        eprintln!(
+            "The presentation contains My Number for statutory purpose {:?}.",
+            request.number_purpose
+        );
+    }
+    if secret("Type YES to confirm these disclosures and recipient: ")?.as_str() != "YES" {
+        return Err("Presentation was cancelled".into());
+    }
+    let evidence = read(evidence_path, MAX_EVIDENCE_BYTES)?;
+    let secret = secret("Evidence passphrase: ")?;
+    let token = Zeroizing::new(card_evidence::present(
+        &evidence,
+        &secret,
+        &PresentationRequest {
+            format: match request.format {
+                Format::SdJwt => PresentationFormat::SdJwt,
+                Format::Mdoc => PresentationFormat::Mdoc,
+            },
+            credential_id: &request.credential_id,
+            client_id: &request.client_id,
+            nonce: &request.nonce,
+            response_uri: &request.response_uri,
+            claims: &request.claims,
+            number_purpose: request.number_purpose.as_deref(),
+        },
+    )?);
+    write_new(output, token.as_bytes())
+}
+
+pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let args: Vec<_> = args.into_iter().collect();
+    let command = args.first().and_then(|s| s.to_str());
+    match (command, &args[1.min(args.len())..]) {
+        (None | Some("--help" | "-h"), []) => println!("{HELP}"),
+        (Some("readers"), []) => {
+            for reader in PcscCardTransport::list_readers()? {
+                println!("{reader}");
+            }
+        }
+        (Some("scan"), [config, output]) => scan(Path::new(config), Path::new(output))?,
+        (Some("claims"), [evidence]) => {
+            let blob = read(Path::new(evidence), MAX_EVIDENCE_BYTES)?;
+            for claim in card_evidence::claim_names(&blob, &secret("Evidence passphrase: ")?)? {
+                println!("{claim}");
+            }
+        }
+        (Some("present"), [evidence, request, output]) => {
+            present(Path::new(evidence), Path::new(request), Path::new(output))?
+        }
+        _ => return Err(HELP.into()),
+    }
+    Ok(())
+}
