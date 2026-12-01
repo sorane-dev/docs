@@ -189,6 +189,10 @@ LIMIT 20
 
 - `doc_compare`: 2 つのファイル（`.xlsx` はセル値・数式の差分、`.docx` / `.pptx` / `.pdf` / `.jtd` / `.md` / `.csv` / `.txt` は行単位の LCS 差分と新旧対照表 Markdown）を比較します。
 
+### VBA マクロ静的解析・移行支援（`vba_inspect`）
+
+- `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
+
 ## Claude Desktop と接続する
 
 Claude Desktop が、サーバーを自分で起動します。設定ファイルは Claude Desktop から開くか（設定、開発者、設定を編集）、直接編集します。
