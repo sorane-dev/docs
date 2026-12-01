@@ -257,11 +257,13 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
   - `VC_TRUSTED_ISSUER_JWKS`: `vc_attested` 登録時に検証する信頼済み Issuer（JPKI ブリッジ・商業登記 VC 等）の JWKS JSON マップ。未設定時はフェイルクローズ（`401`）。
   - `DELIVERY_TENANT_AUTH_TOKENS`: `person:blind:*` 解決用の `{ "<tenant_id>": "<bearer_token>" }` JSON マップ。
   - `DELIVERY_BLIND_READ_TOKEN`: 管理者/運用者向けの `person:blind:*` 読み取り用 Bearer トークン。
+  - `TRUSTED_VC_ISSUERS`: 動的発見（did:web / OpenID 構成 → JWKS）を許す Issuer の許可リスト。ホスト名だけの項目（`issuer.example.jp`）はそのホスト自身の Issuer（`https://issuer.example.jp`・`did:web:issuer.example.jp`）だけに一致し、パス付きテナント（`https://host/tenant`・`did:web:host:tenant`）は完全一致で個別に列挙する。did 文書は `id` が `iss` と一致し、鍵は `assertionMethod` が指すもののみ。OpenID 構成は `issuer` が `iss` と一致すること。発見文書は 64 KiB まで、失敗は 60 秒キャッシュ。
 
 ### 8.2 セキュリティ不変条件と回帰テスト
 1. **呼び出し元指定 OIDC 鍵の信頼禁止（#304）**: `POST /api/delivery/v1/accounts/bind-oidc` および `/aliases/bind` では、リクエストボディ由来の任意 `jwks_uri`・`accepted_issuers` 等で検証鍵を差し替えられないようサーバー設定プリセットを優先し、未検証 VC も拒否する。
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
+   - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
 4. **自動検証スイート**:
    - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）

@@ -6,6 +6,7 @@ import {
   resolveDidWebDocumentUrl,
   verifyAliasVcAttestation,
   verifyTenantBearerJwt,
+  createTenantJwtReplayCache,
 } from '../../worker/vc-verifier.js';
 import {
   createMemoryDeliveryRelayStore,
@@ -104,6 +105,7 @@ test('verifyAliasVcAttestation resolves did:web publicKeyJwk dynamically and cac
             publicKeyJwk: issuerJwk,
           },
         ],
+        assertionMethod: ['did:web:gov.example.jp#key-1'],
       }),
       { status: 200, headers: { 'content-type': 'application/json' } },
     );
@@ -172,7 +174,7 @@ test('verifyAliasVcAttestation resolves https issuer via openid-configuration an
   const oidcFetch = async (url) => {
     visited.push(url);
     if (url === 'https://issuer.example.jp/.well-known/openid-configuration') {
-      return new Response(JSON.stringify({ jwks_uri: 'https://cdn.example.jp/keys.json' }), { status: 200 });
+      return new Response(JSON.stringify({ issuer: 'https://issuer.example.jp', jwks_uri: 'https://cdn.example.jp/keys.json' }), { status: 200 });
     }
     if (url === 'https://cdn.example.jp/keys.json') {
       return new Response(JSON.stringify({ keys: [issuerJwk] }), { status: 200 });
@@ -225,7 +227,7 @@ test('verifyAliasVcAttestation resolves https issuer via openid-configuration an
   clearIssuerKeyCache();
   const ssrfFetch = async (url) => {
     if (url === 'https://issuer.example.jp/.well-known/openid-configuration') {
-      return new Response(JSON.stringify({ jwks_uri: 'https://169.254.169.254/latest' }), { status: 200 });
+      return new Response(JSON.stringify({ issuer: 'https://issuer.example.jp', jwks_uri: 'https://169.254.169.254/latest' }), { status: 200 });
     }
     return new Response('not found', { status: 404 });
   };
@@ -282,6 +284,7 @@ test('dispatchDeliveryRelay resolves person:blind alias using did:web PoP JWT or
         JSON.stringify({
           id: 'did:web:minato.example.go.jp',
           verificationMethod: [{ id: 'did:web:minato.example.go.jp#key-1', publicKeyJwk: tenantJwk }],
+          assertionMethod: ['#key-1'],
         }),
         { status: 200 },
       );
@@ -292,7 +295,7 @@ test('dispatchDeliveryRelay resolves person:blind alias using did:web PoP JWT or
   // 1) Valid did:web PoP JWT succeeds without tenantAuthTokens / blindAliasReadToken
   const validJwt = await createSignedJwt(
     { alg: 'ES256', typ: 'JWT', kid: 'did:web:minato.example.go.jp#key-1' },
-    { iss: 'did:web:minato.example.go.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120 },
+    { iss: 'did:web:minato.example.go.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120, jti: 'tenant-jwt-valid-0001' },
     tenantKp.privateKey,
   );
   const resOk = await dispatchDeliveryRelay(
@@ -309,7 +312,7 @@ test('dispatchDeliveryRelay resolves person:blind alias using did:web PoP JWT or
   // 2) Wrong tenant issuer is rejected with 401
   const wrongTenantJwt = await createSignedJwt(
     { alg: 'ES256', typ: 'JWT', kid: 'did:web:evil.example.jp#key-1' },
-    { iss: 'did:web:evil.example.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120 },
+    { iss: 'did:web:evil.example.jp', aud: 'https://relay.example.jp', iat: nowSec - 5, exp: nowSec + 120, jti: 'tenant-jwt-evil-0001' },
     tenantKp.privateKey,
   );
   const resWrongTenant = await dispatchDeliveryRelay(
@@ -358,5 +361,105 @@ test('dispatchDeliveryRelay resolves person:blind alias using did:web PoP JWT or
     },
   );
   assert.equal(resOidc?.status, 200);
+
+  // 5) The tenant PoP JWT is single-use, fresh and short-lived
+  const resolveWith = async (jwt) => {
+    const res = await dispatchDeliveryRelay(
+      new Request(`https://relay.example.jp/api/delivery/v1/aliases/resolve?alias=${encodeURIComponent(blindAlias)}`, {
+        headers: { authorization: `Bearer ${jwt}` },
+      }),
+      store,
+      { issuerFetch: tenantFetch, nowMs: () => nowSec * 1000 },
+    );
+    return res?.status;
+  };
+  const tenantJwt = (claims) => createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'did:web:minato.example.go.jp#key-1' },
+    { iss: 'did:web:minato.example.go.jp', aud: 'https://relay.example.jp', ...claims },
+    tenantKp.privateKey,
+  );
+  assert.equal(await resolveWith(validJwt), 401, 'a replayed jti is rejected');
+  assert.equal(await resolveWith(await tenantJwt({ iat: nowSec, exp: nowSec + 120 })), 401, 'jti is required');
+  assert.equal(await resolveWith(await tenantJwt({ exp: nowSec + 120, jti: 'tenant-jwt-no-iat-001' })), 401, 'iat is required');
+  assert.equal(
+    await resolveWith(await tenantJwt({ iat: nowSec, exp: nowSec + 3600, jti: 'tenant-jwt-long-0001' })),
+    401,
+    'a lifetime over 5 minutes is rejected',
+  );
+  assert.equal(await resolveWith(await tenantJwt({ iat: nowSec, exp: nowSec + 120, jti: 'tenant-jwt-fresh-001' })), 200);
 });
 
+test('the tenant JWT replay cache forgets expired entries and stays bounded', () => {
+  const cache = createTenantJwtReplayCache(2);
+  assert.equal(cache.claim('a', 100, 50), true);
+  assert.equal(cache.claim('a', 100, 60), false);
+  assert.equal(cache.claim('a', 200, 150), true, 'an expired entry can be claimed again');
+  assert.equal(cache.claim('b', 300, 150), true);
+  assert.equal(cache.claim('c', 300, 150), true, 'a full cache evicts instead of refusing');
+  assert.equal(cache.claim('c', 300, 160), false);
+});
+
+
+test('issuer discovery: host entries trust only the host issuer, did docs must match and assert, OIDC issuer must match', async () => {
+  const issuerKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const issuerJwk = { ...(await crypto.subtle.exportKey('jwk', issuerKp.publicKey)), kid: 'k1' };
+  const holderKp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const holderDid = didJwkFromPublicJwk(canonicalPublicP256Jwk(await crypto.subtle.exportKey('jwk', holderKp.publicKey)));
+  const nowSec = Math.floor(Date.now() / 1000);
+  const vc = (iss) => createSignedJwt(
+    { alg: 'ES256', typ: 'JWT', kid: 'k1' },
+    { iss, sub: holderDid, iat: nowSec - 10, exp: nowSec + 300, org_domain: 'example.jp', name: 'Org' },
+    issuerKp.privateKey,
+  );
+  const verify = async (iss, trustedIssuers, issuerFetch) => verifyAliasVcAttestation({
+    aliasKey: 'google:hd:example.jp',
+    did: holderDid,
+    attestation: { format: 'jwt-vc', credential: await vc(iss) },
+    trustedIssuers,
+    issuerFetch,
+    nowSec,
+  });
+  const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+
+  // A bare host entry does not cover path tenants on that host.
+  clearIssuerKeyCache();
+  const never = async () => { throw new Error('must not fetch'); };
+  await assert.rejects(() => verify('https://shared.example.jp/tenant-b', ['shared.example.jp'], never), /Untrusted VC issuer/);
+  await assert.rejects(() => verify('did:web:shared.example.jp:tenant-b', ['shared.example.jp'], never), /Untrusted VC issuer/);
+
+  // did document id must be the issuer, and only assertionMethod keys count.
+  clearIssuerKeyCache();
+  const vm = { id: 'did:web:a.example.jp#k1', type: 'JsonWebKey2020', publicKeyJwk: issuerJwk };
+  await assert.rejects(
+    () => verify('did:web:a.example.jp', ['did:web:a.example.jp'], async () => json({ id: 'did:web:b.example.jp', verificationMethod: [vm], assertionMethod: ['#k1'] })),
+    /document id does not match/,
+  );
+  clearIssuerKeyCache();
+  await assert.rejects(
+    () => verify('did:web:a.example.jp', ['did:web:a.example.jp'], async () => json({ id: 'did:web:a.example.jp', verificationMethod: [vm], authentication: ['#k1'] })),
+    /No assertionMethod publicKeyJwk/,
+  );
+  clearIssuerKeyCache();
+  const ok = await verify('did:web:a.example.jp', ['did:web:a.example.jp'], async () => json({ id: 'did:web:a.example.jp', verificationMethod: [vm], assertionMethod: ['#k1'] }));
+  assert.equal(ok.orgDomain, 'example.jp');
+
+  // The OpenID configuration must name the same issuer.
+  clearIssuerKeyCache();
+  await assert.rejects(
+    () => verify('https://c.example.jp', ['https://c.example.jp'], async (url) => (url.endsWith('openid-configuration')
+      ? json({ issuer: 'https://evil.example.jp', jwks_uri: 'https://c.example.jp/keys' })
+      : json({ keys: [issuerJwk] }))),
+    /OpenID configuration issuer does not match/,
+  );
+
+  // Oversized documents are refused, and a failed discovery is not refetched for a minute.
+  clearIssuerKeyCache();
+  let fetches = 0;
+  const huge = async () => {
+    fetches += 1;
+    return new Response(JSON.stringify({ id: 'did:web:d.example.jp', pad: 'x'.repeat(70 * 1024) }), { status: 200 });
+  };
+  await assert.rejects(() => verify('did:web:d.example.jp', ['did:web:d.example.jp'], huge), /too large/);
+  await assert.rejects(() => verify('did:web:d.example.jp', ['did:web:d.example.jp'], huge), /too large/);
+  assert.equal(fetches, 1);
+});
