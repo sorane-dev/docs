@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
 import {
   createSignedManifest,
   decryptBlobBytes,
@@ -194,4 +198,61 @@ test('BCP multi-relay: threads and envelope/blob_ref survive primary relay outag
   const dlBytes = await downloadEncryptedBlobFromRelays(relays, opened.payload.blob_ref.blob_id, { fetchImpl });
   const plainBytes = await decryptBlobBytes(dlBytes, opened.payload.blob_ref);
   assert.equal(new TextDecoder().decode(plainBytes), 'BCP multi-relay encrypted payload');
+});
+
+test('container SQLite DeliveryThreadStore persists threads and messages across reopen', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sorane-sqlite-threads-'));
+  const dbPath = join(dir, 'delivery.sqlite');
+  try {
+    const store1 = createSqliteDeliveryThreadStore(dbPath);
+    const alice = 'a'.repeat(64);
+    const bob = 'b'.repeat(64);
+    const carol = 'c'.repeat(64);
+    const created = await store1.createThread(
+      {
+        thread_id: 'th-sqlite-1',
+        procedure: 'school_record',
+        participants: [alice, bob],
+        status: 'submitted',
+        created_at: 1000,
+        updated_at: 1000,
+      },
+      {
+        message_id: 'm-1',
+        thread_id: 'th-sqlite-1',
+        sender_bucket: alice,
+        kind: 'submission',
+        envelope: 'enc-1',
+        created_at: 1000,
+      },
+    );
+    assert.equal(created, 'created');
+    const appRes = await store1.appendMessage({
+      message: {
+        message_id: 'm-2',
+        thread_id: 'th-sqlite-1',
+        sender_bucket: bob,
+        kind: 'handoff',
+        envelope: 'enc-2',
+        created_at: 2000,
+      },
+      nextStatus: 'escalated',
+      inviteBucket: carol,
+    });
+    assert.equal(appRes.ok, true);
+    store1.close();
+
+    const store2 = createSqliteDeliveryThreadStore(dbPath);
+    const thread = await store2.getThread('th-sqlite-1');
+    assert.ok(thread);
+    assert.equal(thread.status, 'escalated');
+    assert.deepEqual(thread.participants, [alice, bob, carol]);
+    const msgs = await store2.listMessages('th-sqlite-1', 0);
+    assert.deepEqual(msgs.map((m) => m.message_id), ['m-1', 'm-2']);
+    const carolThreads = await store2.listThreadsForParticipant(carol, 'escalated');
+    assert.equal(carolThreads.length, 1);
+    store2.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
