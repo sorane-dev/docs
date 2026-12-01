@@ -159,6 +159,11 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
 - `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file.
 
+### Generic DOCX mail merge (`docx_*`)
+
+- `docx_list_merge_fields`: List all `{{field}}` placeholders in a `.docx` template (including split Word runs).
+- `docx_mail_merge`: Merge a `.docx` template with a UTF-8/Shift_JIS `.csv` or `.xlsx` roster into either a single combined `.docx` (separated by page breaks) or individual `.docx` files (`|wareki`, `|sama`, `|onchu` filters supported).
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:

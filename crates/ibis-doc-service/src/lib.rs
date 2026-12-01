@@ -35,6 +35,7 @@ mod tools_binding;
 mod tools_prefill;
 mod tools_pdf;
 mod tools_sanitize;
+mod tools_mail_merge;
 mod tools_delivery;
 mod wallet_dcql;
 mod wallet_direct_post;
