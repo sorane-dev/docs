@@ -2136,7 +2136,7 @@ card-evidence.photo-loading	顔写真を読み込み中…
 card-evidence.photo-error	顔写真を表示できません。
 card-evidence.passkey-macos	この証跡を解除するには Passkey PRF に対応した macOS 版 Docs が必要です。
 card-scan.title	IC カードを読み取る…
-card-scan.card-prompt	PC/SC リーダーにカードを置き、種類を選んでください。
+card-scan.card-prompt	マイナンバーカード、運転免許証、またはパスポートをカードリーダーに置いてください。
 card-scan.kind-my-number	マイナンバーカード
 card-scan.kind-licence	運転免許証
 card-scan.kind-passport	パスポート
@@ -2179,10 +2179,11 @@ card-scan.photo-use-number	自分のカードの個人番号を写真の読取�
 card-scan.surface-code	照合番号 B（数字14桁）
 card-scan.surface-code-help	券面の生年月日6桁、有効期限の西暦4桁、セキュリティコード4桁を続けて入力します。
 card-scan.invalid-surface-code	照合番号 B を数字14桁で入力してください。
-card-scan.refresh-readers	リーダーの一覧を更新
-card-scan.select-reader	カードリーダーを選択
-card-scan.no-readers	カードリーダーを接続して一覧を更新してください。
+card-scan.no-readers	カードリーダーを接続してください。
 card-scan.checking-readers	カードリーダーを確認中…
+card-scan.unsupported-card	カードの種類を認識できませんでした。カードを置き直してください。
+card-scan.multiple-cards	読み取るカードを1枚だけ置いてください。
+card-scan.card-removed	カードが取り外されました。置き直してから入力してください。
 card-scan.working	処理中…
 card-scan.configure-wallet-folder	Wallet フォルダーを設定…（任意）
 card-scan.reset-wallet-folder	Wallet フォルダーの設定を解除

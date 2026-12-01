@@ -2138,7 +2138,7 @@ card-evidence.photo-loading	Loading portrait…
 card-evidence.photo-error	The portrait could not be displayed.
 card-evidence.passkey-macos	Open this evidence in Docs for macOS with Passkey PRF support.
 card-scan.title	Read IC card…
-card-scan.card-prompt	Place the card on the PC/SC reader and select its type.
+card-scan.card-prompt	Place your My Number Card, driver’s license, or passport on the card reader.
 card-scan.kind-my-number	My Number Card
 card-scan.kind-licence	Driving licence
 card-scan.kind-passport	Passport
@@ -2181,10 +2181,11 @@ card-scan.photo-use-number	Use My Number on my card only to read its portrait
 card-scan.surface-code	Verification code B (14 digits)
 card-scan.surface-code-help	Enter the six-digit birth date, four-digit expiration year, and four-digit security code from the card front.
 card-scan.invalid-surface-code	Enter all 14 digits of verification code B.
-card-scan.refresh-readers	Refresh readers
-card-scan.select-reader	Choose a card reader
-card-scan.no-readers	Connect a card reader and refresh this list.
+card-scan.no-readers	Connect a card reader.
 card-scan.checking-readers	Checking for card readers…
+card-scan.unsupported-card	Could not identify this card. Lift it off the reader and try again.
+card-scan.multiple-cards	Leave just one card on the readers.
+card-scan.card-removed	The card was removed. Place it on the reader and enter your details again.
 card-scan.working	Working…
 card-scan.configure-wallet-folder	Set Wallet folder… (optional)
 card-scan.reset-wallet-folder	Clear Wallet folder preference
