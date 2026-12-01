@@ -83,8 +83,10 @@ function cookieFlags(request: Request): string {
   return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
 }
 
+const GOOGLE_COOKIE_KDF_DOMAIN = 'sorane.google-vault.cookie.v1\u0000';
+
 async function deriveCookieKey(secret: string): Promise<CryptoKey> {
-  const raw = new TextEncoder().encode(secret);
+  const raw = new TextEncoder().encode(`${GOOGLE_COOKIE_KDF_DOMAIN}${secret}`);
   const digest = await crypto.subtle.digest('SHA-256', raw);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
@@ -103,6 +105,7 @@ async function unsealCookie<T>(secret: string, token: string | undefined): Promi
   if (dot <= 0) return null;
   try {
     const iv = base64UrlDecodeBytes(token.slice(0, dot));
+    if (iv.length !== 12) return null;
     const ct = base64UrlDecodeBytes(token.slice(dot + 1));
     const key = await deriveCookieKey(secret);
     const ivCopy = new Uint8Array(iv.byteLength);

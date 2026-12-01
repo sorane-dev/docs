@@ -88,8 +88,10 @@ function toBase64(bytes: Uint8Array): string {
   return encoded.join('');
 }
 
+const GITHUB_COOKIE_KDF_DOMAIN = 'sorane.github-vault.cookie.v1\u0000';
+
 async function deriveKey(secret: string): Promise<CryptoKey> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${GITHUB_COOKIE_KDF_DOMAIN}${secret}`));
   return crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
