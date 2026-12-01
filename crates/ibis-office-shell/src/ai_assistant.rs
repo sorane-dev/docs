@@ -3319,7 +3319,14 @@ impl SlideEditor {
                 .clone()
                 .map_or_else(|| ConnectionChoice::Auto.load(), Ok)
             {
-                Ok(connection) => connection,
+                Ok(connection) => {
+                    // Keep this conversation bound to the same account across app-wide sign-in changes.
+                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    {
+                        panel.connection = Some(connection.clone());
+                    }
+                    connection
+                }
                 Err(error) => {
                     emit(json!({"event":"error","message":error}));
                     panel

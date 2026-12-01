@@ -10,14 +10,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use url::Url;
 
-pub(crate) const API: &str = "https://docs.sorane.dev/api/google/mobile";
+const API: &str = "https://docs.sorane.dev/api/google/mobile";
+pub(crate) const CHAT_BASE: &str = "https://docs.sorane.dev/api/google/mobile/chat";
 const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 
 pub(crate) struct Login {
     pub url: Url,
     verifier: String,
     challenge: String,
-    pub callback: oneshot::Receiver<Result<String, String>>,
+    callback: oneshot::Receiver<Result<String, String>>,
 }
 
 struct PendingLogin {
@@ -27,10 +28,10 @@ struct PendingLogin {
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Session {
-    pub token: String,
-    pub email: String,
+    token: String,
+    email: String,
     #[serde(default)]
-    pub model: String,
+    model: String,
     #[serde(default)]
     id: String,
 }

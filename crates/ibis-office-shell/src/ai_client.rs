@@ -513,7 +513,7 @@ impl ConnectionChoice {
             return Ok(NativeConnection {
                 provider: Provider::OpenAi,
                 config: AiConfig {
-                    base_url: format!("{}/chat", crate::mobile_google::API),
+                    base_url: crate::mobile_google::CHAT_BASE.into(),
                     model,
                     api_key: id,
                 },
@@ -1010,7 +1010,7 @@ impl NativeConnection {
 
     pub(crate) fn caption(&self) -> (&'static str, String) {
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        if self.config.base_url == format!("{}/chat", crate::mobile_google::API) {
+        if self.config.base_url == crate::mobile_google::CHAT_BASE {
             return ("Google Gemini（Google ログイン）", self.config.model.clone());
         }
         let choice = match self.provider {
@@ -1038,7 +1038,7 @@ impl NativeConnection {
 
     fn check_configuration(&self) -> Result<(), String> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        if self.config.base_url == format!("{}/chat", crate::mobile_google::API)
+        if self.config.base_url == crate::mobile_google::CHAT_BASE
             && crate::mobile_google::token(&self.config.api_key).is_none()
         {
             return Err("アシスタントの AI 設定から Google にログインしてください。".into());
@@ -1654,7 +1654,7 @@ async fn stream_chat_completion_once(
             use std::time::Duration;
 
             let client = crate::mobile_google::http_client(Duration::from_secs(180))?;
-            let is_google_oauth = url == format!("{}/chat/completions", crate::mobile_google::API);
+            let is_google_oauth = url == format!("{}/completions", crate::mobile_google::CHAT_BASE);
             let token = if is_google_oauth {
                 crate::mobile_google::token(&api_key)
                     .ok_or_else(|| "アシスタントの AI 設定から Google にログインしてください。".to_string())?
