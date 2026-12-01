@@ -7,16 +7,6 @@ use crate::catalog::{Access, Tool, integer, object, string};
 use crate::service::{Args, Service};
 use crate::{ToolError, paths};
 
-const EXTRACTABLE_EXTENSIONS: &[&str] = &[
-    "pdf", "jtd", "jtt", "jttc", "hwp", "hwpx", "wpd", "wp6", "uot", "epub", "odt", "ott", "ods",
-    "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xlsb",
-    "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown",
-    "ifc", "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml",
-    "dxf", "sfc", "p21", "jww", "geojson", "shp", "dbf", "zip",
-    "pub", "kml", "kmz", "gpx", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key",
-    "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
-];
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
@@ -101,7 +91,7 @@ pub(crate) fn tools() -> &'static [Tool] {
 
 fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     crate::edit::only_known(args, &["path", "offset", "max_chars"])?;
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, EXTRACTABLE_EXTENSIONS, true)?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, ibis_formats::format_registry::extractable_extensions(), true)?;
     let metadata = std::fs::metadata(&path)
         .map_err(|e| ToolError::new("io_error", e.to_string()))?;
     if !metadata.is_file() {
@@ -262,7 +252,7 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
 
 fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     crate::edit::only_known(args, &["path"])?;
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, EXTRACTABLE_EXTENSIONS, true)?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, ibis_formats::format_registry::extractable_extensions(), true)?;
     let metadata = std::fs::metadata(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     if !metadata.is_file() {
         return Err(ToolError::invalid("select a regular document file"));
@@ -272,7 +262,7 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
     }
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
-    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !ibis_formats::gis::is_shp_zip(&data) {
+    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !ibis_formats::format_registry::is_extractable_zip(&data) {
         return Err(ToolError::new("unsupported_format", "Only Shapefile ZIP archives are supported by this tool"));
     }
 

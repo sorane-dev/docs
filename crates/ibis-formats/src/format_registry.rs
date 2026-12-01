@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Explicit registration of sorane-only extract, preview, SVG, and tool-extension
+//! metadata.
+//!
+//! Adding a format should mean a new module plus one row in this file (inserted
+//! into the relevant walk-order lists). Callers in `extract.rs`,
+//! `tools_extract.rs`, and the preview cluster in `save/mod.rs` walk these
+//! lists rather than maintaining their own `if` chains or extension arrays.
+//!
+//! Walk orders match the historical sniff order, including special cases such
+//! as Shapefile ZIP before the EPUB sniffer, GeoTIFF before IFC, and FGD
+//! before CityGML. JTD is intentionally not registered here: extraction lives
+//! in `ibis-jtd`, which depends on this crate.
+
+use std::sync::OnceLock;
+
+use crate::Error;
+
+/// Markdown produced by a registered extractor.
+#[derive(Debug, Clone)]
+pub struct ExtractedMarkdown {
+    pub format: &'static str,
+    pub markdown: String,
+    pub page_count: Option<usize>,
+}
+
+fn extracted(format: &'static str, markdown: String) -> ExtractedMarkdown {
+    ExtractedMarkdown { format, markdown, page_count: None }
+}
+
+/// How `extract_to_markdown` historically recognized this format.
+#[derive(Clone, Copy)]
+pub enum ExtractHow {
+    /// Extension is one of `FormatDesc::extensions`, or `sniff` is true.
+    ExtOrSniff(fn(&[u8]) -> Result<String, Error>),
+    /// Extension only (no sniff), as used by CAD and several word-processor formats.
+    ExtOnly(fn(&[u8]) -> Result<String, Error>),
+    /// Sniff only (FGD, so a `.gml` FGD file is not taken by CityGML).
+    SniffOnly(fn(&[u8]) -> Result<String, Error>),
+    /// Recognition or conversion that does not fit the patterns above.
+    Custom(fn(Option<&str>, &[u8]) -> Result<Option<ExtractedMarkdown>, Error>),
+}
+
+/// How `export_svg` historically recognized this format.
+#[derive(Clone, Copy)]
+pub enum SvgHow {
+    ExtOrSniff(fn(&[u8]) -> Result<String, Error>),
+    ExtOnly(fn(&[u8]) -> Result<String, Error>),
+    SniffOnly(fn(&[u8]) -> Result<String, Error>),
+    Custom(fn(Option<&str>, &[u8]) -> Result<Option<String>, Error>),
+}
+
+/// How the `save/mod.rs` preview cluster historically recognized this format.
+#[derive(Clone, Copy)]
+pub enum PreviewHow {
+    MarkdownOnly(fn(&[u8]) -> bool, fn(&[u8]) -> Result<String, Error>),
+    MarkdownAndSvg(
+        fn(&[u8]) -> bool,
+        fn(&[u8]) -> Result<String, Error>,
+        fn(&[u8]) -> Result<String, Error>,
+    ),
+    Custom(fn(&[u8]) -> Result<Option<(String, Option<String>)>, Error>),
+}
+
+/// One format's extract / preview / SVG / extension / MIME descriptor.
+pub struct FormatDesc {
+    pub id: &'static str,
+    pub extensions: &'static [&'static str],
+    /// MIME types recorded in `www/local-file.ts` `MIME_BY_EXT`, when present.
+    pub mime_by_ext: &'static [(&'static str, &'static str)],
+    /// Whether these extensions currently appear in the web open picker.
+    pub web_open: bool,
+    pub sniff: Option<fn(&[u8]) -> bool>,
+    pub extract: Option<ExtractHow>,
+    pub svg: Option<SvgHow>,
+    pub preview: Option<PreviewHow>,
+}
+
+fn ext_matches(ext: Option<&str>, extensions: &[&str]) -> bool {
+    ext.is_some_and(|e| extensions.iter().copied().any(|want| want == e))
+}
+
+impl FormatDesc {
+    fn try_extract(&self, ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+        let Some(how) = self.extract else { return Ok(None) };
+        match how {
+            ExtractHow::ExtOrSniff(to_md) => {
+                if ext_matches(ext, self.extensions) || self.sniff.is_some_and(|s| s(data)) {
+                    Ok(Some(extracted(self.id, to_md(data)?)))
+                } else {
+                    Ok(None)
+                }
+            }
+            ExtractHow::ExtOnly(to_md) => {
+                if ext_matches(ext, self.extensions) {
+                    Ok(Some(extracted(self.id, to_md(data)?)))
+                } else {
+                    Ok(None)
+                }
+            }
+            ExtractHow::SniffOnly(to_md) => {
+                if self.sniff.is_some_and(|s| s(data)) {
+                    Ok(Some(extracted(self.id, to_md(data)?)))
+                } else {
+                    Ok(None)
+                }
+            }
+            ExtractHow::Custom(func) => func(ext, data),
+        }
+    }
+
+    fn try_export_svg(&self, ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+        let Some(how) = self.svg else { return Ok(None) };
+        match how {
+            SvgHow::ExtOrSniff(to_svg) => {
+                if ext_matches(ext, self.extensions) || self.sniff.is_some_and(|s| s(data)) {
+                    to_svg(data).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            SvgHow::ExtOnly(to_svg) => {
+                if ext_matches(ext, self.extensions) {
+                    to_svg(data).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            SvgHow::SniffOnly(to_svg) => {
+                if self.sniff.is_some_and(|s| s(data)) {
+                    to_svg(data).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }
+            SvgHow::Custom(func) => func(ext, data),
+        }
+    }
+
+    fn try_preview(&self, data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+        let Some(how) = self.preview else { return Ok(None) };
+        match how {
+            PreviewHow::MarkdownOnly(sniff, to_md) => {
+                if sniff(data) {
+                    Ok(Some((to_md(data)?, None)))
+                } else {
+                    Ok(None)
+                }
+            }
+            PreviewHow::MarkdownAndSvg(sniff, to_md, to_svg) => {
+                if sniff(data) {
+                    Ok(Some((to_md(data)?, to_svg(data).ok())))
+                } else {
+                    Ok(None)
+                }
+            }
+            PreviewHow::Custom(func) => func(data),
+        }
+    }
+}
+
+fn extract_shp_zip(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if ext == Some("zip") && crate::gis::is_shp_zip(data) {
+        Ok(Some(extracted("geo", crate::gis::to_markdown(data)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn extract_hwp_bytes(data: &[u8]) -> Result<String, Error> {
+    let opened = crate::hwp::open(data)?;
+    crate::markdown::export_presentation_to_markdown(&opened.presentation)
+}
+
+fn extract_hwpx_bytes(data: &[u8]) -> Result<String, Error> {
+    let opened = crate::hwpx::open(data)?;
+    crate::markdown::export_presentation_to_markdown(&opened.presentation)
+}
+
+fn extract_wpd_bytes(data: &[u8]) -> Result<String, Error> {
+    let opened = crate::wpd::open(data)?;
+    crate::markdown::export_presentation_to_markdown(&opened.presentation)
+}
+
+fn extract_uot_bytes(data: &[u8]) -> Result<String, Error> {
+    let opened = crate::uot::open(data)?;
+    crate::markdown::export_presentation_to_markdown(&opened.presentation)
+}
+
+fn extract_markdown_file(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if !ext_matches(ext, &["md", "markdown"]) {
+        return Ok(None);
+    }
+    let markdown = std::str::from_utf8(data)
+        .map_err(|_| Error::new("Markdown file is not valid UTF-8"))?
+        .to_owned();
+    Ok(Some(extracted("markdown", markdown)))
+}
+
+fn extract_geotiff(_ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    let Some(markdown) = crate::production_image::geotiff::extract(data).map_err(Error::new)? else {
+        return Ok(None);
+    };
+    Ok(Some(extracted("geotiff", markdown)))
+}
+
+fn extract_archive(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if ext_matches(ext, &["lzh", "7z"]) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
+        Ok(Some(extracted("archive", crate::archive::to_markdown(data)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn preview_fgd(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if crate::fgd::is_fgd(data) {
+        crate::fgd::preview(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn preview_archive(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
+        Ok(Some((crate::archive::to_markdown(data)?, None)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn export_techdoc_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    if ext_matches(ext, &["ttf", "otf"]) || crate::techdoc::is_sfnt_font(data) {
+        crate::techdoc::to_svg(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn sniff_archive(data: &[u8]) -> bool {
+    crate::archive::is_lzh(data) || crate::archive::is_7z(data)
+}
+
+const SHP_ZIP: FormatDesc = FormatDesc {
+    id: "geo",
+    extensions: &["zip"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::gis::is_shp_zip),
+    extract: Some(ExtractHow::Custom(extract_shp_zip)),
+    svg: None,
+    preview: None,
+};
+
+const EPUB: FormatDesc = FormatDesc {
+    id: "epub",
+    extensions: &["epub"],
+    mime_by_ext: &[("epub", "application/epub+zip")],
+    web_open: true,
+    sniff: Some(crate::epub::is_epub),
+    extract: Some(ExtractHow::ExtOrSniff(crate::epub::to_markdown)),
+    svg: None,
+    preview: None,
+};
+
+const HWP: FormatDesc = FormatDesc {
+    id: "hwp",
+    extensions: &["hwp"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: None,
+    extract: Some(ExtractHow::ExtOnly(extract_hwp_bytes)),
+    svg: None,
+    preview: None,
+};
+
+const HWPX: FormatDesc = FormatDesc {
+    id: "hwpx",
+    extensions: &["hwpx"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: None,
+    extract: Some(ExtractHow::ExtOnly(extract_hwpx_bytes)),
+    svg: None,
+    preview: None,
+};
+
+const WPD: FormatDesc = FormatDesc {
+    id: "wpd",
+    extensions: &["wpd", "wp6"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: None,
+    extract: Some(ExtractHow::ExtOnly(extract_wpd_bytes)),
+    svg: None,
+    preview: None,
+};
+
+const UOT: FormatDesc = FormatDesc {
+    id: "uot",
+    extensions: &["uot"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::uot::is_uot),
+    extract: Some(ExtractHow::ExtOrSniff(extract_uot_bytes)),
+    svg: None,
+    preview: None,
+};
+
+const MARKDOWN: FormatDesc = FormatDesc {
+    id: "markdown",
+    extensions: &["md", "markdown"],
+    mime_by_ext: &[("md", "text/markdown"), ("markdown", "text/markdown")],
+    web_open: true,
+    sniff: None,
+    extract: Some(ExtractHow::Custom(extract_markdown_file)),
+    svg: None,
+    preview: None,
+};
+
+const GEOTIFF: FormatDesc = FormatDesc {
+    id: "geotiff",
+    extensions: &["tif", "tiff"],
+    mime_by_ext: &[("tif", "image/tiff"), ("tiff", "image/tiff")],
+    web_open: true,
+    sniff: None,
+    extract: Some(ExtractHow::Custom(extract_geotiff)),
+    svg: None,
+    preview: None,
+};
+
+const IFC: FormatDesc = FormatDesc {
+    id: "ifc",
+    extensions: &["ifc"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::ifc::is_ifc),
+    extract: Some(ExtractHow::ExtOrSniff(crate::ifc::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::ifc::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(crate::ifc::is_ifc, crate::ifc::to_markdown, crate::ifc::to_svg)),
+};
+
+const FGD: FormatDesc = FormatDesc {
+    id: "fgd-gml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::fgd::is_fgd),
+    extract: Some(ExtractHow::SniffOnly(crate::fgd::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::fgd::to_svg)),
+    preview: Some(PreviewHow::Custom(preview_fgd)),
+};
+
+const CITYGML: FormatDesc = FormatDesc {
+    id: "citygml",
+    extensions: &["gml", "citygml"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::citygml::is_citygml),
+    extract: Some(ExtractHow::ExtOrSniff(crate::citygml::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::citygml::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::citygml::is_citygml,
+        crate::citygml::to_markdown,
+        crate::citygml::to_svg,
+    )),
+};
+
+const IDML: FormatDesc = FormatDesc {
+    id: "idml",
+    extensions: &["idml"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::idml::is_idml),
+    extract: Some(ExtractHow::ExtOrSniff(crate::idml::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::idml::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(crate::idml::is_idml, crate::idml::to_markdown, crate::idml::to_svg)),
+};
+
+const ETAX: FormatDesc = FormatDesc {
+    id: "etax",
+    extensions: &["etax", "xtx"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::etax::is_etax),
+    extract: Some(ExtractHow::ExtOrSniff(crate::etax::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::etax::is_etax, crate::etax::to_markdown)),
+};
+
+const MS_PROJECT: FormatDesc = FormatDesc {
+    id: "msproject",
+    extensions: &["mpp", "mpx", "mspdi"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::ms_project::is_ms_project),
+    extract: Some(ExtractHow::ExtOrSniff(crate::ms_project::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::ms_project::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::ms_project::is_ms_project,
+        crate::ms_project::to_markdown,
+        crate::ms_project::to_svg,
+    )),
+};
+
+const INFOPATH: FormatDesc = FormatDesc {
+    id: "infopath",
+    extensions: &["xsn"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::infopath::is_infopath),
+    extract: Some(ExtractHow::ExtOrSniff(crate::infopath::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::infopath::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::infopath::is_infopath,
+        crate::infopath::to_markdown,
+        crate::infopath::to_svg,
+    )),
+};
+
+const PUBLISHER: FormatDesc = FormatDesc {
+    id: "publisher",
+    extensions: &["pub"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::publisher::is_publisher),
+    extract: Some(ExtractHow::ExtOrSniff(crate::publisher::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::publisher::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::publisher::is_publisher,
+        crate::publisher::to_markdown,
+        crate::publisher::to_svg,
+    )),
+};
+
+const CAD: FormatDesc = FormatDesc {
+    id: "cad",
+    extensions: &["dxf", "sfc", "p21", "jww"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::cad::is_cad),
+    extract: Some(ExtractHow::ExtOnly(crate::cad::to_markdown)),
+    svg: Some(SvgHow::ExtOnly(crate::cad::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(crate::cad::is_cad, crate::cad::to_markdown, crate::cad::to_svg)),
+};
+
+const GIS: FormatDesc = FormatDesc {
+    id: "geo",
+    extensions: &["geojson", "shp", "dbf", "kml", "kmz", "gpx"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::gis::is_gis),
+    extract: Some(ExtractHow::ExtOrSniff(crate::gis::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::gis::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(crate::gis::is_gis, crate::gis::to_markdown, crate::gis::to_svg)),
+};
+
+const VSD: FormatDesc = FormatDesc {
+    id: "vsd",
+    extensions: &["vsd"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::vsd::is_vsd),
+    extract: Some(ExtractHow::ExtOrSniff(crate::vsd::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::vsd::to_svg)),
+    preview: None,
+};
+
+const ONENOTE: FormatDesc = FormatDesc {
+    id: "onenote",
+    extensions: &["one", "onepkg", "onetoc2"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::onenote::is_onenote),
+    extract: Some(ExtractHow::ExtOrSniff(crate::onenote::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::onenote::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::onenote::is_onenote,
+        crate::onenote::to_markdown,
+        crate::onenote::to_svg,
+    )),
+};
+
+const IWORK: FormatDesc = FormatDesc {
+    id: "iwork",
+    extensions: &["pages", "numbers", "key"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::iwork::is_iwork),
+    extract: Some(ExtractHow::ExtOrSniff(crate::iwork::to_markdown)),
+    svg: None,
+    preview: None,
+};
+
+const MODEL3D: FormatDesc = FormatDesc {
+    id: "model3d",
+    extensions: &["stl", "obj", "glb"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::model3d::is_model3d),
+    extract: Some(ExtractHow::ExtOrSniff(crate::model3d::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::model3d::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::model3d::is_model3d,
+        crate::model3d::to_markdown,
+        crate::model3d::to_svg,
+    )),
+};
+
+const PIM: FormatDesc = FormatDesc {
+    id: "pim",
+    extensions: &["ics", "vcf", "p7s"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::pim::is_pim_or_sig),
+    extract: Some(ExtractHow::ExtOrSniff(crate::pim::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::pim::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::pim::is_pim_or_sig,
+        crate::pim::to_markdown,
+        crate::pim::to_svg,
+    )),
+};
+
+const DIAGRAM: FormatDesc = FormatDesc {
+    id: "diagram",
+    extensions: &["drawio", "dio", "dot"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::diagram::is_diagram),
+    extract: Some(ExtractHow::ExtOrSniff(crate::diagram::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::diagram::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::diagram::is_diagram,
+        crate::diagram::to_markdown,
+        crate::diagram::to_svg,
+    )),
+};
+
+const XBRL: FormatDesc = FormatDesc {
+    id: "xbrl",
+    extensions: &["xbrl"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::xbrl::is_xbrl),
+    extract: Some(ExtractHow::ExtOrSniff(crate::xbrl::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::xbrl::to_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(crate::xbrl::is_xbrl, crate::xbrl::to_markdown, crate::xbrl::to_svg)),
+};
+
+const TECHDOC: FormatDesc = FormatDesc {
+    id: "techdoc",
+    extensions: &["tex", "adoc", "rst", "ttf", "otf"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::techdoc::is_techdoc_or_font),
+    extract: Some(ExtractHow::ExtOrSniff(crate::techdoc::to_markdown)),
+    svg: Some(SvgHow::Custom(export_techdoc_svg)),
+    preview: Some(PreviewHow::MarkdownAndSvg(
+        crate::techdoc::is_techdoc_or_font,
+        crate::techdoc::to_markdown,
+        crate::techdoc::to_svg,
+    )),
+};
+
+const ARCHIVE: FormatDesc = FormatDesc {
+    id: "archive",
+    extensions: &["lzh", "7z"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(sniff_archive),
+    extract: Some(ExtractHow::Custom(extract_archive)),
+    svg: None,
+    preview: Some(PreviewHow::Custom(preview_archive)),
+};
+
+const EMAIL: FormatDesc = FormatDesc {
+    id: "email",
+    extensions: &["eml", "msg", "mbox", "dat"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::email::is_email),
+    extract: Some(ExtractHow::ExtOrSniff(crate::email::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::email::is_email, crate::email::to_markdown)),
+};
+
+const CALS_XML: FormatDesc = FormatDesc {
+    id: "cals-xml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::cals_xml::is_cals_xml),
+    extract: None,
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::cals_xml::is_cals_xml, crate::cals_xml::to_markdown)),
+};
+
+const GTFS: FormatDesc = FormatDesc {
+    id: "gtfs",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::gtfs::is_gtfs),
+    extract: None,
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::gtfs::is_gtfs, crate::gtfs::to_markdown)),
+};
+
+const ACCESS: FormatDesc = FormatDesc {
+    id: "access",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::access::is_access),
+    extract: None,
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::access::is_access, crate::access::to_markdown)),
+};
+
+const OASYS: FormatDesc = FormatDesc {
+    id: "oasys",
+    extensions: &["oas", "oa2"],
+    mime_by_ext: &[
+        ("oas", "application/vnd.fujitsu.oasys"),
+        ("oa2", "application/vnd.fujitsu.oasys2"),
+    ],
+    web_open: true,
+    sniff: None,
+    extract: None,
+    svg: None,
+    preview: None,
+};
+
+/// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
+pub static EXTRACT_ORDER: &[&FormatDesc] = &[
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &FGD, &CITYGML, &IDML,
+    &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE, &IWORK, &MODEL3D, &PIM,
+    &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL,
+];
+
+/// SVG walk order: the historical `export_svg` chain.
+pub static SVG_ORDER: &[&FormatDesc] = &[
+    &IFC, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
+    &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
+];
+
+/// Preview-cluster walk order in `save/mod.rs` (email … archive). Earlier
+/// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
+/// are left in place so this does not rewrite that chain.
+pub static PREVIEW_ORDER: &[&FormatDesc] = &[
+    &EMAIL, &ETAX, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE, &MODEL3D,
+    &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &CAD, &GIS, &GTFS, &ACCESS, &ARCHIVE,
+];
+
+/// All descriptors, including picker-only entries such as OASYS.
+pub static FORMATS: &[&FormatDesc] = &[
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &FGD, &CITYGML, &IDML,
+    &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE, &IWORK, &MODEL3D, &PIM,
+    &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &ACCESS, &OASYS,
+];
+
+/// Allow-list used by the doc-service extract tools, in the order shown in
+/// `unsupported_format` error messages. Extensions from new registry rows that
+/// are not already listed are appended.
+const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
+    "pdf", "jtd", "jtt", "jttc", "hwp", "hwpx", "wpd", "wp6", "uot", "epub", "odt", "ott", "ods",
+    "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xlsb",
+    "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown", "ifc",
+    "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc",
+    "p21", "jww", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd", "one",
+    "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh",
+    "7z", "eml", "msg", "mbox", "dat", "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf",
+    "otf", "tif", "tiff",
+];
+
+/// Extensions accepted by `app_get_document_markdown` and `app_get_document_structure`.
+pub fn extractable_extensions() -> &'static [&'static str] {
+    static LIST: OnceLock<Vec<&'static str>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list = TOOL_EXTRACTABLE_EXTENSIONS.to_vec();
+        for fmt in EXTRACT_ORDER {
+            for ext in fmt.extensions {
+                if !list.iter().any(|e| *e == *ext) {
+                    list.push(*ext);
+                }
+            }
+        }
+        list
+    })
+    .as_slice()
+}
+
+/// Whether a `.zip` file is one the extract tools accept (currently Shapefile ZIPs).
+pub fn is_extractable_zip(data: &[u8]) -> bool {
+    crate::gis::is_shp_zip(data)
+}
+
+/// Walk [`EXTRACT_ORDER`] and return the first match.
+pub fn extract_registered(
+    ext: Option<&str>,
+    data: &[u8],
+) -> Result<Option<ExtractedMarkdown>, Error> {
+    for fmt in EXTRACT_ORDER {
+        if let Some(extracted) = fmt.try_extract(ext, data)? {
+            return Ok(Some(extracted));
+        }
+    }
+    Ok(None)
+}
+
+/// Walk [`SVG_ORDER`] and return the first match.
+pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    for fmt in SVG_ORDER {
+        if let Some(svg) = fmt.try_export_svg(ext, data)? {
+            return Ok(Some(svg));
+        }
+    }
+    Ok(None)
+}
+
+/// Walk [`PREVIEW_ORDER`] and return markdown plus an optional SVG.
+pub fn preview_markdown_and_svg(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    for fmt in PREVIEW_ORDER {
+        if let Some(preview) = fmt.try_preview(data)? {
+            return Ok(Some(preview));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCAL_FILE_TS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../www/local-file.ts");
+
+    #[test]
+    fn extractable_extensions_cover_registered_formats_and_keep_current_order() {
+        let list = extractable_extensions();
+        assert_eq!(list, TOOL_EXTRACTABLE_EXTENSIONS);
+        for fmt in EXTRACT_ORDER {
+            for ext in fmt.extensions {
+                assert!(
+                    list.contains(ext),
+                    "extract format {} extension .{ext} is missing from the tool allow-list",
+                    fmt.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn local_file_ts_lists_web_open_extensions_and_matching_mimes() {
+        let source = std::fs::read_to_string(LOCAL_FILE_TS).expect("www/local-file.ts");
+        let open = parse_ts_string_list(&source, "OPEN_EXTENSIONS");
+        let mimes = parse_ts_mime_map(&source);
+        for fmt in FORMATS {
+            if fmt.web_open {
+                for ext in fmt.extensions {
+                    assert!(
+                        open.iter().any(|e| e == ext),
+                        "format {} extension .{ext} is marked web_open but missing from OPEN_EXTENSIONS in www/local-file.ts",
+                        fmt.id
+                    );
+                }
+            }
+            for (ext, mime) in fmt.mime_by_ext {
+                match mimes.iter().find(|(e, _)| e == ext) {
+                    Some((_, ts_mime)) => assert_eq!(
+                        ts_mime, mime,
+                        "MIME for .{ext} differs between format_registry and www/local-file.ts"
+                    ),
+                    None => panic!(
+                        "format {} documents MIME {mime} for .{ext}, but MIME_BY_EXT in www/local-file.ts has no entry",
+                        fmt.id
+                    ),
+                }
+            }
+        }
+    }
+
+    fn parse_ts_string_list(source: &str, name: &str) -> Vec<String> {
+        let start = source
+            .find(&format!("export const {name}"))
+            .unwrap_or_else(|| panic!("{name} not found"));
+        let after = &source[start..];
+        let open = after.find('[').expect("array start");
+        let close = after.find(']').expect("array end");
+        after[open..close]
+            .split(',')
+            .filter_map(|part| {
+                let start = part.find('\'')?;
+                let end = part.rfind('\'')?;
+                if end <= start {
+                    return None;
+                }
+                Some(part[start + 1..end].to_string())
+            })
+            .collect()
+    }
+
+    fn parse_ts_mime_map(source: &str) -> Vec<(String, String)> {
+        let start = source.find("const MIME_BY_EXT").expect("MIME_BY_EXT not found");
+        let after = &source[start..];
+        let open = after.find('{').expect("map start");
+        let close = after.find("};").expect("map end");
+        let mut out = Vec::new();
+        for line in after[open + 1..close].lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('/') {
+                continue;
+            }
+            let Some(colon) = line.find(':') else { continue };
+            let key = line[..colon].trim().trim_end_matches(',').to_string();
+            let Some(q1) = line[colon..].find('\'') else { continue };
+            let rest = &line[colon + q1 + 1..];
+            let Some(q2) = rest.find('\'') else { continue };
+            out.push((key, rest[..q2].to_string()));
+        }
+        out
+    }
+}
+

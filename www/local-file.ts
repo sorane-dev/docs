@@ -14,6 +14,8 @@ export type SaveLocalResult = {
   method: 'inplace' | 'picker' | 'download';
 };
 
+// Keep these lists in sync with `crates/ibis-formats/src/format_registry.rs`
+// (`web_open` and `mime_by_ext`). A unit test in that module fails if they drift.
 export const OPEN_EXTENSIONS = [
   'docx', 'docm', 'dotx', 'dotm', 'doc', 'dot',
   'xlsx', 'xlsm', 'xlsb', 'xls', 'xltx', 'xltm', 'xlk', 'csv', 'tsv', 'tab',
