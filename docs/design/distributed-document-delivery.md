@@ -264,7 +264,7 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
    - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
-   - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB まで。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
+   - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。容量は保存前にマーカー/サイドカーを置いてから数えるので、同じ鍵の同時アップロードが合わせて上限を超えることはない（上限付近では両方拒否されうる）。R2 のバケット全体上限は持たない（毎回全マーカーの列挙が要るため。ライフサイクルルールと課金アラートで抑える）。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
 4. **自動検証スイート**:
    - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）

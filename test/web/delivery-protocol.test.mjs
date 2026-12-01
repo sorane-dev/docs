@@ -26,12 +26,11 @@ import {
 } from '../../www/spot/delivery-client.js';
 import {
   createMemoryBlobStore,
-  MAX_BLOB_BYTES_PER_KEY,
   createMemoryDeliveryRelayStore,
   dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
 import { createFirestoreDeliveryRelayStore } from '../../deploy/firebase/firestore-delivery-store.js';
-import { startContainerServer } from '../../deploy/container/server.mjs';
+import { createFileBlobStore, startContainerServer } from '../../deploy/container/server.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1235,22 +1234,47 @@ test('relay blobs: uploads are signed, only the uploader deletes, and each key h
   assert.equal((await relayFetch(url, { method: 'GET' })).status, 404);
   assert.equal((await relayFetch(url, { method: 'DELETE', headers: await signed(owner) })).status, 404);
 
-  // The per-key quota counts what one key already stores.
-  const ownerBucket = await keyHashFromDid(didJwkFromPublicJwk(owner.publicJwk));
-  const quotaStore = {
-    ...createMemoryBlobStore(),
-    usage: async (bucket) => (bucket === ownerBucket ? MAX_BLOB_BYTES_PER_KEY - 4 : 0),
-  };
-  const quotaFetch = (u, init) => dispatchDeliveryRelay(new Request(u, init), store, { blobStore: quotaStore });
-  const overQuota = await quotaFetch(url, {
-    method: 'PUT',
-    headers: await buildChallengeHeaders(owner.privateJwk, owner.publicJwk, base, quotaFetch),
-    body: bytes,
-  });
-  assert.equal(overQuota.status, 507);
-  assert.equal((await overQuota.json()).error, 'blob_quota_exceeded');
+  // Another key cannot take over an existing id; the owner re-uploading it is a no-op.
+  assert.equal((await relayFetch(url, { method: 'PUT', headers: await signed(owner), body: bytes })).status, 201);
+  const takeover = await relayFetch(url, { method: 'PUT', headers: await signed(other), body: bytes });
+  assert.equal(takeover.status, 409);
+  assert.equal(await blobStore.ownerOf(blobId), await keyHashFromDid(didJwkFromPublicJwk(owner.publicJwk)));
+  assert.equal((await relayFetch(url, { method: 'PUT', headers: await signed(owner), body: bytes })).status, 200);
+
+  // The per-key quota holds when one key uploads several blobs at once.
+  const quotaStore = createMemoryBlobStore();
+  const quotaFetch = (u, init) => dispatchDeliveryRelay(new Request(u, init), store, { blobStore: quotaStore, maxBlobBytesPerKey: 25 });
+  const uploads = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+    const body = new TextEncoder().encode(`ciphertext-${i}`); // 12 bytes each: only two fit in 25
+    const id = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', body)), (b) => b.toString(16).padStart(2, '0')).join('');
+    const headers = await buildChallengeHeaders(owner.privateJwk, owner.publicJwk, base, quotaFetch);
+    return (await quotaFetch(`${base}/blobs/${id}`, { method: 'PUT', headers, body })).status;
+  }));
+  assert.equal(uploads.filter((st) => st === 201).length, 2);
+  assert.equal(uploads.filter((st) => st === 507).length, 3);
 
   // The in-memory store has its own ceiling across all keys.
   const tiny = createMemoryBlobStore(4);
-  assert.equal(await tiny.put(blobId, bytes, 'x'), 'full');
+  assert.equal(await tiny.put(blobId, bytes, 'x', { maxOwnerBytes: 100 }), 'full');
+});
+
+test('container blob store: concurrent uploads of one id leave exactly one owner, and caps hold', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sorane-blobs-'));
+  try {
+    const files = createFileBlobStore(dir, 30);
+    const bytes = new TextEncoder().encode('same-ciphertext');
+    const id = 'a'.repeat(64);
+    const outcomes = await Promise.all(['k1', 'k2', 'k3', 'k4'].map((k) => files.put(id, bytes, k, { maxOwnerBytes: 100 })));
+    assert.equal(outcomes.filter((o) => o === 'stored').length, 1);
+    assert.equal(outcomes.filter((o) => o === 'conflict').length, 3);
+    const winner = ['k1', 'k2', 'k3', 'k4'][outcomes.indexOf('stored')];
+    assert.equal(await files.ownerOf(id), winner);
+    assert.equal(await files.put(id, bytes, winner, { maxOwnerBytes: 100 }), 'duplicate');
+
+    assert.equal(await files.put('b'.repeat(64), new Uint8Array(10), 'q', { maxOwnerBytes: 5 }), 'quota');
+    assert.equal(await files.put('c'.repeat(64), new Uint8Array(20), 'q', { maxOwnerBytes: 100 }), 'full', 'total cap 30 with 15 stored');
+    assert.equal(await files.ownerOf('c'.repeat(64)), null, 'a refused upload leaves no claim');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
