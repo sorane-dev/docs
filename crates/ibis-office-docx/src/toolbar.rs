@@ -1319,6 +1319,7 @@ pub(crate) fn menus(_editor: &SlideEditor, menus: &mut Menus) {
     menus.connect("docx.inspect-document", |this, window, cx| this.open_doc_inspect_panel(window, cx));
     menus.connect("review.compatibility-check", |this, window, cx| this.open_doc_compatibility_panel(window, cx));
     menus.connect("review.pii-check", |this, _, cx| this.pii_check(cx));
+    #[cfg(not(target_family = "wasm"))]
     menus.connect("insert.medical-image", |this, window, cx| this.insert_medical_image(window, cx));
     menus.connect("docx.print-settings", |this, window, cx| this.open_doc_print_panel(window, cx));
     menus.connect("docx.options.print.update-fields", |this, _, cx| this.toggle_update_fields_before_printing(cx));
@@ -3173,6 +3174,7 @@ pub(crate) fn menus(_editor: &SlideEditor, menus: &mut Menus) {
         if can_edit_review {
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
+            #[cfg(not(target_family = "wasm"))]
             menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_doc_compatibility_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.template.attach").icon("extension").on(|this, window, cx| this.open_docx_template_panel(window, cx)).into());

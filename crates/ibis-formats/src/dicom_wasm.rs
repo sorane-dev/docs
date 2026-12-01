@@ -86,8 +86,8 @@ pub struct DicomNonDiagnosticAsset {
     pub burned_in: bool,
 }
 
-pub fn is_dicom(_data: &[u8]) -> bool {
-    false
+pub fn is_dicom(data: &[u8]) -> bool {
+    data.get(128..132) == Some(b"DICM")
 }
 
 pub fn anonymize_and_extract(
@@ -97,7 +97,10 @@ pub fn anonymize_and_extract(
     Err(Error::new("DICOM 処理は Web 版では利用できません"))
 }
 
-pub fn input_to_markdown(_data: &[u8]) -> Result<Option<String>, Error> {
+pub fn input_to_markdown(data: &[u8]) -> Result<Option<String>, Error> {
+    if is_dicom(data) {
+        return Err(Error::new("DICOM 処理は Web 版では利用できません"));
+    }
     Ok(None)
 }
 
