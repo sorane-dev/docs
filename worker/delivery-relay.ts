@@ -327,6 +327,10 @@ export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
   };
 }
 
+const MAX_CHALLENGE_DID_CHARS = 4096;
+const MAX_CHALLENGE_NONCE_CHARS = 256;
+const MAX_CHALLENGE_SIG_CHARS = 32768;
+
 async function verifyKeyChallenge(
   request: Request,
   store: DeliveryRelayStore,
@@ -338,6 +342,15 @@ async function verifyKeyChallenge(
   if (!did || !nonce || !sigB64) {
     return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
   }
+  if (did.length > MAX_CHALLENGE_DID_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
+  }
+  if (nonce.length > MAX_CHALLENGE_NONCE_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
+  }
+  if (sigB64.length > MAX_CHALLENGE_SIG_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_challenge_signature' }, 401) };
+  }
 
   let bucket: string;
   let pubJwk;
@@ -348,11 +361,6 @@ async function verifyKeyChallenge(
     return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
   }
 
-  const validNonce = await store.consumeChallenge(nonce, bucket, nowMs);
-  if (!validNonce) {
-    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
-  }
-
   try {
     const verified = await verifyCoseSign1(base64UrlDecodeBytes(sigB64), pubJwk);
     const signedText = new TextDecoder().decode(verified.payload);
@@ -361,6 +369,11 @@ async function verifyKeyChallenge(
     }
   } catch {
     return { ok: false, response: jsonResponse({ error: 'invalid_challenge_signature' }, 401) };
+  }
+
+  const validNonce = await store.consumeChallenge(nonce, bucket, nowMs);
+  if (!validNonce) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
   }
 
   return { ok: true, did, bucket };

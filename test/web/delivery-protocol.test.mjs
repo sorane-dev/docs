@@ -1378,3 +1378,85 @@ test('Crypto hardening: CBOR rejects trailing bytes, duplicate map keys, deep ne
   void encodeCbor;
 });
 
+test('Crypto hardening: verifyKeyChallenge enforces header size caps and does not burn nonce on bad signature', async () => {
+  const { base64UrlEncode } = await import('../../www/spot/cose-envelope.js');
+  const { signCoseSign1 } = await import('../../www/spot/delivery-envelope.js');
+  const { createMemoryDeliveryRelayStore } = await import('../../worker/delivery-relay.js');
+
+  const user = await generateSigningKeyPair();
+  const attacker = await generateSigningKeyPair();
+  const bucket = await keyHashFromDid(user.did);
+  const store = createMemoryDeliveryRelayStore();
+
+  // Issue challenge nonce
+  const chRes = await dispatchDeliveryRelay(
+    new Request(`https://relay.example/api/delivery/v1/challenge?recipient_bucket=${bucket}`),
+    store,
+    { nowMs: () => 1_700_000_000_000 },
+  );
+  assert.equal(chRes.status, 200);
+  const { nonce } = await chRes.json();
+
+  // 1. Oversized x-delivery-sig header (> 32768 chars) is rejected before decoding
+  const oversizedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': 'A'.repeat(32769),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_001_000 },
+  );
+  assert.equal(oversizedRes.status, 401);
+  assert.equal((await oversizedRes.json()).error, 'invalid_challenge_signature');
+
+  // 2. Forged signature using user's DID + valid nonce fails AND does not consume the nonce
+  const forgedSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), attacker.privateJwk);
+  const forgedRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(forgedSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_002_000 },
+  );
+  assert.equal(forgedRes.status, 401);
+  assert.equal((await forgedRes.json()).error, 'invalid_challenge_signature');
+
+  // 3. Legitimate user can still authenticate with the unconsumed nonce
+  const validSig = await signCoseSign1(new TextEncoder().encode(`${nonce}:${bucket}`), user.privateJwk);
+  const okRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_003_000 },
+  );
+  assert.equal(okRes.status, 200);
+
+  // 4. Replay of the same nonce after valid consumption is rejected
+  const replayRes = await dispatchDeliveryRelay(
+    new Request('https://relay.example/api/delivery/v1/inbox', {
+      headers: {
+        'x-delivery-did': user.did,
+        'x-delivery-nonce': nonce,
+        'x-delivery-sig': base64UrlEncode(validSig),
+      },
+    }),
+    store,
+    { nowMs: () => 1_700_000_004_000 },
+  );
+  assert.equal(replayRes.status, 401);
+  assert.equal((await replayRes.json()).error, 'invalid_or_expired_nonce');
+});
+
+
