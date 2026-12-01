@@ -23,6 +23,10 @@ fn dataset_title_key(kind: ExternalDatasetKind) -> &'static str {
     match kind {
         ExternalDatasetKind::AbrTown => "xlsx.reconcile-datasets.abr-title",
         ExternalDatasetKind::JapanPostUtfKenAll => "xlsx.reconcile-datasets.postal-title",
+        ExternalDatasetKind::CorporateNumber => "xlsx.reconcile-datasets.corporate-title",
+        ExternalDatasetKind::NameDictionary => "xlsx.reconcile-datasets.name-title",
+        ExternalDatasetKind::VariantCluster => "xlsx.reconcile-datasets.variant-title",
+        ExternalDatasetKind::PhoneMunicipality => "xlsx.reconcile-datasets.phone-title",
     }
 }
 
