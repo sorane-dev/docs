@@ -2040,7 +2040,10 @@ impl<'d> SheetXml<'d> {
             (Some(n), _) => self.doc.insert_before(n, c),
             // After the row's last cell (so before an extLst, if any).
             (None, Some(l)) => self.doc.insert_after(l, c),
-            (None, None) => self.place(row_node, c, None),
+            (None, None) => {
+                let before = self.doc.child(row_node, "extLst");
+                self.place(row_node, c, before);
+            }
         }
         self.cells.get_mut(&row).unwrap().insert(column, c);
         c
@@ -2155,6 +2158,62 @@ impl<'d> SheetXml<'d> {
             self.doc.set_attr(dim, "ref", &text);
         }
     }
+}
+
+pub(crate) enum PrefillValue {
+    Text(String),
+    Number(String),
+}
+
+/// Change only the mapped literals in a worksheet part. A mapped formula
+/// needs the regular formula editor, which also updates workbook metadata.
+pub(crate) fn prefill_sheet(
+    bytes: &[u8],
+    cells: &BTreeMap<(u32, u32), PrefillValue>,
+) -> Result<Vec<u8>, Error> {
+    if cells.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+
+    let mut doc = XmlDocument::parse(bytes).map_err(|err| Error::new(err.to_string()))?;
+    let mut sheet = SheetXml::new(&mut doc)?;
+    let mut bounds: Vec<_> = cells.keys().copied().collect();
+    if sheet.find_cell(0, 0).is_some() {
+        bounds.push((0, 0));
+    }
+    sheet.grow_dimension(&bounds);
+
+    for (&(row, column), value) in cells {
+        let cell = sheet.cell(row, column);
+        if sheet.formula(cell).is_some() {
+            return Err(Error::new(format!(
+                "Cannot prefill formula cell {}",
+                cell_name(column, row),
+            )));
+        }
+        for name in ["v", "is"] {
+            while let Some(child) = sheet.doc.child(cell, name) {
+                sheet.doc.detach(child);
+            }
+        }
+        match value {
+            PrefillValue::Text(text) => {
+                sheet.doc.set_attr(cell, "t", "inlineStr");
+                let inline_string = sheet.insert_child(cell, "is", 0);
+                let text_node = sheet.insert_child(inline_string, "t", 0);
+                if text.trim() != text {
+                    sheet.doc.set_attr(text_node, "xml:space", "preserve");
+                }
+                sheet.doc.set_text(text_node, &crate::xlsx::encode_xstring(text));
+            }
+            PrefillValue::Number(number) => {
+                sheet.doc.remove_attr(cell, "t");
+                let node = sheet.insert_child(cell, "v", 0);
+                sheet.doc.set_text(node, number);
+            }
+        }
+    }
+    Ok(doc.to_bytes())
 }
 
 /// A `dxf` for each styled rule of `formats`, added at the end of the

@@ -13,6 +13,7 @@ use roxmltree::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::save::xlsx::{PrefillValue, prefill_sheet};
 use crate::{Error, ifc};
 
 const ICBA_NS: &str = "urn:icba:kenchiku:shinsei:v1";
@@ -546,13 +547,6 @@ fn lookup_dotted_value<'a>(root: &'a Value, dotted: &str) -> Result<&'a Value, E
     Ok(cur)
 }
 
-fn parse_cell_row(cell_ref: &str) -> Result<u32, Error> {
-    let row_part: String = cell_ref.chars().filter(|c| c.is_ascii_digit()).collect();
-    row_part
-        .parse::<u32>()
-        .map_err(|_| Error::new(format!("Invalid cell reference: {cell_ref}")))
-}
-
 fn find_sheet_path(archive: &Archive, sheet_name: &str) -> Result<String, Error> {
     let wb_entry = archive
         .entries()
@@ -615,86 +609,30 @@ pub fn prefill_xlsx_bytes(
         .iter()
         .find(|e| e.name == sheet_path)
         .ok_or_else(|| Error::new(format!("Missing worksheet {sheet_path}")))?;
-    let mut ws_xml = String::from_utf8(archive.read(ws_entry).map_err(|e| Error::new(e.to_string()))?)
-        .map_err(|e| Error::new(e.to_string()))?;
-
-    let mut row_cells: BTreeMap<u32, Vec<(String, Value)>> = BTreeMap::new();
-    for (dotted, rule) in &mapping.fields {
-        let val = lookup_dotted_value(&json_data, dotted)?.clone();
-        let row = parse_cell_row(&rule.cell)?;
-        row_cells.entry(row).or_default().push((rule.cell.clone(), val));
-    }
-
-    let doc = Document::parse(&ws_xml).map_err(|e| Error::new(e.to_string()))?;
-    let sheet_data_node = doc
-        .descendants()
-        .find(|n| n.has_tag_name((SS_NS, "sheetData")))
-        .ok_or_else(|| Error::new("Missing sheetData"))?;
-
-    let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut handled_rows = std::collections::HashSet::new();
-
-    let render_cell = |cell_ref: &str, val: &Value| -> String {
-        match val {
-            Value::String(s) => format!(
-                "<c r=\"{cell_ref}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                escape_xml(s)
-            ),
-            Value::Number(n) => format!("<c r=\"{cell_ref}\"><v>{n}</v></c>"),
-            _ => format!(
-                "<c r=\"{cell_ref}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                escape_xml(&val.to_string())
-            ),
-        }
-    };
-
-    for row_node in sheet_data_node.children().filter(|n| n.has_tag_name((SS_NS, "row"))) {
-        if let Some(r_attr) = row_node.attribute("r")
-            && let Ok(r_num) = r_attr.parse::<u32>()
-            && let Some(new_cells) = row_cells.get(&r_num)
-        {
-            handled_rows.insert(r_num);
-            let mut row_str = ws_xml[row_node.range()].to_owned();
-            if let Some(close_idx) = row_str.rfind("</row>") {
-                let mut insert_buf = String::new();
-                for (cref, val) in new_cells {
-                    insert_buf.push_str(&render_cell(cref, val));
-                }
-                row_str.insert_str(close_idx, &insert_buf);
-                replacements.push((row_node.range(), row_str));
-            }
+    let ws_xml = archive.read(ws_entry).map_err(|e| Error::new(e.to_string()))?;
+    let mut cells = BTreeMap::new();
+    for (field, rule) in &mapping.fields {
+        let (column, row) = crate::xlsx::cell_ref(&rule.cell)
+            .ok_or_else(|| Error::new(format!("Invalid cell reference: {}", rule.cell)))?;
+        let value = match lookup_dotted_value(&json_data, field)? {
+            Value::String(text) => PrefillValue::Text(text.clone()),
+            Value::Number(number) => PrefillValue::Number(number.to_string()),
+            value => PrefillValue::Text(value.to_string()),
+        };
+        if cells.insert((row, column), value).is_some() {
+            return Err(Error::new(format!("Duplicate mapping for cell {}", rule.cell)));
         }
     }
+    let ws_xml = prefill_sheet(&ws_xml, &cells)?;
+    let xml = std::str::from_utf8(&ws_xml).map_err(|err| Error::new(err.to_string()))?;
+    Document::parse(xml).map_err(|err| Error::new(err.to_string()))?;
 
-    let mut extra_rows = String::new();
-    for (r_num, cells) in &row_cells {
-        if handled_rows.contains(r_num) {
-            continue;
-        }
-        extra_rows.push_str(&format!("<row r=\"{r_num}\">"));
-        for (cref, val) in cells {
-            extra_rows.push_str(&render_cell(cref, val));
-        }
-        extra_rows.push_str("</row>");
-    }
-
-    for (range, repl) in replacements.into_iter().rev() {
-        ws_xml.replace_range(range, &repl);
-    }
-    if !extra_rows.is_empty() {
-        let close_pos = ws_xml
-            .rfind("</sheetData>")
-            .ok_or_else(|| Error::new("Missing </sheetData>"))?;
-        ws_xml.insert_str(close_pos, &extra_rows);
-    }
-
-    Document::parse(&ws_xml).map_err(|e| Error::new(e.to_string()))?;
     let mut writer = Writer::new();
     writer.set_comment(archive.comment());
     for entry in archive.entries() {
         if entry.name == sheet_path {
             writer
-                .add(&entry.name, entry.meta, ws_xml.as_bytes())
+                .add(&entry.name, entry.meta, &ws_xml)
                 .map_err(|e| Error::new(e.to_string()))?;
         } else {
             writer
@@ -731,7 +669,7 @@ pub fn read_xlsx_cells_bytes(
                 .filter(|n| n.has_tag_name((SS_NS, "t")))
                 .filter_map(|n| n.text())
                 .collect();
-            cells.insert(r.to_owned(), Value::String(text));
+            cells.insert(r.to_owned(), Value::String(crate::xlsx::decode_xstring(&text)));
         } else if let Some(v_node) = c.children().find(|n| n.has_tag_name((SS_NS, "v"))) {
             let raw = v_node.text().unwrap_or("");
             if let Ok(i) = raw.parse::<i64>() {
@@ -864,6 +802,107 @@ mod tests {
         assert_eq!(extracted["applicant.name"], json!("架空 太郎"));
         assert_eq!(extracted["building.primaryUseCode"], json!("08010"));
         assert_eq!(extracted["building.estimatedCostThousandYen"], json!(28500));
+    }
+
+    fn worksheet(bytes: &[u8]) -> String {
+        let archive = Archive::new(Arc::from(bytes)).unwrap();
+        let entry = archive
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        String::from_utf8(archive.read(entry).unwrap()).unwrap()
+    }
+
+    fn template_with_worksheet(xml: &str) -> Vec<u8> {
+        let archive = Archive::new(Arc::from(WORK_XLSX)).unwrap();
+        let mut writer = Writer::new();
+        for entry in archive.entries() {
+            if entry.name == "xl/worksheets/sheet1.xml" {
+                writer.add(&entry.name, entry.meta, xml.as_bytes()).unwrap();
+            } else {
+                writer.copy(&archive, entry).unwrap();
+            }
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn prefill_reuses_styled_cells_and_inserts_in_worksheet_order() {
+        let xml = worksheet(WORK_XLSX)
+            .replace(
+                r#"</c></row><row r="5">"#,
+                r#"</c><c r="D4" s="0" t="inlineStr"><is><t>previous</t></is></c></row><row r="5">"#,
+            )
+            .replace("</c></row><row r=\"7\">", "</c><c r=\"D5\" s=\"0\"/></row><row r=\"7\">")
+            .replace("</sheetData>", "<row r=\"25\"/></sheetData>");
+        let template = template_with_worksheet(&xml);
+        let mut data: BuildingConfirmationData = serde_json::from_str(SAMPLE_JSON).unwrap();
+        data.applicant.name = " =A1 & _x0041_ ".into();
+        let mut mapping: XlsxCellMapping = serde_json::from_str(WORK_MAPPING_JSON).unwrap();
+        for (field, cell) in [("building.name", "B6"), ("site.useDistrict", "D25")] {
+            mapping.fields.insert(
+                field.into(),
+                XlsxFieldRule { cell: cell.into(), field_type: "text".into() },
+            );
+        }
+        let output = prefill_xlsx_bytes(&template, &data, &mapping).unwrap();
+        let filled_xml = worksheet(&output);
+        let filled = Document::parse(&filled_xml).unwrap();
+        let sheet_data = filled
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name((SS_NS, "sheetData")))
+            .unwrap();
+        let rows: Vec<_> = sheet_data.children().filter(|n| n.is_element()).collect();
+        assert_eq!(
+            rows.iter().map(|row| row.attribute("r").unwrap()).collect::<Vec<_>>(),
+            ["1", "4", "5", "6", "7", "9", "11", "13", "15", "17", "19", "25"]);
+        let cells = |row: &str| {
+            rows.iter().find(|node| node.attribute("r") == Some(row)).unwrap()
+                .children().filter(|node| node.has_tag_name((SS_NS, "c")))
+        };
+        assert_eq!(cells("4").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B4", "D4"]);
+        assert_eq!(cells("5").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B5", "D5"]);
+        assert_eq!(cells("9").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B9", "D9", "F9", "G9"]);
+        assert_eq!(cells("25").next().unwrap().attribute("r"), Some("D25"));
+        for row in ["4", "5"] {
+            assert_eq!(cells(row).nth(1).unwrap().attribute("s"), Some("0"));
+        }
+        let name = cells("4")
+            .nth(1)
+            .unwrap()
+            .descendants()
+            .find(|node| node.has_tag_name((SS_NS, "t")))
+            .unwrap();
+        assert_eq!(name.attribute(("http://www.w3.org/XML/1998/namespace", "space")), Some("preserve"));
+        assert_eq!(read_xlsx_cells_bytes(&output, &mapping.sheet).unwrap()["D4"], json!(data.applicant.name));
+        assert_eq!(xml.split_once("</sheetData>").unwrap().1, filled_xml.split_once("</sheetData>").unwrap().1);
+    }
+
+    #[test]
+    fn prefill_fills_an_empty_prefixed_sheet_and_rejects_invalid_targets() {
+        let template = template_with_worksheet(&format!(
+            r#"<x:worksheet xmlns:x="{SS_NS}"><x:dimension ref="A1"/><x:sheetData/></x:worksheet>"#
+        ));
+        let data: BuildingConfirmationData = serde_json::from_str(SAMPLE_JSON).unwrap();
+        let mut mapping: XlsxCellMapping = serde_json::from_str(WORK_MAPPING_JSON).unwrap();
+        mapping.fields.retain(|field, _| field == "applicant.name");
+        let output = prefill_xlsx_bytes(&template, &data, &mapping).unwrap();
+        let xml = worksheet(&output);
+        let doc = Document::parse(&xml).unwrap();
+        let node = |local| doc.descendants().find(|node| node.has_tag_name((SS_NS, local))).unwrap();
+        assert_eq!(node("dimension").attribute("ref"), Some("D4"));
+        assert_eq!(node("c").attribute("r"), Some("D4"));
+        assert_eq!(node("c").attribute("t"), Some("inlineStr"));
+        assert_eq!(node("t").text(), Some(data.applicant.name.as_str()));
+
+        let formula_sheet = template_with_worksheet(&format!(
+            r#"<worksheet xmlns="{SS_NS}"><sheetData><row r="4"><c r="D4"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"#
+        ));
+        assert!(prefill_xlsx_bytes(&formula_sheet, &data, &mapping).unwrap_err().to_string().contains("formula cell D4"));
+        mapping.fields.get_mut("applicant.name").unwrap().cell = "XFE4".into();
+        assert!(prefill_xlsx_bytes(&template, &data, &mapping).unwrap_err().to_string().contains("Invalid cell reference"));
     }
 
     #[test]
