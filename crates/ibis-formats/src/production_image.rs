@@ -18,6 +18,12 @@ use std::io::{BufRead, Cursor, Seek};
 const MAX_PIXELS: u64 = 32 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 128 * 1024 * 1024;
 
+/// Render a bounded GeoTIFF preview from a seekable source. Reduced-resolution
+/// TIFF directories are used when they are closer to the preview size.
+pub fn preview_geotiff_reader(reader: impl std::io::Read + std::io::Seek) -> Result<String, String> {
+    geotiff::preview_reader(reader)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DpxColor {
     LinearRec709,
