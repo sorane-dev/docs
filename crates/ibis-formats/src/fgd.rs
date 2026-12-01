@@ -13,6 +13,7 @@ use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_markdown, datas
 
 const FGD: &str = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
 const DKGD: &str = "http://dkgd.gsi.go.jp/spec/2012/DKGD_GMLSchema";
+const DKGNI: &str = "http://gi.gsi.go.jp/spec/2012/DKGNI_GMLSchema";
 const GML: &str = "http://www.opengis.net/gml/3.2";
 const XLINK: &str = "http://www.w3.org/1999/xlink";
 const MAX_XML_FILES: usize = 128;
@@ -28,6 +29,7 @@ fn document(data: &[u8]) -> Result<Document<'_>, Error> {
 enum Schema {
     Fgd,
     Dkgd,
+    Dkgni,
 }
 
 impl Schema {
@@ -35,6 +37,7 @@ impl Schema {
         match self {
             Self::Fgd => FGD,
             Self::Dkgd => DKGD,
+            Self::Dkgni => DKGNI,
         }
     }
 
@@ -42,6 +45,7 @@ impl Schema {
         match self {
             Self::Fgd => "基盤地図情報",
             Self::Dkgd => "数値地図（国土基本情報）",
+            Self::Dkgni => "電子国土基本図（地名情報）",
         }
     }
 }
@@ -51,6 +55,7 @@ pub fn format_id(data: &[u8]) -> Option<&'static str> {
     Some(match schema {
         Schema::Fgd => "fgd-gml",
         Schema::Dkgd => "dkgd-gml",
+        Schema::Dkgni => "dkgni-gml",
     })
 }
 
@@ -60,10 +65,13 @@ pub fn is_gsi_vector(data: &[u8]) -> bool {
 
 fn file_schema_and_mesh(name: &str) -> Option<(Schema, &str)> {
     let file = name.rsplit('/').next()?;
-    let (schema, remainder) = match file.strip_prefix("FG-GML-") {
-        Some(rest) => (Schema::Fgd, rest),
-        None => (Schema::Dkgd, file.strip_prefix("DKG-GML-")?),
-    };
+    let (schema, remainder) = [
+        (Schema::Fgd, "FG-GML-"),
+        (Schema::Dkgd, "DKG-GML-"),
+        (Schema::Dkgni, "DKGNI-GML-"),
+    ]
+    .into_iter()
+    .find_map(|(schema, prefix)| file.strip_prefix(prefix).map(|rest| (schema, rest)))?;
     let mut parts = remainder.strip_suffix(".xml")?.split('-');
     let mesh = parts.next()?;
     let class = parts.next()?;
@@ -88,14 +96,22 @@ fn fgd_archive(data: &[u8]) -> Option<(crate::zip::Archive<'_>, Vec<String>, Sch
     let mut names = archive.names();
     names.retain(|name| file_schema_and_mesh(name).is_some());
     names.sort_unstable();
-    let schema = file_schema_and_mesh(names.first()?)?.0;
+    let first_schema = file_schema_and_mesh(names.first()?)?.0;
+    let schema = if first_schema == Schema::Dkgni
+        && names.iter().any(|name| {
+            file_schema_and_mesh(name).is_some_and(|(schema, _)| schema == Schema::Dkgd)
+        }) {
+        Schema::Dkgd
+    } else {
+        first_schema
+    };
     Some((archive, names, schema))
 }
 
 fn xml_schema(data: &[u8]) -> Option<Schema> {
     let header = data.get(..4096).unwrap_or(data);
     let text = String::from_utf8_lossy(header);
-    if !text.contains(FGD) && !text.contains(DKGD) {
+    if !text.contains(FGD) && !text.contains(DKGD) && !text.contains(DKGNI) {
         return None;
     }
     let mut reader = NsReader::from_reader(header);
@@ -107,6 +123,7 @@ fn xml_schema(data: &[u8]) -> Option<Schema> {
                 return match ns.as_ref() {
                     FGD => Some(Schema::Fgd),
                     DKGD => Some(Schema::Dkgd),
+                    DKGNI => Some(Schema::Dkgni),
                     _ => None,
                 };
             }
@@ -228,7 +245,10 @@ fn ring_points(
 
 fn geometry(node: Node<'_, '_>, source: &str, curves: &Curves<'_>) -> Option<GisGeometry> {
     let crs = node.attribute("srsName")?;
-    if !matches!(crs, "fguuid:jgd2011.bl" | "fguuid:jgd2024.bl") {
+    if !matches!(
+        crs,
+        "fguuid:jgd2011.bl" | "fguuid:jgd2024.bl" | "jpsuuid:jgd2011.bl" | "jpsuuid:jgd2024.bl"
+    ) {
         return None;
     }
     match node.tag_name().name() {
@@ -326,6 +346,15 @@ fn parse_xml(
         {
             feature.properties.insert("name".into(), name.clone());
         }
+        if schema == Schema::Dkgni
+            && !feature.properties.contains_key("name")
+            && let Some(name) = feature
+                .properties
+                .get("pfName")
+                .or_else(|| feature.properties.get("kana"))
+        {
+            feature.properties.insert("name".into(), name.clone());
+        }
         keys.extend(feature.properties.keys().cloned());
         dataset.features.push(feature);
     }
@@ -401,8 +430,15 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
     };
     let mut keys = BTreeSet::new();
     let mut layers = Vec::new();
+    let mut place_features = Vec::new();
     for (name, bytes) in sources {
-        let part = parse_xml(bytes, name, &curves, schema)?;
+        let (file_schema, _) = file_schema_and_mesh(name).expect("selected GSI XML name");
+        if (schema == Schema::Fgd) != (file_schema == Schema::Fgd) {
+            return Err(Error::new(
+                "ZIP に基盤地図情報と数値地図の XML が混在しています",
+            ));
+        }
+        let part = parse_xml(bytes, name, &curves, file_schema)?;
         layers.push(Layer {
             name: name.into(),
             count: part.features.len(),
@@ -413,8 +449,15 @@ fn parse(data: &[u8]) -> Result<(GisDataset, Vec<Layer>), Error> {
                 .count(),
         });
         keys.extend(part.property_keys);
-        dataset.features.extend(part.features);
+        if file_schema == Schema::Dkgni {
+            place_features.extend(part.features);
+        } else {
+            dataset.features.extend(part.features);
+        }
     }
+    // The preview has a label budget. In a mixed archive, show the place names first.
+    place_features.append(&mut dataset.features);
+    dataset.features = place_features;
     dataset.property_keys.extend(keys);
     Ok((dataset, layers))
 }
@@ -594,6 +637,34 @@ mod tests {
             let svg = to_svg(data).unwrap();
             assert!(svg.contains("cx=\"140.000000\" cy=\"-36.000000\""));
             assert!(svg.contains(">石岡</text>"));
+        }
+    }
+    #[test]
+    fn dkgni_uses_place_and_facility_labels_in_national_map_zip() {
+        let names = format!(
+            r#"<Dataset xmlns="{DKGNI}" xmlns:gml="{GML}">
+<NRPt gml:id="resident"><pos><gml:Point srsName="jpsuuid:jgd2011.bl"><gml:pos>36 140</gml:pos></gml:Point></pos><name>石岡</name><kana>いしおか</kana></NRPt>
+<PFPt gml:id="facility"><pos><gml:Point srsName="jpsuuid:jgd2024.bl"><gml:pos>36.1 140.2</gml:pos></gml:Point></pos><pfName>石岡簡易裁判所</pfName><Address>石岡市府中1-6-3</Address></PFPt>
+</Dataset>"#
+        );
+        let map = format!(r#"<Dataset xmlns="{DKGD}" xmlns:gml="{GML}"/>"#);
+        let entry = "a/DKGNI/DKGNI-GML-544022-NRPt-20250114-0001.xml";
+        let zip = archive(&[
+            ("GML/DKG-GML-544022-BldA-20250114-0001.xml", &map),
+            (entry, &names),
+        ]);
+        let standalone = archive(&[(entry, &names)]);
+        for (bytes, format) in [
+            (names.as_bytes(), "dkgni-gml"),
+            (&standalone, "dkgni-gml"),
+            (&zip, "dkgd-gml"),
+        ] {
+            let parsed = crate::extract::extract_to_markdown(None, bytes).unwrap();
+            assert_eq!(parsed.format, format);
+            assert!(parsed.markdown.contains("石岡市府中1-6-3"));
+            let svg = to_svg(bytes).unwrap();
+            assert!(svg.contains(">石岡</text>") && svg.contains(">石岡簡易裁判所</text>"));
+            assert_eq!(svg.matches("<circle ").count(), 2);
         }
     }
 }
