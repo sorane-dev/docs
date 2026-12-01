@@ -169,6 +169,11 @@ The tools do not correspond one to one to the menu commands: they cover reading 
 - `xlsx_consolidate_tables`: Vertically stack matching table rows across multiple collected `.xlsx` or `.csv` files into a single `.xlsx` or `.csv` with a `_source_file` provenance column.
 - `xlsx_consolidate_forms`: Extract specified A1 cell coordinates (e.g. `C4`, `E10`) from multiple fixed-form `.xlsx` files into one summary table.
 
+### Email & Archive inspection/extraction (`archive_*`)
+
+- `archive_list_entries`: List entries/attachments inside `.zip` (with Shift_JIS/CP932 filename decoding), `.lzh`, `.7z`, `.eml`, `.msg`, `.mbox`, or `.dat` (`winmail.dat`) without extracting to disk, including email headers and body preview.
+- `archive_extract_entry`: Safely extract one or all entries/attachments into an allowed directory.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:
