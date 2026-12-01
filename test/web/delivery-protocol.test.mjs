@@ -52,7 +52,7 @@ test('did:jwk EndpointManifest verifies signature and rejects tampering or stale
     rootPrivateJwk: root.privateJwk,
     rootPublicJwk: root.publicJwk,
     seq: 2,
-    encryptionKeys: [{ id: enc1.id, publicKeyJwk: enc1.publicJwk }],
+    encryptionKeys: [{ id: enc1.id, alg: enc1.alg, publicKeyJwk: enc1.publicJwk }],
     relays: [
       { priority: 1, url: 'https://cf-node.example/api/delivery/v1', provider: 'cloudflare' },
       { priority: 2, url: 'https://fb-node.example/api/delivery/v1', provider: 'firebase' },
@@ -85,7 +85,7 @@ test('did:jwk EndpointManifest verifies signature and rejects tampering or stale
     rootPrivateJwk: root.privateJwk,
     rootPublicJwk: root.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: enc1.id, publicKeyJwk: enc1.publicJwk }],
+    encryptionKeys: [{ id: enc1.id, alg: enc1.alg, publicKeyJwk: enc1.publicJwk }],
     relays: manifest.relays,
   });
   const putRes2 = await dispatchDeliveryRelay(
@@ -105,14 +105,15 @@ test('Document-bound recipient extraction + Sign-then-Encrypt supports multi-dev
   const recipDevice1 = await generateEncryptionKeyPair('#pc');
   const recipDevice2 = await generateEncryptionKeyPair('#mobile');
   const wrongParty = await generateEncryptionKeyPair('#wrong');
+  const wrongIdentity = await generateSigningKeyPair();
 
   const manifest = await createSignedManifest({
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
     encryptionKeys: [
-      { id: recipDevice1.id, publicKeyJwk: recipDevice1.publicJwk },
-      { id: recipDevice2.id, publicKeyJwk: recipDevice2.publicJwk },
+      { id: recipDevice1.id, alg: recipDevice1.alg, publicKeyJwk: recipDevice1.publicJwk },
+      { id: recipDevice2.id, alg: recipDevice2.alg, publicKeyJwk: recipDevice2.publicJwk },
     ],
     relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
   });
@@ -121,7 +122,7 @@ test('Document-bound recipient extraction + Sign-then-Encrypt supports multi-dev
   const extracted = extractRecipientDidFromDocument(mdDoc, 'markdown');
   assert.equal(extracted, recipient.did);
   assertRecipientMatches(extracted, manifest.subject_did);
-  assert.throws(() => assertRecipientMatches(extracted, didJwkFromPublicJwk(wrongParty.publicJwk)), /mismatch/i);
+  assert.throws(() => assertRecipientMatches(extracted, wrongIdentity.did), /mismatch/i);
 
   const sealed = await sealDeliveryEnvelope({
     senderPrivateJwk: sender.privateJwk,
@@ -210,7 +211,7 @@ test('GitHub and self-hosted GitLab providers bind accounts to key-based DIDs', 
     rootPrivateJwk: ghRoot.privateJwk,
     rootPublicJwk: ghRoot.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: ghEnc.id, publicKeyJwk: ghEnc.publicJwk }],
+    encryptionKeys: [{ id: ghEnc.id, alg: ghEnc.alg, publicKeyJwk: ghEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -231,7 +232,7 @@ test('GitHub and self-hosted GitLab providers bind accounts to key-based DIDs', 
     rootPrivateJwk: glRoot.privateJwk,
     rootPublicJwk: glRoot.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: glEnc.id, publicKeyJwk: glEnc.publicJwk }],
+    encryptionKeys: [{ id: glEnc.id, alg: glEnc.alg, publicKeyJwk: glEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' }],
   });
 
@@ -285,7 +286,7 @@ test('Disaster-resilient multi-cloud fallback, fan-out, and key-challenge inbox 
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [
       { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
       { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
@@ -418,7 +419,7 @@ test('Firestore DeliveryRelayStore adapter supports manifest, submit, challenge 
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://fb-node.example/api/delivery/v1', provider: 'firebase' }],
   });
 
@@ -492,7 +493,7 @@ test('Hybrid encrypted blob delivery handles 128 KiB binary across multi-cloud r
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [
       { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
       { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
@@ -579,7 +580,7 @@ test('Government Cloud container server persists Manifest and Inbox in node:sqli
       rootPrivateJwk: recipient.privateJwk,
       rootPublicJwk: recipient.publicJwk,
       seq: 1,
-      encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+      encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
       relays: [{ priority: 1, url: `${baseUrl}/api/delivery/v1`, provider: 'govcloud' }],
     });
 
@@ -692,7 +693,7 @@ test('Phase 3A: Generic OIDC RP binds Google Workspace (hd) account to key-based
     rootPrivateJwk: root.privateJwk,
     rootPublicJwk: root.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: enc.id, publicKeyJwk: enc.publicJwk }],
+    encryptionKeys: [{ id: enc.id, alg: enc.alg, publicKeyJwk: enc.publicJwk }],
     relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
   });
 
@@ -846,7 +847,7 @@ test('Ad-hoc Dead Drops (github-drop, gitlab-drop, googledrive-drop) sustain del
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [
       { priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' },
       { priority: 2, url: 'https://fb.example/api/delivery/v1', provider: 'firebase' },
@@ -907,7 +908,7 @@ test('Phase 3B: Delivery bridge embeds SD-JWT VC, verifies holder-binding, and s
     rootPrivateJwk: recipient.privateJwk,
     rootPublicJwk: recipient.publicJwk,
     seq: 1,
-    encryptionKeys: [{ id: recipEnc.id, publicKeyJwk: recipEnc.publicJwk }],
+    encryptionKeys: [{ id: recipEnc.id, alg: recipEnc.alg, publicKeyJwk: recipEnc.publicJwk }],
     relays: [{ priority: 1, url: 'https://docs.sorane.dev/api/delivery/v1', provider: 'cloudflare' }],
   });
   const keyHash = await keyHashFromDid(recipient.did);
@@ -1006,3 +1007,113 @@ test('blob ids from an envelope must be a SHA-256 hex digest before they go into
   assert.equal(requested.length, 1);
   assert.ok(requested[0].endsWith(`/blobs/${good}`), requested[0]);
 });
+
+test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg forward compatibility', async () => {
+  const { base64UrlDecode, base64UrlEncode, concatBytes, decodeCborAt, encodeCbor, encodeHeader } = await import('../../www/spot/cose-envelope.js');
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const xwingKey = await generateEncryptionKeyPair('#enc-xwing', 'X-Wing');
+  const p256Key = await generateEncryptionKeyPair('#enc-qr', 'ECDH-ES+HKDF-256');
+
+  assert.equal(xwingKey.alg, 'X-Wing');
+  assert.equal(xwingKey.publicJwk.kty, 'AKP');
+  assert.equal(p256Key.alg, 'ECDH-ES+HKDF-256');
+  assert.equal(p256Key.publicJwk.kty, 'EC');
+
+  const manifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [
+      { id: '#enc-future', alg: 'ML-KEM-1024-X448', publicKeyJwk: { kty: 'AKP', alg: 'ML-KEM-1024-X448', pub: 'AAAA' } },
+      { id: p256Key.id, alg: p256Key.alg, publicKeyJwk: p256Key.publicJwk },
+      { id: xwingKey.id, alg: xwingKey.alg, publicKeyJwk: xwingKey.publicJwk },
+    ],
+    relays: [{ priority: 1, url: 'https://cf.example/api/delivery/v1', provider: 'cloudflare' }],
+  });
+
+  // Manifest with unknown future encryption alg still verifies cleanly
+  const verifiedManifest = await verifySignedManifest(manifest);
+  assert.equal(verifiedManifest.encryption_keys.length, 3);
+
+  // Sender skips unknown #enc-future and wraps for both X-Wing (prioritized) and P-256
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: manifest,
+    docId: 'doc-pqc-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'post-quantum ready' },
+  });
+
+  // Inspect COSE_Encrypt recipients order: X-Wing (-65537) should come first, then ECDH-ES (-29)
+  const decoded = decodeCborAt(sealed.bytes, 0);
+  const recipients = decoded.value[3];
+  assert.equal(recipients.length, 2);
+  assert.equal(decodeCborAt(recipients[0][0], 0).value.get(1), -65537);
+  assert.equal(decodeCborAt(recipients[1][0], 0).value.get(1), -29);
+
+  // Both X-Wing and P-256 private keys can decrypt
+  const openedXWing = await openDeliveryEnvelope(sealed.envelope, {
+    recipientPrivateJwk: xwingKey.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(openedXWing.payload.markdown, 'post-quantum ready');
+
+  const openedP256 = await openDeliveryEnvelope(sealed.envelope, {
+    recipientPrivateJwk: p256Key.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(openedP256.payload.markdown, 'post-quantum ready');
+
+  // Receiver forward compatibility: prepend an unknown COSE_recipient alg (-99999)
+  const unknownRecipProtected = encodeCbor(new Map([[1, -99999], [4, new TextEncoder().encode('#future')]]));
+  const unknownRecipUnprotected = new Map([[-1, new Uint8Array([1, 2, 3])], [5, new Uint8Array(12)]]);
+  const [encProtected, encUnprotected, ciphertext] = decoded.value;
+  const mutatedBody = encodeCbor([
+    encProtected,
+    encUnprotected,
+    ciphertext,
+    [[unknownRecipProtected, unknownRecipUnprotected, new Uint8Array(32)], ...recipients],
+  ]);
+  const mutatedEnvelope = `sdd1:${base64UrlEncode(concatBytes(encodeHeader(6, 96), mutatedBody))}`;
+  const openedWithUnknownPrefix = await openDeliveryEnvelope(mutatedEnvelope, {
+    recipientPrivateJwk: [p256Key.privateJwk, xwingKey.privateJwk],
+    recipientDid: recipient.did,
+  });
+  assert.equal(openedWithUnknownPrefix.payload.markdown, 'post-quantum ready');
+
+  // Algorithm confusion / key-type mismatch rejection
+  const xwingOnlyManifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 2,
+    encryptionKeys: [{ id: xwingKey.id, alg: xwingKey.alg, publicKeyJwk: xwingKey.publicJwk }],
+    relays: manifest.relays,
+  });
+  const xwingOnlySealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: xwingOnlyManifest,
+    docId: 'doc-pqc-002',
+    contentType: 'text/markdown',
+    payload: { markdown: 'xwing only' },
+  });
+  await assert.rejects(
+    () => openDeliveryEnvelope(xwingOnlySealed.envelope, {
+      recipientPrivateJwk: p256Key.privateJwk,
+      recipientDid: recipient.did,
+    }),
+    /Unable to unwrap CEK/,
+  );
+
+  // Clean schema enforcement: manifest encryption_keys without alg is rejected
+  const missingAlgManifest = structuredClone(manifest);
+  delete missingAlgManifest.encryption_keys[0].alg;
+  await assert.rejects(
+    () => verifySignedManifest(missingAlgManifest),
+    /missing alg/i,
+  );
+  void base64UrlDecode;
+});
+

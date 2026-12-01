@@ -60,6 +60,9 @@ extern "C" {
     /// Defined by `www/main.ts`: opens the Track B school-record confirm & send modal.
     #[wasm_bindgen(catch, js_name = soraneOpenSchoolRecordDelivery)]
     fn open_school_record_delivery_js(payload: JsValue) -> Result<(), JsValue>;
+    /// Defined by `www/main.ts`: opens the Track A form-assist delivery thread modal.
+    #[wasm_bindgen(catch, js_name = soraneOpenFormAssistDelivery)]
+    fn open_form_assist_delivery_js(payload: JsValue) -> Result<(), JsValue>;
 }
 
 pub fn trigger_start_action(action: &str) {
@@ -93,6 +96,7 @@ pub fn open_school_record_delivery(
     name: &str,
     birth_date: &str,
     next_school: &str,
+    attachment_bytes: Option<&[u8]>,
 ) {
     let obj = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("title"), &JsValue::from_str(title));
@@ -128,7 +132,49 @@ pub fn open_school_record_delivery(
     }
     let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("missingFields"), &missing.into());
 
+    if let Some(bytes) = attachment_bytes {
+        if !bytes.is_empty() {
+            let arr = js_sys::Uint8Array::from(bytes);
+            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("attachmentBytes"), &arr.into());
+        }
+    }
+
     let _ = open_school_record_delivery_js(obj.into());
+}
+
+pub fn open_form_assist_delivery(
+    title: &str,
+    procedure: &str,
+    recipient: Option<&str>,
+    fields_json: &str,
+    vp_token: Option<&str>,
+) {
+    let obj = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("title"), &JsValue::from_str(title));
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("procedure"),
+        &JsValue::from_str(procedure),
+    );
+    let _ = js_sys::Reflect::set(
+        &obj,
+        &JsValue::from_str("fieldsJson"),
+        &JsValue::from_str(fields_json),
+    );
+    if let Some(target) = recipient {
+        if !target.trim().is_empty() {
+            let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("recipient"), &JsValue::from_str(target));
+        }
+    }
+    let vcs = js_sys::Array::new();
+    if let Some(token) = vp_token {
+        if !token.trim().is_empty() {
+            vcs.push(&JsValue::from_str(token));
+        }
+    }
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("verifiableCredentials"), &vcs.into());
+
+    let _ = open_form_assist_delivery_js(obj.into());
 }
 
 pub fn local_storage_get(key: &str) -> Option<String> {

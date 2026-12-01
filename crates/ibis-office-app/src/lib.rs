@@ -1993,6 +1993,23 @@ mod web {
         }
     }
 
+    #[wasm_bindgen]
+    pub fn focus_student_record_field(field_id: String) -> Result<bool, JsValue> {
+        let focused = with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
+                crate::docx::ext::StudentRecordExt::focus_student_record_field(
+                    editor,
+                    &field_id,
+                    cx,
+                )
+            })
+        });
+        match focused.flatten() {
+            Some(hit) => Ok(hit),
+            None => Err(JsValue::from_str("the editor is not running")),
+        }
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
