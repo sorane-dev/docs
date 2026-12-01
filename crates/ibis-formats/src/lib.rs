@@ -58,6 +58,7 @@ pub mod dicom;
 pub mod markdown_source_map;
 pub mod production_image;
 pub mod sanitize;
+pub mod mail_merge;
 pub mod oasys;
 pub mod structured_preview;
 pub mod sbom_review;
