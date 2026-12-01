@@ -2120,3 +2120,20 @@ variant-input.file-error	Unable to load the variant dictionary. Check that the f
 variant-input.replace	Replace selected character
 variant-input.unavailable	Choose a variant dictionary to get started.
 variant-input.selection	Search selected character
+card-evidence.invalid	This card evidence file could not be opened.
+card-evidence.my-number-card	My Number Card evidence
+card-evidence.driver-license	Driving licence evidence
+card-evidence.passport	Passport evidence
+card-evidence.expires	Valid until
+card-evidence.expired	Expired
+card-evidence.assurance-read	The capture records an IC card read. Issuer trust is unverified.
+card-evidence.assurance-passport	Passport passive authentication passed at capture. Evidence issuer trust is unverified.
+card-evidence.assurance-unknown	Capture verification status is unknown. Issuer trust is unverified.
+card-evidence.hidden	Hidden
+card-evidence.image-field	Card face image
+card-evidence.show-number	Show My Number
+card-evidence.hide-number	Hide My Number
+card-evidence.show-photo	Show portrait
+card-evidence.hide-photo	Hide portrait
+card-evidence.photo-loading	Loading portrait…
+card-evidence.photo-error	The portrait could not be displayed.
