@@ -7,7 +7,7 @@ import type { SpotSigningKey } from './relay-auth.js';
 export interface SpotFormField {
   id: string;
   label: string;
-  type: 'text' | 'number' | 'textarea' | 'date';
+  type: 'text' | 'number' | 'textarea' | 'date' | 'tel' | 'email';
   required?: boolean;
   placeholder?: string;
   claim_path?: string;
