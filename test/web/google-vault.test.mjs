@@ -432,11 +432,16 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
       return new Response(JSON.stringify({
         models: [
           { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-2.5-flash-preview-tts', displayName: 'Gemini TTS', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-3.1-flash-image-preview', displayName: 'Gemini Image', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/embedding-001', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
         ],
       }), { status: 200 });
     }
-    if (url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse') {
+    if (url === 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse') {
       const sent = JSON.parse(init.body);
       assert.deepEqual(sent.contents, [
         { role: 'user', parts: [{ text: 'こんにちは' }] },
@@ -459,16 +464,24 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   );
   assert.equal(modelsRes.status, 200);
   const modelsJson = await modelsRes.json();
-  assert.equal(modelsJson.default_model, 'gemini-2.5-flash');
-  assert.equal(modelsJson.models.length, 1);
-  assert.equal(modelsJson.models[0].key, 'gemini-2.5-flash');
+  assert.equal(modelsJson.default_model, 'gemini-3.5-flash-lite');
+  assert.equal(modelsJson.completion_model, modelsJson.default_model);
+  assert.deepEqual(modelsJson.models.map(({ key }) => key), ['gemini-3.8-flash', modelsJson.default_model]);
+
+  const fallbackRes = await dispatchGoogleVault(
+    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
+    env,
+    { fetchImpl: async () => new Response(null, { status: 503 }) },
+  );
+  const fallback = await fallbackRes.json();
+  assert.equal(fallback.default_model, modelsJson.default_model);
+  assert.deepEqual(fallback.models.map(({ key }) => key), [fallback.default_model]);
 
   const streamRes = await dispatchGoogleVault(
     new Request('https://ibis.sorane.dev/api/google/gemini/stream', {
       method: 'POST',
       headers: { cookie: geminiCookie, 'content-type': 'application/json' },
       body: JSON.stringify({
-        model: 'gemini-2.5-flash',
         messages: [
           { role: 'user', content: 'こんにちは' },
           { role: 'assistant', content: 'はい' },
@@ -495,10 +508,10 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
     return dispatchGoogleVault(req, env, { fetchImpl: mockFetch });
   });
   const catalogText = await client.getGeminiModels();
-  assert.equal(JSON.parse(catalogText).default_model, 'gemini-2.5-flash');
+  assert.equal(JSON.parse(catalogText).default_model, 'gemini-3.5-flash-lite');
   const lines = [];
   await client.streamGeminiChat(
-    JSON.stringify({ model: 'gemini-2.5-flash', messages: [{ role: 'user', content: 'こんにちは' }, { role: 'assistant', content: 'はい' }, { role: 'user', content: '要約して' }] }),
+    JSON.stringify({ model: 'gemini-3.5-flash-lite', messages: [{ role: 'user', content: 'こんにちは' }, { role: 'assistant', content: 'はい' }, { role: 'user', content: '要約して' }] }),
     (line) => lines.push(line),
   );
   assert.ok(lines.some((l) => l.includes('"content":"了解"')));
