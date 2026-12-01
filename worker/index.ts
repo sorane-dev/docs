@@ -27,6 +27,15 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const legacyRedirect = redirectLegacyHost(request);
     if (legacyRedirect) return legacyRedirect;
+    const url = new URL(request.url);
+    if (url.hostname === 'docs.sorane.dev' && url.pathname === '/.well-known/apple-app-site-association') {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+      }
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify({
+        webcredentials: { apps: ['B9XQU4JP48.dev.sorane.docs'] },
+      }), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' } });
+    }
     const swResponse = await serveServiceWorker(request, env.ASSETS);
     if (swResponse) return swResponse;
     const wasmResponse = await serveBrotliWasm(request, env.ASSETS);
