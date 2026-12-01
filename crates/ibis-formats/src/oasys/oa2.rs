@@ -75,9 +75,42 @@ fn take_record<'a>(remaining: &mut &'a [u8], tag: [u8; 2]) -> Result<&'a [u8], &
     Ok(record)
 }
 
+// These paired markers occur around inline text in the PRTY files. The values
+// of the three style properties are opaque. Recognize only the observed encoding.
+const STYLED_START: &[u8] = b"\xef\xc0\xa2\xef\xcc05\x27\x22 \xef\xcc05b\x22 \xef\xcc05b\x24 ";
+const STYLED_END: &[u8] = b"\xef\xc0\xc1";
+const SYMBOL_START: &[u8] = b"\xef\xc02";
+const SYMBOL_END: &[u8] = b"\xef\xc03";
+
 fn decode_line(mut bytes: &[u8]) -> String {
+    let last_style_end = bytes
+        .windows(STYLED_END.len())
+        .rposition(|window| window == STYLED_END)
+        .map_or(usize::MAX, |offset| bytes.len() - offset);
+    let mut styled = false;
     let mut text = String::new();
     while let [first, rest @ ..] = bytes {
+        if !styled
+            && bytes.len() > last_style_end
+            && let Some(body) = bytes.strip_prefix(STYLED_START)
+        {
+            styled = true;
+            bytes = body;
+            continue;
+        }
+        if styled && let Some(tail) = bytes.strip_prefix(STYLED_END) {
+            styled = false;
+            bytes = tail;
+            continue;
+        }
+        if let Some(body) = bytes.strip_prefix(SYMBOL_START)
+            && let [0x81, symbol @ (0x99 | 0x9a), tail @ ..] = body
+            && let Some(tail) = tail.strip_prefix(SYMBOL_END)
+        {
+            text.push(if *symbol == 0x99 { '☆' } else { '★' });
+            bytes = tail;
+            continue;
+        }
         let (end, ruling) = match (*first, rest.first()) {
             // Compare the top, sides and bottom of the frame in both samples.
             (0xfc, Some(code @ 0x9f..=0xa6)) => (
@@ -102,4 +135,25 @@ fn decode_line(mut bytes: &[u8]) -> String {
     }
     text.truncate(text.trim_end_matches([' ', '\u{3000}']).len());
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_observed_inline_styles_without_losing_the_text() {
+        let mut line = Vec::new();
+        line.extend(SYMBOL_START);
+        line.extend([0x81, 0x99]);
+        line.extend(SYMBOL_END);
+        line.extend(STYLED_START);
+        line.extend([0x81, 0xf4, b'A']);
+        line.extend(STYLED_END);
+        line.extend(b"!");
+        assert_eq!(decode_line(&line), "☆♪A!");
+        assert_eq!(decode_line(&[0xec, 0xc8, b'A']), "�A");
+        assert!(decode_line(STYLED_START).contains('�'));
+        assert!(decode_line(&[0xef, 0xc0, b'2', 0x81, 0x99]).contains('�'));
+    }
 }

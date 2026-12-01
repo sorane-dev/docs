@@ -1174,6 +1174,21 @@ impl SlideEditor {
         }
     }
 
+    /// The OASYS preview uses literal spacing and line breaks to show the source text.
+    pub fn is_oasys_preview(&self) -> bool {
+        self.structured_preview
+            && self
+                .file_name
+                .as_ref()
+                .and_then(|name| std::path::Path::new(name.as_ref()).extension())
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    ["oas", "oa2", "bin"]
+                        .iter()
+                        .any(|supported| extension.eq_ignore_ascii_case(supported))
+                })
+    }
+
     pub(crate) fn file_is_read_only(&self) -> bool {
         self.read_only || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_jtd_read_only() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
     }

@@ -43,8 +43,13 @@ The first `F4 00` descriptor field identifies the payload type.
 
 The preview reads CP932 text with CRLF line breaks and DOS EOF from
 `5DOSTXT`. It maps the eight frame codes (`FC 9F` through `FC A6`)
-observed at the top, sides, and bottom of both samples. The graphics
-section and the original page layout are outside the text preview.
+observed at the top, sides, and bottom of both samples. The preview
+removes two inline formatting wrappers observed in these files: the
+`EF C0 32` / `EF C0 33` pair around a star and the `EF C0 A2` /
+`EF C0 C1` pair around text after the observed `EF CC` style properties.
+The enclosed text and symbols remain visible. Other codes are still
+reported as unsupported. The preview does not render the graphics
+section or reproduce the original page layout.
 
 The [2009 manual inquiry](https://w.atwiki.jp/ooooasys/pages/21.html)
 identifies the February 1992 manual (99FR-8370-1) for OAS, FMT, and OA2.

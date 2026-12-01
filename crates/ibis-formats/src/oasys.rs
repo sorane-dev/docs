@@ -5,7 +5,7 @@
 //! and https://note.com/ja7rhk/n/nd9b44bba8108. The LODE 0.26 archive
 //! contains an original document with this layout.
 
-use ibis_doc_model::{Block, FlowParagraph, FlowRun, FlowRunKind, ParaFormat};
+use ibis_doc_model::{Block, FlowParagraph, FlowRun, FlowRunKind, FlowRunStyle, ParaFormat};
 
 use crate::{Kind, Opened};
 
@@ -22,17 +22,19 @@ const INVALID: &str = "Unsupported or damaged OASYS document";
 const LIMIT: &str = "OASYS document exceeds the text preview size limit";
 
 pub fn open(data: &[u8], notice: &str) -> Result<Opened, String> {
+    let fixed_width = oa2::matches_header(data);
     let pages = text_pages(data).map_err(str::to_owned)?;
     let bytes = crate::blank_file(Kind::Document).map_err(|error| error.to_string())?;
     let mut opened = crate::open(bytes).map_err(|error| error.to_string())?;
     let flow = opened.presentation.flow.as_mut().ok_or(INVALID)?;
-    let mut body = vec![paragraph(1, notice.to_owned(), false)];
+    let mut body = vec![paragraph(1, notice.to_owned(), false, false)];
     for (page_index, page) in pages.into_iter().enumerate() {
         for (line_index, line) in page.into_iter().enumerate() {
             body.push(paragraph(
                 body.len() as u32 + 1,
                 line,
                 page_index > 0 && line_index == 0,
+                fixed_width,
             ));
         }
     }
@@ -40,15 +42,25 @@ pub fn open(data: &[u8], notice: &str) -> Result<Opened, String> {
     Ok(opened)
 }
 
-fn paragraph(id: u32, text: String, page_break: bool) -> Block {
+fn paragraph(id: u32, text: String, page_break: bool, fixed_width: bool) -> Block {
+    let mut style = FlowRunStyle::default();
+    if fixed_width {
+        // Use the document renderer's existing full-/half-width advance metrics.
+        style.font = Some("MS Gothic".into());
+        style.east_asian_font = style.font.clone();
+        style.h_ansi_font = style.font.clone();
+    }
+
     Block::Paragraph(FlowParagraph {
         id,
-        runs: vec![FlowRun::new(FlowRunKind::Text(text), Default::default())],
+        runs: vec![FlowRun::new(FlowRunKind::Text(text), style)],
         page_break_before: page_break,
         direct: ParaFormat {
             page_break_before: page_break.then_some(true),
             before: Some(0),
             after: Some(0),
+            auto_space_letters: fixed_width.then_some(false),
+            auto_space_digits: fixed_width.then_some(false),
             ..Default::default()
         },
         ..Default::default()
