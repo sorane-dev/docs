@@ -200,6 +200,7 @@ jobs:
           result=$?
           set -e
           test "$result" -eq 1
+          "$app/Contents/MacOS/ibisOffice" --card --help
           python3 scripts/test-ai-edit-cli.py "$app/Contents/MacOS/ibisOffice"
           python3 scripts/test-markdown-reference-render.py "$app/Contents/MacOS/ibisOffice"
           test -s "$app/Contents/Resources/Licenses/license.md"
@@ -229,11 +230,13 @@ jobs:
           $env:IBIS_OFFICE_DIST = '1'
           $repoPath = (Get-Location).Path
           $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE\.cargo\registry\src=crates.io --remap-path-prefix=$env:USERPROFILE\.cargo\git\checkouts=git --remap-path-prefix=$env:USERPROFILE\.rustup=rustup --remap-path-prefix=$repoPath=."
-          cargo build --release --locked -p ibis-office-app -p ibis-office-updater
+          cargo build --release --locked -p ibis-office-app -p ibis-office-updater -p ibis-office-shell
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $dir = 'ci-package/ibisOffice'
           New-Item -ItemType Directory -Force "$dir/Resources/artborders", "$dir/Resources/Licenses" | Out-Null
-          Copy-Item target/release/ibisOffice.exe,target/release/ibisOfficeUpdater.exe $dir
+          Copy-Item target/release/ibisOffice.exe,target/release/ibisOfficeUpdater.exe,target/release/sorane-card.exe $dir
+          & "$dir/sorane-card.exe" --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip,crates/ibis-formats/data/artborders/ECMA-NOTICE.txt "$dir/Resources/artborders"
           Copy-Item LICENSE,NOTICE,COMMERCIAL-LICENSE.md,crates/ibis-office-render/fonts/carlito/OFL.txt "$dir/Resources/Licenses"
           Copy-Item $env:IBIS_THIRD_PARTY_NOTICES "$dir/Resources/Licenses/license.md"

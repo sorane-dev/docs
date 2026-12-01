@@ -1040,7 +1040,8 @@ test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg fo
   const verifiedManifest = await verifySignedManifest(manifest);
   assert.equal(verifiedManifest.encryption_keys.length, 3);
 
-  // Sender skips unknown #enc-future and wraps for both X-Wing (prioritized) and P-256
+  // Sender skips unknown #enc-future and wraps only for X-Wing: wrapping to P-256 as well would let the
+  // classical key open the envelope (harvest-now-decrypt-later).
   const sealed = await sealDeliveryEnvelope({
     senderPrivateJwk: sender.privateJwk,
     senderPublicJwk: sender.publicJwk,
@@ -1050,27 +1051,50 @@ test('Crypto-agility: X-Wing default + P-256 QR fallback + unknown future alg fo
     payload: { markdown: 'post-quantum ready' },
   });
 
-  // Inspect COSE_Encrypt recipients order: X-Wing (-65537) should come first, then ECDH-ES (-29)
   const decoded = decodeCborAt(sealed.bytes, 0);
-  const recipients = decoded.value[3];
-  assert.equal(recipients.length, 2);
-  assert.equal(decodeCborAt(recipients[0][0], 0).value.get(1), -65537);
-  assert.equal(decodeCborAt(recipients[1][0], 0).value.get(1), -29);
+  const sealedRecipients = decoded.value[3];
+  assert.equal(sealedRecipients.length, 1);
+  assert.equal(decodeCborAt(sealedRecipients[0][0], 0).value.get(1), -65537);
 
-  // Both X-Wing and P-256 private keys can decrypt
   const openedXWing = await openDeliveryEnvelope(sealed.envelope, {
     recipientPrivateJwk: xwingKey.privateJwk,
     recipientDid: recipient.did,
   });
   assert.equal(openedXWing.payload.markdown, 'post-quantum ready');
+  await assert.rejects(
+    () => openDeliveryEnvelope(sealed.envelope, { recipientPrivateJwk: p256Key.privateJwk, recipientDid: recipient.did }),
+    /Unable to unwrap CEK/,
+  );
 
-  const openedP256 = await openDeliveryEnvelope(sealed.envelope, {
+  // A P-256-only manifest still works (QR / legacy path).
+  const p256OnlyManifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 3,
+    encryptionKeys: [{ id: p256Key.id, alg: p256Key.alg, publicKeyJwk: p256Key.publicJwk }],
+    relays: manifest.relays,
+  });
+  const p256Sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: p256OnlyManifest,
+    docId: 'doc-p256-001',
+    contentType: 'text/markdown',
+    payload: { markdown: 'classical only' },
+  });
+  const p256Recipients = decodeCborAt(p256Sealed.bytes, 0).value[3];
+
+  assert.equal(p256Recipients.length, 1);
+  assert.equal(decodeCborAt(p256Recipients[0][0], 0).value.get(1), -29);
+  const openedP256 = await openDeliveryEnvelope(p256Sealed.envelope, {
     recipientPrivateJwk: p256Key.privateJwk,
     recipientDid: recipient.did,
   });
-  assert.equal(openedP256.payload.markdown, 'post-quantum ready');
+  assert.equal(openedP256.payload.markdown, 'classical only');
+  const recipients = sealedRecipients;
 
-  // Receiver forward compatibility: prepend an unknown COSE_recipient alg (-99999)
+  // Receiver forward compatibility (and multi-recipient envelopes sealed before this change): open() walks every
+  // COSE_recipient and every candidate key. Prepend an unknown COSE_recipient alg (-99999).
   const unknownRecipProtected = encodeCbor(new Map([[1, -99999], [4, new TextEncoder().encode('#future')]]));
   const unknownRecipUnprotected = new Map([[-1, new Uint8Array([1, 2, 3])], [5, new Uint8Array(12)]]);
   const [encProtected, encUnprotected, ciphertext] = decoded.value;

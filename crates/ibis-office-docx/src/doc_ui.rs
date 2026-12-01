@@ -551,7 +551,7 @@ impl SlideEditor {
         });
         let gridlines = self.gridlines_open;
         let formatting_marks = self.doc_prefs().formatting_marks_open;
-        let show_formatting_marks = !crate::shell::embed::is_view_only();
+        let show_formatting_marks = !crate::shell::embed::is_view_only() && !self.is_oasys_preview();
         let formatting_marks_options = self.doc_prefs().formatting_marks_options;
         let show_white_space = self.doc_prefs().show_white_space && !self.is_web_layout_mode() && !self.is_draft_mode();
         let flow_doc = self.flow().cloned();

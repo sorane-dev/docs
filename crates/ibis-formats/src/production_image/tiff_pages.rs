@@ -13,6 +13,29 @@ const MAX_PREVIEW_PNG_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) fn open(bytes: &[u8]) -> Result<crate::Opened, String> {
     let mut pages = Decoder::new(Cursor::new(bytes)).map_err(|error| error.to_string())?;
+    if let Some(metadata) = super::geotiff::Metadata::read(&mut pages)? {
+        let (image, markdown) = if metadata.is_numeric() {
+            let numeric =
+                super::geotiff::numeric_preview(&mut super::geotiff::decoder(bytes)?, &metadata)?;
+            (numeric.image(), metadata.report(Some(&numeric)))
+        } else if metadata.is_three_band() {
+            let image = super::geotiff::three_band_preview(
+                &mut super::geotiff::decoder(bytes)?,
+                &metadata,
+            )?;
+            (image, metadata.report(None))
+        } else {
+            let mut image = page_image(bytes, &mut pages)?;
+            if image.width().max(image.height()) > MAX_PAGE_EDGE {
+                image = image.thumbnail(MAX_PAGE_EDGE, MAX_PAGE_EDGE);
+            }
+            (image, metadata.report(None))
+        };
+        let png = crate::markdown::encode_base64(&super::encode_png(image)?);
+        let markdown = format!("![GeoTIFF プレビュー](data:image/png;base64,{png})\n\n{markdown}");
+        return crate::markdown::open_markdown(markdown.into_bytes())
+            .map_err(|error| error.to_string());
+    }
     if !pages.more_images() {
         let image = page_image(bytes, &mut pages)?;
         return super::open_preview_png(&super::encode_png(image)?);

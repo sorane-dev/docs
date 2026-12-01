@@ -2916,6 +2916,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmac"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8543454e3c3f5126effff9cd44d562af4e31fb8ce1cc0d3dcd8f084515dbc1aa"
+dependencies = [
+ "cipher",
+ "dbl",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4940,6 +4951,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b2bab3f2f3740f5373b8d69a7f2ea1d668029077bb296870e955b1e5fabd1bf"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "dbl"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd2735a791158376708f9347fe8faba9667589d82427ef3aed6794a8981de3d9"
+dependencies = [
+ "generic-array",
 ]
 
 [[package]]
@@ -9296,6 +9316,7 @@ dependencies = [
  "ibis-test-support",
  "jetdb",
  "outlook-pst-ost",
+ "p256 0.13.2",
  "parquet",
  "regex",
  "rustix 1.1.5",
@@ -9309,6 +9330,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "windows-sys 0.61.2",
+ "zeroize",
  "zstd",
 ]
 
@@ -9398,6 +9420,7 @@ dependencies = [
  "percent-encoding",
  "pulldown-cmark",
  "pure_jpegls",
+ "quick-xml 0.42.0",
  "roxmltree 0.21.1",
  "rustybuzz",
  "serde",
@@ -9710,13 +9733,16 @@ dependencies = [
 name = "ibis-office-shell"
 version = "0.8.0"
 dependencies = [
+ "aes",
  "anyhow",
  "base64 0.22.1",
  "c2pa",
+ "cmac",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "core-text",
  "crc32fast",
+ "crypto-bigint 0.7.11",
  "encoding_rs",
  "futures",
  "getrandom 0.3.4",
@@ -9752,6 +9778,7 @@ dependencies = [
  "image",
  "js-sys",
  "krilla",
+ "libloading 0.8.9",
  "log",
  "lsp-types",
  "miniz_oxide 0.8.9",
@@ -9762,6 +9789,8 @@ dependencies = [
  "p384 0.13.1",
  "pulldown-cmark",
  "reqwest",
+ "ring",
+ "rpassword",
  "rsa",
  "same-file",
  "serde",
@@ -9770,14 +9799,18 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "sorane-github",
+ "subtle",
+ "tempfile",
  "time",
  "ttf-parser",
  "turso_core",
+ "url",
  "usvg 0.46.0",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "windows 0.61.3",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -15007,6 +15040,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "rs-conllu"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15050,6 +15094,16 @@ dependencies = [
  "snafu 0.8.9",
  "unicode-linebreak",
  "unicode-width 0.2.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

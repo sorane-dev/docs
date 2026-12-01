@@ -565,71 +565,35 @@ pub fn p256_point_add_uncompressed(p_bytes: &[u8], q_bytes: &[u8]) -> Option<[u8
     encode_uncompressed_p256(&p.add(&q))
 }
 
-/// RFC 6979 deterministic nonce `k` generation for ECDSA P-256 / SHA-256.
-fn rfc6979_nonce(secret_d: &U256, msg_hash: &[u8; 32]) -> U256 {
-    let x_bytes = secret_d.to_be_bytes();
-    let h1_int = U256::from_be_bytes(msg_hash);
-    let h1_mod = if h1_int.cmp(&P256_N) != std::cmp::Ordering::Less {
-        h1_int.sub_raw(&P256_N).0
-    } else {
-        h1_int
-    };
-    let h1_bytes = h1_mod.to_be_bytes();
-
-    let mut v = [0x01u8; 32];
-    let mut k = [0x00u8; 32];
-
-    let mut buf = Vec::with_capacity(32 + 1 + 32 + 32);
-    buf.extend_from_slice(&v);
-    buf.push(0x00);
-    buf.extend_from_slice(&x_bytes);
-    buf.extend_from_slice(&h1_bytes);
-    k = hmac_sha256(&k, &buf);
-    v = hmac_sha256(&k, &v);
-
-    buf.clear();
-    buf.extend_from_slice(&v);
-    buf.push(0x01);
-    buf.extend_from_slice(&x_bytes);
-    buf.extend_from_slice(&h1_bytes);
-    k = hmac_sha256(&k, &buf);
-    v = hmac_sha256(&k, &v);
-
-    loop {
-        v = hmac_sha256(&k, &v);
-        let candidate = U256::from_be_bytes(&v);
-        if !candidate.is_zero() && candidate.cmp(&P256_N) == std::cmp::Ordering::Less {
-            return candidate;
-        }
-        let mut retry = [0u8; 33];
-        retry[..32].copy_from_slice(&v);
-        retry[32] = 0x00;
-        k = hmac_sha256(&k, &retry);
-        v = hmac_sha256(&k, &v);
-    }
-}
-
 /// An ES256 (ECDSA P-256 / SHA-256) keypair with JWK import/export.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Es256KeyPair {
     pub d: [u8; 32],
     pub x: [u8; 32],
     pub y: [u8; 32],
 }
 
+impl std::fmt::Debug for Es256KeyPair {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Es256KeyPair").field("x", &self.x).field("y", &self.y).finish_non_exhaustive()
+    }
+}
+
+impl Drop for Es256KeyPair {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.d);
+    }
+}
+
 impl Es256KeyPair {
     /// Creates an `Es256KeyPair` from a 32-byte big-endian private scalar `d`, computing `(x, y) = d * G`.
     pub fn from_secret_bytes(d: [u8; 32]) -> Option<Self> {
-        let scalar = U256::from_be_bytes(&d);
-        if scalar.is_zero() || scalar.cmp(&P256_N) != std::cmp::Ordering::Less {
-            return None;
-        }
-        let g = JacobianPoint::from_affine(P256_GX, P256_GY);
-        let (px, py) = g.scalar_mul(&scalar).to_affine()?;
+        let secret = p256::ecdsa::SigningKey::from_slice(&d).ok()?;
+        let point = secret.verifying_key().to_encoded_point(false);
         Some(Self {
             d,
-            x: px.to_be_bytes(),
-            y: py.to_be_bytes(),
+            x: point.x()?.as_slice().try_into().ok()?,
+            y: point.y()?.as_slice().try_into().ok()?,
         })
     }
 
@@ -725,31 +689,11 @@ impl Es256KeyPair {
     /// Signs `message` using ES256 (ECDSA P-256 with SHA-256, RFC 6979 deterministic `k`),
     /// returning the 64-byte JWS signature `r || s`.
     pub fn sign_es256(&self, message: &[u8]) -> [u8; 64] {
-        let z_bytes = sha256(message);
-        let z_raw = U256::from_be_bytes(&z_bytes);
-        let z = if z_raw.cmp(&P256_N) != std::cmp::Ordering::Less {
-            z_raw.sub_raw(&P256_N).0
-        } else {
-            z_raw
-        };
-        let d = U256::from_be_bytes(&self.d);
-        let k = rfc6979_nonce(&d, &z_bytes);
-        let g = JacobianPoint::from_affine(P256_GX, P256_GY);
-        let (x1, _y1) = g.scalar_mul(&k).to_affine().expect("non-zero k * G");
-        let r = if x1.cmp(&P256_N) != std::cmp::Ordering::Less {
-            x1.sub_raw(&P256_N).0
-        } else {
-            x1
-        };
-        let k_inv = k.inv_mod(&P256_N).expect("k invertible mod n");
-        let rd = r.mul_mod(&d, &P256_N);
-        let z_plus_rd = z.add_mod(&rd, &P256_N);
-        let s = k_inv.mul_mod(&z_plus_rd, &P256_N);
+        use p256::ecdsa::{Signature, SigningKey, signature::Signer};
 
-        let mut sig = [0u8; 64];
-        sig[..32].copy_from_slice(&r.to_be_bytes());
-        sig[32..].copy_from_slice(&s.to_be_bytes());
-        sig
+        let signing_key = SigningKey::from_slice(&self.d).expect("valid P-256 signing key");
+        let signature: Signature = signing_key.sign(message);
+        signature.to_bytes().into()
     }
 
     /// Signs a JWS compact serialization `<b64url(header)>.<b64url(payload)>.<b64url(sig)>`.
@@ -1515,7 +1459,23 @@ fn extract_dcql_credential_id(json: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Stand-in `client_id` used when a request names no verifier. A key-binding JWT must never carry it as `aud`.
+pub const PLACEHOLDER_VERIFIER_CLIENT_ID: &str = "https://verifier.example.com";
+
 impl Oid4vpRequest {
+    /// The verifier this presentation is for, i.e. the KB-JWT `aud`. Fails when the request names no real
+    /// verifier (empty or the placeholder), so a VP is never minted for an audience nobody checks.
+    pub fn presentation_audience(&self) -> Result<&str, String> {
+        let aud = self.client_id.trim();
+        if aud.is_empty() || aud == PLACEHOLDER_VERIFIER_CLIENT_ID {
+            return Err(
+                "提出先（OID4VP 要求の client_id）が指定されていないため、VP を作成できません。提出先の要求を読み込んでください。"
+                    .to_string(),
+            );
+        }
+        Ok(aud)
+    }
+
     /// Parses an OID4VP Authorization Request from either:
     /// - an `openid4vp://?...` or `https://...?...` URL query string, or
     /// - a JSON object string containing `client_id`, `nonce`, and `dcql_query` / `presentation_definition`.
@@ -1598,7 +1558,7 @@ impl Oid4vpRequest {
         }
 
         Some(Self {
-            client_id: client_id.unwrap_or_else(|| "https://verifier.example.com".to_string()),
+            client_id: client_id.unwrap_or_else(|| PLACEHOLDER_VERIFIER_CLIENT_ID.to_string()),
             nonce: nonce.unwrap_or_else(|| "n-0S6_WzA2Mj".to_string()),
             response_uri,
             response_mode,
@@ -1610,7 +1570,7 @@ impl Oid4vpRequest {
 
     fn parse_json(json: &str) -> Option<Self> {
         let client_id = extract_json_string_field(json, "client_id")
-            .unwrap_or_else(|| "https://verifier.example.com".to_string());
+            .unwrap_or_else(|| PLACEHOLDER_VERIFIER_CLIENT_ID.to_string());
         let nonce = extract_json_string_field(json, "nonce")
             .unwrap_or_else(|| "n-0S6_WzA2Mj".to_string());
         let response_uri = extract_json_string_field(json, "response_uri")
