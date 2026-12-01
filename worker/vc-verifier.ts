@@ -14,6 +14,7 @@ import {
 } from '../www/spot/delivery-verify.js';
 import type { JwkKeyEntry } from './oidc-provider.js';
 import { validateRelayTargetUri } from './vc-direct-post.js';
+import { BodyTooLargeError, readJsonObject } from './request-body.js';
 
 export type TrustedIssuerJwksMap = Record<string, JwkKeyEntry | JwkKeyEntry[]>;
 
@@ -159,10 +160,16 @@ export interface IssuerDiscoveryOptions {
 }
 
 const DEFAULT_ISSUER_CACHE_TTL_MS = 10 * 60 * 1000;
+// A failed discovery is remembered briefly, so a stream of VCs naming a broken or slow issuer does not refetch each time.
+const ISSUER_FAILURE_CACHE_TTL_MS = 60 * 1000;
+// did documents, OpenID configurations and JWKS are a few KiB; anything far larger is not one.
+const MAX_DISCOVERY_DOCUMENT_BYTES = 64 * 1024;
 const issuerKeyCache = new Map<string, { keys: JwkKeyEntry[]; expiresAtMs: number }>();
+const issuerFailureCache = new Map<string, { message: string; expiresAtMs: number }>();
 
 export function clearIssuerKeyCache(): void {
   issuerKeyCache.clear();
+  issuerFailureCache.clear();
 }
 
 export function parseTrustedIssuersEnv(raw?: string): string[] | undefined {
@@ -206,12 +213,23 @@ function isIssuerInAllowlist(iss: string, trustedIssuers?: readonly string[]): b
     issHost = decodeURIComponent(firstSeg).toLowerCase();
   }
 
+  // A bare hostname entry stands for the host's own issuer only (`https://host` or `did:web:host`). Issuers under a path
+  // (`https://host/tenant`, `did:web:host:tenant`) are separate tenants on a shared host and must be listed exactly.
+  const issIsHostRoot = normalizedIss.startsWith('https://')
+    ? /^https:\/\/[^/?#]+$/.test(normalizedIss)
+    : normalizedIss.startsWith('did:web:') && !normalizedIss.slice('did:web:'.length).includes(':');
   for (const rawEntry of trustedIssuers) {
     const entry = normalizeIssuerIdentifier(rawEntry);
     if (!entry) continue;
     if (entry === normalizedIss) return true;
-    // Allow bare hostnames (e.g., `issuer.example.go.jp`) to match `https://issuer.example.go.jp` or `did:web:issuer.example.go.jp`.
-    if (!entry.includes('://') && !entry.startsWith('did:') && issHost && entry.toLowerCase() === issHost) {
+    if (
+      issIsHostRoot
+      && !entry.includes('://')
+      && !entry.startsWith('did:')
+      && !entry.includes('/')
+      && issHost
+      && entry.toLowerCase() === issHost
+    ) {
       return true;
     }
   }
@@ -254,9 +272,37 @@ async function fetchJsonSafe(url: string, fetchImpl: typeof fetch): Promise<Reco
   }
   const res = await fetchImpl(check.url.toString(), init);
   if (!res.ok) return null;
-  const parsed = await res.json() as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  return parsed as Record<string, unknown>;
+  try {
+    return await readJsonObject(res, MAX_DISCOVERY_DOCUMENT_BYTES);
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) throw new Error(`Issuer discovery document too large: ${url}`);
+    throw error;
+  }
+}
+
+/** The keys of a did document that may sign credentials: those its `assertionMethod` lists or references. */
+function assertionKeysFromDidDocument(didDoc: Record<string, unknown>, did: string): JwkKeyEntry[] {
+  const methods = Array.isArray(didDoc.verificationMethod) ? didDoc.verificationMethod : [];
+  const byId = new Map<string, { id?: unknown; publicKeyJwk?: unknown }>();
+  const absolute = (id: string) => (id.startsWith('#') ? `${did}${id}` : id);
+  for (const vm of methods) {
+    if (vm && typeof vm === 'object' && typeof (vm as { id?: unknown }).id === 'string') {
+      byId.set(absolute((vm as { id: string }).id), vm as { id?: unknown; publicKeyJwk?: unknown });
+    }
+  }
+  const assertion = Array.isArray(didDoc.assertionMethod) ? didDoc.assertionMethod : [];
+  const keys: JwkKeyEntry[] = [];
+  for (const ref of assertion) {
+    const vmObj = typeof ref === 'string' ? byId.get(absolute(ref)) : ref && typeof ref === 'object' ? ref as { id?: unknown; publicKeyJwk?: unknown } : undefined;
+    if (!vmObj || !vmObj.publicKeyJwk || typeof vmObj.publicKeyJwk !== 'object') continue;
+    // A method must belong to this DID: `did#fragment` (or a relative `#fragment`).
+    const vmId = typeof vmObj.id === 'string' ? absolute(vmObj.id) : '';
+    if (!vmId.startsWith(`${did}#`)) continue;
+    const jwk = vmObj.publicKeyJwk as JwkKeyEntry;
+    if (typeof jwk.kty !== 'string') continue;
+    keys.push({ ...jwk, ...(typeof jwk.kid === 'string' && jwk.kid ? {} : { kid: vmId }) });
+  }
+  return keys;
 }
 
 function extractJwksKeys(doc: Record<string, unknown>): JwkKeyEntry[] {
@@ -271,25 +317,12 @@ async function fetchIssuerKeysDynamic(iss: string, fetchImpl: typeof fetch): Pro
     if (!didDoc) {
       throw new Error(`Failed to fetch did:web document for ${iss}`);
     }
-    const methods = Array.isArray(didDoc.verificationMethod) ? didDoc.verificationMethod : [];
-    const keys: JwkKeyEntry[] = [];
-    for (const vm of methods) {
-      if (!vm || typeof vm !== 'object') continue;
-      const vmObj = vm as { id?: unknown; publicKeyJwk?: unknown };
-      if (!vmObj.publicKeyJwk || typeof vmObj.publicKeyJwk !== 'object') continue;
-      const jwk = vmObj.publicKeyJwk as JwkKeyEntry;
-      if (typeof jwk.kty !== 'string') continue;
-      keys.push({
-        ...jwk,
-        ...(typeof jwk.kid === 'string' && jwk.kid
-          ? {}
-          : typeof vmObj.id === 'string' && vmObj.id
-            ? { kid: vmObj.id }
-            : {}),
-      });
+    if (didDoc.id !== iss) {
+      throw new Error(`did:web document id does not match ${iss}`);
     }
+    const keys = assertionKeysFromDidDocument(didDoc, iss);
     if (keys.length === 0) {
-      throw new Error(`No publicKeyJwk found in did:web document for ${iss}`);
+      throw new Error(`No assertionMethod publicKeyJwk found in did:web document for ${iss}`);
     }
     return keys;
   }
@@ -298,6 +331,10 @@ async function fetchIssuerKeysDynamic(iss: string, fetchImpl: typeof fetch): Pro
     const base = normalizeIssuerIdentifier(iss);
     const oidcDoc = await fetchJsonSafe(`${base}/.well-known/openid-configuration`, fetchImpl).catch(() => null);
     if (oidcDoc && typeof oidcDoc.jwks_uri === 'string' && oidcDoc.jwks_uri.trim()) {
+      // The configuration must be this issuer's own (OpenID Connect Discovery 1.0, section 4.3).
+      if (typeof oidcDoc.issuer !== 'string' || normalizeIssuerIdentifier(oidcDoc.issuer) !== base) {
+        throw new Error(`OpenID configuration issuer does not match ${iss}`);
+      }
       const jwksDoc = await fetchJsonSafe(oidcDoc.jwks_uri.trim(), fetchImpl);
       const keys = jwksDoc ? extractJwksKeys(jwksDoc) : [];
       if (keys.length > 0) return keys;
@@ -340,7 +377,21 @@ async function resolveTrustedKeysForIssuer(
   if (typeof fetchImpl !== 'function') {
     throw new Error('Fetch implementation unavailable for issuer discovery');
   }
-  const keys = await fetchIssuerKeysDynamic(normalizedIss, fetchImpl);
+  const failed = issuerFailureCache.get(normalizedIss);
+  if (failed && failed.expiresAtMs > nowMs && cacheTtlMs > 0) {
+    throw new Error(failed.message);
+  }
+  let keys: JwkKeyEntry[];
+  try {
+    keys = await fetchIssuerKeysDynamic(normalizedIss, fetchImpl);
+  } catch (error) {
+    if (cacheTtlMs > 0) {
+      const message = error instanceof Error ? error.message : String(error);
+      issuerFailureCache.set(normalizedIss, { message, expiresAtMs: nowMs + ISSUER_FAILURE_CACHE_TTL_MS });
+    }
+    throw error;
+  }
+  issuerFailureCache.delete(normalizedIss);
   if (cacheTtlMs > 0) {
     issuerKeyCache.set(normalizedIss, { keys, expiresAtMs: nowMs + cacheTtlMs });
   }
