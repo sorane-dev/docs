@@ -140,6 +140,8 @@ declare global {
     ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean) => Promise<string | null>;
     /** Optional hook installed by sorane-github-vault.js to commit saves directly to GitHub. */
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
+    soraneSaveToGoogleDrive?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Called from Rust at a print click, before the PDF is made: a blank tab opened while the click still counts (the popup blocker lets it). `null` when the browser refused. */
     ibisOfficeBlankTab: () => Window | null;
     /** Called from Rust when the print's PDF is made: shown in `tab` (a Blob URL), or in a new tab when `tab` is `null`; a tab left over is closed with `bytes` empty. */
@@ -898,15 +900,27 @@ async function fetchSameOriginUrl(url: string): Promise<PickedFile> {
   }
   const path = resolved.pathname;
   const queryPath = resolved.searchParams.get('path');
+  const queryName = resolved.searchParams.get('name');
   const sourcePath = queryPath && queryPath.trim() ? queryPath.trim() : path;
-  const name = decodeURIComponent(sourcePath.slice(sourcePath.lastIndexOf('/') + 1));
+  const name = queryName && queryName.trim()
+    ? queryName.trim()
+    : decodeURIComponent(sourcePath.slice(sourcePath.lastIndexOf('/') + 1));
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (path === '/api/github/file' && queryPath) {
+    window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
     window.dispatchEvent(new CustomEvent('sorane:github-file-opened', {
       detail: {
         path: queryPath,
         name,
         etag: response.headers.get('ETag') ?? '',
+      },
+    }));
+  } else if (path === '/api/google/drive/file') {
+    window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
+    window.dispatchEvent(new CustomEvent('sorane:google-file-opened', {
+      detail: {
+        id: resolved.searchParams.get('id') ?? '',
+        name,
       },
     }));
   }
@@ -1036,6 +1050,12 @@ window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs) => {
       return githubResult.name;
     }
   }
+  if (!saveAs && window.soraneSaveToGoogleDrive) {
+    const googleResult = await window.soraneSaveToGoogleDrive(name, bytes);
+    if (googleResult.handled) {
+      return googleResult.name;
+    }
+  }
   const result = await saveLocalFile(name, mime, bytes, saveAs);
   return result ? result.name : null;
 };
@@ -1044,6 +1064,7 @@ async function pickDocumentFile(): Promise<PickedFile | null> {
   const picked = await pickLocalFile({ remember: true });
   if (!picked) return null;
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
+  window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
   await rememberLocalOpen(picked);
   return { name: picked.name, bytes: picked.bytes };
 }
@@ -1052,6 +1073,7 @@ function openLocalPicked(file: PickedLocalFile): void {
   void rememberLocalOpen(file);
   try {
     window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
+    window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
     open_local_file(file.name, file.bytes);
   } catch (error) {
     console.warn('ibisOffice: could not open the local file', error);
