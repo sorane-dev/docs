@@ -1813,8 +1813,14 @@ impl SlideEditor {
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
+        let name: SharedString = name.into();
+        let kind = name.rsplit_once('.').and_then(|(_, ext)| ibis_formats::Kind::from_extension(ext));
+        // Show the loading document before the first render can initialize the start-view Assistant.
+        match kind {
+            Some(kind) if !self.has_document => self.begin_loading(kind, name.clone(), window, cx),
+            _ => self.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let name: SharedString = name.into();
             let fail_open = |editor: &mut Self, name: &str, error: &str, cx: &mut Context<Self>| {
                 editor.fail_loading(
                     crate::i18n::format("file.open-failed", &[("name", &name), ("error", &error)]),
@@ -1824,18 +1830,12 @@ impl SlideEditor {
                     crate::web::initial_open_failed(name, error);
                 }
             };
-            let kind = name.rsplit_once('.').and_then(|(_, e)| ibis_formats::Kind::from_extension(e));
-            let Ok(true) = this.update_in(cx, |this, window, cx| {
-                if this.closed != closed || this.web.open_generation != generation { return false; }
-                match kind {
-                    Some(kind) if !this.has_document => this.begin_loading(kind, name.clone(), window, cx),
-                    _ => this.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
-                }
-                true
-            }) else { return; };
             // Let the empty document show before reading the file, which
             // holds the page while it runs.
             cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            if !this.update(cx, |this, _| this.closed == closed && this.web.open_generation == generation).unwrap_or(false) {
+                return;
+            }
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
