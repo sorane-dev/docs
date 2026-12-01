@@ -218,7 +218,12 @@ export async function uploadEncryptedBlobToRelays(
   relays: RelayEndpoint[],
   blobId: string,
   encryptedBytes: Uint8Array,
-  options: { mode?: 'fallback' | 'fanout'; fetchImpl?: FetchLike } = {},
+  options: {
+    mode?: 'fallback' | 'fanout';
+    fetchImpl?: FetchLike;
+    /** The sender's root key: relays record it as the blob's owner, who alone may delete it. */
+    auth: { rootPrivateJwk: DeliverySigningPrivateJwk; rootPublicJwk: DeliverySigningPublicJwk };
+  },
 ): Promise<{ blobId: string; succeeded: string[]; failed: string[] }> {
   assertBlobId(blobId);
   const mode = options.mode ?? 'fallback';
@@ -235,9 +240,15 @@ export async function uploadEncryptedBlobToRelays(
     const bodyCopy = new Uint8Array(encryptedBytes.byteLength);
     bodyCopy.set(encryptedBytes);
     try {
+      const challenge = await buildChallengeHeaders(
+        options.auth.rootPrivateJwk,
+        options.auth.rootPublicJwk,
+        relay.url,
+        fetchImpl,
+      );
       const res = await fetchImpl(endpoint, {
         method: 'PUT',
-        headers: { 'content-type': 'application/octet-stream' },
+        headers: { 'content-type': 'application/octet-stream', ...challenge },
         body: bodyCopy.buffer,
       });
       return res.ok;

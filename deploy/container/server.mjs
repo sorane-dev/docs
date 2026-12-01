@@ -5,7 +5,7 @@
 
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deliveryRelayOptionsFromEnv, dispatchDeliveryRelay } from '../../worker/delivery-relay.js';
@@ -160,9 +160,10 @@ export function createSqliteDeliveryRelayStore(dbPath) {
 
 /**
  * @param {string} rootDir
+ * @param {number} [maxTotalBytes] ceiling for all blobs on this disk (default 10 GiB, `BLOB_MAX_TOTAL_BYTES`)
  * @returns {import('../../worker/delivery-relay.js').DeliveryBlobStore}
  */
-export function createFileBlobStore(rootDir) {
+export function createFileBlobStore(rootDir, maxTotalBytes = Number(process.env.BLOB_MAX_TOTAL_BYTES) || 10 * 1024 * 1024 * 1024) {
   const safePath = (blobId) => {
     if (!/^[a-f0-9]{64}$/.test(blobId)) {
       throw new Error(`Invalid blobId: ${blobId}`);
@@ -170,17 +171,59 @@ export function createFileBlobStore(rootDir) {
     return join(rootDir, blobId);
   };
 
+  // `<id>.owner` beside each blob records who uploaded it and its size. It is created exclusively (`wx`) before the blob,
+  // so it is the claim: only one uploader can own an id, and quota is counted with the claim already in place, so
+  // concurrent uploads cannot together pass the per-owner or total cap (they may both be refused instead).
+  const ownerPath = (blobId) => `${safePath(blobId)}.owner`;
+  const readOwner = async (blobId) => {
+    try {
+      return JSON.parse(await readFile(ownerPath(blobId), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const sums = async (owner) => {
+    let names = [];
+    try {
+      names = await readdir(rootDir);
+    } catch {
+      return { mine: 0, total: 0 };
+    }
+    let mine = 0;
+    let total = 0;
+    for (const name of names) {
+      if (!name.endsWith('.owner')) continue;
+      const meta = await readOwner(name.slice(0, -'.owner'.length));
+      const size = Number(meta?.size) || 0;
+      total += size;
+      if (meta?.owner === owner) mine += size;
+    }
+    return { mine, total };
+  };
+
   return {
-    async put(blobId, bytes) {
+    async put(blobId, bytes, owner, limits) {
       await mkdir(rootDir, { recursive: true });
-      const target = safePath(blobId);
       try {
-        await readFile(target);
-        return 'duplicate';
-      } catch {
-        await writeFile(target, bytes);
+        await writeFile(ownerPath(blobId), JSON.stringify({ owner, size: bytes.byteLength }), { flag: 'wx' });
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error;
+        const meta = await readOwner(blobId);
+        if (meta?.owner !== owner) return 'conflict';
+        // Our own claim without its blob (an earlier upload stopped midway): finish it.
+        const present = await readFile(safePath(blobId)).then(() => true, () => false);
+        if (present) return 'duplicate';
+        await writeFile(safePath(blobId), bytes);
         return 'stored';
       }
+      const { mine, total } = await sums(owner);
+      const over = mine > limits.maxOwnerBytes ? 'quota' : total > maxTotalBytes ? 'full' : null;
+      if (over) {
+        await unlink(ownerPath(blobId)).catch(() => {});
+        return over;
+      }
+      await writeFile(safePath(blobId), bytes);
+      return 'stored';
     },
     async get(blobId) {
       try {
@@ -190,9 +233,14 @@ export function createFileBlobStore(rootDir) {
         return null;
       }
     },
+    async ownerOf(blobId) {
+      const meta = await readOwner(blobId);
+      return typeof meta?.owner === 'string' ? meta.owner : null;
+    },
     async delete(blobId) {
       try {
         await unlink(safePath(blobId));
+        await unlink(ownerPath(blobId)).catch(() => {});
         return true;
       } catch {
         return false;

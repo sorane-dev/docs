@@ -941,6 +941,12 @@ struct InMemoryAbrIndex {
 
 const COLLISION_BIT: u32 = 0x8000_0000;
 
+enum AbrKeyMatch {
+    Missing,
+    Unique(AddressLookup),
+    Ambiguous,
+}
+
 impl InMemoryAbrIndex {
     fn new() -> Self {
         Self {
@@ -1158,20 +1164,33 @@ impl InMemoryAbrIndex {
         }
     }
 
-    fn lookup_exact_key(&self, key: &str, remainder: &str) -> Option<AddressLookup> {
-        let h = fnv1a64(key);
-        let slot = *self.hash_index.get(&h)?;
-        if slot & COLLISION_BIT != 0 {
-            let c_idx = (slot & !COLLISION_BIT) as usize;
-            for &entry_idx in &self.collisions[c_idx].1 {
-                if let Some(res) = self.verify_and_build_result(entry_idx, key, remainder) {
-                    return Some(res);
-                }
-            }
-            None
-        } else {
-            self.verify_and_build_result(slot, key, remainder)
+    fn lookup_exact_key(&self, key: &str, remainder: &str) -> AbrKeyMatch {
+        let Some(&slot) = self.hash_index.get(&fnv1a64(key)) else {
+            return AbrKeyMatch::Missing;
+        };
+        if slot & COLLISION_BIT == 0 {
+            return self
+                .verify_and_build_result(slot, key, remainder)
+                .map_or(AbrKeyMatch::Missing, AbrKeyMatch::Unique);
         }
+
+        let c_idx = (slot & !COLLISION_BIT) as usize;
+        let mut matched: Option<AddressLookup> = None;
+        for &entry_idx in &self.collisions[c_idx].1 {
+            let Some(candidate) = self.verify_and_build_result(entry_idx, key, remainder) else {
+                continue;
+            };
+            if let Some(previous) = &matched {
+                if previous.lasdec_code != candidate.lasdec_code
+                    || previous.machiaza_id != candidate.machiaza_id
+                {
+                    return AbrKeyMatch::Ambiguous;
+                }
+            } else {
+                matched = Some(candidate);
+            }
+        }
+        matched.map_or(AbrKeyMatch::Missing, AbrKeyMatch::Unique)
     }
 
     fn lookup(&self, address: &str) -> Option<AddressLookup> {
@@ -1179,7 +1198,6 @@ impl InMemoryAbrIndex {
         if norm.is_empty() {
             return None;
         }
-        // Scan char boundaries from longest plausible prefix down to 2 chars.
         let boundaries: Vec<usize> = norm
             .char_indices()
             .map(|(i, _)| i)
@@ -1189,23 +1207,20 @@ impl InMemoryAbrIndex {
         for &end in boundaries.iter().rev() {
             let prefix = &norm[..end];
             let rem = &norm[end..];
-            // 1. Direct match (e.g. `東京都千代田区霞が関2丁目` + `1-2` or `東京都千代田区霞が関` + `2-1-2`)
-            if let Some(res) = self.lookup_exact_key(prefix, rem) {
-                // If `rem` starts with `<num>-<rest>` (e.g. `2-1-2`), check if `<prefix><num>丁目` is a more specific machiaza!
-                if let Some((chome_num, after_hyphen)) = split_leading_hyphen_number(rem) {
-                    let specific = format!("{prefix}{chome_num}丁目");
-                    if let Some(spec_res) = self.lookup_exact_key(&specific, after_hyphen) {
-                        return Some(spec_res);
-                    }
-                }
-                return Some(res);
-            }
-            // 2. If `rem` starts with `<num>-<rest>` (e.g. `霞が関` + `2-1-2`), try `<prefix><num>丁目`!
+            // Prefer an explicit chome encoded in hyphen notation, e.g. 2-1-2.
             if let Some((chome_num, after_hyphen)) = split_leading_hyphen_number(rem) {
                 let specific = format!("{prefix}{chome_num}丁目");
-                if let Some(spec_res) = self.lookup_exact_key(&specific, after_hyphen) {
-                    return Some(spec_res);
+                match self.lookup_exact_key(&specific, after_hyphen) {
+                    AbrKeyMatch::Unique(found) => return Some(found),
+                    AbrKeyMatch::Ambiguous => return None,
+                    AbrKeyMatch::Missing => {}
                 }
+            }
+            match self.lookup_exact_key(prefix, rem) {
+                AbrKeyMatch::Unique(found) => return Some(found),
+                // Falling back to a shorter town can turn ambiguity into a wrong match.
+                AbrKeyMatch::Ambiguous => return None,
+                AbrKeyMatch::Missing => {}
             }
         }
         None
@@ -1696,6 +1711,50 @@ lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza
 
         assert!(reg.unregister(ExternalDatasetKind::AbrTown));
         assert!(!reg.status(ExternalDatasetKind::AbrTown).registered);
+    }
+
+    #[test]
+    fn registered_abr_rejects_ambiguous_town_keys_in_either_row_order() {
+        let rows = [
+            "131016,0001000,東京都,,府中市,,共通町,,",
+            "131016,0001002,東京都,,府中市,,共通町,二丁目,",
+            "131016,0001001,東京都,,府中市,,共通,,,",
+            "342084,0002000,広島県,,府中市,,共通町,,",
+            "342084,0002002,広島県,,府中市,,共通町,二丁目,",
+            "342084,0002004,広島県,,府中市,,共通町,四丁目,",
+            "342084,0002004,広島県,,府中市,,共通町,四丁目,",
+        ];
+        for reverse in [false, true] {
+            let mut rows = rows;
+            if reverse {
+                rows.reverse();
+            }
+            let csv = format!(
+                "lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza\n{}",
+                rows.join("\n")
+            );
+            let reg = ExternalReconcileRegistry::new();
+            reg.register_bytes(
+                ExternalDatasetKind::AbrTown,
+                ExternalDatasetFormat::Csv,
+                csv.into_bytes(),
+                "synthetic-town.csv".into(),
+                ProvenanceOverrides::default(),
+            )
+            .unwrap();
+
+            assert!(reg.address_lookup("府中市共通町").is_none());
+            assert!(reg.address_lookup("府中市共通町二丁目1-2").is_none());
+            assert!(reg.address_lookup("府中市共通町2-1-2").is_none());
+            let qualified = reg.address_lookup("東京都府中市共通町2-1-2").unwrap();
+            assert_eq!(qualified.lasdec_code, "131016");
+            assert_eq!(qualified.machiaza_id, "0001002");
+            assert_eq!(qualified.remainder, "1-2");
+            let duplicate = reg.address_lookup("府中市共通町4-1-2").unwrap();
+            assert_eq!(duplicate.lasdec_code, "342084");
+            assert_eq!(duplicate.machiaza_id, "0002004");
+            assert_eq!(duplicate.remainder, "1-2");
+        }
     }
 
     #[test]

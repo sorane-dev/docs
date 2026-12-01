@@ -122,6 +122,7 @@ export function createDeliveryBridge(options = {}) {
         await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode,
           fetchImpl,
+          auth: { rootPrivateJwk: senderPrivateJwk, rootPublicJwk: senderPublicJwk },
         });
         blobRef = encrypted.ref;
       }
@@ -435,6 +436,7 @@ export function createDeliveryBridge(options = {}) {
         await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode: 'fallback',
           fetchImpl,
+          auth: resolvedAuth,
         });
         blobRef = encrypted.ref;
       }
@@ -510,6 +512,7 @@ export function createDeliveryBridge(options = {}) {
           await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
             mode: 'fallback',
             fetchImpl,
+            auth: resolvedAuth,
           });
           blobRef = encrypted.ref;
         }

@@ -360,25 +360,60 @@ export function createDurableDeliveryStore(namespace: DurableObjectNamespace<Spo
   };
 }
 
+// A blob is stored under its id with its owner in customMetadata, plus an empty `owners/<bucket>/<id>` marker holding
+// its size, so one owner's usage is a prefix listing (R2 listing is strongly consistent).
+// Upload order: reserve the marker, count usage with it included (refuse and drop it if over), then create the blob with
+// `If-None-Match: *` so only one uploader can ever create it. Concurrent uploads by one key may both be refused near the
+// cap, never both accepted past it. There is no bucket-wide byte cap here: summing it would list every marker on each
+// upload, and R2 has no cheap counter; bound total storage with R2 bucket lifecycle rules / billing alerts instead.
 export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+  const marker = (owner: string, blobId: string) => `owners/${owner}/${blobId}`;
+  const usage = async (owner: string) => {
+    let sum = 0;
+    let cursor: string | undefined;
+    do {
+      const page = await bucket.list({ prefix: `owners/${owner}/`, cursor, include: ['customMetadata'] });
+      for (const obj of page.objects) sum += Number(obj.customMetadata?.size ?? 0) || 0;
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return sum;
+  };
+  const ownerOf = async (blobId: string) => (await bucket.head(blobId))?.customMetadata?.owner ?? null;
   return {
-    async put(blobId, bytes) {
-      const existing = await bucket.head(blobId);
-      if (existing) return 'duplicate';
-      await bucket.put(blobId, bytes);
-      return 'stored';
+    async put(blobId, bytes, owner, limits) {
+      const current = await ownerOf(blobId);
+      if (current !== null) return current === owner ? 'duplicate' : 'conflict';
+      await bucket.put(marker(owner, blobId), new Uint8Array(0), { customMetadata: { size: String(bytes.byteLength) } });
+      if (await usage(owner) > limits.maxOwnerBytes) {
+        await bucket.delete(marker(owner, blobId));
+        return 'quota';
+      }
+      const created = await bucket.put(blobId, bytes, {
+        customMetadata: { owner },
+        onlyIf: new Headers({ 'If-None-Match': '*' }),
+      });
+      if (created) return 'stored';
+      // Someone created it between our check and our put.
+      const winner = await ownerOf(blobId);
+      if (winner === owner) return 'duplicate';
+      await bucket.delete(marker(owner, blobId));
+      return 'conflict';
     },
     async get(blobId) {
       const obj = await bucket.get(blobId);
       if (!obj) return null;
       return new Uint8Array(await obj.arrayBuffer());
     },
+    ownerOf,
     async delete(blobId) {
-      await bucket.delete(blobId);
-      return true;
+      const head = await bucket.head(blobId);
+      const owner = head?.customMetadata?.owner;
+      await bucket.delete(owner ? [blobId, marker(owner, blobId)] : [blobId]);
+      return Boolean(head);
     },
   };
 }
+
 
 export default {
   async fetch(request: Request, env: SpotEntryEnv): Promise<Response> {

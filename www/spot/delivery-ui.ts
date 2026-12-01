@@ -545,7 +545,10 @@ export function initDeliveryPanel(): void {
           filename: attachedFile.name,
           mimeType: attachedFile.type || 'application/octet-stream',
         });
-        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, { mode });
+        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
+          mode,
+          auth: { rootPrivateJwk: identity.rootPrivateJwk, rootPublicJwk: identity.rootPublicJwk },
+        });
         payload.blob_ref = encrypted.ref;
       }
 
