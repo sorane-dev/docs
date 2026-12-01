@@ -61,6 +61,18 @@ test('CAD and GIS files are selectable in both Web file pickers', async () => {
   }
 });
 
+test('OASYS documents are selectable in both Web file pickers', () => {
+  for (const [extension, mime] of [
+    ['oas', 'application/vnd.fujitsu.oasys'],
+    ['oa2', 'application/vnd.fujitsu.oasys2'],
+  ]) {
+    const suffix = `.${extension}`;
+    assert.equal(mimeForFileName(`sample.${extension.toUpperCase()}`), mime);
+    assert.ok(acceptAttribute().split(',').includes(suffix));
+    assert.ok(FILE_HANDLER_GROUPS.some((group) => group.accept[mime]?.includes(suffix)));
+  }
+});
+
 test('File System Access is detected only when both pickers exist', () => {
   assert.equal(hasFileSystemAccess({}), false);
   assert.equal(hasFileSystemAccess({ showOpenFilePicker: () => {}, showSaveFilePicker: () => {} }), true);
