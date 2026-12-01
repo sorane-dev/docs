@@ -369,10 +369,15 @@ export function createDeliveryBridge(options = {}) {
           copyBtn.disabled = false;
           const badge = resolved.trustLevel ? formatTrustBadgeLabel(resolved.trustLevel) : '解決済';
           const cacheNote = resolved.fromCache ? ' (ローカルVaultキャッシュ)' : ' (Relay解決・ピン留め済)';
-          resultBox.innerHTML = `
-            <div><strong>[${badge}]</strong> ${resolved.verifiedName ?? ''}${cacheNote}</div>
-            <div style="margin-top:4px;word-break:break-all;font-family:monospace;">${lastDid}</div>
-          `;
+          // The name is the relay's `verified_name`, which a self-asserted binding sets freely: text only.
+          const nameLine = document.createElement('div');
+          const badgeEl = document.createElement('strong');
+          badgeEl.textContent = `[${badge}]`;
+          nameLine.append(badgeEl, ` ${resolved.verifiedName ?? ''}${cacheNote}`);
+          const didLine = document.createElement('div');
+          didLine.style.cssText = 'margin-top:4px;word-break:break-all;font-family:monospace;';
+          didLine.textContent = lastDid;
+          resultBox.replaceChildren(nameLine, didLine);
           window.dispatchEvent(new CustomEvent('sorane:delivery-recipient-resolved', {
             detail: { ...resolved, did: lastDid },
           }));

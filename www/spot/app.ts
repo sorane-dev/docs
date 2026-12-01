@@ -221,7 +221,14 @@ async function main(): Promise<void> {
     for (const item of items) {
       const wrap = document.createElement('div');
       wrap.style.marginBottom = '12px';
-      wrap.innerHTML = `<div><strong>${item.status === 'sent' ? '送信済み' : '未送信（待機中）'}</strong> — <code>${item.envelope_id.slice(0, 12)}...</code> (${item.envelope.length} chars)</div>`;
+      // Text nodes only: queue items come from storage, so they are not markup.
+      const head = document.createElement('div');
+      const state = document.createElement('strong');
+      state.textContent = item.status === 'sent' ? '送信済み' : '未送信（待機中）';
+      const id = document.createElement('code');
+      id.textContent = `${item.envelope_id.slice(0, 12)}...`;
+      head.append(state, ' — ', id, ` (${item.envelope.length} chars)`);
+      wrap.append(head);
       const qrBox = document.createElement('div');
       qrBox.style.maxWidth = '220px';
       qrBox.style.margin = '8px 0';
@@ -326,7 +333,18 @@ async function main(): Promise<void> {
     const tbody = document.createElement('tbody');
     for (const [id, entry] of decryptedById.entries()) {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td><code>${id.slice(0, 12)}...</code></td><td>${entry.source}</td><td><pre>${JSON.stringify(entry.payload, null, 2)}</pre></td>`;
+      // A decrypted payload is whatever a form submitter sent: it is shown as text, never parsed as HTML.
+      const idCell = document.createElement('td');
+      const idCode = document.createElement('code');
+      idCode.textContent = `${id.slice(0, 12)}...`;
+      idCell.append(idCode);
+      const sourceCell = document.createElement('td');
+      sourceCell.textContent = String(entry.source);
+      const payloadCell = document.createElement('td');
+      const payloadPre = document.createElement('pre');
+      payloadPre.textContent = JSON.stringify(entry.payload, null, 2);
+      payloadCell.append(payloadPre);
+      tr.append(idCell, sourceCell, payloadCell);
       tbody.appendChild(tr);
     }
     table.appendChild(tbody);
