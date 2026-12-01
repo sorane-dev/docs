@@ -28,6 +28,8 @@ pub struct Loaded {
     pub jtd_original: Option<Vec<u8>>,
     pub jtd_gallery: bool,
     pub structured_preview: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) card_evidence: Option<crate::card_evidence::CardEvidencePreview>,
     pub(crate) structured_bytes: Option<std::sync::Arc<Vec<u8>>>,
     pub(crate) bom_source: Option<BomSource>,
     pub(crate) image_provenance: Option<crate::image_provenance::Report>,
@@ -44,7 +46,7 @@ fn read_only_preview(opened: ibis_formats::Opened, structured_bytes: Option<std:
     Loaded {
         presentation: opened.presentation, source: std::sync::Arc::new(opened.source),
         password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None,
-        jtd_original: None, jtd_gallery: false, structured_preview: true, structured_bytes, bom_source: None,
+        jtd_original: None, jtd_gallery: false, structured_preview: true, structured_bytes, bom_source: None, card_evidence: None,
         exr_exposure: None, image_provenance: None,
     }
 }
@@ -307,9 +309,9 @@ pub fn read_file_with_csv_encoding(path: &std::path::Path, encoding: ibis_format
 #[cfg(not(target_family = "wasm"))]
 fn read_file_with_stack(path: &std::path::Path, password: Option<&str>, encoding: ibis_formats::csv::TextEncoding) -> Result<Loaded, String> {
     let path = path.to_owned();
-    let password = password.map(str::to_owned);
+    let password = password.map(|value| zeroize::Zeroizing::new(value.to_owned()));
     std::thread::Builder::new().name("file-read".into()).stack_size(8 * 1024 * 1024)
-        .spawn(move || catch_read_panic(&path, || read_file_unguarded(&path, password.as_deref(), encoding)))
+        .spawn(move || catch_read_panic(&path, || read_file_unguarded(&path, password.as_ref().map(|value| value.as_str()), encoding)))
         .map_err(|error| error.to_string())?
         .join().map_err(|_| "File reader thread failed".to_string())?
 }
@@ -331,7 +333,7 @@ fn load_production_image(
     image_provenance: Option<crate::image_provenance::Report>,
 ) -> Loaded {
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, structured_bytes: None, bom_source: None, exr_exposure, image_provenance }
+    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance }
 }
 
 /// Run `read` for the file at `path`. One file's reader going wrong must close that file only: every window shares this
@@ -603,6 +605,25 @@ fn fixed_layout(raw: std::sync::Arc<[u8]>, page_boxes: &[(f32, f32)]) -> ibis_do
 fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encoding: ibis_formats::csv::TextEncoding) -> Result<Loaded, String> {
     timing::mark_read_start();
     let read_t0 = crate::clock::Instant::now();
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sorid")) {
+        use crate::card_evidence::{MAX_EVIDENCE_BYTES, is_evidence_file, preview};
+        use std::io::Read as _;
+
+        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        let mut bytes = Vec::new();
+        file.take((MAX_EVIDENCE_BYTES + 1) as u64).read_to_end(&mut bytes)
+            .map_err(|error| error.to_string())?;
+        if !is_evidence_file(&bytes) {
+            return Err(crate::i18n::text("card-evidence.invalid").to_string());
+        }
+        let password = password.ok_or(NEEDS_PASSWORD)?;
+        let evidence = preview(&bytes, password)?;
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|error| error.to_string())?;
+        let opened = ibis_formats::open(blank).map_err(|error| error.to_string())?;
+        let mut loaded = read_only_preview(opened, None);
+        loaded.card_evidence = Some(evidence);
+        return Ok(loaded);
+    }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     read_file_data(path, password, csv_encoding, data, read_t0)
 }
@@ -664,7 +685,7 @@ fn read_file_data(
         let presentation = format.read(data.into())?;
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
     }
     let extension = path.extension().and_then(|e| e.to_str());
     if let Some((opened, exr_exposure)) = ibis_formats::production_image::open_with_exposure(extension, &data)? {
@@ -676,7 +697,7 @@ fn read_file_data(
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
         crate::render::preload::Preload::start_for_next(&presentation);
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, structured_preview: false, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
     }
     let standard_encryption = ibis_formats::ibis_ooxml::encryption::is_standard_encrypted(&data);
     let read_fs_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
@@ -743,7 +764,7 @@ fn read_file_data(
     let total_file_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_file_ms:.1} ms (fs::read: {read_fs_ms:.1} ms, open: {open_ms:.1} ms)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, structured_preview: false, structured_bytes, bom_source, exr_exposure: None, image_provenance: None })
+    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None })
 }
 
 /// Tell every format that the file at `path` could not be parsed (in the order of their registration, as they were told

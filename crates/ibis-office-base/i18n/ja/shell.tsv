@@ -2117,3 +2117,20 @@ variant-input.file-error	異体字辞書を読み込めませんでした。辞�
 variant-input.replace	選択文字を置換
 variant-input.unavailable	使う異体字辞書を選んでください。
 variant-input.selection	選択文字で検索
+card-evidence.invalid	この本人確認証跡ファイルを開けません。
+card-evidence.my-number-card	マイナンバーカードの本人確認証跡
+card-evidence.driver-license	運転免許証の本人確認証跡
+card-evidence.passport	パスポートの本人確認証跡
+card-evidence.expires	有効期限
+card-evidence.expired	有効期限切れ
+card-evidence.assurance-read	取得時の記録は IC カード読取です。発行者の信頼性は未検証です。
+card-evidence.assurance-passport	取得時に旅券の受動認証を確認済みです。証跡発行者の信頼性は未検証です。
+card-evidence.assurance-unknown	取得時の検証状態は不明です。発行者の信頼性は未検証です。
+card-evidence.hidden	非表示
+card-evidence.image-field	券面画像
+card-evidence.show-number	個人番号を表示
+card-evidence.hide-number	個人番号を隠す
+card-evidence.show-photo	顔写真を表示
+card-evidence.hide-photo	顔写真を隠す
+card-evidence.photo-loading	顔写真を読み込み中…
+card-evidence.photo-error	顔写真を表示できません。
