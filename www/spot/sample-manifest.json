@@ -10,7 +10,8 @@
   "inbox_url": "/api/relay/v1/inbox",
   "fields": [
     { "id": "name", "label": "氏名", "type": "text", "required": true, "placeholder": "山田 太郎", "claim_path": "person.full_name" },
-    { "id": "birth_date", "label": "生年月日", "type": "text", "required": false, "placeholder": "1990-04-01", "claim_path": "person.birth_date" },
+    { "id": "birth_date", "label": "生年月日", "type": "date", "required": false, "placeholder": "1990-04-01", "claim_path": "person.birth_date" },
+    { "id": "phone", "label": "携帯電話番号", "type": "tel", "required": false, "placeholder": "090-1234-5678", "claim_path": "person.phone_number" },
     { "id": "address", "label": "住所・居住地", "type": "text", "required": false, "placeholder": "東京都千代田区霞が関1-1-1", "claim_path": "person.address" },
     { "id": "shelter", "label": "避難場所・拠点", "type": "text", "required": false, "placeholder": "第一小学校 体育館" },
     { "id": "needs", "label": "要配慮事項・必要な支援", "type": "textarea", "required": false, "placeholder": "アレルギー、常備薬、車椅子など" },

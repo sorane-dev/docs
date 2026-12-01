@@ -632,8 +632,13 @@ export async function sealDeliveryEnvelope(input: {
     throw new Error('No supported encryption key algorithm found in recipient manifest');
   }
 
+  // Wrap the CEK only to keys of the strongest supported algorithm (X-Wing before P-256). Each of the recipient's
+  // devices keeps its own key of that algorithm, so all of them still open it, but a weaker classical key (P-256)
+  // listed beside X-Wing must not get a copy: it would let a harvest-now-decrypt-later attacker in.
+  // open() still accepts envelopes that carry recipient blocks of several algorithms.
+  const strongestAlg = supportedEntries[0].provider.algName;
   const recipients: unknown[] = [];
-  for (const { keyEntry, provider } of supportedEntries) {
+  for (const { keyEntry, provider } of supportedEntries.filter((entry) => entry.provider.algName === strongestAlg)) {
     const recipProtected = encodeCbor(
       new Map<number | string, number | Uint8Array>([
         [1, provider.coseAlgId],
