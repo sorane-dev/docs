@@ -13,7 +13,11 @@ standalone redistribution terms have not been established.
 - Archive SHA-256: `9e5b243cc6486975ae832097d2e3d66c4ca8e9fdd47eaccf6f0ca4d739c95800`
 - Document SHA-256: `024c59d2fd80136dd0980e1e1c1787533fe1d57204c7cf6d3a1023ce0ae36cbb`
 - Observed: 5,888 bytes, one source page, 49 text records, first line starts
-  with `&H2820 :=`. The chart contains proprietary glyphs shown as `�`.
+  with `&H2820 :=`. The chart includes all 20 codes from `2949` through
+  `295C`. [JA7RHK's 30AX converter](https://github.com/ja7rhk/OASYS_SJIS_Converter/blob/e9ab3f848db5030c52c542c1e3ad7abc87e8a379/OASYS.cpp#L227-L232)
+  identifies these as circled numbers 1–20. Its source repository contains
+  no original OASYS documents. The chart also contains other proprietary
+  glyphs that still appear as `�`.
 
 ## OASYS/Win
 

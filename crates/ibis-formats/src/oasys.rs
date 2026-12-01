@@ -132,6 +132,11 @@ fn decode_line(bytes: &[u8]) -> String {
                     text.push(char::from(low));
                 }
             }
+            // The 30AX converter maps this extension range to circled numbers 1–20.
+            (_, 0, 0x29, 0x49..=0x5c) => {
+                let codepoint = u32::from('①') + u32::from(low - 0x49);
+                text.push(char::from_u32(codepoint).unwrap_or('\u{fffd}'));
+            }
             (_, 0, 0x21..=0x27 | 0x30..=0x74, 0x21..=0x7e) => {
                 let euc = [high | 0x80, low | 0x80];
                 match encoding_rs::EUC_JP.decode_without_bom_handling_and_without_replacement(&euc)
@@ -163,6 +168,14 @@ mod tests {
         let flow = opened.presentation.flow.unwrap();
         assert_eq!(flow.body.len(), 3);
         assert!(matches!(&flow.body[2], Block::Paragraph(line) if line.page_break_before));
+    }
+
+    #[test]
+    fn decodes_online_circled_numbers() {
+        assert_eq!(
+            decode_line(&[0x29, 0x48, 0x29, 0x49, 0xa9, 0x52, 0x29, 0x5c, 0x29, 0x5d]),
+            "�①⑩⑳�"
+        );
     }
 
     #[test]
