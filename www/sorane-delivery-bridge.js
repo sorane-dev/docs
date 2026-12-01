@@ -461,7 +461,7 @@ export function createDeliveryBridge(options = {}) {
           procedure,
           participants: [senderBucket, recipientBucket],
           messageId,
-          envelope: JSON.stringify(sealed),
+          envelope: sealed.envelope,
         },
         { fetchImpl },
       );
@@ -499,7 +499,7 @@ export function createDeliveryBridge(options = {}) {
           contentType: 'application/json',
           payload: typeof payload === 'string' ? { text: payload } : payload,
         });
-        envelopeText = JSON.stringify(sealed);
+        envelopeText = sealed.envelope;
       }
       return postDeliveryThreadMessage(
         deliveryBaseUrl,
@@ -521,16 +521,22 @@ export function createDeliveryBridge(options = {}) {
         since,
         fetchImpl,
       });
+      const ownDid = didJwkFromPublicJwk(resolvedAuth.rootPublicJwk);
       const cards = [];
       for (const item of items) {
         let parsedPayload = null;
         try {
-          const maybeJson = JSON.parse(item.envelope);
-          if (encPrivateJwk && maybeJson && typeof maybeJson === 'object' && 'ciphertext' in maybeJson) {
-            const opened = await openDeliveryEnvelope(maybeJson, encPrivateJwk);
-            parsedPayload = opened.payload;
+          if (item.envelope.startsWith('sdd1:')) {
+            // Cards sealed for the other party (e.g. our own submission) cannot be opened here.
+            if (encPrivateJwk) {
+              const opened = await openDeliveryEnvelope(item.envelope, {
+                recipientPrivateJwk: encPrivateJwk,
+                recipientDid: ownDid,
+              });
+              parsedPayload = opened.payload;
+            }
           } else {
-            parsedPayload = maybeJson;
+            parsedPayload = JSON.parse(item.envelope);
           }
         } catch {
           parsedPayload = null;
