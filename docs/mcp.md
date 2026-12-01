@@ -146,6 +146,14 @@ On desktop, use **Data → Queries & Connections → Refresh SQL reports** to se
 
 The tools do not correspond one to one to the menu commands: they cover reading and the common edits, with the same tool names whatever the format. With `--read-only`, only the read tools are available.
 
+### PDF page operations & redaction (`pdf_*`)
+
+- `pdf_get_info`: Inspect page count, page dimensions (pt), rotation, encryption, revision count, and signature count.
+- `pdf_merge`: Merge multiple PDF files in order into a single PDF file.
+- `pdf_transform_pages`: Extract, reorder, delete omitted pages (purging unreferenced objects), and/or rotate pages in 90-degree steps.
+- `pdf_split`: Split a PDF file into multiple output PDF files by 1-based page groups.
+- `pdf_redact`: True PDF redaction—removes matching text operators (by `boxes` or text `queries`) and intersecting annotations from content streams, paints solid black boxes, and performs a full rewrite (`strip_metadata` enabled by default).
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:
