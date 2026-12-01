@@ -98,6 +98,14 @@ function parseRelaysInput(text: string): RelayEndpoint[] {
   });
 }
 
+function httpRelayBases(relays: RelayEndpoint[]): string[] {
+  const bases = relays
+    .filter((r) => !r.url.startsWith('git:') && !r.url.startsWith('googledrive:') && r.provider !== 'googledrive-drop')
+    .map((r) => r.url.replace(/\/+$/g, ''))
+    .filter(Boolean);
+  return bases.length > 0 ? [...new Set(bases)] : ['/api/delivery/v1'];
+}
+
 export function initDeliveryPanel(): void {
   const panel = document.getElementById('panel-delivery');
   if (!panel) return;
@@ -196,29 +204,39 @@ export function initDeliveryPanel(): void {
     const provider = byId<HTMLSelectElement>('delivery-git-provider').value as 'github' | 'gitlab';
     const host = byId<HTMLInputElement>('delivery-git-host').value.trim();
     const token = byId<HTMLInputElement>('delivery-git-token').value.trim();
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const res = await fetch(`${primary}/accounts/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          host: host || undefined,
-          access_token: token,
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; binding?: { subject: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let lastSubject: string = provider;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/accounts/bind`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            provider,
+            host: host || undefined,
+            access_token: token,
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; binding?: { subject: string }; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.subject) lastSubject = data.binding.subject;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.binding?.subject ?? provider} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${lastSubject} と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-oidc').addEventListener('click', async () => {
@@ -228,33 +246,45 @@ export function initDeliveryPanel(): void {
     }
     const expectedAudience = byId<HTMLInputElement>('delivery-oidc-client-id').value.trim();
     const idToken = byId<HTMLInputElement>('delivery-oidc-id-token').value.trim();
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const res = await fetch(`${primary}/accounts/bind-oidc`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          provider: 'google',
-          id_token: idToken,
-          expected_audience: expectedAudience,
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as {
-        binding?: { subject: string; org_domain?: string };
-        error?: string;
-      };
-      if (!res.ok) {
-        idStatus.textContent = `Google OIDC 紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let lastSubject = 'google';
+    let lastOrgDomain = '';
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/accounts/bind-oidc`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'google',
+            id_token: idToken,
+            expected_audience: expectedAudience,
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as {
+          binding?: { subject: string; org_domain?: string };
+          error?: string;
+        };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.subject) lastSubject = data.binding.subject;
+        if (data.binding?.org_domain) lastOrgDomain = data.binding.org_domain;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      const orgLabel = data.binding?.org_domain ? ` [組織: ${data.binding.org_domain}]` : '';
-      idStatus.textContent = `${data.binding?.subject ?? 'google'}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `Google OIDC 紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    const orgLabel = lastOrgDomain ? ` [組織: ${lastOrgDomain}]` : '';
+    idStatus.textContent = `${lastSubject}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-corp').addEventListener('click', async () => {
@@ -268,38 +298,48 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = '13桁法人番号と SD-JWT VC を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
+    const aliasKey = corporateAliasKey(rawCorp);
 
-    try {
-      const aliasKey = corporateAliasKey(rawCorp);
-      const res = await fetch(`${primary}/aliases/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          alias_key: aliasKey,
-          trust_level: 'vc_attested',
-          attestation: {
-            format: 'sd-jwt',
-            credential: await presentSdJwtWithKeyBinding({
-              sdJwt: credential,
-              holderDid: identity.manifest.subject_did,
-              holderPrivateJwk: identity.rootPrivateJwk,
-              relayBaseUrl: primary,
-            }),
-          },
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `法人紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let boundAlias = aliasKey;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/aliases/bind`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            alias_key: aliasKey,
+            trust_level: 'vc_attested',
+            attestation: {
+              format: 'sd-jwt',
+              credential: await presentSdJwtWithKeyBinding({
+                sdJwt: credential,
+                holderDid: identity.manifest.subject_did,
+                holderPrivateJwk: identity.rootPrivateJwk,
+                relayBaseUrl: base,
+              }),
+            },
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.alias_key) boundAlias = data.binding.alias_key;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `法人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `法人紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${boundAlias} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-blind').addEventListener('click', async () => {
@@ -319,39 +359,56 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = 'テナントID・Pepper・氏名・生年月日・住所を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
     try {
       const { aliasKey } = await derivePersonBlindAlias({ name, birthDate, address, sex }, pepper);
-      const bodyPayload: Record<string, unknown> = {
-        alias_key: aliasKey,
-        tenant_id: tenantId,
-        manifest: identity.manifest,
-      };
-      if (rawVc) {
-        bodyPayload.trust_level = 'vc_attested';
-        bodyPayload.attestation = {
-          format: 'sd-jwt',
-          credential: await presentSdJwtWithKeyBinding({
-            sdJwt: stripSdJwtDisclosures(rawVc),
-            holderDid: identity.manifest.subject_did,
-            holderPrivateJwk: identity.rootPrivateJwk,
-            relayBaseUrl: primary,
-          }),
-        };
+      let okCount = 0;
+      let boundAlias = aliasKey;
+      let boundTrust = 'self_asserted';
+      let lastError = '';
+
+      for (const base of bases) {
+        try {
+          const bodyPayload: Record<string, unknown> = {
+            alias_key: aliasKey,
+            tenant_id: tenantId,
+            manifest: identity.manifest,
+          };
+          if (rawVc) {
+            bodyPayload.trust_level = 'vc_attested';
+            bodyPayload.attestation = {
+              format: 'sd-jwt',
+              credential: await presentSdJwtWithKeyBinding({
+                sdJwt: stripSdJwtDisclosures(rawVc),
+                holderDid: identity.manifest.subject_did,
+                holderPrivateJwk: identity.rootPrivateJwk,
+                relayBaseUrl: base,
+              }),
+            };
+          }
+          const res = await fetch(`${base}/aliases/bind`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(bodyPayload),
+          });
+          const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
+          if (!res.ok) {
+            lastError = String(data.error ?? res.status);
+            continue;
+          }
+          okCount += 1;
+          if (data.binding?.alias_key) boundAlias = data.binding.alias_key;
+          if (data.binding?.trust_level) boundTrust = data.binding.trust_level;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
       }
-      const res = await fetch(`${primary}/aliases/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `個人紐づけ失敗: ${data.error ?? res.status}`;
+      if (okCount === 0) {
+        idStatus.textContent = `個人紐づけ失敗: ${lastError || 'all relays failed'}`;
         return;
       }
-      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} (${data.binding?.trust_level ?? 'self_asserted'}) をテナント ${tenantId} に登録しました。`;
+      idStatus.textContent = `${boundAlias} (${boundTrust}) をテナント ${tenantId} (${okCount}/${bases.length} ノード) に登録しました。`;
     } catch (err) {
       idStatus.textContent = `個人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -367,24 +424,34 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = '解除する AliasKey を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, primary);
-      const res = await fetch(`${primary}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `解除失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let unboundAlias = alias;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
+        const res = await fetch(`${base}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
+          method: 'DELETE',
+          headers,
+        });
+        const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.alias_key) unboundAlias = data.alias_key;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.alias_key ?? alias} の紐づけを解除しました。`;
-    } catch (err) {
-      idStatus.textContent = `解除エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `解除失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${unboundAlias} の紐づけを ${okCount}/${bases.length} ノードから解除しました。`;
   });
 
   const aliasVault = createAliasVaultStore();
