@@ -2,6 +2,7 @@
 // Browser UI controller for Distributed Document Delivery v2 tab in www/spot/index.html.
 
 import {
+  ackInboxEnvelopes,
   buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
@@ -615,6 +616,7 @@ export function initDeliveryPanel(): void {
         await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode,
           auth: { rootPrivateJwk: identity.rootPrivateJwk, rootPublicJwk: identity.rootPublicJwk },
+          recipientBuckets: [await keyHashFromDid(targetManifest.subject_did)],
         });
         payload.blob_ref = encrypted.ref;
       }
@@ -668,13 +670,18 @@ export function initDeliveryPanel(): void {
 
     const lines: string[] = [];
     const ackedIds: string[] = [];
+    let pendingBlobCount = 0;
     for (const item of items) {
       try {
         const opened = await openDeliveryEnvelope<DeliveryDocumentPayload>(item.envelope, {
           recipientPrivateJwk: identity.encPrivateJwk,
           recipientDid: identity.rootDid,
         });
-        ackedIds.push(item.envelope_id);
+        if (!opened.payload.blob_ref) {
+          ackedIds.push(item.envelope_id);
+        } else {
+          pendingBlobCount++;
+        }
         lines.push(
           `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
@@ -719,6 +726,16 @@ export function initDeliveryPanel(): void {
               const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
               const plainBytes = await decryptBlobBytes(encBytes, ref);
               triggerDownload(ref.filename, plainBytes, ref.mime_type);
+              const acked = await ackInboxEnvelopes(
+                relays,
+                identity!.rootPrivateJwk,
+                identity!.rootPublicJwk,
+                [item.envelope_id],
+                { blobIds: [ref.blob_id] },
+              );
+              dlBlobBtn.textContent = acked.removed > 0
+                ? `保存・リレー削除済み (${ref.filename})`
+                : `保存済み (${ref.filename})`;
             });
             row.append(dlBlobBtn);
           }
@@ -733,29 +750,20 @@ export function initDeliveryPanel(): void {
 
     let ackCount = 0;
     if (ackedIds.length > 0) {
-      for (const relay of relays) {
-        if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') {
-          continue;
-        }
-        try {
-          const base = relay.url.replace(/\/+$/g, '');
-          const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
-          const ackRes = await fetch(`${base}/inbox/ack`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', ...headers },
-            body: JSON.stringify({ envelope_ids: ackedIds }),
-          });
-          if (ackRes.ok) {
-            const ackJson = (await ackRes.json()) as { removed?: number };
-            ackCount += Number(ackJson.removed ?? 0);
-          }
-        } catch {
-          // Ignore transient relay ack failures
-        }
-      }
+      const ackRes = await ackInboxEnvelopes(
+        relays,
+        identity.rootPrivateJwk,
+        identity.rootPublicJwk,
+        ackedIds,
+      );
+      ackCount = ackRes.removed;
     }
 
-    const ackNote = ackCount > 0 ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]` : '';
+    const ackNote = ackCount > 0
+      ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]`
+      : pendingBlobCount > 0
+        ? `\n\n[添付あり ${pendingBlobCount} 件: 添付の復号保存後にリレーから削除されます]`
+        : '';
     inboxOutput.textContent = `${lines.join('\n\n---\n\n')}${ackNote}`;
   });
 }

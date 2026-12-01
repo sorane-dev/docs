@@ -1459,4 +1459,146 @@ test('Crypto hardening: verifyKeyChallenge enforces header size caps and does no
   assert.equal((await replayRes.json()).error, 'invalid_or_expired_nonce');
 });
 
+test('Post-delivery cleanup: receiveToVault + inbox/ack delete authorized blobs, reject third-party blob delete, and prune expired items', async () => {
+  const { createMemoryDeliveryRelayStore, DEFAULT_DELIVERY_TTL_MS } = await import('../../worker/delivery-relay.js');
+
+  const sender = await generateSigningKeyPair();
+  const recipient = await generateSigningKeyPair();
+  const recipientEnc = await generateEncryptionKeyPair('#enc-1', 'X-Wing');
+  const bystander = await generateSigningKeyPair();
+  const bystanderEnc = await generateEncryptionKeyPair('#enc-b', 'X-Wing');
+
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  let nowMs = Date.now();
+  const fetchImpl = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, { blobStore, nowMs: () => nowMs });
+
+  const recipientManifest = await createSignedManifest({
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: recipientEnc.id, alg: recipientEnc.alg, publicKeyJwk: recipientEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example/api/delivery/v1', provider: 'cloudflare' }],
+    now: Math.floor(nowMs / 1000),
+  });
+  const bystanderManifest = await createSignedManifest({
+    rootPrivateJwk: bystander.privateJwk,
+    rootPublicJwk: bystander.publicJwk,
+    seq: 1,
+    encryptionKeys: [{ id: bystanderEnc.id, alg: bystanderEnc.alg, publicKeyJwk: bystanderEnc.publicJwk }],
+    relays: recipientManifest.relays,
+    now: Math.floor(nowMs / 1000),
+  });
+
+  // Register recipient & bystander manifests on relay
+  for (const m of [recipientManifest, bystanderManifest]) {
+    const kh = await keyHashFromDid(m.subject_did);
+    const putRes = await fetchImpl(`https://relay.example/api/delivery/v1/manifests/${kh}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(m),
+    });
+    assert.equal(putRes.status, 200);
+  }
+
+  const bridge = createDeliveryBridge({
+    deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
+    fetchImpl,
+  });
+
+  // 1. Send document with attachment via bridge (authorizes recipientBucket on blob upload)
+  const md = `---\nrecipient_did: "${recipient.did}"\n---\n添付付き文書です。`;
+  const sent = await bridge.sendVaultDocument({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientDidOrSubject: recipient.did,
+    docId: 'cleanup-doc-1',
+    markdownText: md,
+    attachment: {
+      filename: 'secret.bin',
+      mimeType: 'application/octet-stream',
+      bytes: new Uint8Array([1, 2, 3, 4, 5]),
+    },
+  });
+  assert.ok(sent.blobRef?.blob_id);
+  const blobId = sent.blobRef.blob_id;
+
+  // 2. Bystander tries to delete recipient's blob via DELETE or via their own inbox/ack -> must NOT delete
+  const bystanderBucket = await keyHashFromDid(bystander.did);
+  const bystanderHeaders = await buildChallengeHeaders(bystander.privateJwk, bystander.publicJwk, 'https://relay.example/api/delivery/v1', fetchImpl);
+  const delByBystander = await fetchImpl(`https://relay.example/api/delivery/v1/blobs/${blobId}`, {
+    method: 'DELETE',
+    headers: bystanderHeaders,
+  });
+  assert.equal(delByBystander.status, 403);
+
+  // Even if bystander has a valid envelope in their own inbox and passes recipient's blob_id in inbox/ack, it must not delete
+  const bystanderSealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: bystanderManifest,
+    docId: 'bystander-doc',
+    contentType: 'text/markdown',
+    payload: { markdown: 'hi' },
+    now: Math.floor(nowMs / 1000),
+  });
+  await fetchImpl('https://relay.example/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      recipient_bucket: bystanderBucket,
+      items: [{ envelope_id: bystanderSealed.envelopeId, envelope: bystanderSealed.envelope }],
+    }),
+  });
+  const bystanderAckHeaders = await buildChallengeHeaders(bystander.privateJwk, bystander.publicJwk, 'https://relay.example/api/delivery/v1', fetchImpl);
+  const bystanderAckRes = await fetchImpl('https://relay.example/api/delivery/v1/inbox/ack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...bystanderAckHeaders },
+    body: JSON.stringify({ envelope_ids: [bystanderSealed.envelopeId], blob_ids: [blobId] }),
+  });
+  assert.equal(bystanderAckRes.status, 200);
+  const bystanderAckJson = await bystanderAckRes.json();
+  assert.equal(bystanderAckJson.removed, 1);
+  assert.equal(bystanderAckJson.blobs_deleted, 0);
+  assert.ok(await blobStore.get(blobId));
+
+  // 3. Recipient receives via bridge -> automatically acks envelope AND deletes encrypted blob
+  const recv = await bridge.receiveToVault({
+    relays: recipientManifest.relays,
+    rootPrivateJwk: recipient.privateJwk,
+    rootPublicJwk: recipient.publicJwk,
+    encPrivateJwk: recipientEnc.privateJwk,
+    recipientDid: recipient.did,
+  });
+  assert.equal(recv.received.length, 1);
+  assert.deepEqual(Array.from(recv.received[0].attachment.bytes), [1, 2, 3, 4, 5]);
+  assert.equal(recv.acked.removed, 1);
+  assert.equal(recv.acked.blobsDeleted, 1);
+  assert.equal(await blobStore.get(blobId), null);
+
+  // 4. TTL pruning: unacked envelope and blob older than DEFAULT_DELIVERY_TTL_MS are pruned
+  const recipientBucket = await keyHashFromDid(recipient.did);
+  const staleSealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest,
+    docId: 'stale-doc',
+    contentType: 'text/markdown',
+    payload: { markdown: 'stale' },
+    now: Math.floor(nowMs / 1000),
+  });
+  await fetchImpl('https://relay.example/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      recipient_bucket: recipientBucket,
+      items: [{ envelope_id: staleSealed.envelopeId, envelope: staleSealed.envelope }],
+    }),
+  });
+  nowMs += DEFAULT_DELIVERY_TTL_MS + 1000;
+  const inboxAfterTtl = await collectInboxFromRelays(recipientManifest.relays, recipient.privateJwk, recipient.publicJwk, { fetchImpl });
+  assert.equal(inboxAfterTtl.items.length, 0);
+});
+
+
 

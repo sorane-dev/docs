@@ -81,6 +81,9 @@ export function createSqliteDeliveryRelayStore(dbPath) {
   const stmtAckEnvelope = db.prepare(
     'DELETE FROM delivery_envelopes WHERE envelope_id = ? AND recipient_bucket = ?',
   );
+  const stmtPruneExpiredEnvelopes = db.prepare(
+    'DELETE FROM delivery_envelopes WHERE recipient_bucket = ? AND received_at <= ?',
+  );
 
   return {
     async putManifest(keyHash, manifest) {
@@ -151,6 +154,10 @@ export function createSqliteDeliveryRelayStore(dbPath) {
         removed += Number(res.changes ?? 0);
       }
       return removed;
+    },
+    async pruneExpiredEnvelopes(recipientBucket, cutoffMs) {
+      const res = stmtPruneExpiredEnvelopes.run(recipientBucket, cutoffMs);
+      return Number(res.changes ?? 0);
     },
     close() {
       db.close();
@@ -370,8 +377,14 @@ export function createFileBlobStore(rootDir, maxTotalBytes = Number(process.env.
   return {
     async put(blobId, bytes, owner, limits) {
       await mkdir(rootDir, { recursive: true });
+      const metaPayload = {
+        owner,
+        size: bytes.byteLength,
+        ...(Array.isArray(limits.recipients) && limits.recipients.length > 0 ? { recipients: limits.recipients } : {}),
+        ...(typeof limits.expiresAt === 'number' ? { expiresAt: limits.expiresAt } : {}),
+      };
       try {
-        await writeFile(ownerPath(blobId), JSON.stringify({ owner, size: bytes.byteLength }), { flag: 'wx' });
+        await writeFile(ownerPath(blobId), JSON.stringify(metaPayload), { flag: 'wx' });
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error;
         const meta = await readOwner(blobId);
@@ -403,6 +416,12 @@ export function createFileBlobStore(rootDir, maxTotalBytes = Number(process.env.
       const meta = await readOwner(blobId);
       return typeof meta?.owner === 'string' ? meta.owner : null;
     },
+    async canDelete(blobId, callerBucket) {
+      const meta = await readOwner(blobId);
+      if (!meta) return false;
+      if (meta.owner === callerBucket) return true;
+      return Array.isArray(meta.recipients) && meta.recipients.includes(callerBucket);
+    },
     async delete(blobId) {
       try {
         await unlink(safePath(blobId));
@@ -411,6 +430,26 @@ export function createFileBlobStore(rootDir, maxTotalBytes = Number(process.env.
       } catch {
         return false;
       }
+    },
+    async pruneExpired(nowMs) {
+      let names = [];
+      try {
+        names = await readdir(rootDir);
+      } catch {
+        return 0;
+      }
+      let removed = 0;
+      for (const name of names) {
+        if (!name.endsWith('.owner')) continue;
+        const blobId = name.slice(0, -'.owner'.length);
+        const meta = await readOwner(blobId);
+        if (typeof meta?.expiresAt === 'number' && meta.expiresAt <= nowMs) {
+          await unlink(safePath(blobId)).catch(() => {});
+          await unlink(ownerPath(blobId)).catch(() => {});
+          removed++;
+        }
+      }
+      return removed;
     },
   };
 }

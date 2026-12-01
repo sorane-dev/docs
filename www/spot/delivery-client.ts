@@ -221,8 +221,10 @@ export async function uploadEncryptedBlobToRelays(
   options: {
     mode?: 'fallback' | 'fanout';
     fetchImpl?: FetchLike;
-    /** The sender's root key: relays record it as the blob's owner, who alone may delete it. */
+    /** The sender's root key: relays record it as the blob's owner. */
     auth: { rootPrivateJwk: DeliverySigningPrivateJwk; rootPublicJwk: DeliverySigningPublicJwk };
+    /** Optional recipient key hashes authorized to delete this blob on inbox/ack. */
+    recipientBuckets?: string[];
   },
 ): Promise<{ blobId: string; succeeded: string[]; failed: string[] }> {
   assertBlobId(blobId);
@@ -234,6 +236,7 @@ export async function uploadEncryptedBlobToRelays(
 
   const succeeded: string[] = [];
   const failed: string[] = [];
+  const recipientBuckets = (options.recipientBuckets ?? []).filter((b) => /^[a-f0-9]{64}$/.test(b));
 
   const uploadOne = async (relay: RelayEndpoint): Promise<boolean> => {
     const endpoint = `${normalizeRelayBase(relay.url)}/blobs/${blobId}`;
@@ -248,7 +251,11 @@ export async function uploadEncryptedBlobToRelays(
       );
       const res = await fetchImpl(endpoint, {
         method: 'PUT',
-        headers: { 'content-type': 'application/octet-stream', ...challenge },
+        headers: {
+          'content-type': 'application/octet-stream',
+          ...(recipientBuckets.length > 0 ? { 'x-delivery-recipients': recipientBuckets.join(',') } : {}),
+          ...challenge,
+        },
         body: bodyCopy.buffer,
       });
       return res.ok;
@@ -277,6 +284,82 @@ export async function uploadEncryptedBlobToRelays(
     throw new Error(`All blob uploads failed for ${blobId}`);
   }
   return { blobId, succeeded, failed };
+}
+
+export async function ackInboxEnvelopes(
+  relays: RelayEndpoint[],
+  rootPrivateJwk: DeliverySigningPrivateJwk,
+  rootPublicJwk: DeliverySigningPublicJwk,
+  envelopeIds: string[],
+  options: { blobIds?: string[]; fetchImpl?: FetchLike } = {},
+): Promise<{ removed: number; blobsDeleted: number }> {
+  const uniqueIds = Array.from(new Set(envelopeIds.filter((id) => /^[a-f0-9]{64}$/.test(id))));
+  if (uniqueIds.length === 0) {
+    return { removed: 0, blobsDeleted: 0 };
+  }
+  const uniqueBlobs = Array.from(new Set((options.blobIds ?? []).filter((id) => /^[a-f0-9]{64}$/.test(id))));
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let removed = 0;
+  let blobsDeleted = 0;
+
+  for (const relay of relays) {
+    if (isAdHocDropProvider(relay.provider)) continue;
+    try {
+      const base = normalizeRelayBase(relay.url);
+      const headers = await buildChallengeHeaders(rootPrivateJwk, rootPublicJwk, base, fetchImpl);
+      const res = await fetchImpl(`${base}/inbox/ack`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({
+          envelope_ids: uniqueIds,
+          ...(uniqueBlobs.length > 0 ? { blob_ids: uniqueBlobs } : {}),
+        }),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { removed?: number; blobs_deleted?: number };
+        removed += Number(json.removed ?? 0);
+        blobsDeleted += Number(json.blobs_deleted ?? 0);
+      }
+    } catch {
+      // Ignore transient relay ack failures
+    }
+  }
+  return { removed, blobsDeleted };
+}
+
+export async function deleteEncryptedBlobFromRelays(
+  relays: RelayEndpoint[],
+  blobId: string,
+  options: {
+    auth: { rootPrivateJwk: DeliverySigningPrivateJwk; rootPublicJwk: DeliverySigningPublicJwk };
+    fetchImpl?: FetchLike;
+  },
+): Promise<{ deletedFrom: string[] }> {
+  assertBlobId(blobId);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const deletedFrom: string[] = [];
+  for (const relay of relays) {
+    if (isAdHocDropProvider(relay.provider)) continue;
+    try {
+      const base = normalizeRelayBase(relay.url);
+      const headers = await buildChallengeHeaders(
+        options.auth.rootPrivateJwk,
+        options.auth.rootPublicJwk,
+        base,
+        fetchImpl,
+      );
+      const res = await fetchImpl(`${base}/blobs/${blobId}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.ok) {
+        deletedFrom.push(relay.url);
+      }
+    } catch {
+      // Ignore transient delete failures
+    }
+  }
+  return { deletedFrom };
 }
 
 export async function downloadEncryptedBlobFromRelays(
