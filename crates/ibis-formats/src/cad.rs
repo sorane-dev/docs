@@ -58,13 +58,22 @@ pub fn is_jww(data: &[u8]) -> bool {
 }
 
 pub fn is_sxf_p21(data: &[u8]) -> bool {
-    let head = decode_cad_text(&data[..data.len().min(2048)]);
-    head.contains("ISO-10303-21;") && (head.contains("SXF") || head.contains("SCADEC") || head.contains("AP202"))
+    let head = decode_cad_text(&data[..data.len().min(2048)]).to_ascii_lowercase();
+    head.contains("iso-10303-21;")
+        && !head.contains("feature_mode")
+        && (head.contains("ap202") || head.contains("sxf") || head.contains("scadec"))
 }
 
 pub fn is_sxf_sfc(data: &[u8]) -> bool {
-    let head = decode_cad_text(&data[..data.len().min(4096)]);
-    head.contains("SXF") && (head.contains("drawing_sheet_feature") || head.contains("line_feature") || head.contains("SCADEC"))
+    let head = decode_cad_text(&data[..data.len().min(4096)]).to_ascii_lowercase();
+    if head.contains("ap202_mode") {
+        return false;
+    }
+    head.contains("scadec") && head.contains("feature_mode")
+        || head.contains("sxf")
+            && (head.contains("drawing_sheet_feature")
+                || head.contains("line_feature")
+                || head.contains("scadec"))
 }
 
 pub fn is_dxf(data: &[u8]) -> bool {
@@ -384,102 +393,273 @@ fn parse_sxf_p21(text: &str) -> CadDrawing {
     drawing
 }
 
+/// Reads the feature comments written as `#number = name(arguments)`, as
+/// well as bare features used by simpler exporters.
+fn sfc_feature(line: &str) -> Option<(&str, Vec<String>, bool)> {
+    let line = line.trim();
+    let (record, numbered) = if let Some(number) = line.strip_prefix('#') {
+        let (id, record) = number.split_once('=')?;
+        id.trim().parse::<u32>().ok()?;
+        (record.trim(), true)
+    } else {
+        (line, false)
+    };
+    let (name, arguments) = record.split_once('(')?;
+    let arguments = arguments
+        .trim_end_matches(';')
+        .trim_end()
+        .strip_suffix(')')?;
+    if !name.trim_end().ends_with("_feature") {
+        return None;
+    }
+    Some((name.trim_end(), split_sfc_args(arguments), numbered))
+}
+
+fn sfc_number(value: &str) -> Option<f64> {
+    let number = unquote(value).parse::<f64>().ok()?;
+    number.is_finite().then_some(number)
+}
+
+fn sfc_points(x: &str, y: &str, count: &str) -> Option<Vec<(f64, f64)>> {
+    let count: usize = unquote(count).parse().ok()?;
+    let coordinates = |text: &str| {
+        let text = unquote(text);
+        text.strip_prefix('(')?
+            .strip_suffix(')')?
+            .split(',')
+            .map(sfc_number)
+            .collect::<Option<Vec<_>>>()
+    };
+    let x = coordinates(x)?;
+    let y = coordinates(y)?;
+    (count >= 2 && x.len() == count && y.len() == count).then(|| x.into_iter().zip(y).collect())
+}
+
+fn sfc_geometry(kind: &str, args: &[String], layer: String) -> Option<CadEntity> {
+    let number = |i: usize| sfc_number(args.get(i)?);
+    Some(match kind {
+        "line_feature" => CadEntity::Line {
+            layer,
+            x1: number(4)?,
+            y1: number(5)?,
+            x2: number(6)?,
+            y2: number(7)?,
+        },
+        "circle_feature" => CadEntity::Circle {
+            layer,
+            cx: number(4)?,
+            cy: number(5)?,
+            r: number(6)?,
+        },
+        "arc_feature" => {
+            let (mut start_deg, mut end_deg) = (number(8)?, number(9)?);
+            if number(7)? == 1.0 {
+                std::mem::swap(&mut start_deg, &mut end_deg);
+            }
+            CadEntity::Arc {
+                layer,
+                cx: number(4)?,
+                cy: number(5)?,
+                r: number(6)?,
+                start_deg,
+                end_deg,
+            }
+        }
+        "polyline_feature" => {
+            let points = sfc_points(args.get(5)?, args.get(6)?, args.get(4)?)?;
+            let closed = points.len() > 2 && points.first() == points.last();
+            CadEntity::Polyline {
+                layer,
+                points,
+                closed,
+            }
+        }
+        "text_string_feature" => CadEntity::Text {
+            layer,
+            x: number(4)?,
+            y: number(5)?,
+            height: number(6)?,
+            text: unquote(args.get(3)?),
+        },
+        _ => return None,
+    })
+}
+
+fn place_sfc_geometry(
+    entity: &CadEntity,
+    args: &[String],
+    override_layer: Option<&str>,
+) -> Option<CadEntity> {
+    let number = |i: usize| sfc_number(args.get(i)?);
+    let (tx, ty, angle, sx, sy) = (number(2)?, number(3)?, number(4)?, number(5)?, number(6)?);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let point = |x: f64, y: f64| {
+        (
+            tx + cos * sx * x - sin * sy * y,
+            ty + sin * sx * x + cos * sy * y,
+        )
+    };
+    let layer_name = |layer: &String| {
+        override_layer
+            .map(str::to_string)
+            .unwrap_or_else(|| layer.clone())
+    };
+    Some(match entity {
+        CadEntity::Line {
+            layer,
+            x1,
+            y1,
+            x2,
+            y2,
+        } => {
+            let (x1, y1) = point(*x1, *y1);
+            let (x2, y2) = point(*x2, *y2);
+            CadEntity::Line {
+                layer: layer_name(layer),
+                x1,
+                y1,
+                x2,
+                y2,
+            }
+        }
+        CadEntity::Circle { layer, cx, cy, r } if sx > 0.0 && sx == sy => {
+            let (cx, cy) = point(*cx, *cy);
+            CadEntity::Circle {
+                layer: layer_name(layer),
+                cx,
+                cy,
+                r: r * sx,
+            }
+        }
+        CadEntity::Arc {
+            layer,
+            cx,
+            cy,
+            r,
+            start_deg,
+            end_deg,
+        } if sx > 0.0 && sx == sy => {
+            let (cx, cy) = point(*cx, *cy);
+            CadEntity::Arc {
+                layer: layer_name(layer),
+                cx,
+                cy,
+                r: r * sx,
+                start_deg: start_deg + angle,
+                end_deg: end_deg + angle,
+            }
+        }
+        CadEntity::Polyline {
+            layer,
+            points,
+            closed,
+        } => CadEntity::Polyline {
+            layer: layer_name(layer),
+            points: points.iter().map(|&(x, y)| point(x, y)).collect(),
+            closed: *closed,
+        },
+        CadEntity::Text {
+            layer,
+            x,
+            y,
+            height,
+            text,
+        } => {
+            let (x, y) = point(*x, *y);
+            CadEntity::Text {
+                layer: layer_name(layer),
+                x,
+                y,
+                height: height * sy.abs(),
+                text: text.clone(),
+            }
+        }
+        _ => return None,
+    })
+}
+
 fn parse_sxf_sfc(text: &str) -> CadDrawing {
     let mut drawing = CadDrawing {
         format: "SXF (SCADEC / .sfc)".into(),
         ..Default::default()
     };
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if let Some(rest) = line.strip_prefix("drawing_sheet_feature") {
-            let args = split_sfc_args(rest);
-            if let Some(name) = args.first() {
-                drawing.title = unquote(name);
+    let layer_names: std::collections::BTreeMap<_, _> = text
+        .lines()
+        .filter_map(sfc_feature)
+        .filter(|(kind, _, _)| *kind == "layer_feature")
+        .filter_map(|(_, args, _)| Some((unquote(args.get(1)?), unquote(args.first()?))))
+        .collect();
+    let mut definitions = std::collections::BTreeMap::<String, Vec<CadEntity>>::new();
+    // In numbered files each definition is written after its member geometry.
+    // Store locations separately so definitions do not expand other definitions.
+    let mut locations = Vec::new();
+    for (kind, args, numbered) in text.lines().filter_map(sfc_feature) {
+        match kind {
+            "drawing_sheet_feature" => {
+                if let Some(name) = args.first() {
+                    drawing.title = unquote(name);
+                }
+                if numbered {
+                    break;
+                }
             }
-        } else if let Some(rest) = line.strip_prefix("line_feature") {
-            let args = split_sfc_args(rest);
-            // line_feature('layer', color, type, width, x1, y1, x2, y2)
-            if args.len() >= 8
-                && let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (
-                    args[4].parse::<f64>(),
-                    args[5].parse::<f64>(),
-                    args[6].parse::<f64>(),
-                    args[7].parse::<f64>(),
-                )
-            {
-                let layer = unquote(&args[0]);
-                drawing.layers.insert(layer.clone());
-                drawing.entities.push(CadEntity::Line { layer, x1, y1, x2, y2 });
+            "sfig_org_feature" if numbered => {
+                if let [name, kind, ..] = args.as_slice() {
+                    let entities = std::mem::take(&mut drawing.entities);
+                    let name = unquote(name);
+                    let is_background = name.strip_prefix("$$ATRU$$")
+                        .and_then(|attribute| attribute.split_once("$$"))
+                        .is_some_and(|(_, attribute)| attribute.starts_with("背景色$$"));
+                    // The background's marker geometry is private to the
+                    // attribute. Geodetic subfigures require a different transform.
+                    if !is_background && matches!(unquote(kind).as_str(), "1" | "3" | "4") {
+                        definitions.insert(name, entities);
+                    }
+                    locations.clear();
+                }
             }
-        } else if let Some(rest) = line.strip_prefix("circle_feature") {
-            let args = split_sfc_args(rest);
-            // circle_feature('layer', color, type, width, cx, cy, r)
-            if args.len() >= 7
-                && let (Ok(cx), Ok(cy), Ok(r)) = (
-                    args[4].parse::<f64>(),
-                    args[5].parse::<f64>(),
-                    args[6].parse::<f64>(),
-                )
-            {
-                let layer = unquote(&args[0]);
-                drawing.layers.insert(layer.clone());
-                drawing.entities.push(CadEntity::Circle { layer, cx, cy, r });
-            }
-        } else if let Some(rest) = line.strip_prefix("arc_feature") {
-            let args = split_sfc_args(rest);
-            // arc_feature('layer', color, type, width, cx, cy, r, dir, start, end)
-            if args.len() >= 10
-                && let (Ok(cx), Ok(cy), Ok(r), Ok(start_deg), Ok(end_deg)) = (
-                    args[4].parse::<f64>(),
-                    args[5].parse::<f64>(),
-                    args[6].parse::<f64>(),
-                    args[8].parse::<f64>(),
-                    args[9].parse::<f64>(),
-                )
-            {
-                let layer = unquote(&args[0]);
-                drawing.layers.insert(layer.clone());
-                drawing.entities.push(CadEntity::Arc {
-                    layer,
-                    cx,
-                    cy,
-                    r,
-                    start_deg,
-                    end_deg,
-                });
-            }
-        } else if let Some(rest) = line.strip_prefix("text_string_feature") {
-            let args = split_sfc_args(rest);
-            // text_string_feature('layer', color, font, 'text', x, y, h, ...)
-            if args.len() >= 7
-                && let (Ok(x), Ok(y), Ok(height)) = (
-                    args[4].parse::<f64>(),
-                    args[5].parse::<f64>(),
-                    args[6].parse::<f64>(),
-                )
-            {
-                let layer = unquote(&args[0]);
-                let text = unquote(&args[3]);
-                drawing.layers.insert(layer.clone());
-                drawing.entities.push(CadEntity::Text {
-                    layer,
-                    x,
-                    y,
-                    height,
-                    text,
-                });
+            "sfig_locate_feature" if numbered => locations.push(args),
+            _ => {
+                if let Some(layer) = args.first() {
+                    let layer = unquote(layer);
+                    let layer = layer_names.get(&layer).cloned().unwrap_or(layer);
+                    if let Some(entity) = sfc_geometry(kind, &args, layer) {
+                        drawing.entities.push(entity);
+                    }
+                }
             }
         }
     }
+    for args in locations {
+        let Some(name) = args.get(1) else { continue };
+        if let Some(entities) = definitions.get(&unquote(name)) {
+            let layer = unquote(&args[0]);
+            let override_layer =
+                (layer != "0").then(|| layer_names.get(&layer).unwrap_or(&layer).as_str());
+            drawing.entities.extend(
+                entities
+                    .iter()
+                    .filter_map(|entity| place_sfc_geometry(entity, &args, override_layer)),
+            );
+        }
+    }
+    drawing
+        .layers
+        .extend(drawing.entities.iter().map(|entity| match entity {
+            CadEntity::Line { layer, .. }
+            | CadEntity::Circle { layer, .. }
+            | CadEntity::Arc { layer, .. }
+            | CadEntity::Polyline { layer, .. }
+            | CadEntity::Text { layer, .. } => layer.clone(),
+        }));
     drawing
 }
 
 fn split_sfc_args(rest: &str) -> Vec<String> {
-    let trimmed = rest.trim().trim_start_matches('(').trim_end_matches(';').trim_end_matches(')');
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
-    for ch in trimmed.chars() {
+    for ch in rest.chars() {
         match ch {
             '\'' => {
                 in_quotes = !in_quotes;
@@ -499,7 +679,20 @@ fn split_sfc_args(rest: &str) -> Vec<String> {
 }
 
 fn unquote(s: &str) -> String {
-    s.trim().trim_matches('\'').trim_matches('"').to_string()
+    let s = s.trim();
+    if let Some(inner) = s
+        .strip_prefix("\\'")
+        .and_then(|value| value.strip_suffix("\\'"))
+    {
+        return inner.replace("''", "'");
+    }
+    if let Some(inner) = s
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+    {
+        return inner.replace("''", "'");
+    }
+    s.trim_matches('"').to_string()
 }
 
 fn parse_dxf(text: &str) -> CadDrawing {
@@ -877,6 +1070,71 @@ mod tests {
         assert!(is_jww(&jww));
         let md = to_markdown(&jww).unwrap();
         assert!(md.contains("version 700"));
+    }
+
+    #[test]
+    fn reads_numbered_sfc_features_with_layers_and_placed_geometry() {
+        let sfc = r#"ISO-10303-21;
+HEADER; FILE_DESCRIPTION(('SCADEC level2 feature_mode'),'2;1'); ENDSEC;
+DATA;
+/*SXF
+#1 = polyline_feature('0','1','1','1','2','(-20,-10)','(-20,-10)')
+SXF*/
+/*SXF
+#2 = sfig_org_feature('$$ATRU$$1$$背景色$$色$$0_0_0','3')
+SXF*/
+/*SXF
+#10 = polyline_feature('4','1','1','1','2','(10,20)','(0,0)')
+SXF*/
+/*SXF
+#20 = sfig_org_feature(\'Part A\','1')
+SXF*/
+/*SXF
+#30 = sfig_locate_feature('0',\'Part A\','100','200','0','2','2')
+SXF*/
+/*SXF
+#40 = text_string_feature('4','1','1',\'設備, A\','12','15','3')
+SXF*/
+/*SXF
+#45 = sfig_locate_feature('0','$$ATRU$$1$$背景色$$色$$0_0_0','0','0','0','1','1')
+SXF*/
+/*SXF
+#50 = drawing_sheet_feature(\'配置図\','1','1','841','594')
+SXF*/
+/*SXF
+#60 = layer_feature(\'構造線\','4')
+SXF*/
+ENDSEC; END-ISO-10303-21;"#;
+        let (sfc, _, _) = encoding_rs::SHIFT_JIS.encode(sfc);
+        assert!(is_sxf_sfc(&sfc));
+        assert!(!is_sxf_p21(&sfc));
+        let drawing = parse(&sfc).unwrap();
+        assert_eq!(drawing.title, "配置図");
+        assert_eq!(
+            drawing
+                .layers
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["構造線"]
+        );
+        assert_eq!(drawing.entities.len(), 2);
+        assert!(drawing.entities.contains(&CadEntity::Polyline {
+            layer: "構造線".into(),
+            points: vec![(120.0, 200.0), (140.0, 200.0)],
+            closed: false,
+        }));
+        assert!(to_svg(&sfc).unwrap().contains("設備, A"));
+    }
+
+    #[test]
+    fn distinguishes_sxf_step_ap202_from_sfc() {
+        let p21 = b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('SCADEC level2 AP202_mode'),'2;1');\nFILE_NAME('sample.P21');\nENDSEC;\nDATA;\n#10=POLYLINE('$$SXF',(#1,#2));\nENDSEC;";
+        assert!(is_sxf_p21(p21));
+        assert!(!is_sxf_sfc(p21));
+        let drawing = parse(p21).unwrap();
+        assert!(drawing.format.contains(".p21"));
+        assert!(drawing.entities.is_empty());
     }
 
     #[test]
