@@ -180,6 +180,11 @@ LIMIT 20
 - `xlsx_consolidate_tables`: 各課・各団体から回収した同一様式の複数 `.xlsx` / `.csv` ファイルの明細行を `_source_file` 列付きで縦に統合し、1 つの `.xlsx` または `.csv` に出力します。
 - `xlsx_consolidate_forms`: 定型照会様式（複数の `.xlsx`）から指定セル番地（例: `C4`, `E10`）を抽出して 1 ファイル＝1 行の集計表を作成します。
 
+### メール（`.eml` / `.msg` / `winmail.dat`）とアーカイブ（Shift_JIS ZIP / LZH / 7z）
+
+- `archive_list_entries`: `.zip`（Shift_JIS ファイル名自動復号対応）・`.lzh`・`.7z`・`.eml`・`.msg`・`.mbox`・`.dat` 内のエントリや添付ファイル一覧（メールは件名・差出人・本文プレビュー含む）をディスク展開せずに取得します。
+- `archive_extract_entry`: 指定エントリ（または全エントリ）を許可フォルダ配下へ安全に展開します。
+
 ## Claude Desktop と接続する
 
 Claude Desktop が、サーバーを自分で起動します。設定ファイルは Claude Desktop から開くか（設定、開発者、設定を編集）、直接編集します。
