@@ -18,13 +18,16 @@ export const OPEN_EXTENSIONS = [
   'docx', 'docm', 'dotx', 'dotm', 'doc', 'dot',
   'xlsx', 'xlsm', 'xlsb', 'xls', 'xltx', 'xltm', 'xlk', 'csv', 'tsv', 'tab',
   'pptx', 'pptm', 'ppsx', 'ppsm', 'potx', 'potm', 'ppt', 'pps', 'pot',
-  'odp', 'otp', 'ods', 'ots',
-  'md', 'markdown', 'tif', 'tiff',
+  'odt', 'ott', 'odp', 'otp', 'ods', 'ots',
+  'md', 'markdown', 'lawtext', 'dcm', 'dicom',
+  'tif', 'tiff', 'cin', 'dpx', 'exr', 'psd', 'tga', 'jp2', 'j2k', 'j2c', 'heic', 'heif',
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml',
   'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
+  'mdb', 'accdb', 'mde', 'accde',
+  'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
 ] as const;
 
 export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, string[]> }[] = [
@@ -39,6 +42,7 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
     description: 'Excel',
     accept: {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx', '.xlsm', '.xltx', '.xltm'],
+      'application/vnd.ms-excel.sheet.binary.macroEnabled.12': ['.xlsb'],
       'application/vnd.ms-excel': ['.xls', '.xlk'],
       'text/csv': ['.csv'],
       'text/tab-separated-values': ['.tsv', '.tab'],
@@ -65,6 +69,7 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
   {
     description: 'OpenDocument',
     accept: {
+      'application/vnd.oasis.opendocument.text': ['.odt', '.ott'],
       'application/vnd.oasis.opendocument.spreadsheet': ['.ods', '.ots'],
       'application/vnd.oasis.opendocument.presentation': ['.odp', '.otp'],
     },
@@ -92,6 +97,12 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
 const OPEN_FILE_GROUPS = [
   ...FILE_HANDLER_GROUPS,
   {
+    description: 'Legacy & Fixed-Layout Documents',
+    accept: {
+      'application/octet-stream': ['.jtd', '.jtt', '.jttc', '.hwp', '.hwpx', '.uot', '.wpd', '.wp6', '.ofd', '.xps', '.oxps'],
+    },
+  },
+  {
     description: 'CAD / BIM',
     accept: { 'application/octet-stream': ['.dxf', '.sfc', '.p21', '.jww', '.ifc'] },
   },
@@ -104,6 +115,13 @@ const OPEN_FILE_GROUPS = [
       'application/vnd.google-earth.kml+xml': ['.kml'],
       'application/vnd.google-earth.kmz': ['.kmz'],
       'application/zip': ['.zip'],
+    },
+  },
+  {
+    description: 'Structured Data, Medical & Production Images',
+    accept: {
+      'application/json': ['.json', '.jsonld', '.jsonl', '.ndjson', '.ipynb', '.sd-jwt'],
+      'application/octet-stream': ['.yaml', '.yml', '.toml', '.parquet', '.arrow', '.ipc', '.feather', '.sql', '.mdb', '.accdb', '.mde', '.accde', '.dcm', '.dicom', '.mdoc', '.heic', '.heif', '.cin', '.dpx', '.exr', '.psd', '.tga', '.jp2', '.j2k', '.j2c'],
     },
   },
 ];
