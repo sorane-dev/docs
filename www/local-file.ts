@@ -23,6 +23,8 @@ export const OPEN_EXTENSIONS = [
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
+  'dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml',
+  'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
 ] as const;
 
 export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, string[]> }[] = [
@@ -80,6 +82,25 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
       'application/vnd.visio': ['.vsdx'],
       'application/epub+zip': ['.epub'],
       'application/pdf': ['.pdf'],
+    },
+  },
+];
+
+const OPEN_FILE_GROUPS = [
+  ...FILE_HANDLER_GROUPS,
+  {
+    description: 'CAD / BIM',
+    accept: { 'application/octet-stream': ['.dxf', '.sfc', '.p21', '.jww', '.ifc'] },
+  },
+  {
+    description: 'GIS',
+    accept: {
+      'application/octet-stream': ['.shp', '.dbf'],
+      'application/xml': ['.gml', '.citygml', '.gpx'],
+      'application/geo+json': ['.geojson'],
+      'application/vnd.google-earth.kml+xml': ['.kml'],
+      'application/vnd.google-earth.kmz': ['.kmz'],
+      'application/zip': ['.zip'],
     },
   },
 ];
@@ -164,7 +185,7 @@ export async function pickLocalFile(
       const [handle] = await api.showOpenFilePicker({
         id: 'sorane-docs-open',
         multiple: false,
-        types: FILE_HANDLER_GROUPS,
+        types: OPEN_FILE_GROUPS,
         excludeAcceptAllOption: false,
       });
       const picked = await fileFromHandle(handle);
