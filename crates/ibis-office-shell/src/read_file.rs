@@ -111,7 +111,7 @@ pub(crate) fn open_document_bytes_with_password(
     }
     let virtual_path = std::path::Path::new(name);
     let extension = virtual_path.extension().and_then(|ext| ext.to_str());
-    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("oas"))
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("oas") || ext.eq_ignore_ascii_case("oa2"))
         || (extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
             && ibis_formats::oasys::has_online_signature(data))
     {
@@ -381,14 +381,21 @@ mod stack_tests {
 
     #[test]
     fn oasys_opens_via_the_read_only_preview_route() {
-        let bytes = include_bytes!("../../../test/fixtures/oasys/synthetic.oas");
-        for name in ["sample.OAS", "sample.BIN"] {
+        let online = include_bytes!("../../../test/fixtures/oasys/synthetic.oas");
+        let oa2 = include_bytes!("../../../test/fixtures/oasys/synthetic.oa2");
+        for (name, bytes) in [
+            ("sample.OAS", online.as_slice()),
+            ("sample.BIN", online.as_slice()),
+            ("sample.OA2", oa2.as_slice()),
+        ] {
             let result = super::open_document_bytes(name, None, bytes).unwrap();
             assert!(matches!(result, Some(super::CommonOpen::StructuredPreview(_))));
         }
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../test/fixtures/oasys/synthetic.oas");
-        assert!(super::read_file(&path).unwrap().structured_preview);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures/oasys");
+        for name in ["synthetic.oas", "synthetic.oa2"] {
+            assert!(super::read_file(&fixtures.join(name)).unwrap().structured_preview);
+        }
     }
 
     #[test]

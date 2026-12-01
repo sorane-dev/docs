@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Text preview for fixed-width OASYS online documents.
+//! Text preview for OASYS online and OASYS/Win documents.
 //!
 //! The record layout is described in https://w.atwiki.jp/ooooasys/pages/12.html
 //! and https://note.com/ja7rhk/n/nd9b44bba8108. The LODE 0.26 archive
@@ -9,6 +9,8 @@ use ibis_doc_model::{Block, FlowParagraph, FlowRun, FlowRunKind, ParaFormat};
 
 use crate::{Kind, Opened};
 
+mod oa2;
+
 const BODY_OFFSET: usize = 0x300;
 const COLUMNS_OFFSET: usize = 0x274;
 const BLOCK_BYTES: usize = 1024;
@@ -16,7 +18,7 @@ const LINE_ATTRIBUTES: usize = 5;
 const LIMIT_BYTES: usize = 4 * 1024 * 1024;
 const LIMIT_LINES: usize = 20_000;
 
-const INVALID: &str = "Unsupported or damaged OASYS online document";
+const INVALID: &str = "Unsupported or damaged OASYS document";
 const LIMIT: &str = "OASYS document exceeds the text preview size limit";
 
 pub fn open(data: &[u8], notice: &str) -> Result<Opened, String> {
@@ -61,6 +63,9 @@ pub fn has_online_signature(data: &[u8]) -> bool {
 pub fn text_pages(data: &[u8]) -> Result<Vec<Vec<String>>, &'static str> {
     if data.len() > LIMIT_BYTES {
         return Err(LIMIT);
+    }
+    if oa2::matches_header(data) {
+        return oa2::lines(data).map(|lines| vec![lines]);
     }
     let body = data.get(BODY_OFFSET..).ok_or(INVALID)?;
     if !has_online_signature(data) || body.is_empty() || body.len() % BLOCK_BYTES != 0 {
@@ -158,6 +163,25 @@ mod tests {
         let flow = opened.presentation.flow.unwrap();
         assert_eq!(flow.body.len(), 3);
         assert!(matches!(&flow.body[2], Block::Paragraph(line) if line.page_break_before));
+    }
+
+    #[test]
+    fn extracts_oa2_text_and_frame_codes() {
+        let data = include_bytes!("../../../test/fixtures/oasys/synthetic.oa2");
+        assert_eq!(
+            text_pages(data).unwrap(),
+            [vec!["┌─┐", "│日本ｵｱｼｽABC│", "└─┘", "�Z"]]
+        );
+        assert!(open(data, "Text preview").is_ok());
+
+        // Truncate the final marker, corrupt a declared length, or lose DOS EOF.
+        assert!(text_pages(&data[..data.len() - 1]).is_err());
+        let mut malformed = data.to_vec();
+        malformed[10..12].copy_from_slice(&u16::MAX.to_be_bytes());
+        assert!(text_pages(&malformed).is_err());
+        let mut missing_eof = data.to_vec();
+        missing_eof[data.len() - 13] = b'X';
+        assert!(text_pages(&missing_eof).is_err());
     }
 
     #[test]
