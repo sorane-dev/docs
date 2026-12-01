@@ -5,7 +5,7 @@
 
 import { createServer } from 'node:http';
 import { mkdirSync } from 'node:fs';
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { deliveryRelayOptionsFromEnv, dispatchDeliveryRelay } from '../../worker/delivery-relay.js';
@@ -170,8 +170,18 @@ export function createFileBlobStore(rootDir) {
     return join(rootDir, blobId);
   };
 
+  // `<id>.owner` beside each blob records who uploaded it and its size (for delete rights and the per-key quota).
+  const ownerPath = (blobId) => `${safePath(blobId)}.owner`;
+  const readOwner = async (blobId) => {
+    try {
+      return JSON.parse(await readFile(ownerPath(blobId), 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+
   return {
-    async put(blobId, bytes) {
+    async put(blobId, bytes, owner) {
       await mkdir(rootDir, { recursive: true });
       const target = safePath(blobId);
       try {
@@ -179,6 +189,7 @@ export function createFileBlobStore(rootDir) {
         return 'duplicate';
       } catch {
         await writeFile(target, bytes);
+        await writeFile(ownerPath(blobId), JSON.stringify({ owner, size: bytes.byteLength }));
         return 'stored';
       }
     },
@@ -190,9 +201,29 @@ export function createFileBlobStore(rootDir) {
         return null;
       }
     },
+    async ownerOf(blobId) {
+      const meta = await readOwner(blobId);
+      return typeof meta?.owner === 'string' ? meta.owner : null;
+    },
+    async usage(owner) {
+      let names = [];
+      try {
+        names = await readdir(rootDir);
+      } catch {
+        return 0;
+      }
+      let sum = 0;
+      for (const name of names) {
+        if (!name.endsWith('.owner')) continue;
+        const meta = await readOwner(name.slice(0, -'.owner'.length));
+        if (meta?.owner === owner) sum += Number(meta.size) || 0;
+      }
+      return sum;
+    },
     async delete(blobId) {
       try {
         await unlink(safePath(blobId));
+        await unlink(ownerPath(blobId)).catch(() => {});
         return true;
       } catch {
         return false;

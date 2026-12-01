@@ -120,8 +120,13 @@ export interface DeliveryRelayStore {
 }
 
 export interface DeliveryBlobStore {
-  put(blobId: string, bytes: Uint8Array): Promise<'stored' | 'duplicate'>;
+  /** `owner` is the uploading key's bucket; a duplicate keeps its first owner. `full` when the store itself is out of room. */
+  put(blobId: string, bytes: Uint8Array, owner: string): Promise<'stored' | 'duplicate' | 'full'>;
   get(blobId: string): Promise<Uint8Array | null>;
+  /** Bucket of the key that uploaded the blob; null if missing or uploaded before owners were recorded. */
+  ownerOf(blobId: string): Promise<string | null>;
+  /** Bytes currently stored for one owner. */
+  usage(owner: string): Promise<number>;
   delete(blobId: string): Promise<boolean>;
 }
 
@@ -129,6 +134,8 @@ const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_BATCH_ITEMS = 50;
 const MAX_ENVELOPE_CHARS = 128 * 1024;
 const MAX_BLOB_BYTES = 25 * 1024 * 1024;
+// Per uploading key. Keys are free to mint, so this bounds one sender, not the store; the in-memory store has its own ceiling.
+export const MAX_BLOB_BYTES_PER_KEY = 200 * 1024 * 1024;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 const CORS_HEADERS: Record<string, string> = {
@@ -348,18 +355,34 @@ async function verifyKeyChallenge(
 
 const defaultStore = createMemoryDeliveryRelayStore();
 
-export function createMemoryBlobStore(): DeliveryBlobStore {
-  const blobs = new Map<string, Uint8Array>();
+export function createMemoryBlobStore(maxTotalBytes = 256 * 1024 * 1024): DeliveryBlobStore {
+  const blobs = new Map<string, { bytes: Uint8Array; owner: string }>();
+  let totalBytes = 0;
   return {
-    async put(blobId, bytes) {
+    async put(blobId, bytes, owner) {
       if (blobs.has(blobId)) return 'duplicate';
-      blobs.set(blobId, bytes);
+      if (totalBytes + bytes.byteLength > maxTotalBytes) return 'full';
+      blobs.set(blobId, { bytes, owner });
+      totalBytes += bytes.byteLength;
       return 'stored';
     },
     async get(blobId) {
-      return blobs.get(blobId) ?? null;
+      return blobs.get(blobId)?.bytes ?? null;
+    },
+    async ownerOf(blobId) {
+      return blobs.get(blobId)?.owner ?? null;
+    },
+    async usage(owner) {
+      let sum = 0;
+      for (const entry of blobs.values()) {
+        if (entry.owner === owner) sum += entry.bytes.byteLength;
+      }
+      return sum;
     },
     async delete(blobId) {
+      const entry = blobs.get(blobId);
+      if (!entry) return false;
+      totalBytes -= entry.bytes.byteLength;
       return blobs.delete(blobId);
     },
   };
@@ -449,6 +472,9 @@ export async function dispatchDeliveryRelay(
   if (blobMatch) {
     const blobId = blobMatch[1];
     if (request.method === 'PUT') {
+      // Uploads are signed like every other relay write, so each blob has an owner who alone may delete it.
+      const auth = await verifyKeyChallenge(request, store, nowMs);
+      if (!auth.ok) return auth.response;
       const rawBuf = await readBody(request, MAX_BLOB_BYTES).catch((err) => {
         if (err instanceof BodyTooLargeError) return 'too_large' as const;
         throw err;
@@ -460,7 +486,12 @@ export async function dispatchDeliveryRelay(
       if (actualHash !== blobId) {
         return jsonResponse({ error: 'blob_hash_mismatch' }, 400);
       }
-      const outcome = await blobStore.put(blobId, bytes);
+      if (await blobStore.ownerOf(blobId) === null
+        && (await blobStore.usage(auth.bucket)) + bytes.byteLength > MAX_BLOB_BYTES_PER_KEY) {
+        return jsonResponse({ error: 'blob_quota_exceeded' }, 507);
+      }
+      const outcome = await blobStore.put(blobId, bytes, auth.bucket);
+      if (outcome === 'full') return jsonResponse({ error: 'blob_store_full' }, 507);
       return jsonResponse({ ok: true, blob_id: blobId, status: outcome }, outcome === 'stored' ? 201 : 200);
     }
     if (request.method === 'GET') {
@@ -480,6 +511,9 @@ export async function dispatchDeliveryRelay(
     if (request.method === 'DELETE') {
       const auth = await verifyKeyChallenge(request, store, nowMs);
       if (!auth.ok) return auth.response;
+      const owner = await blobStore.ownerOf(blobId);
+      if (owner === null) return jsonResponse({ error: 'blob_not_found' }, 404);
+      if (owner !== auth.bucket) return jsonResponse({ error: 'forbidden' }, 403);
       const deleted = await blobStore.delete(blobId);
       return jsonResponse({ ok: true, deleted }, 200);
     }

@@ -26,6 +26,7 @@ import {
 } from '../../www/spot/delivery-client.js';
 import {
   createMemoryBlobStore,
+  MAX_BLOB_BYTES_PER_KEY,
   createMemoryDeliveryRelayStore,
   dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
@@ -513,12 +514,14 @@ test('Hybrid encrypted blob delivery handles 128 KiB binary across multi-cloud r
   const uploadRes = await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes, {
     mode: 'fanout',
     fetchImpl: relayFetch,
+    auth: { rootPrivateJwk: sender.privateJwk, rootPublicJwk: sender.publicJwk },
   });
   assert.equal(uploadRes.succeeded.length, 2);
 
   // Reject mismatched blob hash on upload
   const badRes = await relayFetch(`https://cf.example/api/delivery/v1/blobs/${'0'.repeat(64)}`, {
     method: 'PUT',
+    headers: await buildChallengeHeaders(sender.privateJwk, sender.publicJwk, 'https://cf.example/api/delivery/v1', relayFetch),
     body: encryptedBytes,
   });
   assert.equal(badRes.status, 400);
@@ -597,7 +600,9 @@ test('Government Cloud container server persists Manifest and Inbox in node:sqli
       filename: 'notice.pdf',
       mimeType: 'application/pdf',
     });
-    await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes);
+    await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes, {
+      auth: { rootPrivateJwk: sender.privateJwk, rootPublicJwk: sender.publicJwk },
+    });
     const sealed = await sealDeliveryEnvelope({
       senderPrivateJwk: sender.privateJwk,
       senderPublicJwk: sender.publicJwk,
@@ -1203,3 +1208,49 @@ test('Crypto-agility signing: SLH-DSA-SHA2-128f and FN-DSA-512 did:jwk + Manifes
 });
 
 
+
+test('relay blobs: uploads are signed, only the uploader deletes, and each key has a byte quota', async () => {
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  const base = 'https://relay.example/api/delivery/v1';
+  const relayFetch = (url, init) => dispatchDeliveryRelay(new Request(url, init), store, { blobStore });
+  const owner = await generateSigningKeyPair();
+  const other = await generateSigningKeyPair();
+  const signed = (keys) => buildChallengeHeaders(keys.privateJwk, keys.publicJwk, base, relayFetch);
+
+  const bytes = new TextEncoder().encode('ciphertext');
+  const blobId = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+  const url = `${base}/blobs/${blobId}`;
+
+  assert.equal((await relayFetch(url, { method: 'PUT', body: bytes })).status, 401, 'an unsigned upload is refused');
+  assert.equal((await relayFetch(url, { method: 'PUT', headers: await signed(owner), body: bytes })).status, 201);
+  assert.equal((await relayFetch(url, { method: 'GET' })).status, 200);
+
+  const otherDelete = await relayFetch(url, { method: 'DELETE', headers: await signed(other) });
+  assert.equal(otherDelete.status, 403, 'another key cannot delete the blob');
+  assert.equal((await relayFetch(url, { method: 'GET' })).status, 200);
+
+  const ownerDelete = await relayFetch(url, { method: 'DELETE', headers: await signed(owner) });
+  assert.equal(ownerDelete.status, 200);
+  assert.equal((await relayFetch(url, { method: 'GET' })).status, 404);
+  assert.equal((await relayFetch(url, { method: 'DELETE', headers: await signed(owner) })).status, 404);
+
+  // The per-key quota counts what one key already stores.
+  const ownerBucket = await keyHashFromDid(didJwkFromPublicJwk(owner.publicJwk));
+  const quotaStore = {
+    ...createMemoryBlobStore(),
+    usage: async (bucket) => (bucket === ownerBucket ? MAX_BLOB_BYTES_PER_KEY - 4 : 0),
+  };
+  const quotaFetch = (u, init) => dispatchDeliveryRelay(new Request(u, init), store, { blobStore: quotaStore });
+  const overQuota = await quotaFetch(url, {
+    method: 'PUT',
+    headers: await buildChallengeHeaders(owner.privateJwk, owner.publicJwk, base, quotaFetch),
+    body: bytes,
+  });
+  assert.equal(overQuota.status, 507);
+  assert.equal((await overQuota.json()).error, 'blob_quota_exceeded');
+
+  // The in-memory store has its own ceiling across all keys.
+  const tiny = createMemoryBlobStore(4);
+  assert.equal(await tiny.put(blobId, bytes, 'x'), 'full');
+});

@@ -360,12 +360,16 @@ export function createDurableDeliveryStore(namespace: DurableObjectNamespace<Spo
   };
 }
 
+// A blob is stored under its id with its owner in customMetadata, plus an empty `owners/<bucket>/<id>` marker holding
+// its size, so one owner's usage is a prefix listing.
 export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
+  const marker = (owner: string, blobId: string) => `owners/${owner}/${blobId}`;
   return {
-    async put(blobId, bytes) {
+    async put(blobId, bytes, owner) {
       const existing = await bucket.head(blobId);
       if (existing) return 'duplicate';
-      await bucket.put(blobId, bytes);
+      await bucket.put(blobId, bytes, { customMetadata: { owner } });
+      await bucket.put(marker(owner, blobId), new Uint8Array(0), { customMetadata: { size: String(bytes.byteLength) } });
       return 'stored';
     },
     async get(blobId) {
@@ -373,9 +377,25 @@ export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
       if (!obj) return null;
       return new Uint8Array(await obj.arrayBuffer());
     },
+    async ownerOf(blobId) {
+      const head = await bucket.head(blobId);
+      return head?.customMetadata?.owner ?? null;
+    },
+    async usage(owner) {
+      let sum = 0;
+      let cursor: string | undefined;
+      do {
+        const page = await bucket.list({ prefix: `owners/${owner}/`, cursor, include: ['customMetadata'] });
+        for (const obj of page.objects) sum += Number(obj.customMetadata?.size ?? 0) || 0;
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      return sum;
+    },
     async delete(blobId) {
-      await bucket.delete(blobId);
-      return true;
+      const head = await bucket.head(blobId);
+      const owner = head?.customMetadata?.owner;
+      await bucket.delete(owner ? [blobId, marker(owner, blobId)] : [blobId]);
+      return Boolean(head);
     },
   };
 }
