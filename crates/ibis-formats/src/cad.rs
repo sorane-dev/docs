@@ -8,6 +8,8 @@ use std::collections::BTreeSet;
 
 use crate::{Error, Opened};
 
+mod p21;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum CadEntity {
     Line {
@@ -51,6 +53,7 @@ pub struct CadDrawing {
     pub title: String,
     pub entities: Vec<CadEntity>,
     pub layers: BTreeSet<String>,
+    pub skipped_items: usize,
 }
 
 pub fn is_jww(data: &[u8]) -> bool {
@@ -99,6 +102,12 @@ pub fn parse(data: &[u8]) -> Result<CadDrawing, Error> {
     if is_jww(data) {
         return Ok(parse_jww(data)?);
     }
+    // An AP202 header can contain the same SCADEC/SXF strings as SFC.
+    if is_sxf_p21(data)
+        && decode_cad_text(&data[..data.len().min(2048)]).to_ascii_lowercase().contains("ap202_mode")
+    {
+        return Ok(parse_sxf_p21(&decode_cad_text(data)));
+    }
     if is_sxf_sfc(data) {
         return Ok(parse_sxf_sfc(&decode_cad_text(data)));
     }
@@ -145,6 +154,7 @@ fn parse_jww(data: &[u8]) -> Result<CadDrawing, Error> {
         title: "Jw_cad Drawing".into(),
         entities: Vec::new(),
         layers: BTreeSet::new(),
+        skipped_items: 0,
     };
 
     let mut i = 12usize;
@@ -380,17 +390,7 @@ fn parse_jww(data: &[u8]) -> Result<CadDrawing, Error> {
 }
 
 fn parse_sxf_p21(text: &str) -> CadDrawing {
-    let mut drawing = CadDrawing {
-        format: "SXF (STEP AP202 / .p21)".into(),
-        ..Default::default()
-    };
-    for line in text.lines() {
-        let t = line.trim();
-        if t.contains("FILE_NAME") && drawing.title.is_empty() {
-            drawing.title = t.to_string();
-        }
-    }
-    drawing
+    p21::parse(text)
 }
 
 /// Reads the feature comments written as `#number = name(arguments)`, as
@@ -997,6 +997,9 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     md.push_str(&format!("- **Format:** {}\n", drawing.format));
     md.push_str(&format!("- **Entities:** {}\n", drawing.entities.len()));
     md.push_str(&format!("- **Layers:** {}\n", drawing.layers.len()));
+    if drawing.skipped_items > 0 {
+        md.push_str(&format!("- **Items omitted from preview:** {}\n", drawing.skipped_items));
+    }
     if !drawing.layers.is_empty() {
         let list: Vec<_> = drawing.layers.iter().cloned().collect();
         md.push_str(&format!("- **Layer names:** {}\n", list.join(", ")));

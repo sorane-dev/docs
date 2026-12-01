@@ -966,7 +966,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(out)
 }
 
-fn split_step_statements(text: &str) -> Vec<String> {
+pub(crate) fn split_step_statements(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     let mut in_string = false;
@@ -980,6 +980,15 @@ fn split_step_statements(text: &str) -> Vec<String> {
             } else {
                 in_string = !in_string;
             }
+        } else if ch == '/' && !in_string && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(comment) = chars.next() {
+                if comment == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+            }
+            current.push(' ');
         } else if ch == ';' && !in_string {
             out.push(std::mem::take(&mut current));
         } else {
@@ -1026,12 +1035,12 @@ fn parse_entity_instance(stmt: &str) -> Option<(u64, String, &str)> {
     Some((id, entity_name, args))
 }
 
-fn parse_ref(arg: &str) -> Option<u64> {
+pub(crate) fn parse_ref(arg: &str) -> Option<u64> {
     let t = arg.trim();
     t.strip_prefix('#')?.trim().parse::<u64>().ok()
 }
 
-fn parse_ref_list(arg: &str) -> Vec<u64> {
+pub(crate) fn parse_ref_list(arg: &str) -> Vec<u64> {
     let trimmed = arg.trim();
     let inner = if trimmed.starts_with('(') && trimmed.ends_with(')') {
         &trimmed[1..trimmed.len() - 1]
@@ -1041,7 +1050,7 @@ fn parse_ref_list(arg: &str) -> Vec<u64> {
     inner.split(',').filter_map(parse_ref).collect()
 }
 
-fn parse_f64_list(arg: &str) -> Vec<f64> {
+pub(crate) fn parse_f64_list(arg: &str) -> Vec<f64> {
     let trimmed = arg.trim();
     let inner = if trimmed.starts_with('(') && trimmed.ends_with(')') {
         &trimmed[1..trimmed.len() - 1]
@@ -1074,7 +1083,7 @@ fn format_step_typed_value(arg: &str) -> String {
     t.to_string()
 }
 
-fn split_top_level_args(args: &str) -> Vec<&str> {
+pub(crate) fn split_top_level_args(args: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0usize;
     let mut in_string = false;
@@ -1128,7 +1137,7 @@ fn extract_string_list(arg: &str) -> Vec<String> {
         .collect()
 }
 
-fn parse_step_string(arg: &str) -> Option<String> {
+pub(crate) fn parse_step_string(arg: &str) -> Option<String> {
     let trimmed = arg.trim();
     if trimmed == "$"
         || trimmed == "*"
@@ -1155,7 +1164,9 @@ fn decode_step_string(input: &str) -> String {
             let bytes = hex.as_bytes();
             let mut i = 0;
             while i + 3 < bytes.len() {
-                if let Ok(u) = u16::from_str_radix(&hex[i..i + 4], 16) {
+                if let Some(unit) = hex.get(i..i + 4)
+                    && let Ok(u) = u16::from_str_radix(unit, 16)
+                {
                     units.push(u);
                 }
                 i += 4;
