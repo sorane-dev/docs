@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createSignedManifest,
   didJwkFromPublicJwk,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
@@ -16,17 +17,18 @@ import {
 import {
   createMemoryDeliveryRelayStore,
   createMemoryDeliveryThreadStore,
-  handleDeliveryRequest,
+  dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
 import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
 
 function createRelayFetch(store, threadStore, getNowMs) {
   return async (input, init) => {
     const req = new Request(input, init);
-    return handleDeliveryRequest(req, store, {
+    const res = await dispatchDeliveryRelay(req, store, {
       threadStore,
       nowMs: getNowMs,
     });
+    return res ?? new Response(null, { status: 404 });
   };
 }
 
@@ -165,16 +167,26 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
   const senderKeyHash = await keyHashFromDid(senderDid);
   const recipientKeyHash = await keyHashFromDid(recipientDid);
 
-  await store.putManifest(senderKeyHash, {
-    subject_did: senderDid,
-    enc_public_jwk: senderEncKeys.publicJwk,
-    relays: [relayBase],
-  });
-  await store.putManifest(recipientKeyHash, {
-    subject_did: recipientDid,
-    enc_public_jwk: recipientEncKeys.publicJwk,
-    relays: [relayBase],
-  });
+  await store.putManifest(
+    senderKeyHash,
+    await createSignedManifest({
+      rootPrivateJwk: senderKeys.privateJwk,
+      rootPublicJwk: senderKeys.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: senderEncKeys.id, publicKeyJwk: senderEncKeys.publicJwk }],
+      relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
+    }),
+  );
+  await store.putManifest(
+    recipientKeyHash,
+    await createSignedManifest({
+      rootPrivateJwk: recipientKeys.privateJwk,
+      rootPublicJwk: recipientKeys.publicJwk,
+      seq: 1,
+      encryptionKeys: [{ id: recipientEncKeys.id, publicKeyJwk: recipientEncKeys.publicJwk }],
+      relays: [{ priority: 1, url: relayBase, provider: 'cloudflare' }],
+    }),
+  );
 
   const senderBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
   const recipientBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
