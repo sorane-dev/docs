@@ -479,7 +479,6 @@ fn mobile_response(url: &str, max_seconds: u32) -> Result<reqwest::blocking::Res
     let redirect = reqwest::redirect::Policy::limited(10);
     let response = reqwest::blocking::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
-        .read_timeout(std::time::Duration::from_secs(30))
         .timeout(std::time::Duration::from_secs(u64::from(max_seconds)))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.url().scheme() == "https" { redirect.redirect(attempt) } else { attempt.error("redirect must use https") }
