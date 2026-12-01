@@ -175,6 +175,11 @@ LIMIT 20
 - `docx_list_merge_fields`: `.docx` テンプレート内の `{{項目名}}` プレースホルダー（Word で分割されたランを含む）を一覧表示します。
 - `docx_mail_merge`: `.docx` テンプレートと UTF-8 / Shift_JIS の `.csv` または `.xlsx` 名簿から、結合済み DOCX（改ページ区切り）またはレコード別 DOCX を一括生成します（`|wareki`・`|sama`・`|onchu` フィルタ対応）。
 
+### 回収ファイルの一括串刺し集計（`xlsx_consolidate_*`）
+
+- `xlsx_consolidate_tables`: 各課・各団体から回収した同一様式の複数 `.xlsx` / `.csv` ファイルの明細行を `_source_file` 列付きで縦に統合し、1 つの `.xlsx` または `.csv` に出力します。
+- `xlsx_consolidate_forms`: 定型照会様式（複数の `.xlsx`）から指定セル番地（例: `C4`, `E10`）を抽出して 1 ファイル＝1 行の集計表を作成します。
+
 ## Claude Desktop と接続する
 
 Claude Desktop が、サーバーを自分で起動します。設定ファイルは Claude Desktop から開くか（設定、開発者、設定を編集）、直接編集します。
