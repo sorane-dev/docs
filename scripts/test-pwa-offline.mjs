@@ -84,12 +84,14 @@ try {
   const cacheCount = await page.evaluate(async () => (await caches.keys()).filter((k) => k.startsWith('sorane-docs-')).length);
   assert.ok(cacheCount >= 1, 'a versioned app-shell cache must exist');
 
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
-  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.reload({ waitUntil: 'load', timeout: 60_000 });
   const title = await page.title();
   assert.match(title, /soraneDocs/, `offline reload should keep the app shell, got ${title}`);
   const offlineText = await page.locator('#status-text, h1').first().textContent();
   assert.ok(offlineText && offlineText.length > 0, 'the shell or the offline page must render');
+  await page.waitForSelector('#pwa-offline-banner', { timeout: 60_000 });
   await context.setOffline(false);
 
   const bumped = originalSw.replace(/"revision":"[0-9a-f]{16}"/, (m) => m.replace(/[0-9a-f]{16}/, 'ffffffffffffffff'));

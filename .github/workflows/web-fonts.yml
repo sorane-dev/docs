@@ -45,7 +45,11 @@ jobs:
       - run: cargo test --locked -p ibis-formats --lib markdown::tests
       - run: cargo test --locked -p ibis-formats --lib hdf5
       - run: cargo test --locked -p ibis-formats --lib landxml
+      - run: cargo test --locked -p ibis-formats --lib point_cloud
+      - run: cargo test --locked -p ibis-formats --lib format_registry
+      - run: cargo test --locked -p ibis-doc-service --lib tools_extract
       - run: cargo test --locked -p ibis-jtd --example jtd_embedded
+      - run: cargo test --locked -p ibis-formats --lib geopackage
       - run: npm run test:web
       - run: npm run check:worker
       - run: npx wrangler deploy --dry-run
@@ -178,6 +182,7 @@ jobs:
           mkdir -p "$IBIS_HTML_ARTIFACTS"
           npm run test:html-browser
           npm run test:office-html-browser
+          node scripts/test-citygml-mesh-browser.mjs
           npm run test:pwa-offline
           npm run test:mdbx-browser
           npm run test:delivery-browser

@@ -962,8 +962,14 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             }
             return Ok(());
         }
+        let is_geopackage = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpkg"))
+            || ibis_formats::geopackage::is_geopackage(&raw_data);
         if format == "svg" {
-            let svg = if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
+            let svg = if is_geopackage {
+                ibis_formats::geopackage::to_svg(&raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("GeoPackage has no drawable vector layer"))
+                })
+            } else if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
                 if ibis_formats::gis::is_shp(&raw_data) {
                     if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
                         ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
@@ -975,6 +981,10 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 }
             } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
                 ibis_formats::gsi_dem::to_svg(&raw_data)
+            } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
+                ibis_formats::point_cloud::to_svg(&raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("LAS/LAZ has no points"))
+                })
             } else if ibis_formats::landxml::is_landxml(&raw_data) {
                 ibis_formats::landxml::to_svg(&raw_data).and_then(|svg| {
                     svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces or alignment elements"))
@@ -1026,10 +1036,12 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             && (is_oasys
                 || is_wpd
                 || ibis_formats::hdf5::is_hdf5(&raw_data)
+                || is_geopackage
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
                 || ibis_formats::gsi_dem::is_dem(&raw_data)
+                || ibis_formats::point_cloud::is_point_cloud(&raw_data)
                 || ibis_formats::landxml::is_landxml(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
@@ -1055,7 +1067,9 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::archive::is_lzh(&raw_data)
                 || ibis_formats::archive::is_7z(&raw_data))
         {
-            let md = if is_oasys {
+            let md = if is_geopackage {
+                ibis_formats::geopackage::to_markdown(&raw_data)
+            } else if is_oasys {
                 ibis_formats::oasys::open(&raw_data, "OASYS text preview")
                     .map_err(ibis_formats::Error::new)
                     .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
@@ -1073,6 +1087,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::etax::to_markdown(&raw_data)
             } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
                 ibis_formats::gsi_dem::to_markdown(&raw_data)
+            } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
+                ibis_formats::point_cloud::to_markdown(&raw_data)
             } else if ibis_formats::landxml::is_landxml(&raw_data) {
                 ibis_formats::landxml::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
@@ -2048,6 +2064,42 @@ mod web {
         });
         match focused.flatten() {
             Some(hit) => Ok(hit),
+            None => Err(JsValue::from_str("the editor is not running")),
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn live_read_active_source() -> Result<String, JsValue> {
+        let res = with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, _, _| {
+                editor.live_read_markdown_source()
+            })
+        });
+        match res.flatten() {
+            Some(Ok((target, content))) => Ok(serde_json::json!({
+                "ok": true,
+                "target": target,
+                "content": content,
+            }).to_string()),
+            Some(Err(err)) => Ok(serde_json::json!({ "error": err }).to_string()),
+            None => Err(JsValue::from_str("the editor is not running")),
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn live_replace_active_source(expected: String, replacement: String) -> Result<String, JsValue> {
+        let res = with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
+                editor.live_replace_markdown_source(&expected, &replacement, cx)
+            })
+        });
+        match res.flatten() {
+            Some(Ok(updated)) => Ok(serde_json::json!({
+                "ok": true,
+                "length": updated.len(),
+                "content": updated,
+            }).to_string()),
+            Some(Err(err)) => Ok(serde_json::json!({ "error": err }).to_string()),
             None => Err(JsValue::from_str("the editor is not running")),
         }
     }

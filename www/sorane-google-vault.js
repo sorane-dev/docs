@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Google OAuth + Google Drive (soraneDocs) Vault + Gemini API client for soraneDocs Web.
 
+import { openGeminiLiveModal } from './sorane-gemini-live.js';
+
 export function createGoogleVaultClient(fetchImpl = fetch) {
   const fetchJson = async (url, init = {}) => {
     const res = await fetchImpl(url, { credentials: 'same-origin', ...init });
@@ -399,7 +401,17 @@ async function initBrowserGoogleVault() {
     };
     actions.append(toggleBtn);
 
-    if (!session.include_gemini) {
+    if (session.include_gemini) {
+      const liveBtn = document.createElement('button');
+      liveBtn.type = 'button';
+      liveBtn.textContent = '音声アシスタント (Live API)';
+      liveBtn.style.cssText = 'border:0;background:#1a73e8;color:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;font-weight:600';
+      liveBtn.onclick = () => {
+        overlay.remove();
+        window.soraneOpenGeminiLiveModal?.();
+      };
+      actions.append(liveBtn);
+    } else {
       const enableGeminiBtn = document.createElement('button');
       enableGeminiBtn.type = 'button';
       enableGeminiBtn.textContent = 'Gemini AI 連携を有効にする';
@@ -444,6 +456,25 @@ async function initBrowserGoogleVault() {
   }
 
   window.soraneOpenGoogleModal = openGoogleModal;
+  window.soraneOpenGeminiLiveModal = () => {
+    openGeminiLiveModal({
+      getOpenedFile: () => openedGoogleFile,
+      readFileText: (fileId) => client.readFileText(fileId),
+      saveFileText: async ({ id, name, content }) => {
+        const bytes = new TextEncoder().encode(content);
+        return client.saveFile({
+          id,
+          name,
+          content: bytes,
+          mimeType: mimeForName(name),
+          folderId: session.vault_folder_id,
+        });
+      },
+      onHydrate: (name, content) => {
+        window.ibisOfficeHydrateWebVaultFile?.(name, content);
+      },
+    });
+  };
 
   window.addEventListener('sorane:start-action', (event) => {
     const action = event.detail?.action;

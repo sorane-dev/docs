@@ -1256,8 +1256,8 @@ impl SoraneWorkspace {
                     reader.as_deref(),
                     CardInput::MyNumber {
                         pin: &pin1,
-                        number_purpose: None,
-                        read_surface: false,
+                        retain_number: false,
+                        portrait: ibis_office_shell::jpki_card::MyNumberPortrait::None,
                     },
                 ),
                 FormAssistCardKind::DriverLicense => read_card_to_sd_jwt_native(

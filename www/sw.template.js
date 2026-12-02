@@ -77,10 +77,10 @@ async function networkFirst(request, cache) {
     }
     return fresh;
   } catch (error) {
-    const cached = await cache.match(request) || await cache.match(new URL(request.url).pathname) || await cache.match('./');
+    const cached = await cache.match(request) || await cache.match(new URL(request.url).pathname);
     if (cached) return cached;
     if (isNavigate(request)) {
-      const offline = await cache.match(OFFLINE);
+      const offline = await cache.match('./') || await cache.match(OFFLINE);
       if (offline) return offline;
     }
     throw error;

@@ -239,9 +239,6 @@ fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
         }
     }
     alignment::append(root, &mut preview.markdown, &mut preview.dataset, render);
-    preview
-        .markdown
-        .push_str("\n縦断・横断は表示対象外です。\n");
     Ok(preview)
 }
 
@@ -459,6 +456,93 @@ mod tests {
         assert!(summary.contains("弧長と端点・半径・回転方向が一致しません（1 件）"));
         assert!(summary.contains("| — (0, -2, —) | — (0, -5, —) | — | — | 直線 |"));
         assert_eq!(svg.unwrap().matches("<polyline ").count(), 2);
+    }
+
+    #[test]
+    fn landxml_spiral_projects_cross_sections_and_checks_tangents() {
+        // Reference from the clothoid cosine and sine power series for L=100, R=300.
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="transition" staStart="0" length="100">
+            <CoordGeom><Spiral spiType="clothoid" rot="ccw" length="100" radiusStart="INF" radiusEnd="300">
+              <Start>0 0</Start><PI>0 66.763927095</PI>
+              <End>5.544542365629 99.722579217827</End>
+              <Feature><Property label="A" value="173.205080757"/></Feature>
+            </Spiral></CoordGeom>
+            <CrossSects name="sample"><CrossSect name="middle" sta="50"/></CrossSects>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        let (summary, svg) = preview(xml).unwrap();
+        assert!(summary.contains("クロソイド (反時計回り、曲線長 100)"));
+        assert!(summary.contains("| sample | middle | 50 | 50 | 0.694358 | 49.991320 |"));
+        assert_eq!(svg.unwrap().matches("<polyline ").count(), 1);
+
+        let mirrored = std::str::from_utf8(xml)
+            .unwrap()
+            .replace("rot=\"ccw\"", "rot=\"cw\"")
+            .replace("<End>5.544542365629", "<End>-5.544542365629");
+        let (summary, _) = preview(mirrored.as_bytes()).unwrap();
+        assert!(summary.contains("| sample | middle | 50 | 50 | -0.694358 | 49.991320 |"));
+
+        let reversed = std::str::from_utf8(xml)
+            .unwrap()
+            .replace("rot=\"ccw\"", "rot=\"cw\"")
+            .replace(
+                "radiusStart=\"INF\" radiusEnd=\"300\"",
+                "radiusStart=\"300\" radiusEnd=\"INF\"",
+            )
+            .replace(
+                "<Start>0 0</Start>",
+                "<Start>5.544542365629 99.722579217827</Start>",
+            )
+            .replace(
+                "<End>5.544542365629 99.722579217827</End>",
+                "<End>0 0</End>",
+            );
+        let (summary, _) = preview(reversed.as_bytes()).unwrap();
+        assert!(summary.contains("| sample | middle | 50 | 50 | 0.694358 | 49.991320 |"));
+
+        let bad_pi = mirrored.replace("<PI>0 66.763927095", "<PI>1 66.763927095");
+        let (summary, svg) = preview(bad_pi.as_bytes()).unwrap();
+        assert!(summary.contains("接線交点 PI が計算した始終点の接線上にありません"));
+        assert!(svg.is_none());
+    }
+
+    #[test]
+    fn landxml_matches_sections_in_continuous_stations_across_a_station_equation() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="road" staStart="10" length="100">
+            <CoordGeom><Line length="100"><Start>10 20</Start><End>110 20</End></Line></CoordGeom>
+            <StaEquation staInternal="60" staBack="60" staAhead="20"/>
+            <Profile>
+              <ProfAlign name="design"><PVI>10 0</PVI><ParaCurve length="20">60 10</ParaCurve><PVI>110 0</PVI></ProfAlign>
+              <ProfSurf name="ground"><PntList2D>10 1 110 5 110 5</PntList2D></ProfSurf>
+            </Profile>
+            <CrossSects name="survey">
+              <CrossSect name="before" sta="40"/>
+              <CrossSect name="break" sta="60">
+                <CrossSectSurf name="ground"><PntList2D>-4 2 5 3</PntList2D></CrossSectSurf>
+                <DesignCrossSectSurf name="road" side="left"><CrossSectPnt code="L1">-2 8</CrossSectPnt></DesignCrossSectSurf>
+              </CrossSect>
+              <CrossSect name="after" sta="80"/>
+              <CrossSect name="rounded end" sta="110.0000004"/>
+              <CrossSect name="outside" sta="110.01"/>
+            </CrossSects>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        assert!(crate::save::open(xml.to_vec()).is_ok());
+        let summary = crate::extract::extract_to_markdown(Some("xml"), xml)
+            .unwrap()
+            .markdown;
+        assert!(summary.contains("| survey | before | 40 | 40 | 40.000000 | 20.000000 |"));
+        assert!(summary.contains("| survey | after | 80 | 40 | 80.000000 | 20.000000 |"));
+        assert!(summary.contains("| survey | break | 60 | 20 | 60.000000 | 20.000000 | 計画 design = 9.000000 / 現況 ground = 3.000000 |"));
+        assert!(summary.contains("| survey | 60 | road | left | L1 (-2 / 8) |"));
+        assert!(summary.contains("| survey | 60 | ground | — | (-4 / 2) (5 / 3) |"));
+        assert!(summary.contains("| survey | rounded end | 110.0000004 |"));
+        assert!(summary.contains(
+            "| 110.000000 | 20.000000 | 計画 design = 0.000000 / 現況 ground = 5.000000 |"
+        ));
+        assert!(summary.contains("| survey | outside | 110.01 | 70.01 | — | — | — |"));
     }
 
     #[test]

@@ -33,6 +33,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ovba = "0.7"
 ibis-pdf.workspace = true
 hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"] }
+laz = { version = "0.14.0", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
@@ -46,6 +47,9 @@ krilla = { version = "=0.8.2", default-features = false, features = ["simple-tex
 rustybuzz = "0.20.1"
 tempfile = "3"
 wait-timeout = "0.2"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

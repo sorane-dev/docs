@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 pub type SCardContext = c_long;
 pub type SCardHandle = c_long;
 pub type DWord = c_ulong;
-type Long = c_long;
+pub type Long = c_long;
 pub const SCARD_SCOPE_SYSTEM: DWord = 2;
 pub const SCARD_SHARE_EXCLUSIVE: DWord = 1;
 pub const SCARD_PROTOCOL_T0: DWord = 1;
