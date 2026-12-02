@@ -4,6 +4,7 @@
 // Allows delivery to continue even when all primary HTTP relays (Cloudflare / Firebase) are unreachable.
 
 import {
+  deleteGitMirrorFile,
   listGitMirrorFiles,
   readGitMirrorFile,
   upsertGitMirrorFile,
@@ -77,6 +78,19 @@ function parseGoogleDriveDropUrl(urlStr: string): { mode: 'direct' | 'proxy'; fo
   return { mode: 'proxy', folderId, proxyBase: `${u.origin}${u.pathname.replace(/\/+$/g, '')}` };
 }
 
+function extractDropEnvelopeId(filename: string, bucket: string): string | null {
+  if (!filename.endsWith('.sdd')) return null;
+  const fullPrefix = `${bucket}-`;
+  if (filename.startsWith(fullPrefix)) {
+    return filename.slice(fullPrefix.length, -4);
+  }
+  const legacyPrefix = `${bucket.slice(0, 12)}-`;
+  if (filename.startsWith(legacyPrefix)) {
+    return filename.slice(legacyPrefix.length, -4);
+  }
+  return null;
+}
+
 export async function submitToDropRelay(
   relay: RelayEndpoint,
   bucket: string,
@@ -84,7 +98,7 @@ export async function submitToDropRelay(
   auth: DropAuthOptions = {},
   fetchImpl: FetchLike = fetch,
 ): Promise<void> {
-  const filename = `${bucket.slice(0, 12)}-${sealed.envelopeId}.sdd`;
+  const filename = `${bucket}-${sealed.envelopeId}.sdd`;
 
   if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') {
     const token = relay.provider === 'github-drop' ? auth.githubToken : auth.gitlabToken;
@@ -96,6 +110,7 @@ export async function submitToDropRelay(
       `chore(delivery): drop envelope ${sealed.envelopeId.slice(0, 12)}`,
       token,
       fetchImpl,
+      { createOnly: true },
     );
     return;
   }
@@ -139,7 +154,6 @@ export async function collectFromDropRelay(
   auth: DropAuthOptions = {},
   fetchImpl: FetchLike = fetch,
 ): Promise<Array<{ envelope_id: string; envelope: string; received_at: number }>> {
-  const prefix = `${bucket.slice(0, 12)}-`;
   const results: Array<{ envelope_id: string; envelope: string; received_at: number }> = [];
 
   if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') {
@@ -147,8 +161,8 @@ export async function collectFromDropRelay(
     const parsed = parseGitDropUrl(relay);
     const files = await listGitMirrorFiles({ ...parsed, path: parsed.dir }, token, fetchImpl);
     for (const f of files) {
-      if (!f.name.startsWith(prefix) || !f.name.endsWith('.sdd')) continue;
-      const envelopeId = f.name.slice(prefix.length, -4);
+      const envelopeId = extractDropEnvelopeId(f.name, bucket);
+      if (!envelopeId) continue;
       const fileData = await readGitMirrorFile({ ...parsed, path: f.path }, token, fetchImpl);
       if (fileData?.content) {
         results.push({ envelope_id: envelopeId, envelope: fileData.content.trim(), received_at: 0 });
@@ -164,8 +178,8 @@ export async function collectFromDropRelay(
       if (!listRes.ok) throw new Error(`googledrive-drop proxy list failed: ${listRes.status}`);
       const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
       for (const f of listJson.files ?? []) {
-        if (!f.name.startsWith(prefix) || !f.name.endsWith('.sdd')) continue;
-        const envelopeId = f.name.slice(prefix.length, -4);
+        const envelopeId = extractDropEnvelopeId(f.name, bucket);
+        if (!envelopeId) continue;
         const fileRes = await fetchImpl(`${parsed.proxyBase}/file?id=${encodeURIComponent(f.id)}`);
         if (fileRes.ok) {
           results.push({ envelope_id: envelopeId, envelope: (await fileRes.text()).trim(), received_at: 0 });
@@ -185,8 +199,8 @@ export async function collectFromDropRelay(
     if (!listRes.ok) throw new Error(`googledrive-drop list failed: ${listRes.status}`);
     const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
     for (const f of listJson.files ?? []) {
-      if (!f.name.startsWith(prefix) || !f.name.endsWith('.sdd')) continue;
-      const envelopeId = f.name.slice(prefix.length, -4);
+      const envelopeId = extractDropEnvelopeId(f.name, bucket);
+      if (!envelopeId) continue;
       const fileRes = await fetchImpl(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}?alt=media`, {
         headers: { authorization: `Bearer ${auth.googleAccessToken}` },
       });
@@ -198,4 +212,69 @@ export async function collectFromDropRelay(
   }
 
   return results;
+}
+
+export async function deleteFromDropRelay(
+  relay: RelayEndpoint,
+  bucket: string,
+  envelopeId: string,
+  auth: DropAuthOptions = {},
+  fetchImpl: FetchLike = fetch,
+): Promise<boolean> {
+  if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop') {
+    const token = relay.provider === 'github-drop' ? auth.githubToken : auth.gitlabToken;
+    if (!token) return false;
+    const parsed = parseGitDropUrl(relay);
+    const fullDeleted = await deleteGitMirrorFile(
+      { ...parsed, path: `${parsed.dir}/${bucket}-${envelopeId}.sdd` },
+      `chore(delivery): gc envelope ${envelopeId.slice(0, 12)}`,
+      token,
+      fetchImpl,
+    );
+    if (fullDeleted) return true;
+    return deleteGitMirrorFile(
+      { ...parsed, path: `${parsed.dir}/${bucket.slice(0, 12)}-${envelopeId}.sdd` },
+      `chore(delivery): gc envelope ${envelopeId.slice(0, 12)}`,
+      token,
+      fetchImpl,
+    );
+  }
+
+  if (relay.provider === 'googledrive-drop') {
+    const parsed = parseGoogleDriveDropUrl(relay.url);
+    const matchesTarget = (name: string): boolean => extractDropEnvelopeId(name, bucket) === envelopeId;
+    if (parsed.mode === 'proxy') {
+      const listRes = await fetchImpl(`${parsed.proxyBase}/files?folder_id=${encodeURIComponent(parsed.folderId)}`);
+      if (!listRes.ok) return false;
+      const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
+      let deleted = false;
+      for (const f of listJson.files ?? []) {
+        if (!matchesTarget(f.name)) continue;
+        const delRes = await fetchImpl(`${parsed.proxyBase}/file?id=${encodeURIComponent(f.id)}`, { method: 'DELETE' });
+        if (delRes.ok) deleted = true;
+      }
+      return deleted;
+    }
+
+    if (!auth.googleAccessToken) return false;
+    const q = `'${parsed.folderId}' in parents and trashed = false`;
+    const listRes = await fetchImpl(
+      `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)`,
+      { headers: { authorization: `Bearer ${auth.googleAccessToken}` } },
+    );
+    if (!listRes.ok) return false;
+    const listJson = (await listRes.json()) as { files?: Array<{ id: string; name: string }> };
+    let deleted = false;
+    for (const f of listJson.files ?? []) {
+      if (!matchesTarget(f.name)) continue;
+      const delRes = await fetchImpl(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${auth.googleAccessToken}` },
+      });
+      if (delRes.ok) deleted = true;
+    }
+    return deleted;
+  }
+
+  return false;
 }

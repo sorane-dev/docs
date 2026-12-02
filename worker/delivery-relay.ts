@@ -9,8 +9,10 @@ import {
   publicJwkFromDidJwk,
   sha256HexBytes,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
   type EndpointManifest,
+  type KeySuccessionCert,
 } from '../www/spot/delivery-verify.js';
 import {
   corporateAliasKey,
@@ -147,6 +149,8 @@ export interface DeliveryBlobStore {
   ownerOf(blobId: string): Promise<string | null>;
   /** True if `bucket` (uploader or uploader-authorized recipient) may delete `blobId`. */
   canDelete?(blobId: string, bucket: string): Promise<boolean>;
+  /** Reference-counted ACK for CC blobs: removes `bucket` from recipients and deletes only when empty or owner. */
+  ackRecipient?(blobId: string, bucket: string): Promise<'deleted' | 'retained' | 'forbidden' | 'not_found'>;
   delete(blobId: string): Promise<boolean>;
   pruneExpired?(nowMs: number): Promise<number>;
 }
@@ -351,18 +355,29 @@ export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
 const MAX_CHALLENGE_DID_CHARS = 4096;
 const MAX_CHALLENGE_NONCE_CHARS = 256;
 const MAX_CHALLENGE_SIG_CHARS = 32768;
+const MAX_AUTH_SESSIONS_PER_STORE = 10_000;
 
-async function verifyKeyChallenge(
-  request: Request,
+const storeAuthSessions = new WeakMap<
+  DeliveryRelayStore,
+  Map<string, { did: string; bucket: string; expiresAt: number }>
+>();
+
+function getAuthSessionMap(store: DeliveryRelayStore): Map<string, { did: string; bucket: string; expiresAt: number }> {
+  let map = storeAuthSessions.get(store);
+  if (!map) {
+    map = new Map();
+    storeAuthSessions.set(store, map);
+  }
+  return map;
+}
+
+async function verifyChallengeCredentials(
+  did: string,
+  nonce: string,
+  sigB64: string,
   store: DeliveryRelayStore,
   nowMs: number,
 ): Promise<{ ok: true; did: string; bucket: string } | { ok: false; response: Response }> {
-  const did = request.headers.get('x-delivery-did') ?? '';
-  const nonce = request.headers.get('x-delivery-nonce') ?? '';
-  const sigB64 = request.headers.get('x-delivery-sig') ?? '';
-  if (!did || !nonce || !sigB64) {
-    return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
-  }
   if (did.length > MAX_CHALLENGE_DID_CHARS) {
     return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
   }
@@ -398,6 +413,32 @@ async function verifyKeyChallenge(
   }
 
   return { ok: true, did, bucket };
+}
+
+async function verifyKeyChallenge(
+  request: Request,
+  store: DeliveryRelayStore,
+  nowMs: number,
+): Promise<{ ok: true; did: string; bucket: string } | { ok: false; response: Response }> {
+  const authHeader = request.headers.get('authorization') ?? '';
+  if (authHeader.startsWith('Bearer sdd_sess_')) {
+    const token = authHeader.slice(7).trim();
+    const sessions = getAuthSessionMap(store);
+    const sess = sessions.get(token);
+    if (!sess || sess.expiresAt <= nowMs) {
+      if (sess) sessions.delete(token);
+      return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_session' }, 401) };
+    }
+    return { ok: true, did: sess.did, bucket: sess.bucket };
+  }
+
+  const did = request.headers.get('x-delivery-did') ?? '';
+  const nonce = request.headers.get('x-delivery-nonce') ?? '';
+  const sigB64 = request.headers.get('x-delivery-sig') ?? '';
+  if (!did || !nonce || !sigB64) {
+    return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
+  }
+  return verifyChallengeCredentials(did, nonce, sigB64, store, nowMs);
 }
 
 const defaultStore = createMemoryDeliveryRelayStore();
@@ -450,6 +491,23 @@ export function createMemoryBlobStore(maxTotalBytes = 256 * 1024 * 1024): Delive
       const entry = blobs.get(blobId);
       if (!entry) return false;
       return entry.owner === bucket || entry.recipients.has(bucket);
+    },
+    async ackRecipient(blobId, bucket) {
+      const entry = blobs.get(blobId);
+      if (!entry) return 'not_found';
+      if (entry.owner === bucket) {
+        deleteEntry(blobId);
+        return 'deleted';
+      }
+      if (!entry.recipients.has(bucket)) {
+        return 'forbidden';
+      }
+      entry.recipients.delete(bucket);
+      if (entry.recipients.size === 0) {
+        deleteEntry(blobId);
+        return 'deleted';
+      }
+      return 'retained';
     },
     async delete(blobId) {
       return deleteEntry(blobId);
@@ -622,6 +680,45 @@ export async function dispatchDeliveryRelay(
     return jsonResponse({ nonce, recipient_bucket: bucket, expires_in_ms: CHALLENGE_TTL_MS }, 200);
   }
 
+  if (url.pathname === '/api/delivery/v1/auth/session' && request.method === 'POST') {
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+    const did = typeof body.did === 'string' ? body.did : '';
+    const nonce = typeof body.nonce === 'string' ? body.nonce : '';
+    const sig = typeof body.sig === 'string' ? body.sig : '';
+    if (!did || !nonce || !sig) {
+      return jsonResponse({ error: 'invalid_session_request' }, 400);
+    }
+    const auth = await verifyChallengeCredentials(did, nonce, sig, store, nowMs);
+    if (!auth.ok) return auth.response;
+
+    const sessions = getAuthSessionMap(store);
+    for (const [k, v] of sessions.entries()) {
+      if (v.expiresAt <= nowMs) sessions.delete(k);
+    }
+    if (sessions.size >= MAX_AUTH_SESSIONS_PER_STORE) {
+      const oldestKey = sessions.keys().next().value;
+      if (oldestKey) sessions.delete(oldestKey);
+    }
+    const token = `sdd_sess_${randomNonceHex()}${randomNonceHex()}`;
+    sessions.set(token, {
+      did: auth.did,
+      bucket: auth.bucket,
+      expiresAt: nowMs + CHALLENGE_TTL_MS,
+    });
+    return jsonResponse({
+      ok: true,
+      token,
+      did: auth.did,
+      recipient_bucket: auth.bucket,
+      expires_in_ms: CHALLENGE_TTL_MS,
+    }, 200);
+  }
+
   const manifestMatch = url.pathname.match(/^\/api\/delivery\/v1\/manifests\/([a-f0-9]{64})$/);
   if (manifestMatch) {
     const keyHash = manifestMatch[1];
@@ -658,6 +755,97 @@ export async function dispatchDeliveryRelay(
       }
       return jsonResponse({ ok: true, key_hash: keyHash, seq: manifest.seq }, 200);
     }
+  }
+
+  const succeedMatch = url.pathname.match(/^\/api\/delivery\/v1\/manifests\/([a-f0-9]{64})\/succeed$/);
+  if (succeedMatch && request.method === 'POST') {
+    const oldKeyHash = succeedMatch[1];
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+
+    const cert = body.cert as KeySuccessionCert | undefined;
+    const newManifest = body.new_manifest as EndpointManifest | undefined;
+    const oldManifest = body.old_manifest as EndpointManifest | undefined;
+    if (!cert || !newManifest) {
+      return jsonResponse({ error: 'invalid_succession_request' }, 400);
+    }
+
+    let newKeyHash: string;
+    try {
+      await verifyKeySuccessionCert(cert);
+      const computedOldHash = await keyHashFromDid(cert.old_did);
+      if (computedOldHash !== oldKeyHash) {
+        return jsonResponse({ error: 'key_hash_mismatch' }, 400);
+      }
+      await verifySignedManifest(newManifest, nowSec);
+      if (newManifest.subject_did !== cert.new_did) {
+        return jsonResponse({ error: 'new_manifest_did_mismatch' }, 400);
+      }
+      newKeyHash = await keyHashFromDid(newManifest.subject_did);
+      if (oldManifest !== undefined) {
+        await verifySignedManifest(oldManifest, nowSec);
+        if (oldManifest.subject_did !== cert.old_did) {
+          return jsonResponse({ error: 'old_manifest_did_mismatch' }, 400);
+        }
+        if (
+          oldManifest.successor
+          && (
+            oldManifest.successor.old_did !== cert.old_did
+            || oldManifest.successor.new_did !== cert.new_did
+            || oldManifest.successor.issued_at !== cert.issued_at
+            || oldManifest.successor.old_sig !== cert.old_sig
+            || oldManifest.successor.new_sig !== cert.new_sig
+          )
+        ) {
+          return jsonResponse({ error: 'old_manifest_successor_mismatch' }, 400);
+        }
+      }
+    } catch (err) {
+      return jsonResponse(
+        { error: 'invalid_succession', detail: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+
+    if (oldManifest !== undefined) {
+      const oldOutcome = await store.putManifest(oldKeyHash, oldManifest);
+      if (oldOutcome === 'stale_seq') {
+        return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+      }
+    }
+    const newOutcome = await store.putManifest(newKeyHash, newManifest);
+    if (newOutcome === 'stale_seq') {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
+
+    const migratedAliases: string[] = [];
+    if (Array.isArray(body.alias_keys)) {
+      for (const rawKey of body.alias_keys) {
+        if (typeof rawKey !== 'string' || !rawKey.trim()) continue;
+        const existing = await store.getAliasBinding(rawKey);
+        if (existing && existing.key_hash === oldKeyHash) {
+          await store.bindAlias({
+            ...existing,
+            key_hash: newKeyHash,
+            did: cert.new_did,
+            updated_at: nowMs,
+          });
+          migratedAliases.push(rawKey);
+        }
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      old_key_hash: oldKeyHash,
+      new_key_hash: newKeyHash,
+      new_seq: newManifest.seq,
+      migrated_aliases: migratedAliases,
+    }, 200);
   }
 
   if (url.pathname === '/api/delivery/v1/accounts/bind' && request.method === 'POST') {
@@ -697,6 +885,14 @@ export async function dispatchDeliveryRelay(
       );
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AccountBindingRecord = {
       subject: profile.subject,
@@ -789,6 +985,14 @@ export async function dispatchDeliveryRelay(
       );
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AccountBindingRecord = {
       subject: identity.subject,
@@ -1088,6 +1292,14 @@ export async function dispatchDeliveryRelay(
       }
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AliasBindingRecord = {
       alias_key: aliasKey,
@@ -1281,6 +1493,11 @@ export async function dispatchDeliveryRelay(
         .filter((id): id is string => typeof id === 'string' && HEX_SHA256_RE.test(id))
         .slice(0, MAX_BATCH_ITEMS);
       for (const blobId of blobIds) {
+        if (blobStore.ackRecipient) {
+          const outcome = await blobStore.ackRecipient(blobId, auth.bucket);
+          if (outcome === 'deleted') blobsDeleted++;
+          continue;
+        }
         const owner = await blobStore.ownerOf(blobId);
         if (owner === null) continue;
         const allowed = blobStore.canDelete

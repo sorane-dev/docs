@@ -4,9 +4,13 @@
 
 import { base64UrlEncode } from './cose-envelope.js';
 import {
+  createSignedManifest,
   didJwkFromPublicJwk,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
   keyHashFromDid,
   signCoseSign1,
+  type DeliveryPrivateJwk,
   type DeliverySigningPrivateJwk,
   type DeliverySigningPublicJwk,
   type EndpointManifest,
@@ -15,6 +19,7 @@ import {
 } from './delivery-envelope.js';
 import {
   collectFromDropRelay,
+  deleteFromDropRelay,
   isAdHocDropProvider,
   submitToDropRelay,
   type DropAuthOptions,
@@ -122,6 +127,140 @@ export async function deliverEnvelopeToRelays(
   };
 }
 
+export interface ProcessedEnvelopeRecord {
+  envelopeId: string;
+  ackedAt: number;
+  expiresAt: number;
+  pendingRelays: string[];
+}
+
+export interface ProcessedEnvelopeStore {
+  has(envelopeId: string): boolean;
+  get(envelopeId: string): ProcessedEnvelopeRecord | null;
+  record(envelopeId: string, pendingRelays: string[], nowMs?: number, ttlMs?: number): void;
+  markAcked(envelopeId: string, relayUrl: string): void;
+  prune(nowMs?: number): number;
+  list(): ProcessedEnvelopeRecord[];
+}
+
+const DEFAULT_TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const DEFAULT_TOMBSTONE_STORAGE_KEY = 'sorane.delivery.processedEnvelopes.v1';
+
+export function createProcessedEnvelopeStore(
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+  storageKey = DEFAULT_TOMBSTONE_STORAGE_KEY,
+): ProcessedEnvelopeStore {
+  const targetStorage = storage === undefined
+    ? (typeof localStorage !== 'undefined' ? localStorage : null)
+    : storage;
+  const entries = new Map<string, ProcessedEnvelopeRecord>();
+
+  if (targetStorage) {
+    try {
+      const raw = targetStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ProcessedEnvelopeRecord[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.envelopeId === 'string' && typeof item.expiresAt === 'number') {
+              entries.set(item.envelopeId, {
+                envelopeId: item.envelopeId,
+                ackedAt: Number(item.ackedAt ?? 0),
+                expiresAt: item.expiresAt,
+                pendingRelays: Array.isArray(item.pendingRelays) ? item.pendingRelays : [],
+              });
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage entries
+    }
+  }
+
+  const persist = (): void => {
+    if (!targetStorage) return;
+    try {
+      targetStorage.setItem(storageKey, JSON.stringify(Array.from(entries.values())));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  return {
+    has(envelopeId) {
+      return entries.has(envelopeId);
+    },
+    get(envelopeId) {
+      return entries.get(envelopeId) ?? null;
+    },
+    record(envelopeId, pendingRelays, nowMs = Date.now(), ttlMs = DEFAULT_TOMBSTONE_TTL_MS) {
+      entries.set(envelopeId, {
+        envelopeId,
+        ackedAt: nowMs,
+        expiresAt: nowMs + ttlMs,
+        pendingRelays: Array.from(new Set(pendingRelays)),
+      });
+      persist();
+    },
+    markAcked(envelopeId, relayUrl) {
+      const existing = entries.get(envelopeId);
+      if (!existing) return;
+      existing.pendingRelays = existing.pendingRelays.filter((u) => u !== relayUrl);
+      persist();
+    },
+    prune(nowMs = Date.now()) {
+      let removed = 0;
+      for (const [id, rec] of entries.entries()) {
+        if (rec.expiresAt <= nowMs) {
+          entries.delete(id);
+          removed++;
+        }
+      }
+      if (removed > 0) persist();
+      return removed;
+    },
+    list() {
+      return Array.from(entries.values());
+    },
+  };
+}
+
+export async function exchangeAuthSession(
+  rootPrivateJwk: DeliverySigningPrivateJwk,
+  rootPublicJwk: DeliverySigningPublicJwk,
+  relayBaseUrl: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<{ token: string; did: string; recipientBucket: string; expiresInMs: number; headers: Record<string, string> }> {
+  const did = didJwkFromPublicJwk(rootPublicJwk);
+  const bucket = await keyHashFromDid(did);
+  const base = normalizeRelayBase(relayBaseUrl);
+  const chRes = await fetchImpl(`${base}/challenge?recipient_bucket=${bucket}`);
+  if (!chRes.ok) {
+    throw new Error(`Challenge request failed: ${chRes.status}`);
+  }
+  const chJson = (await chRes.json()) as { nonce: string };
+  const payload = new TextEncoder().encode(`${chJson.nonce}:${bucket}`);
+  const sigBytes = await signCoseSign1(payload, rootPrivateJwk, { kid: `${did}#root` });
+  const sig = base64UrlEncode(sigBytes);
+  const sessRes = await fetchImpl(`${base}/auth/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ did, nonce: chJson.nonce, sig }),
+  });
+  if (!sessRes.ok) {
+    throw new Error(`Auth session exchange failed: ${sessRes.status}`);
+  }
+  const sessJson = (await sessRes.json()) as { token: string; expires_in_ms: number };
+  return {
+    token: sessJson.token,
+    did,
+    recipientBucket: bucket,
+    expiresInMs: sessJson.expires_in_ms,
+    headers: { authorization: `Bearer ${sessJson.token}` },
+  };
+}
+
 export async function buildChallengeHeaders(
   rootPrivateJwk: DeliverySigningPrivateJwk,
   rootPublicJwk: DeliverySigningPublicJwk,
@@ -138,10 +277,24 @@ export async function buildChallengeHeaders(
   const chJson = (await chRes.json()) as { nonce: string };
   const payload = new TextEncoder().encode(`${chJson.nonce}:${bucket}`);
   const sigBytes = await signCoseSign1(payload, rootPrivateJwk, { kid: `${did}#root` });
+  const sig = base64UrlEncode(sigBytes);
+  // Large PQC signatures (e.g. SLH-DSA-SHA2-128f ~23 KB base64url) exceed HTTP header limits;
+  // automatically exchange them in the POST /auth/session body for a compact Bearer token.
+  if (sig.length > 6000) {
+    const sessRes = await fetchImpl(`${base}/auth/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ did, nonce: chJson.nonce, sig }),
+    });
+    if (sessRes.ok) {
+      const sessJson = (await sessRes.json()) as { token: string };
+      return { authorization: `Bearer ${sessJson.token}` };
+    }
+  }
   return {
     'x-delivery-did': did,
     'x-delivery-nonce': chJson.nonce,
-    'x-delivery-sig': base64UrlEncode(sigBytes),
+    'x-delivery-sig': sig,
   };
 }
 
@@ -149,16 +302,27 @@ export async function collectInboxFromRelays(
   relays: RelayEndpoint[],
   rootPrivateJwk: DeliverySigningPrivateJwk,
   rootPublicJwk: DeliverySigningPublicJwk,
-  options: { since?: number; fetchImpl?: FetchLike; dropAuth?: DropAuthOptions } = {},
+  options: {
+    since?: number;
+    fetchImpl?: FetchLike;
+    dropAuth?: DropAuthOptions;
+    processedStore?: ProcessedEnvelopeStore;
+    nowMs?: () => number;
+  } = {},
 ): Promise<{
   items: CollectedInboxItem[];
   errors: Array<{ url: string; error: string }>;
+  reackedCount: number;
 }> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const since = options.since ?? 0;
   const deduped = new Map<string, CollectedInboxItem>();
   const errors: Array<{ url: string; error: string }> = [];
   const recipientBucket = await keyHashFromDid(didJwkFromPublicJwk(rootPublicJwk));
+  const processedStore = options.processedStore;
+  const nowMs = options.nowMs ? options.nowMs() : Date.now();
+  processedStore?.prune(nowMs);
+  let reackedCount = 0;
 
   for (const relay of relays) {
     try {
@@ -179,7 +343,12 @@ export async function collectInboxFromRelays(
         receivedItems = data.items;
       }
 
+      const zombieIds: string[] = [];
       for (const item of receivedItems) {
+        if (processedStore?.has(item.envelope_id)) {
+          zombieIds.push(item.envelope_id);
+          continue;
+        }
         const existing = deduped.get(item.envelope_id);
         if (existing) {
           existing.sources.push(relay.url);
@@ -192,6 +361,41 @@ export async function collectInboxFromRelays(
           });
         }
       }
+
+      // Opportunistic Re-Ack for zombie envelopes on recovered relays
+      if (zombieIds.length > 0 && processedStore) {
+        if (isAdHocDropProvider(relay.provider)) {
+          for (const zid of zombieIds) {
+            try {
+              const deleted = await deleteFromDropRelay(relay, recipientBucket, zid, options.dropAuth, fetchImpl);
+              if (deleted) {
+                processedStore.markAcked(zid, relay.url);
+                reackedCount += 1;
+              }
+            } catch {
+              // Ignore transient drop GC errors
+            }
+          }
+        } else {
+          try {
+            const base = normalizeRelayBase(relay.url);
+            const headers = await buildChallengeHeaders(rootPrivateJwk, rootPublicJwk, base, fetchImpl);
+            const ackRes = await fetchImpl(`${base}/inbox/ack`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', ...headers },
+              body: JSON.stringify({ envelope_ids: zombieIds }),
+            });
+            if (ackRes.ok) {
+              for (const zid of zombieIds) {
+                processedStore.markAcked(zid, relay.url);
+              }
+              reackedCount += zombieIds.length;
+            }
+          } catch {
+            // Ignore transient opportunistic re-ack failures
+          }
+        }
+      }
     } catch (err) {
       errors.push({ url: relay.url, error: err instanceof Error ? err.message : String(err) });
     }
@@ -200,6 +404,7 @@ export async function collectInboxFromRelays(
   return {
     items: Array.from(deduped.values()).sort((a, b) => a.received_at - b.received_at),
     errors,
+    reackedCount,
   };
 }
 
@@ -291,7 +496,13 @@ export async function ackInboxEnvelopes(
   rootPrivateJwk: DeliverySigningPrivateJwk,
   rootPublicJwk: DeliverySigningPublicJwk,
   envelopeIds: string[],
-  options: { blobIds?: string[]; fetchImpl?: FetchLike } = {},
+  options: {
+    blobIds?: string[];
+    fetchImpl?: FetchLike;
+    dropAuth?: DropAuthOptions;
+    processedStore?: ProcessedEnvelopeStore;
+    nowMs?: () => number;
+  } = {},
 ): Promise<{ removed: number; blobsDeleted: number }> {
   const uniqueIds = Array.from(new Set(envelopeIds.filter((id) => /^[a-f0-9]{64}$/.test(id))));
   if (uniqueIds.length === 0) {
@@ -299,11 +510,31 @@ export async function ackInboxEnvelopes(
   }
   const uniqueBlobs = Array.from(new Set((options.blobIds ?? []).filter((id) => /^[a-f0-9]{64}$/.test(id))));
   const fetchImpl = options.fetchImpl ?? fetch;
+  const nowMs = options.nowMs ? options.nowMs() : Date.now();
+  const recipientBucket = await keyHashFromDid(didJwkFromPublicJwk(rootPublicJwk));
   let removed = 0;
   let blobsDeleted = 0;
+  const pendingRelays: string[] = [];
 
   for (const relay of relays) {
-    if (isAdHocDropProvider(relay.provider)) continue;
+    if (isAdHocDropProvider(relay.provider)) {
+      if (!options.dropAuth) {
+        pendingRelays.push(relay.url);
+        continue;
+      }
+      let allDeleted = true;
+      for (const eid of uniqueIds) {
+        try {
+          const ok = await deleteFromDropRelay(relay, recipientBucket, eid, options.dropAuth, fetchImpl);
+          if (ok) removed += 1;
+        } catch {
+          allDeleted = false;
+        }
+      }
+      if (!allDeleted) pendingRelays.push(relay.url);
+      continue;
+    }
+
     try {
       const base = normalizeRelayBase(relay.url);
       const headers = await buildChallengeHeaders(rootPrivateJwk, rootPublicJwk, base, fetchImpl);
@@ -319,11 +550,20 @@ export async function ackInboxEnvelopes(
         const json = (await res.json()) as { removed?: number; blobs_deleted?: number };
         removed += Number(json.removed ?? 0);
         blobsDeleted += Number(json.blobs_deleted ?? 0);
+      } else {
+        pendingRelays.push(relay.url);
       }
     } catch {
-      // Ignore transient relay ack failures
+      pendingRelays.push(relay.url);
     }
   }
+
+  if (options.processedStore) {
+    for (const eid of uniqueIds) {
+      options.processedStore.record(eid, pendingRelays, nowMs);
+    }
+  }
+
   return { removed, blobsDeleted };
 }
 
@@ -650,6 +890,30 @@ export async function postDeliveryThreadMessageOnRelays(
   throw new Error(`All relays failed to post thread message: ${results.map((r) => r.error).join('; ')}`);
 }
 
+const THREAD_STATUS_RANK: Record<ThreadStatus, number> = {
+  submitted: 0,
+  needs_clarification: 1,
+  escalated: 2,
+  resubmitted: 3,
+  accepted: 4,
+};
+
+export function joinThreadStatus(a: ThreadStatus, b: ThreadStatus): ThreadStatus {
+  if (a === 'accepted' || b === 'accepted') return 'accepted';
+  return THREAD_STATUS_RANK[b] > THREAD_STATUS_RANK[a] ? b : a;
+}
+
+function mergeThreadRecords(a: ThreadRecord, b: ThreadRecord): ThreadRecord {
+  const newest = b.updated_at > a.updated_at ? b : a;
+  return {
+    ...newest,
+    participants: Array.from(new Set([...a.participants, ...b.participants])),
+    status: joinThreadStatus(a.status, b.status),
+    created_at: Math.min(a.created_at, b.created_at),
+    updated_at: Math.max(a.updated_at, b.updated_at),
+  };
+}
+
 export async function getDeliveryThreadFromRelays(
   relays: RelayEndpoint[],
   auth: ThreadAuth,
@@ -658,16 +922,14 @@ export async function getDeliveryThreadFromRelays(
 ): Promise<{ thread: ThreadRecord; items: ThreadMessageItem[]; errors: Array<{ relay: string; error: string }> }> {
   const targets = sortHttpRelays(relays);
   const errors: Array<{ relay: string; error: string }> = [];
-  let freshestThread: ThreadRecord | null = null;
+  let mergedThread: ThreadRecord | null = null;
   const seen = new Map<string, ThreadMessageItem>();
 
   await Promise.all(
     targets.map(async (relay) => {
       try {
         const res = await getDeliveryThread(relay.url, auth, threadId, options);
-        if (!freshestThread || res.thread.updated_at > freshestThread.updated_at) {
-          freshestThread = res.thread;
-        }
+        mergedThread = mergedThread ? mergeThreadRecords(mergedThread, res.thread) : res.thread;
         for (const item of res.items) {
           if (!seen.has(item.message_id)) {
             seen.set(item.message_id, item);
@@ -679,11 +941,11 @@ export async function getDeliveryThreadFromRelays(
     }),
   );
 
-  if (!freshestThread) {
+  if (!mergedThread) {
     throw new Error(`All relays failed to fetch thread: ${errors.map((e) => e.error).join('; ')}`);
   }
   const items = [...seen.values()].sort((a, b) => a.created_at - b.created_at);
-  return { thread: freshestThread, items, errors };
+  return { thread: mergedThread, items, errors };
 }
 
 export async function listDeliveryThreadsFromRelays(
@@ -703,9 +965,7 @@ export async function listDeliveryThreadsFromRelays(
         okCount += 1;
         for (const t of items) {
           const prev = seen.get(t.thread_id);
-          if (!prev || t.updated_at > prev.updated_at) {
-            seen.set(t.thread_id, t);
-          }
+          seen.set(t.thread_id, prev ? mergeThreadRecords(prev, t) : t);
         }
       } catch (err) {
         errors.push({ relay: relay.url, error: err instanceof Error ? err.message : String(err) });
@@ -720,4 +980,181 @@ export async function listDeliveryThreadsFromRelays(
   return { items, errors };
 }
 
+export interface PairwiseIdentityRecord {
+  peerKey: string;
+  did: string;
+  bucket: string;
+  rootPrivateJwk: DeliverySigningPrivateJwk;
+  rootPublicJwk: DeliverySigningPublicJwk;
+  encPrivateJwk: DeliveryPrivateJwk;
+  manifest: EndpointManifest;
+  active: boolean;
+  createdAt: number;
+  lastPolledAt: number;
+}
+
+export interface PairwiseIdentityStore {
+  get(peerKey: string): PairwiseIdentityRecord | null;
+  getOrCreate(
+    peerKey: string,
+    relays: RelayEndpoint[],
+    nowMs?: number,
+  ): Promise<PairwiseIdentityRecord>;
+  setActive(peerKey: string, active: boolean): void;
+  list(options?: { activeOnly?: boolean }): PairwiseIdentityRecord[];
+}
+
+const DEFAULT_PAIRWISE_STORAGE_KEY = 'sorane.delivery.pairwiseIdentities.v1';
+
+export function createPairwiseIdentityStore(
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+  storageKey = DEFAULT_PAIRWISE_STORAGE_KEY,
+): PairwiseIdentityStore {
+  const targetStorage = storage === undefined
+    ? (typeof localStorage !== 'undefined' ? localStorage : null)
+    : storage;
+  const entries = new Map<string, PairwiseIdentityRecord>();
+
+  if (targetStorage) {
+    try {
+      const raw = targetStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as PairwiseIdentityRecord[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.peerKey === 'string' && typeof item.did === 'string' && item.manifest) {
+              entries.set(item.peerKey, item);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage entries
+    }
+  }
+
+  const persist = (): void => {
+    if (!targetStorage) return;
+    try {
+      targetStorage.setItem(storageKey, JSON.stringify(Array.from(entries.values())));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  return {
+    get(peerKey) {
+      return entries.get(peerKey) ?? null;
+    },
+    async getOrCreate(peerKey, relays, nowMs = Date.now()) {
+      const existing = entries.get(peerKey);
+      if (existing) return existing;
+      const signKp = await generateSigningKeyPair();
+      const encKp = await generateEncryptionKeyPair('#enc-1');
+      const did = didJwkFromPublicJwk(signKp.publicJwk);
+      const bucket = await keyHashFromDid(did);
+      const manifest = await createSignedManifest({
+        rootPrivateJwk: signKp.privateJwk,
+        rootPublicJwk: signKp.publicJwk,
+        encryptionKeys: [{ id: encKp.id, alg: encKp.alg, publicKeyJwk: encKp.publicJwk }],
+        relays,
+        seq: 1,
+        now: Math.floor(nowMs / 1000),
+      });
+      const rec: PairwiseIdentityRecord = {
+        peerKey,
+        did,
+        bucket,
+        rootPrivateJwk: signKp.privateJwk,
+        rootPublicJwk: signKp.publicJwk,
+        encPrivateJwk: encKp.privateJwk,
+        manifest,
+        active: true,
+        createdAt: nowMs,
+        lastPolledAt: 0,
+      };
+      entries.set(peerKey, rec);
+      persist();
+      return rec;
+    },
+    setActive(peerKey, active) {
+      const rec = entries.get(peerKey);
+      if (!rec) return;
+      rec.active = active;
+      persist();
+    },
+    list(options = {}) {
+      const all = Array.from(entries.values());
+      return options.activeOnly ? all.filter((r) => r.active) : all;
+    },
+  };
+}
+
+/**
+ * Polls active pairwise identities independently (never linking N buckets in a single HTTP request)
+ * with bounded concurrency to avoid O(N) connection spikes while preserving metadata unlinkability.
+ */
+export async function collectPairwiseInboxes(
+  store: PairwiseIdentityStore,
+  options: {
+    peerKeys?: string[];
+    activeOnly?: boolean;
+    concurrency?: number;
+    since?: number;
+    fetchImpl?: FetchLike;
+    dropAuth?: DropAuthOptions;
+    processedStore?: ProcessedEnvelopeStore;
+    nowMs?: () => number;
+  } = {},
+): Promise<Array<{
+  peerKey: string;
+  did: string;
+  items: CollectedInboxItem[];
+  errors: Array<{ url: string; error: string }>;
+  reackedCount: number;
+}>> {
+  const candidates = options.peerKeys
+    ? options.peerKeys
+        .map((k) => store.get(k))
+        .filter((r): r is PairwiseIdentityRecord => Boolean(r))
+    : store.list({ activeOnly: options.activeOnly ?? true });
+
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, 16));
+  const results: Array<{
+    peerKey: string;
+    did: string;
+    items: CollectedInboxItem[];
+    errors: Array<{ url: string; error: string }>;
+    reackedCount: number;
+  }> = [];
+
+  for (let i = 0; i < candidates.length; i += concurrency) {
+    const batch = candidates.slice(i, i + concurrency);
+    const batchResults = await Promise.all(
+      batch.map(async (rec) => {
+        const res = await collectInboxFromRelays(
+          rec.manifest.relays,
+          rec.rootPrivateJwk,
+          rec.rootPublicJwk,
+          {
+            since: options.since ?? rec.lastPolledAt,
+            fetchImpl: options.fetchImpl,
+            dropAuth: options.dropAuth,
+            processedStore: options.processedStore,
+            nowMs: options.nowMs,
+          },
+        );
+        rec.lastPolledAt = options.nowMs ? options.nowMs() : Date.now();
+        return {
+          peerKey: rec.peerKey,
+          did: rec.did,
+          ...res,
+        };
+      }),
+    );
+    results.push(...batchResults);
+  }
+
+  return results;
+}
 
