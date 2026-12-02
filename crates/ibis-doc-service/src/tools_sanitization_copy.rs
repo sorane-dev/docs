@@ -301,6 +301,27 @@ mod tests {
     }
 
     #[test]
+    fn editable_copy_checks_the_word_namespace_of_field_instructions() {
+        use ibis_ooxml::package::{Package, SaveOptions};
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("original.docx");
+        let output = directory.path().join("copy.docx");
+        let bytes = ibis_formats::markdown::import_markdown_to_docx_bytes(b"# Archive").unwrap();
+        let mut package = Package::open(bytes).unwrap();
+        package.set_bytes("word/document.xml", br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:fixture"><w:body><w:p><w:fldSimple other:instr="PAGE" w:instr="UNSUPPORTED"><w:r><w:t>Cached</w:t></w:r></w:fldSimple></w:p></w:body></w:document>"#.to_vec());
+        std::fs::write(&source, package.save(SaveOptions::default()).unwrap()).unwrap();
+        let mut service = Service::new(
+            &[directory.path().to_path_buf()],
+            false,
+            crate::Limits::default(),
+        );
+        let args = json!({ "path": source, "output_path": output, "level": 1 });
+        let error = service.call("doc_sanitize_copy", &args).unwrap_err();
+        assert!(error.message.contains("Unsupported Word field"), "{error}");
+        assert!(!output.exists());
+    }
+
+    #[test]
     fn unavailable_level_produces_no_file() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("original.txt");

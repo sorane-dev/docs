@@ -327,10 +327,16 @@ fn validate_part(package: &Package, name: &str, content_type: &str) -> Result<()
             ));
         }
         if matches!(namespace, Some(WORD_NS | WORD_STRICT_NS)) && local == "fldSimple" {
-            let instruction = doc.attr_local(node, "instr").unwrap_or("").trim();
-            if !["PAGE", "NUMPAGES", "SECTION", "SECTIONPAGES"]
-                .iter()
-                .any(|allowed| instruction.eq_ignore_ascii_case(allowed))
+            let mut instructions = doc.attributes(node).iter().filter_map(|attr| {
+                let (prefix, local) = attr.name.split_once(':')?;
+                (local == "instr" && doc.resolve_prefix(node, Some(prefix)) == namespace)
+                    .then_some(attr.value.trim())
+            });
+            let instruction = instructions.next().unwrap_or("");
+            if instructions.next().is_some()
+                || !["PAGE", "NUMPAGES", "SECTION", "SECTIONPAGES"]
+                    .iter()
+                    .any(|allowed| instruction.eq_ignore_ascii_case(allowed))
             {
                 return Err(format!("Unsupported Word field in {name}"));
             }
