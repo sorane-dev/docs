@@ -943,6 +943,10 @@ impl FormatEditor for Presentation {
         editor.page_content(workspace, page, point(margin, margin), point(margin, margin), false)
     }
 
+    fn shows_markdown_mode_bar(editor: &SlideEditor) -> bool {
+        editor.pptx_shows_markdown_bar()
+    }
+
     /// The slide list beside the slide, or the slide sorter grid view.
     fn render_body(editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>) -> AnyElement {
         // The slide list is not on screen (a narrow window, K0083): the focus it had goes back to the editor, or the keys (the menu bar's Alt+letter)

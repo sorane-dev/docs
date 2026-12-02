@@ -537,8 +537,18 @@ impl SlideEditor {
         if self.embedded_chrome.is_some() {
             let target_path = path.clone();
             let target_pos = position.clone();
+            let open_in_new_tab = !self.has_document;
             cx.defer(move |cx| {
-                if crate::window_editors::try_open_path_via_factory(&target_path, cx)
+                let opened = if open_in_new_tab {
+                    let path_for_tab = target_path.clone();
+                    crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                        editor.open_path(path_for_tab, None, window, cx);
+                    });
+                    true
+                } else {
+                    crate::window_editors::try_open_path_via_factory(&target_path, cx)
+                };
+                if opened
                     && let Some(pos) = target_pos
                     && let Some(handle) =
                         crate::open_guard::find_open_window(&target_path, None, cx)

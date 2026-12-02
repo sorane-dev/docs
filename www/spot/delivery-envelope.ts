@@ -39,18 +39,25 @@ import {
   canonicalPublicP256Jwk,
   canonicalPublicSlhDsaJwk,
   canonicalPublicXWingJwk,
+  canonicalPublicSigningJwk,
+  canonicalSuccessionPayloadBytes,
   didJwkFromPublicJwk,
+  extractCoseSign1Kid,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
   type DeliveryPublicJwk,
   type EndpointManifest,
   type FnDsaPublicJwk,
+  type KeySuccessionCert,
   type ManifestEncryptionKey,
+  type ManifestSigningKey,
   type P256PublicJwk,
   type RelayEndpoint,
   type SlhDsaPublicJwk,
+  type SubmissionPolicy,
   type XWingPublicJwk,
 } from './delivery-verify.js';
 import { ml_kem768_x25519 } from './vendor/xwing.mjs';
@@ -67,20 +74,24 @@ export {
   SIGNING_ALG_ES256,
   SIGNING_ALG_FN_DSA_512,
   SIGNING_ALG_SLH_DSA_SHA2_128F,
+  canonicalSuccessionPayloadBytes,
   didJwkFromPublicJwk,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
 };
 export type {
   DeliveryPublicJwk,
   EndpointManifest,
   FnDsaPublicJwk,
+  KeySuccessionCert,
   ManifestEncryptionKey,
   P256PublicJwk,
   RelayEndpoint,
   SlhDsaPublicJwk,
+  SubmissionPolicy,
   XWingPublicJwk,
 };
 
@@ -332,11 +343,41 @@ export async function signCoseSign1(
   return concatBytes(encodeHeader(6, COSE_SIGN1_TAG), body);
 }
 
+export async function createKeySuccessionCert(input: {
+  oldPrivateJwk: DeliverySigningPrivateJwk;
+  oldPublicJwk?: DeliverySigningPublicJwk;
+  newPrivateJwk: DeliverySigningPrivateJwk;
+  newPublicJwk?: DeliverySigningPublicJwk;
+  issuedAt?: number;
+}): Promise<KeySuccessionCert> {
+  const oldPub = input.oldPublicJwk ?? canonicalPublicJwk(input.oldPrivateJwk as unknown as Record<string, unknown>);
+  const newPub = input.newPublicJwk ?? canonicalPublicJwk(input.newPrivateJwk as unknown as Record<string, unknown>);
+  const oldDid = didJwkFromPublicJwk(oldPub);
+  const newDid = didJwkFromPublicJwk(newPub);
+  if (oldDid === newDid) {
+    throw new Error('Cannot create key succession cert for identical DIDs');
+  }
+  const issuedAt = input.issuedAt ?? Math.floor(Date.now() / 1000);
+  const payloadBytes = canonicalSuccessionPayloadBytes(oldDid, newDid, issuedAt);
+  const oldSig = await signCoseSign1(payloadBytes, input.oldPrivateJwk, { kid: `${oldDid}#root` });
+  const newSig = await signCoseSign1(payloadBytes, input.newPrivateJwk, { kid: `${newDid}#root` });
+  return {
+    old_did: oldDid,
+    new_did: newDid,
+    issued_at: issuedAt,
+    old_sig: base64UrlEncode(oldSig),
+    new_sig: base64UrlEncode(newSig),
+  };
+}
+
 export async function createSignedManifest(input: {
   rootPrivateJwk: DeliverySigningPrivateJwk;
   rootPublicJwk?: DeliverySigningPublicJwk;
   seq: number;
   encryptionKeys: ManifestEncryptionKey[];
+  signingKeys?: ManifestSigningKey[];
+  successor?: KeySuccessionCert;
+  submissionPolicy?: SubmissionPolicy;
   relays: RelayEndpoint[];
   now?: number;
   ttlSeconds?: number;
@@ -354,12 +395,28 @@ export async function createSignedManifest(input: {
     encryption_keys: input.encryptionKeys.map((k) => ({
       id: k.id,
       alg: k.alg,
+      ...(k.status !== undefined ? { status: k.status } : {}),
+      ...(k.decrypt_only_until !== undefined ? { decrypt_only_until: k.decrypt_only_until } : {}),
+      ...(k.holder_label !== undefined ? { holder_label: k.holder_label } : {}),
+      ...(k.role !== undefined ? { role: k.role } : {}),
       publicKeyJwk: k.alg === ENCRYPTION_ALG_XWING
         ? canonicalPublicXWingJwk(k.publicKeyJwk)
         : k.alg === ENCRYPTION_ALG_ECDH_P256
           ? canonicalPublicP256Jwk(k.publicKeyJwk)
           : k.publicKeyJwk,
     })),
+    ...(input.signingKeys !== undefined
+      ? {
+          signing_keys: input.signingKeys.map((sk) => ({
+            id: sk.id,
+            alg: sk.alg,
+            ...(sk.expires_at !== undefined ? { expires_at: sk.expires_at } : {}),
+            publicKeyJwk: canonicalPublicSigningJwk(sk.publicKeyJwk as Record<string, unknown>),
+          })),
+        }
+      : {}),
+    ...(input.successor !== undefined ? { successor: input.successor } : {}),
+    ...(input.submissionPolicy !== undefined ? { submission_policy: input.submissionPolicy } : {}),
     relays: [...input.relays].sort((a, b) => a.priority - b.priority),
   };
   const coseSig = await signCoseSign1(canonicalManifestPayloadBytes(body), input.rootPrivateJwk, {
@@ -566,6 +623,8 @@ const KEM_BY_COSE_ALG = new Map<number, KemProvider>(
 export async function sealDeliveryEnvelope(input: {
   senderPrivateJwk: DeliverySigningPrivateJwk;
   senderPublicJwk?: DeliverySigningPublicJwk;
+  senderDid?: string;
+  senderSigningKeyId?: string;
   recipientManifest: EndpointManifest;
   docId: string;
   contentType: string;
@@ -577,7 +636,7 @@ export async function sealDeliveryEnvelope(input: {
   await verifySignedManifest(input.recipientManifest, now);
 
   const senderPublic = input.senderPublicJwk ?? canonicalPublicJwk(input.senderPrivateJwk as unknown as Record<string, unknown>);
-  const senderDid = didJwkFromPublicJwk(senderPublic);
+  const senderDid = input.senderDid ?? didJwkFromPublicJwk(senderPublic);
   const recipientDid = input.recipientManifest.subject_did;
 
   const ctx: DeliveryEnvelopeContext = {
@@ -591,7 +650,7 @@ export async function sealDeliveryEnvelope(input: {
 
   const payloadBytes = new TextEncoder().encode(JSON.stringify(input.payload));
   const sign1Bytes = await signCoseSign1(payloadBytes, input.senderPrivateJwk, {
-    kid: `${senderDid}#root`,
+    kid: input.senderSigningKeyId ?? `${senderDid}#root`,
     externalAad,
     unprotected: new Map<number | string, number | string>([
       ['iat', now],
@@ -620,7 +679,13 @@ export async function sealDeliveryEnvelope(input: {
     ),
   );
 
-  const supportedEntries = input.recipientManifest.encryption_keys
+  const activeEncryptionKeys = input.recipientManifest.encryption_keys.filter(
+    (keyEntry) => (keyEntry as ManifestEncryptionKey & { status?: string }).status !== 'retiring',
+  );
+  if (activeEncryptionKeys.length === 0) {
+    throw new Error('Recipient manifest has no active encryption keys');
+  }
+  const supportedEntries = activeEncryptionKeys
     .map((keyEntry) => ({
       keyEntry,
       provider: KEM_BY_ALG_NAME.get(keyEntry.alg),
@@ -693,6 +758,8 @@ export async function openDeliveryEnvelope<T = unknown>(
     recipientPrivateJwk: DeliveryPrivateJwk | DeliveryPrivateJwk[];
     recipientDid: string;
     expectedSenderDid?: string;
+    senderManifest?: EndpointManifest;
+    now?: number;
     docSha256?: string;
   },
 ): Promise<OpenedDeliveryEnvelope<T>> {
@@ -823,7 +890,30 @@ export async function openDeliveryEnvelope<T = unknown>(
   );
   const sign1Bytes = await decompressPayload(decryptedCompressed);
 
-  const senderPublicJwk = publicJwkFromDidJwk(senderDid);
+  const nowSec = input.now ?? Math.floor(Date.now() / 1000);
+  const sign1Kid = extractCoseSign1Kid(sign1Bytes);
+  let senderPublicJwk: DeliveryPublicJwk | Record<string, unknown>;
+  if (!sign1Kid || sign1Kid === `${senderDid}#root`) {
+    senderPublicJwk = publicJwkFromDidJwk(senderDid);
+  } else {
+    if (!input.senderManifest) {
+      throw new Error(`Sender manifest required to verify operational subkey ${sign1Kid}`);
+    }
+    await verifySignedManifest(input.senderManifest, nowSec);
+    if (input.senderManifest.subject_did !== senderDid) {
+      throw new Error(`Sender manifest subject_did mismatch: expected ${senderDid}, got ${input.senderManifest.subject_did}`);
+    }
+    const subkey = (input.senderManifest.signing_keys ?? []).find(
+      (sk) => sk.id === sign1Kid || `${senderDid}${sk.id}` === sign1Kid,
+    );
+    if (!subkey) {
+      throw new Error(`Revoked or unknown sender signing subkey: ${sign1Kid}`);
+    }
+    if (subkey.expires_at !== undefined && subkey.expires_at <= nowSec) {
+      throw new Error(`Expired sender signing subkey: ${sign1Kid}`);
+    }
+    senderPublicJwk = subkey.publicKeyJwk;
+  }
   const verified = await verifyCoseSign1(sign1Bytes, senderPublicJwk, externalAad);
   const innerSenderDid = verified.unprotected.get('sender_did');
   const issuedAt = verified.unprotected.get('iat');
@@ -985,4 +1075,61 @@ export async function verifyEmbeddedSdJwtHolderBinding(
   return { claims, holderDid, issuerVerified };
 }
 
+export interface OrgOpenAuditEntry {
+  schema: 'sorane.delivery.audit.v1';
+  envelope_id: string;
+  doc_id: string;
+  recipient_did: string;
+  opened_by_did: string;
+  opened_by_kid: string;
+  opened_at: number;
+  proof: string;
+}
+
+export async function createOrgOpenAuditEntry(input: {
+  envelopeId: string;
+  docId: string;
+  recipientDid: string;
+  openedByPrivateJwk: DeliverySigningPrivateJwk;
+  openedByPublicJwk: DeliverySigningPublicJwk;
+  openedByKid: string;
+  openedAt?: number;
+}): Promise<OrgOpenAuditEntry> {
+  const openedByDid = didJwkFromPublicJwk(input.openedByPublicJwk);
+  const openedAt = input.openedAt ?? Math.floor(Date.now() / 1000);
+  const body = {
+    schema: 'sorane.delivery.audit.v1' as const,
+    envelope_id: input.envelopeId,
+    doc_id: input.docId,
+    recipient_did: input.recipientDid,
+    opened_by_did: openedByDid,
+    opened_by_kid: input.openedByKid,
+    opened_at: openedAt,
+  };
+  const sigBytes = await signCoseSign1(
+    new TextEncoder().encode(JSON.stringify(body)),
+    input.openedByPrivateJwk,
+    { kid: input.openedByKid },
+  );
+  return {
+    ...body,
+    proof: base64UrlEncode(sigBytes),
+  };
+}
+
+export async function verifyOrgOpenAuditEntry(entry: OrgOpenAuditEntry): Promise<boolean> {
+  if (entry.schema !== 'sorane.delivery.audit.v1') return false;
+  const pubJwk = publicJwkFromDidJwk(entry.opened_by_did);
+  const verified = await verifyCoseSign1(base64UrlDecode(entry.proof), pubJwk);
+  const decoded = JSON.parse(new TextDecoder().decode(verified.payload)) as Record<string, unknown>;
+  return (
+    decoded.schema === entry.schema
+    && decoded.envelope_id === entry.envelope_id
+    && decoded.doc_id === entry.doc_id
+    && decoded.recipient_did === entry.recipient_did
+    && decoded.opened_by_did === entry.opened_by_did
+    && decoded.opened_by_kid === entry.opened_by_kid
+    && decoded.opened_at === entry.opened_at
+  );
+}
 

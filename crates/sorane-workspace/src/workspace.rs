@@ -641,6 +641,8 @@ pub struct SoraneWorkspace {
     next_tab_id: usize,
     seq: u64,
     closed_tabs: Vec<ClosedTabRecord>,
+    #[cfg(not(target_family = "wasm"))]
+    pending_auto_name_tabs: std::collections::HashMap<TabId, (u64, bool)>,
 
     // Left dock (Activity Ribbon + collapsible/resizable Vault / Search / Tags / Git sidebar)
     pub(crate) left_sidebar_open: bool,
@@ -757,6 +759,8 @@ impl SoraneWorkspace {
             next_tab_id: 1,
             seq: 1,
             closed_tabs: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            pending_auto_name_tabs: std::collections::HashMap::new(),
             // Single-file startup keeps left sidebar collapsed (per approved design decision).
             left_sidebar_open: false,
             left_panel: LeftPanelKind::Vault,
@@ -855,6 +859,11 @@ impl SoraneWorkspace {
             toolbar_override,
             right_sidebar_override,
         );
+        if !editor.has_document {
+            policy.show_title_row = false;
+            policy.show_menu_bar = false;
+            policy.show_toolbar = false;
+        }
         if editor.has_git_workspace() {
             policy.show_left_pane = true;
         }
@@ -869,16 +878,23 @@ impl SoraneWorkspace {
         let path = e.file_path();
         let kind = e.format.kind();
         let is_law = e.is_law_document();
-        let title = e
-            .file_name
-            .as_ref()
-            .map(|s| s.to_string())
-            .or_else(|| {
-                path.as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "無題".to_owned());
+        let title = if !e.has_document {
+            if e.is_start_history_mode() {
+                "履歴".to_owned()
+            } else {
+                "AI チャット".to_owned()
+            }
+        } else {
+            e.file_name
+                .as_ref()
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    path.as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "無題".to_owned())
+        };
         (path, title, kind, is_law)
     }
 
@@ -897,7 +913,87 @@ impl SoraneWorkspace {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn maybe_auto_rename_pending_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_auto_name_tabs.is_empty() {
+            return;
+        }
+        let mut live_ids = std::collections::HashSet::new();
+        let mut candidates = Vec::new();
+        for pane in &self.panes {
+            for tab in &pane.tabs {
+                live_ids.insert(tab.id);
+                if let Some(&(last_rev, was_dirty)) = self.pending_auto_name_tabs.get(&tab.id)
+                    && let TabState::Resident(editor) = &tab.state
+                    && let Some(old_path) = tab.path.clone()
+                {
+                    let e = editor.read(cx);
+                    let rev = e.document.revision();
+                    let is_dirty = e.is_dirty();
+                    let just_saved = was_dirty && !is_dirty;
+                    if just_saved || rev != last_rev {
+                        candidates.push((tab.id, editor.clone(), old_path, rev, is_dirty, just_saved));
+                    }
+                }
+            }
+        }
+        self.pending_auto_name_tabs.retain(|id, _| live_ids.contains(id));
+
+        let mut renamed_any = false;
+        for (tab_id, editor, old_path, rev, is_dirty, just_saved) in candidates {
+            self.pending_auto_name_tabs.insert(tab_id, (rev, is_dirty));
+            let Ok(bytes) = editor.update(cx, |e, cx| e.host_bytes(window, cx)) else {
+                continue;
+            };
+            let Ok(md) = String::from_utf8(bytes) else {
+                continue;
+            };
+            if !(just_saved || crate::session::is_h1_confirmed_in_markdown(&md)) {
+                continue;
+            }
+            let Some(title) = crate::session::extract_first_h1_title(&md) else {
+                continue;
+            };
+            let Some(stem) = crate::session::sanitize_note_filename_stem(&title, 80) else {
+                continue;
+            };
+            let Some(parent) = old_path.parent() else {
+                continue;
+            };
+            if old_path.file_stem().and_then(|s| s.to_str()) == Some(stem.as_str()) {
+                self.pending_auto_name_tabs.remove(&tab_id);
+                continue;
+            }
+            let target_path = crate::session::next_numbered_markdown_path(parent, &stem);
+            if target_path == old_path || std::fs::rename(&old_path, &target_path).is_err() {
+                continue;
+            }
+            editor.update(cx, |e, _| e.retarget_renamed_path(target_path.clone()));
+            let new_title = target_path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| format!("{stem}.md"));
+            for pane in &mut self.panes {
+                for tab in &mut pane.tabs {
+                    if tab.id == tab_id {
+                        tab.path = Some(target_path.clone());
+                        tab.title = new_title.clone();
+                    }
+                }
+            }
+            self.pending_auto_name_tabs.remove(&tab_id);
+            renamed_any = true;
+        }
+        if renamed_any {
+            self.refresh_vault_folder(window, cx);
+            self.save_workspace_session();
+        }
+    }
+
     fn sync_tab_metadata_and_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        self.maybe_auto_rename_pending_tabs(window, cx);
+
         for pane in &mut self.panes {
             for tab in &mut pane.tabs {
                 if let TabState::Resident(editor) = &tab.state {
@@ -1827,11 +1923,12 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn new_markdown_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let stem = crate::session::current_note_timestamp_stem();
         #[cfg(target_family = "wasm")]
         {
             self.open_web_bytes_tab(
-                "Untitled.md".to_string(),
-                b"# Untitled\n\n".to_vec(),
+                format!("{stem}.md"),
+                b"# \n\n".to_vec(),
                 window,
                 cx,
             );
@@ -1839,10 +1936,22 @@ impl SoraneWorkspace {
         }
         #[cfg(not(target_family = "wasm"))]
         if let Some(vault) = self.vault.clone() {
-            let note_path = crate::session::next_numbered_markdown_path(vault.root(), "Untitled");
-            if std::fs::write(&note_path, "# Untitled\n\n").is_ok() {
+            let note_path = crate::session::next_numbered_markdown_path(vault.root(), &stem);
+            if std::fs::write(&note_path, "# \n\n").is_ok() {
                 self.refresh_vault_folder(window, cx);
-                self.open_path_in_active_pane(note_path, window, cx);
+                self.open_path_in_active_pane(note_path.clone(), window, cx);
+                if let Some(tab) = self
+                    .pane(self.active_pane)
+                    .and_then(|p| p.active())
+                    .filter(|t| t.path.as_ref() == Some(&note_path))
+                {
+                    let rev = tab
+                        .state
+                        .resident()
+                        .map(|ed| ed.read(cx).document.revision())
+                        .unwrap_or(0);
+                    self.pending_auto_name_tabs.insert(tab.id, (rev, false));
+                }
                 return;
             }
         }
@@ -5966,6 +6075,7 @@ impl SoraneWorkspace {
                 .into_any_element(),
         };
 
+        let hide_tabs = self.is_chat_launch_mode(cx);
         v_flex()
             .id(SharedString::from(format!("sorane-pane-{}", pane_id.0)))
             .flex_1()
@@ -5982,7 +6092,7 @@ impl SoraneWorkspace {
                     }
                 }),
             )
-            .child(tab_strip)
+            .when(!hide_tabs, |pane_el| pane_el.child(tab_strip))
             .child(div().flex_1().min_w_0().min_h_0().w_full().child(editor_view))
             .into_any_element()
     }
@@ -7202,6 +7312,7 @@ impl Render for SoraneWorkspace {
         self.sync_tab_metadata_and_chrome(window, cx);
         let theme = cx.theme().clone();
 
+        let chat_launch_mode = self.is_chat_launch_mode(cx);
         v_flex()
             .id("sorane-workspace-root")
             .key_context(WORKSPACE_CONTEXT)
@@ -7309,17 +7420,29 @@ impl Render for SoraneWorkspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_activity_ribbon(cx))
+                    .when(!chat_launch_mode, |row| row.child(self.render_activity_ribbon(cx)))
                     .children(self.render_left_sidebar(cx))
                     .child(self.render_panes_area(cx))
                     .children(self.render_right_sidebar(cx)),
             )
-        .child(self.render_status_bar(cx))
+            .when(!chat_launch_mode, |root| root.child(self.render_status_bar(cx)))
             .children(self.render_quick_switcher(cx))
     }
 }
 
 impl SoraneWorkspace {
+    fn is_chat_launch_mode(&self, cx: &App) -> bool {
+        self.panes.len() == 1
+            && self.panes[0].tabs.len() == 1
+            && !self.has_any_document(cx)
+            && !self.left_sidebar_open
+            && !self.right_sidebar_open
+            && self.vault.is_none()
+            && !self.panes[0].tabs[0]
+                .state
+                .resident()
+                .is_some_and(|e| e.read(cx).is_start_history_mode())
+    }
     #[cfg(not(target_family = "wasm"))]
     fn save_active_file_to_google_drive(
         &mut self,

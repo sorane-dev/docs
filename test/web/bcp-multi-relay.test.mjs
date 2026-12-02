@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
+import { createFileBlobStore, createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
 import { createFirestoreDeliveryThreadStore } from '../../deploy/firebase/firestore-delivery-store.js';
 import {
   createSignedManifest,
@@ -18,15 +18,23 @@ import {
   sealDeliveryEnvelope,
 } from '../../www/spot/delivery-envelope.js';
 import {
+  ackInboxEnvelopes,
   collectInboxFromRelays,
   createDeliveryThreadOnRelays,
+  createProcessedEnvelopeStore,
   deliverEnvelopeToRelays,
   downloadEncryptedBlobFromRelays,
   getDeliveryThreadFromRelays,
+  joinThreadStatus,
   listDeliveryThreadsFromRelays,
   postDeliveryThreadMessageOnRelays,
   uploadEncryptedBlobToRelays,
 } from '../../www/spot/delivery-client.js';
+import {
+  collectFromDropRelay,
+  deleteFromDropRelay,
+  submitToDropRelay,
+} from '../../www/spot/drop-transport.js';
 import {
   createMemoryBlobStore,
   createMemoryDeliveryRelayStore,
@@ -381,3 +389,294 @@ test('firebase Firestore DeliveryThreadStore creates, appends, invites, and quer
   assert.equal(carolThreads.length, 1);
   assert.equal(carolThreads[0].thread_id, 'th-fs-1');
 });
+
+test('ProcessedEnvelopeStore prevents zombie envelopes and triggers opportunistic re-ack on relay recovery', async () => {
+  const nowMs = Date.now();
+  const relayA = {
+    origin: 'https://relay-a.example.jp',
+    store: createMemoryDeliveryRelayStore(),
+    threadStore: createMemoryDeliveryThreadStore(),
+    blobStore: createMemoryBlobStore(),
+    down: false,
+    nowMs: () => nowMs,
+  };
+  const relayB = {
+    origin: 'https://relay-b.example.jp',
+    store: createMemoryDeliveryRelayStore(),
+    threadStore: createMemoryDeliveryThreadStore(),
+    blobStore: createMemoryBlobStore(),
+    down: false,
+    nowMs: () => nowMs,
+  };
+  const fetchImpl = createMultiRelayRouter(new Map([
+    [relayA.origin, relayA],
+    [relayB.origin, relayB],
+  ]));
+
+  const aliceSign = await generateSigningKeyPair();
+  const bobSign = await generateSigningKeyPair();
+  const bobEnc = await generateEncryptionKeyPair('#enc-1');
+  const relays = [
+    { priority: 1, url: `${relayA.origin}/api/delivery/v1`, provider: 'cloudflare' },
+    { priority: 2, url: `${relayB.origin}/api/delivery/v1`, provider: 'cloudflare' },
+  ];
+  const bobManifest = await createSignedManifest({
+    rootPrivateJwk: bobSign.privateJwk,
+    rootPublicJwk: bobSign.publicJwk,
+    encryptionKeys: [{ id: bobEnc.id, alg: bobEnc.alg, publicKeyJwk: bobEnc.publicJwk }],
+    relays,
+    seq: 1,
+    nowMs,
+  });
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: aliceSign.privateJwk,
+    senderPublicJwk: aliceSign.publicJwk,
+    recipientManifest: bobManifest,
+    docId: 'doc-zombie-1',
+    contentType: 'text/plain',
+    payload: { kind: 'jtd', filename: 'zombie.jtd', text: 'No Zombie' },
+    nowMs,
+  });
+
+  // 1) Fanout to both relays
+  await deliverEnvelopeToRelays(bobManifest, sealed, { mode: 'fanout', fetchImpl });
+
+  // 2) Relay B goes down while Bob collects & acks
+  relayB.down = true;
+  const processedStore = createProcessedEnvelopeStore(null);
+  const firstCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(firstCollect.items.length, 1);
+
+  await ackInboxEnvelopes(relays, bobSign.privateJwk, bobSign.publicJwk, [sealed.envelopeId], {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.deepEqual(processedStore.get(sealed.envelopeId)?.pendingRelays, [relays[1].url]);
+
+  // 3) Relay B recovers: zombie is suppressed AND opportunistically acked on Relay B
+  relayB.down = false;
+  const secondCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(secondCollect.items.length, 0);
+  assert.equal(secondCollect.reackedCount, 1);
+  assert.deepEqual(processedStore.get(sealed.envelopeId)?.pendingRelays, []);
+
+  // 4) Subsequent collect sees 0 items and 0 re-acks
+  const thirdCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(thirdCollect.items.length, 0);
+  assert.equal(thirdCollect.reackedCount, 0);
+});
+
+test('Ad-hoc github-drop enforces createOnly non-overwrite and supports deleteFromDropRelay GC', async () => {
+  const files = new Map();
+  let putCount = 0;
+  const fetchImpl = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    const method = init?.method ?? 'GET';
+    const match = url.pathname.match(/^\/repos\/org\/drop\/contents\/?(.*)$/);
+    if (!match) return new Response('not found', { status: 404 });
+    const path = decodeURIComponent(match[1]);
+
+    if (method === 'GET') {
+      if (path === 'inbox') {
+        const list = [...files.entries()].map(([p, entry]) => ({
+          type: 'file',
+          name: p.split('/').pop(),
+          path: p,
+          sha: entry.sha,
+        }));
+        return new Response(JSON.stringify(list), { status: 200 });
+      }
+      const entry = files.get(path);
+      if (!entry) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify({ content: entry.contentB64, sha: entry.sha }), { status: 200 });
+    }
+
+    if (method === 'PUT') {
+      putCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const sha = `sha-${putCount}`;
+      files.set(path, { contentB64: body.content, sha });
+      return new Response(JSON.stringify({ content: { sha } }), { status: 201 });
+    }
+
+    if (method === 'DELETE') {
+      files.delete(path);
+      return new Response(JSON.stringify({ commit: { sha: 'del-1' } }), { status: 200 });
+    }
+    return new Response('method not allowed', { status: 405 });
+  };
+
+  const relay = { priority: 3, url: 'github://org/drop/main/inbox', provider: 'github-drop' };
+  const bucket = 'a'.repeat(64);
+  const envelopeId = 'b'.repeat(64);
+  const sealed = { envelopeId, envelope: 'sdd1:test-envelope', bytes: new Uint8Array([1, 2]) };
+  const auth = { githubToken: 'ghp_test' };
+
+  await submitToDropRelay(relay, bucket, sealed, auth, fetchImpl);
+  assert.equal(putCount, 1);
+  // Second submit with same envelopeId must not overwrite (createOnly)
+  await submitToDropRelay(relay, bucket, sealed, auth, fetchImpl);
+  assert.equal(putCount, 1);
+
+  const collected = await collectFromDropRelay(relay, bucket, auth, fetchImpl);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].envelope_id, envelopeId);
+
+  const deleted = await deleteFromDropRelay(relay, bucket, envelopeId, auth, fetchImpl);
+  assert.equal(deleted, true);
+  assert.equal((await collectFromDropRelay(relay, bucket, auth, fetchImpl)).length, 0);
+});
+
+test('createFileBlobStore ackRecipient retains CC blob until all recipients ack', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sorane-fs-blob-'));
+  try {
+    const store = createFileBlobStore(dir);
+    const blobId = 'd'.repeat(64);
+    const owner = '1'.repeat(64);
+    const r1 = '2'.repeat(64);
+    const r2 = '3'.repeat(64);
+    const bytes = new Uint8Array([10, 20, 30, 40]);
+
+    const putRes = await store.put(blobId, bytes, owner, {
+      maxOwnerBytes: 1024,
+      recipients: [r1, r2],
+    });
+    assert.equal(putRes, 'stored');
+
+    assert.equal(await store.ackRecipient(blobId, '9'.repeat(64)), 'forbidden');
+    assert.equal(await store.ackRecipient(blobId, r1), 'retained');
+    assert.deepEqual(await store.get(blobId), bytes);
+
+    assert.equal(await store.ackRecipient(blobId, r2), 'deleted');
+    assert.equal(await store.get(blobId), null);
+    assert.equal(await store.ackRecipient(blobId, r2), 'not_found');
+
+    const blobId2 = 'e'.repeat(64);
+    await store.put(blobId2, bytes, owner, { maxOwnerBytes: 1024, recipients: [r1, r2] });
+    assert.equal(await store.ackRecipient(blobId2, owner), 'deleted');
+    assert.equal(await store.get(blobId2), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('delivery thread status lattice: accepted is terminal/absorbing across messages and skewed relays', async () => {
+  assert.equal(joinThreadStatus('accepted', 'needs_clarification'), 'accepted');
+  assert.equal(joinThreadStatus('needs_clarification', 'accepted'), 'accepted');
+  assert.equal(joinThreadStatus('submitted', 'escalated'), 'escalated');
+
+  const aliceSign = await generateSigningKeyPair();
+  const aliceDid = didJwkFromPublicJwk(aliceSign.publicJwk);
+  const aliceKeyHash = await keyHashFromDid(aliceDid);
+  const bobSign = await generateSigningKeyPair();
+  const bobDid = didJwkFromPublicJwk(bobSign.publicJwk);
+  const bobKeyHash = await keyHashFromDid(bobDid);
+
+  const relaysMap = new Map([
+    [
+      'https://relay-a.example',
+      {
+        store: createMemoryDeliveryRelayStore(),
+        blobStore: createMemoryBlobStore(),
+        threadStore: createMemoryDeliveryThreadStore(),
+        down: false,
+        nowMs: () => 1_700_000_000_000,
+      },
+    ],
+    [
+      'https://relay-b.example',
+      {
+        store: createMemoryDeliveryRelayStore(),
+        blobStore: createMemoryBlobStore(),
+        threadStore: createMemoryDeliveryThreadStore(),
+        down: false,
+        nowMs: () => 1_700_000_000_000,
+      },
+    ],
+  ]);
+  const fetchImpl = createMultiRelayRouter(relaysMap);
+  const relays = [
+    { priority: 1, url: 'https://relay-a.example/api/delivery/v1', provider: 'cloudflare' },
+    { priority: 2, url: 'https://relay-b.example/api/delivery/v1', provider: 'cloudflare' },
+  ];
+  const aliceAuth = { rootPrivateJwk: aliceSign.privateJwk, rootPublicJwk: aliceSign.publicJwk };
+  const bobAuth = { rootPrivateJwk: bobSign.privateJwk, rootPublicJwk: bobSign.publicJwk };
+
+  await createDeliveryThreadOnRelays(
+    relays,
+    aliceAuth,
+    {
+      threadId: 'th-lattice-1',
+      procedure: 'transcript',
+      participants: [aliceKeyHash, bobKeyHash],
+      messageId: 'msg-l-1',
+      envelope: 'enc-1',
+    },
+    { mode: 'fanout', fetchImpl },
+  );
+
+  // Relay A receives 'acceptance' -> accepted (at t=1_700_000_000_000)
+  await postDeliveryThreadMessageOnRelays(
+    [relays[0]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-2',
+      kind: 'acceptance',
+      envelope: 'enc-2',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  // Posting clarification_request after accepted on Relay A must NOT regress from accepted
+  await postDeliveryThreadMessageOnRelays(
+    [relays[0]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-3',
+      kind: 'clarification_request',
+      envelope: 'enc-3',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  const relayAThread = await getDeliveryThreadFromRelays([relays[0]], aliceAuth, 'th-lattice-1', { fetchImpl });
+  assert.equal(relayAThread.thread.status, 'accepted');
+
+  // Relay B receives only 'clarification_request' at a NEWER timestamp -> needs_clarification
+  relaysMap.get('https://relay-b.example').nowMs = () => 1_700_000_050_000;
+  await postDeliveryThreadMessageOnRelays(
+    [relays[1]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-4',
+      kind: 'clarification_request',
+      envelope: 'enc-4',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  // Aggregating across both relays must join statuses -> 'accepted' wins over newer 'needs_clarification'
+  const merged = await getDeliveryThreadFromRelays(relays, aliceAuth, 'th-lattice-1', { fetchImpl });
+  assert.equal(merged.thread.status, 'accepted');
+  const listed = await listDeliveryThreadsFromRelays(relays, aliceAuth, { fetchImpl });
+  assert.equal(listed.items.find((t) => t.thread_id === 'th-lattice-1')?.status, 'accepted');
+});
+
+

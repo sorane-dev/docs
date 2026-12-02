@@ -364,6 +364,164 @@ pub(crate) fn format_unix_days_iso(days: i64) -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
+/// Format a Unix timestamp (`secs`) as `YYYY-MM-DD-HHmm` in UTC.
+pub(crate) fn format_unix_timestamp_stem(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    format!("{}-{hour:02}{minute:02}", format_unix_days_iso(days))
+}
+
+/// Timestamp stem (`YYYY-MM-DD-HHmm`) for newly created draft notes.
+pub fn current_note_timestamp_stem() -> String {
+    #[cfg(target_family = "wasm")]
+    {
+        let (year, month, day, hour, minute) = ibis_office_shell::web::local_timestamp_ymd_hm();
+        format!("{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}")
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        format_unix_timestamp_stem(secs)
+    }
+}
+
+fn strip_frontmatter_and_bom(markdown: &str) -> &str {
+    let s = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
+    if !s.starts_with("---\n") && !s.starts_with("---\r\n") {
+        return s;
+    }
+    let mut offset = if s.starts_with("---\r\n") { 5 } else { 4 };
+    for line in s[offset..].split_inclusive('\n') {
+        offset += line.len();
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            return &s[offset..];
+        }
+    }
+    s
+}
+
+fn parse_atx_h1_line(line: &str) -> Option<&str> {
+    let trimmed_end = line.trim_end_matches(&['\r', '\n'][..]);
+    let rest = trimmed_end
+        .strip_prefix("# ")
+        .or_else(|| trimmed_end.strip_prefix("#\t"))?;
+    let without_closing = rest.trim_end();
+    let trimmed_hashes = without_closing.trim_end_matches('#');
+    let without_hashes = if trimmed_hashes.len() < without_closing.len()
+        && trimmed_hashes.ends_with([' ', '\t'])
+    {
+        trimmed_hashes.trim()
+    } else {
+        without_closing.trim()
+    };
+    if without_hashes.is_empty()
+        || without_hashes == "Untitled"
+        || without_hashes == "無題"
+    {
+        None
+    } else {
+        Some(without_hashes)
+    }
+}
+
+/// Extract the first ATX H1 heading (`# Title`) from Markdown, skipping optional BOM & YAML frontmatter.
+pub fn extract_first_h1_title(markdown: &str) -> Option<String> {
+    let body = strip_frontmatter_and_bom(markdown);
+    for line in body.lines() {
+        if let Some(title) = parse_atx_h1_line(line) {
+            return Some(title.to_owned());
+        }
+    }
+    None
+}
+
+/// Return `true` when the document has a non-empty first H1 heading AND at least one non-empty line
+/// after that H1 line (indicating the user has moved past the heading line).
+pub fn is_h1_confirmed_in_markdown(markdown: &str) -> bool {
+    let body = strip_frontmatter_and_bom(markdown);
+    let mut found_h1 = false;
+    for line in body.lines() {
+        if !found_h1 {
+            if parse_atx_h1_line(line).is_some() {
+                found_h1 = true;
+            }
+        } else if !line.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Sanitize a heading into a cross-platform safe filename stem.
+pub fn sanitize_note_filename_stem(raw: &str, max_chars: usize) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_control() {
+            ' '
+        } else if matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+            '-'
+        } else {
+            ch
+        };
+        if mapped.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+    }
+    let trimmed = out.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut truncated: String = trimmed.chars().take(max_chars).collect();
+    truncated = truncated
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.' || c == '-')
+        .to_owned();
+    if truncated.is_empty() {
+        return None;
+    }
+    let lower = truncated.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    ) {
+        truncated.push('_');
+    }
+    Some(truncated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,5 +648,42 @@ mod tests {
         let second = next_numbered_markdown_path(&dir, "Slides");
         assert_eq!(second, dir.join("Slides 2.md"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_unix_timestamp_stem_formats_utc_minutes() {
+        assert_eq!(format_unix_timestamp_stem(0), "1970-01-01-0000");
+        // 2025-01-01 09:05:00 UTC -> days=20089, 9*3600 + 5*60 = 32700
+        assert_eq!(
+            format_unix_timestamp_stem(20_089 * 86_400 + 32_700),
+            "2025-01-01-0905"
+        );
+    }
+
+    #[test]
+    fn extract_first_h1_title_and_confirmed_state() {
+        assert_eq!(extract_first_h1_title("# \n\n"), None);
+        assert_eq!(extract_first_h1_title("# Untitled\n\n"), None);
+        assert_eq!(
+            extract_first_h1_title("---\nmarp: true\n---\n\n# 設計メモ\n"),
+            Some("設計メモ".to_string())
+        );
+        assert!(!is_h1_confirmed_in_markdown("# 設計メモ\n\n"));
+        assert!(is_h1_confirmed_in_markdown("# 設計メモ\n\n本文開始"));
+    }
+
+    #[test]
+    fn sanitize_note_filename_stem_strips_unsafe_chars() {
+        assert_eq!(
+            sanitize_note_filename_stem("API / v2: 設計? <draft>", 80),
+            Some("API - v2- 設計- -draft".to_string())
+        );
+        assert_eq!(sanitize_note_filename_stem("...   ", 80), None);
+        assert_eq!(sanitize_note_filename_stem("CON", 80), Some("CON_".to_string()));
+        let long = "あ".repeat(100);
+        assert_eq!(
+            sanitize_note_filename_stem(&long, 80).unwrap().chars().count(),
+            80
+        );
     }
 }

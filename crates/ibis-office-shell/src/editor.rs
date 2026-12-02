@@ -2258,58 +2258,102 @@ impl SlideEditor {
         }
     }
 
-    fn render_structured_mode_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
-        use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+    pub fn render_structured_mode_segmented(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::ActiveTheme as _;
         let source = self.structured_source.as_ref()?;
         if source.available_modes.len() <= 1 {
             return None;
         }
         let theme = cx.theme();
         let active = source.active_mode;
-        let hint = if active == crate::structured_code_view::StructuredViewMode::Table {
-            Some("このまま編集し、Excel・CSV・JSON・XML として保存できます")
-        } else if source.available_modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
-            Some("「表として編集」を選ぶと Excel のように編集・保存できます")
-        } else {
-            None
-        };
         Some(
-            h_flex()
-                .w_full()
-                .px_3()
-                .py_1()
-                .gap_2()
+            div()
+                .flex()
+                .flex_row()
                 .items_center()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(theme.secondary)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("見方を選ぶ:"),
-                )
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(6.))
+                .bg(theme.muted)
                 .children(source.available_modes.iter().copied().map(|mode| {
                     let is_active = mode == active;
-                    Button::new(("editor-structured-mode", mode as usize))
-                        .xsmall()
-                        .when(is_active, |b| b.primary())
-                        .when(!is_active, |b| b.outline())
-                        .label(mode.label())
+                    div()
+                        .id(("editor-structured-mode", mode as usize))
+                        .px(px(9.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .when(is_active, |d| {
+                            d.bg(theme.background)
+                                .border_1()
+                                .border_color(theme.border)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                        })
+                        .when(!is_active, |d| {
+                            d.text_color(theme.muted_foreground)
+                                .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                        })
+                        .child(mode.label())
                         .on_click(cx.listener(move |editor, _, window, cx| {
                             editor.switch_structured_mode(mode, window, cx);
                         }))
                 }))
-                .when_some(hint, |bar, hint| {
-                    bar.child(
+                .into_any_element(),
+        )
+    }
+
+    fn render_structured_mode_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        use gpui_kit::component::ActiveTheme as _;
+        if self.has_document
+            && self.structured_code_view.is_none()
+            && !self.structured_preview
+            && crate::format::driver(self.format.kind()).shows_markdown_mode_bar(self)
+        {
+            return None;
+        }
+        let source = self.structured_source.as_ref()?;
+        let segmented = self.render_structured_mode_segmented(cx)?;
+        let theme = cx.theme();
+        let ext_badge = source.extension.to_ascii_uppercase();
+        let title = source.name.clone();
+        Some(
+            div()
+                .id("editor-structured-mode-bar")
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .px(px(12.))
+                .py(px(4.))
+                .bg(theme.title_bar)
+                .border_b_1()
+                .border_color(theme.border)
+                .child(segmented)
+                .when(!ext_badge.is_empty(), |row| {
+                    row.child(
                         div()
-                            .ml_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(hint),
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(ext_badge),
                     )
                 })
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .truncate()
+                        .child(title),
+                )
                 .into_any_element(),
         )
     }

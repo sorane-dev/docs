@@ -422,6 +422,26 @@ export function createFileBlobStore(rootDir, maxTotalBytes = Number(process.env.
       if (meta.owner === callerBucket) return true;
       return Array.isArray(meta.recipients) && meta.recipients.includes(callerBucket);
     },
+    async ackRecipient(blobId, callerBucket) {
+      const meta = await readOwner(blobId);
+      if (!meta) return 'not_found';
+      if (meta.owner === callerBucket) {
+        await unlink(safePath(blobId)).catch(() => {});
+        await unlink(ownerPath(blobId)).catch(() => {});
+        return 'deleted';
+      }
+      if (!Array.isArray(meta.recipients) || !meta.recipients.includes(callerBucket)) {
+        return 'forbidden';
+      }
+      const remaining = meta.recipients.filter((r) => r !== callerBucket);
+      if (remaining.length === 0) {
+        await unlink(safePath(blobId)).catch(() => {});
+        await unlink(ownerPath(blobId)).catch(() => {});
+        return 'deleted';
+      }
+      await writeFile(ownerPath(blobId), JSON.stringify({ ...meta, recipients: remaining }));
+      return 'retained';
+    },
     async delete(blobId) {
       try {
         await unlink(safePath(blobId));

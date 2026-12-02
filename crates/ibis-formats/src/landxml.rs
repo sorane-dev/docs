@@ -332,7 +332,7 @@ mod tests {
           <Alignments name="road"><Alignment name="design" staStart="100" length="18">
             <CoordGeom>
               <Line length="3"><Start name="BP">10 20</Start><End name="A">13 20 1</End></Line>
-              <Curve length="10"><Start>13 20</Start><End>23 20</End></Curve>
+              <Spiral length="10"><Start>13 20</Start><End>23 20</End></Spiral>
               <Line><Start name="B">23 20</Start><End name="EP">26 24 -2</End></Line>
             </CoordGeom>
             <StaEquation staInternal="105" staBack="105" staAhead="85"/>
@@ -355,7 +355,7 @@ mod tests {
         assert!(summary.markdown.contains("主測点間隔：20"));
         assert!(summary.markdown.contains("副測点間隔（記載値）：5"));
         assert!(summary.markdown.contains("| 105 | 105 | 85 |"));
-        assert!(summary.markdown.contains("Curve（1 件）"));
+        assert!(summary.markdown.contains("Spiral（1 件）"));
         assert!(
             summary
                 .markdown
@@ -393,6 +393,71 @@ mod tests {
         assert!(summary.contains("| — (10, 20, —) | — (10, 24, —) | 20 | 24 |"));
         assert!(summary.contains("| — (14, 25, —) | — (19, 25, —) | — | — |"));
         assert!(summary.contains("端点間の平面距離で距離標を計算"));
+        assert_eq!(svg.unwrap().matches("<polyline ").count(), 2);
+    }
+
+    #[test]
+    fn landxml_draws_the_directed_major_arc_and_keeps_its_declared_length() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="road" staStart="100" length="47.1238898">
+            <CoordGeom><Curve rot="cw" radius="10" length="47.1238898">
+              <Start name="BP">0 10 4</Start><Center>0 0</Center><End name="EP">10 0 5</End>
+            </Curve></CoordGeom>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        assert!(crate::save::open(xml.to_vec()).is_ok());
+        let summary = crate::extract::extract_to_markdown(Some("xml"), xml)
+            .unwrap()
+            .markdown;
+        assert!(summary.contains("| BP (0, 10, 4) | EP (10, 0, 5) | 100 | 147.1238898 |"));
+        assert!(summary.contains("円曲線 (時計回り、中心 X 0 / Y 0、半径 10、弧長 47.1238898)"));
+        let svg = crate::extract::export_svg(Some("xml"), xml)
+            .unwrap()
+            .unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let polyline = document
+            .descendants()
+            .find(|node| node.has_tag_name("polyline"))
+            .unwrap();
+        let points: Vec<(f64, f64)> = polyline
+            .attribute("points")
+            .unwrap()
+            .split_whitespace()
+            .map(|point| {
+                let (x, y) = point.split_once(',').unwrap();
+                (x.parse().unwrap(), y.parse().unwrap())
+            })
+            .collect();
+        assert_eq!(points[0], (10.0, 0.0));
+        assert_eq!(*points.last().unwrap(), (0.0, -10.0));
+        assert!(points[1].1 > 0.0);
+        assert!(points.iter().any(|&(x, _)| x < -9.9));
+        assert!(points.windows(2).all(|pair| {
+            let mid_x = (pair[0].0 + pair[1].0) / 2.0;
+            let mid_y = (pair[0].1 + pair[1].1) / 2.0;
+            (10.0 - mid_x.hypot(mid_y)).abs() < 0.005001
+        }));
+    }
+
+    #[test]
+    fn landxml_derives_missing_curve_dimensions_and_reports_invalid_arcs() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="road" staStart="0" length="14">
+            <CoordGeom>
+              <Curve rot="ccw"><Start>0 2</Start><Center>0 0</Center><End>2 0</End></Curve>
+              <Curve rot="ccw" radius="1"><Start>2 0</Start><Center>0 0</Center><End>0 -2</End></Curve>
+              <Curve rot="cw" radius="2" length="3.14159"><Start>2 0</Start><Center>0 0</Center><End>0 -2</End></Curve>
+              <Line length="3"><Start>0 -2</Start><End>0 -5</End></Line>
+            </CoordGeom>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        let (summary, svg) = preview(xml).unwrap();
+        assert!(
+            summary.contains("円曲線 (反時計回り、中心 X 0 / Y 0、半径 2、弧長 3.141592653589793)")
+        );
+        assert!(summary.contains("半径と中心・端点の座標が一致しません（1 件）"));
+        assert!(summary.contains("弧長と端点・半径・回転方向が一致しません（1 件）"));
+        assert!(summary.contains("| — (0, -2, —) | — (0, -5, —) | — | — | 直線 |"));
         assert_eq!(svg.unwrap().matches("<polyline ").count(), 2);
     }
 

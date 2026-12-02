@@ -24,9 +24,9 @@ pub enum StructuredViewMode {
 impl StructuredViewMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Code => "元のデータ構造",
-            Self::Table => "表として編集",
-            Self::Document => "読み物として表示",
+            Self::Code => "コード",
+            Self::Table => "テーブル",
+            Self::Document => "ドキュメント",
         }
     }
 }
@@ -466,7 +466,7 @@ impl Render for StructuredCodeView {
         let header = h_flex()
             .w_full()
             .px_3()
-            .py_2()
+            .py_1()
             .gap_2()
             .items_center()
             .justify_between()
@@ -518,25 +518,6 @@ impl Render for StructuredCodeView {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .when(self.available_modes.len() > 1, |bar| {
-                        bar.child(h_flex().gap_1().children(
-                            self.available_modes.iter().copied().map(|mode| {
-                                let is_active = mode == StructuredViewMode::Code;
-                                Button::new(("mode-switch", mode as usize))
-                                    .xsmall()
-                                    .when(is_active, |b| b.primary())
-                                    .when(!is_active, |b| b.outline())
-                                    .label(mode.label())
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        if mode != StructuredViewMode::Code
-                                            && let Some(cb) = &view.on_switch_mode
-                                        {
-                                            cb(mode, window, cx);
-                                        }
-                                    }))
-                            }),
-                        ))
-                    })
                     .child(div().w(px(220.)).child(Input::new(&self.search).small()))
                     .when(!self.query.is_empty(), |bar| {
                         bar.child(

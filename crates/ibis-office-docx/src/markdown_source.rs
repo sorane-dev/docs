@@ -2030,6 +2030,14 @@ impl SlideEditor {
             .clone()
             .unwrap_or_else(|| crate::shell::i18n::text("docx.view.markdown-source"));
 
+        let sync_active = mode == MarkdownViewMode::Split;
+        let copilot_readonly = self.is_read_only()
+            || self.is_jtd_read_only()
+            || self.is_viewing_mode()
+            || self.is_protection_read_only()
+            || mode == MarkdownViewMode::Visual;
+        let copilot_editor = ms.map(|ms| ms.editor.clone());
+
         div()
             .id("markdown-mode-bar")
             .flex()
@@ -2049,6 +2057,7 @@ impl SlideEditor {
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
+                    .children(self.render_structured_mode_segmented(cx))
                     .when(is_law, |row| {
                         row.child(
                             div()
@@ -2149,42 +2158,54 @@ impl SlideEditor {
                                 )),
                         )
                     })
-                    .when(mode == MarkdownViewMode::Split, |row| {
+                    .child(self.render_inline_completion_toggle(
+                        "docx-markdown",
+                        copilot_editor,
+                        copilot_readonly,
+                        cx,
+                    ))
+                    .when(!self.compact_viewport, |row| {
                         row.child(
                             div()
                                 .id("markdown-sync-scroll-toggle")
                                 .px(px(6.))
                                 .py(px(3.))
                                 .rounded(px(4.))
-                                .cursor_pointer()
                                 .text_size(px(11.5))
-                                .when(sync_scroll_enabled, |d| {
-                                    d.bg(theme.accent)
-                                        .text_color(theme.accent_foreground)
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                .when(sync_active, |d| {
+                                    d.cursor_pointer()
+                                        .when(sync_scroll_enabled, |d| {
+                                            d.bg(theme.accent)
+                                                .text_color(theme.accent_foreground)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .when(!sync_scroll_enabled, |d| {
+                                            d.text_color(theme.muted_foreground).hover(|h| {
+                                                h.bg(theme.secondary).text_color(theme.foreground)
+                                            })
+                                        })
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "スクロール・カーソル連動 (SourceMap / 条文)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ms) = this
+                                                .doc_state_mut()
+                                                .and_then(|s| s.markdown_source.as_mut())
+                                            {
+                                                ms.sync_scroll_enabled = !ms.sync_scroll_enabled;
+                                                ms.last_synced_source_line = None;
+                                                ms.last_synced_visual_para = None;
+                                            }
+                                            cx.notify();
+                                        }))
                                 })
-                                .when(!sync_scroll_enabled, |d| {
-                                    d.text_color(theme.muted_foreground)
-                                        .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                .when(!sync_active, |d| {
+                                    d.text_color(theme.muted_foreground.opacity(0.35))
                                 })
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "スクロール・カーソル連動 (SourceMap / 条文)",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .child("⇅")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(ms) = this
-                                        .doc_state_mut()
-                                        .and_then(|s| s.markdown_source.as_mut())
-                                    {
-                                        ms.sync_scroll_enabled = !ms.sync_scroll_enabled;
-                                        ms.last_synced_source_line = None;
-                                        ms.last_synced_visual_para = None;
-                                    }
-                                    cx.notify();
-                                })),
+                                .child("⇅"),
                         )
                     })
                     .child(
@@ -2267,13 +2288,7 @@ impl SlideEditor {
             );
         }
 
-        pane.child(self.render_inline_completion_bar(
-            "docx-markdown",
-            editor_entity.clone(),
-            readonly,
-            cx,
-        ))
-        .child(
+        pane.child(
             div().flex_1().min_w_0().min_h_0().child(
                 Editor::new(&editor_entity)
                     .h(relative(1.0))

@@ -1433,6 +1433,15 @@ impl FormatEditor for Document {
         }
     }
 
+    fn shows_markdown_mode_bar(editor: &SlideEditor) -> bool {
+        if editor.is_markdown_source_only() {
+            return true;
+        }
+        let is_focus = editor.is_focus_mode() || editor.is_immersive_reader_enabled();
+        let is_markdown_split = editor.is_markdown_split_mode() && !editor.compact_viewport;
+        !is_focus && (is_markdown_split || editor.is_markdown_file() || editor.is_law_path())
+    }
+
     /// Word's print layout: the ruler over the pages, and no page list.
     fn render_body(editor: &mut SlideEditor, _: &mut Window, cx: &mut Context<SlideEditor>) -> AnyElement {
         let is_immersive = editor.is_immersive_reader_enabled();
