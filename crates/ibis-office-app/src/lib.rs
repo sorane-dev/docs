@@ -2130,8 +2130,8 @@ mod web {
     /// Check decrypted bytes locally, before a delivery client opens or acknowledges them.
     #[wasm_bindgen]
     pub fn inspect_delivery_document(bytes: &[u8], name: &str, mime: &str) -> Result<String, JsValue> {
-        let result = ibis_formats::delivery_preflight::inspect(bytes, name, mime);
-        serde_json::to_string(&result).map_err(|error| JsValue::from_str(&error.to_string()))
+        ibis_formats::delivery_preflight::inspect_json(bytes, name, mime)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     /// Start the editor in the page. Icons are fetched from

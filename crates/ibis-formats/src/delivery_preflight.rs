@@ -227,9 +227,8 @@ fn read_ooxml(
         if format == Vsdx {
             uri == "http://schemas.microsoft.com/office/visio/2012/main"
         } else {
-            uri.ends_with(&format!("/{ns}/main"))
-                && (uri.starts_with("http://schemas.openxmlformats.org/")
-                    || uri.starts_with("http://purl.oclc.org/ooxml/"))
+            uri == format!("http://schemas.openxmlformats.org/{ns}/2006/main")
+                || uri == format!("http://purl.oclc.org/ooxml/{ns}/main")
         }
     });
     if tag.name() != root || !namespace_ok {
@@ -603,6 +602,15 @@ pub fn inspect(data: &[u8], filename: &str, declared_mime: &str) -> DeliveryDocu
     })();
     result.rejection = outcome.err();
     result
+}
+
+/// Serialize checks for clients that use the WebAssembly interface.
+pub fn inspect_json(
+    data: &[u8],
+    filename: &str,
+    declared_mime: &str,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&inspect(data, filename, declared_mime))
 }
 
 #[cfg(test)]
