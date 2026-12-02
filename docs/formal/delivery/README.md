@@ -11,6 +11,8 @@
 | [Directory.lean](DeliverySpec/Directory.lean) | ディレクトリーサービス不変条件・存在オラクル非干渉 | `putManifest_seq_monotonic`, `reserved_prefix_rejects_self_asserted`, `vc_attested_cannot_takeover_other_did`, `deleteAlias_only_owner`, `blind_resolve_no_existence_oracle` |
 | [Bcp.lean](DeliverySpec/Bcp.lean) | BCP マルチリレー配信・DTN 回収・スレッド状態マージ・Blob 容量/所有権 | `bcp_deliverable_if_one_relay_up`, `collectInbox_complete_under_outage`, `submission_after_clarification_is_resubmitted`, `mergeThreadSummary_idempotent`, `mergeThreadSummary_assoc`, `mergeThreadSummary_preserves_max_timestamp`, `addParticipant_preserves_cap`, `putBlob_exclusive_ownership`, `putBlob_preserves_quota`, `canDeleteBlob_authorized` |
 | [Trace.lean](DeliverySpec/Trace.lean) | TOFU Vault 状態遷移・End-to-End 配送トレース精査・Tombstone/Drop/サブ鍵失効 | `tofu_did_immutable`, `tofu_seq_no_rollback`, `tofu_no_equivocation`, `e2e_survivable_delivery`, `e2e_confidentiality_recipient_isolation`, `e2e_ack_removes_from_up_relays`, `zombie_tombstone_at_most_once`, `drop_createOnly_preserves_existing`, `subkey_revocation_preserves_bucket` |
+| [Concurrency.lean](DeliverySpec/Concurrency.lean) | 並行インターリーブ（TOCTOU）検証 | `concurrent_blob_quota_invariant`, `concurrent_thread_cap_invariant`, `concurrent_tofu_did_invariant` |
+| [Adversary.lean](DeliverySpec/Adversary.lean) | Dolev-Yao 能動的攻撃者モデル（なりすまし・取り違え防止） | `dolev_yao_no_impersonation`, `dolev_yao_no_misdelivery` |
 
 ## 検証コマンド
 

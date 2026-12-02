@@ -15,19 +15,27 @@ import {
   SIGNING_ALG_ES256,
   SIGNING_ALG_FN_DSA_512,
   SIGNING_ALG_SLH_DSA_SHA2_128F,
+  createOrgOpenAuditEntry,
   createSignedManifest,
   didJwkFromPublicJwk,
   encryptBlobBytes,
   generateEncryptionKeyPair,
   generateSigningKeyPair,
   keyHashFromDid,
+  openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  verifyOrgOpenAuditEntry,
 } from '../../www/spot/delivery-envelope.js';
 import {
   createAliasVaultStore,
   resolveAliasWithVaultCache,
 } from '../../www/spot/alias-vault.js';
-import { buildChallengeHeaders, exchangeAuthSession } from '../../www/spot/delivery-client.js';
+import {
+  buildChallengeHeaders,
+  collectPairwiseInboxes,
+  createPairwiseIdentityStore,
+  exchangeAuthSession,
+} from '../../www/spot/delivery-client.js';
 import {
   createMemoryBlobStore,
   createMemoryDeliveryRelayStore,
@@ -442,4 +450,132 @@ test('POST /api/delivery/v1/auth/session exchanges body-signed challenge for Bea
   const inboxJson = await inboxRes.json();
   assert.equal(inboxJson.recipient_did, session.did);
 });
+
+test('Shared org inbox skips retiring keys on seal and signs verifiable OrgOpenAuditEntry', async () => {
+  const schema = JSON.parse(readFileSync(schemaPath, 'utf8'));
+  const nowMs = Date.now();
+  const orgRoot = await generateSigningKeyPair();
+  const dutyOfficer1Enc = await generateEncryptionKeyPair('#duty-1');
+  const retiringOfficerEnc = await generateEncryptionKeyPair('#duty-old');
+  const officerSign = await generateSigningKeyPair();
+  const senderSign = await generateSigningKeyPair();
+
+  const orgManifest = {
+    ...(await createSignedManifest({
+      rootPrivateJwk: orgRoot.privateJwk,
+      rootPublicJwk: orgRoot.publicJwk,
+      encryptionKeys: [
+        { id: dutyOfficer1Enc.id, alg: dutyOfficer1Enc.alg, publicKeyJwk: dutyOfficer1Enc.publicJwk },
+        { id: retiringOfficerEnc.id, alg: retiringOfficerEnc.alg, publicKeyJwk: retiringOfficerEnc.publicJwk },
+      ],
+      relays: [{ priority: 1, url: 'https://relay.example.jp/api/delivery/v1', provider: 'cloudflare' }],
+      seq: 1,
+      nowMs,
+    })),
+  };
+  // Mark second key as retiring (decrypt-only)
+  orgManifest.encryption_keys[1].status = 'retiring';
+  const reSigned = await createSignedManifest({
+    rootPrivateJwk: orgRoot.privateJwk,
+    rootPublicJwk: orgRoot.publicJwk,
+    encryptionKeys: orgManifest.encryption_keys,
+    relays: orgManifest.relays,
+    seq: 2,
+    nowMs,
+  });
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: senderSign.privateJwk,
+    senderPublicJwk: senderSign.publicJwk,
+    recipientManifest: reSigned,
+    docId: 'doc-org-1',
+    contentType: 'text/plain',
+    payload: { kind: 'jtd', text: 'Org Duty Officer Payload' },
+    nowMs,
+  });
+
+  // Retiring officer key must NOT be able to decrypt newly sealed envelope
+  await assert.rejects(
+    openDeliveryEnvelope(sealed.envelope, {
+      recipientDid: reSigned.subject_did,
+      recipientPrivateJwk: retiringOfficerEnc.privateJwk,
+    }),
+  );
+
+  // Active duty officer key decrypts and records signed OrgOpenAuditEntry
+  const opened = await openDeliveryEnvelope(sealed.envelope, {
+    recipientDid: reSigned.subject_did,
+    recipientPrivateJwk: dutyOfficer1Enc.privateJwk,
+  });
+  assert.equal(opened.payload.text, 'Org Duty Officer Payload');
+
+  const audit = await createOrgOpenAuditEntry({
+    envelopeId: sealed.envelopeId,
+    docId: opened.docId,
+    recipientDid: reSigned.subject_did,
+    openedByPrivateJwk: officerSign.privateJwk,
+    openedByPublicJwk: officerSign.publicJwk,
+    openedByKid: `${didJwkFromPublicJwk(officerSign.publicJwk)}#duty-1`,
+    openedAt: Math.floor(nowMs / 1000),
+  });
+  for (const reqField of schema.$defs.OrgOpenAuditEntry.required) {
+    assert.ok(audit[reqField] !== undefined, `Missing OrgOpenAuditEntry field: ${reqField}`);
+  }
+  assert.equal(await verifyOrgOpenAuditEntry(audit), true);
+});
+
+test('PairwiseIdentityStore isolates peer DIDs and collectPairwiseInboxes polls active peers', async () => {
+  const nowMs = Date.now();
+  const store = createMemoryDeliveryRelayStore();
+  const callRelay = async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const res = await dispatchDeliveryRelay(req, store, {
+      blobStore: createMemoryBlobStore(),
+      threadStore: createMemoryDeliveryThreadStore(),
+      nowMs: () => nowMs,
+    });
+    assert.ok(res);
+    return res;
+  };
+
+  const relays = [{ priority: 1, url: 'https://relay.example.jp/api/delivery/v1', provider: 'cloudflare' }];
+  const pwStore = createPairwiseIdentityStore(null);
+  const peerA = await pwStore.getOrCreate('corp:jp:1000000000001', relays, nowMs);
+  const peerB = await pwStore.getOrCreate('corp:jp:2000000000002', relays, nowMs);
+  assert.notEqual(peerA.did, peerB.did);
+  assert.notEqual(peerA.bucket, peerB.bucket);
+
+  // Deactivate peerB; only peerA should be polled
+  pwStore.setActive('corp:jp:2000000000002', false);
+
+  const sender = await generateSigningKeyPair();
+  const sealedA = await sealDeliveryEnvelope({
+    senderPrivateJwk: sender.privateJwk,
+    senderPublicJwk: sender.publicJwk,
+    recipientManifest: peerA.manifest,
+    docId: 'doc-pw-1',
+    contentType: 'text/plain',
+    payload: { kind: 'jtd', text: 'Pairwise A' },
+    nowMs,
+  });
+  await callRelay('https://relay.example.jp/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      recipient_bucket: peerA.bucket,
+      items: [{ envelope_id: sealedA.envelopeId, envelope: sealedA.envelope }],
+    }),
+  });
+
+  const polled = await collectPairwiseInboxes(pwStore, {
+    activeOnly: true,
+    concurrency: 2,
+    fetchImpl: callRelay,
+    nowMs: () => nowMs,
+  });
+  assert.equal(polled.length, 1);
+  assert.equal(polled[0].peerKey, 'corp:jp:1000000000001');
+  assert.equal(polled[0].items.length, 1);
+});
+
 

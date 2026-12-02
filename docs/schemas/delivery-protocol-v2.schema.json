@@ -82,7 +82,33 @@
         "alg": { "type": "string", "minLength": 1 },
         "status": { "enum": ["active", "retiring"] },
         "decrypt_only_until": { "type": "integer", "minimum": 0 },
+        "holder_label": { "type": "string", "minLength": 1 },
+        "role": { "enum": ["primary", "duty_officer", "escrow"] },
         "publicKeyJwk": { "type": "object" }
+      }
+    },
+    "OrgOpenAuditEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "envelope_id",
+        "doc_id",
+        "recipient_did",
+        "opened_by_did",
+        "opened_by_kid",
+        "opened_at",
+        "proof"
+      ],
+      "properties": {
+        "schema": { "const": "sorane.delivery.audit.v1" },
+        "envelope_id": { "$ref": "#/$defs/KeyHash" },
+        "doc_id": { "type": "string", "minLength": 1 },
+        "recipient_did": { "$ref": "#/$defs/DidJwk" },
+        "opened_by_did": { "$ref": "#/$defs/DidJwk" },
+        "opened_by_kid": { "type": "string", "minLength": 1 },
+        "opened_at": { "type": "integer", "minimum": 0 },
+        "proof": { "type": "string", "minLength": 1 }
       }
     },
     "ManifestSigningKey": {

@@ -130,8 +130,16 @@ flowchart TB
 ### 3.4 個人認証（デジタル認証サービス）連携時のプライバシー原則
 マイナンバーカード等に紐づく固定 ID をそのまま公開ディレクトリやリレー上の公開 Mailbox ID として使用すると、「誰が誰にいつ文書を送ったか」がリレーや第三者から相関追跡されるリスクがある。
 そのため、個人宛て配信・個人からの提出では以下を原則とする。
-- **外側（配送エンベロープ・Inbox）**: 相手ごとに発行する非相関の **`did:jwk`（ペアワイズ鍵またはランダムな Mailbox ID）** を用いる。
+- **外側（配送エンベロープ・Inbox）**: [`createPairwiseIdentityStore`](../../www/spot/delivery-client.ts) により相手ごとに発行する非相関の **`did:jwk`（ペアワイズ鍵）** を用いる。回収時は [`collectPairwiseInboxes`](../../www/spot/delivery-client.ts) で単一 HTTP リクエストに複数バケットをまとめず（相関防止）、アクティブな相手のみを制限付き並行度で独立ポーリングする。
 - **内側（暗号化ペイロード）**: デジタル認証サービスから取得した **本人確認済み VC（SD-JWT / mDOC）** を COSE 暗号文の内部に格納し、復号した受信者だけが送信者の実名・属性を検証できるようにする。
+
+### 3.6 組織共有 Inbox（複数職員・交代制・開封監査ログ）
+自治体・企業（`corp:jp:*`）の窓口では単一職員の端末に依存できないため、以下の仕組みで複数職員・交代制に対応する。
+- **当番マルチキャスト（`COSE_Encrypt.recipients[]`）**: 組織の `EndpointManifest.encryption_keys[]` に `role: "primary" | "duty_officer" | "escrow"`・`holder_label` 付きで複数職員または KMS の公開鍵を並置し、送信側は `status !== "retiring"` の全アクティブ鍵へ CEK をラップする。
+- **交代・離任時の縮退（`status: "retiring"`）**: 交代した旧当番鍵は Manifest 上で `status: "retiring"` に変更する。[`sealDeliveryEnvelope`](../../www/spot/delivery-envelope.ts) は新規暗号化時に `retiring` 鍵を除外するため、旧鍵では新規封筒を復号できず、過去の滞留封筒のみ猶予期間（`decrypt_only_until`）内に復号できる。
+- **署名付き開封監査ログ（`OrgOpenAuditEntry`）**: 職員が組織封筒を復号した際は [`createOrgOpenAuditEntry`](../../www/spot/delivery-envelope.ts)（`sorane.delivery.audit.v1`）で「誰が・どの `kid` で・いつ開封したか」の `COSE_Sign1` 証跡を生成し、ゼロ知識リレーに内容を漏らさず組織内監査を実現する。
+
+---
 
 ### 3.5 分散ディレクトリーサービス（Directory Service）設計
 
@@ -341,6 +349,8 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
   - `DeliverySpec.Crypto`: `X-Wing` 優先時の古典鍵非混在（HNDL 保持）、Algorithm Confusion 拒否、External AAD による宛先バインディングを証明。
   - `DeliverySpec.Directory`: 予約接頭辞への `self_asserted` 拒否、`person:blind:*` 未認証解決の存在オラクル非干渉（Non-Interference）、他 DID からの奪取・解除拒否、`Manifest.seq` 狭義単調増加を証明。
   - `DeliverySpec.Bcp`: 部分障害下での配信可能性・回収完全性、マルチリレースレッド統合（`updated_at` 最新優先）の結合律・冪等性、参加者上限（`<= 16`）、Blob 排他的所有権・容量上限定理を証明。
-  - `DeliverySpec.Trace`: TOFU Vault の無断 DID 変更・`seq` ロールバック・equivocation 拒否、および `seal -> fanout -> partial_outage -> collect -> open -> ack` の End-to-End 配送トレースにおける生残性・機密性・ACK 削除を証明（`lake build` で `sorry` なし検証済み）。
+  - `DeliverySpec.Trace`: TOFU Vault の無断 DID 変更・`seq` ロールバック・equivocation 拒否、および `seal -> fanout -> partial_outage -> collect -> open -> ack` の End-to-End 配送トレースにおける生残性・機密性・ACK 削除、Tombstone によるゾンビ封筒抑止、Drop `createOnly` 非上書き、サブ鍵失効時のバケット不変性を証明。
+  - `DeliverySpec.Concurrency`: `putBlob` と `pruneBlob`・`addThreadParticipant`・`pinVault` の任意インターリーブ（Small-step 遷移）において Blob 容量上限・スレッド参加者上限（`<= 16`）・TOFU DID 不変性が保たれることを証明。
+  - `DeliverySpec.Adversary`: ネットワーク上の Dolev-Yao 能動的攻撃者（傍受・リプレイ・外側再ラップ・侵害鍵偽造）に対し、非侵害送信者のなりすまし不可能（`dolev_yao_no_impersonation`）および意図しない受信者への誤配送不可能（`dolev_yao_no_misdelivery`）を証明（`lake build` で `sorry` なし検証済み）。
 
 

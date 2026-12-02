@@ -4,9 +4,13 @@
 
 import { base64UrlEncode } from './cose-envelope.js';
 import {
+  createSignedManifest,
   didJwkFromPublicJwk,
+  generateEncryptionKeyPair,
+  generateSigningKeyPair,
   keyHashFromDid,
   signCoseSign1,
+  type DeliveryPrivateJwk,
   type DeliverySigningPrivateJwk,
   type DeliverySigningPublicJwk,
   type EndpointManifest,
@@ -956,4 +960,181 @@ export async function listDeliveryThreadsFromRelays(
   return { items, errors };
 }
 
+export interface PairwiseIdentityRecord {
+  peerKey: string;
+  did: string;
+  bucket: string;
+  rootPrivateJwk: DeliverySigningPrivateJwk;
+  rootPublicJwk: DeliverySigningPublicJwk;
+  encPrivateJwk: DeliveryPrivateJwk;
+  manifest: EndpointManifest;
+  active: boolean;
+  createdAt: number;
+  lastPolledAt: number;
+}
+
+export interface PairwiseIdentityStore {
+  get(peerKey: string): PairwiseIdentityRecord | null;
+  getOrCreate(
+    peerKey: string,
+    relays: RelayEndpoint[],
+    nowMs?: number,
+  ): Promise<PairwiseIdentityRecord>;
+  setActive(peerKey: string, active: boolean): void;
+  list(options?: { activeOnly?: boolean }): PairwiseIdentityRecord[];
+}
+
+const DEFAULT_PAIRWISE_STORAGE_KEY = 'sorane.delivery.pairwiseIdentities.v1';
+
+export function createPairwiseIdentityStore(
+  storage?: Pick<Storage, 'getItem' | 'setItem'> | null,
+  storageKey = DEFAULT_PAIRWISE_STORAGE_KEY,
+): PairwiseIdentityStore {
+  const targetStorage = storage === undefined
+    ? (typeof localStorage !== 'undefined' ? localStorage : null)
+    : storage;
+  const entries = new Map<string, PairwiseIdentityRecord>();
+
+  if (targetStorage) {
+    try {
+      const raw = targetStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as PairwiseIdentityRecord[];
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.peerKey === 'string' && typeof item.did === 'string' && item.manifest) {
+              entries.set(item.peerKey, item);
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt localStorage entries
+    }
+  }
+
+  const persist = (): void => {
+    if (!targetStorage) return;
+    try {
+      targetStorage.setItem(storageKey, JSON.stringify(Array.from(entries.values())));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  return {
+    get(peerKey) {
+      return entries.get(peerKey) ?? null;
+    },
+    async getOrCreate(peerKey, relays, nowMs = Date.now()) {
+      const existing = entries.get(peerKey);
+      if (existing) return existing;
+      const signKp = await generateSigningKeyPair();
+      const encKp = await generateEncryptionKeyPair('#enc-1');
+      const did = didJwkFromPublicJwk(signKp.publicJwk);
+      const bucket = await keyHashFromDid(did);
+      const manifest = await createSignedManifest({
+        rootPrivateJwk: signKp.privateJwk,
+        rootPublicJwk: signKp.publicJwk,
+        encryptionKeys: [{ id: encKp.id, alg: encKp.alg, publicKeyJwk: encKp.publicJwk }],
+        relays,
+        seq: 1,
+        now: Math.floor(nowMs / 1000),
+      });
+      const rec: PairwiseIdentityRecord = {
+        peerKey,
+        did,
+        bucket,
+        rootPrivateJwk: signKp.privateJwk,
+        rootPublicJwk: signKp.publicJwk,
+        encPrivateJwk: encKp.privateJwk,
+        manifest,
+        active: true,
+        createdAt: nowMs,
+        lastPolledAt: 0,
+      };
+      entries.set(peerKey, rec);
+      persist();
+      return rec;
+    },
+    setActive(peerKey, active) {
+      const rec = entries.get(peerKey);
+      if (!rec) return;
+      rec.active = active;
+      persist();
+    },
+    list(options = {}) {
+      const all = Array.from(entries.values());
+      return options.activeOnly ? all.filter((r) => r.active) : all;
+    },
+  };
+}
+
+/**
+ * Polls active pairwise identities independently (never linking N buckets in a single HTTP request)
+ * with bounded concurrency to avoid O(N) connection spikes while preserving metadata unlinkability.
+ */
+export async function collectPairwiseInboxes(
+  store: PairwiseIdentityStore,
+  options: {
+    peerKeys?: string[];
+    activeOnly?: boolean;
+    concurrency?: number;
+    since?: number;
+    fetchImpl?: FetchLike;
+    dropAuth?: DropAuthOptions;
+    processedStore?: ProcessedEnvelopeStore;
+    nowMs?: () => number;
+  } = {},
+): Promise<Array<{
+  peerKey: string;
+  did: string;
+  items: CollectedInboxItem[];
+  errors: Array<{ url: string; error: string }>;
+  reackedCount: number;
+}>> {
+  const candidates = options.peerKeys
+    ? options.peerKeys
+        .map((k) => store.get(k))
+        .filter((r): r is PairwiseIdentityRecord => Boolean(r))
+    : store.list({ activeOnly: options.activeOnly ?? true });
+
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? 4, 16));
+  const results: Array<{
+    peerKey: string;
+    did: string;
+    items: CollectedInboxItem[];
+    errors: Array<{ url: string; error: string }>;
+    reackedCount: number;
+  }> = [];
+
+  for (let i = 0; i < candidates.length; i += concurrency) {
+    const batch = candidates.slice(i, i + concurrency);
+    const batchResults = await Promise.all(
+      batch.map(async (rec) => {
+        const res = await collectInboxFromRelays(
+          rec.manifest.relays,
+          rec.rootPrivateJwk,
+          rec.rootPublicJwk,
+          {
+            since: options.since ?? rec.lastPolledAt,
+            fetchImpl: options.fetchImpl,
+            dropAuth: options.dropAuth,
+            processedStore: options.processedStore,
+            nowMs: options.nowMs,
+          },
+        );
+        rec.lastPolledAt = options.nowMs ? options.nowMs() : Date.now();
+        return {
+          peerKey: rec.peerKey,
+          did: rec.did,
+          ...res,
+        };
+      }),
+    );
+    results.push(...batchResults);
+  }
+
+  return results;
+}
 

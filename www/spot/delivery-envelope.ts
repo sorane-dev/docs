@@ -620,7 +620,13 @@ export async function sealDeliveryEnvelope(input: {
     ),
   );
 
-  const supportedEntries = input.recipientManifest.encryption_keys
+  const activeEncryptionKeys = input.recipientManifest.encryption_keys.filter(
+    (keyEntry) => (keyEntry as ManifestEncryptionKey & { status?: string }).status !== 'retiring',
+  );
+  if (activeEncryptionKeys.length === 0) {
+    throw new Error('Recipient manifest has no active encryption keys');
+  }
+  const supportedEntries = activeEncryptionKeys
     .map((keyEntry) => ({
       keyEntry,
       provider: KEM_BY_ALG_NAME.get(keyEntry.alg),
@@ -985,4 +991,61 @@ export async function verifyEmbeddedSdJwtHolderBinding(
   return { claims, holderDid, issuerVerified };
 }
 
+export interface OrgOpenAuditEntry {
+  schema: 'sorane.delivery.audit.v1';
+  envelope_id: string;
+  doc_id: string;
+  recipient_did: string;
+  opened_by_did: string;
+  opened_by_kid: string;
+  opened_at: number;
+  proof: string;
+}
+
+export async function createOrgOpenAuditEntry(input: {
+  envelopeId: string;
+  docId: string;
+  recipientDid: string;
+  openedByPrivateJwk: DeliverySigningPrivateJwk;
+  openedByPublicJwk: DeliverySigningPublicJwk;
+  openedByKid: string;
+  openedAt?: number;
+}): Promise<OrgOpenAuditEntry> {
+  const openedByDid = didJwkFromPublicJwk(input.openedByPublicJwk);
+  const openedAt = input.openedAt ?? Math.floor(Date.now() / 1000);
+  const body = {
+    schema: 'sorane.delivery.audit.v1' as const,
+    envelope_id: input.envelopeId,
+    doc_id: input.docId,
+    recipient_did: input.recipientDid,
+    opened_by_did: openedByDid,
+    opened_by_kid: input.openedByKid,
+    opened_at: openedAt,
+  };
+  const sigBytes = await signCoseSign1(
+    new TextEncoder().encode(JSON.stringify(body)),
+    input.openedByPrivateJwk,
+    { kid: input.openedByKid },
+  );
+  return {
+    ...body,
+    proof: base64UrlEncode(sigBytes),
+  };
+}
+
+export async function verifyOrgOpenAuditEntry(entry: OrgOpenAuditEntry): Promise<boolean> {
+  if (entry.schema !== 'sorane.delivery.audit.v1') return false;
+  const pubJwk = publicJwkFromDidJwk(entry.opened_by_did);
+  const verified = await verifyCoseSign1(base64UrlDecode(entry.proof), pubJwk);
+  const decoded = JSON.parse(new TextDecoder().decode(verified.payload)) as Record<string, unknown>;
+  return (
+    decoded.schema === entry.schema
+    && decoded.envelope_id === entry.envelope_id
+    && decoded.doc_id === entry.doc_id
+    && decoded.recipient_did === entry.recipient_did
+    && decoded.opened_by_did === entry.opened_by_did
+    && decoded.opened_by_kid === entry.opened_by_kid
+    && decoded.opened_at === entry.opened_at
+  );
+}
 
