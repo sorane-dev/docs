@@ -14,6 +14,7 @@ import {
   getKeyInfo,
   getOrCreateKeyInfo,
   isDigitalCredentialsSupported,
+  pollCrossDeviceRelayOnce,
   signEs256,
   submitOid4vpDirectPost,
   verifyEs256,
@@ -172,4 +173,51 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
   assert.equal(diBytes[0], 0x30);
   assert.equal(diBytes[1], 0x31);
   assert.equal(diBytes[18], 0x20);
+});
+
+test("pollCrossDeviceRelayOnce fetches signed spot-relay inbox and decrypts matching VC envelope", async () => {
+  const { generateSpotSigningKey, spotTenantIdForKey } = await import("../../www/spot/relay-auth.js");
+  const session = await createCrossDeviceVcSession();
+  const signingKey = await generateSpotSigningKey("ES256");
+  const tenantId = await spotTenantIdForKey(signingKey);
+  const uri = buildCrossDeviceQrUri(session, "https://docs.sorane.dev", {
+    tenantId,
+    relayBase: "https://docs.sorane.dev",
+  });
+  const parsedUri = new URL(uri);
+  assert.equal(parsedUri.searchParams.get("tenant_id"), tenantId);
+  assert.equal(parsedUri.searchParams.get("relay"), "https://docs.sorane.dev");
+
+  const sdJwt = "eyJhbGciOiJFUzI1NiJ9.eyJfc2QiOlsiYWJjIl19.sig~";
+  const envelope = await encryptCrossDevicePayload(session.publicJwk, sdJwt);
+  const fetchImpl = async (url, init) => {
+    assert.ok(url.startsWith("https://docs.sorane.dev/api/relay/v1/inbox?"));
+    assert.ok(init.headers["x-spot-signature"]);
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        tenant_id: tenantId,
+        items: [
+          {
+            envelope_id: "a".repeat(64),
+            form_id: session.sessionId,
+            envelope: `spot1:${JSON.stringify(envelope)}`,
+            received_at: 1700000001000,
+          },
+        ],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  };
+  const outcome = await pollCrossDeviceRelayOnce({
+    relayBase: "https://docs.sorane.dev",
+    tenantId,
+    signingKey,
+    session,
+    since: 0,
+    fetchImpl,
+  });
+  assert.equal(outcome.found, true);
+  assert.equal(outcome.credentialText, sdJwt);
+  assert.equal(outcome.nextSince, 1700000001001);
 });

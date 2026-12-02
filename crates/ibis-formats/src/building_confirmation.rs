@@ -13,11 +13,50 @@ use roxmltree::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::{Error, ifc};
+use crate::Error;
+pub use crate::ifc::{IfcBuildingMetadata, IfcStoreyMetadata, extract_ifc_building_metadata};
+use crate::save::xlsx::{PrefillValue, prefill_sheet};
 
 const ICBA_NS: &str = "urn:icba:kenchiku:shinsei:v1";
+const ICBA_2025_NS: &str = "urn:icba:kenchiku:shinsei:2025:v1";
 const SS_NS: &str = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// Supported ICBA building confirmation XML / XSD schema versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IcbaXsdVersion {
+    /// Logical 1:1 synthetic XML schema (`urn:icba:kenchiku:shinsei:v1`).
+    SyntheticV1,
+    /// ICBA 建築確認申請インターフェース規定 2025年4月改正対応 XSD (`urn:icba:kenchiku:shinsei:2025:v1`).
+    Icba2025V1,
+}
+
+impl IcbaXsdVersion {
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        match raw.trim() {
+            "synthetic-v1" | "v1" | ICBA_NS => Ok(Self::SyntheticV1),
+            "icba-2025-v1" | "2025-v1" | ICBA_2025_NS => Ok(Self::Icba2025V1),
+            other => Err(Error::new(format!(
+                "Unsupported ICBA XSD version '{other}' (supported: synthetic-v1, icba-2025-v1)"
+            ))),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SyntheticV1 => "synthetic-v1",
+            Self::Icba2025V1 => "icba-2025-v1",
+        }
+    }
+
+    pub const fn namespace(self) -> &'static str {
+        match self {
+            Self::SyntheticV1 => ICBA_NS,
+            Self::Icba2025V1 => ICBA_2025_NS,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -114,17 +153,6 @@ pub struct XlsxCellMapping {
     pub template: String,
     pub sheet: String,
     pub fields: BTreeMap<String, XlsxFieldRule>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IfcBuildingMetadata {
-    pub ifc_schema: String,
-    pub project_name: Option<String>,
-    pub building_name: Option<String>,
-    pub stories_above: usize,
-    pub stories_below: usize,
-    pub building_properties: BTreeMap<String, Value>,
 }
 
 fn require_nonempty(val: &str, path: &str) -> Result<(), Error> {
@@ -310,10 +338,33 @@ impl BuildingConfirmationData {
         }))
     }
 
-    /// Parse ICBA confirmation XML into `BuildingConfirmationData` and validate it.
+    /// Parse ICBA confirmation XML (auto-detecting XSD version) into `BuildingConfirmationData`.
     pub fn from_icba_xml(xml: &str) -> Result<Self, Error> {
+        Self::from_icba_xml_with_version(xml, None)
+    }
+
+    /// Parse ICBA confirmation XML with an optional explicit [`IcbaXsdVersion`].
+    pub fn from_icba_xml_with_version(
+        xml: &str,
+        version: Option<IcbaXsdVersion>,
+    ) -> Result<Self, Error> {
         let doc = Document::parse(xml).map_err(|e| Error::new(e.to_string()))?;
         let root = doc.root_element();
+        let detected = detect_icba_xsd_version(root)?;
+        let target = match version {
+            Some(v) if v != detected => {
+                return Err(Error::new(format!(
+                    "ICBA XSD version mismatch: expected {}, found {}",
+                    v.as_str(),
+                    detected.as_str()
+                )));
+            }
+            Some(v) => v,
+            None => detected,
+        };
+        if target == IcbaXsdVersion::Icba2025V1 {
+            return parse_icba_2025_v1(root);
+        }
         let section = |name: &str| {
             root.children()
                 .find(|n| n.is_element() && n.tag_name().name() == name)
@@ -484,6 +535,358 @@ impl BuildingConfirmationData {
         xml.push_str("</ConfirmationApplication>\n");
         Ok(xml)
     }
+
+    /// Serialize `BuildingConfirmationData` to ICBA confirmation XML for the specified XSD version.
+    pub fn to_icba_xml_with_version(&self, version: IcbaXsdVersion) -> Result<String, Error> {
+        match version {
+            IcbaXsdVersion::SyntheticV1 => self.to_icba_xml(),
+            IcbaXsdVersion::Icba2025V1 => serialize_icba_2025_v1(self),
+        }
+    }
+}
+
+fn detect_icba_xsd_version(root: roxmltree::Node<'_, '_>) -> Result<IcbaXsdVersion, Error> {
+    let ns = root.tag_name().namespace().unwrap_or("");
+    let tag = root.tag_name().name();
+    if ns == ICBA_2025_NS || (ns.is_empty() && tag == "KenchikuKakuninShinsei") {
+        return Ok(IcbaXsdVersion::Icba2025V1);
+    }
+    if ns == ICBA_NS || (ns.is_empty() && tag == "ConfirmationApplication") {
+        return Ok(IcbaXsdVersion::SyntheticV1);
+    }
+    Err(Error::new(format!(
+        "Unsupported ICBA XML root/namespace: <{tag}> (xmlns='{ns}')"
+    )))
+}
+
+fn xml_child<'a>(parent: roxmltree::Node<'a, 'a>, tag: &str) -> Result<roxmltree::Node<'a, 'a>, Error> {
+    parent
+        .children()
+        .find(|n| n.is_element() && n.tag_name().name() == tag)
+        .ok_or_else(|| Error::new(format!("Missing ICBA 2025 XML element: {tag}")))
+}
+
+fn xml_text(parent: roxmltree::Node<'_, '_>, tag: &str) -> Result<String, Error> {
+    let el = xml_child(parent, tag)?;
+    let val = el.text().unwrap_or("").trim();
+    if val.is_empty() {
+        return Err(Error::new(format!("Empty ICBA 2025 XML element: {tag}")));
+    }
+    Ok(val.to_owned())
+}
+
+fn parse_icba_2025_v1(root: roxmltree::Node<'_, '_>) -> Result<BuildingConfirmationData, Error> {
+    let parse_f64 = |parent, tag| -> Result<f64, Error> {
+        let s = xml_text(parent, tag)?;
+        s.parse::<f64>()
+            .map_err(|_| Error::new(format!("Invalid float in {tag}: {s}")))
+    };
+    let parse_u32 = |parent, tag| -> Result<u32, Error> {
+        let s = xml_text(parent, tag)?;
+        s.parse::<u32>()
+            .map_err(|_| Error::new(format!("Invalid u32 in {tag}: {s}")))
+    };
+    let parse_u64 = |parent, tag| -> Result<u64, Error> {
+        let s = xml_text(parent, tag)?;
+        s.parse::<u64>()
+            .map_err(|_| Error::new(format!("Invalid u64 in {tag}: {s}")))
+    };
+
+    let shinsei = xml_child(root, "ShinseiJoho")?;
+    let kenchikunushi = xml_child(root, "KenchikunushiJoho")?;
+    let sekkeisha = xml_child(root, "SekkeishaJoho")?;
+    let shikichi = xml_child(root, "ShikichiJoho")?;
+    let kenchikubutsu = xml_child(root, "KenchikubutsuJoho")?;
+    let shoene = xml_child(root, "ShoeneJoho")?;
+
+    let kind = match xml_text(shinsei, "ShinseiShubetsuCode")?.as_str() {
+        "01" => "new",
+        "02" => "amendment",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 ShinseiShubetsuCode: '{other}'"
+            )));
+        }
+    };
+    let license_class = match xml_text(sekkeisha, "ShikakuCode")?.as_str() {
+        "1" => "一級",
+        "2" => "二級",
+        "3" => "木造",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 ShikakuCode: '{other}'"
+            )));
+        }
+    };
+    let fire_zone = match xml_text(shikichi, "BokaChiikiCode")?.as_str() {
+        "00" => "指定なし",
+        "01" => "防火地域",
+        "02" => "準防火地域",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 BokaChiikiCode: '{other}'"
+            )));
+        }
+    };
+    let work_type = match xml_text(kenchikubutsu, "KojiShubetsuCode")?.as_str() {
+        "1" => "新築",
+        "2" => "増築",
+        "3" => "改築",
+        "4" => "移転",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 KojiShubetsuCode: '{other}'"
+            )));
+        }
+    };
+    let structure = match xml_text(kenchikubutsu, "KozoCode")?.as_str() {
+        "01" => "木造",
+        "02" => "鉄骨造",
+        "03" => "鉄筋コンクリート造",
+        "04" => "鉄骨鉄筋コンクリート造",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 KozoCode: '{other}'"
+            )));
+        }
+    };
+    let compliance_path = match xml_text(shoene, "ShoeneHanteiMethodCode")?.as_str() {
+        "1" => "仕様基準",
+        "2" => "標準計算",
+        "3" => "省エネ適判",
+        other => {
+            return Err(Error::new(format!(
+                "Unsupported ICBA 2025 ShoeneHanteiMethodCode: '{other}'"
+            )));
+        }
+    };
+
+    let data = BuildingConfirmationData {
+        schema_version: 1,
+        application: ApplicationInfo {
+            kind: kind.to_owned(),
+            target_authority: xml_text(shinsei, "TeishutsuSaki")?,
+            submission_date: xml_text(shinsei, "ShinseiDate")?,
+        },
+        applicant: ApplicantInfo {
+            name: xml_text(kenchikunushi, "Shimei")?,
+            address: xml_text(kenchikunushi, "Jusho")?,
+        },
+        designer: DesignerInfo {
+            license_class: license_class.to_owned(),
+            license_number: xml_text(sekkeisha, "TorokuNumber")?,
+            name: xml_text(sekkeisha, "Shimei")?,
+            office_name: xml_text(sekkeisha, "JimushoName")?,
+        },
+        site: SiteInfo {
+            address: xml_text(shikichi, "Chiban")?,
+            use_district: xml_text(shikichi, "YotoChiikiName")?,
+            fire_zone: fire_zone.to_owned(),
+            site_area_m2: parse_f64(shikichi, "ShikichiMenseki")?,
+        },
+        building: BuildingInfo {
+            name: xml_text(kenchikubutsu, "Meisho")?,
+            primary_use_code: xml_text(kenchikubutsu, "YotoCode")?,
+            primary_use_label: xml_text(kenchikubutsu, "YotoName")?,
+            work_type: work_type.to_owned(),
+            structure: structure.to_owned(),
+            stories_above: parse_u32(kenchikubutsu, "ChijoKaisu")?,
+            stories_below: parse_u32(kenchikubutsu, "ChikaKaisu")?,
+            building_area_m2: parse_f64(kenchikubutsu, "KenchikuMenseki")?,
+            total_floor_area_m2: parse_f64(kenchikubutsu, "NobeyukaMenseki")?,
+            max_height_m: parse_f64(kenchikubutsu, "SaikoTakasa")?,
+            start_date: xml_text(kenchikubutsu, "ChakkoYoteiDate")?,
+            completion_date: xml_text(kenchikubutsu, "KanryoYoteiDate")?,
+            estimated_cost_thousand_yen: parse_u64(kenchikubutsu, "KojiYoteiKingakuSenYen")?,
+        },
+        energy: EnergyInfo {
+            compliance_path: compliance_path.to_owned(),
+            climate_zone: u8::try_from(parse_u32(shoene, "ChiikiKubun")?)
+                .map_err(|_| Error::new("Invalid ICBA 2025 ChiikiKubun"))?,
+            ua_value: parse_f64(shoene, "UaChi")?,
+            eta_ac_value: parse_f64(shoene, "EtaACChi")?,
+        },
+    };
+    data.validate()?;
+    Ok(data)
+}
+
+fn serialize_icba_2025_v1(data: &BuildingConfirmationData) -> Result<String, Error> {
+    data.validate()?;
+    let kind_code = match data.application.kind.as_str() {
+        "new" => "01",
+        "amendment" => "02",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 application.kind: '{other}'"))),
+    };
+    let license_code = match data.designer.license_class.as_str() {
+        "一級" => "1",
+        "二級" => "2",
+        "木造" => "3",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 designer.licenseClass: '{other}'"))),
+    };
+    let fire_code = match data.site.fire_zone.as_str() {
+        "指定なし" => "00",
+        "防火地域" => "01",
+        "準防火地域" => "02",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 site.fireZone: '{other}'"))),
+    };
+    let work_code = match data.building.work_type.as_str() {
+        "新築" => "1",
+        "増築" => "2",
+        "改築" => "3",
+        "移転" => "4",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 building.workType: '{other}'"))),
+    };
+    let struct_code = match data.building.structure.as_str() {
+        "木造" => "01",
+        "鉄骨造" => "02",
+        "鉄筋コンクリート造" => "03",
+        "鉄骨鉄筋コンクリート造" => "04",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 building.structure: '{other}'"))),
+    };
+    let energy_code = match data.energy.compliance_path.as_str() {
+        "仕様基準" => "1",
+        "標準計算" => "2",
+        "省エネ適判" => "3",
+        other => return Err(Error::new(format!("Unmapped ICBA 2025 energy.compliancePath: '{other}'"))),
+    };
+
+    let mut xml = String::new();
+    xml.push_str("<?xml version='1.0' encoding='utf-8'?>\n");
+    xml.push_str(&format!(
+        "<KenchikuKakuninShinsei xmlns=\"{ICBA_2025_NS}\" xsdVersion=\"icba-2025-v1\">\n"
+    ));
+    let mut push_sec = |name: &str, items: &[(&str, String)]| {
+        xml.push_str(&format!("  <{name}>\n"));
+        for (tag, val) in items {
+            xml.push_str(&format!("    <{tag}>{}</{tag}>\n", escape_xml(val)));
+        }
+        xml.push_str(&format!("  </{name}>\n"));
+    };
+    push_sec(
+        "ShinseiJoho",
+        &[
+            ("ShinseiShubetsuCode", kind_code.to_owned()),
+            ("TeishutsuSaki", data.application.target_authority.clone()),
+            ("ShinseiDate", data.application.submission_date.clone()),
+        ],
+    );
+    push_sec(
+        "KenchikunushiJoho",
+        &[
+            ("Shimei", data.applicant.name.clone()),
+            ("Jusho", data.applicant.address.clone()),
+        ],
+    );
+    push_sec(
+        "SekkeishaJoho",
+        &[
+            ("ShikakuCode", license_code.to_owned()),
+            ("TorokuNumber", data.designer.license_number.clone()),
+            ("Shimei", data.designer.name.clone()),
+            ("JimushoName", data.designer.office_name.clone()),
+        ],
+    );
+    push_sec(
+        "ShikichiJoho",
+        &[
+            ("Chiban", data.site.address.clone()),
+            ("YotoChiikiName", data.site.use_district.clone()),
+            ("BokaChiikiCode", fire_code.to_owned()),
+            ("ShikichiMenseki", format!("{:.2}", data.site.site_area_m2)),
+        ],
+    );
+    push_sec(
+        "KenchikubutsuJoho",
+        &[
+            ("Meisho", data.building.name.clone()),
+            ("YotoCode", data.building.primary_use_code.clone()),
+            ("YotoName", data.building.primary_use_label.clone()),
+            ("KojiShubetsuCode", work_code.to_owned()),
+            ("KozoCode", struct_code.to_owned()),
+            ("ChijoKaisu", data.building.stories_above.to_string()),
+            ("ChikaKaisu", data.building.stories_below.to_string()),
+            ("KenchikuMenseki", format!("{:.2}", data.building.building_area_m2)),
+            ("NobeyukaMenseki", format!("{:.2}", data.building.total_floor_area_m2)),
+            ("SaikoTakasa", format!("{:.2}", data.building.max_height_m)),
+            ("ChakkoYoteiDate", data.building.start_date.clone()),
+            ("KanryoYoteiDate", data.building.completion_date.clone()),
+            (
+                "KojiYoteiKingakuSenYen",
+                data.building.estimated_cost_thousand_yen.to_string(),
+            ),
+        ],
+    );
+    push_sec(
+        "ShoeneJoho",
+        &[
+            ("ShoeneHanteiMethodCode", energy_code.to_owned()),
+            ("ChiikiKubun", data.energy.climate_zone.to_string()),
+            ("UaChi", format!("{:.2}", data.energy.ua_value)),
+            ("EtaACChi", format!("{:.1}", data.energy.eta_ac_value)),
+        ],
+    );
+    xml.push_str("</KenchikuKakuninShinsei>\n");
+    Ok(xml)
+}
+
+/// Returns `true` when `data` looks like an ICBA building confirmation XML document.
+pub fn is_icba_xml(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return false;
+    };
+    text.contains(ICBA_NS)
+        || text.contains(ICBA_2025_NS)
+        || text.contains("<ConfirmationApplication")
+        || text.contains("<KenchikuKakuninShinsei")
+}
+
+/// Convert an ICBA building confirmation XML document into a structured Markdown summary
+/// suitable for opening directly in the editor/viewer.
+pub fn input_to_markdown(data: &[u8]) -> Result<Option<String>, Error> {
+    if !is_icba_xml(data) {
+        return Ok(None);
+    }
+    let xml = std::str::from_utf8(data).map_err(|e| Error::new(e.to_string()))?;
+    let parsed = BuildingConfirmationData::from_icba_xml(xml)?;
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!("title: \"建築確認申請サマリー ({})\"\n", parsed.building.name.replace('"', "\\\"")));
+    md.push_str("---\n\n");
+    md.push_str(&format!("# 建築確認申請サマリー: {}\n\n", parsed.building.name));
+    md.push_str(&format!("> ICBA XML (`{ICBA_NS}`, schema v{}) として読み込み・検証済みです。\n\n", parsed.schema_version));
+    md.push_str("## 申請・設計者情報\n\n");
+    md.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    md.push_str(&format!("| 申請種別 | {} |\n", parsed.application.kind));
+    md.push_str(&format!("| 提出先 | {} |\n", parsed.application.target_authority));
+    md.push_str(&format!("| 申請日 | {} |\n", parsed.application.submission_date));
+    md.push_str(&format!("| 建築主 | {} ({}) |\n", parsed.applicant.name, parsed.applicant.address));
+    md.push_str(&format!(
+        "| 設計者 | {} ({} {}) / {} |\n\n",
+        parsed.designer.name, parsed.designer.license_class, parsed.designer.license_number, parsed.designer.office_name
+    ));
+    md.push_str("## 敷地・建築物・省エネ概要\n\n");
+    md.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    md.push_str(&format!("| 敷地地名地番 | {} |\n", parsed.site.address));
+    md.push_str(&format!("| 用途地域 / 防火地域 | {} / {} |\n", parsed.site.use_district, parsed.site.fire_zone));
+    md.push_str(&format!("| 敷地面積 | {:.2} m² |\n", parsed.site.site_area_m2));
+    md.push_str(&format!("| 主要用途 | {} ({}) |\n", parsed.building.primary_use_label, parsed.building.primary_use_code));
+    md.push_str(&format!("| 工事種別 / 構造 | {} / {} |\n", parsed.building.work_type, parsed.building.structure));
+    md.push_str(&format!("| 階数 | 地上 {} 階 / 地下 {} 階 |\n", parsed.building.stories_above, parsed.building.stories_below));
+    md.push_str(&format!(
+        "| 建築面積 / 延べ面積 | {:.2} m² / {:.2} m² |\n",
+        parsed.building.building_area_m2, parsed.building.total_floor_area_m2
+    ));
+    md.push_str(&format!("| 最高の高さ | {:.2} m |\n", parsed.building.max_height_m));
+    md.push_str(&format!("| 工期 | {} 〜 {} |\n", parsed.building.start_date, parsed.building.completion_date));
+    md.push_str(&format!("| 工事予定金額 | {} 千円 |\n", parsed.building.estimated_cost_thousand_yen));
+    md.push_str(&format!(
+        "| 省エネ基準 | {} (地域区分 {}, UA={:.2}, ηAC={:.1}) |\n\n",
+        parsed.energy.compliance_path, parsed.energy.climate_zone, parsed.energy.ua_value, parsed.energy.eta_ac_value
+    ));
+    md.push_str("## ワークフロー連携\n\n");
+    md.push_str("- `building_confirm` CLI または MCP ツール (`app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_prefill_building_xlsx`) で XLSX 申請書への転記・差分比較を行えます。\n");
+    Ok(Some(md))
 }
 
 fn flatten_json(val: &Value, prefix: &str, out: &mut BTreeMap<String, Value>) {
@@ -544,13 +947,6 @@ fn lookup_dotted_value<'a>(root: &'a Value, dotted: &str) -> Result<&'a Value, E
             .ok_or_else(|| Error::new(format!("Missing field in building data: {dotted}")))?;
     }
     Ok(cur)
-}
-
-fn parse_cell_row(cell_ref: &str) -> Result<u32, Error> {
-    let row_part: String = cell_ref.chars().filter(|c| c.is_ascii_digit()).collect();
-    row_part
-        .parse::<u32>()
-        .map_err(|_| Error::new(format!("Invalid cell reference: {cell_ref}")))
 }
 
 fn find_sheet_path(archive: &Archive, sheet_name: &str) -> Result<String, Error> {
@@ -615,86 +1011,31 @@ pub fn prefill_xlsx_bytes(
         .iter()
         .find(|e| e.name == sheet_path)
         .ok_or_else(|| Error::new(format!("Missing worksheet {sheet_path}")))?;
-    let mut ws_xml = String::from_utf8(archive.read(ws_entry).map_err(|e| Error::new(e.to_string()))?)
-        .map_err(|e| Error::new(e.to_string()))?;
-
-    let mut row_cells: BTreeMap<u32, Vec<(String, Value)>> = BTreeMap::new();
-    for (dotted, rule) in &mapping.fields {
-        let val = lookup_dotted_value(&json_data, dotted)?.clone();
-        let row = parse_cell_row(&rule.cell)?;
-        row_cells.entry(row).or_default().push((rule.cell.clone(), val));
-    }
-
-    let doc = Document::parse(&ws_xml).map_err(|e| Error::new(e.to_string()))?;
-    let sheet_data_node = doc
-        .descendants()
-        .find(|n| n.has_tag_name((SS_NS, "sheetData")))
-        .ok_or_else(|| Error::new("Missing sheetData"))?;
-
-    let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut handled_rows = std::collections::HashSet::new();
-
-    let render_cell = |cell_ref: &str, val: &Value| -> String {
-        match val {
-            Value::String(s) => format!(
-                "<c r=\"{cell_ref}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                escape_xml(s)
-            ),
-            Value::Number(n) => format!("<c r=\"{cell_ref}\"><v>{n}</v></c>"),
-            _ => format!(
-                "<c r=\"{cell_ref}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                escape_xml(&val.to_string())
-            ),
-        }
-    };
-
-    for row_node in sheet_data_node.children().filter(|n| n.has_tag_name((SS_NS, "row"))) {
-        if let Some(r_attr) = row_node.attribute("r")
-            && let Ok(r_num) = r_attr.parse::<u32>()
-            && let Some(new_cells) = row_cells.get(&r_num)
-        {
-            handled_rows.insert(r_num);
-            let mut row_str = ws_xml[row_node.range()].to_owned();
-            if let Some(close_idx) = row_str.rfind("</row>") {
-                let mut insert_buf = String::new();
-                for (cref, val) in new_cells {
-                    insert_buf.push_str(&render_cell(cref, val));
-                }
-                row_str.insert_str(close_idx, &insert_buf);
-                replacements.push((row_node.range(), row_str));
-            }
+    let ws_xml = archive.read(ws_entry).map_err(|e| Error::new(e.to_string()))?;
+    let mut cells = BTreeMap::new();
+    for (field, rule) in &mapping.fields {
+        let (column, row) = crate::xlsx::cell_ref(&rule.cell)
+            .filter(|&(column, row)| ibis_doc_model::cell_name(column, row) == rule.cell)
+            .ok_or_else(|| Error::new(format!("Invalid cell reference: {}", rule.cell)))?;
+        let value = match lookup_dotted_value(&json_data, field)? {
+            Value::String(text) => PrefillValue::Text(text.clone()),
+            Value::Number(number) => PrefillValue::Number(number.to_string()),
+            value => PrefillValue::Text(value.to_string()),
+        };
+        if cells.insert((row, column), value).is_some() {
+            return Err(Error::new(format!("Duplicate mapping for cell {}", rule.cell)));
         }
     }
+    let ws_xml = prefill_sheet(&ws_xml, &cells)?;
+    let xml = std::str::from_utf8(&ws_xml).map_err(|err| Error::new(err.to_string()))?;
+    Document::parse(xml).map_err(|err| Error::new(err.to_string()))?;
 
-    let mut extra_rows = String::new();
-    for (r_num, cells) in &row_cells {
-        if handled_rows.contains(r_num) {
-            continue;
-        }
-        extra_rows.push_str(&format!("<row r=\"{r_num}\">"));
-        for (cref, val) in cells {
-            extra_rows.push_str(&render_cell(cref, val));
-        }
-        extra_rows.push_str("</row>");
-    }
-
-    for (range, repl) in replacements.into_iter().rev() {
-        ws_xml.replace_range(range, &repl);
-    }
-    if !extra_rows.is_empty() {
-        let close_pos = ws_xml
-            .rfind("</sheetData>")
-            .ok_or_else(|| Error::new("Missing </sheetData>"))?;
-        ws_xml.insert_str(close_pos, &extra_rows);
-    }
-
-    Document::parse(&ws_xml).map_err(|e| Error::new(e.to_string()))?;
     let mut writer = Writer::new();
     writer.set_comment(archive.comment());
     for entry in archive.entries() {
         if entry.name == sheet_path {
             writer
-                .add(&entry.name, entry.meta, ws_xml.as_bytes())
+                .add(&entry.name, entry.meta, &ws_xml)
                 .map_err(|e| Error::new(e.to_string()))?;
         } else {
             writer
@@ -731,7 +1072,7 @@ pub fn read_xlsx_cells_bytes(
                 .filter(|n| n.has_tag_name((SS_NS, "t")))
                 .filter_map(|n| n.text())
                 .collect();
-            cells.insert(r.to_owned(), Value::String(text));
+            cells.insert(r.to_owned(), Value::String(crate::xlsx::decode_xstring(&text)));
         } else if let Some(v_node) = c.children().find(|n| n.has_tag_name((SS_NS, "v"))) {
             let raw = v_node.text().unwrap_or("");
             if let Ok(i) = raw.parse::<i64>() {
@@ -744,46 +1085,6 @@ pub fn read_xlsx_cells_bytes(
         }
     }
     Ok(cells)
-}
-
-/// Extract building confirmation metadata from an IFC STEP file using `crate::ifc::inspect_ifc`.
-pub fn extract_ifc_building_metadata(ifc_bytes: &[u8]) -> Result<IfcBuildingMetadata, Error> {
-    let summary = ifc::inspect_ifc(ifc_bytes)?;
-    let stories_above = summary
-        .storeys
-        .iter()
-        .filter(|(_, elev)| elev.unwrap_or(0.0) >= 0.0)
-        .count();
-    let stories_below = summary
-        .storeys
-        .iter()
-        .filter(|(_, elev)| elev.unwrap_or(0.0) < 0.0)
-        .count();
-
-    let mut building_properties = BTreeMap::new();
-    for pset in &summary.property_sets {
-        for (k, v) in &pset.properties {
-            let val = if let Ok(i) = v.parse::<i64>() {
-                Value::Number(i.into())
-            } else if let Ok(f) = v.parse::<f64>()
-                && let Some(num) = serde_json::Number::from_f64(f)
-            {
-                Value::Number(num)
-            } else {
-                Value::String(v.clone())
-            };
-            building_properties.insert(k.clone(), val);
-        }
-    }
-
-    Ok(IfcBuildingMetadata {
-        ifc_schema: summary.schema,
-        project_name: summary.projects.into_iter().next(),
-        building_name: summary.buildings.into_iter().next(),
-        stories_above,
-        stories_below,
-        building_properties,
-    })
 }
 
 /// Helper to build a JSON summary of extracted XLSX mapped fields.
@@ -866,6 +1167,117 @@ mod tests {
         assert_eq!(extracted["building.estimatedCostThousandYen"], json!(28500));
     }
 
+    fn worksheet(bytes: &[u8]) -> String {
+        let archive = Archive::new(Arc::from(bytes)).unwrap();
+        let entry = archive
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "xl/worksheets/sheet1.xml")
+            .unwrap();
+        String::from_utf8(archive.read(entry).unwrap()).unwrap()
+    }
+
+    fn template_with_worksheet(xml: &str) -> Vec<u8> {
+        let archive = Archive::new(Arc::from(WORK_XLSX)).unwrap();
+        let mut writer = Writer::new();
+        for entry in archive.entries() {
+            if entry.name == "xl/worksheets/sheet1.xml" {
+                writer.add(&entry.name, entry.meta, xml.as_bytes()).unwrap();
+            } else {
+                writer.copy(&archive, entry).unwrap();
+            }
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn prefill_reuses_styled_cells_and_inserts_in_worksheet_order() {
+        let xml = worksheet(WORK_XLSX)
+            .replace(
+                r#"</c></row><row r="5">"#,
+                r#"</c><c r="D4" s="0" t="inlineStr"><is><t>previous</t></is></c></row><row r="5">"#,
+            )
+            .replace("</c></row><row r=\"7\">", "</c><c r=\"D5\" s=\"0\"/></row><row r=\"7\">")
+            .replace("</sheetData>", "<row r=\"25\"/></sheetData>");
+        let template = template_with_worksheet(&xml);
+        let mut data: BuildingConfirmationData = serde_json::from_str(SAMPLE_JSON).unwrap();
+        data.applicant.name = " =A1 & _x0041_ ".into();
+        let mut mapping: XlsxCellMapping = serde_json::from_str(WORK_MAPPING_JSON).unwrap();
+        for (field, cell) in [("building.name", "B6"), ("site.useDistrict", "D25")] {
+            mapping.fields.insert(
+                field.into(),
+                XlsxFieldRule { cell: cell.into(), field_type: "text".into() },
+            );
+        }
+        let output = prefill_xlsx_bytes(&template, &data, &mapping).unwrap();
+        let filled_xml = worksheet(&output);
+        let filled = Document::parse(&filled_xml).unwrap();
+        let sheet_data = filled
+            .root_element()
+            .children()
+            .find(|node| node.has_tag_name((SS_NS, "sheetData")))
+            .unwrap();
+        let rows: Vec<_> = sheet_data.children().filter(|n| n.is_element()).collect();
+        assert_eq!(
+            rows.iter().map(|row| row.attribute("r").unwrap()).collect::<Vec<_>>(),
+            ["1", "4", "5", "6", "7", "9", "11", "13", "15", "17", "19", "25"]);
+        let cells = |row: &str| {
+            rows.iter().find(|node| node.attribute("r") == Some(row)).unwrap()
+                .children().filter(|node| node.has_tag_name((SS_NS, "c")))
+        };
+        assert_eq!(cells("4").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B4", "D4"]);
+        assert_eq!(cells("5").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B5", "D5"]);
+        assert_eq!(cells("9").map(|c| c.attribute("r").unwrap()).collect::<Vec<_>>(), ["B9", "D9", "F9", "G9"]);
+        assert_eq!(cells("25").next().unwrap().attribute("r"), Some("D25"));
+        for row in ["4", "5"] {
+            assert_eq!(cells(row).nth(1).unwrap().attribute("s"), Some("0"));
+        }
+        let name = cells("4")
+            .nth(1)
+            .unwrap()
+            .descendants()
+            .find(|node| node.has_tag_name((SS_NS, "t")))
+            .unwrap();
+        assert_eq!(name.attribute(("http://www.w3.org/XML/1998/namespace", "space")), Some("preserve"));
+        assert_eq!(read_xlsx_cells_bytes(&output, &mapping.sheet).unwrap()["D4"], json!(data.applicant.name));
+        assert_eq!(xml.split_once("</sheetData>").unwrap().1, filled_xml.split_once("</sheetData>").unwrap().1);
+    }
+
+    #[test]
+    fn prefill_fills_an_empty_prefixed_sheet_and_rejects_invalid_targets() {
+        let template = template_with_worksheet(&format!(
+            r#"<x:worksheet xmlns:x="{SS_NS}"><x:dimension ref="A1"/><x:sheetData/></x:worksheet>"#
+        ));
+        let data: BuildingConfirmationData = serde_json::from_str(SAMPLE_JSON).unwrap();
+        let mut mapping: XlsxCellMapping = serde_json::from_str(WORK_MAPPING_JSON).unwrap();
+        mapping.fields.retain(|field, _| field == "applicant.name");
+        let output = prefill_xlsx_bytes(&template, &data, &mapping).unwrap();
+        let xml = worksheet(&output);
+        let doc = Document::parse(&xml).unwrap();
+        let node = |local| doc.descendants().find(|node| node.has_tag_name((SS_NS, local))).unwrap();
+        assert_eq!(node("dimension").attribute("ref"), Some("D4"));
+        assert_eq!(node("c").attribute("r"), Some("D4"));
+        assert_eq!(node("c").attribute("t"), Some("inlineStr"));
+        assert_eq!(node("t").text(), Some(data.applicant.name.as_str()));
+
+        let formula_sheet = template_with_worksheet(&format!(
+            r#"<worksheet xmlns="{SS_NS}"><sheetData><row r="4"><c r="D4"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>"#
+        ));
+        assert!(prefill_xlsx_bytes(&formula_sheet, &data, &mapping).unwrap_err().to_string().contains("formula cell D4"));
+        for formula_type in ["array", "dataTable"] {
+            let formula_sheet = template_with_worksheet(&format!(
+                r#"<worksheet xmlns="{SS_NS}"><sheetData><row r="3"><c r="D3"><f t="{formula_type}" ref="D3:D4">1+1</f><v>2</v></c></row><row r="4"><c r="D4"><v>2</v></c></row></sheetData></worksheet>"#
+            ));
+            let error = prefill_xlsx_bytes(&formula_sheet, &data, &mapping).unwrap_err();
+            assert!(error.to_string().contains("formula cell D4"));
+        }
+        for invalid_cell in ["XFE4", "D04"] {
+            mapping.fields.get_mut("applicant.name").unwrap().cell = invalid_cell.into();
+            let error = prefill_xlsx_bytes(&template, &data, &mapping).unwrap_err();
+            assert!(error.to_string().contains("Invalid cell reference"));
+        }
+    }
+
     #[test]
     fn extracts_ifc_metadata_via_crate_ifc() {
         let meta = extract_ifc_building_metadata(SAMPLE_IFC).unwrap();
@@ -873,5 +1285,122 @@ mod tests {
         assert_eq!(meta.building_name.as_deref(), Some("架空邸新築工事"));
         assert_eq!(meta.stories_above, 2);
         assert_eq!(meta.stories_below, 0);
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert_eq!(meta.storeys[1].gross_floor_area_m2, Some(58.25));
+        assert_eq!(meta.total_floor_area_m2, Some(118.25));
+    }
+
+    #[test]
+    fn ifc_scopes_building_and_storeys_and_converts_units() {
+        let source = std::str::from_utf8(SAMPLE_IFC).unwrap()
+            .replace("#1=IFCPROJECT('0001',$,'架空邸新築計画',$,$,$,$,$,$);",
+                     "#1=IFCPROJECT('0001',$,'架空邸新築計画',$,$,$,$,$,#101);")
+            .replace("'GrossFloorArea',$,$,60.00", "'GrossFloorArea',$,$,60000000.")
+            .replace("'GrossFloorArea',$,$,58.25", "'GrossFloorArea',$,#104,100.")
+            .replace("$,$,$,2.9);", "$,$,$,2900.);")
+            .replace("ENDSEC;\nEND-ISO", concat!(r#"
+#35=IFCRELAGGREGATES('project',$,$,$,#1,(#2));
+#36=IFCRELAGGREGATES('site',$,$,$,#2,(#3,#90));
+#37=IFCRELAGGREGATES('building',$,$,$,#3,(#4,#5));
+#40=IFCPROPERTYSINGLEVALUE('Structure',$,IFCLABEL('別の構造'),$);
+#41=IFCPROPERTYSET('wall',$,'Pset_WallCommon',$,(#40));
+#42=IFCWALL('wall',$,'wall',$,$,$,$,$,$);
+#43=IFCRELDEFINESBYPROPERTIES('wallpset',$,$,$,(#42),#41);
+#44=IFCRELDEFINESBYPROPERTIES('storeypset',$,$,$,(#4),#41);
+#45=IFCQUANTITYAREA('GrossFloorArea',$,#105,80.);
+#46=IFCELEMENTQUANTITY('buildingarea',$,'Qto_BuildingBaseQuantities',$,$,(#45));
+#47=IFCRELDEFINESBYPROPERTIES('buildingqto',$,$,$,(#3),#46);
+#90=IFCBUILDING('other',$,'別棟',$,$,$,$,$,$,$,$,$);
+#91=IFCBUILDINGSTOREY('other floor',$,'別棟1階',$,$,$,$,$,$,-5000.);
+#92=IFCRELAGGREGATES('otherrel',$,$,$,#90,(#91));
+#101=IFCUNITASSIGNMENT((#102,#103));
+#102=IFCSIUNIT(*,.AREAUNIT.,.MILLI.,.SQUARE_METRE.);
+#103=IFCSIUNIT(*,.LENGTHUNIT.,.MILLI.,.METRE.);
+#104=IFCCONVERSIONBASEDUNIT(#106,.AREAUNIT.,'square foot',#107);
+#105=IFCSIUNIT(*,.AREAUNIT.,$,.SQUARE_METRE.);
+#106=IFCDIMENSIONALEXPONENTS(2,0,0,0,0,0,0);
+#107=IFCMEASUREWITHUNIT(IFCAREAMEASURE(0.09290304),#105);
+"#, "ENDSEC;\nEND-ISO"));
+        let meta = extract_ifc_building_metadata(source.as_bytes()).unwrap();
+        assert_eq!(meta.building_properties["Structure"], json!("木造"));
+        assert_eq!(meta.storeys[0].properties["Structure"], json!("別の構造"));
+        assert_eq!(meta.storeys.len(), 2);
+        assert_eq!(meta.storeys[1].elevation_m, Some(2.9));
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert!((meta.storeys[1].gross_floor_area_m2.unwrap() - 9.290304).abs() < 1e-10);
+        assert!((meta.total_floor_area_m2.unwrap() - 69.290304).abs() < 1e-10);
+        assert_eq!(meta.building_gross_floor_area_m2, Some(80.0));
+        assert_eq!(meta.stories_below, 0);
+
+        let unknown = source.replace(".AREAUNIT.,'square foot',#107", ".AREAUNIT.,'square foot',#999")
+            .replace("$,$,$,2900.);", "$,$,$,$);");
+        let meta = extract_ifc_building_metadata(unknown.as_bytes()).unwrap();
+        assert_eq!(meta.storeys[0].gross_floor_area_m2, Some(60.0));
+        assert_eq!(meta.storeys[1].gross_floor_area_m2, None);
+        assert_eq!(meta.total_floor_area_m2, None);
+        assert_eq!(meta.stories_unknown, 1);
+    }
+
+    #[test]
+    fn icba_xml_input_to_markdown_summarizes_icba_and_ignores_other_xml() {
+        assert!(!is_icba_xml(b"<root><item>hello</item></root>"));
+        assert!(input_to_markdown(b"<root><item>hello</item></root>").unwrap().is_none());
+
+        assert!(is_icba_xml(SAMPLE_XML.as_bytes()));
+        let md = input_to_markdown(SAMPLE_XML.as_bytes()).unwrap().expect("icba markdown");
+        assert!(md.contains("建築確認申請サマリー:"));
+        assert!(md.contains("申請・設計者情報"));
+        assert!(md.contains("敷地・建築物・省エネ概要"));
+    }
+
+    #[test]
+    fn icba_2025_v1_roundtrips_diffs_and_rejects_unsupported_versions_or_codes() {
+        let from_json: BuildingConfirmationData = serde_json::from_str(SAMPLE_JSON).unwrap();
+        let xml_2025 = from_json
+            .to_icba_xml_with_version(IcbaXsdVersion::Icba2025V1)
+            .unwrap();
+        assert!(xml_2025.contains("<KenchikuKakuninShinsei"));
+        assert!(xml_2025.contains(ICBA_2025_NS));
+        assert!(is_icba_xml(xml_2025.as_bytes()));
+
+        let parsed = BuildingConfirmationData::from_icba_xml(&xml_2025).unwrap();
+        assert_eq!(from_json, parsed);
+
+        let parsed_explicit = BuildingConfirmationData::from_icba_xml_with_version(
+            &xml_2025,
+            Some(IcbaXsdVersion::Icba2025V1),
+        )
+        .unwrap();
+        assert_eq!(from_json, parsed_explicit);
+
+        let md = input_to_markdown(xml_2025.as_bytes())
+            .unwrap()
+            .expect("icba 2025 markdown");
+        assert!(md.contains("建築確認申請サマリー:"));
+
+        let mut amended = from_json.clone();
+        amended.application.kind = "amendment".to_owned();
+        amended.building.total_floor_area_m2 += 5.0;
+        let amended_xml = amended
+            .to_icba_xml_with_version(IcbaXsdVersion::Icba2025V1)
+            .unwrap();
+        let amended_parsed = BuildingConfirmationData::from_icba_xml(&amended_xml).unwrap();
+        let diff = diff_buildings(&parsed, &amended_parsed).unwrap();
+        assert!(diff.contains_key("application.kind"));
+        assert!(diff.contains_key("building.totalFloorAreaM2"));
+
+        let mismatch_err = BuildingConfirmationData::from_icba_xml_with_version(
+            &xml_2025,
+            Some(IcbaXsdVersion::SyntheticV1),
+        )
+        .unwrap_err();
+        assert!(mismatch_err.to_string().contains("mismatch"));
+
+        let bad_ver = IcbaXsdVersion::parse("icba-1999-v0").unwrap_err();
+        assert!(bad_ver.to_string().contains("Unsupported ICBA XSD version"));
+
+        let bad_code_xml = xml_2025.replace("<KozoCode>01</KozoCode>", "<KozoCode>99</KozoCode>");
+        let bad_code_err = BuildingConfirmationData::from_icba_xml(&bad_code_xml).unwrap_err();
+        assert!(bad_code_err.to_string().contains("KozoCode"));
     }
 }

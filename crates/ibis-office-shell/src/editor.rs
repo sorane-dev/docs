@@ -1182,6 +1182,21 @@ impl SlideEditor {
         }
     }
 
+    /// The OASYS preview uses literal spacing and line breaks to show the source text.
+    pub fn is_oasys_preview(&self) -> bool {
+        self.structured_preview
+            && self
+                .file_name
+                .as_ref()
+                .and_then(|name| std::path::Path::new(name.as_ref()).extension())
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    ["oas", "oa2", "bin"]
+                        .iter()
+                        .any(|supported| extension.eq_ignore_ascii_case(supported))
+                })
+    }
+
     pub(crate) fn file_is_read_only(&self) -> bool {
         self.read_only || self.standard_read_only || self.structured_preview || self.is_fixed_layout_read_only() || self.is_jtd_read_only() || self.is_csv_streaming || self.is_xlsx_mark_as_final() || self.is_modify_locked()
     }
@@ -1806,8 +1821,14 @@ impl SlideEditor {
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
+        let name: SharedString = name.into();
+        let kind = name.rsplit_once('.').and_then(|(_, ext)| ibis_formats::Kind::from_extension(ext));
+        // Show the loading document before the first render can initialize the start-view Assistant.
+        match kind {
+            Some(kind) if !self.has_document => self.begin_loading(kind, name.clone(), window, cx),
+            _ => self.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let name: SharedString = name.into();
             let fail_open = |editor: &mut Self, name: &str, error: &str, cx: &mut Context<Self>| {
                 editor.fail_loading(
                     crate::i18n::format("file.open-failed", &[("name", &name), ("error", &error)]),
@@ -1817,18 +1838,12 @@ impl SlideEditor {
                     crate::web::initial_open_failed(name, error);
                 }
             };
-            let kind = name.rsplit_once('.').and_then(|(_, e)| ibis_formats::Kind::from_extension(e));
-            let Ok(true) = this.update_in(cx, |this, window, cx| {
-                if this.closed != closed || this.web.open_generation != generation { return false; }
-                match kind {
-                    Some(kind) if !this.has_document => this.begin_loading(kind, name.clone(), window, cx),
-                    _ => this.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
-                }
-                true
-            }) else { return; };
             // Let the empty document show before reading the file, which
             // holds the page while it runs.
             cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            if !this.update(cx, |this, _| this.closed == closed && this.web.open_generation == generation).unwrap_or(false) {
+                return;
+            }
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
@@ -1899,6 +1914,7 @@ impl SlideEditor {
             let mut law_source = None;
             let mut opened_import = None;
             let mut structured_source = None;
+            let mut read_only_preview = false;
             let common = crate::read_file::open_document_bytes(name.as_ref(), None, &data);
             let result = match common {
                 Ok(Some(CommonOpen::Standard { opened, editable_import, bom_format, is_law })) => {
@@ -1975,6 +1991,7 @@ impl SlideEditor {
                             });
                         }
                     }
+                    read_only_preview = true;
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
@@ -2035,6 +2052,11 @@ impl SlideEditor {
                         name
                     };
                     this.load(opened.presentation, doc_name, window, cx);
+                    if read_only_preview {
+                        this.structured_preview = true;
+                        this.document.set_read_only(true);
+                        this.sidebar_open = false;
+                    }
                     this.web.law_source = law_source;
                     this.structured_source = structured_source;
                     this.web.xmlss_import = opened_import == Some(crate::read_file::EditableImport::XmlSpreadsheet);
@@ -5383,6 +5405,7 @@ impl SlideEditor {
             let show_start_title = embedded.is_none_or(|p| p.show_title_row);
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !narrow_phone && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
+            self.ensure_start_ai_assistant(window, cx);
             let d = d
                 .when(show_start_title, |d| d.child(self.render_title_row(window, cx)))
                 .when(show_start_menu && !at_bottom, |d| d.child(self.render_menu_bar(window, cx)));

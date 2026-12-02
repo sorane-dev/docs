@@ -58,6 +58,7 @@ impl<'a> Archive<'a> {
             }
             let field16 = |offset| u16_at(record, offset).ok_or_else(bad);
             let field32 = |offset| u32_at(record, offset).ok_or_else(bad);
+            let flags = field16(8)?;
             let method = field16(10)?;
             let compressed_size = field32(20)? as usize;
             let size = field32(24)? as usize;
@@ -67,8 +68,15 @@ impl<'a> Archive<'a> {
             let local_header = field32(42)? as usize;
             let len = 46 + name_len + extra_len + comment_len;
             let record = record.get(..len).ok_or_else(bad)?;
-            let name = &record[46..46 + name_len];
-            let name = String::from_utf8_lossy(name).into_owned();
+            let name_bytes = &record[46..46 + name_len];
+            let name = if (flags & 0x0800) != 0 {
+                String::from_utf8_lossy(name_bytes).into_owned()
+            } else if let Ok(utf8) = std::str::from_utf8(name_bytes) {
+                utf8.to_string()
+            } else {
+                let (decoded, _, _) = encoding_rs::SHIFT_JIS.decode(name_bytes);
+                decoded.into_owned()
+            };
             entries.insert(name, Entry { method, compressed_size, size, local_header });
             at += len;
         }

@@ -23,15 +23,27 @@ use std::sync::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
 
+use crate::external_reconcile_domains::{
+    InMemoryCorporateIndex, InMemoryNameDictionary, InMemoryPhoneMunicipalityIndex,
+    InMemoryVariantClusterIndex,
+};
+
 pub const ABR_DEFAULT_SOURCE_URL: &str = "https://www.digital.go.jp/policies/base_registry_address_tos";
 pub const ABR_DEFAULT_LICENSE: &str = "デジタル庁 アドレス・ベース・レジストリ利用規約（出典および編集・加工主体の記載が必要）";
 pub const JAPAN_POST_DEFAULT_SOURCE_URL: &str = "https://www.post.japanpost.jp/service/search/zipcode/download/utf-readme.html";
 pub const JAPAN_POST_DEFAULT_LICENSE: &str = "日本郵便 UTF-8形式郵便番号データ（著作権非主張・自由配布可）";
+pub const NTA_CORPORATE_DEFAULT_SOURCE_URL: &str = "https://www.houjin-bangou.nta.go.jp/download/";
+pub const NTA_CORPORATE_DEFAULT_LICENSE: &str = "国税庁 法人番号公表サイト（PDL 1.0 / 出典記載）";
+pub const EXTERNAL_DICT_DEFAULT_LICENSE: &str = "利用者登録の外部データセット（出典・ライセンスは登録時に指定）";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ExternalDatasetKind {
     AbrTown,
     JapanPostUtfKenAll,
+    CorporateNumber,
+    NameDictionary,
+    VariantCluster,
+    PhoneMunicipality,
 }
 
 impl ExternalDatasetKind {
@@ -39,6 +51,10 @@ impl ExternalDatasetKind {
         match self {
             Self::AbrTown => "abr_town",
             Self::JapanPostUtfKenAll => "japan_post_utf_ken_all",
+            Self::CorporateNumber => "corporate_number",
+            Self::NameDictionary => "name_dictionary",
+            Self::VariantCluster => "variant_cluster",
+            Self::PhoneMunicipality => "phone_municipality",
         }
     }
 
@@ -46,6 +62,10 @@ impl ExternalDatasetKind {
         match s.trim().to_ascii_lowercase().as_str() {
             "abr" | "abr_town" | "town" => Some(Self::AbrTown),
             "postal" | "japan_post" | "japan_post_utf_ken_all" | "utf_ken_all" => Some(Self::JapanPostUtfKenAll),
+            "corporate" | "corporate_number" | "corporate-number" | "nta_corporate" => Some(Self::CorporateNumber),
+            "name" | "name_dictionary" | "name-dictionary" | "surname_reading" => Some(Self::NameDictionary),
+            "variant" | "variant_cluster" | "mj_variant" | "mj-variant" => Some(Self::VariantCluster),
+            "phone" | "phone_municipality" | "area_code" | "jis_municipality" => Some(Self::PhoneMunicipality),
             _ => None,
         }
     }
@@ -54,6 +74,8 @@ impl ExternalDatasetKind {
         match self {
             Self::AbrTown => ABR_DEFAULT_SOURCE_URL,
             Self::JapanPostUtfKenAll => JAPAN_POST_DEFAULT_SOURCE_URL,
+            Self::CorporateNumber => NTA_CORPORATE_DEFAULT_SOURCE_URL,
+            Self::NameDictionary | Self::VariantCluster | Self::PhoneMunicipality => "",
         }
     }
 
@@ -61,6 +83,8 @@ impl ExternalDatasetKind {
         match self {
             Self::AbrTown => ABR_DEFAULT_LICENSE,
             Self::JapanPostUtfKenAll => JAPAN_POST_DEFAULT_LICENSE,
+            Self::CorporateNumber => NTA_CORPORATE_DEFAULT_LICENSE,
+            Self::NameDictionary | Self::VariantCluster | Self::PhoneMunicipality => EXTERNAL_DICT_DEFAULT_LICENSE,
         }
     }
 }
@@ -157,6 +181,10 @@ struct LoadedBackend {
 enum BackendImpl {
     AbrMemory(InMemoryAbrIndex),
     PostalMemory(InMemoryPostalIndex),
+    CorporateMemory(InMemoryCorporateIndex),
+    NameDictMemory(InMemoryNameDictionary),
+    VariantClusterMemory(InMemoryVariantClusterIndex),
+    PhoneMunicipalityMemory(InMemoryPhoneMunicipalityIndex),
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     AbrSqlite(SqliteAbrIndex),
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -232,6 +260,10 @@ impl DatasetSlot {
 pub struct ExternalReconcileRegistry {
     abr_town: RwLock<Option<Arc<DatasetSlot>>>,
     japan_post: RwLock<Option<Arc<DatasetSlot>>>,
+    corporate_number: RwLock<Option<Arc<DatasetSlot>>>,
+    name_dictionary: RwLock<Option<Arc<DatasetSlot>>>,
+    variant_cluster: RwLock<Option<Arc<DatasetSlot>>>,
+    phone_municipality: RwLock<Option<Arc<DatasetSlot>>>,
 }
 
 impl Default for ExternalReconcileRegistry {
@@ -250,6 +282,10 @@ impl ExternalReconcileRegistry {
         Self {
             abr_town: RwLock::new(None),
             japan_post: RwLock::new(None),
+            corporate_number: RwLock::new(None),
+            name_dictionary: RwLock::new(None),
+            variant_cluster: RwLock::new(None),
+            phone_municipality: RwLock::new(None),
         }
     }
 
@@ -257,6 +293,10 @@ impl ExternalReconcileRegistry {
         match kind {
             ExternalDatasetKind::AbrTown => &self.abr_town,
             ExternalDatasetKind::JapanPostUtfKenAll => &self.japan_post,
+            ExternalDatasetKind::CorporateNumber => &self.corporate_number,
+            ExternalDatasetKind::NameDictionary => &self.name_dictionary,
+            ExternalDatasetKind::VariantCluster => &self.variant_cluster,
+            ExternalDatasetKind::PhoneMunicipality => &self.phone_municipality,
         }
     }
 
@@ -339,6 +379,10 @@ impl ExternalReconcileRegistry {
     pub fn unregister_all(&self) {
         *self.abr_town.write().unwrap() = None;
         *self.japan_post.write().unwrap() = None;
+        *self.corporate_number.write().unwrap() = None;
+        *self.name_dictionary.write().unwrap() = None;
+        *self.variant_cluster.write().unwrap() = None;
+        *self.phone_municipality.write().unwrap() = None;
     }
 
     pub fn status(&self, kind: ExternalDatasetKind) -> ExternalDatasetStatus {
@@ -364,6 +408,10 @@ impl ExternalReconcileRegistry {
         vec![
             self.status(ExternalDatasetKind::AbrTown),
             self.status(ExternalDatasetKind::JapanPostUtfKenAll),
+            self.status(ExternalDatasetKind::CorporateNumber),
+            self.status(ExternalDatasetKind::NameDictionary),
+            self.status(ExternalDatasetKind::VariantCluster),
+            self.status(ExternalDatasetKind::PhoneMunicipality),
         ]
     }
 
@@ -385,6 +433,78 @@ impl ExternalReconcileRegistry {
             BackendImpl::PostalMemory(index) => index.lookup(postal_code),
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             BackendImpl::PostalSqlite(index) => index.lookup(postal_code),
+            _ => None,
+        }
+    }
+
+    pub fn corporate_number_is_listed(&self, number: &str) -> Option<bool> {
+        let slot = self.corporate_number.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::CorporateMemory(index) => index.is_listed(number),
+            _ => None,
+        }
+    }
+
+    pub fn registered_corporate_name(&self, number: &str) -> Option<String> {
+        let slot = self.corporate_number.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::CorporateMemory(index) => index.name(number),
+            _ => None,
+        }
+    }
+
+    pub fn registered_corporate_address(&self, number: &str) -> Option<String> {
+        let slot = self.corporate_number.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::CorporateMemory(index) => index.address(number),
+            _ => None,
+        }
+    }
+
+    pub fn lookup_name_readings(&self, surface: &str) -> Option<Vec<String>> {
+        let slot = self.name_dictionary.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::NameDictMemory(index) => index.lookup(surface),
+            _ => None,
+        }
+    }
+
+    pub fn name_reading_matches(&self, surface: &str, reading: &str) -> Option<bool> {
+        let slot = self.name_dictionary.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::NameDictMemory(index) => index.reading_matches(surface, reading),
+            _ => None,
+        }
+    }
+
+    pub fn name_variant_cluster(&self, ch: char) -> Option<u32> {
+        let slot = self.variant_cluster.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::VariantClusterMemory(index) => index.cluster_index(ch),
+            _ => None,
+        }
+    }
+
+    pub fn area_code_prefecture(&self, phone: &str) -> Option<String> {
+        let slot = self.phone_municipality.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::PhoneMunicipalityMemory(index) => index.area_code_prefecture(phone),
+            _ => None,
+        }
+    }
+
+    pub fn municipality_by_code(&self, code: &str) -> Option<(String, String)> {
+        let slot = self.phone_municipality.read().unwrap().clone()?;
+        let loaded = slot.get_or_load().ok()?;
+        match &loaded.backend {
+            BackendImpl::PhoneMunicipalityMemory(index) => index.municipality_by_code(code),
             _ => None,
         }
     }
@@ -503,6 +623,34 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
                 lookup_mode: "in-memory",
             })
         }
+        (
+            kind @ (ExternalDatasetKind::CorporateNumber
+            | ExternalDatasetKind::NameDictionary
+            | ExternalDatasetKind::VariantCluster
+            | ExternalDatasetKind::PhoneMunicipality),
+            ExternalDatasetFormat::Csv,
+            DatasetSource::Bytes(bytes),
+        ) => {
+            let sha256 = sha256_hex(bytes);
+            let text = std::str::from_utf8(bytes).map_err(|e| format!("CSV is not UTF-8: {e}"))?;
+            let mut lines_iter = text.lines().map(str::to_owned);
+            load_domain_csv(kind, &mut lines_iter, sha256, elapsed_ms(#[cfg(not(target_family = "wasm"))] start))
+        }
+        #[cfg(not(target_family = "wasm"))]
+        (
+            kind @ (ExternalDatasetKind::CorporateNumber
+            | ExternalDatasetKind::NameDictionary
+            | ExternalDatasetKind::VariantCluster
+            | ExternalDatasetKind::PhoneMunicipality),
+            ExternalDatasetFormat::Csv,
+            DatasetSource::Path(path),
+        ) => {
+            let sha256 = sha256_file_hex(path)?;
+            let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let reader = BufReader::with_capacity(256 * 1024, file);
+            let mut lines_iter = reader.lines().map_while(Result::ok);
+            load_domain_csv(kind, &mut lines_iter, sha256, start.elapsed().as_millis() as u64)
+        }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         (ExternalDatasetKind::AbrTown, ExternalDatasetFormat::Parquet, DatasetSource::Path(path)) => {
             let sha256 = sha256_file_hex(path)?;
@@ -560,6 +708,69 @@ fn load_backend(spec: &RegistrationSpec) -> Result<LoadedBackend, String> {
             })
         }
         _ => Err("Unsupported dataset source/format combination on this platform".into()),
+    }
+}
+
+fn load_domain_csv(
+    kind: ExternalDatasetKind,
+    lines: &mut dyn Iterator<Item = String>,
+    sha256: String,
+    load_duration_ms: u64,
+) -> Result<LoadedBackend, String> {
+    match kind {
+        ExternalDatasetKind::CorporateNumber => {
+            let index = InMemoryCorporateIndex::from_csv_lines_owned(lines)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::CorporateMemory(index),
+                sha256,
+                load_duration_ms,
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        ExternalDatasetKind::NameDictionary => {
+            let index = InMemoryNameDictionary::from_csv_lines_owned(lines)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::NameDictMemory(index),
+                sha256,
+                load_duration_ms,
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        ExternalDatasetKind::VariantCluster => {
+            let index = InMemoryVariantClusterIndex::from_csv_lines_owned(lines)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::VariantClusterMemory(index),
+                sha256,
+                load_duration_ms,
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        ExternalDatasetKind::PhoneMunicipality => {
+            let index = InMemoryPhoneMunicipalityIndex::from_csv_lines_owned(lines)?;
+            let mem = index.estimated_memory_bytes();
+            let count = index.len();
+            Ok(LoadedBackend {
+                backend: BackendImpl::PhoneMunicipalityMemory(index),
+                sha256,
+                load_duration_ms,
+                estimated_memory_bytes: mem,
+                record_count: Some(count),
+                lookup_mode: "in-memory",
+            })
+        }
+        _ => Err("Unsupported domain CSV kind".into()),
     }
 }
 
@@ -729,6 +940,12 @@ struct InMemoryAbrIndex {
 }
 
 const COLLISION_BIT: u32 = 0x8000_0000;
+
+enum AbrKeyMatch {
+    Missing,
+    Unique(AddressLookup),
+    Ambiguous,
+}
 
 impl InMemoryAbrIndex {
     fn new() -> Self {
@@ -947,20 +1164,33 @@ impl InMemoryAbrIndex {
         }
     }
 
-    fn lookup_exact_key(&self, key: &str, remainder: &str) -> Option<AddressLookup> {
-        let h = fnv1a64(key);
-        let slot = *self.hash_index.get(&h)?;
-        if slot & COLLISION_BIT != 0 {
-            let c_idx = (slot & !COLLISION_BIT) as usize;
-            for &entry_idx in &self.collisions[c_idx].1 {
-                if let Some(res) = self.verify_and_build_result(entry_idx, key, remainder) {
-                    return Some(res);
-                }
-            }
-            None
-        } else {
-            self.verify_and_build_result(slot, key, remainder)
+    fn lookup_exact_key(&self, key: &str, remainder: &str) -> AbrKeyMatch {
+        let Some(&slot) = self.hash_index.get(&fnv1a64(key)) else {
+            return AbrKeyMatch::Missing;
+        };
+        if slot & COLLISION_BIT == 0 {
+            return self
+                .verify_and_build_result(slot, key, remainder)
+                .map_or(AbrKeyMatch::Missing, AbrKeyMatch::Unique);
         }
+
+        let c_idx = (slot & !COLLISION_BIT) as usize;
+        let mut matched: Option<AddressLookup> = None;
+        for &entry_idx in &self.collisions[c_idx].1 {
+            let Some(candidate) = self.verify_and_build_result(entry_idx, key, remainder) else {
+                continue;
+            };
+            if let Some(previous) = &matched {
+                if previous.lasdec_code != candidate.lasdec_code
+                    || previous.machiaza_id != candidate.machiaza_id
+                {
+                    return AbrKeyMatch::Ambiguous;
+                }
+            } else {
+                matched = Some(candidate);
+            }
+        }
+        matched.map_or(AbrKeyMatch::Missing, AbrKeyMatch::Unique)
     }
 
     fn lookup(&self, address: &str) -> Option<AddressLookup> {
@@ -968,7 +1198,6 @@ impl InMemoryAbrIndex {
         if norm.is_empty() {
             return None;
         }
-        // Scan char boundaries from longest plausible prefix down to 2 chars.
         let boundaries: Vec<usize> = norm
             .char_indices()
             .map(|(i, _)| i)
@@ -978,23 +1207,20 @@ impl InMemoryAbrIndex {
         for &end in boundaries.iter().rev() {
             let prefix = &norm[..end];
             let rem = &norm[end..];
-            // 1. Direct match (e.g. `東京都千代田区霞が関2丁目` + `1-2` or `東京都千代田区霞が関` + `2-1-2`)
-            if let Some(res) = self.lookup_exact_key(prefix, rem) {
-                // If `rem` starts with `<num>-<rest>` (e.g. `2-1-2`), check if `<prefix><num>丁目` is a more specific machiaza!
-                if let Some((chome_num, after_hyphen)) = split_leading_hyphen_number(rem) {
-                    let specific = format!("{prefix}{chome_num}丁目");
-                    if let Some(spec_res) = self.lookup_exact_key(&specific, after_hyphen) {
-                        return Some(spec_res);
-                    }
-                }
-                return Some(res);
-            }
-            // 2. If `rem` starts with `<num>-<rest>` (e.g. `霞が関` + `2-1-2`), try `<prefix><num>丁目`!
+            // Prefer an explicit chome encoded in hyphen notation, e.g. 2-1-2.
             if let Some((chome_num, after_hyphen)) = split_leading_hyphen_number(rem) {
                 let specific = format!("{prefix}{chome_num}丁目");
-                if let Some(spec_res) = self.lookup_exact_key(&specific, after_hyphen) {
-                    return Some(spec_res);
+                match self.lookup_exact_key(&specific, after_hyphen) {
+                    AbrKeyMatch::Unique(found) => return Some(found),
+                    AbrKeyMatch::Ambiguous => return None,
+                    AbrKeyMatch::Missing => {}
                 }
+            }
+            match self.lookup_exact_key(prefix, rem) {
+                AbrKeyMatch::Unique(found) => return Some(found),
+                // Falling back to a shorter town can turn ambiguity into a wrong match.
+                AbrKeyMatch::Ambiguous => return None,
+                AbrKeyMatch::Missing => {}
             }
         }
         None
@@ -1488,6 +1714,50 @@ lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza
     }
 
     #[test]
+    fn registered_abr_rejects_ambiguous_town_keys_in_either_row_order() {
+        let rows = [
+            "131016,0001000,東京都,,府中市,,共通町,,",
+            "131016,0001002,東京都,,府中市,,共通町,二丁目,",
+            "131016,0001001,東京都,,府中市,,共通,,,",
+            "342084,0002000,広島県,,府中市,,共通町,,",
+            "342084,0002002,広島県,,府中市,,共通町,二丁目,",
+            "342084,0002004,広島県,,府中市,,共通町,四丁目,",
+            "342084,0002004,広島県,,府中市,,共通町,四丁目,",
+        ];
+        for reverse in [false, true] {
+            let mut rows = rows;
+            if reverse {
+                rows.reverse();
+            }
+            let csv = format!(
+                "lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza\n{}",
+                rows.join("\n")
+            );
+            let reg = ExternalReconcileRegistry::new();
+            reg.register_bytes(
+                ExternalDatasetKind::AbrTown,
+                ExternalDatasetFormat::Csv,
+                csv.into_bytes(),
+                "synthetic-town.csv".into(),
+                ProvenanceOverrides::default(),
+            )
+            .unwrap();
+
+            assert!(reg.address_lookup("府中市共通町").is_none());
+            assert!(reg.address_lookup("府中市共通町二丁目1-2").is_none());
+            assert!(reg.address_lookup("府中市共通町2-1-2").is_none());
+            let qualified = reg.address_lookup("東京都府中市共通町2-1-2").unwrap();
+            assert_eq!(qualified.lasdec_code, "131016");
+            assert_eq!(qualified.machiaza_id, "0001002");
+            assert_eq!(qualified.remainder, "1-2");
+            let duplicate = reg.address_lookup("府中市共通町4-1-2").unwrap();
+            assert_eq!(duplicate.lasdec_code, "342084");
+            assert_eq!(duplicate.machiaza_id, "0002004");
+            assert_eq!(duplicate.remainder, "1-2");
+        }
+    }
+
+    #[test]
     fn postal_csv_lookup_handles_utf_ken_all_layout() {
         let reg = ExternalReconcileRegistry::new();
         reg.register_bytes(
@@ -1597,6 +1867,78 @@ lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza
             second_lookup_us,
             st.record_count,
             st.estimated_memory_bytes.unwrap_or(0) as f64 / (1024.0 * 1024.0),
+        );
+    }
+
+    #[test]
+    fn lazy_domain_extensions_corporate_name_variant_and_phone() {
+        let reg = ExternalReconcileRegistry::new();
+
+        // 1. Corporate number (NTA style CSV)
+        reg.register_bytes(
+            ExternalDatasetKind::CorporateNumber,
+            ExternalDatasetFormat::Csv,
+            "corporate_number,name,address\n1000012010001,架空株式会社,東京都千代田区霞が関1-1-1\n"
+                .as_bytes()
+                .to_vec(),
+            "corp.csv".to_owned(),
+            ProvenanceOverrides::default(),
+        )
+        .unwrap();
+        assert!(!reg.status(ExternalDatasetKind::CorporateNumber).loaded);
+        assert_eq!(reg.corporate_number_is_listed("1000012010001"), Some(true));
+        assert_eq!(reg.corporate_number_is_listed("9999999999999"), Some(false));
+        assert_eq!(
+            reg.registered_corporate_name("1000012010001").as_deref(),
+            Some("架空株式会社")
+        );
+        assert_eq!(
+            reg.registered_corporate_address("1000012010001").as_deref(),
+            Some("東京都千代田区霞が関1-1-1")
+        );
+        assert!(reg.status(ExternalDatasetKind::CorporateNumber).loaded);
+
+        // 2. Name / reading dictionary (Hiragana/Katakana normalization)
+        reg.register_bytes(
+            ExternalDatasetKind::NameDictionary,
+            ExternalDatasetFormat::Csv,
+            "surface,reading\n渡邊,ワタナベ\n高橋,タカハシ\n".as_bytes().to_vec(),
+            "names.csv".to_owned(),
+            ProvenanceOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(reg.name_reading_matches("渡邊", "わたなべ"), Some(true));
+        assert_eq!(reg.name_reading_matches("渡邊", "さとう"), Some(false));
+        assert_eq!(reg.lookup_name_readings("高橋"), Some(vec!["タカハシ".to_owned()]));
+
+        // 3. External variant cluster (MJ)
+        reg.register_bytes(
+            ExternalDatasetKind::VariantCluster,
+            ExternalDatasetFormat::Csv,
+            "char,cluster_id\n邊,9001\n邉,9001\n".as_bytes().to_vec(),
+            "mj.csv".to_owned(),
+            ProvenanceOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(reg.name_variant_cluster('邊'), Some(9001));
+        assert_eq!(reg.name_variant_cluster('邉'), Some(9001));
+
+        // 4. Phone area code & JIS municipality master
+        reg.register_bytes(
+            ExternalDatasetKind::PhoneMunicipality,
+            ExternalDatasetFormat::Csv,
+            "code,prefecture,municipality,area_code\n131016,東京都,千代田区,03\n011002,北海道,札幌市,011\n"
+                .as_bytes()
+                .to_vec(),
+            "jis_phone.csv".to_owned(),
+            ProvenanceOverrides::default(),
+        )
+        .unwrap();
+        assert_eq!(reg.area_code_prefecture("03-1234-5678").as_deref(), Some("東京都"));
+        assert_eq!(reg.area_code_prefecture("011-222-3333").as_deref(), Some("北海道"));
+        assert_eq!(
+            reg.municipality_by_code("131016"),
+            Some(("東京都".to_owned(), "千代田区".to_owned()))
         );
     }
 }

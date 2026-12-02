@@ -117,19 +117,48 @@ export interface DeliveryRelayStore {
   ): Promise<{ accepted: string[]; duplicates: string[] }>;
   listInbox(recipientBucket: string, since: number): Promise<DeliveryStoredEnvelope[]>;
   ackEnvelopes(recipientBucket: string, envelopeIds: string[]): Promise<number>;
+  pruneExpiredEnvelopes?(recipientBucket: string, cutoffMs: number): Promise<number>;
 }
 
+export interface BlobPutLimits {
+  /** Most bytes one owner may hold, counting this blob. */
+  maxOwnerBytes: number;
+  /** Optional recipient buckets authorized by the uploader to delete this blob upon ack. */
+  recipients?: string[];
+  /** Optional expiration timestamp (epoch ms) after which the blob may be pruned. */
+  expiresAt?: number;
+}
+
+/**
+ * - `stored`: new blob, owned by `owner`.
+ * - `duplicate`: the blob already exists and `owner` owns it (same bytes, since ids are content hashes): nothing changes.
+ * - `conflict`: the blob already exists under another owner.
+ * - `quota`: storing it would take `owner` past `maxOwnerBytes`.
+ * - `full`: the store's own ceiling (when it has one) is reached.
+ * Implementations decide ownership with an exclusive create, and count quota with the new blob already reserved, so
+ * concurrent uploads cannot both become owner or together pass the quota (they may both be refused instead).
+ */
+export type BlobPutOutcome = 'stored' | 'duplicate' | 'conflict' | 'quota' | 'full';
+
 export interface DeliveryBlobStore {
-  put(blobId: string, bytes: Uint8Array): Promise<'stored' | 'duplicate'>;
+  put(blobId: string, bytes: Uint8Array, owner: string, limits: BlobPutLimits): Promise<BlobPutOutcome>;
   get(blobId: string): Promise<Uint8Array | null>;
+  /** Bucket of the key that uploaded the blob; null if missing or uploaded before owners were recorded. */
+  ownerOf(blobId: string): Promise<string | null>;
+  /** True if `bucket` (uploader or uploader-authorized recipient) may delete `blobId`. */
+  canDelete?(blobId: string, bucket: string): Promise<boolean>;
   delete(blobId: string): Promise<boolean>;
+  pruneExpired?(nowMs: number): Promise<number>;
 }
 
 const HEX_SHA256_RE = /^[a-f0-9]{64}$/;
 const MAX_BATCH_ITEMS = 50;
 const MAX_ENVELOPE_CHARS = 128 * 1024;
 const MAX_BLOB_BYTES = 25 * 1024 * 1024;
+// Per uploading key. Keys are free to mint, so this bounds one sender, not the store; the in-memory store has its own ceiling.
+export const MAX_BLOB_BYTES_PER_KEY = 200 * 1024 * 1024;
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+export const DEFAULT_DELIVERY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const CORS_HEADERS: Record<string, string> = {
   'access-control-allow-origin': '*',
@@ -304,8 +333,24 @@ export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
       }
       return removed;
     },
+    async pruneExpiredEnvelopes(recipientBucket, cutoffMs) {
+      const bucket = inboxes.get(recipientBucket);
+      if (!bucket) return 0;
+      let removed = 0;
+      for (const [id, item] of bucket.entries()) {
+        if (item.received_at <= cutoffMs) {
+          bucket.delete(id);
+          removed++;
+        }
+      }
+      return removed;
+    },
   };
 }
+
+const MAX_CHALLENGE_DID_CHARS = 4096;
+const MAX_CHALLENGE_NONCE_CHARS = 256;
+const MAX_CHALLENGE_SIG_CHARS = 32768;
 
 async function verifyKeyChallenge(
   request: Request,
@@ -318,6 +363,15 @@ async function verifyKeyChallenge(
   if (!did || !nonce || !sigB64) {
     return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
   }
+  if (did.length > MAX_CHALLENGE_DID_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
+  }
+  if (nonce.length > MAX_CHALLENGE_NONCE_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
+  }
+  if (sigB64.length > MAX_CHALLENGE_SIG_CHARS) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_challenge_signature' }, 401) };
+  }
 
   let bucket: string;
   let pubJwk;
@@ -326,11 +380,6 @@ async function verifyKeyChallenge(
     bucket = await keyHashFromDid(did);
   } catch {
     return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
-  }
-
-  const validNonce = await store.consumeChallenge(nonce, bucket, nowMs);
-  if (!validNonce) {
-    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
   }
 
   try {
@@ -343,24 +392,76 @@ async function verifyKeyChallenge(
     return { ok: false, response: jsonResponse({ error: 'invalid_challenge_signature' }, 401) };
   }
 
+  const validNonce = await store.consumeChallenge(nonce, bucket, nowMs);
+  if (!validNonce) {
+    return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_nonce' }, 401) };
+  }
+
   return { ok: true, did, bucket };
 }
 
 const defaultStore = createMemoryDeliveryRelayStore();
 
-export function createMemoryBlobStore(): DeliveryBlobStore {
-  const blobs = new Map<string, Uint8Array>();
+export function createMemoryBlobStore(maxTotalBytes = 256 * 1024 * 1024): DeliveryBlobStore {
+  const blobs = new Map<string, { bytes: Uint8Array; owner: string; recipients: Set<string>; expiresAt?: number }>();
+  const ownerBytes = new Map<string, number>();
+  let totalBytes = 0;
+  const deleteEntry = (blobId: string): boolean => {
+    const entry = blobs.get(blobId);
+    if (!entry) return false;
+    blobs.delete(blobId);
+    totalBytes -= entry.bytes.byteLength;
+    const left = (ownerBytes.get(entry.owner) ?? 0) - entry.bytes.byteLength;
+    if (left > 0) ownerBytes.set(entry.owner, left);
+    else ownerBytes.delete(entry.owner);
+    return true;
+  };
   return {
-    async put(blobId, bytes) {
-      if (blobs.has(blobId)) return 'duplicate';
-      blobs.set(blobId, bytes);
+    // No await inside: the check and the write happen in one turn, so concurrent uploads cannot interleave.
+    async put(blobId, bytes, owner, limits) {
+      const existing = blobs.get(blobId);
+      if (existing) {
+        if (existing.owner !== owner) return 'conflict';
+        if (limits.recipients) {
+          for (const r of limits.recipients) existing.recipients.add(r);
+        }
+        return 'duplicate';
+      }
+      const used = ownerBytes.get(owner) ?? 0;
+      if (used + bytes.byteLength > limits.maxOwnerBytes) return 'quota';
+      if (totalBytes + bytes.byteLength > maxTotalBytes) return 'full';
+      blobs.set(blobId, {
+        bytes,
+        owner,
+        recipients: new Set(limits.recipients ?? []),
+        expiresAt: limits.expiresAt,
+      });
+      ownerBytes.set(owner, used + bytes.byteLength);
+      totalBytes += bytes.byteLength;
       return 'stored';
     },
     async get(blobId) {
-      return blobs.get(blobId) ?? null;
+      return blobs.get(blobId)?.bytes ?? null;
+    },
+    async ownerOf(blobId) {
+      return blobs.get(blobId)?.owner ?? null;
+    },
+    async canDelete(blobId, bucket) {
+      const entry = blobs.get(blobId);
+      if (!entry) return false;
+      return entry.owner === bucket || entry.recipients.has(bucket);
     },
     async delete(blobId) {
-      return blobs.delete(blobId);
+      return deleteEntry(blobId);
+    },
+    async pruneExpired(nowMs) {
+      let removed = 0;
+      for (const [id, entry] of blobs.entries()) {
+        if (typeof entry.expiresAt === 'number' && entry.expiresAt <= nowMs) {
+          if (deleteEntry(id)) removed++;
+        }
+      }
+      return removed;
     },
   };
 }
@@ -372,6 +473,8 @@ export interface DeliveryRelayOptions {
   fetchImpl?: FetchLike;
   nowMs?: () => number;
   blobStore?: DeliveryBlobStore;
+  /** Per-key blob byte cap (defaults to MAX_BLOB_BYTES_PER_KEY). */
+  maxBlobBytesPerKey?: number;
   threadStore?: DeliveryThreadStore;
   oidcJwks?: OidcJwks;
   oidcAudience?: string;
@@ -406,7 +509,7 @@ export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> |
 
 export function deliveryRelayOptionsFromEnv(
   env: Record<string, unknown>,
-  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken' | 'oidcAudience'> = {},
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'threadStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken' | 'oidcAudience'> = {},
 ): DeliveryRelayOptions {
   const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
   const issuersRaw = typeof env.TRUSTED_VC_ISSUERS === 'string' ? env.TRUSTED_VC_ISSUERS : undefined;
@@ -419,6 +522,7 @@ export function deliveryRelayOptionsFromEnv(
     : undefined;
   return {
     ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
+    ...(extra.threadStore ? { threadStore: extra.threadStore } : {}),
     ...(extra.oidcAudience ?? oidcAudienceRaw ? { oidcAudience: extra.oidcAudience ?? oidcAudienceRaw } : {}),
     trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
     trustedIssuers: extra.trustedIssuers ?? parseTrustedIssuersEnv(issuersRaw),
@@ -449,6 +553,9 @@ export async function dispatchDeliveryRelay(
   if (blobMatch) {
     const blobId = blobMatch[1];
     if (request.method === 'PUT') {
+      // Uploads are signed like every other relay write, so each blob has an owner (plus optional authorized recipients).
+      const auth = await verifyKeyChallenge(request, store, nowMs);
+      if (!auth.ok) return auth.response;
       const rawBuf = await readBody(request, MAX_BLOB_BYTES).catch((err) => {
         if (err instanceof BodyTooLargeError) return 'too_large' as const;
         throw err;
@@ -460,7 +567,21 @@ export async function dispatchDeliveryRelay(
       if (actualHash !== blobId) {
         return jsonResponse({ error: 'blob_hash_mismatch' }, 400);
       }
-      const outcome = await blobStore.put(blobId, bytes);
+      await blobStore.pruneExpired?.(nowMs);
+      const rawRecipients = request.headers.get('x-delivery-recipients') ?? '';
+      const recipients = rawRecipients
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => HEX_SHA256_RE.test(s))
+        .slice(0, 16);
+      const outcome = await blobStore.put(blobId, bytes, auth.bucket, {
+        maxOwnerBytes: options.maxBlobBytesPerKey ?? MAX_BLOB_BYTES_PER_KEY,
+        ...(recipients.length > 0 ? { recipients } : {}),
+        expiresAt: nowMs + DEFAULT_DELIVERY_TTL_MS,
+      });
+      if (outcome === 'conflict') return jsonResponse({ error: 'blob_owned_by_another_key' }, 409);
+      if (outcome === 'quota') return jsonResponse({ error: 'blob_quota_exceeded' }, 507);
+      if (outcome === 'full') return jsonResponse({ error: 'blob_store_full' }, 507);
       return jsonResponse({ ok: true, blob_id: blobId, status: outcome }, outcome === 'stored' ? 201 : 200);
     }
     if (request.method === 'GET') {
@@ -480,6 +601,12 @@ export async function dispatchDeliveryRelay(
     if (request.method === 'DELETE') {
       const auth = await verifyKeyChallenge(request, store, nowMs);
       if (!auth.ok) return auth.response;
+      const owner = await blobStore.ownerOf(blobId);
+      if (owner === null) return jsonResponse({ error: 'blob_not_found' }, 404);
+      const allowed = blobStore.canDelete
+        ? await blobStore.canDelete(blobId, auth.bucket)
+        : owner === auth.bucket;
+      if (!allowed) return jsonResponse({ error: 'forbidden' }, 403);
       const deleted = await blobStore.delete(blobId);
       return jsonResponse({ ok: true, deleted }, 200);
     }
@@ -1126,6 +1253,7 @@ export async function dispatchDeliveryRelay(
   if (url.pathname === '/api/delivery/v1/inbox' && request.method === 'GET') {
     const auth = await verifyKeyChallenge(request, store, nowMs);
     if (!auth.ok) return auth.response;
+    await store.pruneExpiredEnvelopes?.(auth.bucket, nowMs - DEFAULT_DELIVERY_TTL_MS);
     const sinceParam = Number(url.searchParams.get('since') ?? '0');
     const since = Number.isFinite(sinceParam) && sinceParam >= 0 ? sinceParam : 0;
     const items = await store.listInbox(auth.bucket, since);
@@ -1143,9 +1271,27 @@ export async function dispatchDeliveryRelay(
     if (!body || !Array.isArray(body.envelope_ids)) {
       return jsonResponse({ error: 'invalid_envelope_ids' }, 400);
     }
-    const ids = body.envelope_ids.filter((id): id is string => typeof id === 'string' && HEX_SHA256_RE.test(id));
+    const ids = body.envelope_ids
+      .filter((id): id is string => typeof id === 'string' && HEX_SHA256_RE.test(id))
+      .slice(0, MAX_BATCH_ITEMS);
     const removed = await store.ackEnvelopes(auth.bucket, ids);
-    return jsonResponse({ ok: true, removed }, 200);
+    let blobsDeleted = 0;
+    if (removed > 0 && Array.isArray(body.blob_ids)) {
+      const blobIds = body.blob_ids
+        .filter((id): id is string => typeof id === 'string' && HEX_SHA256_RE.test(id))
+        .slice(0, MAX_BATCH_ITEMS);
+      for (const blobId of blobIds) {
+        const owner = await blobStore.ownerOf(blobId);
+        if (owner === null) continue;
+        const allowed = blobStore.canDelete
+          ? await blobStore.canDelete(blobId, auth.bucket)
+          : owner === auth.bucket;
+        if (allowed && (await blobStore.delete(blobId))) {
+          blobsDeleted++;
+        }
+      }
+    }
+    return jsonResponse({ ok: true, removed, blobs_deleted: blobsDeleted }, 200);
   }
 
   const threadResponse = await handleDeliveryThreadRoutes(

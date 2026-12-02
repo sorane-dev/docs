@@ -473,20 +473,80 @@ export async function decryptCrossDevicePayload(recipientPrivateKey, envelope) {
 
 /**
  * Builds a Spot/OID4VP cross-device QR session URI containing the ephemeral
- * ECDH P-256 public JWK (`epk`) and one-time `nonce`.
+ * ECDH P-256 public JWK (`epk`) and one-time `nonce`, plus optional `tenant_id`
+ * and `relay` for `spot-relay` cross-device polling.
  */
-export function buildCrossDeviceQrUri(session, origin = "https://ibis.sorane.dev") {
+export function buildCrossDeviceQrUri(session, origin = "https://ibis.sorane.dev", relayInfo = null) {
   const base = origin.replace(/\/+$/g, "");
   const epkParam = encodeURIComponent(JSON.stringify(session.publicJwk));
-  return `${base}/spot/?vc_session=${encodeURIComponent(session.sessionId)}&nonce=${encodeURIComponent(session.nonce)}&epk=${epkParam}`;
+  let uri = `${base}/spot/?vc_session=${encodeURIComponent(session.sessionId)}&nonce=${encodeURIComponent(session.nonce)}&epk=${epkParam}`;
+  if (relayInfo && relayInfo.tenantId) {
+    uri += `&tenant_id=${encodeURIComponent(relayInfo.tenantId)}`;
+  }
+  if (relayInfo && relayInfo.relayBase) {
+    uri += `&relay=${encodeURIComponent(relayInfo.relayBase)}`;
+  }
+  return uri;
+}
+
+/**
+ * Polls `/api/relay/v1/inbox` once using Spot signature auth and attempts to
+ * decrypt any incoming `ECDH-ES+A256GCM` envelope for `session`.
+ */
+export async function pollCrossDeviceRelayOnce({
+  relayBase,
+  tenantId,
+  signingKey,
+  session,
+  since = 0,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (typeof fetchImpl !== "function") {
+    throw new Error("fetch is not available.");
+  }
+  const { signSpotRequest } = await import("./spot/relay-auth.js");
+  const base = relayBase.replace(/\/+$/g, "");
+  const pathAndQuery = `/api/relay/v1/inbox?tenant_id=${encodeURIComponent(tenantId)}&since=${encodeURIComponent(String(since))}`;
+  const headers = await signSpotRequest(signingKey, "GET", pathAndQuery, null);
+  const res = await fetchImpl(`${base}${pathAndQuery}`, { method: "GET", headers });
+  if (!res.ok) {
+    throw new Error(`Spot relay inbox returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const items = Array.isArray(data?.items) ? data.items : [];
+  let nextSince = since;
+  for (const item of items) {
+    if (typeof item?.received_at === "number" && item.received_at >= nextSince) {
+      nextSince = item.received_at + 1;
+    }
+    const rawEnv = typeof item?.envelope === "string" ? item.envelope.trim() : "";
+    if (!rawEnv) continue;
+    const jsonText = rawEnv.startsWith("spot1:") ? rawEnv.slice("spot1:".length).trim() : rawEnv;
+    if (!jsonText.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(jsonText);
+      const envelope = parsed?.payload && parsed.payload.alg === "ECDH-ES+A256GCM" ? parsed.payload : parsed;
+      if (envelope?.alg === "ECDH-ES+A256GCM") {
+        const credentialText = await decryptCrossDevicePayload(session.privateKey, envelope);
+        return { found: true, credentialText, nextSince };
+      }
+    } catch {
+      // Ignore envelopes not encrypted for this ephemeral session key.
+    }
+  }
+  return { found: false, nextSince };
 }
 
 /**
  * Opens a lightweight browser modal for importing a VC (`.sd-jwt` / `.mdoc`)
- * from a smartphone Wallet/PWA (via ECDH+AES-GCM encrypted envelope or Digital Credentials API)
- * and hydrating it into the in-memory Web Vault.
+ * from a smartphone Wallet/PWA (via QR code + `spot-relay` polling, ECDH+AES-GCM
+ * encrypted envelope, or Digital Credentials API) and hydrating it into the Web Vault.
  */
-export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
+export async function openCrossDeviceVcModal({
+  onImportCredential,
+  relayBase,
+  pollIntervalMs = 2000,
+} = {}) {
   if (typeof document === "undefined") {
     throw new Error("DOM document is not available.");
   }
@@ -496,7 +556,23 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
   const session = await createCrossDeviceVcSession();
   const origin =
     typeof window !== "undefined" && window.location ? window.location.origin : "https://ibis.sorane.dev";
-  const qrUri = buildCrossDeviceQrUri(session, origin);
+  const effectiveRelayBase = (relayBase || origin).replace(/\/+$/g, "");
+
+  let signingKey = null;
+  let tenantId = "";
+  try {
+    const { generateSpotSigningKey, spotTenantIdForKey } = await import("./spot/relay-auth.js");
+    signingKey = await generateSpotSigningKey("ES256");
+    tenantId = await spotTenantIdForKey(signingKey);
+  } catch {
+    // Fallback to manual paste / DC API if relay-auth cannot initialize.
+  }
+
+  const qrUri = buildCrossDeviceQrUri(
+    session,
+    origin,
+    tenantId ? { tenantId, relayBase: effectiveRelayBase } : null
+  );
 
   const overlay = document.createElement("div");
   overlay.id = "sorane-vc-import-modal";
@@ -505,7 +581,7 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
 
   const card = document.createElement("div");
   card.style.cssText =
-    "background:#fff;color:#0f172a;border-radius:10px;padding:18px;width:min(460px,92vw);box-shadow:0 16px 40px rgba(15,23,42,.28);display:flex;flex-direction:column;gap:10px;";
+    "background:#fff;color:#0f172a;border-radius:10px;padding:18px;width:min(480px,92vw);max-height:92vh;overflow:auto;box-shadow:0 16px 40px rgba(15,23,42,.28);display:flex;flex-direction:column;gap:10px;";
 
   card.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -513,7 +589,10 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
       <button type="button" data-close style="border:0;background:transparent;font-size:16px;cursor:pointer;">✕</button>
     </div>
     <div style="font-size:12px;color:#475569;">
-      1) 対応ブラウザでは W3C Digital Credentials API、2) スマホ連携では下記セッション URI（一時 ECDH P-256 鍵付き）で暗号化封筒を受け取れます。
+      1) QR コードをスマホで読み取る（<code>spot-relay</code> 自動ポーリング）、2) W3C Digital Credentials API、3) 暗号化封筒の手動貼り付けに対応しています。
+    </div>
+    <div data-qr-box style="display:flex;justify-content:center;padding:8px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;min-height:140px;align-items:center;color:#64748b;font-size:12px;">
+      QR コードを生成中…
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button type="button" data-dcapi style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
@@ -521,6 +600,9 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
       </button>
       <button type="button" data-copy-uri style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
         セッション URI をコピー
+      </button>
+      <button type="button" data-toggle-poll style="padding:6px 10px;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;cursor:pointer;">
+        ポーリング停止
       </button>
     </div>
     <input type="text" readonly value="${qrUri.replace(/"/g, "&quot;")}" style="width:100%;padding:6px;border:1px solid #cbd5e1;border-radius:6px;font:11px monospace;color:#334155;" />
@@ -540,11 +622,120 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
   overlay.appendChild(card);
   document.body.appendChild(overlay);
 
+  const qrBoxEl = card.querySelector("[data-qr-box]");
   const statusEl = card.querySelector("[data-status]");
   const payloadEl = card.querySelector("[data-payload]");
   const bindAliasEl = card.querySelector("[data-bind-alias]");
-  const closeAll = () => overlay.remove();
+  const togglePollBtn = card.querySelector("[data-toggle-poll]");
+
+  import("./spot/qr.js")
+    .then(({ renderQrSvg }) => {
+      const svg = renderQrSvg(qrUri, 2);
+      qrBoxEl.innerHTML = svg;
+      const svgEl = qrBoxEl.querySelector("svg");
+      if (svgEl) {
+        svgEl.style.width = "180px";
+        svgEl.style.height = "180px";
+      }
+    })
+    .catch(() => {
+      qrBoxEl.textContent = "QR コード描画モジュールを読み込めませんでした。下のセッション URI をご使用ください。";
+    });
+
+  let closed = false;
+  let polling = Boolean(signingKey && tenantId);
+  let pollTimer = null;
+  let since = 0;
+
+  const stopPolling = () => {
+    polling = false;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (togglePollBtn) {
+      togglePollBtn.textContent = "ポーリング再開";
+    }
+  };
+
+  const closeAll = () => {
+    closed = true;
+    stopPolling();
+    overlay.remove();
+  };
   card.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", closeAll));
+
+  const importCredentialText = async (credentialText) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const relPath = `credentials/mobile-${stamp}.sd-jwt`;
+    if (typeof onImportCredential === "function") {
+      await onImportCredential(relPath, credentialText);
+    } else if (typeof window !== "undefined" && typeof window.ibisOfficeHydrateWebVaultFile === "function") {
+      window.ibisOfficeHydrateWebVaultFile(relPath, credentialText);
+    }
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("sorane:vc-imported", {
+        detail: { relPath, credentialText },
+      }));
+    }
+    statusEl.style.color = "#0f766e";
+    statusEl.textContent = `取り込み完了: ${relPath}`;
+    const shouldOpenAlias = Boolean(bindAliasEl && bindAliasEl.checked);
+    setTimeout(() => {
+      closeAll();
+      if (shouldOpenAlias && typeof window !== "undefined" && window.soraneDelivery?.openReconcileDeliveryModal) {
+        window.soraneDelivery.openReconcileDeliveryModal({});
+      }
+    }, 700);
+  };
+
+  const runPoll = async () => {
+    if (closed || !polling || !signingKey || !tenantId) return;
+    try {
+      const outcome = await pollCrossDeviceRelayOnce({
+        relayBase: effectiveRelayBase,
+        tenantId,
+        signingKey,
+        session,
+        since,
+      });
+      since = outcome.nextSince;
+      if (outcome.found) {
+        stopPolling();
+        payloadEl.value = outcome.credentialText;
+        statusEl.style.color = "#0f766e";
+        statusEl.textContent = "スマホからの暗号化 VC を受信・復号しました。";
+        await importCredentialText(outcome.credentialText);
+        return;
+      }
+      statusEl.style.color = "#475569";
+      statusEl.textContent = `spot-relay 待機中 (${tenantId.slice(0, 14)}…)`;
+    } catch {
+      // Keep polling on transient network errors.
+    }
+    if (!closed && polling) {
+      pollTimer = setTimeout(runPoll, pollIntervalMs);
+    }
+  };
+
+  if (polling) {
+    pollTimer = setTimeout(runPoll, 500);
+  } else {
+    togglePollBtn.disabled = true;
+    togglePollBtn.textContent = "ポーリング不可";
+  }
+
+  togglePollBtn.addEventListener("click", () => {
+    if (polling) {
+      stopPolling();
+      statusEl.style.color = "#475569";
+      statusEl.textContent = "ポーリングを停止しました。";
+    } else if (signingKey && tenantId) {
+      polling = true;
+      togglePollBtn.textContent = "ポーリング停止";
+      runPoll();
+    }
+  });
 
   const dcBtn = card.querySelector("[data-dcapi]");
   if (!isDigitalCredentialsSupported()) {
@@ -588,34 +779,14 @@ export async function openCrossDeviceVcModal({ onImportCredential } = {}) {
         const envelope = JSON.parse(rawInput);
         credentialText = await decryptCrossDevicePayload(session.privateKey, envelope);
       }
-      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const relPath = `credentials/mobile-${stamp}.sd-jwt`;
-      if (typeof onImportCredential === "function") {
-        await onImportCredential(relPath, credentialText);
-      } else if (typeof window !== "undefined" && typeof window.ibisOfficeHydrateWebVaultFile === "function") {
-        window.ibisOfficeHydrateWebVaultFile(relPath, credentialText);
-      }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("sorane:vc-imported", {
-          detail: { relPath, credentialText },
-        }));
-      }
-      statusEl.style.color = "#0f766e";
-      statusEl.textContent = `取り込み完了: ${relPath}`;
-      const shouldOpenAlias = Boolean(bindAliasEl && bindAliasEl.checked);
-      setTimeout(() => {
-        closeAll();
-        if (shouldOpenAlias && typeof window !== "undefined" && window.soraneDelivery?.openReconcileDeliveryModal) {
-          window.soraneDelivery.openReconcileDeliveryModal({});
-        }
-      }, 700);
+      await importCredentialText(credentialText);
     } catch (err) {
       statusEl.style.color = "#b91c1c";
       statusEl.textContent = err instanceof Error ? err.message : String(err);
     }
   });
 
-  return { sessionId: session.sessionId, qrUri };
+  return { sessionId: session.sessionId, tenantId, qrUri };
 }
 
 // Install browser global bridges for WASM (`ibis-office-shell::vc_transport::wasm`).

@@ -2,6 +2,7 @@
 // Browser UI controller for Distributed Document Delivery v2 tab in www/spot/index.html.
 
 import {
+  ackInboxEnvelopes,
   buildChallengeHeaders,
   collectInboxFromRelays,
   deliverEnvelopeToRelays,
@@ -96,6 +97,14 @@ function parseRelaysInput(text: string): RelayEndpoint[] {
             : 'cloudflare';
     return { priority: index + 1, url: line, provider };
   });
+}
+
+function httpRelayBases(relays: RelayEndpoint[]): string[] {
+  const bases = relays
+    .filter((r) => !r.url.startsWith('git:') && !r.url.startsWith('googledrive:') && r.provider !== 'googledrive-drop')
+    .map((r) => r.url.replace(/\/+$/g, ''))
+    .filter(Boolean);
+  return bases.length > 0 ? [...new Set(bases)] : ['/api/delivery/v1'];
 }
 
 export function initDeliveryPanel(): void {
@@ -196,29 +205,39 @@ export function initDeliveryPanel(): void {
     const provider = byId<HTMLSelectElement>('delivery-git-provider').value as 'github' | 'gitlab';
     const host = byId<HTMLInputElement>('delivery-git-host').value.trim();
     const token = byId<HTMLInputElement>('delivery-git-token').value.trim();
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const res = await fetch(`${primary}/accounts/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          provider,
-          host: host || undefined,
-          access_token: token,
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; binding?: { subject: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let lastSubject: string = provider;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/accounts/bind`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            provider,
+            host: host || undefined,
+            access_token: token,
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as { ok?: boolean; binding?: { subject: string }; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.subject) lastSubject = data.binding.subject;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.binding?.subject ?? provider} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${lastSubject} と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-oidc').addEventListener('click', async () => {
@@ -228,33 +247,45 @@ export function initDeliveryPanel(): void {
     }
     const expectedAudience = byId<HTMLInputElement>('delivery-oidc-client-id').value.trim();
     const idToken = byId<HTMLInputElement>('delivery-oidc-id-token').value.trim();
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const res = await fetch(`${primary}/accounts/bind-oidc`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          provider: 'google',
-          id_token: idToken,
-          expected_audience: expectedAudience,
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as {
-        binding?: { subject: string; org_domain?: string };
-        error?: string;
-      };
-      if (!res.ok) {
-        idStatus.textContent = `Google OIDC 紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let lastSubject = 'google';
+    let lastOrgDomain = '';
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/accounts/bind-oidc`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'google',
+            id_token: idToken,
+            expected_audience: expectedAudience,
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as {
+          binding?: { subject: string; org_domain?: string };
+          error?: string;
+        };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.subject) lastSubject = data.binding.subject;
+        if (data.binding?.org_domain) lastOrgDomain = data.binding.org_domain;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      const orgLabel = data.binding?.org_domain ? ` [組織: ${data.binding.org_domain}]` : '';
-      idStatus.textContent = `${data.binding?.subject ?? 'google'}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `通信エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `Google OIDC 紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    const orgLabel = lastOrgDomain ? ` [組織: ${lastOrgDomain}]` : '';
+    idStatus.textContent = `${lastSubject}${orgLabel} と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-corp').addEventListener('click', async () => {
@@ -268,38 +299,48 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = '13桁法人番号と SD-JWT VC を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
+    const aliasKey = corporateAliasKey(rawCorp);
 
-    try {
-      const aliasKey = corporateAliasKey(rawCorp);
-      const res = await fetch(`${primary}/aliases/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          alias_key: aliasKey,
-          trust_level: 'vc_attested',
-          attestation: {
-            format: 'sd-jwt',
-            credential: await presentSdJwtWithKeyBinding({
-              sdJwt: credential,
-              holderDid: identity.manifest.subject_did,
-              holderPrivateJwk: identity.rootPrivateJwk,
-              relayBaseUrl: primary,
-            }),
-          },
-          manifest: identity.manifest,
-        }),
-      });
-      const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `法人紐づけ失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let boundAlias = aliasKey;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const res = await fetch(`${base}/aliases/bind`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            alias_key: aliasKey,
+            trust_level: 'vc_attested',
+            attestation: {
+              format: 'sd-jwt',
+              credential: await presentSdJwtWithKeyBinding({
+                sdJwt: credential,
+                holderDid: identity.manifest.subject_did,
+                holderPrivateJwk: identity.rootPrivateJwk,
+                relayBaseUrl: base,
+              }),
+            },
+            manifest: identity.manifest,
+          }),
+        });
+        const data = (await res.json()) as { binding?: { alias_key: string }; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.binding?.alias_key) boundAlias = data.binding.alias_key;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を紐づけました。`;
-    } catch (err) {
-      idStatus.textContent = `法人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `法人紐づけ失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${boundAlias} [公的VC検証済] と ${identity.rootDid.slice(0, 28)}... を ${okCount}/${bases.length} ノードへ紐づけました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-bind-blind').addEventListener('click', async () => {
@@ -319,39 +360,56 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = 'テナントID・Pepper・氏名・生年月日・住所を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
     try {
       const { aliasKey } = await derivePersonBlindAlias({ name, birthDate, address, sex }, pepper);
-      const bodyPayload: Record<string, unknown> = {
-        alias_key: aliasKey,
-        tenant_id: tenantId,
-        manifest: identity.manifest,
-      };
-      if (rawVc) {
-        bodyPayload.trust_level = 'vc_attested';
-        bodyPayload.attestation = {
-          format: 'sd-jwt',
-          credential: await presentSdJwtWithKeyBinding({
-            sdJwt: stripSdJwtDisclosures(rawVc),
-            holderDid: identity.manifest.subject_did,
-            holderPrivateJwk: identity.rootPrivateJwk,
-            relayBaseUrl: primary,
-          }),
-        };
+      let okCount = 0;
+      let boundAlias = aliasKey;
+      let boundTrust = 'self_asserted';
+      let lastError = '';
+
+      for (const base of bases) {
+        try {
+          const bodyPayload: Record<string, unknown> = {
+            alias_key: aliasKey,
+            tenant_id: tenantId,
+            manifest: identity.manifest,
+          };
+          if (rawVc) {
+            bodyPayload.trust_level = 'vc_attested';
+            bodyPayload.attestation = {
+              format: 'sd-jwt',
+              credential: await presentSdJwtWithKeyBinding({
+                sdJwt: stripSdJwtDisclosures(rawVc),
+                holderDid: identity.manifest.subject_did,
+                holderPrivateJwk: identity.rootPrivateJwk,
+                relayBaseUrl: base,
+              }),
+            };
+          }
+          const res = await fetch(`${base}/aliases/bind`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(bodyPayload),
+          });
+          const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
+          if (!res.ok) {
+            lastError = String(data.error ?? res.status);
+            continue;
+          }
+          okCount += 1;
+          if (data.binding?.alias_key) boundAlias = data.binding.alias_key;
+          if (data.binding?.trust_level) boundTrust = data.binding.trust_level;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+        }
       }
-      const res = await fetch(`${primary}/aliases/bind`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(bodyPayload),
-      });
-      const data = (await res.json()) as { binding?: { alias_key: string; trust_level: string }; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `個人紐づけ失敗: ${data.error ?? res.status}`;
+      if (okCount === 0) {
+        idStatus.textContent = `個人紐づけ失敗: ${lastError || 'all relays failed'}`;
         return;
       }
-      idStatus.textContent = `${data.binding?.alias_key ?? aliasKey} (${data.binding?.trust_level ?? 'self_asserted'}) をテナント ${tenantId} に登録しました。`;
+      idStatus.textContent = `${boundAlias} (${boundTrust}) をテナント ${tenantId} (${okCount}/${bases.length} ノード) に登録しました。`;
     } catch (err) {
       idStatus.textContent = `個人紐づけエラー: ${err instanceof Error ? err.message : String(err)}`;
     }
@@ -367,24 +425,34 @@ export function initDeliveryPanel(): void {
       idStatus.textContent = '解除する AliasKey を入力してください。';
       return;
     }
-    const relays = parseRelaysInput(relaysInput.value);
-    const primary = relays[0]?.url.replace(/\/+$/g, '') ?? '/api/delivery/v1';
+    const bases = httpRelayBases(parseRelaysInput(relaysInput.value));
 
-    try {
-      const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, primary);
-      const res = await fetch(`${primary}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
-        method: 'DELETE',
-        headers,
-      });
-      const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
-      if (!res.ok) {
-        idStatus.textContent = `解除失敗: ${data.error ?? res.status}`;
-        return;
+    let okCount = 0;
+    let unboundAlias = alias;
+    let lastError = '';
+    for (const base of bases) {
+      try {
+        const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
+        const res = await fetch(`${base}/aliases/bind?alias=${encodeURIComponent(alias)}`, {
+          method: 'DELETE',
+          headers,
+        });
+        const data = (await res.json()) as { ok?: boolean; alias_key?: string; error?: string };
+        if (!res.ok) {
+          lastError = String(data.error ?? res.status);
+          continue;
+        }
+        okCount += 1;
+        if (data.alias_key) unboundAlias = data.alias_key;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      idStatus.textContent = `${data.alias_key ?? alias} の紐づけを解除しました。`;
-    } catch (err) {
-      idStatus.textContent = `解除エラー: ${err instanceof Error ? err.message : String(err)}`;
     }
+    if (okCount === 0) {
+      idStatus.textContent = `解除失敗: ${lastError || 'all relays failed'}`;
+      return;
+    }
+    idStatus.textContent = `${unboundAlias} の紐づけを ${okCount}/${bases.length} ノードから解除しました。`;
   });
 
   const aliasVault = createAliasVaultStore();
@@ -545,7 +613,11 @@ export function initDeliveryPanel(): void {
           filename: attachedFile.name,
           mimeType: attachedFile.type || 'application/octet-stream',
         });
-        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, { mode });
+        await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
+          mode,
+          auth: { rootPrivateJwk: identity.rootPrivateJwk, rootPublicJwk: identity.rootPublicJwk },
+          recipientBuckets: [await keyHashFromDid(targetManifest.subject_did)],
+        });
         payload.blob_ref = encrypted.ref;
       }
 
@@ -598,13 +670,18 @@ export function initDeliveryPanel(): void {
 
     const lines: string[] = [];
     const ackedIds: string[] = [];
+    let pendingBlobCount = 0;
     for (const item of items) {
       try {
         const opened = await openDeliveryEnvelope<DeliveryDocumentPayload>(item.envelope, {
           recipientPrivateJwk: identity.encPrivateJwk,
           recipientDid: identity.rootDid,
         });
-        ackedIds.push(item.envelope_id);
+        if (!opened.payload.blob_ref) {
+          ackedIds.push(item.envelope_id);
+        } else {
+          pendingBlobCount++;
+        }
         lines.push(
           `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
@@ -649,6 +726,16 @@ export function initDeliveryPanel(): void {
               const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
               const plainBytes = await decryptBlobBytes(encBytes, ref);
               triggerDownload(ref.filename, plainBytes, ref.mime_type);
+              const acked = await ackInboxEnvelopes(
+                relays,
+                identity!.rootPrivateJwk,
+                identity!.rootPublicJwk,
+                [item.envelope_id],
+                { blobIds: [ref.blob_id] },
+              );
+              dlBlobBtn.textContent = acked.removed > 0
+                ? `保存・リレー削除済み (${ref.filename})`
+                : `保存済み (${ref.filename})`;
             });
             row.append(dlBlobBtn);
           }
@@ -663,29 +750,20 @@ export function initDeliveryPanel(): void {
 
     let ackCount = 0;
     if (ackedIds.length > 0) {
-      for (const relay of relays) {
-        if (relay.provider === 'github-drop' || relay.provider === 'gitlab-drop' || relay.provider === 'googledrive-drop') {
-          continue;
-        }
-        try {
-          const base = relay.url.replace(/\/+$/g, '');
-          const headers = await buildChallengeHeaders(identity.rootPrivateJwk, identity.rootPublicJwk, base);
-          const ackRes = await fetch(`${base}/inbox/ack`, {
-            method: 'POST',
-            headers: { 'content-type': 'application/json', ...headers },
-            body: JSON.stringify({ envelope_ids: ackedIds }),
-          });
-          if (ackRes.ok) {
-            const ackJson = (await ackRes.json()) as { removed?: number };
-            ackCount += Number(ackJson.removed ?? 0);
-          }
-        } catch {
-          // Ignore transient relay ack failures
-        }
-      }
+      const ackRes = await ackInboxEnvelopes(
+        relays,
+        identity.rootPrivateJwk,
+        identity.rootPublicJwk,
+        ackedIds,
+      );
+      ackCount = ackRes.removed;
     }
 
-    const ackNote = ackCount > 0 ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]` : '';
+    const ackNote = ackCount > 0
+      ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]`
+      : pendingBlobCount > 0
+        ? `\n\n[添付あり ${pendingBlobCount} 件: 添付の復号保存後にリレーから削除されます]`
+        : '';
     inboxOutput.textContent = `${lines.join('\n\n---\n\n')}${ackNote}`;
   });
 }

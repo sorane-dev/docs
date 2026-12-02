@@ -44,14 +44,16 @@ pub const DEFAULT_MODEL: &str = "gpt-6.1-terra";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowserProvider {
     GitHubCopilot,
+    GoogleGeminiOAuth,
     OpenAi,
     Gemini,
     Anthropic,
 }
 
 impl BrowserProvider {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::GitHubCopilot,
+        Self::GoogleGeminiOAuth,
         Self::OpenAi,
         Self::Gemini,
         Self::Anthropic,
@@ -60,6 +62,7 @@ impl BrowserProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::GitHubCopilot => "github-copilot",
+            Self::GoogleGeminiOAuth => "google-gemini-oauth",
             Self::OpenAi => "openai",
             Self::Gemini => "gemini",
             Self::Anthropic => "anthropic",
@@ -68,6 +71,7 @@ impl BrowserProvider {
 
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "google-gemini-oauth" | "google-oauth" | "google" => Self::GoogleGeminiOAuth,
             "openai" | "custom" => Self::OpenAi,
             "gemini" => Self::Gemini,
             "anthropic" | "claude" => Self::Anthropic,
@@ -78,15 +82,16 @@ impl BrowserProvider {
     pub fn label(self) -> &'static str {
         match self {
             Self::GitHubCopilot => "GitHub Copilot（ログイン済み）",
+            Self::GoogleGeminiOAuth => "Google Gemini（ログイン済み）",
             Self::OpenAi => "OpenAI 互換 API",
-            Self::Gemini => "Google Gemini API",
+            Self::Gemini => "Google Gemini API（API キー）",
             Self::Anthropic => "Claude (Anthropic API)",
         }
     }
 
     pub fn default_base_url(self) -> &'static str {
         match self {
-            Self::GitHubCopilot => "",
+            Self::GitHubCopilot | Self::GoogleGeminiOAuth => "",
             Self::OpenAi => DEFAULT_BASE_URL,
             Self::Gemini => GEMINI_BASE_URL,
             Self::Anthropic => ANTHROPIC_BASE_URL,
@@ -275,7 +280,6 @@ pub struct CompletionOutcome {
 }
 
 impl CompletionOutcome {
-    #[cfg(not(target_family = "wasm"))]
     pub fn assistant_message(&self) -> ChatMessage {
         let content = (!self.content.is_empty()).then(|| self.content.clone());
         let mut message = ChatMessage::assistant(content, self.tool_calls.clone());
@@ -501,6 +505,19 @@ impl ConnectionChoice {
         saved: &AiConfig,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<NativeConnection, String> {
+        #[cfg(not(target_family = "wasm"))]
+        if self == Self::Auto
+            && let Some((id, model)) = crate::mobile_google::connection()
+        {
+            return Ok(NativeConnection {
+                provider: Provider::OpenAi,
+                config: AiConfig {
+                    base_url: crate::mobile_google::CHAT_BASE.into(),
+                    model,
+                    api_key: id,
+                },
+            });
+        }
         if self == Self::GitHubCopilot {
             let token = load_github_copilot_token().ok_or_else(|| {
                 "GitHub にログインするか、設定欄に Copilot Requests (Read-only) 権限付きの Fine-grained PAT (github_pat_...) を入力してください。".to_string()
@@ -991,6 +1008,10 @@ impl NativeConnection {
     }
 
     pub(crate) fn caption(&self) -> (&'static str, String) {
+        #[cfg(not(target_family = "wasm"))]
+        if self.config.base_url == crate::mobile_google::CHAT_BASE {
+            return ("Google Gemini（Google ログイン）", self.config.model.clone());
+        }
         let choice = match self.provider {
             Provider::GitHubCopilot { .. } => ConnectionChoice::GitHubCopilot,
             Provider::OpenAi if self.config.base_url == GEMINI_BASE_URL => ConnectionChoice::Gemini,
@@ -1015,7 +1036,16 @@ impl NativeConnection {
     }
 
     fn check_configuration(&self) -> Result<(), String> {
+        #[cfg(not(target_family = "wasm"))]
+        if self.config.base_url == crate::mobile_google::CHAT_BASE
+            && crate::mobile_google::token(&self.config.api_key).is_none()
+        {
+            return Err("アシスタントの AI 設定から Google にログインしてください。".into());
+        }
         if self.endpoint() == Some("api.openai.com") && self.config.api_key.is_empty() {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            return Err("AI 設定から Google にログインするか、API キーを設定してください。".into());
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             return Err("OPENAI_API_KEY を設定するか、設定欄に API キーを入力してください。".into());
         }
         Ok(())
@@ -1471,6 +1501,8 @@ pub(crate) async fn stream_chat_completion(
     mut on_delta: impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
     let mut conn = connection.clone();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    conn.check_configuration()?;
     if let Provider::GitHubCopilot { resolved: false, .. } = conn.provider {
         conn.check_connection()?;
     }
@@ -1573,8 +1605,9 @@ async fn stream_chat_completion_once(
     on_delta: &mut impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
     use futures::StreamExt as _;
-    use std::io::{BufRead as _, BufReader as StdBufReader, Write as _};
-    use std::process::{Command, Stdio};
+    use std::io::{BufRead as _, BufReader as StdBufReader};
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    use std::{io::Write as _, process::{Command, Stdio}};
 
     let responses = provider == Provider::OpenAiResponses;
     let is_copilot = matches!(provider, Provider::GitHubCopilot { .. });
@@ -1606,11 +1639,101 @@ async fn stream_chat_completion_once(
 
     let model = config.model.clone();
     let openai = responses || provider == Provider::OpenAi || is_copilot;
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     std::thread::spawn(move || {
         if let Provider::BedrockProfile { region } = provider {
             let result = bedrock::stream_profile(region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
+            let _ = tx.unbounded_send(result.map(|()| None));
+            return;
+        }
+        let result = (|| -> Result<(), String> {
+            use reqwest::header::{ACCEPT, CONTENT_TYPE};
+            use std::time::Duration;
+
+            let client = crate::mobile_google::http_client(Duration::from_secs(180))?;
+            let is_google_oauth = url == format!("{}/completions", crate::mobile_google::CHAT_BASE);
+            let token = if is_google_oauth {
+                crate::mobile_google::token(&api_key)
+                    .ok_or_else(|| "アシスタントの AI 設定から Google にログインしてください。".to_string())?
+            } else {
+                api_key
+            };
+            let mut request = client.post(&url)
+                .header(CONTENT_TYPE, "application/json")
+                .header(ACCEPT, "text/event-stream")
+                .body(payload);
+            if !token.is_empty() {
+                request = if openai {
+                    request.bearer_auth(&token)
+                } else {
+                    request.header("x-api-key", &token)
+                };
+            }
+            if is_copilot {
+                request = request
+                    .header("User-Agent", "soraneDocs")
+                    .header("Editor-Version", sorane_github::COPILOT_EDITOR_VERSION)
+                    .header("Editor-Plugin-Version", sorane_github::COPILOT_EDITOR_PLUGIN_VERSION)
+                    .header("Copilot-Integration-Id", sorane_github::COPILOT_INTEGRATION_ID)
+                    .header("Openai-Intent", "conversation-panel");
+            } else if !openai {
+                request = request.header("anthropic-version", "2023-06-01");
+            }
+            let response = request.send().map_err(|err| format!("AI API に接続できませんでした: {err}"))?;
+            if is_google_oauth {
+                crate::mobile_google::update_session(&token, &response);
+            }
+            if !response.status().is_success() {
+                return Err(crate::mobile_google::response_error(response));
+            }
+            for line in StdBufReader::new(response).lines() {
+                let line = line.map_err(|err| format!("AI の応答を受信できませんでした: {err}"))?;
+                if tx.unbounded_send(Ok(Some(line))).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        let _ = tx.unbounded_send(result.map(|()| None));
+    });
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    std::thread::spawn(move || {
+        if let Provider::BedrockProfile { region } = provider {
+            let result = bedrock::stream_profile(region, &model, &payload, |event| {
+                tx.unbounded_send(Ok(Some(event))).is_ok()
+            });
+            let _ = tx.unbounded_send(result.map(|()| None));
+            return;
+        }
+        if url == format!("{}/completions", crate::mobile_google::CHAT_BASE) {
+            let result = (|| -> Result<(), String> {
+                use reqwest::header::{ACCEPT, CONTENT_TYPE};
+                use std::time::Duration;
+                let client = crate::mobile_google::http_client(Duration::from_secs(180))?;
+                let token = crate::mobile_google::token(&api_key)
+                    .ok_or_else(|| "アシスタントの AI 設定から Google にログインしてください。".to_string())?;
+                let response = client
+                    .post(&url)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(ACCEPT, "text/event-stream")
+                    .bearer_auth(&token)
+                    .body(payload)
+                    .send()
+                    .map_err(|err| format!("AI API に接続できませんでした: {err}"))?;
+                crate::mobile_google::update_session(&token, &response);
+                if !response.status().is_success() {
+                    return Err(crate::mobile_google::response_error(response));
+                }
+                for line in StdBufReader::new(response).lines() {
+                    let line = line.map_err(|err| format!("AI の応答を受信できませんでした: {err}"))?;
+                    if tx.unbounded_send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
             let _ = tx.unbounded_send(result.map(|()| None));
             return;
         }
@@ -1837,6 +1960,9 @@ pub fn explain_ai_error(raw: &str) -> String {
         Some((c, d)) if matches!(
             c,
             "login_required"
+                | "google_login_required"
+                | "gemini_scope_required"
+                | "google_oauth_not_configured"
                 | "invalid_csrf"
                 | "invalid_origin"
                 | "invalid_model"
@@ -1856,7 +1982,10 @@ pub fn explain_ai_error(raw: &str) -> String {
         _ => (raw, None),
     };
     let base = match code {
-        "login_required" => "ログインが必要です。スタート画面の「GitHub でログイン」からログインするか、設定で Copilot PAT (github_pat_...) を入力してください。".to_string(),
+        "login_required" => "ログインが必要です。スタート画面の「クラウド連携」からログインするか、設定で Copilot PAT (github_pat_...) を入力してください。".to_string(),
+        "google_login_required" => "Google アカウントでのログインが必要です。アシスタントの「設定」またはスタート画面の「クラウド連携」から Google でログインしてください。".to_string(),
+        "gemini_scope_required" => "Gemini API の利用権限が許可されていません。アシスタントの「設定」の「Google でログイン（Gemini 連携）」から再認証してください。".to_string(),
+        "google_oauth_not_configured" => "このデプロイ先では Google OAuth が設定されていません。".to_string(),
         "invalid_csrf" => "ログイン情報を確認できませんでした。アシスタントを開き直してください。".to_string(),
         "invalid_origin" => "このページからはアシスタントを使えません。docs.sorane.dev で開いてください。".to_string(),
         "invalid_model" => "選んだモデルは使えません。モデル一覧を再取得して選択し直してください。".to_string(),
@@ -1925,6 +2054,8 @@ pub async fn load_browser_catalog_for(
     extern "C" {
         #[wasm_bindgen(catch, js_name = ibisOfficeAiModels)]
         fn ai_models_js(copilot_token: &str) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_name = ibisOfficeGoogleAiModels)]
+        fn google_ai_models_js() -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(catch, js_name = ibisOfficeAiDirectModels)]
         fn ai_direct_models_js(
             provider: &str,
@@ -1937,6 +2068,7 @@ pub async fn load_browser_catalog_for(
             let copilot_token = load_saved_copilot_token();
             ai_models_js(&copilot_token).map_err(js_error)?
         }
+        BrowserProvider::GoogleGeminiOAuth => google_ai_models_js().map_err(js_error)?,
         BrowserProvider::OpenAi | BrowserProvider::Gemini | BrowserProvider::Anthropic => {
             let base = if config.base_url.trim().is_empty() {
                 provider.default_base_url()
@@ -2006,7 +2138,7 @@ async fn stream_browser_chat_completion(
     provider: BrowserProvider,
     config: &AiConfig,
     messages: &[ChatMessage],
-    _tools: Vec<ToolDefinition>,
+    tools: Vec<ToolDefinition>,
     purpose: Option<&str>,
     mut on_delta: impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
@@ -2021,6 +2153,11 @@ async fn stream_browser_chat_completion(
             on_line: &js_sys::Function,
             copilot_token: &str,
         ) -> Result<js_sys::Promise, JsValue>;
+        #[wasm_bindgen(catch, js_name = ibisOfficeGoogleAiStream)]
+        fn google_ai_stream_js(
+            body: &str,
+            on_line: &js_sys::Function,
+        ) -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(catch, js_name = ibisOfficeAiDirectStream)]
         fn ai_direct_stream_js(
             provider: &str,
@@ -2030,19 +2167,27 @@ async fn stream_browser_chat_completion(
             on_line: &js_sys::Function,
         ) -> Result<js_sys::Promise, JsValue>;
     }
-    let outbound: Vec<ChatMessage> = messages
-        .iter()
-        .filter(|message| {
-            matches!(message.role.as_str(), "user" | "assistant")
-                && message.tool_calls.is_none()
-                && message.tool_call_id.is_none()
-        })
-        .cloned()
-        .collect();
+    let use_tools = !tools.is_empty() && provider != BrowserProvider::GitHubCopilot;
+    let outbound: Vec<ChatMessage> = if use_tools {
+        messages.to_vec()
+    } else {
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role.as_str(), "user" | "assistant")
+                    && message.tool_calls.is_none()
+                    && message.tool_call_id.is_none()
+            })
+            .cloned()
+            .collect()
+    };
     let mut payload = serde_json::json!({
         "model": config.model,
         "messages": outbound,
     });
+    if use_tools {
+        payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
+    }
     if let Some(purpose) = purpose {
         payload["purpose"] = serde_json::json!(purpose);
     }
@@ -2062,6 +2207,9 @@ async fn stream_browser_chat_completion(
                 return Err("login_required".to_string());
             }
             ai_stream_js(&body, &csrf, on_line_fn, &copilot_token).map_err(js_error)?
+        }
+        BrowserProvider::GoogleGeminiOAuth => {
+            google_ai_stream_js(&body, on_line_fn).map_err(js_error)?
         }
         BrowserProvider::OpenAi | BrowserProvider::Gemini | BrowserProvider::Anthropic => {
             let base = if config.base_url.trim().is_empty() {
@@ -2112,8 +2260,9 @@ async fn stream_browser_chat_completion(
         return Err(err);
     }
     let mut outcome = parser.into_outcome();
-    // The browser pane does not run tools. A tool call in the stream is ignored.
-    outcome.tool_calls.clear();
+    if !use_tools {
+        outcome.tool_calls.clear();
+    }
     Ok(outcome)
 }
 
@@ -2223,7 +2372,9 @@ pub(crate) async fn complete_inline_suggestion(prefix: &str, suffix: &str) -> Re
         _ => match load_browser_catalog_for(provider, &saved).await {
             Ok(c) => Some(c),
             Err(err) => {
-                if provider == BrowserProvider::GitHubCopilot || saved.model.trim().is_empty() {
+                if matches!(provider, BrowserProvider::GitHubCopilot | BrowserProvider::GoogleGeminiOAuth)
+                    || saved.model.trim().is_empty()
+                {
                     return Err(err);
                 }
                 None
@@ -2599,6 +2750,15 @@ mod tests {
         assert_eq!(connection.caption(), ("Google Gemini（環境変数）", "gemini-example".into()));
         assert_eq!(connection.endpoint(), Some("generativelanguage.googleapis.com"));
         assert!(ConnectionChoice::Gemini.resolve(&saved, |_| None).is_err());
+    }
+
+    #[test]
+    fn google_gemini_oauth_provider_parses_and_explains_errors() {
+        assert_eq!(BrowserProvider::parse("google-gemini-oauth"), BrowserProvider::GoogleGeminiOAuth);
+        assert_eq!(BrowserProvider::parse("google"), BrowserProvider::GoogleGeminiOAuth);
+        assert_eq!(BrowserProvider::GoogleGeminiOAuth.as_str(), "google-gemini-oauth");
+        assert!(explain_ai_error("google_login_required").contains("Google"));
+        assert!(explain_ai_error("gemini_scope_required").contains("Gemini"));
     }
 
     #[cfg(not(target_family = "wasm"))]

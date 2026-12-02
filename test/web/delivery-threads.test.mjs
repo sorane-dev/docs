@@ -17,6 +17,7 @@ import {
 import {
   createMemoryDeliveryRelayStore,
   createMemoryDeliveryThreadStore,
+  deliveryRelayOptionsFromEnv,
   dispatchDeliveryRelay,
 } from '../../worker/delivery-relay.js';
 import { createDeliveryBridge } from '../../www/sorane-delivery-bridge.js';
@@ -243,4 +244,10 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
   });
   assert.equal(eApp.thread.procedure, 'e-application');
   assert.equal(eApp.thread.status, 'submitted');
+});
+
+test('deliveryRelayOptionsFromEnv forwards threadStore when provided', () => {
+  const threadStore = createMemoryDeliveryThreadStore();
+  const options = deliveryRelayOptionsFromEnv({}, { threadStore });
+  assert.equal(options.threadStore, threadStore);
 });

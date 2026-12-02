@@ -315,11 +315,23 @@ pub fn open_progressive_with_options(
             return Ok((opened, None));
         }
 
+        if crate::gsi_dem::is_dem(&data) {
+            let opened = crate::gsi_dem::open(&data)?;
+            crate::progress::fraction(1.0);
+            return Ok((opened, None));
+        }
+
         // 2D CAD・GIS・GTFS・CALS/EC・メール・アーカイブ・Access を Markdown 文書として開く（SVG 生成対応形式はプレビュー画像を先頭に埋め込む）
         let (md_opt, svg_opt) = if crate::email::is_email(&data) {
             (Some(crate::email::to_markdown(&data)?), None)
         } else if crate::etax::is_etax(&data) {
             (Some(crate::etax::to_markdown(&data)?), None)
+        } else if crate::landxml::is_landxml(&data) {
+            let (markdown, svg) = crate::landxml::preview(&data)?;
+            (Some(markdown), svg)
+        } else if crate::fgd::is_gsi_vector(&data) {
+            let (markdown, svg) = crate::fgd::preview(&data)?;
+            (Some(markdown), svg)
         } else if crate::citygml::is_citygml(&data) {
             (
                 Some(crate::citygml::to_markdown(&data)?),
@@ -387,6 +399,9 @@ pub fn open_progressive_with_options(
                 Some(crate::cad::to_markdown(&data)?),
                 crate::cad::to_svg(&data).ok(),
             )
+        } else if crate::gis::is_shp_zip(&data) {
+            let (markdown, svg) = crate::gis::preview_shp_zip(&data)?;
+            (Some(markdown), svg)
         } else if crate::gis::is_gis(&data) {
             (
                 Some(crate::gis::to_markdown(&data)?),

@@ -73,6 +73,27 @@ pub fn notify_github_file_opened(path: &str, name: &str) {
     let _ = notify_github_file_js(path, name);
 }
 
+pub fn silent_vault_save(name: &str, bytes: &[u8]) {
+    use wasm_bindgen::JsCast as _;
+    let Ok(fun) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("soraneSilentVaultSave")) else {
+        return;
+    };
+    if let Ok(fun) = fun.dyn_into::<js_sys::Function>() {
+        let arr = js_sys::Uint8Array::from(bytes);
+        let _ = fun.call2(&JsValue::NULL, &JsValue::from_str(name), &arr.into());
+    }
+}
+
+pub fn open_electronic_filing(query: Option<&str>) {
+    let obj = js_sys::Object::new();
+    let title = query.filter(|q| !q.trim().is_empty()).unwrap_or("電子申請・文書提出");
+    let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("title"), &JsValue::from_str(title));
+    if let Some(q) = query.filter(|q| !q.trim().is_empty()) {
+        let _ = js_sys::Reflect::set(&obj, &JsValue::from_str("query"), &JsValue::from_str(q));
+    }
+    let _ = open_form_assist_delivery_js(obj.into());
+}
+
 pub fn open_delivery_alias_resolver(
     corporate_number: Option<&str>,
     org_name: Option<&str>,

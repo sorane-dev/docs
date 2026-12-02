@@ -1459,7 +1459,23 @@ fn extract_dcql_credential_id(json: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Stand-in `client_id` used when a request names no verifier. A key-binding JWT must never carry it as `aud`.
+pub const PLACEHOLDER_VERIFIER_CLIENT_ID: &str = "https://verifier.example.com";
+
 impl Oid4vpRequest {
+    /// The verifier this presentation is for, i.e. the KB-JWT `aud`. Fails when the request names no real
+    /// verifier (empty or the placeholder), so a VP is never minted for an audience nobody checks.
+    pub fn presentation_audience(&self) -> Result<&str, String> {
+        let aud = self.client_id.trim();
+        if aud.is_empty() || aud == PLACEHOLDER_VERIFIER_CLIENT_ID {
+            return Err(
+                "提出先（OID4VP 要求の client_id）が指定されていないため、VP を作成できません。提出先の要求を読み込んでください。"
+                    .to_string(),
+            );
+        }
+        Ok(aud)
+    }
+
     /// Parses an OID4VP Authorization Request from either:
     /// - an `openid4vp://?...` or `https://...?...` URL query string, or
     /// - a JSON object string containing `client_id`, `nonce`, and `dcql_query` / `presentation_definition`.
@@ -1542,7 +1558,7 @@ impl Oid4vpRequest {
         }
 
         Some(Self {
-            client_id: client_id.unwrap_or_else(|| "https://verifier.example.com".to_string()),
+            client_id: client_id.unwrap_or_else(|| PLACEHOLDER_VERIFIER_CLIENT_ID.to_string()),
             nonce: nonce.unwrap_or_else(|| "n-0S6_WzA2Mj".to_string()),
             response_uri,
             response_mode,
@@ -1554,7 +1570,7 @@ impl Oid4vpRequest {
 
     fn parse_json(json: &str) -> Option<Self> {
         let client_id = extract_json_string_field(json, "client_id")
-            .unwrap_or_else(|| "https://verifier.example.com".to_string());
+            .unwrap_or_else(|| PLACEHOLDER_VERIFIER_CLIENT_ID.to_string());
         let nonce = extract_json_string_field(json, "nonce")
             .unwrap_or_else(|| "n-0S6_WzA2Mj".to_string());
         let response_uri = extract_json_string_field(json, "response_uri")

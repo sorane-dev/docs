@@ -55,8 +55,17 @@ pub mod dicom;
 #[cfg(target_family = "wasm")]
 #[path = "dicom_wasm.rs"]
 pub mod dicom;
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "dicom_wasm.rs"]
+mod dicom_wasm_test;
 pub mod markdown_source_map;
 pub mod production_image;
+pub mod sanitize;
+pub mod mail_merge;
+pub mod consolidate;
+pub mod doc_diff;
+pub mod vba_inspect;
+pub mod oasys;
 pub mod structured_preview;
 pub mod sbom_review;
 mod workbook_assembly;
@@ -151,6 +160,9 @@ pub mod cad;
 pub mod access;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod mdbx;
+pub mod fgd;
+pub mod gsi_dem;
+pub mod landxml;
 pub mod gis;
 pub mod gtfs;
 pub mod just_legacy;
@@ -330,15 +342,15 @@ impl Kind {
     pub fn from_extension(extension: &str) -> Option<Self> {
         match extension.to_ascii_lowercase().as_str() {
             "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp" | "jhd" | "jhb" => Some(Kind::Presentation),
-            "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" => Some(Kind::Workbook),
-            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "dxf" | "sfc" | "p21" | "jww" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "eml" | "msg" | "mbox" | "lzh" | "7z" | "xtx" | "gml" | "ifc" | "idml" | "mpp" | "mpx" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" => Some(Kind::Document),
+            "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" | "parquet" | "arrow" | "ipc" | "feather" => Some(Kind::Workbook),
+            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "oas" | "oa2" | "lawtext" | "dcm" | "dicom" | "json" | "xml" | "sd-jwt" | "mdoc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "heic" | "heif" | "dxf" | "sfc" | "p21" | "jww" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "zip" | "eml" | "msg" | "mbox" | "dat" | "lzh" | "7z" | "etax" | "xtx" | "gml" | "citygml" | "ifc" | "idml" | "mpp" | "mpx" | "mspdi" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" | "jsonld" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "ipynb" | "rdf" | "owl" | "ttl" | "nt" | "nq" | "trig" | "sql" => Some(Kind::Document),
             "pdf" | "ofd" | "xps" | "oxps" | "xdw" | "xbd" | "vsdx" => Some(Kind::Pdf),
             _ => None,
         }
     }
 
     /// The extensions of the files that can be opened (what `from_extension` knows), for the file dialog.
-    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "docx", "docm", "dotx", "dotm", "doc", "dot", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "dxf", "sfc", "p21", "jww", "geojson", "shp", "kml", "kmz", "gpx", "jhd", "jhb", "eml", "msg", "mbox", "lzh", "7z", "mdb", "accdb", "mde", "accde", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf"];
+    pub const OPENABLE_EXTENSIONS: &[&str] = &["pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "parquet", "arrow", "ipc", "feather", "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "oas", "oa2", "lawtext", "dcm", "dicom", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "heic", "heif", "dxf", "sfc", "p21", "jww", "geojson", "shp", "kml", "kmz", "gpx", "zip", "jhd", "jhb", "eml", "msg", "mbox", "dat", "lzh", "7z", "mdb", "accdb", "mde", "accde", "etax", "xtx", "gml", "citygml", "ifc", "idml", "mpp", "mpx", "mspdi", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "rdf", "owl", "ttl", "nt", "nq", "trig", "sql"];
 
     /// The kind of document contained in `presentation`.
     pub fn of(presentation: &Presentation) -> Self {
@@ -522,5 +534,25 @@ mod jtd_guard_tests {
         assert!(!xls::is_xls(&jttc));
         assert!(!is_legacy_binary(&jttc));
         assert_eq!(read(&jttc).err(), Some(Error::new(JTD_MESSAGE)));
+    }
+
+    #[test]
+    fn openable_extensions_match_from_extension_and_have_no_duplicates() {
+        let mut seen = std::collections::HashSet::new();
+        for &ext in Kind::OPENABLE_EXTENSIONS {
+            assert!(seen.insert(ext), "duplicate extension in OPENABLE_EXTENSIONS: {ext}");
+            assert!(
+                Kind::from_extension(ext).is_some(),
+                "OPENABLE_EXTENSIONS contains {ext}, which Kind::from_extension does not recognize"
+            );
+        }
+        for ext in [
+            "oas", "oa2", "lawtext", "dcm", "dicom", "odt", "ott", "citygml", "etax", "mspdi",
+            "dat", "heic", "heif", "json", "xml", "sd-jwt", "mdoc", "yaml", "yml", "toml",
+            "jsonl", "ndjson", "ipynb", "parquet", "arrow",
+        ] {
+            assert!(Kind::from_extension(ext).is_some(), "missing from_extension for {ext}");
+            assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "missing OPENABLE_EXTENSIONS for {ext}");
+        }
     }
 }

@@ -168,6 +168,9 @@ fn opens_procurement_formats_via_ibis_formats_open() {
     assert_eq!(Kind::of(&opened.presentation), Kind::Document);
 
     // 17. Extension registration checks
+    // ZIP is offered by the picker; the archive's contents determine its kind.
+    assert!(Kind::OPENABLE_EXTENSIONS.contains(&"zip"));
+    assert_eq!(Kind::from_extension("zip"), None);
     for ext in ["dxf", "sfc", "jww", "geojson", "shp", "kml", "kmz", "gpx", "eml", "msg", "mbox", "lzh", "7z", "xtx", "gml", "ifc", "idml", "mpp", "mpx", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf", "otf"] {
         assert_eq!(Kind::from_extension(ext), Some(Kind::Document), "ext {ext}");
         assert!(Kind::OPENABLE_EXTENSIONS.contains(&ext), "openable {ext}");

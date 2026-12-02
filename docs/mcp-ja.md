@@ -33,6 +33,17 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 
 設定する環境変数はありません。
 
+### リモートの GeoTIFF をプレビューする
+
+コマンドラインから HTTPS の COG を読み込み、画像と座標情報を Markdown に書き出せます。STAC Item を指定すると日時・範囲・配布元も記録します。複数の GeoTIFF アセットがある場合は `--asset` でキーを選びます。
+
+```sh
+ibisOffice --mcp --preview-cog 'https://example.org/raster.tif' > preview.md
+ibisOffice --mcp --preview-cog --stac 'https://example.org/item.json' --asset red > preview.md
+```
+
+Windows では `ibisOffice-mcp.exe --preview-cog` を使います。生成した Markdown は ibisOffice で開けます。この操作では指定した配布先に接続し、サーバーの HTTP Range 応答を使って TIFF の必要な範囲を取得します。
+
 ## Coding agent と設定を共有する
 
 リポジトリの [ibis-office スキル](../.agents/skills/ibis-office/SKILL.md) は、ディスク上の文書と起動中の GUI を操作する手順をまとめています。`.agents/skills/ibis-office/` をフォルダーごとクライアントのスキル探索先に置くと、接続例とサンプルも一緒に使えます。 [Codex・OpenCode・Claude Code の接続例](../.agents/skills/ibis-office/references/mcp-setup.md)
@@ -53,7 +64,8 @@ sorane 独自ツールの名前は上流の命名規則にそろえて変更し�
 
 | 区分 | ツール |
 |---|---|
-| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`app_get_document_markdown`（PDF・一太郎・HWP・WPD・UOF・EPUB・ODF・Office の Markdown 抽出） |
+| アプリ（全形式） | `app_get_version`、`app_list_documents`、`app_open_document`、`app_get_document_info`、`app_save_document`、`app_close_document`、`app_export_document`（PDF またはページごとの PNG）、`app_undo_document`、`app_redo_document`、`app_get_document_markdown`（PDF・一太郎・OASYS・HWP・WPD・UOF・EPUB・DICOM・ODF・Office の Markdown 抽出）、`app_export_office_file` |
+| CAD・BIM・GIS | `app_get_document_markdown` と `app_get_document_structure` で、DXF・SXF（`.sfc`・`.p21`）・JWW・IFC・CityGML・基盤地図情報 GML・GeoTIFF・GeoJSON・Shapefile／DBF・Shapefile ZIP・GTFS ZIP・KML／KMZ・GPX を抽出できます。SXF `.p21` はヘッダー情報を返します。 |
 | Word（.docx） | 読む：`docx_get_outline`、`docx_get_text`（Markdown またはプレーンテキスト）、`docx_list_paragraphs`、`docx_get_paragraph`、`docx_list_tables`、`docx_find_text`。編集：`docx_insert_text`、`docx_delete_text`、`docx_replace_text`、`docx_set_paragraph_text`、`docx_set_paragraph_format`, `docx_set_paragraph_alignment`、`docx_set_run_format`、`docx_insert_table` |
 | Excel（.xlsx） | 読む：`xlsx_list_sheets`、`xlsx_get_used_range`、`xlsx_get_cells`、`xlsx_find_text`、`xlsx_find_machine_readability_issues`、`xlsx_get_formula_trace`、`xlsx_list_sheet_rules`、`xlsx_list_pivots`、`xlsx_list_query_reports`。編集：`xlsx_set_cells`（`=` に続けて数式を指定）、`xlsx_clear_cells`、`xlsx_set_format`、`xlsx_add_sheet`、`xlsx_delete_sheet`、`xlsx_rename_sheet`、`xlsx_calculate_workbook`、`xlsx_insert_linked_chart`、`xlsx_set_validation`, `xlsx_set_range_validation`、`xlsx_clear_validation`、`xlsx_insert_pivot_table`、`xlsx_refresh_pivot_table`、`xlsx_set_query_report_checks` |
 | SQLite（.sqlite、.sqlite3、.db）、Access（.mdb、.accdb）、OPC DB（.mdbx）、dBase（.dbf）、固定長（.dat、.txt）、BSON（.bson）、テンソル（.npy、.npz、.safetensors）、ESE（.edb、.sdb）、Outlook（.ost、.pst）およびレガシー XML（.dxl、.xml） | 読む：`app_list_sqlite_tables`、`app_get_sqlite_table_schema`、`app_get_sqlite_dataset_schema`、`app_get_sqlite_row_counts`、`app_get_sqlite_query_result`、`app_get_jet_schema`、`app_get_jet_migration_markdown`、`app_get_jet_vba`、`app_get_jet_vba_javascript`、`app_get_jet_form`、`app_export_jet_bundle`、`app_get_jet_sqlite_verification`、`app_get_dbf_schema`、`app_get_fixed_width_rows`、`app_get_bson_schema`、`app_get_tensor_info`、`app_get_ese_schema`、`app_list_pst_folders`、`app_get_legacy_xml_structure`。編集・書き出し：`app_apply_sqlite_statements`、`app_export_jet_sqlite`、`app_export_jet_attachments`、`app_export_jet_html`、`app_export_jet_reports_html`、`app_export_database_xlsx`、`app_export_database_web_app`、`app_export_database_mdbx`、`app_apply_xlsx_to_sqlite`、`app_export_dbf_sqlite`、`app_export_fixed_width_sqlite`、`app_export_bson_sqlite`、`app_export_ese_sqlite`、`app_export_pst_sqlite`、`xlsx_insert_sqlite_query_table`、`xlsx_refresh_query_table`、`xlsx_refresh_query_reports` |
@@ -144,6 +156,42 @@ LIMIT 20
 デスクトップ版の **データ → クエリと接続 → SQLレポートの更新** でも、更新するレポート、元ファイル、比較する数値列を指定できます。プレビュー前に、登録済みチェックの名前・許容上限・診断の有無を確認できます。**チェックのSQLを表示**を押すと、件数チェックと診断のSQLを確認できます。更新時はプレビューで確認した内容を反映します。
 
 ツールはメニューのコマンドと 1 対 1 で対応してはいません。読み取りと、よく使う編集をそろえたもので、形式が違っても同じツール名です。`--read-only` のときは、読み取りツールだけが利用できます。
+
+### PDF ページ操作と墨消し（`pdf_*`）
+
+- `pdf_get_info`: ページ数、各ページのサイズ（pt）・回転角、暗号化、リビジョン数、電子署名数を取得します。
+- `pdf_merge`: 複数の PDF ファイルを指定順に結合して 1 つの PDF に書き出します。
+- `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
+- `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
+- `pdf_redact`: 指定矩形（`boxes`）または検索文字列（`queries`）に該当するテキスト描画命令と注釈をコンテンツストリームから削除し、黒塗り矩形を描画したうえで完全再書き出し（`strip_metadata` 既定有効）を行います。
+
+### 提出前リスク検査とサニタイズ（`doc_*`）
+
+- `doc_inspect_risks`: `.xlsx` / `.docx` / `.pptx` 内の作成者・会社名メタデータ、非表示シート・非表示行列、コメント、変更履歴、発表者ノート、および個人情報候補（メール、日本の電話番号、チェックディジット検証済みマイナンバー）をマスク付きで検査します。
+- `doc_sanitize`: 上記の作成者メタデータ、コメント、非表示シート/行列、変更履歴（挿入反映・削除除去）、発表者ノートを選択的に一括除去し、安全な提出用ファイルを書き出します。
+
+### 汎用・差し込み印刷（`docx_*`）
+
+- `docx_list_merge_fields`: `.docx` テンプレート内の `{{項目名}}` プレースホルダー（Word で分割されたランを含む）を一覧表示します。
+- `docx_mail_merge`: `.docx` テンプレートと UTF-8 / Shift_JIS の `.csv` または `.xlsx` 名簿から、結合済み DOCX（改ページ区切り）またはレコード別 DOCX を一括生成します（`|wareki`・`|sama`・`|onchu` フィルタ対応）。
+
+### 回収ファイルの一括串刺し集計（`xlsx_consolidate_*`）
+
+- `xlsx_consolidate_tables`: 各課・各団体から回収した同一様式の複数 `.xlsx` / `.csv` ファイルの明細行を `_source_file` 列付きで縦に統合し、1 つの `.xlsx` または `.csv` に出力します。
+- `xlsx_consolidate_forms`: 定型照会様式（複数の `.xlsx`）から指定セル番地（例: `C4`, `E10`）を抽出して 1 ファイル＝1 行の集計表を作成します。
+
+### メール（`.eml` / `.msg` / `winmail.dat`）とアーカイブ（Shift_JIS ZIP / LZH / 7z）
+
+- `archive_list_entries`: `.zip`（Shift_JIS ファイル名自動復号対応）・`.lzh`・`.7z`・`.eml`・`.msg`・`.mbox`・`.dat` 内のエントリや添付ファイル一覧（メールは件名・差出人・本文プレビュー含む）をディスク展開せずに取得します。
+- `archive_extract_entry`: 指定エントリ（または全エントリ）を許可フォルダ配下へ安全に展開します。
+
+### 2ファイルの新旧比較（`doc_compare`）
+
+- `doc_compare`: 2 つのファイル（`.xlsx` はセル値・数式の差分、`.docx` / `.pptx` / `.pdf` / `.jtd` / `.md` / `.csv` / `.txt` は行単位の LCS 差分と新旧対照表 Markdown）を比較します。
+
+### VBA マクロ静的解析・移行支援（`vba_inspect`）
+
+- `vba_inspect`: `.xlsm` / `.docm` / `.pptm` / `vbaProject.bin` から VBA モジュールとソースコードを抽出し、Win32 API・Shell・通信等のリスクフラグ検出と soraneDocs / Google Workspace での代替手段を提案します。
 
 ## Claude Desktop と接続する
 

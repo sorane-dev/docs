@@ -32,6 +32,7 @@ pub mod field_format;
 pub mod drawing;
 pub mod error_check;
 pub mod external_reconcile;
+mod external_reconcile_domains;
 pub mod flow;
 pub mod flow_command;
 pub mod data_table;
@@ -139,7 +140,7 @@ pub use civ_dc::{
     rsa_public_jwk, sha256_digest_info, summarize_vc_claim_value, verify_rsa_pkcs1v15_sha256,
 };
 pub use sd_jwt::{
-    Es256KeyPair, ExistingSdJwtPresentation, KeyBindingJwtOutput, Oid4vpRequest, SdJwtDisclosure,
+    Es256KeyPair, ExistingSdJwtPresentation, KeyBindingJwtOutput, Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID, SdJwtDisclosure,
     SdJwtOptions, SdJwtOutput, assemble_kb_jwt_from_raw_sig, base64url_decode, base64url_encode,
     build_kb_jwt_signing_input, hmac_sha256, issue_kb_jwt, issue_sd_jwt, issue_sheet_sd_jwt,
     p256_base_mul_uncompressed, p256_point_add_uncompressed, p256_point_mul_uncompressed,

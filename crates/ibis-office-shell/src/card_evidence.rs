@@ -652,6 +652,75 @@ fn open(bytes: &[u8], passphrase: &str) -> Result<Record, String> {
     serde_json::from_slice(payload).map_err(|_| "Invalid card evidence contents".into())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn list_pcsc_readers_native() -> Result<Vec<String>, String> {
+    crate::jpki_card::pcsc_native::PcscCardTransport::list_readers()
+}
+
+pub fn issue_sd_jwt_from_card_claims(
+    claims: Vec<BoundClaim>,
+    holder: &crate::vc_transport::LoadedKey,
+    issuer: &crate::vc_transport::LoadedKey,
+    now_unix: i64,
+) -> (String, usize) {
+    let count = claims.len();
+    let bindings = SheetClaimBindings {
+        slide: SlideId(0),
+        claims,
+        disclosures: BTreeMap::new(),
+    };
+    let mut opts = SdJwtOptions::default();
+    opts.default_iat = Some(now_unix);
+    opts.holder_public_jwk = Some(holder.key.to_public_jwk());
+    let out = ibis_doc_model::issue_sd_jwt(&bindings, &opts, &issuer.key);
+    (out.sd_jwt_all, count)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub fn read_card_to_sd_jwt_native(
+    reader_name: Option<&str>,
+    input: CardInput<'_>,
+) -> Result<(String, usize), String> {
+    let mut transport = crate::jpki_card::pcsc_native::PcscCardTransport::connect(reader_name)?;
+    let hidden = BTreeSet::new();
+    let claims = match input {
+        CardInput::MyNumber {
+            pin,
+            number_purpose,
+            read_surface,
+        } => {
+            let purpose = number_purpose.map(str::trim);
+            if purpose == Some("") || (read_surface && purpose.is_none()) {
+                return Err("個人番号の読み取りには法定利用目的の指定が必要です".into());
+            }
+            let c = crate::jpki_card::read_mynumber_attributes(
+                &mut transport,
+                pin,
+                purpose.is_some(),
+                read_surface,
+            )?;
+            c.to_bound_claims(Some(&hidden))
+        }
+        CardInput::DriverLicense { pin1, pin2 } => {
+            let c = crate::jpdl_card::read_drivers_license(&mut transport, pin1, pin2)?;
+            c.to_bound_claims(Some(&hidden))
+        }
+        CardInput::Passport {
+            number,
+            birth,
+            expiry,
+        } => {
+            let c = crate::passport_card::read_passport(&mut transport, number, birth, expiry)?;
+            c.to_bound_claims(Some(&hidden))
+        }
+    };
+    let holder = crate::vc_transport::load_or_create_holder_key();
+    let issuer = crate::vc_transport::load_issuer_key()
+        .unwrap_or_else(crate::vc_transport::LoadedKey::sandbox_issuer);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    Ok(issue_sd_jwt_from_card_claims(claims, &holder, &issuer, now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
