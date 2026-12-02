@@ -927,6 +927,213 @@ impl SoraneWorkspace {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_delivery_thread_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (req_opt, _) = self.active_oid4vp_request(cx);
+        let Some(req) = req_opt else {
+            self.form_assist.status_message = Some((
+                "提出先の OID4VP 要求がないため、VP 付きのスレッドは開けません。提出先の要求を読み込んでください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+
+        let prepared = match self.prepare_submission_payload(&req, cx) {
+            Ok(p) => p,
+            Err(err) => {
+                self.form_assist.status_message = Some((err, true));
+                cx.notify();
+                return;
+            }
+        };
+
+        let title = if req.client_id.is_empty() {
+            "電子申請フォーム".to_string()
+        } else {
+            req.client_id.clone()
+        };
+        let recipient_id = req.client_id.clone();
+        let mut fields_map = serde_json::Map::new();
+        for (key, value) in &self.form_assist.credential_disclosure_items {
+            if self.form_assist.credential_disclosures.get(key).copied().unwrap_or(true) {
+                fields_map.insert(key.clone(), serde_json::Value::String(value.clone()));
+            }
+        }
+        if fields_map.is_empty() {
+            fields_map.insert("vp_token_attached".to_string(), serde_json::Value::Bool(true));
+        }
+        let fields_json = serde_json::Value::Object(fields_map).to_string();
+        let vp_token = prepared.vp_token;
+        let relay_base = std::env::var("SORANE_DELIVERY_URL")
+            .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
+
+        self.form_assist.status_message = Some(("暗号化 Delivery Thread を送信中…".into(), false));
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = ibis_office_shell::vc_transport::submit_delivery_thread_native(
+                &relay_base,
+                "e-application",
+                &title,
+                &recipient_id,
+                &fields_json,
+                &vp_token,
+            );
+            let _ = tx.send(res);
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rx.recv()
+                        .unwrap_or_else(|e| Err(format!("スレッド送信タスクが中断されました: {e}")))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, _window, cx| {
+                match res {
+                    Ok(outcome) => {
+                        ws.form_assist.status_message = Some((
+                            format!(
+                                "暗号化 Delivery Thread 送信完了: {} ({})",
+                                outcome.thread_id, outcome.status
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        ws.form_assist.status_message = Some((err, true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_mobile_vc_import(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let res =
+                    ibis_office_shell::vc_transport::open_cross_device_vc_modal_async().await;
+                if let Err(err) = res {
+                    let _ = this.update_in(cx, |ws, _window, cx| {
+                        ws.form_assist.status_message = Some((err, true));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let origin = std::env::var("SORANE_SPOT_ORIGIN")
+                .unwrap_or_else(|_| "https://ibis.sorane.dev".to_string());
+            let relay_base = std::env::var("SORANE_DELIVERY_URL")
+                .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
+            let mut session =
+                match ibis_office_shell::vc_transport::DesktopCrossDeviceVcSession::new(
+                    &origin,
+                    &relay_base,
+                ) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        self.form_assist.status_message = Some((err, true));
+                        cx.notify();
+                        return;
+                    }
+                };
+            cx.write_to_clipboard(ClipboardItem::new_string(session.qr_uri.clone()));
+            self.form_assist.status_message = Some((
+                format!(
+                    "📱 セッション URI をクリップボードにコピーしました。spot-relay ポーリング中… ({})",
+                    &session.tenant_id[..session.tenant_id.len().min(14)]
+                ),
+                false,
+            ));
+            cx.notify();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut since = 0u64;
+                let mut outcome: Result<String, String> =
+                    Err("スマホ / Wallet からの応答がタイムアウトしました (60秒)。再度お試しください。".to_string());
+                for _ in 0..30 {
+                    if let Ok((Some(cred), _)) = session.poll_once(since) {
+                        outcome = Ok(cred);
+                        break;
+                    }
+                    if let Ok((_, next)) = session.poll_once(since) {
+                        since = next;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                let _ = tx.send(outcome);
+            });
+
+            cx.spawn_in(window, async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        rx.recv()
+                            .unwrap_or_else(|e| Err(format!("VC 取込ポーリングが中断されました: {e}")))
+                    })
+                    .await;
+                let _ = this.update_in(cx, |ws, _window, cx| {
+                    match res {
+                        Ok(cred_text) => {
+                            if let Some(vault) = ws.vault.as_ref() {
+                                let ts = current_unix_timestamp();
+                                let rel = format!("credentials/mobile-{ts}.sd-jwt");
+                                let dest = vault.root().join(&rel);
+                                if let Some(parent) = dest.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                match std::fs::write(&dest, cred_text.as_bytes()) {
+                                    Ok(()) => {
+                                        ws.form_assist.selected_credential_path = Some(rel.clone());
+                                        ws.form_assist.status_message = Some((
+                                            format!("📱 スマホから VC を取り込みました: {rel}"),
+                                            false,
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        ws.form_assist.status_message = Some((
+                                            format!("VC の保存に失敗しました: {e}"),
+                                            true,
+                                        ));
+                                    }
+                                }
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cred_text));
+                                ws.form_assist.status_message = Some((
+                                    "📱 スマホから VC を受信しクリップボードにコピーしました (Vault 未オープン)".into(),
+                                    false,
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            ws.form_assist.status_message = Some((err, true));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     #[cfg(target_family = "wasm")]
     pub(crate) fn open_delivery_thread_modal(
         &mut self,
@@ -3413,38 +3620,24 @@ impl SoraneWorkspace {
                     })),
             );
         }
-        #[cfg(target_family = "wasm")]
-        {
-            submit_actions = submit_actions
-                .child(
-                    Button::new("ws-submit-delivery-thread")
-                        .xsmall()
-                        .label("暗号化スレッド送信 (Delivery)")
-                        .disabled(busy || !has_source)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_delivery_thread_modal(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("ws-submit-mobile-import")
-                        .xsmall()
-                        .label("📱 スマホ / Wallet から取込")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.spawn_in(window, async move |this, cx| {
-                                let res =
-                                    ibis_office_shell::vc_transport::open_cross_device_vc_modal_async()
-                                        .await;
-                                if let Err(err) = res {
-                                    let _ = this.update_in(cx, |ws, _window, cx| {
-                                        ws.form_assist.status_message = Some((err, true));
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                            .detach();
-                        })),
-                );
-        }
+        submit_actions = submit_actions
+            .child(
+                Button::new("ws-submit-delivery-thread")
+                    .xsmall()
+                    .label("暗号化スレッド送信 (Delivery)")
+                    .disabled(busy || !has_source)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_delivery_thread_modal(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("ws-submit-mobile-import")
+                    .xsmall()
+                    .label("📱 スマホ / Wallet から取込")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_mobile_vc_import(window, cx);
+                    })),
+            );
         root = root.child(
             v_flex()
                 .gap_1()
