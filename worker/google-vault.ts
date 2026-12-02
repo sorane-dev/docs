@@ -42,6 +42,7 @@ interface GoogleStatePayload {
   includeGemini?: boolean;
   iat: number;
   mobileChallenge?: string;
+  loopbackPort?: number;
 }
 
 const SESSION_COOKIE = 'sorane_google_session';
@@ -183,6 +184,14 @@ export async function dispatchGoogleVault(
     if (mobileChallenge !== undefined && !PKCE_VALUE.test(mobileChallenge)) {
       return json({ error: 'invalid_code_challenge' }, 400);
     }
+    let loopbackPort: number | undefined;
+    if (mobileLogin && url.searchParams.has('loopback_port')) {
+      const parsedPort = Number(url.searchParams.get('loopback_port'));
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        return json({ error: 'invalid_loopback_port' }, 400);
+      }
+      loopbackPort = parsedPort;
+    }
     const codeVerifier = mobileLogin ? '' : randomBase64Url(32);
     const codeChallenge = mobileChallenge ?? await pkceChallengeS256(codeVerifier);
     const includeGemini = mobileLogin || url.searchParams.get('include_gemini') === '1';
@@ -194,7 +203,7 @@ export async function dispatchGoogleVault(
       'email',
       'profile',
     ];
-    if (!mobileLogin) scopes.push('https://www.googleapis.com/auth/drive.file');
+    if (!mobileLogin || loopbackPort !== undefined) scopes.push('https://www.googleapis.com/auth/drive.file');
     if (includeGemini) scopes.push(GEMINI_SCOPE);
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;
@@ -218,6 +227,7 @@ export async function dispatchGoogleVault(
       redirectAfter,
       includeGemini,
       mobileChallenge,
+      loopbackPort,
       iat: nowSec,
     } satisfies GoogleStatePayload);
 
@@ -268,10 +278,22 @@ export async function dispatchGoogleVault(
       }
       if (saved.mobileChallenge) {
         const query = code
-          ? `challenge=${saved.mobileChallenge}&amp;ticket=${await sealCookie(mobileTicketKey, { code, state: saved })}`
-          : `challenge=${saved.mobileChallenge}&amp;error=google_login_cancelled`;
+          ? `challenge=${saved.mobileChallenge}&ticket=${await sealCookie(mobileTicketKey, { code, state: saved })}`
+          : `challenge=${saved.mobileChallenge}&error=google_login_cancelled`;
+        if (saved.loopbackPort) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `http://127.0.0.1:${saved.loopbackPort}/callback?${query}`,
+              'Cache-Control': 'no-store',
+              'Referrer-Policy': 'no-referrer',
+              'Set-Cookie': `${MOBILE_STATE_COOKIE}=; Max-Age=0; ${cookieFlags(request)}`,
+            },
+          });
+        }
+        const htmlQuery = query.replace(/&/g, '&amp;');
         return new Response(
-          `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>soraneDocs</title><p><a href="${MOBILE_CALLBACK}?${query}">soraneDocs に戻る</a></p></html>`,
+          `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>soraneDocs</title><p><a href="${MOBILE_CALLBACK}?${htmlQuery}">soraneDocs に戻る</a></p></html>`,
           { headers: {
             'Content-Type': 'text/html; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -379,8 +401,9 @@ export async function dispatchGoogleVault(
     return json({ error: 'not_found' }, 404);
   }
   const bearer = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
+  const bearerSessionAuth = mobileApi || (Boolean(bearer) && url.pathname.startsWith('/api/google/drive/'));
   const session = secret
-    ? mobileApi
+    ? bearerSessionAuth
       ? await unsealCookie<GoogleSessionPayload>(mobileSessionKey, bearer)
       : await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
     : null;
@@ -413,7 +436,7 @@ export async function dispatchGoogleVault(
             ...activeSession,
             accessToken: newAccessToken,
             accessTokenExpiresAt: nowSec + newExpiresIn,
-            exp: mobileApi ? activeSession.exp : nowSec + SESSION_MAX_AGE,
+            exp: bearerSessionAuth ? activeSession.exp : nowSec + SESSION_MAX_AGE,
           };
           refreshed = true;
         }
@@ -423,16 +446,16 @@ export async function dispatchGoogleVault(
     }
   }
 
-  if (mobileApi && activeSession?.accessTokenExpiresAt !== undefined
+  if (bearerSessionAuth && activeSession?.accessTokenExpiresAt !== undefined
     && activeSession.accessTokenExpiresAt <= nowSec) {
     return json({ error: 'unauthorized' }, 401);
   }
 
   const withRefreshedCookie = async (res: Response): Promise<Response> => {
     if (!refreshed || !activeSession || res.headers.has('set-cookie')) return res;
-    const sealed = await sealCookie(mobileApi ? mobileSessionKey : secret, activeSession);
+    const sealed = await sealCookie(bearerSessionAuth ? mobileSessionKey : secret, activeSession);
     const headers = new Headers(res.headers);
-    if (mobileApi) {
+    if (bearerSessionAuth) {
       headers.set(MOBILE_SESSION_HEADER, sealed);
     } else {
       headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);

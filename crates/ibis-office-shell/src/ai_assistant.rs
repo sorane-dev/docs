@@ -2245,7 +2245,7 @@ impl SlideEditor {
         cx.notify();
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(not(target_family = "wasm"))]
     fn connect_mobile_google(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else { return };
         if panel.streaming || panel.connecting || panel.assistant_review.is_some() {
@@ -2287,7 +2287,7 @@ impl SlideEditor {
         }).detach();
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(not(target_family = "wasm"))]
     fn render_mobile_google_settings(
         &self,
         login_id: &'static str,
@@ -3321,7 +3321,7 @@ impl SlideEditor {
             {
                 Ok(connection) => {
                     // Keep this conversation bound to the same account across app-wide sign-in changes.
-                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    #[cfg(not(target_family = "wasm"))]
                     {
                         panel.connection = Some(connection.clone());
                     }
@@ -6451,7 +6451,7 @@ impl SlideEditor {
                 .border_1()
                 .border_color(cx.theme().border)
                 .bg(cx.theme().secondary.opacity(0.4));
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(not(target_family = "wasm"))]
             let box_ui = box_ui.child(self.render_mobile_google_settings(
                 "assistant-mobile-google-login", "assistant-mobile-google-logout", cx,
             ));
@@ -7719,7 +7719,7 @@ impl SlideEditor {
             card = card.child(settings_col);
         }
 
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(not(target_family = "wasm"))]
         if show_settings {
             card = card.child(self.render_mobile_google_settings(
                 "start-mobile-google-login", "start-mobile-google-logout", cx,

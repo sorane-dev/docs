@@ -505,7 +505,7 @@ impl ConnectionChoice {
         saved: &AiConfig,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<NativeConnection, String> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(not(target_family = "wasm"))]
         if self == Self::Auto
             && let Some((id, model)) = crate::mobile_google::connection()
         {
@@ -1008,7 +1008,7 @@ impl NativeConnection {
     }
 
     pub(crate) fn caption(&self) -> (&'static str, String) {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(not(target_family = "wasm"))]
         if self.config.base_url == crate::mobile_google::CHAT_BASE {
             return ("Google Gemini（Google ログイン）", self.config.model.clone());
         }
@@ -1036,7 +1036,7 @@ impl NativeConnection {
     }
 
     fn check_configuration(&self) -> Result<(), String> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(not(target_family = "wasm"))]
         if self.config.base_url == crate::mobile_google::CHAT_BASE
             && crate::mobile_google::token(&self.config.api_key).is_none()
         {
@@ -1704,6 +1704,36 @@ async fn stream_chat_completion_once(
             let result = bedrock::stream_profile(region, &model, &payload, |event| {
                 tx.unbounded_send(Ok(Some(event))).is_ok()
             });
+            let _ = tx.unbounded_send(result.map(|()| None));
+            return;
+        }
+        if url == format!("{}/completions", crate::mobile_google::CHAT_BASE) {
+            let result = (|| -> Result<(), String> {
+                use reqwest::header::{ACCEPT, CONTENT_TYPE};
+                use std::time::Duration;
+                let client = crate::mobile_google::http_client(Duration::from_secs(180))?;
+                let token = crate::mobile_google::token(&api_key)
+                    .ok_or_else(|| "アシスタントの AI 設定から Google にログインしてください。".to_string())?;
+                let response = client
+                    .post(&url)
+                    .header(CONTENT_TYPE, "application/json")
+                    .header(ACCEPT, "text/event-stream")
+                    .bearer_auth(&token)
+                    .body(payload)
+                    .send()
+                    .map_err(|err| format!("AI API に接続できませんでした: {err}"))?;
+                crate::mobile_google::update_session(&token, &response);
+                if !response.status().is_success() {
+                    return Err(crate::mobile_google::response_error(response));
+                }
+                for line in StdBufReader::new(response).lines() {
+                    let line = line.map_err(|err| format!("AI の応答を受信できませんでした: {err}"))?;
+                    if tx.unbounded_send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            })();
             let _ = tx.unbounded_send(result.map(|()| None));
             return;
         }

@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 const API: &str = "https://docs.sorane.dev/api/google/mobile";
+const DRIVE_API: &str = "https://docs.sorane.dev/api/google/drive";
 pub(crate) const CHAT_BASE: &str = "https://docs.sorane.dev/api/google/mobile/chat";
 const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 
@@ -44,6 +45,57 @@ use gpui_android::{load_google_session, store_google_session};
 #[cfg(target_os = "ios")]
 use gpui_ios::{load_google_session, store_google_session};
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn desktop_session_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| std::path::PathBuf::from(h).join(".config"))
+        })?;
+    Some(base.join("sorane-docs").join("google-session.json"))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn load_google_session() -> Option<String> {
+    let path = desktop_session_path()?;
+    std::fs::read_to_string(path).ok()
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn store_google_session(value: Option<&str>) -> bool {
+    let Some(path) = desktop_session_path() else {
+        return false;
+    };
+    match value {
+        None => {
+            if path.exists() {
+                std::fs::remove_file(&path).is_ok()
+            } else {
+                true
+            }
+        }
+        Some(raw) => {
+            if let Some(parent) = path.parent()
+                && std::fs::create_dir_all(parent).is_err()
+            {
+                return false;
+            }
+            if std::fs::write(&path, raw.as_bytes()).is_err() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+            true
+        }
+    }
+}
+
 fn session_slot() -> &'static Mutex<Option<Session>> {
     SESSION.get_or_init(|| {
         let saved = load_google_session()
@@ -65,6 +117,44 @@ pub(crate) fn begin_login() -> Result<Login, String> {
     let mut url = Url::parse(&format!("{API}/login")).expect("fixed OAuth URL");
     url.query_pairs_mut()
         .append_pair("code_challenge", &challenge);
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("Google ログイン用ループバック待受の起動に失敗しました: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("ループバックポート取得に失敗しました: {e}"))?
+            .port();
+        url.query_pairs_mut()
+            .append_pair("loopback_port", &port.to_string());
+        std::thread::spawn(move || {
+            use std::io::{Read as _, Write as _};
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let cb_url = format!("http://127.0.0.1:{port}{target}");
+                let ok = complete_callback_url(&cb_url);
+                let body = if ok {
+                    "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>soraneDocs</title><p>Google ログインが完了しました。このタブを閉じて soraneDocs に戻ってください。</p></html>"
+                } else {
+                    "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><title>soraneDocs</title><p>Google ログインのコールバック処理に失敗しました。</p></html>"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+    }
+
     let (sender, callback) = oneshot::channel();
     *PENDING.lock().unwrap() = Some(PendingLogin {
         challenge: challenge.clone(),
@@ -104,17 +194,21 @@ impl Login {
     }
 }
 
-/// Called by the native URL dispatcher before treating incoming URLs as documents.
-pub fn receive_callback(raw: &str) -> bool {
+fn complete_callback_url(raw: &str) -> bool {
     let Ok(url) = Url::parse(raw) else {
         return false;
     };
-    if url.scheme() != "dev.sorane.docs"
-        || url.host_str() != Some("google-oauth")
-        || url.path() != "/callback"
+    let is_mobile_cb = url.scheme() == "dev.sorane.docs"
+        && url.host_str() == Some("google-oauth")
+        && url.path() == "/callback"
+        && url.port().is_none();
+    let is_loopback_cb = url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.path() == "/callback"
+        && url.port().is_some();
+    if (!is_mobile_cb && !is_loopback_cb)
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.port().is_some()
         || url.fragment().is_some()
     {
         return false;
@@ -137,6 +231,17 @@ pub fn receive_callback(raw: &str) -> bool {
         let _ = login.callback.send(result);
     }
     true
+}
+
+/// Called by the native URL dispatcher before treating incoming URLs as documents.
+pub fn receive_callback(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
+    if url.scheme() != "dev.sorane.docs" || url.host_str() != Some("google-oauth") {
+        return false;
+    }
+    complete_callback_url(raw)
 }
 
 pub(crate) fn login_pending() -> bool {
@@ -301,5 +406,142 @@ pub(crate) fn update_session(sent_token: &str, response: &Response) {
             let _ = store_google_session(None);
             *slot = None;
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DriveFileEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default, rename = "mimeType")]
+    pub mime_type: String,
+    #[serde(default, rename = "modifiedTime")]
+    pub modified_time: String,
+    #[serde(default)]
+    pub size: Option<String>,
+}
+
+fn active_bearer_token() -> Result<String, String> {
+    session_slot()
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.token.clone())
+        .ok_or_else(|| "Google アカウントでログインしてください。".to_string())
+}
+
+pub fn drive_init_vault(folder_name: Option<&str>) -> Result<String, String> {
+    let token = active_bearer_token()?;
+    let client = http_client(Duration::from_secs(30))?;
+    let body = serde_json::json!({
+        "folder_name": folder_name.unwrap_or("Sorane Docs Vault"),
+    });
+    let res = client
+        .post(format!("{DRIVE_API}/vault/init"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(body.to_string())
+        .send()
+        .map_err(|e| format!("Google Drive Vault の初期化に失敗しました: {e}"))?;
+    update_session(&token, &res);
+    if !res.status().is_success() {
+        return Err(response_error(res));
+    }
+    let val: serde_json::Value = serde_json::from_reader(res)
+        .map_err(|e| format!("Google Drive 応答の解析に失敗しました: {e}"))?;
+    val.get("folder_id")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| "folder_id が取得できませんでした。".to_string())
+}
+
+pub fn drive_list_files(folder_id: Option<&str>) -> Result<Vec<DriveFileEntry>, String> {
+    let token = active_bearer_token()?;
+    let client = http_client(Duration::from_secs(30))?;
+    let mut url = Url::parse(&format!("{DRIVE_API}/files")).expect("fixed Drive URL");
+    if let Some(fid) = folder_id.filter(|s| !s.is_empty()) {
+        url.query_pairs_mut().append_pair("folder_id", fid);
+    }
+    let res = client
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .map_err(|e| format!("Google Drive ファイル一覧の取得に失敗しました: {e}"))?;
+    update_session(&token, &res);
+    if !res.status().is_success() {
+        return Err(response_error(res));
+    }
+    let val: serde_json::Value = serde_json::from_reader(res)
+        .map_err(|e| format!("Google Drive 一覧 JSON の解析に失敗しました: {e}"))?;
+    let files = val
+        .get("files")
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    serde_json::from_value(files)
+        .map_err(|e| format!("Google Drive ファイル一覧の変換に失敗しました: {e}"))
+}
+
+pub fn drive_read_file(file_id: &str) -> Result<Vec<u8>, String> {
+    let token = active_bearer_token()?;
+    let client = http_client(Duration::from_secs(60))?;
+    let mut url = Url::parse(&format!("{DRIVE_API}/file")).expect("fixed Drive URL");
+    url.query_pairs_mut().append_pair("id", file_id);
+    let res = client
+        .get(url)
+        .bearer_auth(&token)
+        .send()
+        .map_err(|e| format!("Google Drive ファイルの読み込みに失敗しました: {e}"))?;
+    update_session(&token, &res);
+    if !res.status().is_success() {
+        return Err(response_error(res));
+    }
+    res.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("Google Drive ファイルの受信に失敗しました: {e}"))
+}
+
+pub fn drive_save_file(
+    name: &str,
+    bytes: Vec<u8>,
+    file_id: Option<&str>,
+    folder_id: Option<&str>,
+) -> Result<DriveFileEntry, String> {
+    let token = active_bearer_token()?;
+    let client = http_client(Duration::from_secs(60))?;
+    let mut url = Url::parse(&format!("{DRIVE_API}/file")).expect("fixed Drive URL");
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("name", name);
+        if let Some(id) = file_id.filter(|s| !s.is_empty()) {
+            q.append_pair("id", id);
+        }
+        if let Some(fid) = folder_id.filter(|s| !s.is_empty()) {
+            q.append_pair("folder_id", fid);
+        }
+    }
+    let res = client
+        .put(url)
+        .bearer_auth(&token)
+        .body(bytes)
+        .send()
+        .map_err(|e| format!("Google Drive への保存に失敗しました: {e}"))?;
+    update_session(&token, &res);
+    if !res.status().is_success() {
+        return Err(response_error(res));
+    }
+    serde_json::from_reader(res)
+        .map_err(|e| format!("Google Drive 保存応答の解析に失敗しました: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn complete_callback_url_accepts_loopback_and_mobile_callbacks() {
+        assert!(!complete_callback_url("https://evil.example/callback?challenge=abc"));
+        assert!(!complete_callback_url("http://127.0.0.1/callback?challenge=abc"));
+        assert!(complete_callback_url("http://127.0.0.1:43210/callback?challenge=nope"));
+        assert!(receive_callback("dev.sorane.docs://google-oauth/callback?challenge=nope"));
     }
 }
