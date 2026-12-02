@@ -28,3 +28,5 @@ __pycache__/
 /www/font-coverage.js
 
 /www/access-app/generated/
+
+/www/mesh-preview/vendor/
