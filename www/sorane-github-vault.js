@@ -672,7 +672,11 @@ if (!params.has('host')) {
   window.addEventListener('ibisoffice:download', (event) => {
     const bytes = event.detail?.bytes;
     if (!(bytes instanceof Uint8Array)) return;
-    void saveToGitHub(event.detail?.name || 'Untitled.md', bytes).then((result) => {
+    const rawName = event.detail?.name || 'Untitled.md';
+    const suggestedName = typeof window.soraneSuggestNoteFileName === 'function'
+      ? window.soraneSuggestNoteFileName(rawName, bytes)
+      : rawName;
+    void saveToGitHub(suggestedName, bytes).then((result) => {
       if (result.handled && result.name) {
         alert(`GitHub にコミットしました (${result.name})`);
       }

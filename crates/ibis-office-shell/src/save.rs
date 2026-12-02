@@ -665,6 +665,21 @@ impl SlideEditor {
         Ok(())
     }
 
+    /// Update tracked file metadata after an in-place rename on disk (e.g., H1 auto-rename)
+    /// without clearing `is_dirty()`.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn retarget_renamed_path(&mut self, new_path: std::path::PathBuf) {
+        let name: SharedString = new_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into();
+        self.file_name = Some(name);
+        self.set_file_path(Some(new_path.clone()));
+        self.watch.known = crate::file_watch::DiskStamp::after_disk_write(&new_path);
+        self.watch.asked = None;
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn report_save(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         // A file saved for the first time is among the recent files: the system's menu lists them (macOS).
