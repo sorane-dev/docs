@@ -5,12 +5,16 @@ import {
   ackInboxEnvelopes,
   buildChallengeHeaders,
   collectInboxFromRelays,
+  collectPairwiseInboxes,
+  createPairwiseIdentityStore,
+  createProcessedEnvelopeStore,
   deliverEnvelopeToRelays,
   downloadEncryptedBlobFromRelays,
   uploadEncryptedBlobToRelays,
 } from './delivery-client.js';
 import {
   assertRecipientMatches,
+  createOrgOpenAuditEntry,
   createSignedManifest,
   decryptBlobBytes,
   encryptBlobBytes,
@@ -47,6 +51,12 @@ interface DeliveryIdentityState {
   rootDid: string;
   rootPublicJwk: DeliverySigningPublicJwk;
   rootPrivateJwk: DeliverySigningPrivateJwk;
+  signingKey?: {
+    id: string;
+    alg: string;
+    publicKeyJwk: DeliverySigningPublicJwk;
+    privateKeyJwk: DeliverySigningPrivateJwk;
+  };
   encId: string;
   encAlg: DeliveryEncryptionAlg;
   encPublicJwk: DeliveryPublicJwk;
@@ -135,19 +145,28 @@ export function initDeliveryPanel(): void {
 
   byId<HTMLButtonElement>('btn-delivery-gen-id').addEventListener('click', async () => {
     const root = await generateSigningKeyPair();
+    const subSign = await generateSigningKeyPair();
     const enc = await generateEncryptionKeyPair('#enc-1');
     const relays = parseRelaysInput(relaysInput.value);
+    const signingKey = {
+      id: '#sign-op-1',
+      alg: 'ES256',
+      publicKeyJwk: subSign.publicJwk,
+      privateKeyJwk: subSign.privateJwk,
+    };
     const manifest = await createSignedManifest({
       rootPrivateJwk: root.privateJwk,
       rootPublicJwk: root.publicJwk,
       seq: 1,
       encryptionKeys: [{ id: enc.id, alg: enc.alg, publicKeyJwk: enc.publicJwk }],
+      signingKeys: [{ id: signingKey.id, alg: signingKey.alg, publicKeyJwk: signingKey.publicKeyJwk }],
       relays,
     });
     identity = {
       rootDid: root.did,
       rootPublicJwk: root.publicJwk,
       rootPrivateJwk: root.privateJwk,
+      signingKey,
       encId: enc.id,
       encAlg: enc.alg,
       encPublicJwk: enc.publicJwk,
@@ -157,7 +176,7 @@ export function initDeliveryPanel(): void {
     };
     saveIdentity(identity);
     renderIdentity();
-    idStatus.textContent = `did:jwk と署名付き Endpoint Manifest（${enc.alg}）を生成しました。`;
+    idStatus.textContent = `did:jwk と署名付き Endpoint Manifest（${enc.alg} + 運用署名サブ鍵）を生成しました。`;
   });
 
   byId<HTMLButtonElement>('btn-delivery-publish-manifest').addEventListener('click', async () => {
@@ -172,6 +191,15 @@ export function initDeliveryPanel(): void {
       rootPublicJwk: identity.rootPublicJwk,
       seq: nextSeq,
       encryptionKeys: [{ id: identity.encId, alg: identity.encAlg, publicKeyJwk: identity.encPublicJwk }],
+      ...(identity.signingKey
+        ? {
+            signingKeys: [{
+              id: identity.signingKey.id,
+              alg: identity.signingKey.alg,
+              publicKeyJwk: identity.signingKey.publicKeyJwk,
+            }],
+          }
+        : {}),
       relays,
     });
     identity.seq = nextSeq;
@@ -456,6 +484,8 @@ export function initDeliveryPanel(): void {
   });
 
   const aliasVault = createAliasVaultStore();
+  const processedStore = createProcessedEnvelopeStore(typeof localStorage !== 'undefined' ? localStorage : null);
+  const pairwiseStore = createPairwiseIdentityStore(typeof localStorage !== 'undefined' ? localStorage : null);
   const vaultListEl = document.getElementById('delivery-vault-list');
 
   const renderVaultList = (): void => {
@@ -649,16 +679,37 @@ export function initDeliveryPanel(): void {
     if (actionsEl) actionsEl.innerHTML = '';
 
     const relays = parseRelaysInput(relaysInput.value);
-    const { items, errors } = await collectInboxFromRelays(
+    const dropAuth = buildDropAuth();
+    const { items: mainItems, errors, reackedCount } = await collectInboxFromRelays(
       relays,
       identity.rootPrivateJwk,
       identity.rootPublicJwk,
-      { dropAuth: buildDropAuth() },
+      { dropAuth, processedStore },
     );
+    const pairwiseActive = pairwiseStore.list().some((p) => p.active);
+    const pairwiseResults = pairwiseActive
+      ? await collectPairwiseInboxes(pairwiseStore, { dropAuth, processedStore })
+      : [];
+    const pairwiseItems = pairwiseResults.flatMap((res) => {
+      const peer = pairwiseStore.get(res.peerKey);
+      return res.items.map((it) => ({
+        ...it,
+        pairwisePeerKey: res.peerKey,
+        encPrivateJwk: peer?.encPrivateJwk ?? identity!.encPrivateJwk,
+        did: res.did,
+      }));
+    });
+    const pairwiseErrors = pairwiseResults.flatMap((res) => res.errors);
+    const items = [
+      ...mainItems.map((it) => ({ ...it, pairwisePeerKey: null as string | null, encPrivateJwk: identity!.encPrivateJwk, did: identity!.rootDid })),
+      ...pairwiseItems,
+    ];
+    const allErrors = [...errors, ...pairwiseErrors];
     if (items.length === 0) {
-      inboxOutput.textContent = errors.length > 0
-        ? `受信なし（一部ノードエラー: ${errors.map((e) => e.error).join(', ')}）`
-        : '新着文書はありません。';
+      const reackNote = reackedCount > 0 ? `（再送防止 re-ack: ${reackedCount} 件）` : '';
+      inboxOutput.textContent = allErrors.length > 0
+        ? `受信なし${reackNote}（一部ノードエラー: ${allErrors.map((e) => e.error).join(', ')}）`
+        : `新着文書はありません。${reackNote}`;
       return;
     }
 
@@ -668,22 +719,38 @@ export function initDeliveryPanel(): void {
       downloadBlob(new Blob([copy.buffer], { type: mime }), filename);
     };
 
+    const pinnedEntries = aliasVault.list();
     const lines: string[] = [];
     const ackedIds: string[] = [];
     let pendingBlobCount = 0;
     for (const item of items) {
       try {
         const opened = await openDeliveryEnvelope<DeliveryDocumentPayload>(item.envelope, {
-          recipientPrivateJwk: identity.encPrivateJwk,
-          recipientDid: identity.rootDid,
+          recipientPrivateJwk: item.encPrivateJwk,
+          recipientDid: item.did,
         });
-        if (!opened.payload.blob_ref) {
+        const pinnedSender = pinnedEntries.find((e) => e.did === opened.senderDid);
+        const quarantine = !pinnedSender || pinnedSender.trustLevel === 'self_asserted';
+        const senderTrustLabel = pinnedSender
+          ? `${pinnedSender.verifiedName} [${formatTrustBadgeLabel(pinnedSender.trustLevel)}]`
+          : '隔離/未確認送信元';
+        const auditEntry = await createOrgOpenAuditEntry({
+          envelopeId: item.envelope_id,
+          docId: opened.docId,
+          recipientDid: item.did,
+          openedByPrivateJwk: identity.rootPrivateJwk,
+          openedByPublicJwk: identity.rootPublicJwk,
+          openedByKid: `${identity.rootDid}#root`,
+        });
+
+        if (!opened.payload.blob_ref && !item.pairwisePeerKey) {
           ackedIds.push(item.envelope_id);
-        } else {
+        } else if (opened.payload.blob_ref) {
           pendingBlobCount++;
         }
+        const pwNote = item.pairwisePeerKey ? ` [Pairwise: ${item.pairwisePeerKey}]` : '';
         lines.push(
-          `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${opened.senderDid.slice(0, 28)}... (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
+          `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${senderTrustLabel} (${opened.senderDid.slice(0, 24)}...)${pwNote} (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
 
         if (actionsEl) {
@@ -721,7 +788,9 @@ export function initDeliveryPanel(): void {
             const dlBlobBtn = document.createElement('button');
             dlBlobBtn.type = 'button';
             dlBlobBtn.className = 'secondary';
-            dlBlobBtn.textContent = `添付を復号保存 (${ref.filename})`;
+            dlBlobBtn.textContent = quarantine
+              ? `⚠ 未確認送信元の添付を復号保存 (${ref.filename})`
+              : `添付を復号保存 (${ref.filename})`;
             dlBlobBtn.addEventListener('click', async () => {
               const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
               const plainBytes = await decryptBlobBytes(encBytes, ref);
@@ -731,7 +800,7 @@ export function initDeliveryPanel(): void {
                 identity!.rootPrivateJwk,
                 identity!.rootPublicJwk,
                 [item.envelope_id],
-                { blobIds: [ref.blob_id] },
+                { blobIds: [ref.blob_id], dropAuth, processedStore },
               );
               dlBlobBtn.textContent = acked.removed > 0
                 ? `保存・リレー削除済み (${ref.filename})`
@@ -739,6 +808,15 @@ export function initDeliveryPanel(): void {
             });
             row.append(dlBlobBtn);
           }
+          const auditBtn = document.createElement('button');
+          auditBtn.type = 'button';
+          auditBtn.className = 'secondary';
+          auditBtn.textContent = '監査ログ保存';
+          auditBtn.addEventListener('click', () => {
+            const auditBytes = new TextEncoder().encode(JSON.stringify(auditEntry, null, 2));
+            triggerDownload(`${opened.docId}.audit.json`, auditBytes, 'application/json;charset=utf-8');
+          });
+          row.append(auditBtn);
           if (row.childElementCount > 0) {
             actionsEl.appendChild(row);
           }
@@ -755,15 +833,19 @@ export function initDeliveryPanel(): void {
         identity.rootPrivateJwk,
         identity.rootPublicJwk,
         ackedIds,
+        { dropAuth, processedStore },
       );
       ackCount = ackRes.removed;
     }
 
+    const reackNote = reackedCount > 0 ? ` / 再送防止 re-ack: ${reackedCount} 件` : '';
     const ackNote = ackCount > 0
-      ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み]`
+      ? `\n\n[受信確認 ack: ${ackCount} 件をリレーから削除済み${reackNote}]`
       : pendingBlobCount > 0
-        ? `\n\n[添付あり ${pendingBlobCount} 件: 添付の復号保存後にリレーから削除されます]`
-        : '';
+        ? `\n\n[添付あり ${pendingBlobCount} 件: 添付の復号保存後にリレーから削除されます${reackNote}]`
+        : reackNote
+          ? `\n\n[${reackNote.slice(3)}]`
+          : '';
     inboxOutput.textContent = `${lines.join('\n\n---\n\n')}${ackNote}`;
   });
 }
