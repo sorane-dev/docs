@@ -144,8 +144,26 @@ cat > "$APP/Contents/Info.plist" <<EOF
 			</dict>
 		</dict>
 	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key><string>dev.sorane.card-evidence</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string></array>
+			<key>UTTypeDescription</key><string>Sorane card evidence</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key><array><string>sorid</string></array>
+			</dict>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
+		<dict>
+			<key>CFBundleTypeName</key><string>Sorane card evidence</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Owner</string>
+			<key>LSItemContentTypes</key><array><string>dev.sorane.card-evidence</string></array>
+		</dict>
 		<dict>
 			<key>CFBundleTypeName</key><string>Markdown document</string>
 			<key>CFBundleTypeRole</key><string>Editor</string>
@@ -307,6 +325,14 @@ with open(sys.argv[1], "rb") as f:
 for key in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
     if key in prof_ent:
         ent[key] = prof_ent[key]
+domain = "webcredentials:docs.sorane.dev"
+domains = prof_ent.get("com.apple.developer.associated-domains", [])
+if prof_ent.get("com.apple.application-identifier") == "B9XQU4JP48.dev.sorane.docs" and (
+    "*" in domains or domain in domains
+):
+    ent["com.apple.developer.associated-domains"] = [domain]
+else:
+    print("The provisioning profile does not authorize Docs Passkey PRF.", file=sys.stderr)
 with open(sys.argv[2], "wb") as f:
     plistlib.dump(ent, f)
 ' "$ENTITLEMENTS_FILE" "$TEMP_ENTITLEMENTS"

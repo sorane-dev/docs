@@ -238,8 +238,43 @@ impl IosPlatform {
                     });
                     window.request_frame();
                 }
+                ImeBridgeEvent::FinishComposing => {
+                    window.with_input_handler(|handler| {
+                        handler.unmark_text();
+                    });
+                    window.request_frame();
+                }
                 ImeBridgeEvent::Backspace => self.send_key(&window, "backspace"),
                 ImeBridgeEvent::Enter => self.send_key(&window, "enter"),
+                ImeBridgeEvent::Key {
+                    key,
+                    key_char,
+                    modifiers,
+                    is_down,
+                } => {
+                    let mods = Modifiers {
+                        shift: (modifiers & 1) != 0,
+                        control: (modifiers & 2) != 0,
+                        alt: (modifiers & 4) != 0,
+                        platform: (modifiers & 8) != 0,
+                        function: false,
+                    };
+                    let keystroke = Keystroke {
+                        modifiers: mods,
+                        key,
+                        key_char,
+                    };
+                    if is_down {
+                        window.dispatch_input(PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }));
+                    } else {
+                        window.dispatch_input(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+                    }
+                    window.request_frame();
+                }
             }
         }
     }

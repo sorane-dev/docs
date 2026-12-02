@@ -7,19 +7,7 @@ use crate::catalog::{Access, Tool, integer, object, string};
 use crate::service::{Args, Service};
 use crate::{ToolError, paths};
 
-const EXTRACTABLE_EXTENSIONS: &[&str] = &[
-    "pdf", "jtd", "jtt", "jttc", "oas", "oa2", "hwp", "hwpx", "wpd", "wp6", "uot", "epub",
-    "odt", "ott", "ods", "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot",
-    "xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlk", "csv", "tsv", "tab",
-    "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
-    "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
-    "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
-    "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
-    "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
-    "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
-    "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
-    "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde",
-];
+
 
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
@@ -35,7 +23,7 @@ const MAX_CHARS_LIMIT: usize = 120_000;
 const TOOLS: &[Tool] = &[
     Tool {
         name: "app_get_document_markdown",
-        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, CAD (.dxf/.sfc/.p21/.jww), BIM/GIS (.ifc/.gml/.geojson/.shp/.dbf/.kml/.kmz/.gpx and Shapefile ZIP), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
+        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, CAD (.dxf/.sfc/.p21/.p2z/.sfz/.jww), BIM/GIS (.ifc/.gml/.geojson/.shp/.dbf/.kml/.kmz/.gpx and Shapefile, GSI, or GTFS ZIP), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
         access: Access::Read,
         returns_content: true,
         schema: &|| {
@@ -103,9 +91,21 @@ pub(crate) fn tools() -> &'static [Tool] {
     TOOLS
 }
 
+fn validate_extractable_zip(extension: Option<&str>, data: &[u8]) -> Result<(), ToolError> {
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && !ibis_formats::format_registry::is_extractable_zip(data)
+    {
+        return Err(ToolError::new(
+            "unsupported_format",
+            "ZIP extraction supports Shapefile, GSI vector and elevation data, and GTFS",
+        ));
+    }
+    Ok(())
+}
+
 fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     crate::edit::only_known(args, &["path", "offset", "max_chars"])?;
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, EXTRACTABLE_EXTENSIONS, true)?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, ibis_formats::format_registry::extractable_extensions(), true)?;
     let metadata = std::fs::metadata(&path)
         .map_err(|e| ToolError::new("io_error", e.to_string()))?;
     if !metadata.is_file() {
@@ -130,15 +130,7 @@ fn extract_markdown(service: &mut Service, args: &Value) -> Result<Value, ToolEr
 
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
-    if ext.is_some_and(|e| e.eq_ignore_ascii_case("zip"))
-        && !ibis_formats::gis::is_shp_zip(&data)
-        && !ibis_formats::gtfs::is_gtfs(&data)
-    {
-        return Err(ToolError::new(
-            "unsupported_format",
-            "Only Shapefile and GTFS ZIP archives are supported by this tool",
-        ));
-    }
+    validate_extractable_zip(ext, &data)?;
 
     let (format, full_markdown, page_count) =
         if ext.is_some_and(|e| e.eq_ignore_ascii_case("pdf")) || data.starts_with(b"%PDF-") {
@@ -294,7 +286,7 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
 
 fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     crate::edit::only_known(args, &["path"])?;
-    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, EXTRACTABLE_EXTENSIONS, true)?;
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, ibis_formats::format_registry::extractable_extensions(), true)?;
     let metadata = std::fs::metadata(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     if !metadata.is_file() {
         return Err(ToolError::invalid("select a regular document file"));
@@ -304,10 +296,7 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
     }
     let data = std::fs::read(&path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     let ext = path.extension().and_then(|e| e.to_str());
-    if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) && !ibis_formats::gis::is_shp_zip(&data) {
-        return Err(ToolError::new("unsupported_format", "Only Shapefile ZIP archives are supported by this tool"));
-    }
-
+    validate_extractable_zip(ext, &data)?;
 
     if ibis_formats::ifc::is_ifc(&data) {
         let s = ibis_formats::ifc::inspect_ifc(&data)
@@ -444,6 +433,31 @@ mod tests {
         for tool in ["app_get_document_markdown", "app_get_document_structure"] {
             let error = service.call(tool, &json!({ "path": unrelated })).unwrap_err();
             assert_eq!(error.code, "unsupported_format");
+        }
+    }
+
+    #[test]
+    fn mcp_treats_gis_and_sxf_archives_consistently() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, crate::Limits::default());
+        let fgd = br#"<Dataset xmlns="http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema" xmlns:gml="http://www.opengis.net/gml/3.2">
+<ElevPt gml:id="p"><fid>sample-point</fid><pos><gml:Point srsName="fguuid:jgd2024.bl"><gml:pos>35.5 139.5</gml:pos></gml:Point></pos><alti>10.3</alti></ElevPt></Dataset>"#;
+        let cases: &[(&str, &str, &[u8], &str, &str)] = &[
+            ("map.ZIP", "FG-GML-544022-ElevPt-20240101-0001.xml", fgd, "fgd-gml", "sample-point"),
+            ("sheet.sfz", "sheet.sfc", b"SXF\nline_feature('WALL',1,1,1,0,0,100,0);", "cad", "WALL"),
+            ("sheet.p2z", "sheet.p21", b"ISO-10303-21;\nHEADER;\nFILE_NAME('SXF drawing');\nENDSEC;", "cad", "SXF drawing"),
+        ];
+        for &(name, member, bytes, format, expected) in cases {
+            let mut writer = ibis_ooxml::zip::Writer::new();
+            writer.add(member, ibis_ooxml::zip::EntryMeta::new(), bytes).unwrap();
+            let path = dir.path().join(name);
+            std::fs::write(&path, writer.finish().unwrap()).unwrap();
+            let md = service.call("app_get_document_markdown", &json!({ "path": path })).unwrap();
+            let structure = service.call("app_get_document_structure", &json!({ "path": path })).unwrap();
+            assert_eq!(md["format"], format);
+            assert_eq!(structure["format"], format);
+            assert_eq!(md["markdown"], structure["markdown"]);
+            assert!(md["markdown"].as_str().unwrap().contains(expected), "{name}");
         }
     }
 
