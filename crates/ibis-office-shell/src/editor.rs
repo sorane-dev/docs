@@ -2526,7 +2526,10 @@ impl SlideEditor {
                 Ok(loaded) => {
                     if let Some(evidence) = loaded.card_evidence {
                         match crate::structured_code_view::StructuredCodeView::for_card(
-                            name.clone(), evidence, window, cx,
+                            name.clone(), evidence,
+                            #[cfg(target_os = "macos")]
+                            path.clone(),
+                            window, cx,
                         ) {
                             Ok(view) => {
                                 this.load(loaded.presentation, name, window, cx);
@@ -5372,6 +5375,10 @@ impl SlideEditor {
         let narrow_phone = Self::narrow_phone_editor(window);
         self.compact_viewport = Self::is_compact_viewport(window);
         let embedded = self.embedded_chrome;
+        #[cfg(target_os = "macos")]
+        let card_scan_open = self.card_scan.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let card_scan_open = false;
         if !self.has_document {
             // A host that has no start window (`ui.startWindow` off: ibisWorks) gets a blank window until its document comes (no flash of the start view; K0037).
             if crate::host::is_connected() && !crate::host::options().start_window {
@@ -5390,10 +5397,6 @@ impl SlideEditor {
             let password_dialog_open = self.password_dialog.is_some();
             #[cfg(target_family = "wasm")]
             let password_dialog_open = false;
-            #[cfg(target_os = "macos")]
-            let card_scan_open = self.card_scan.is_some();
-            #[cfg(not(target_os = "macos"))]
-            let card_scan_open = false;
             if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
@@ -5468,7 +5471,9 @@ impl SlideEditor {
         let mobile_menu = (mobile_viewer && !focus && !self.mobile_hud_hidden)
             .then(|| self.render_mobile_viewer_menu(narrow_phone, cx))
             .flatten();
-        let sidebar = if focus || self.grid_only || (self.phone_view_only() && !self.mobile_viewer_sidebar_open()) || !show_right_sidebar {
+        let sidebar = if !card_scan_open
+            && (focus || self.grid_only || (self.phone_view_only() && !self.mobile_viewer_sidebar_open()) || !show_right_sidebar)
+        {
             self.right_pane = Default::default();
             None
         } else {

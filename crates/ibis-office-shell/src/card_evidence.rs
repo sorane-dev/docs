@@ -35,8 +35,8 @@ const KDF_ITERATIONS: NonZeroU32 = NonZeroU32::new(600_000).unwrap();
 pub enum CardInput<'a> {
     MyNumber {
         pin: &'a str,
-        number_purpose: Option<&'a str>,
-        read_surface: bool,
+        retain_number: bool,
+        portrait: crate::jpki_card::MyNumberPortrait<'a>,
     },
     DriverLicense {
         pin1: &'a str,
@@ -156,7 +156,6 @@ impl DocumentKind {
 #[derive(Serialize, Deserialize)]
 struct Record {
     kind: DocumentKind,
-    number_purpose: Option<String>,
     expires: i64,
     holder: [u8; 32],
     sd_jwt: String,
@@ -168,7 +167,6 @@ impl Drop for Record {
         self.holder.zeroize();
         self.sd_jwt.zeroize();
         self.issuer_signed.zeroize();
-        self.number_purpose.zeroize();
     }
 }
 
@@ -194,7 +192,9 @@ pub(crate) fn capture_with_passkey(
 ) -> Result<(Vec<u8>, CardEvidencePreview), String> {
     let record = read_record(transport, input, issuer)?;
     let bytes = passkey::seal(&record, binding, key)?;
-    Ok((bytes, preview_record(record)?))
+    let mut preview = preview_record(record)?;
+    preview.passkey_digest = Some(passkey_digest(&bytes));
+    Ok((bytes, preview))
 }
 
 #[cfg(target_os = "macos")]
@@ -203,7 +203,27 @@ pub(crate) fn preview_with_passkey(
     binding: &passkey::Binding,
     key: &[u8; 32],
 ) -> Result<CardEvidencePreview, String> {
-    preview_record(passkey::open(bytes, binding, key)?)
+    let mut preview = preview_record(passkey::open(bytes, binding, key)?)?;
+    preview.passkey_digest = Some(passkey_digest(bytes));
+    Ok(preview)
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn passkey_digest(bytes: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, bytes)
+        .as_ref()
+        .try_into()
+        .expect("SHA-256 output length")
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn present_with_passkey(
+    bytes: &[u8],
+    binding: &passkey::Binding,
+    key: &[u8; 32],
+    request: &PresentationRequest<'_>,
+) -> Result<String, String> {
+    present_record(passkey::open(bytes, binding, key)?, request)
 }
 
 fn read_record(
@@ -212,27 +232,22 @@ fn read_record(
     issuer: &Issuer,
 ) -> Result<Record, String> {
     let hidden = BTreeSet::new();
-    let (kind, mut claims, assurance, number_purpose) = match input {
+    let (kind, mut claims, assurance) = match input {
         CardInput::MyNumber {
             pin,
-            number_purpose,
-            read_surface,
+            retain_number,
+            portrait,
         } => {
-            let purpose = number_purpose.map(str::trim);
-            if purpose == Some("") || (read_surface && purpose.is_none()) {
-                return Err("Number access requires an explicit statutory purpose".into());
-            }
             let claims = crate::jpki_card::read_mynumber_attributes(
                 transport,
                 pin,
-                purpose.is_some(),
-                read_surface,
+                retain_number,
+                portrait,
             )?;
             (
                 DocumentKind::MyNumber,
                 claims.to_bound_claims(Some(&hidden)),
                 "card_read",
-                purpose,
             )
         }
         CardInput::DriverLicense { pin1, pin2 } => {
@@ -241,7 +256,6 @@ fn read_record(
                 DocumentKind::DriverLicense,
                 claims.to_bound_claims(Some(&hidden)),
                 "card_read",
-                None,
             )
         }
         CardInput::Passport {
@@ -265,18 +279,16 @@ fn read_record(
                 DocumentKind::Passport,
                 claims.to_bound_claims(Some(&hidden)),
                 assurance,
-                None,
             )
         }
     };
-    issue_record(kind, &mut claims, assurance, number_purpose, issuer)
+    issue_record(kind, &mut claims, assurance, issuer)
 }
 
 fn issue_record(
     kind: DocumentKind,
     claims: &mut Vec<BoundClaim>,
     assurance: &str,
-    number_purpose: Option<&str>,
     issuer: &Issuer,
 ) -> Result<Record, String> {
     let issued = OffsetDateTime::now_utc();
@@ -350,7 +362,6 @@ fn issue_record(
     )?;
     Ok(Record {
         kind,
-        number_purpose: number_purpose.map(str::to_owned),
         expires: expires.unix_timestamp(),
         holder: holder.d,
         sd_jwt,
@@ -373,9 +384,23 @@ pub struct PresentationRequest<'a> {
     pub number_purpose: Option<&'a str>,
 }
 
-/// Display data for one unlocked record. The view never receives the holder
-/// key, the full credentials, or the statutory purpose.
+impl PresentationRequest<'_> {
+    pub(crate) fn validate_number_purpose(&self) -> Result<(), String> {
+        if self.claims.contains("my_number")
+            && self
+                .number_purpose
+                .is_none_or(|purpose| purpose.trim().is_empty())
+        {
+            return Err(crate::i18n::text("card-presentation.purpose-required").to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Display data for one unlocked record.
 pub(crate) struct CardEvidencePreview {
+    #[cfg(target_os = "macos")]
+    pub passkey_digest: Option<[u8; 32]>,
     pub title_key: &'static str,
     pub issuer: String,
     pub expires_at: String,
@@ -475,6 +500,8 @@ fn preview_record(record: Record) -> Result<CardEvidencePreview, String> {
         DocumentKind::Passport => "card-evidence.passport",
     };
     Ok(CardEvidencePreview {
+        #[cfg(target_os = "macos")]
+        passkey_digest: None,
         title_key,
         issuer: parsed.issuer.ok_or("Missing evidence issuer")?,
         expires_at,
@@ -502,6 +529,10 @@ pub fn present(
     passphrase: &str,
     request: &PresentationRequest<'_>,
 ) -> Result<String, String> {
+    present_record(open(evidence, passphrase)?, request)
+}
+
+fn present_record(record: Record, request: &PresentationRequest<'_>) -> Result<String, String> {
     let endpoint =
         url::Url::parse(request.response_uri).map_err(|_| "Invalid verifier response URI")?;
     if endpoint.scheme() != "https"
@@ -516,19 +547,11 @@ pub fn present(
     {
         return Err("Specify a credential ID, verifier client ID, fresh nonce, HTTPS response URI and claim identifiers".into());
     }
-    let record = open(evidence, passphrase)?;
     let now = OffsetDateTime::now_utc().unix_timestamp();
     if now >= record.expires {
         return Err("Card evidence has expired; scan the card again".into());
     }
-    if request.claims.contains("my_number")
-        && (record.number_purpose.is_none()
-            || request.number_purpose.map(str::trim) != record.number_purpose.as_deref())
-    {
-        return Err(
-            "Disclosing my_number requires the statutory purpose specified at capture".into(),
-        );
-    }
+    request.validate_number_purpose()?;
     let holder =
         Es256KeyPair::from_secret_bytes(record.holder).ok_or("Invalid evidence holder key")?;
     let token = match request.format {
@@ -706,13 +729,40 @@ mod tests {
     struct MyNumberFixture {
         pin_verified: bool,
         number_reads: usize,
+        surface_pin_reference: u8,
+        surface_verified: bool,
     }
 
     impl CardTransport for MyNumberFixture {
         fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
             let mut result = match apdu {
                 [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_CARD_AP => vec![],
+                [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_SURFACE_AP => {
+                    vec![]
+                }
                 [0, 0xa4, 2, 0x0c, 2, 0, 0x11] => vec![],
+                [0, 0xa4, 2, 0x0c, 2, 0, reference @ (0x12 | 0x13)] => {
+                    self.surface_pin_reference = *reference;
+                    vec![]
+                }
+                [0, 0x20, 0, 0x80, 14, code @ ..]
+                    if self.surface_pin_reference == 0x12 && code == b"90010120350001" =>
+                {
+                    self.surface_verified = true;
+                    vec![]
+                }
+                [0, 0x20, 0, 0x80, 12, code @ ..]
+                    if self.surface_pin_reference == 0x13 && code == NUMBER.as_bytes() =>
+                {
+                    self.surface_verified = true;
+                    vec![]
+                }
+                [0, 0xa4, 2, 0x0c, 2, 0, 2] if self.surface_verified => vec![],
+                [0, 0xb0, 0, 0, 16] if self.surface_verified => {
+                    vec![
+                        0xff, 0x20, 11, 0xdf, 0x27, 4, 0xff, 0xd8, 0xff, 0xd9, 0xdf, 0x2a, 1, b'Z',
+                    ]
+                }
                 [0, 0x20, 0, 0x80, 4, b'1', b'2', b'3', b'4'] => {
                     self.pin_verified = true;
                     vec![]
@@ -751,6 +801,41 @@ mod tests {
     }
 
     #[test]
+    fn card_portrait_preserves_only_the_selected_number_claim() {
+        use crate::jpki_card::MyNumberPortrait;
+        for (retain, use_number, portrait) in [
+            (false, false, MyNumberPortrait::CodeB("90010120350001")),
+            (false, true, MyNumberPortrait::UseMyNumber),
+            (true, true, MyNumberPortrait::UseMyNumber),
+        ] {
+            let mut card = MyNumberFixture::default();
+            let claims =
+                crate::jpki_card::read_mynumber_attributes(&mut card, "1234", retain, portrait)
+                    .unwrap();
+            assert_eq!(card.number_reads, usize::from(use_number));
+            assert_eq!(
+                card.surface_pin_reference,
+                if use_number { 0x13 } else { 0x12 }
+            );
+            assert_eq!(claims.my_number.as_deref(), retain.then_some(NUMBER));
+            assert_eq!(claims.face_photo_media_type.as_deref(), Some("image/jpeg"));
+            assert!(claims.surface_additional_code.is_none());
+        }
+        let mut card = MyNumberFixture::default();
+        assert!(
+            crate::jpki_card::read_mynumber_attributes(
+                &mut card,
+                "1234",
+                false,
+                MyNumberPortrait::CodeB("")
+            )
+            .is_err()
+        );
+        assert!(!card.pin_verified);
+        assert_eq!(card.number_reads, 0);
+    }
+
+    #[test]
     fn passkey_evidence_wraps_the_card_record_and_authenticates_the_envelope() {
         let key = Es256KeyPair::from_secret_bytes([7; 32]).unwrap();
         let issuer = Issuer::new(
@@ -764,8 +849,8 @@ mod tests {
             &mut card,
             CardInput::MyNumber {
                 pin: "1234",
-                number_purpose: Some(PURPOSE),
-                read_surface: false,
+                retain_number: true,
+                portrait: crate::jpki_card::MyNumberPortrait::None,
             },
             &issuer,
         )
@@ -784,16 +869,71 @@ mod tests {
                 Some(crate::read_file::NEEDS_CARD_PASSKEY)
             );
         }
+        #[cfg(target_os = "macos")]
+        {
+            let claims = BTreeSet::from(["my_number".into()]);
+            let mut request = PresentationRequest {
+                format: PresentationFormat::SdJwt,
+                credential_id: "identity",
+                client_id: "x509_san_dns:verifier.example",
+                nonce: "synthetic-verifier-nonce",
+                response_uri: "https://verifier.example/response",
+                claims: &claims,
+                number_purpose: Some("  "),
+            };
+            for format in [PresentationFormat::SdJwt, PresentationFormat::Mdoc] {
+                request.format = format;
+                assert!(present_with_passkey(&bytes, &binding, &prf, &request).is_err());
+            }
+            request.format = PresentationFormat::SdJwt;
+            request.number_purpose = Some(PURPOSE);
+            let sd_jwt = token(present_with_passkey(&bytes, &binding, &prf, &request));
+            let parsed = parse_sd_jwt(&sd_jwt, Some(&issuer.key.to_public_jwk_json())).unwrap();
+            assert_eq!(parsed.signature_valid, Some(true));
+            assert_eq!(parsed.kb_sd_hash_valid, Some(true));
+            assert!(parsed.claims.iter().any(|claim| {
+                claim.path == "my_number" && claim.value.as_str() == Some(NUMBER)
+            }));
+            assert!(parsed.claims.iter().all(|claim| claim.path != "address"));
+
+            request.format = PresentationFormat::Mdoc;
+            let mdoc = token(present_with_passkey(&bytes, &binding, &prf, &request));
+            let response = decode_cbor(&base64url_decode(&mdoc).unwrap()).unwrap();
+            let document = &response.map_get("documents").unwrap().as_array().unwrap()[0];
+            assert!(document.map_get("issuerSigned").is_some());
+            assert!(document.map_get("deviceSigned").is_some());
+            assert!(present_with_passkey(&bytes, &binding, &[8; 32], &request).is_err());
+        }
         assert_ne!(passkey::seal(&record, &binding, &prf).unwrap(), bytes);
-        assert!(!bytes.windows(NUMBER.len()).any(|window| window == NUMBER.as_bytes()));
+        assert!(
+            !bytes
+                .windows(NUMBER.len())
+                .any(|window| window == NUMBER.as_bytes())
+        );
         let decrypted = passkey::open(&bytes, &binding, &prf).unwrap();
-        assert_eq!(decrypted.number_purpose.as_deref(), Some(PURPOSE));
+        let mut legacy = serde_json::to_value(&decrypted).unwrap();
+        legacy["number_purpose"] = serde_json::json!("a former purpose");
+        let legacy: Record = serde_json::from_value(legacy).unwrap();
+        let claims = BTreeSet::from(["my_number".into()]);
+        let request = PresentationRequest {
+            format: PresentationFormat::Mdoc,
+            credential_id: "identity",
+            client_id: "x509_san_dns:verifier.example",
+            nonce: "legacy-record-test",
+            response_uri: "https://verifier.example/response",
+            claims: &claims,
+            number_purpose: Some(PURPOSE),
+        };
+        assert!(present_record(legacy, &request).is_ok());
         assert_eq!(decrypted.sd_jwt, record.sd_jwt);
         assert_eq!(decrypted.issuer_signed, record.issuer_signed);
         assert_eq!(decrypted.holder, record.holder);
         let preview = preview_record(decrypted).unwrap();
         assert_eq!(preview.fields["name"], "試験 太郎");
-        assert_eq!(preview.number.as_ref().map(|value| value.as_str()), Some(NUMBER));
+        assert_eq!(
+            preview.number.as_ref().map(|value| value.as_str()),
+            Some(NUMBER)
+        );
         assert!(passkey::open(&bytes, &binding, &[8; 32]).is_err());
         let mut damaged = bytes.clone();
         for index in [0, 10, 13, 45, 57, 69, bytes.len() - 1] {
@@ -820,8 +960,8 @@ mod tests {
             &mut card,
             CardInput::MyNumber {
                 pin: "1234",
-                number_purpose: None,
-                read_surface: false,
+                retain_number: false,
+                portrait: crate::jpki_card::MyNumberPortrait::None,
             },
             &issuer,
             PASSPHRASE,
@@ -838,8 +978,8 @@ mod tests {
             &mut card,
             CardInput::MyNumber {
                 pin: "1234",
-                number_purpose: Some(PURPOSE),
-                read_surface: false,
+                retain_number: true,
+                portrait: crate::jpki_card::MyNumberPortrait::None,
             },
             &issuer,
             PASSPHRASE,
