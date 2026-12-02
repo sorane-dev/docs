@@ -94,12 +94,14 @@ pub struct AndroidPlatform {
     quit_requested: Cell<bool>,
     touch_state: Cell<TouchState>,
     tap: Cell<TapState>,
-    /// A tap ended: whether the soft keyboard shows is decided on the next turn.
-    keyboard_check: Cell<bool>,
+    /// A tap ended: how many frames left to ask whether the tapped view accepts text input.
+    keyboard_check: Cell<u8>,
     /// The soft keyboard the window was last laid out with (K0064).
     keyboard_seen: Cell<jni_bridge::KeyboardInfo>,
     safe_area_seen: Cell<[f32; 4]>,
 }
+
+const KEYBOARD_CHECK_TICKS: u8 = 4;
 
 impl AndroidPlatform {
     pub fn new(app: AndroidApp) -> Self {
@@ -126,7 +128,7 @@ impl AndroidPlatform {
             quit_requested: Cell::new(false),
             touch_state: Cell::new(TouchState::Idle),
             tap: Cell::new(TapState::default()),
-            keyboard_check: Cell::new(false),
+            keyboard_check: Cell::new(0),
             keyboard_seen: Cell::new(jni_bridge::KeyboardInfo::HIDDEN),
             safe_area_seen: Cell::new([0.0; 4]),
         }
@@ -486,8 +488,8 @@ impl AndroidPlatform {
                         }
                         let tap = self.tap.get();
                         if !cancelled && tap.candidate {
-                            // A tap: whether the soft keyboard shows is decided on the next turn (the page has handled the tap by then).
-                            self.keyboard_check.set(true);
+                            // A tap: whether the soft keyboard shows is decided after the frame paints the tapped element's input handler.
+                            self.keyboard_check.set(KEYBOARD_CHECK_TICKS);
                         }
                         self.tap.set(TapState::default());
                         if let TouchState::Pinch { p1, p2, .. } = self.touch_state.get() {
@@ -619,16 +621,6 @@ impl Platform for AndroidPlatform {
             }
 
             self.handle_input_events();
-            if self.keyboard_check.take()
-                && let Some(window) = self.window.borrow().clone()
-            {
-                let accepts_text = window.with_input_handler(|h| h.query_accepts_text_input()).unwrap_or(false);
-                if accepts_text {
-                    jni_bridge::show_keyboard();
-                } else {
-                    jni_bridge::hide_keyboard();
-                }
-            }
             self.handle_keyboard();
             self.handle_ime_events();
             self.handle_open_paths();
@@ -636,6 +628,26 @@ impl Platform for AndroidPlatform {
 
             if let Some(window) = self.window.borrow().clone() {
                 window.dispatch_frame();
+            }
+
+            // After the frame: the tap has been handled and painted, so the page's input handler is the one of what was tapped.
+            let tries = self.keyboard_check.get();
+            if tries > 0
+                && let Some(window) = self.window.borrow().clone()
+            {
+                let accepts_text = window
+                    .with_input_handler(|h| h.query_accepts_text_input())
+                    .unwrap_or(false);
+                if accepts_text {
+                    self.keyboard_check.set(0);
+                    jni_bridge::show_keyboard();
+                } else if tries <= 1 {
+                    self.keyboard_check.set(0);
+                    jni_bridge::hide_keyboard();
+                } else {
+                    self.keyboard_check.set(tries - 1);
+                    window.request_frame();
+                }
             }
         }
     }

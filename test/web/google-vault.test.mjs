@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dispatchGoogleVault } from '../../worker/google-vault.js';
 import { createGoogleVaultClient } from '../../www/sorane-google-vault.js';
+import {
+  buildLiveSetupMessage,
+  createLiveDocumentController,
+  downsampleFloat32ToPcm16Base64,
+  pcm16Base64ToFloat32,
+} from '../../www/sorane-gemini-live.js';
 import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
 
 function extractCookiesFromSetCookie(headers) {
@@ -495,6 +501,27 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
     assert.ok(chat.headers.get('X-Sorane-Google-Session'));
     assert.equal(chat.headers.get('Set-Cookie'), null);
     assert.match(await chat.text(), /モバイル接続確認/);
+
+    let liveAuth = '';
+    const liveMobile = await dispatchGoogleVault(
+      new Request(`${origin}/api/google/gemini/live`, {
+        headers: { authorization: `Bearer ${token}`, Upgrade: 'websocket' },
+      }),
+      env,
+      {
+        fetchImpl: async (_url, init) => {
+          liveAuth = init?.headers?.Authorization ?? '';
+          return { status: 101, webSocket: { accept() {}, send() {}, close() {}, addEventListener() {} } };
+        },
+        webSocketPairFactory: () => [
+          { accept() {}, send() {}, close() {}, addEventListener() {} },
+          { accept() {}, send() {}, close() {}, addEventListener() {} },
+        ],
+        webSocketResponseFactory: (client) => ({ status: 101, webSocket: client, headers: new Headers() }),
+      },
+    );
+    assert.equal(liveMobile.status, 101);
+    assert.equal(liveAuth, 'Bearer mobile-access');
   });
 
   // Logged in WITHOUT Gemini scope -> 403 gemini_scope_required
@@ -705,6 +732,254 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
   assert.equal(seenBody.contents[2].role, 'user');
   assert.equal(seenBody.contents[2].parts[0].functionResponse.name, 'list_vault_and_samples');
 });
+
+function createMockWebSocketPair() {
+  const makeSide = () => {
+    const listeners = new Map();
+    return {
+      accepted: false,
+      sent: [],
+      closedWith: null,
+      peer: null,
+      accept() {
+        this.accepted = true;
+      },
+      send(data) {
+        this.sent.push(data);
+        if (this.peer) {
+          this.peer._emit('message', { data });
+        }
+      },
+      close(code, reason) {
+        this.closedWith = { code, reason };
+        if (this.peer) {
+          this.peer._emit('close', { code, reason });
+        }
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      _emit(type, event) {
+        for (const fn of listeners.get(type) ?? []) {
+          fn(event);
+        }
+      },
+    };
+  };
+  const a = makeSide();
+  const b = makeSide();
+  a.peer = b;
+  b.peer = a;
+  return [a, b];
+}
+
+test('Google Vault /api/google/gemini/live validates auth, origin, upgrade, and relays WebSocket messages', async () => {
+  const env = {
+    GOOGLE_OAUTH_CLIENT_ID: 'client-id',
+    GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret',
+    GOOGLE_SESSION_SECRET: 'session-secret-0123456789abcdef',
+  };
+
+  // Unauthenticated -> 401 google_login_required
+  const unauthRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/live', {
+      headers: { Upgrade: 'websocket' },
+    }),
+    env,
+  );
+  assert.equal(unauthRes.status, 401);
+  assert.equal((await unauthRes.json()).error, 'google_login_required');
+
+  // Obtain authenticated cookie with Gemini scope
+  const loginRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/auth/login?include_gemini=1'),
+    env,
+  );
+  const loc = new URL(loginRes.headers.get('location'));
+  const stateCookie = extractCookiesFromSetCookie(loginRes.headers);
+  const rsaPair = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const rsaPubJwk = await crypto.subtle.exportKey('jwk', rsaPair.publicKey);
+  rsaPubJwk.kid = 'g-kid-live';
+  rsaPubJwk.alg = 'RS256';
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hdr = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid: 'g-kid-live' })));
+  const pld = base64UrlEncode(new TextEncoder().encode(JSON.stringify({
+    iss: 'https://accounts.google.com',
+    aud: env.GOOGLE_OAUTH_CLIENT_ID,
+    sub: 'sub-live',
+    email: 'live@sorane.dev',
+    email_verified: true,
+    nonce: loc.searchParams.get('nonce'),
+    iat: nowSec,
+    exp: nowSec + 3600,
+  })));
+  const sig = new Uint8Array(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, rsaPair.privateKey, new TextEncoder().encode(`${hdr}.${pld}`)));
+  const idToken = `${hdr}.${pld}.${base64UrlEncode(sig)}`;
+
+  const cbRes = await dispatchGoogleVault(
+    new Request(`https://docs.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
+      headers: { cookie: stateCookie },
+    }),
+    env,
+    {
+      oidcJwks: { keys: [rsaPubJwk] },
+      fetchImpl: async (url) => {
+        if (url === 'https://oauth2.googleapis.com/token') {
+          return new Response(JSON.stringify({
+            access_token: 'live-access-tok',
+            id_token: idToken,
+            scope: 'openid email profile https://www.googleapis.com/auth/generative-language.retriever',
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ files: [] }), { status: 200 });
+      },
+    },
+  );
+  const cookie = extractCookiesFromSetCookie(cbRes.headers);
+
+  // Cross-origin -> 403 invalid_origin
+  const originRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/live', {
+      headers: { cookie, Origin: 'https://evil.example', Upgrade: 'websocket' },
+    }),
+    env,
+  );
+  assert.equal(originRes.status, 403);
+  assert.equal((await originRes.json()).error, 'invalid_origin');
+
+  // Missing Upgrade: websocket -> 426 upgrade_required
+  const noUpgradeRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/live', {
+      headers: { cookie, Origin: 'https://docs.sorane.dev' },
+    }),
+    env,
+  );
+  assert.equal(noUpgradeRes.status, 426);
+  assert.equal((await noUpgradeRes.json()).error, 'upgrade_required');
+
+  // Valid WebSocket upgrade + bidirectional relay
+  const [browserClient, serverSide] = createMockWebSocketPair();
+  const [upstreamServerSide, upstreamGemini] = createMockWebSocketPair();
+  let seenUpstreamUrl = '';
+  let seenUpstreamAuth = '';
+
+  const liveRes = await dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/live', {
+      headers: { cookie, Origin: 'https://docs.sorane.dev', Upgrade: 'websocket' },
+    }),
+    env,
+    {
+      fetchImpl: async (url, init) => {
+        seenUpstreamUrl = String(url);
+        seenUpstreamAuth = init?.headers?.Authorization ?? '';
+        return { status: 101, webSocket: upstreamServerSide };
+      },
+      webSocketPairFactory: () => [browserClient, serverSide],
+      webSocketResponseFactory: (client) => ({ status: 101, webSocket: client, headers: new Headers() }),
+    },
+  );
+  assert.equal(liveRes.status, 101);
+  assert.equal(
+    seenUpstreamUrl,
+    'https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+  );
+  assert.equal(seenUpstreamAuth, 'Bearer live-access-tok');
+  assert.equal(serverSide.accepted, true);
+  assert.equal(upstreamServerSide.accepted, true);
+
+  // Browser -> Gemini setup relay
+  browserClient.send(JSON.stringify({ setup: { model: 'models/gemini-3.8-live' } }));
+  assert.equal(upstreamGemini.sent.length, 0); // upstreamGemini receives via _emit('message')
+  assert.equal(upstreamServerSide.sent.length, 1);
+  assert.ok(upstreamServerSide.sent[0].includes('models/gemini-3.8-live'));
+
+  // Gemini -> Browser toolCall relay
+  upstreamGemini.send(JSON.stringify({ toolCall: { functionCalls: [{ id: 'tc1', name: 'read_active_document', args: {} }] } }));
+  assert.equal(serverSide.sent.length, 1);
+  assert.ok(serverSide.sent[0].includes('read_active_document'));
+
+  // Close propagation
+  browserClient.close(1000, 'done');
+  assert.deepEqual(upstreamServerSide.closedWith, { code: 1000, reason: 'done' });
+});
+
+test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits active document via tools', async () => {
+  const setupMsg = buildLiveSetupMessage({ model: 'gemini-3.8-live' });
+  assert.equal(setupMsg.setup.model, 'models/gemini-3.8-live');
+  assert.deepEqual(setupMsg.setup.generationConfig.responseModalities, ['AUDIO']);
+  const decls = setupMsg.setup.tools[0].functionDeclarations;
+  assert.equal(decls.length, 4);
+  assert.equal(decls[0].name, 'read_active_document');
+  assert.equal(decls[0].behavior, 'NON_BLOCKING');
+  assert.equal(decls[1].name, 'replace_document_text');
+  assert.equal(decls[1].behavior, 'NON_BLOCKING');
+  assert.equal(decls[2].name, 'append_document_text');
+  assert.equal(decls[2].behavior, 'NON_BLOCKING');
+  assert.equal(decls[3].name, 'undo_last_document_edit');
+  assert.equal(decls[3].behavior, 'NON_BLOCKING');
+
+  // Audio PCM16 round-trip
+  const src = new Float32Array(480);
+  for (let i = 0; i < src.length; i++) src[i] = Math.sin(i * 0.1) * 0.5;
+  const b64 = downsampleFloat32ToPcm16Base64(src, 48000, 16000);
+  const decoded = pcm16Base64ToFloat32(b64);
+  assert.equal(decoded.length, 160);
+
+  // Document tool controller read, replace, append, and undo
+  let driveText = '# 議事録\n\n第1案のテキストです。\n';
+  const hydrated = [];
+  const edits = [];
+  const controller = createLiveDocumentController({
+    getOpenedFile: () => ({ id: 'file-123', name: 'minutes.md' }),
+    readFileText: async () => driveText,
+    saveFileText: async ({ content }) => {
+      driveText = content;
+    },
+    onHydrate: (name, content) => hydrated.push({ name, content }),
+    onEditRecorded: (ev) => edits.push(ev),
+  });
+
+  const readRes = await controller.executeToolCall({ name: 'read_active_document', args: {} });
+  assert.equal(readRes.ok, true);
+  assert.equal(readRes.name, 'minutes.md');
+  assert.ok(readRes.content.includes('第1案のテキストです。'));
+  assert.ok(readRes.numbered_content.includes('1: # 議事録'));
+  assert.ok(readRes.total_lines >= 3);
+
+  const editRes = await controller.executeToolCall({
+    name: 'replace_document_text',
+    args: { expected: '第1案のテキストです。', replacement: '音声対話で更新したテキストです。' },
+  });
+  assert.equal(editRes.ok, true);
+  assert.ok(driveText.includes('音声対話で更新したテキストです。'));
+  assert.equal(hydrated.length, 1);
+  assert.equal(hydrated[0].name, 'minutes.md');
+
+  const appendRes = await controller.executeToolCall({
+    name: 'append_document_text',
+    args: { text: '## 次回アクション\n- テスト実施' },
+  });
+  assert.equal(appendRes.ok, true);
+  assert.ok(driveText.includes('## 次回アクション'));
+  assert.equal(controller.canUndo(), true);
+
+  const undoRes = await controller.executeToolCall({ name: 'undo_last_document_edit', args: {} });
+  assert.equal(undoRes.ok, true);
+  assert.ok(!driveText.includes('## 次回アクション'));
+  assert.ok(driveText.includes('音声対話で更新したテキストです。'));
+
+  const missingRes = await controller.executeToolCall({
+    name: 'replace_document_text',
+    args: { expected: '存在しない文字列', replacement: 'x' },
+  });
+  assert.equal(missingRes.error, 'expected_not_found');
+});
+
 
 
 

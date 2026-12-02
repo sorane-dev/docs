@@ -273,7 +273,19 @@ pub struct AiAssistantState {
     assistant_review: Option<AssistantReview>,
     #[cfg(not(target_family = "wasm"))]
     assistant_history_start: Option<usize>,
+    #[cfg(target_os = "android")]
+    android_live_voice: AndroidLiveVoiceState,
     pub pending_attachments: Vec<ChatAttachment>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Default)]
+struct AndroidLiveVoiceState {
+    active: bool,
+    connected: bool,
+    muted: bool,
+    status: String,
+    undo_stack: Vec<String>,
 }
 
 /// The desktop assistant edits a private model so subsequent reads see proposed changes.
@@ -1371,6 +1383,8 @@ impl SlideEditor {
                 acp_cancel: None,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 acp_session: None,
+                #[cfg(target_os = "android")]
+                android_live_voice: AndroidLiveVoiceState::default(),
                 pending_attachments: Vec::new(),
             });
             prompt_input.update(cx, |input, cx| input.focus(window, cx));
@@ -2522,6 +2536,340 @@ impl SlideEditor {
                         cx.notify();
                     })),
             ))
+    }
+
+    #[cfg(target_os = "android")]
+    fn android_live_setup_json() -> String {
+        serde_json::json!({
+            "setup": {
+                "model": "models/gemini-2.5-flash-native-audio-preview-12-2025",
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"]
+                },
+                "inputAudioTranscription": {},
+                "outputAudioTranscription": {},
+                "systemInstruction": {
+                    "parts": [{
+                        "text": "あなたは soraneDocs（ibisOffice）に統合された音声アシスタントです。ユーザーの日本語（または指示された言語）の音声指示に対して簡潔に応答してください。文書の内容確認や編集を頼まれた場合は、まず read_active_document を呼んで現在の本文を確認し、必要に応じて replace_document_text / append_document_text / undo_last_document_edit を実行してから、結果を短く報告してください。"
+                    }]
+                },
+                "tools": [{
+                    "functionDeclarations": [
+                        {
+                            "name": "read_active_document",
+                            "description": "Read the currently open soraneDocs Markdown document with line numbers and metadata.",
+                            "behavior": "NON_BLOCKING",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "start_line": { "type": "integer", "description": "Optional 1-based start line (defaults to 1)." },
+                                    "line_count": { "type": "integer", "description": "Optional maximum number of lines to return (defaults to 200)." }
+                                }
+                            }
+                        },
+                        {
+                            "name": "replace_document_text",
+                            "description": "Replace a unique literal fragment in the active document and apply it immediately. If the document is empty, pass empty expected to set initial text.",
+                            "behavior": "NON_BLOCKING",
+                            "parameters": {
+                                "type": "object",
+                                "required": ["expected", "replacement"],
+                                "properties": {
+                                    "expected": { "type": "string", "description": "Exact existing text fragment to replace (empty string only when initializing an empty document)." },
+                                    "replacement": { "type": "string", "description": "New text to insert in place of expected." }
+                                }
+                            }
+                        },
+                        {
+                            "name": "append_document_text",
+                            "description": "Append text (such as a new section, paragraph, or bullet list) to the end of the active document.",
+                            "behavior": "NON_BLOCKING",
+                            "parameters": {
+                                "type": "object",
+                                "required": ["text"],
+                                "properties": {
+                                    "text": { "type": "string", "description": "Markdown text to append at the end of the document." }
+                                }
+                            }
+                        },
+                        {
+                            "name": "undo_last_document_edit",
+                            "description": "Revert the most recent edit made during this voice session.",
+                            "behavior": "NON_BLOCKING",
+                            "parameters": { "type": "object", "properties": {} }
+                        }
+                    ]
+                }]
+            }
+        }).to_string()
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn toggle_android_live_voice(&mut self, cx: &mut Context<Self>) {
+        if self.ai_assistant.as_ref().is_some_and(|p| p.android_live_voice.active) {
+            self.stop_android_live_voice(cx);
+            return;
+        }
+        let Some(token) = crate::mobile_google::token("") else {
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.connection_error = Some("音声アシスタントを使うには「Google でログイン（Gemini 連携）」を完了してください。".into());
+                panel.show_settings = true;
+            }
+            self.connect_mobile_google(cx);
+            cx.notify();
+            return;
+        };
+        let setup_json = Self::android_live_setup_json();
+        let started = gpui_android::start_gemini_live(
+            "docs.sorane.dev",
+            443,
+            "/api/google/gemini/live",
+            &token,
+            &setup_json,
+        );
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            if started {
+                panel.android_live_voice.active = true;
+                panel.android_live_voice.connected = false;
+                panel.android_live_voice.muted = false;
+                panel.android_live_voice.status = "音声セッションに接続中…".into();
+                panel.android_live_voice.undo_stack.clear();
+            } else {
+                panel.messages.push(UiMessage {
+                    kind: UiMessageKind::Error,
+                    text: "音声セッションを開始できませんでした。".into(),
+                    attachments: Vec::new(),
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn toggle_android_live_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else {
+            return;
+        };
+        panel.android_live_voice.muted = !panel.android_live_voice.muted;
+        gpui_android::set_gemini_live_muted(panel.android_live_voice.muted);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn stop_android_live_voice(&mut self, cx: &mut Context<Self>) {
+        gpui_android::stop_gemini_live();
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            panel.android_live_voice.active = false;
+            panel.android_live_voice.connected = false;
+            panel.android_live_voice.muted = false;
+            panel.android_live_voice.status = String::new();
+        }
+        cx.notify();
+    }
+
+    #[cfg(target_os = "android")]
+    fn execute_android_live_tool(&mut self, name: &str, args: &serde_json::Value, cx: &mut Context<Self>) -> serde_json::Value {
+        match name {
+            "read_active_document" => match self.live_read_markdown_source() {
+                Ok((target, content)) => {
+                    let lines: Vec<&str> = content.split('\n').collect();
+                    let start_line = args.get("start_line").and_then(|v| v.as_u64()).unwrap_or(1).max(1) as usize;
+                    let line_count = args.get("line_count").and_then(|v| v.as_u64()).unwrap_or(200).clamp(1, 500) as usize;
+                    let start_idx = start_line.saturating_sub(1);
+                    let end_idx = (start_idx + line_count).min(lines.len());
+                    let slice = if start_idx < lines.len() {
+                        lines[start_idx..end_idx]
+                            .iter()
+                            .enumerate()
+                            .map(|(i, line)| format!("{}: {}", start_idx + i + 1, line))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    } else {
+                        String::new()
+                    };
+                    serde_json::json!({
+                        "ok": true,
+                        "source": target,
+                        "total_lines": lines.len(),
+                        "start_line": start_line,
+                        "returned_lines": end_idx.saturating_sub(start_idx),
+                        "truncated": end_idx < lines.len(),
+                        "content": slice,
+                    })
+                }
+                Err(err) => serde_json::json!({ "error": err }),
+            },
+            "replace_document_text" => {
+                let expected = args.get("expected").and_then(|v| v.as_str()).unwrap_or("");
+                let replacement = args.get("replacement").and_then(|v| v.as_str()).unwrap_or("");
+                let prev = self.live_read_markdown_source().ok().map(|(_, c)| c);
+                match self.live_replace_markdown_source(expected, replacement, cx) {
+                    Ok(updated) => {
+                        if let (Some(prev), Some(panel)) = (prev, self.ai_assistant.as_mut()) {
+                            panel.android_live_voice.undo_stack.push(prev);
+                        }
+                        serde_json::json!({ "ok": true, "length": updated.len() })
+                    }
+                    Err(err) => serde_json::json!({ "error": err }),
+                }
+            }
+            "append_document_text" => {
+                let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                if text.trim().is_empty() {
+                    return serde_json::json!({ "error": "text is required" });
+                }
+                let prev = self.live_read_markdown_source().ok().map(|(_, c)| c);
+                let result = match prev.as_deref() {
+                    Some(cur) if cur.trim().is_empty() => self.live_replace_markdown_source("", text, cx),
+                    Some(cur) => {
+                        let sep = if cur.ends_with('\n') { "\n" } else { "\n\n" };
+                        let mut updated = String::with_capacity(cur.len() + sep.len() + text.len());
+                        updated.push_str(cur);
+                        updated.push_str(sep);
+                        updated.push_str(text);
+                        self.live_replace_markdown_source(cur, &updated, cx)
+                    }
+                    None => Err("編集可能な Markdown 文書が開かれていません。".into()),
+                };
+                match result {
+                    Ok(updated) => {
+                        if let (Some(prev), Some(panel)) = (prev, self.ai_assistant.as_mut()) {
+                            panel.android_live_voice.undo_stack.push(prev);
+                        }
+                        serde_json::json!({ "ok": true, "length": updated.len() })
+                    }
+                    Err(err) => serde_json::json!({ "error": err }),
+                }
+            }
+            "undo_last_document_edit" => {
+                let prev = self.ai_assistant.as_mut().and_then(|p| p.android_live_voice.undo_stack.pop());
+                let Some(prev) = prev else {
+                    return serde_json::json!({ "error": "取り消せる編集履歴がありません。" });
+                };
+                let cur = self.live_read_markdown_source().ok().map(|(_, c)| c).unwrap_or_default();
+                match self.live_replace_markdown_source(&cur, &prev, cx) {
+                    Ok(updated) => serde_json::json!({ "ok": true, "length": updated.len() }),
+                    Err(err) => serde_json::json!({ "error": err }),
+                }
+            }
+            other => serde_json::json!({ "error": format!("unknown tool: {other}") }),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn poll_android_live_voice_events(&mut self, cx: &mut Context<Self>) {
+        let events = gpui_android::drain_gemini_live_events();
+        if events.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for raw in events {
+            let Ok(msg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if let Some(kind) = msg.get("type").and_then(|v| v.as_str()) {
+                match kind {
+                    "error" => {
+                        let err = msg.get("message").and_then(|v| v.as_str()).unwrap_or("音声エラー");
+                        if let Some(panel) = self.ai_assistant.as_mut() {
+                            panel.android_live_voice.active = false;
+                            panel.android_live_voice.connected = false;
+                            panel.android_live_voice.status = String::new();
+                            panel.messages.push(UiMessage {
+                                kind: UiMessageKind::Error,
+                                text: err.to_string(),
+                                attachments: Vec::new(),
+                            });
+                            changed = true;
+                        }
+                    }
+                    "closed" => {
+                        if let Some(panel) = self.ai_assistant.as_mut() {
+                            panel.android_live_voice.active = false;
+                            panel.android_live_voice.connected = false;
+                            panel.android_live_voice.status = String::new();
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if msg.get("setupComplete").is_some() {
+                if let Some(panel) = self.ai_assistant.as_mut() {
+                    panel.android_live_voice.connected = true;
+                    panel.android_live_voice.status = "接続中（話しかけてください）".into();
+                    changed = true;
+                }
+                if let Ok((target, content)) = self.live_read_markdown_source() {
+                    let preview: String = content.chars().take(4000).collect();
+                    let summary = format!("現在開いている文書 ({target}, {}文字):\n```markdown\n{preview}\n```", content.chars().count());
+                    let turn = serde_json::json!({
+                        "clientContent": {
+                            "turns": [{ "role": "user", "parts": [{ "text": summary }] }],
+                            "turnComplete": false
+                        }
+                    });
+                    gpui_android::send_gemini_live_json(&turn.to_string());
+                }
+                continue;
+            }
+            if let Some(sc) = msg.get("serverContent") {
+                if let Some(text) = sc.pointer("/inputTranscription/text").and_then(|v| v.as_str())
+                    && !text.trim().is_empty()
+                    && let Some(panel) = self.ai_assistant.as_mut()
+                {
+                    panel.messages.push(UiMessage {
+                        kind: UiMessageKind::User,
+                        text: format!("🎤 {text}"),
+                        attachments: Vec::new(),
+                    });
+                    changed = true;
+                }
+                if let Some(text) = sc.pointer("/outputTranscription/text").and_then(|v| v.as_str())
+                    && !text.trim().is_empty()
+                    && let Some(panel) = self.ai_assistant.as_mut()
+                {
+                    panel.messages.push(UiMessage {
+                        kind: UiMessageKind::Assistant,
+                        text: format!("🔊 {text}"),
+                        attachments: Vec::new(),
+                    });
+                    changed = true;
+                }
+            }
+            if let Some(calls) = msg.pointer("/toolCall/functionCalls").and_then(|v| v.as_array()) {
+                let mut responses = Vec::with_capacity(calls.len());
+                for call in calls {
+                    let id = call.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let args = call.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    if let Some(panel) = self.ai_assistant.as_mut() {
+                        panel.messages.push(UiMessage {
+                            kind: UiMessageKind::Tool,
+                            text: format!("🔧 {name}"),
+                            attachments: Vec::new(),
+                        });
+                        changed = true;
+                    }
+                    let result = self.execute_android_live_tool(name, &args, cx);
+                    responses.push(serde_json::json!({
+                        "id": id,
+                        "name": name,
+                        "response": result,
+                    }));
+                }
+                let reply = serde_json::json!({
+                    "toolResponse": {
+                        "functionResponses": responses
+                    }
+                });
+                gpui_android::send_gemini_live_json(&reply.to_string());
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -7752,6 +8100,45 @@ impl SlideEditor {
                                 row
                             }
                         };
+                        #[cfg(target_family = "wasm")]
+                        let row = row.child(
+                            Button::new("ai-assistant-voice")
+                                .outline()
+                                .small()
+                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
+                                .label("音声")
+                                .on_click(cx.listener(|_, _, _, _| {
+                                    crate::web::trigger_start_action("open-gemini-live");
+                                })),
+                        );
+                        #[cfg(target_os = "android")]
+                        let row = {
+                            let live_active = panel.android_live_voice.active;
+                            let live_muted = panel.android_live_voice.muted;
+                            let row = if live_active {
+                                row.child(
+                                    Button::new("ai-assistant-voice-mute")
+                                        .outline()
+                                        .small()
+                                        .label(if live_muted { "解除" } else { "ミュート" })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_android_live_mute(cx);
+                                        })),
+                                )
+                            } else {
+                                row
+                            };
+                            row.child(
+                                Button::new("ai-assistant-voice")
+                                    .outline()
+                                    .small()
+                                    .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
+                                    .label(if live_active { "音声停止" } else { "音声" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_android_live_voice(cx);
+                                    })),
+                            )
+                        };
                         row.child(
                             Button::new("ai-assistant-send")
                                 .primary()
@@ -7763,6 +8150,21 @@ impl SlideEditor {
                         )
                     }),
             );
+
+        #[cfg(target_os = "android")]
+        let footer = if panel.android_live_voice.active && !panel.android_live_voice.status.is_empty() {
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.accent)
+                        .child(format!("🎙 {}", panel.android_live_voice.status)),
+                )
+                .child(footer)
+        } else {
+            v_flex().child(footer)
+        };
 
         let body = v_flex().gap_3().child(content).child(footer);
 
@@ -8135,7 +8537,7 @@ impl SlideEditor {
             .outline()
             .small()
             .disabled(streaming)
-            .icon(gpui_kit::component::Icon::new(crate::icons::Material("attach_file")).size(px(16.)))
+            .icon(gpui_kit::component::Icon::new(crate::icons::Material("attachment")).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.pick_chat_attachments(window, cx);
             }));
@@ -8155,12 +8557,64 @@ impl SlideEditor {
                 .on_click(cx.listener(|this, _, window, cx| this.send_ai_assistant_prompt(window, cx)))
         };
 
+        #[cfg(target_family = "wasm")]
+        let voice_btn = Some(
+            Button::new("start-chat-voice")
+                .outline()
+                .small()
+                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
+                .on_click(cx.listener(|_, _, _, _| {
+                    crate::web::trigger_start_action("open-gemini-live");
+                })),
+        );
+        #[cfg(target_os = "android")]
+        let voice_btn = Some(
+            Button::new("start-chat-voice")
+                .outline()
+                .small()
+                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
+                .label(if panel.android_live_voice.active { "停止" } else { "音声" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_android_live_voice(cx);
+                })),
+        );
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+        let voice_btn: Option<Button> = None;
+
+        #[cfg(target_os = "android")]
+        if panel.android_live_voice.active {
+            let live_muted = panel.android_live_voice.muted;
+            composer = composer.child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.accent)
+                            .child(format!("🎙 {}", panel.android_live_voice.status)),
+                    )
+                    .child(
+                        Button::new("start-chat-voice-mute")
+                            .outline()
+                            .xsmall()
+                            .label(if live_muted { "ミュート解除" } else { "ミュート" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_android_live_mute(cx);
+                            })),
+                    ),
+            );
+        }
+
         composer = composer.child(
             h_flex()
                 .w_full()
                 .items_end()
                 .gap_2()
                 .child(attach_btn)
+                .children(voice_btn)
                 .child(div().flex_1().min_w_0().child(Textarea::new(&panel.prompt_input).small()))
                 .child(action_btn),
         );

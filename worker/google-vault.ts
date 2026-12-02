@@ -59,11 +59,33 @@ const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_LIVE_WS_URL = 'https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const DEFAULT_GEMINI_MODEL = { key: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', fast: true };
 const LEGACY_GEMINI_CHAT_MODEL = /^gemini-(?:2\.0-|2\.5-(?:flash|pro)$)/;
 const NON_TEXT_GEMINI_MODEL = /-(?:tts|image|native-audio)(?:-|$)/;
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{1,80}$/;
 const SAFE_FILE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export interface WorkerWebSocket {
+  accept(): void;
+  send(data: string | ArrayBuffer | ArrayBufferView): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: unknown) => void): void;
+}
+
+export interface GoogleVaultDispatchOptions {
+  fetchImpl?: FetchLike;
+  oidcJwks?: OidcJwks;
+  nowSec?: () => number;
+  webSocketPairFactory?: () => [WorkerWebSocket, WorkerWebSocket];
+  webSocketResponseFactory?: (client: WorkerWebSocket, headers?: Headers) => Response;
+}
+
+function sanitizeCloseCode(code: unknown): number {
+  if (typeof code !== 'number' || !Number.isInteger(code)) return 1000;
+  if (code === 1000 || (code >= 3000 && code <= 4999)) return code;
+  return 1000;
+}
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -155,7 +177,7 @@ function safeRedirectPath(raw: string | null): string {
 export async function dispatchGoogleVault(
   request: Request,
   env: GoogleVaultEnv = {},
-  options: { fetchImpl?: FetchLike; oidcJwks?: OidcJwks; nowSec?: () => number } = {},
+  options: GoogleVaultDispatchOptions = {},
 ): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/google/')) {
@@ -401,7 +423,7 @@ export async function dispatchGoogleVault(
     return json({ error: 'not_found' }, 404);
   }
   const bearer = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
-  const bearerSessionAuth = mobileApi || (Boolean(bearer) && url.pathname.startsWith('/api/google/drive/'));
+  const bearerSessionAuth = mobileApi || (Boolean(bearer) && (url.pathname.startsWith('/api/google/drive/') || url.pathname === '/api/google/gemini/live'));
   const session = secret
     ? bearerSessionAuth
       ? await unsealCookie<GoogleSessionPayload>(mobileSessionKey, bearer)
@@ -452,7 +474,7 @@ export async function dispatchGoogleVault(
   }
 
   const withRefreshedCookie = async (res: Response): Promise<Response> => {
-    if (!refreshed || !activeSession || res.headers.has('set-cookie')) return res;
+    if (!refreshed || !activeSession || res.headers.has('set-cookie') || res.status === 101) return res;
     const sealed = await sealCookie(bearerSessionAuth ? mobileSessionKey : secret, activeSession);
     const headers = new Headers(res.headers);
     if (bearerSessionAuth) {
@@ -957,6 +979,118 @@ export async function dispatchGoogleVault(
       status: geminiRes.status,
       headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
     });
+  }
+
+  if (url.pathname === '/api/google/gemini/live' && request.method === 'GET') {
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) {
+      return json({ error: 'invalid_origin' }, 403);
+    }
+    if (activeSession.hasGeminiScope === false) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return json({ error: 'upgrade_required' }, 426);
+    }
+
+    const upstreamRes = await fetchImpl(GEMINI_LIVE_WS_URL, {
+      headers: {
+        Upgrade: 'websocket',
+        Authorization: `Bearer ${activeSession.accessToken}`,
+      },
+    });
+    const upstreamWs = (upstreamRes as unknown as { webSocket?: WorkerWebSocket }).webSocket;
+    if (upstreamRes.status !== 101 || !upstreamWs) {
+      if (upstreamRes.status === 401 || upstreamRes.status === 403) {
+        return json({ error: 'gemini_scope_required' }, 403);
+      }
+      return json({ error: 'gemini_live_upstream_failed', status: upstreamRes.status }, 502);
+    }
+
+    const [clientWs, serverWs] = options.webSocketPairFactory
+      ? options.webSocketPairFactory()
+      : (() => {
+          const PairCtor = (globalThis as unknown as {
+            WebSocketPair?: new () => { 0: WorkerWebSocket; 1: WorkerWebSocket };
+          }).WebSocketPair;
+          if (!PairCtor) {
+            throw new Error('WebSocketPair is not available in this runtime.');
+          }
+          const pair = new PairCtor();
+          return [pair[0], pair[1]] as [WorkerWebSocket, WorkerWebSocket];
+        })();
+
+    upstreamWs.accept();
+    serverWs.accept();
+
+    let closed = false;
+    const closeBoth = (code?: unknown, reason?: unknown) => {
+      if (closed) return;
+      closed = true;
+      const safeCode = sanitizeCloseCode(code);
+      const safeReason = typeof reason === 'string' ? reason.slice(0, 120) : '';
+      try {
+        serverWs.close(safeCode, safeReason);
+      } catch {
+        // Ignore already-closed client socket
+      }
+      try {
+        upstreamWs.close(safeCode, safeReason);
+      } catch {
+        // Ignore already-closed upstream socket
+      }
+    };
+
+    serverWs.addEventListener('message', (event) => {
+      if (closed) return;
+      const data = (event as { data?: string | ArrayBuffer | ArrayBufferView })?.data;
+      if (data === undefined) return;
+      try {
+        upstreamWs.send(data);
+      } catch {
+        closeBoth(1011, 'upstream_send_failed');
+      }
+    });
+    upstreamWs.addEventListener('message', (event) => {
+      if (closed) return;
+      const data = (event as { data?: string | ArrayBuffer | ArrayBufferView })?.data;
+      if (data === undefined) return;
+      try {
+        serverWs.send(data);
+      } catch {
+        closeBoth(1011, 'client_send_failed');
+      }
+    });
+    serverWs.addEventListener('close', (event) => {
+      const ev = event as { code?: unknown; reason?: unknown };
+      closeBoth(ev?.code, ev?.reason);
+    });
+    upstreamWs.addEventListener('close', (event) => {
+      const ev = event as { code?: unknown; reason?: unknown };
+      closeBoth(ev?.code, ev?.reason);
+    });
+    serverWs.addEventListener('error', () => closeBoth(1011, 'client_socket_error'));
+    upstreamWs.addEventListener('error', () => closeBoth(1011, 'upstream_socket_error'));
+
+    let responseHeaders: Headers | undefined;
+    if (refreshed && activeSession) {
+      const sealed = await sealCookie(bearerSessionAuth ? mobileSessionKey : secret, activeSession);
+      responseHeaders = new Headers();
+      if (bearerSessionAuth) {
+        responseHeaders.set(MOBILE_SESSION_HEADER, sealed);
+      } else {
+        responseHeaders.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+      }
+    }
+
+    if (options.webSocketResponseFactory) {
+      return options.webSocketResponseFactory(clientWs, responseHeaders);
+    }
+    return new Response(null, {
+      status: 101,
+      webSocket: clientWs,
+      ...(responseHeaders ? { headers: responseHeaders } : {}),
+    } as ResponseInit);
   }
 
   return json({ error: 'not_found' }, 404);
