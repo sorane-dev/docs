@@ -25,7 +25,7 @@ export const OPEN_EXTENSIONS = [
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml',
-  'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
+  'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
   'mdb', 'accdb', 'mde', 'accde',
   'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
 ] as const;
@@ -109,7 +109,7 @@ const OPEN_FILE_GROUPS = [
   {
     description: 'GIS',
     accept: {
-      'application/octet-stream': ['.shp', '.dbf'],
+      'application/octet-stream': ['.las', '.laz', '.shp', '.dbf'],
       'application/xml': ['.gml', '.citygml', '.gpx'],
       'application/geo+json': ['.geojson'],
       'application/vnd.google-earth.kml+xml': ['.kml'],

@@ -14,7 +14,7 @@ const EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
     "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
     "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
-    "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
+    "las", "laz", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
     "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
     "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
@@ -35,7 +35,7 @@ const MAX_CHARS_LIMIT: usize = 120_000;
 const TOOLS: &[Tool] = &[
     Tool {
         name: "app_get_document_markdown",
-        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, CAD (.dxf/.sfc/.p21/.jww), BIM/GIS (.ifc/.gml/.geojson/.shp/.dbf/.kml/.kmz/.gpx and Shapefile ZIP), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
+        description: "Extract readable Markdown/text from Office, PDF, Ichitaro (.jtd), HWP/HWPX, WordPerfect (.wpd), UOF (.uot), EPUB, ODF, CAD (.dxf/.sfc/.p21/.jww), BIM/GIS (.ifc/.gml/.las/.laz/.geojson/.shp/.dbf/.kml/.kmz/.gpx and Shapefile ZIP), DTP (.idml/.pub/.vsd), MS Project (.mpp/.mpx), InfoPath (.xsn/.xml), e-Tax (.xtx), OneNote (.one/.onepkg), iWork (.pages/.numbers/.key), 3D (.stl/.obj/.glb), PIM/signatures (.ics/.vcf/.p7s), archives (.lzh/.7z), or emails (.eml/.dat) with character pagination.",
         access: Access::Read,
         returns_content: true,
         schema: &|| {

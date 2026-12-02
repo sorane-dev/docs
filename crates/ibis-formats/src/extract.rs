@@ -98,6 +98,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::gsi_dem::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "gsi-dem", markdown, page_count: None });
     }
+    if crate::point_cloud::is_point_cloud(data) {
+        let markdown = crate::point_cloud::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "point-cloud", markdown, page_count: None });
+    }
     if crate::landxml::is_landxml(data) {
         let markdown = crate::landxml::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "landxml", markdown, page_count: None });
@@ -235,6 +239,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     }
     if crate::gsi_dem::is_dem(data) {
         return crate::gsi_dem::to_svg(data).map(Some);
+    }
+    if crate::point_cloud::is_point_cloud(data) {
+        return crate::point_cloud::to_svg(data);
     }
     if crate::landxml::is_landxml(data) {
         return crate::landxml::to_svg(data);
