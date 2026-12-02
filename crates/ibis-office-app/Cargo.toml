@@ -51,6 +51,7 @@ harfrust = "=0.5.2"
 # (MIT OR Apache-2.0).
 ttf-parser = "0.25"
 sorane-workspace.workspace = true
+serde_json = "1"
 
 # For the `export` feature: GPUI's headless renderer is part of its test
 # support, which also turns on GPUI's entity leak tracking (a small cost).
@@ -83,7 +84,6 @@ usvg = { version = "=0.46.0", default-features = false, features = ["text", "sys
 # Pages and fonts written on several threads (the browser has none: see the wasm table's krilla).
 krilla = { version = "=0.8.2", default-features = false, features = ["raster-images", "rayon"], optional = true }
 ibis-office-updater = { path = "../ibis-office-updater" }
-serde_json = "1"
 roxmltree = "0.21"
 tempfile = "3"
 same-file = "1"
