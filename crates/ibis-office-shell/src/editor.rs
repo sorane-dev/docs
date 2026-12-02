@@ -1738,7 +1738,7 @@ impl SlideEditor {
         {
             let extensions = ibis_formats::Kind::OPENABLE_EXTENSIONS.iter().copied();
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            let extensions = extensions.chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied());
+            let extensions = extensions.chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied()).chain(["sorid"]);
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
@@ -1813,8 +1813,14 @@ impl SlideEditor {
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
+        let name: SharedString = name.into();
+        let kind = name.rsplit_once('.').and_then(|(_, ext)| ibis_formats::Kind::from_extension(ext));
+        // Show the loading document before the first render can initialize the start-view Assistant.
+        match kind {
+            Some(kind) if !self.has_document => self.begin_loading(kind, name.clone(), window, cx),
+            _ => self.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
+        }
         cx.spawn_in(window, async move |this, cx| {
-            let name: SharedString = name.into();
             let fail_open = |editor: &mut Self, name: &str, error: &str, cx: &mut Context<Self>| {
                 editor.fail_loading(
                     crate::i18n::format("file.open-failed", &[("name", &name), ("error", &error)]),
@@ -1824,18 +1830,12 @@ impl SlideEditor {
                     crate::web::initial_open_failed(name, error);
                 }
             };
-            let kind = name.rsplit_once('.').and_then(|(_, e)| ibis_formats::Kind::from_extension(e));
-            let Ok(true) = this.update_in(cx, |this, window, cx| {
-                if this.closed != closed || this.web.open_generation != generation { return false; }
-                match kind {
-                    Some(kind) if !this.has_document => this.begin_loading(kind, name.clone(), window, cx),
-                    _ => this.set_status(crate::i18n::format("file.opening", &[("name", &name)]), cx),
-                }
-                true
-            }) else { return; };
             // Let the empty document show before reading the file, which
             // holds the page while it runs.
             cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
+            if !this.update(cx, |this, _| this.closed == closed && this.web.open_generation == generation).unwrap_or(false) {
+                return;
+            }
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
@@ -2362,6 +2362,10 @@ impl SlideEditor {
             self.open_selected_analysis_source(path, window, cx);
             return;
         }
+        if self.structured_code_view.as_ref().is_some_and(|view| view.read(cx).is_card_evidence()) {
+            // Reopening a protected preview must release the unlocked view before asking for its password.
+            self.force_close_file(window, cx);
+        }
         let read_path = path.clone();
         self.open_read(path, move || crate::read_file::read_file(&read_path), slide, window, cx);
     }
@@ -2500,6 +2504,31 @@ impl SlideEditor {
             }
             match result {
                 Ok(loaded) => {
+                    if let Some(evidence) = loaded.card_evidence {
+                        match crate::structured_code_view::StructuredCodeView::for_card(
+                            name.clone(), evidence, window, cx,
+                        ) {
+                            Ok(view) => {
+                                this.load(loaded.presentation, name, window, cx);
+                                this.structured_preview = true;
+                                this.document.set_read_only(true);
+                                this.structured_code_view = Some(view);
+                                this.structured_source = None;
+                                this.sidebar_open = false;
+                                this.set_file_path(Some(path.clone()));
+                                this.watch.known = stamp_before_read;
+                                this.recent_files = crate::recent_files::add(&path);
+                                crate::app::set_app_menus(cx);
+                                crate::timing::document_loaded(window);
+                                cx.notify();
+                            }
+                            Err(error) => {
+                                this.show_alert(crate::i18n::text("shell.open-failed.title"), error.clone().into(), cx);
+                                this.fail_loading(error, cx);
+                            }
+                        }
+                        return;
+                    }
                     let signature_presence = loaded.source.has_package_signatures();
                     let production_image = path.extension().and_then(|ext| ext.to_str())
                         .is_some_and(ibis_formats::production_image::supports_extension);
@@ -2814,6 +2843,7 @@ impl SlideEditor {
     #[cfg(not(target_family = "wasm"))]
     pub fn open_path_with_password(&mut self, path: std::path::PathBuf, password: String, slide: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let read_path = path.clone();
+        let password = zeroize::Zeroizing::new(password);
         self.open_read(path, move || crate::read_file::read_file_with(&read_path, Some(&password)), slide, window, cx);
     }
 
@@ -5328,7 +5358,11 @@ impl SlideEditor {
             let ocr_setup_open = self.ocr_setup_is_open() || self.asr_setup_is_open();
             #[cfg(target_family = "wasm")]
             let ocr_setup_open = false;
-            if self.settings.is_some() || self.font_setup_is_open() || ocr_setup_open {
+            #[cfg(not(target_family = "wasm"))]
+            let password_dialog_open = self.password_dialog.is_some();
+            #[cfg(target_family = "wasm")]
+            let password_dialog_open = false;
+            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).

@@ -39,7 +39,23 @@ python3 scripts/building-confirmation/icba_xml.py bridge-xlsx \
   /tmp/work-notification-from-xml.xlsx
 ```
 
-## 実環境 XSD 適用時の拡張ポイント
+## 対応 XSD 版と項目・コードマッピング
 
-- 本 PoC では共通物件データと 1:1 対応する論理 XML 構造（[icba_xml.py](../scripts/building-confirmation/icba_xml.py)）を対象にしています。
-- 実際の ICBA インターフェース規定書（XSD 版数ごと）に接続する際は、XSD 要素名・コード表（用途コード・構造コード・防火区分）のマッピングテーブルを差し替えることで既存の DOCX/XLSX ブリッジをそのまま流用できます。
+| XSD 版 (`--xsd-version` / `xsd_version`) | 名前空間 / ルート要素 | 用途 |
+| --- | --- | --- |
+| `synthetic-v1` (既定) | `urn:icba:kenchiku:shinsei:v1` / `ConfirmationApplication` | 共通物件データと 1:1 対応する合成 XML |
+| `icba-2025-v1` | `urn:icba:kenchiku:shinsei:2025:v1` / `KenchikuKakuninShinsei` | 2025年4月改正対応の建築確認申請・建築工事届・省エネ仕様基準マッピング |
+
+### `icba-2025-v1` の対象様式・コード表
+
+- 対象様式: 確認申請書（建築物）、建築工事届（第40号様式）、省エネ仕様基準 仕様表
+- 主なコード表マッピング:
+  - 申請種別 (`ShinseiShubetsuCode`): `01` → `new`、`02` → `amendment`
+  - 設計者資格 (`ShikakuCode`): `1` → `一級`、`2` → `二級`、`3` → `木造`
+  - 防火地域 (`BokaChiikiCode`): `00` → `指定なし`、`01` → `防火地域`、`02` → `準防火地域`
+  - 工事種別 (`KojiShubetsuCode`): `1` → `新築`、`2` → `増築`、`3` → `改築`、`4` → `移転`
+  - 構造 (`KozoCode`): `01` → `木造`、`02` → `鉄骨造`、`03` → `鉄筋コンクリート造`、`04` → `鉄骨鉄筋コンクリート造`
+  - 省エネ判定方法 (`ShoeneHanteiMethodCode`): `1` → `仕様基準`、`2` → `標準計算`、`3` → `省エネ適判`
+- 対象の版・要素・コードに一致しない場合は暗黙のフォールバックを行わず、未対応の版・要素名・コード値を含むエラーを返します。
+- 実申請ソフトでの交換確認が未実施の項目（別紙・工作物・昇降機・設備詳細等）は対象外であり、確認結果が得られた段階で対応範囲を更新します。
+

@@ -6,6 +6,7 @@ import { dispatchSpotRelay, type SpotRelayEnv } from './spot-relay';
 import {
   SpotTenantRelay,
   createDurableDeliveryStore,
+  createDurableDeliveryThreadStore,
   createDurableStore,
   createR2BlobStore,
 } from './spot-entry';
@@ -48,11 +49,12 @@ export default {
     if (spotResponse) return spotResponse;
 
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
+    const threadStore = env.SPOT_RELAY_DO ? createDurableDeliveryThreadStore(env.SPOT_RELAY_DO) : undefined;
     const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
     const deliveryResponse = await dispatchDeliveryRelay(
       request,
       deliveryStore,
-      deliveryRelayOptionsFromEnv(env as unknown as Record<string, unknown>, { blobStore }),
+      deliveryRelayOptionsFromEnv(env as unknown as Record<string, unknown>, { blobStore, threadStore }),
     );
     if (deliveryResponse) return deliveryResponse;
 

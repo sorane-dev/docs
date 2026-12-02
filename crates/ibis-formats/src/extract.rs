@@ -94,6 +94,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         let markdown = crate::ifc::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "ifc", markdown, page_count: None });
     }
+    if crate::gsi_dem::is_dem(data) {
+        let markdown = crate::gsi_dem::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "gsi-dem", markdown, page_count: None });
+    }
     if crate::landxml::is_landxml(data) {
         let markdown = crate::landxml::to_markdown(data)?;
         return Ok(ExtractedMarkdown { format: "landxml", markdown, page_count: None });
@@ -228,6 +232,9 @@ pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>
     let ext = extension.map(str::to_ascii_lowercase);
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         return crate::ifc::to_svg(data).map(Some);
+    }
+    if crate::gsi_dem::is_dem(data) {
+        return crate::gsi_dem::to_svg(data).map(Some);
     }
     if crate::landxml::is_landxml(data) {
         return crate::landxml::to_svg(data);

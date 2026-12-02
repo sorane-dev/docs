@@ -973,6 +973,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
+                ibis_formats::gsi_dem::to_svg(&raw_data)
             } else if ibis_formats::landxml::is_landxml(&raw_data) {
                 ibis_formats::landxml::to_svg(&raw_data).and_then(|svg| {
                     svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces or straight alignments"))
@@ -1026,6 +1028,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
+                || ibis_formats::gsi_dem::is_dem(&raw_data)
                 || ibis_formats::landxml::is_landxml(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
@@ -1065,6 +1068,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::email::to_markdown(&raw_data)
             } else if ibis_formats::etax::is_etax(&raw_data) {
                 ibis_formats::etax::to_markdown(&raw_data)
+            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
+                ibis_formats::gsi_dem::to_markdown(&raw_data)
             } else if ibis_formats::landxml::is_landxml(&raw_data) {
                 ibis_formats::landxml::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
@@ -2237,8 +2242,11 @@ mod android_entry {
         > = Default::default();
         let handed = opener.clone();
         app.on_open_urls(move |urls| {
-            let paths: Vec<std::path::PathBuf> =
-                urls.iter().filter_map(|u| super::url_path(u)).collect();
+            let paths: Vec<std::path::PathBuf> = urls
+                .iter()
+                .filter(|url| !super::shell::mobile_google::receive_callback(url))
+                .filter_map(|url| super::url_path(url))
+                .collect();
             let mut state = handed.borrow_mut();
             match state.0.clone() {
                 Some(cx) => {
@@ -2354,8 +2362,11 @@ mod ios_entry {
             Default::default();
         let handed = opener.clone();
         app.on_open_urls(move |urls| {
-            let paths: Vec<std::path::PathBuf> =
-                urls.iter().filter_map(|u| super::url_path(u)).collect();
+            let paths: Vec<std::path::PathBuf> = urls
+                .iter()
+                .filter(|url| !super::shell::mobile_google::receive_callback(url))
+                .filter_map(|url| super::url_path(url))
+                .collect();
             let mut state = handed.borrow_mut();
             match state.0.clone() {
                 Some(cx) => {

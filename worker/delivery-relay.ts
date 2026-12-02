@@ -509,7 +509,7 @@ export function parseTenantAuthTokensEnv(raw?: string): Record<string, string> |
 
 export function deliveryRelayOptionsFromEnv(
   env: Record<string, unknown>,
-  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken' | 'oidcAudience'> = {},
+  extra: Pick<DeliveryRelayOptions, 'blobStore' | 'threadStore' | 'trustedIssuerJwks' | 'trustedIssuers' | 'tenantAuthTokens' | 'blindAliasReadToken' | 'oidcAudience'> = {},
 ): DeliveryRelayOptions {
   const jwksRaw = typeof env.VC_TRUSTED_ISSUER_JWKS === 'string' ? env.VC_TRUSTED_ISSUER_JWKS : undefined;
   const issuersRaw = typeof env.TRUSTED_VC_ISSUERS === 'string' ? env.TRUSTED_VC_ISSUERS : undefined;
@@ -522,6 +522,7 @@ export function deliveryRelayOptionsFromEnv(
     : undefined;
   return {
     ...(extra.blobStore ? { blobStore: extra.blobStore } : {}),
+    ...(extra.threadStore ? { threadStore: extra.threadStore } : {}),
     ...(extra.oidcAudience ?? oidcAudienceRaw ? { oidcAudience: extra.oidcAudience ?? oidcAudienceRaw } : {}),
     trustedIssuerJwks: extra.trustedIssuerJwks ?? parseTrustedIssuerJwksEnv(jwksRaw),
     trustedIssuers: extra.trustedIssuers ?? parseTrustedIssuersEnv(issuersRaw),

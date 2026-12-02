@@ -13,6 +13,7 @@ pub mod crypt;
 #[cfg(feature = "interpret")]
 pub mod interpret;
 pub mod pdfa;
+pub mod page_ops;
 #[cfg(feature = "interpret")]
 pub mod gradient;
 #[cfg(feature = "interpret")]
