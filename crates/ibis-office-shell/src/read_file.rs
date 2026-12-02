@@ -637,28 +637,48 @@ fn fixed_layout(raw: std::sync::Arc<[u8]>, page_boxes: &[(f32, f32)]) -> ibis_do
     presentation
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) const NEEDS_CARD_PASSKEY: &str = "\u{1}card-passkey";
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn read_card_evidence_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut bytes = Vec::new();
+    file.take((crate::card_evidence::MAX_EVIDENCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn load_card_preview(evidence: crate::card_evidence::CardEvidencePreview) -> Result<Loaded, String> {
+    let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|error| error.to_string())?;
+    let opened = ibis_formats::open(blank).map_err(|error| error.to_string())?;
+    let mut loaded = read_only_preview(opened, None);
+    loaded.card_evidence = Some(evidence);
+    Ok(loaded)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encoding: ibis_formats::csv::TextEncoding) -> Result<Loaded, String> {
     timing::mark_read_start();
     let read_t0 = crate::clock::Instant::now();
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sorid")) {
-        use crate::card_evidence::{MAX_EVIDENCE_BYTES, is_evidence_file, preview};
-        use std::io::Read as _;
-
-        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        file.take((MAX_EVIDENCE_BYTES + 1) as u64).read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
+        use crate::card_evidence::{PASSKEY_EVIDENCE_HEADER, is_evidence_file, preview};
+        let bytes = read_card_evidence_bytes(path)?;
+        if bytes.starts_with(PASSKEY_EVIDENCE_HEADER) {
+            #[cfg(target_os = "macos")]
+            {
+                crate::card_evidence::passkey::binding(&bytes)?;
+                return Err(NEEDS_CARD_PASSKEY.into());
+            }
+            #[cfg(not(target_os = "macos"))]
+            return Err(crate::i18n::text("card-evidence.passkey-macos").to_string());
+        }
         if !is_evidence_file(&bytes) {
             return Err(crate::i18n::text("card-evidence.invalid").to_string());
         }
-        let password = password.ok_or(NEEDS_PASSWORD)?;
-        let evidence = preview(&bytes, password)?;
-        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|error| error.to_string())?;
-        let opened = ibis_formats::open(blank).map_err(|error| error.to_string())?;
-        let mut loaded = read_only_preview(opened, None);
-        loaded.card_evidence = Some(evidence);
-        return Ok(loaded);
+        return load_card_preview(preview(&bytes, password.ok_or(NEEDS_PASSWORD)?)?);
     }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     read_file_data(path, password, csv_encoding, data, read_t0)

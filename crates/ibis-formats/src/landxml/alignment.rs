@@ -12,6 +12,11 @@ use roxmltree::Node;
 use super::{NS, children, label};
 use crate::gis::{GisDataset, GisFeature, GisGeometry};
 
+mod sections;
+mod spiral;
+
+const STATION_TOLERANCE: f64 = 0.000005;
+
 const MAX_PREVIEW_ELEMENTS: usize = 20_000;
 const MAX_PREVIEW_VERTICES: usize = 200_000;
 const MAX_ARC_STEPS: usize = 2_048;
@@ -183,19 +188,12 @@ impl Arc {
         (self.sweep.abs() / step).ceil() as usize
     }
 
-    fn polyline(&self, start: &Endpoint<'_>, end: &Endpoint<'_>, steps: usize) -> GisGeometry {
-        let mut points = Vec::with_capacity(steps + 1);
-        points.push(start.svg_position());
-        for step in 1..steps {
-            let theta = self.start_angle + self.sweep * (step as f64 / steps as f64);
-            let (sin, cos) = theta.sin_cos();
-            points.push((
-                self.center.0 + self.radius * cos,
-                self.center.1 + self.radius * sin,
-            ));
-        }
-        points.push(end.svg_position());
-        GisGeometry::LineString(points)
+    fn at(&self, t: f64) -> (f64, f64) {
+        let (sin, cos) = (self.start_angle + self.sweep * t).sin_cos();
+        (
+            self.center.0 + self.radius * cos,
+            self.center.1 + self.radius * sin,
+        )
     }
 
     fn summary(&self) -> String {
@@ -209,6 +207,108 @@ impl Arc {
             self.center.1, self.center.0, self.radius, self.length
         )
     }
+}
+
+enum Shape {
+    Line,
+    Arc(Arc),
+    Spiral(spiral::Spiral),
+}
+
+struct Segment {
+    start: (f64, f64),
+    end: (f64, f64),
+    shape: Shape,
+}
+
+impl Segment {
+    fn at(&self, t: f64) -> (f64, f64) {
+        if t <= 0.0 {
+            return self.start;
+        }
+        if t >= 1.0 {
+            return self.end;
+        }
+        match &self.shape {
+            Shape::Line => (
+                self.start.0 + (self.end.0 - self.start.0) * t,
+                self.start.1 + (self.end.1 - self.start.1) * t,
+            ),
+            Shape::Arc(arc) => arc.at(t),
+            Shape::Spiral(spiral) => spiral.at(self.start, t),
+        }
+    }
+
+    fn steps(&self) -> usize {
+        match &self.shape {
+            Shape::Line => 1,
+            Shape::Arc(arc) => arc.steps(),
+            Shape::Spiral(spiral) => spiral.steps(),
+        }
+    }
+
+    fn summary(&self) -> String {
+        match &self.shape {
+            Shape::Line => "直線".into(),
+            Shape::Arc(arc) => arc.summary(),
+            Shape::Spiral(spiral) => spiral.summary(),
+        }
+    }
+}
+
+struct StationMap {
+    breaks: Vec<(f64, f64)>,
+    usable: bool,
+}
+
+impl StationMap {
+    fn read(alignment: Node<'_, '_>) -> Self {
+        let mut breaks = Vec::new();
+        let mut usable = true;
+        for node in children(alignment, "StaEquation") {
+            let internal = number(node.attribute("staInternal"));
+            let ahead = number(node.attribute("staAhead"));
+            if let (Some(internal), Some(ahead)) = (internal, ahead) {
+                breaks.push((internal, ahead));
+            } else {
+                usable = false;
+            }
+        }
+        breaks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        usable &= !breaks.windows(2).any(|pair| pair[0].0 == pair[1].0);
+        Self { breaks, usable }
+    }
+
+    fn display(&self, station: Option<f64>) -> Option<f64> {
+        let station = station.filter(|_| self.usable)?;
+        let i = self
+            .breaks
+            .partition_point(|(internal, _)| *internal <= station);
+        match i.checked_sub(1) {
+            Some(i) => {
+                let (internal, ahead) = self.breaks[i];
+                let adjusted = ahead + (station - internal);
+                adjusted.is_finite().then_some(adjusted)
+            }
+            None => Some(station),
+        }
+    }
+}
+
+type LocatedSegment = (f64, f64, Segment);
+
+fn position_at(segments: &[LocatedSegment], station: f64) -> Option<(f64, f64)> {
+    let index = segments.partition_point(|(_, end, _)| *end < station);
+    let try_segment = |(start, end, shape): &LocatedSegment| {
+        (station >= *start - STATION_TOLERANCE && station <= *end + STATION_TOLERANCE)
+            .then(|| shape.at((station - *start) / (*end - *start)))
+    };
+    segments.get(index).and_then(try_segment).or_else(|| {
+        index
+            .checked_sub(1)
+            .and_then(|previous| segments.get(previous))
+            .and_then(try_segment)
+    })
 }
 
 fn station_equations(markdown: &mut String, alignment: Node<'_, '_>) {
@@ -248,12 +348,13 @@ pub(super) fn append(
 
     markdown.push_str(concat!(
         "\n## 中心線形と測点\n\n",
-        "平面図の橙色は中心線形です。要素ごとの距離標は、測点のブレーキを適用する前の値です。\n",
+        "平面図の橙色は中心線形です。累加距離標と測点切替後の表示距離標を併記します。\n",
     ));
     let mut valid_elements = 0;
     let mut plotted = 0;
     let mut vertices = 0;
     let mut oversized_arcs = 0;
+    let mut section_budget = sections::Budget::default();
     for (group, alignment) in alignments {
         let start_station = number(alignment.attribute("staStart"));
         let length = distance(alignment);
@@ -278,11 +379,14 @@ pub(super) fn append(
             interval_value("sub"),
         );
 
+        let station_map = StationMap::read(alignment);
+        let mut segments = Vec::new();
         let mut station = start_station;
         let mut lines = GisFeature::default();
         let mut unsupported = BTreeMap::new();
         let mut invalid = 0;
         let mut invalid_arcs = BTreeMap::new();
+        let mut invalid_spirals = BTreeMap::new();
         let mut lengths_from_coordinates = 0;
         let mut wrote_header = false;
         let elements = children(alignment, "CoordGeom").flat_map(|geom| {
@@ -292,31 +396,18 @@ pub(super) fn append(
         for element in elements {
             let kind = element.tag_name().name();
             let declared_length = distance(element);
-            if !matches!(kind, "Line" | "Curve") {
+            if !matches!(kind, "Line" | "Curve" | "Spiral") {
+                *unsupported.entry(kind).or_insert(0) += 1;
+                station = advance(station, declared_length);
+                continue;
+            }
+            if kind == "Spiral" && element.attribute("spiType") != Some("clothoid") {
                 *unsupported.entry(kind).or_insert(0) += 1;
                 station = advance(station, declared_length);
                 continue;
             }
             let points = endpoints(element);
-            let (start, end, arc, length) = if kind == "Curve" {
-                let result = points
-                    .ok_or("始点または終点の座標がありません、または不正です")
-                    .and_then(|(start, end)| {
-                        let arc = Arc::read(element, &start, &end)?;
-                        Ok((start, end, arc))
-                    });
-                match result {
-                    Ok((start, end, arc)) => {
-                        let length = arc.length;
-                        (start, end, Some(arc), length)
-                    }
-                    Err(reason) => {
-                        *invalid_arcs.entry(reason).or_insert(0) += 1;
-                        station = None;
-                        continue;
-                    }
-                }
-            } else {
+            let (start, end, shape, length) = if kind == "Line" {
                 let Some((start, end, planar_length)) = points.and_then(|(start, end)| {
                     let length = start.distance_to(&end)?;
                     Some((start, end, length))
@@ -329,50 +420,94 @@ pub(super) fn append(
                 if declared_length.is_none() {
                     lengths_from_coordinates += 1;
                 }
-                (start, end, None, declared_length.unwrap_or(planar_length))
+                (
+                    start,
+                    end,
+                    Shape::Line,
+                    declared_length.unwrap_or(planar_length),
+                )
+            } else {
+                let result = points
+                    .ok_or("始点または終点の座標がありません、または不正です")
+                    .and_then(|(start, end)| {
+                        let (shape, length) = if kind == "Curve" {
+                            let arc = Arc::read(element, &start, &end)?;
+                            let length = arc.length;
+                            (Shape::Arc(arc), length)
+                        } else {
+                            let spiral = spiral::Spiral::read(element, &start, &end)?;
+                            let length = spiral.length;
+                            (Shape::Spiral(spiral), length)
+                        };
+                        Ok((start, end, shape, length))
+                    });
+                match result {
+                    Ok(segment) => segment,
+                    Err(reason) => {
+                        let errors = if kind == "Curve" {
+                            &mut invalid_arcs
+                        } else {
+                            &mut invalid_spirals
+                        };
+                        *errors.entry(reason).or_insert(0) += 1;
+                        station = None;
+                        continue;
+                    }
+                }
+            };
+            let segment = Segment {
+                start: start.svg_position(),
+                end: end.svg_position(),
+                shape,
             };
             let end_station = advance(station, Some(length));
             if !wrote_header {
                 markdown.push_str(concat!(
-                    "\n| 開始点（X, Y, 標高） | 終了点（X, Y, 標高） | 開始距離標 | 終了距離標 | 線形要素 |\n",
-                    "| --- | --- | ---: | ---: | --- |\n",
+                    "\n| 開始点（X, Y, 標高） | 終了点（X, Y, 標高） | 開始距離標 | 終了距離標 | 線形要素 | 表示開始 | 表示終了 |\n",
+                    "| --- | --- | ---: | ---: | --- | ---: | ---: |\n",
                 ));
                 wrote_header = true;
             }
             let _ = writeln!(
                 markdown,
-                "| {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} |",
                 start.summary(),
                 end.summary(),
                 value(station),
                 value(end_station),
-                arc.as_ref().map_or_else(|| "直線".into(), Arc::summary),
+                segment.summary(),
+                value(station_map.display(station)),
+                value(station_map.display(end_station)),
             );
-            station = end_station;
             valid_elements += 1;
             if render {
-                let steps = arc.as_ref().map_or(1, Arc::steps);
+                let steps = segment.steps();
                 if steps > MAX_ARC_STEPS {
                     oversized_arcs += 1;
                 } else if plotted < MAX_PREVIEW_ELEMENTS
                     && vertices + steps + 1 <= MAX_PREVIEW_VERTICES
                 {
-                    lines.geometries.push(match arc {
-                        Some(arc) => arc.polyline(&start, &end, steps),
-                        None => {
-                            GisGeometry::LineString(vec![start.svg_position(), end.svg_position()])
-                        }
-                    });
+                    lines.geometries.push(GisGeometry::LineString(
+                        (0..=steps)
+                            .map(|i| segment.at(i as f64 / steps as f64))
+                            .collect(),
+                    ));
                     plotted += 1;
                     vertices += steps + 1;
                 }
             }
+            if let (Some(start), Some(end)) = (station, end_station)
+                && end > start
+            {
+                segments.push((start, end, segment));
+            }
+            station = end_station;
         }
         if !lines.geometries.is_empty() {
             dataset.features.push(lines);
         }
         if !wrote_header {
-            markdown.push_str("\n表示できる直線・円曲線がありません。\n");
+            markdown.push_str("\n表示できる直線・円曲線・クロソイドがありません。\n");
         }
         if lengths_from_coordinates != 0 {
             let _ = writeln!(
@@ -389,6 +524,12 @@ pub(super) fn append(
                 let _ = writeln!(markdown, "- {reason}（{count} 件）");
             }
         }
+        if !invalid_spirals.is_empty() {
+            markdown.push_str("\n描画できないクロソイド\n\n");
+            for (reason, count) in invalid_spirals {
+                let _ = writeln!(markdown, "- {reason}（{count} 件）");
+            }
+        }
         if !unsupported.is_empty() {
             let _ = writeln!(markdown, "\n描画対象外の線形要素\n");
             for (kind, count) in unsupported {
@@ -396,8 +537,21 @@ pub(super) fn append(
             }
         }
         station_equations(markdown, alignment);
+        if !station_map.usable {
+            markdown.push_str(
+                "\n切替位置の重複、または不正な測点切替があるため表示距離標を算出できません。\n",
+            );
+        }
+        sections::append(
+            markdown,
+            alignment,
+            &station_map,
+            &segments,
+            &mut section_budget,
+        );
     }
 
+    section_budget.report(markdown);
     if render && plotted < valid_elements {
         let _ = writeln!(
             markdown,
@@ -407,7 +561,7 @@ pub(super) fn append(
     if oversized_arcs > 0 {
         let _ = writeln!(
             markdown,
-            "\n指定の精度で描くと線分数の上限を超える円曲線：{oversized_arcs} 件"
+            "\n指定の精度で描くと線分数の上限を超える曲線：{oversized_arcs} 件"
         );
     }
 }

@@ -2370,6 +2370,13 @@ impl SlideEditor {
                 Some(panel.modal_named("dicom_dialog"))
             } else if let Some(panel) = self.zoom_panel_if_open(cx) {
                 Some(panel.modal_named("zoom_dialog"))
+            } else if let Some(panel) = {
+                #[cfg(target_os = "macos")]
+                { self.card_scan_panel(cx) }
+                #[cfg(not(target_os = "macos"))]
+                { None::<SidebarPanel> }
+            } {
+                Some(panel.modal_named("card_scan_dialog"))
             } else if let Some(panel) = self.password_panel_if_open(cx) {
                 Some(panel.modal_named("password_dialog"))
             } else if let Some(panel) = with_format!(self, ruler_panel(self, cx)) {
