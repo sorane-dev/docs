@@ -11,6 +11,9 @@ use ibis_ooxml::{
 use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
 
+mod editable;
+pub use editable::editable_word_copy;
+
 pub const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_PART_BYTES: usize = 16 * 1024 * 1024;
@@ -304,6 +307,7 @@ mod tests {
 
     fn word_fixture(owner: &[u8]) -> Vec<u8> {
         let mut zip = Writer::new();
+        zip.set_comment(b"fixture archive comment");
         for (name, content) in [
             ("[Content_Types].xml", br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/embeddings/item.bin" ContentType="application/octet-stream"/></Types>"#.as_slice()),
             ("word/document.xml", owner),
@@ -368,6 +372,53 @@ mod tests {
             output.read("word/document.xml").unwrap(),
             expected.as_bytes()
         );
+    }
+
+    #[test]
+    fn editable_copy_removes_a_detected_embedding_before_validating_remaining_parts() {
+        let body = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Keep this</w:t><w:object r:id="rId1"/></w:r></w:p></w:body></w:document>"#;
+        let mut package = Package::open(word_fixture(body)).unwrap();
+        package
+            .set_override(
+                "word/document.xml",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+            )
+            .unwrap();
+        package
+            .set_override(
+                "docProps/core.xml",
+                "application/vnd.openxmlformats-package.core-properties+xml",
+            )
+            .unwrap();
+        package
+            .set_override(
+                "word/_rels/document.xml.rels",
+                "application/vnd.openxmlformats-package.relationships+xml",
+            )
+            .unwrap();
+        package.add_relationship("", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument",
+            "word/document.xml", false).unwrap();
+        let input = package.save(SaveOptions::default()).unwrap();
+        let (copy, changes) = editable_word_copy(&input).unwrap();
+        assert_eq!(
+            changes.removed_embeddings[0].fingerprint,
+            Fingerprint::PortableExecutable
+        );
+        assert_eq!(changes.disabled_external_links, 0);
+        assert!(inspect(&copy).unwrap().is_empty());
+        assert!(
+            Archive::new(Arc::from(copy.as_slice()))
+                .unwrap()
+                .comment()
+                .is_empty()
+        );
+        let (repeated, empty_changes) = editable_word_copy(&copy).unwrap();
+        assert_eq!(copy, repeated);
+        assert!(empty_changes.removed_embeddings.is_empty());
+        let package = Package::open(copy).unwrap();
+        let main = String::from_utf8(package.read("word/document.xml").unwrap()).unwrap();
+        assert!(main.contains("Keep this"));
+        assert!(!main.contains("w:object"));
     }
 
     #[test]

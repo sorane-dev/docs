@@ -4,6 +4,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
+use ibis_formats::embedded_objects::editable_word_copy;
 use ibis_formats::form_assist::sha256_hex;
 use ibis_formats::sanitization_text::{
     MAX_INPUT_BYTES, MAX_TEXT_BYTES, SanitizationLevel, markdown_to_text, ooxml_to_text, plain_text,
@@ -18,12 +19,13 @@ use crate::{Service, ToolError};
 const TEXT_INPUTS: &[&str] = &[
     "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "pdf", "md", "markdown", "txt",
 ];
+const EDITABLE_POLICY_VERSION: &str = "sorane-docs-editable-docx-v1";
 const TEXT_POLICY_VERSION: &str = "sorane-docs-text-v1";
 
 pub(crate) fn tool() -> Tool {
     Tool {
         name: "doc_sanitize_copy",
-        description: "Create a new document copy at the requested sanitization level. Level 4 is available and writes a UTF-8 plain-text file.",
+        description: "Create a new document copy at the requested sanitization level. Level 1 writes an editable DOCX for supported inputs. Level 4 writes UTF-8 plain text.",
         access: Access::File,
         returns_content: false,
         schema: &|| {
@@ -32,14 +34,16 @@ pub(crate) fn tool() -> Tool {
                     ("path", string("Source document under an allowed folder.")),
                     (
                         "output_path",
-                        string("New .txt path for level 4, under an allowed folder."),
+                        string(
+                            "New .docx path for level 1 or .txt path for level 4, under an allowed folder.",
+                        ),
                     ),
                     (
                         "level",
                         json!({
                             "type": "integer",
                             "enum": [1, 2, 3, 4],
-                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Currently available: 4."
+                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Currently available: 1 (DOCX) and 4."
                         }),
                     ),
                 ],
@@ -100,23 +104,27 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
         .and_then(Value::as_u64)
         .ok_or_else(|| ToolError::invalid("Sanitization level must be an integer"))?;
     let level = SanitizationLevel::try_from(number).map_err(ToolError::invalid)?;
-    if level != SanitizationLevel::TextOnly {
-        return Err(ToolError::new(
-            "unsupported_profile",
-            "This copy tool currently implements level 4",
-        ));
-    }
+    let (input_extensions, output_extension): (&[&str], _) = match level {
+        SanitizationLevel::Editable => (&["docx"], "docx"),
+        SanitizationLevel::TextOnly => (TEXT_INPUTS, "txt"),
+        _ => {
+            return Err(ToolError::new(
+                "unsupported_profile",
+                "This copy tool currently implements levels 1 (DOCX) and 4",
+            ));
+        }
+    };
 
     let source = paths::resolve(
         &service.allow_dirs,
         args.str_arg("path")?,
-        TEXT_INPUTS,
+        input_extensions,
         true,
     )?;
     let destination = paths::resolve(
         &service.allow_dirs,
         args.str_arg("output_path")?,
-        &["txt"],
+        &[output_extension],
         false,
     )?;
     if destination.exists() {
@@ -136,39 +144,69 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
     if bytes.len() as u64 > limit {
         return Err(ToolError::new(
             "file_too_large",
-            "Document exceeds the text profile's file size limit",
+            "Document exceeds the copy profile's file size limit",
         ));
     }
-    let extension = source
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let text = match extension.as_str() {
-        "txt" => plain_text(std::str::from_utf8(&bytes).map_err(extract_error)?)
-            .map_err(extract_error)?,
-        "md" | "markdown" => markdown_to_text(std::str::from_utf8(&bytes).map_err(extract_error)?)
-            .map_err(extract_error)?,
-        "pdf" => extract_pdf(&bytes)?,
-        _ => ooxml_to_text(&bytes, &extension).map_err(extract_error)?,
+    let (copy, policy_version, content_type, changes) = if level == SanitizationLevel::Editable {
+        if ibis_ooxml::encryption::is_encrypted(&bytes) {
+            return Err(ToolError::new(
+                "needs_password",
+                "Unlock the Word document locally first",
+            ));
+        }
+        let (copy, changes) = editable_word_copy(&bytes).map_err(extract_error)?;
+        (
+            copy,
+            EDITABLE_POLICY_VERSION,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            Some(changes),
+        )
+    } else {
+        (
+            extract_text(&source, &bytes)?.into_bytes(),
+            TEXT_POLICY_VERSION,
+            "text/plain; charset=utf-8",
+            None,
+        )
     };
 
     let parent = destination
         .parent()
         .ok_or_else(|| ToolError::invalid("Invalid output directory"))?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(extract_error)?;
-    file.write_all(text.as_bytes()).map_err(extract_error)?;
+    file.write_all(&copy).map_err(extract_error)?;
     file.persist_noclobber(&destination)
         .map_err(extract_error)?;
-    Ok(json!({
+    let mut report = json!({
         "output_path": destination.to_string_lossy(),
         "level": level as u8,
-        "policy_version": TEXT_POLICY_VERSION,
-        "content_type": "text/plain; charset=utf-8",
-        "bytes": text.len(),
+        "policy_version": policy_version,
+        "content_type": content_type,
+        "bytes": copy.len(),
         "input_sha256": sha256_hex(&bytes),
-        "output_sha256": sha256_hex(text.as_bytes()),
-    }))
+        "output_sha256": sha256_hex(&copy),
+    });
+    if let Some(changes) = changes {
+        report["changes"] = json!(changes);
+    }
+    Ok(report)
+}
+
+fn extract_text(source: &std::path::Path, bytes: &[u8]) -> Result<String, ToolError> {
+    let extension = source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "txt" => {
+            plain_text(std::str::from_utf8(bytes).map_err(extract_error)?).map_err(extract_error)
+        }
+        "md" | "markdown" => markdown_to_text(std::str::from_utf8(bytes).map_err(extract_error)?)
+            .map_err(extract_error),
+        "pdf" => extract_pdf(bytes),
+        _ => ooxml_to_text(bytes, &extension).map_err(extract_error),
+    }
 }
 
 #[cfg(test)]
@@ -200,6 +238,69 @@ mod tests {
     }
 
     #[test]
+    fn editable_copy_disables_external_links_and_keeps_the_document_editable() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("original.docx");
+        let output = directory.path().join("copy.docx");
+        let original = ibis_formats::markdown::import_markdown_to_docx_bytes(
+            "# 配送票\n\n[表示名](https://example.invalid/source) **太字**\n".as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(&source, &original).unwrap();
+        let mut service = Service::new(
+            &[directory.path().to_path_buf()],
+            false,
+            crate::Limits::default(),
+        );
+        let args = json!({ "path": source, "output_path": output, "level": 1 });
+        let report = service.call("doc_sanitize_copy", &args).unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        assert_eq!(report["changes"]["disabled_external_links"], 1);
+        assert_eq!(report["policy_version"], EDITABLE_POLICY_VERSION);
+        assert_eq!(report["input_sha256"], sha256_hex(&original));
+        assert_eq!(report["output_sha256"], sha256_hex(&bytes));
+        let document = ibis_formats::open(bytes).unwrap();
+        let markdown =
+            ibis_formats::markdown::export_presentation_to_markdown(&document.presentation)
+                .unwrap();
+        assert!(
+            markdown.contains("配送票")
+                && markdown.contains("表示名")
+                && markdown.contains("**太字**"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("example.invalid"));
+        assert!(service.call("doc_sanitize_copy", &args).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn editable_copy_refuses_an_external_template_without_creating_output() {
+        use ibis_ooxml::package::{Package, SaveOptions};
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("original.docx");
+        let output = directory.path().join("copy.docx");
+        let bytes = ibis_formats::markdown::import_markdown_to_docx_bytes(b"# Archive").unwrap();
+        let mut package = Package::open(bytes).unwrap();
+        package.add_relationship("word/document.xml",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate",
+            "https://example.invalid/template", true).unwrap();
+        std::fs::write(&source, package.save(SaveOptions::default()).unwrap()).unwrap();
+        let mut service = Service::new(
+            &[directory.path().to_path_buf()],
+            false,
+            crate::Limits::default(),
+        );
+        let args = json!({ "path": source, "output_path": output, "level": 1 });
+        let error = service.call("doc_sanitize_copy", &args).unwrap_err();
+        assert!(
+            error.message.contains("Unsupported external relationship"),
+            "{error}"
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
     fn unavailable_level_produces_no_file() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("original.txt");
@@ -210,7 +311,7 @@ mod tests {
             false,
             crate::Limits::default(),
         );
-        for level in [1, 2, 3] {
+        for level in [2, 3] {
             let args = json!({ "path": source, "output_path": output, "level": level });
             assert!(service.call("doc_sanitize_copy", &args).is_err());
             assert!(!output.exists());
