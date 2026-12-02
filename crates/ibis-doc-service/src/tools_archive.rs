@@ -6,7 +6,7 @@
 //! `.mbox`, and `.dat` (TNEF / winmail.dat) without manual unpacking.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ibis_formats::archive::{self, ArchiveEntry};
 use ibis_formats::email;
@@ -108,25 +108,22 @@ fn extract_entry(service: &mut Service, args: &Value) -> Result<Value, ToolError
         return Err(ToolError::invalid("no matching archive/attachment entries found"));
     }
 
+    let out_dir = paths::resolve_output_dir(&service.allow_dirs, out_dir_raw)?;
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_dir.display())))?;
+
     let mut written = Vec::with_capacity(selected.len());
     for entry in selected {
         let Some(safe_rel) = archive::sanitize_rel_path(&entry.path) else {
             continue;
         };
-        let dest = PathBuf::from(out_dir_raw).join(&safe_rel);
-        let dest_ext = dest
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("bin");
-        let resolved = paths::resolve(
-            &service.allow_dirs,
-            &dest.display().to_string(),
-            &[dest_ext],
-            false,
-        )?;
-        if let Some(parent) = resolved.parent() {
-            let _ = fs::create_dir_all(parent);
+        // Folders inside the archive (`docs/a.txt`) are made under the output folder first: `paths::resolve` needs the folder of the file to be
+        // there. Any extension (or none, `README`) is written, as the entry is.
+        let dest = out_dir.join(&safe_rel);
+        if let Some(parent) = dest.parent() {
+            create_dirs_within(&service.allow_dirs, &out_dir, parent)?;
         }
+        let resolved = paths::resolve(&service.allow_dirs, &dest.display().to_string(), &[], false)?;
         fs::write(&resolved, &entry.bytes)
             .map_err(|e| ToolError::new("internal", format!("{}: {e}", resolved.display())))?;
         written.push(json!({
@@ -137,6 +134,28 @@ fn extract_entry(service: &mut Service, args: &Value) -> Result<Value, ToolError
     }
 
     Ok(json!({ "extracted": written }))
+}
+
+/// Make the folders from `base` (a real path in an allowed folder) down to `dir`, one at a time, refusing a folder whose real path (through a
+/// link already there) is not under an allowed folder, so that no folder is made outside them.
+fn create_dirs_within(allow: &[PathBuf], base: &Path, dir: &Path) -> Result<(), ToolError> {
+    let rel = dir.strip_prefix(base).map_err(|_| ToolError::new("not_allowed_path", format!("{} is outside the output folder", dir.display())))?;
+    let mut at = base.to_path_buf();
+    for part in rel.components() {
+        at.push(part);
+        if !at.exists() {
+            if at.symlink_metadata().is_ok() {
+                return Err(ToolError::new("not_allowed_path", format!("{} is a link to a folder that does not exist", at.display())));
+            }
+            fs::create_dir(&at).map_err(|e| ToolError::new("internal", format!("{}: {e}", at.display())))?;
+        }
+        let real = at.canonicalize().map_err(|e| ToolError::new("not_allowed_path", format!("{}: {e}", at.display())))?;
+        if !real.is_dir() || !allow.iter().any(|a| real.starts_with(a)) {
+            return Err(ToolError::new("not_allowed_path", format!("{} is not a folder under an allowed folder", at.display())));
+        }
+        at = real;
+    }
+    Ok(())
 }
 
 pub(crate) fn tools() -> Vec<Tool> {
@@ -201,5 +220,96 @@ mod tests {
         .unwrap();
         assert_eq!(ext["extracted"][0]["entry"], "roster.csv");
         assert!(out_dir.join("roster.csv").exists());
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    /// A ZIP of `files` (stored, no compression).
+    fn stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in files {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let header = |sig: u32, central: bool| {
+                let mut h = Vec::new();
+                h.extend_from_slice(&sig.to_le_bytes());
+                if central {
+                    h.extend_from_slice(&20u16.to_le_bytes());
+                }
+                h.extend_from_slice(&20u16.to_le_bytes()); // version needed
+                h.extend_from_slice(&0u16.to_le_bytes()); // flags
+                h.extend_from_slice(&0u16.to_le_bytes()); // stored
+                h.extend_from_slice(&0u32.to_le_bytes()); // time, date
+                h.extend_from_slice(&crc.to_le_bytes());
+                h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                h.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                h.extend_from_slice(&0u16.to_le_bytes()); // extra
+                if central {
+                    h.extend_from_slice(&[0u8; 6]); // comment, disk, internal attrs
+                    h.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+                    h.extend_from_slice(&offset.to_le_bytes());
+                }
+                h.extend_from_slice(name.as_bytes());
+                h
+            };
+            out.extend_from_slice(&header(0x0403_4b50, false));
+            out.extend_from_slice(data);
+            central.extend_from_slice(&header(0x0201_4b50, true));
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&[0u8; 4]);
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(files.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn tools_archive_extracts_entries_in_folders_and_without_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("bundle.zip");
+        fs::write(&zip, stored_zip(&[("docs/sub/a.txt", b"alpha"), ("README", b"readme"), ("../escape.txt", b"x")])).unwrap();
+        let out_dir = dir.path().join("out");
+
+        let mut svc = Service::new(&[dir.path().canonicalize().unwrap()], false, Limits::default());
+        let ext = extract_entry(&mut svc, &json!({"path": zip.to_str().unwrap(), "output_dir": out_dir.to_str().unwrap()})).unwrap();
+        assert_eq!(ext["extracted"].as_array().unwrap().len(), 3, "{ext}");
+        assert_eq!(fs::read(out_dir.join("docs/sub/a.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(out_dir.join("README")).unwrap(), b"readme");
+        // `..` is dropped: the entry lands inside the output folder.
+        assert_eq!(fs::read(out_dir.join("escape.txt")).unwrap(), b"x");
+        assert!(!dir.path().join("escape.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tools_archive_does_not_make_folders_through_a_link_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("bundle.zip");
+        fs::write(&zip, stored_zip(&[("docs/new/a.txt", b"alpha")])).unwrap();
+        let out_dir = dir.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        std::os::unix::fs::symlink(outside.path(), out_dir.join("docs")).unwrap();
+
+        let mut svc = Service::new(&[dir.path().canonicalize().unwrap()], false, Limits::default());
+        let err = extract_entry(&mut svc, &json!({"path": zip.to_str().unwrap(), "output_dir": out_dir.to_str().unwrap()})).unwrap_err();
+        assert!(format!("{err:?}").contains("not_allowed_path"), "{err:?}");
+        assert!(!outside.path().join("new").exists());
     }
 }
