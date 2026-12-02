@@ -168,6 +168,7 @@ export async function resolveAliasWithVaultCache(
     fetchImpl?: FetchLike;
     tenantReadToken?: string;
     forceRefresh?: boolean;
+    allowDidChange?: boolean;
     nowMs?: () => number;
     source?: 'relay' | 'reconcile' | 'manual';
   } = {},
@@ -176,11 +177,9 @@ export async function resolveAliasWithVaultCache(
   if (!aliasKey) return null;
 
   const vault = options.vault;
-  if (vault && !options.forceRefresh) {
-    const cached = vault.get(aliasKey);
-    if (cached) {
-      return { ...cached, fromCache: true };
-    }
+  const existingPinned = vault?.get(aliasKey) ?? null;
+  if (existingPinned && !options.forceRefresh) {
+    return { ...existingPinned, fromCache: true };
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -189,6 +188,8 @@ export async function resolveAliasWithVaultCache(
     : ['/api/delivery/v1'];
   const nowMs = options.nowMs ? options.nowMs() : Date.now();
   const nowSec = Math.floor(nowMs / 1000);
+
+  let securityError: Error | null = null;
 
   for (const baseRaw of relayUrls) {
     const base = baseRaw.replace(/\/+$/g, '');
@@ -213,6 +214,24 @@ export async function resolveAliasWithVaultCache(
           await verifySignedManifest(data.manifest, nowSec);
           if (data.manifest.subject_did !== data.did) {
             throw new Error('Alias DID does not match manifest subject_did');
+          }
+          if (existingPinned) {
+            if (existingPinned.did !== data.did && !options.allowDidChange) {
+              throw new Error(`TOFU DID mismatch for ${aliasKey}: pinned ${existingPinned.did}, got ${data.did}`);
+            }
+            if (existingPinned.did === data.did) {
+              if (data.manifest.seq < existingPinned.manifest.seq) {
+                throw new Error(
+                  `Manifest seq rollback for ${aliasKey}: pinned ${existingPinned.manifest.seq}, got ${data.manifest.seq}`,
+                );
+              }
+              if (
+                data.manifest.seq === existingPinned.manifest.seq
+                && data.manifest.proof !== existingPinned.manifest.proof
+              ) {
+                throw new Error(`Manifest equivocation at seq ${data.manifest.seq} for ${aliasKey}`);
+              }
+            }
           }
           const entry: AliasVaultEntry = {
             aliasKey: data.alias_key ?? aliasKey,
@@ -256,9 +275,19 @@ export async function resolveAliasWithVaultCache(
           }
         }
       }
-    } catch {
+    } catch (err) {
+      if (
+        err instanceof Error
+        && (err.message.startsWith('TOFU ') || err.message.startsWith('Manifest '))
+      ) {
+        securityError = err;
+      }
       // Try next relay mirror
     }
+  }
+
+  if (securityError) {
+    throw securityError;
   }
 
   return null;

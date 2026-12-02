@@ -270,6 +270,17 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
    - Blob は `blob_id = SHA-256(encrypted_bytes)` の Content-Addressed 形式であり、`fanout` で複数リレーへ複製可能。受信側は生存中の任意のリレーからダウンロードし、`plain_sha256` と `blob_key` / `blob_iv` で完全性検証・復号を行う。
    - `PUT /blobs/:id` 時に `x-delivery-recipients` ヘッダで受信者バケットを認可しておくことで、受信側が `POST /inbox/ack` 時に生存リレー上の紐づく Blob も安全に削除できる。
 
+### 7.3 TOFU 保護と今後の拡張課題（BCP・セキュリティ強化）
+1. **クライアント側 TOFU ロールバック／DID 変更防御（実装済み）**:
+   - [`resolveAliasWithVaultCache`](../../www/spot/alias-vault.ts) は `forceRefresh: true` の再解決時でも、ピン留め済み `did` からの無断変更（`allowDidChange` 明示時以外）および `manifest.seq` の巻き戻し・同一 `seq` での別署名（Equivocation）を拒否する。
+   - サーバー側でも `/accounts/bind`・`/accounts/bind-oidc`・`/aliases/bind` の全経路で既存 Manifest に対する `seq` 巻き戻し・equivocation を `409 stale_manifest_seq` で拒否する。
+2. **端末喪失時のルート鍵リカバリ（次期拡張）**:
+   - ブラウザ内ルート鍵の破損・端末水没に備え、パスキー PRF による暗号化鍵バックアップ、紙 QR オフラインバックアップ、または組織エスクロー（`k-of-n` 分散）の標準化を進める。
+3. **匿名 `POST /submit` のスパム・枯渇防御（次期拡張）**:
+   - バケット単位の未読件数・容量上限、レート制限、および平時向けの送信者署名チャレンジ／PoW オプションを導入し、公開受信箱への DoS 耐性を強化する。
+4. **スレッド復旧再同期（Anti-Entropy）と送達証跡（次期拡張）**:
+   - 障害復旧後にクライアントが欠落メッセージを他リレーへ差分書き戻しする再同期機構、および `inbox/ack` 後の受領証明（Receipt）・透明性ログ／TSA 連携を整備する。
+
 ---
 
 ## 8. 段階的実装ロードマップ
@@ -313,17 +324,18 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
    - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
    - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。容量は保存前にマーカー/サイドカーを置いてから数えるので、同じ鍵の同時アップロードが合わせて上限を超えることはない（上限付近では両方拒否されうる）。R2 のバケット全体上限は持たない（毎回全マーカーの列挙が要るため。ライフサイクルルールと課金アラートで抑える）。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
 4. **自動検証スイート**:
-   - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストア・スキーマ整合性テスト）
+   - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストア・OpenAPI 契約テスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）
 
 ### 9.3 機械可読仕様と Lean 4 による形式検証
 - **機械可読仕様**:
   - データモデル（JSON Schema Draft 2020-12）: [`docs/schemas/delivery-protocol-v2.schema.json`](../schemas/delivery-protocol-v2.schema.json)
   - Relay HTTP API（OpenAPI 3.1.0）: [`docs/schemas/delivery-relay-v1.openapi.json`](../schemas/delivery-relay-v1.openapi.json)
-  - 実装定数・生成成果物との整合性は [`test/web/delivery-schema.test.mjs`](../../test/web/delivery-schema.test.mjs) で自動検証する。
-- **Lean 4 形式検証スイート（[`docs/formal/delivery/`](../formal/delivery/README.md)）**:
+  - 実装定数・全エンドポイント入出力との契約整合性は [`test/web/delivery-schema.test.mjs`](../../test/web/delivery-schema.test.mjs) で自動検証する。
+- **Lean 4 形式検証スイート（[`docs/formal/delivery/`](../formal/delivery/README.md) / [CI ワークフロー](../../.github/workflows/delivery-formal.yml)）**:
   - `DeliverySpec.Crypto`: `X-Wing` 優先時の古典鍵非混在（HNDL 保持）、Algorithm Confusion 拒否、External AAD による宛先バインディングを証明。
   - `DeliverySpec.Directory`: 予約接頭辞への `self_asserted` 拒否、`person:blind:*` 未認証解決の存在オラクル非干渉（Non-Interference）、他 DID からの奪取・解除拒否、`Manifest.seq` 狭義単調増加を証明。
-  - `DeliverySpec.Bcp`: 部分障害下での配信可能性・回収完全性、マルチリレースレッド統合（`updated_at` 最新優先）の結合律・冪等性、参加者上限（`<= 16`）、Blob 排他的所有権・容量上限定理を証明（`lake build` で `sorry` なし検証済み）。
+  - `DeliverySpec.Bcp`: 部分障害下での配信可能性・回収完全性、マルチリレースレッド統合（`updated_at` 最新優先）の結合律・冪等性、参加者上限（`<= 16`）、Blob 排他的所有権・容量上限定理を証明。
+  - `DeliverySpec.Trace`: TOFU Vault の無断 DID 変更・`seq` ロールバック・equivocation 拒否、および `seal -> fanout -> partial_outage -> collect -> open -> ack` の End-to-End 配送トレースにおける生残性・機密性・ACK 削除を証明（`lake build` で `sorry` なし検証済み）。
 
 

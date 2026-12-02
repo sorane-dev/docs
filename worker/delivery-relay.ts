@@ -696,6 +696,14 @@ export async function dispatchDeliveryRelay(
       );
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AccountBindingRecord = {
       subject: profile.subject,
@@ -788,6 +796,14 @@ export async function dispatchDeliveryRelay(
       );
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AccountBindingRecord = {
       subject: identity.subject,
@@ -1087,6 +1103,14 @@ export async function dispatchDeliveryRelay(
       }
     }
 
+    const existingManifest = await store.getManifest(keyHash);
+    if (
+      existingManifest
+      && (manifest.seq < existingManifest.seq
+        || (manifest.seq === existingManifest.seq && manifest.proof !== existingManifest.proof))
+    ) {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
     await store.putManifest(keyHash, manifest);
     const record: AliasBindingRecord = {
       alias_key: aliasKey,
