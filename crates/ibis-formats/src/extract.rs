@@ -27,6 +27,11 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         return Err(Error::new(crate::JTD_MESSAGE));
     }
 
+    if matches!(ext.as_deref(), Some("h5" | "hdf5" | "he5")) || crate::hdf5::is_hdf5(data) {
+        let markdown = crate::hdf5::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "hdf5", markdown, page_count: None });
+    }
+
     if matches!(ext.as_deref(), Some("epub")) || crate::epub::is_epub(data) {
         let markdown = crate::epub::to_markdown(data)?;
         return Ok(ExtractedMarkdown {

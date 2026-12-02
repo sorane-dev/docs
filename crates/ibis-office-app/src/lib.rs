@@ -1025,6 +1025,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if matches!(format, "md" | "markdown")
             && (is_oasys
                 || is_wpd
+                || ibis_formats::hdf5::is_hdf5(&raw_data)
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
@@ -1061,6 +1062,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             } else if is_wpd {
                 ibis_formats::wpd::open(&raw_data)
                     .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
+            } else if ibis_formats::hdf5::is_hdf5(&raw_data) {
+                ibis_formats::hdf5::to_markdown(&raw_data)
             } else if ibis_formats::dicom::is_dicom(&raw_data) {
                 ibis_formats::dicom::input_to_markdown(&raw_data)
                     .map(|opt| opt.unwrap_or_default())
