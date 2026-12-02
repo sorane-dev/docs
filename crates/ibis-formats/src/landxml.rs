@@ -378,6 +378,25 @@ mod tests {
     }
 
     #[test]
+    fn landxml_preserves_straight_geometry_when_stationing_is_unknown() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="south #" staStart="20" length="12">
+            <CoordGeom>
+              <Line length="0"><Start>10 20</Start><End>10 24</End></Line>
+              <Spiral><Start>10 24</Start><End>14 25</End></Spiral>
+              <Line length="5"><Start>14 25</Start><End>19 25</End></Line>
+            </CoordGeom>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        let (summary, svg) = preview(xml).unwrap();
+        assert!(summary.contains("### 中心線形 south &#35;"));
+        assert!(summary.contains("| — (10, 20, —) | — (10, 24, —) | 20 | 24 |"));
+        assert!(summary.contains("| — (14, 25, —) | — (19, 25, —) | — | — |"));
+        assert!(summary.contains("端点間の平面距離で距離標を計算"));
+        assert_eq!(svg.unwrap().matches("<polyline ").count(), 2);
+    }
+
+    #[test]
     fn landxml_rejects_ambiguous_point_ids() {
         let xml = std::str::from_utf8(TIN)
             .unwrap()

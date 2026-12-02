@@ -140,7 +140,7 @@ pub(super) fn append(
         let _ = writeln!(
             markdown,
             "\n### 中心線形 {}\n\n- 線形セット：{}\n- 開始距離標：{}\n- 総延長：{}\n- 終了距離標（ブレーキ適用前）：{}\n- 主測点間隔：{}\n- 副測点間隔（記載値）：{}",
-            label(alignment.attribute("name")),
+            label(alignment.attribute("name")).replace('#', "&#35;"),
             label(group.attribute("name")),
             value(start_station),
             value(length),
@@ -153,6 +153,7 @@ pub(super) fn append(
         let mut lines = GisFeature::default();
         let mut unsupported = BTreeMap::new();
         let mut invalid = 0;
+        let mut lengths_from_coordinates = 0;
         let mut wrote_header = false;
         let elements = children(alignment, "CoordGeom").flat_map(|geom| {
             geom.children()
@@ -171,7 +172,11 @@ pub(super) fn append(
                 station = advance(station, declared_length);
                 continue;
             };
-            let end_station = advance(station, declared_length.or(Some(planar_length)));
+            let declared_length = declared_length.filter(|length| *length > 0.0);
+            if declared_length.is_none() {
+                lengths_from_coordinates += 1;
+            }
+            let end_station = advance(station, Some(declared_length.unwrap_or(planar_length)));
             if !wrote_header {
                 markdown.push_str(concat!(
                     "\n| 開始点（X, Y, 標高） | 終了点（X, Y, 標高） | 開始距離標 | 終了距離標 |\n",
@@ -202,11 +207,17 @@ pub(super) fn append(
         if !wrote_header {
             markdown.push_str("\n表示できる直線がありません。\n");
         }
+        if lengths_from_coordinates != 0 {
+            let _ = writeln!(
+                markdown,
+                "\n有効な長さの指定がない直線 {lengths_from_coordinates} 件は、端点間の平面距離で距離標を計算しています。"
+            );
+        }
         if invalid != 0 {
             let _ = writeln!(markdown, "\n始点・終点を読み取れない直線：{invalid} 件");
         }
         if !unsupported.is_empty() {
-            let _ = writeln!(markdown, "\n描画対象外の線形要素");
+            let _ = writeln!(markdown, "\n描画対象外の線形要素\n");
             for (kind, count) in unsupported {
                 let _ = writeln!(markdown, "- {}（{count} 件）", label(Some(kind)));
             }
