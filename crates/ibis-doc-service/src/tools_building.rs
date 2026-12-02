@@ -4,8 +4,8 @@
 use std::fs;
 
 use ibis_formats::building_confirmation::{
-    BuildingConfirmationData, XlsxCellMapping, diff_buildings, extract_ifc_building_metadata,
-    prefill_xlsx_bytes,
+    BuildingConfirmationData, IcbaXsdVersion, XlsxCellMapping, diff_buildings,
+    extract_ifc_building_metadata, prefill_xlsx_bytes,
 };
 use serde_json::{Value, json};
 
@@ -40,10 +40,17 @@ fn validate_building(_service: &mut Service, args: &Value) -> Result<Value, Tool
 
 fn convert_icba_xml(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let mode = args.str_arg("mode")?;
+    let xsd_version = match args.opt_str("xsd_version")? {
+        Some(raw) => Some(
+            IcbaXsdVersion::parse(&raw)
+                .map_err(|e| ToolError::invalid(e.to_string()))?,
+        ),
+        None => None,
+    };
     match mode {
         "from_xml" => {
             let xml = args.str_arg("xml")?;
-            let data = BuildingConfirmationData::from_icba_xml(xml)
+            let data = BuildingConfirmationData::from_icba_xml_with_version(xml, xsd_version)
                 .map_err(|e| ToolError::invalid(e.to_string()))?;
             serde_json::to_value(data).map_err(|e| ToolError::new("internal", e.to_string()))
         }
@@ -53,17 +60,19 @@ fn convert_icba_xml(_service: &mut Service, args: &Value) -> Result<Value, ToolE
                 .ok_or_else(|| ToolError::invalid("building is required"))?;
             let data = parse_building(data_val)?;
             let xml = data
-                .to_icba_xml()
+                .to_icba_xml_with_version(xsd_version.unwrap_or(IcbaXsdVersion::SyntheticV1))
                 .map_err(|e| ToolError::invalid(e.to_string()))?;
             Ok(json!({ "xml": xml }))
         }
         "diff_xml" => {
             let before_xml = args.str_arg("before_xml")?;
             let after_xml = args.str_arg("after_xml")?;
-            let before = BuildingConfirmationData::from_icba_xml(before_xml)
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
-            let after = BuildingConfirmationData::from_icba_xml(after_xml)
-                .map_err(|e| ToolError::invalid(e.to_string()))?;
+            let before =
+                BuildingConfirmationData::from_icba_xml_with_version(before_xml, xsd_version)
+                    .map_err(|e| ToolError::invalid(e.to_string()))?;
+            let after =
+                BuildingConfirmationData::from_icba_xml_with_version(after_xml, xsd_version)
+                    .map_err(|e| ToolError::invalid(e.to_string()))?;
             let diff = diff_buildings(&before, &after)
                 .map_err(|e| ToolError::invalid(e.to_string()))?;
             serde_json::to_value(diff).map_err(|e| ToolError::new("internal", e.to_string()))
@@ -143,6 +152,7 @@ pub(crate) fn tools() -> [Tool; 4] {
                         ("building", json!({ "type": "object", "description": "Common building JSON (for to_xml)." })),
                         ("before_xml", string("Previous ICBA XML string (for diff_xml).")),
                         ("after_xml", string("Updated ICBA XML string (for diff_xml).")),
+                        ("xsd_version", string("Optional ICBA XSD version ('synthetic-v1' or 'icba-2025-v1').")),
                     ],
                     &["mode"],
                 )
