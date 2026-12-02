@@ -40,25 +40,6 @@ const shell = [
   './manifest.webmanifest',
   './favicon.svg',
   './favicon.ico',
-  './boot.js',
-  './brand.js',
-  './main.js',
-  './abr-registration.js',
-  './corporate-registration.js',
-  './invoice-registration.js',
-  './build-info.js',
-  './wasm-loader.js',
-  './chunked-fetch.js',
-  './host-loader.js',
-  './ibisoffice-host.js',
-  './subset-fetch.js',
-  './heic-worker.js',
-  './sorane-start.js',
-  './sorane-github-vault.js',
-  './pwa-register.js',
-  './local-file.js',
-  './recent-files.js',
-  './pwa-sw-logic.js',
   './license.md',
   './pwa/icon-192.png',
   './pwa/icon-512.png',
@@ -71,6 +52,14 @@ const shell = [
 ];
 
 const urls = new Set(shell);
+// Cache the emitted application modules as a set so adding an import cannot
+// leave its dependency unavailable when the service worker serves the shell.
+for (const entry of readdirSync(www, { withFileTypes: true })) {
+  if (entry.isFile() && entry.name.endsWith('.js') && !['sw.js', 'sw.template.js'].includes(entry.name)) {
+    urls.add('./' + entry.name);
+  }
+}
+
 let bytes = 0;
 
 const manifestPath = join(www, 'pkg/ibis_office_app_bg.manifest.json');

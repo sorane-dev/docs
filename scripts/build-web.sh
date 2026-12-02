@@ -139,6 +139,7 @@ elif [[ "${IBIS_WEB_FONT_SUBSETS:-}" != "0" ]]; then
 fi
 
 # Versioned service worker: hashed wasm/fonts plus the app shell, one cache per build.
+node scripts/build-mesh-preview.mjs
 node scripts/build-pwa-sw.mjs
 
 python3 scripts/check-web-assets.py www

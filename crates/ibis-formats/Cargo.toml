@@ -32,6 +32,7 @@ unicode-segmentation = "1.13.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 ovba = "0.7"
 ibis-pdf.workspace = true
+laz = { version = "0.14.0", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
