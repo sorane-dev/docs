@@ -692,4 +692,23 @@ mod tests {
             Some("active_content")
         );
     }
+
+    #[test]
+    fn xlsx_reads_recipient_from_cells_and_ignores_unreferenced_shared_strings() {
+        let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>"#;
+        let workbook =
+            br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>"#;
+        let strings = "<sst><si><t>宛先法人番号</t></si><si><t>宛先：未使用</t></si></sst>";
+        let sheet = br#"<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="B1"><v>8000012010038</v></c></row></sheetData></worksheet>"#;
+        let bytes = zip(&[
+            ("[Content_Types].xml", types),
+            ("xl/workbook.xml", workbook),
+            ("xl/sharedStrings.xml", strings.as_bytes()),
+            ("xl/worksheets/sheet1.xml", sheet),
+        ]);
+        let checked = inspect(&bytes, "letter.xlsx", "");
+        assert_eq!(checked.rejection, None);
+        assert_eq!(checked.recipients.corporate_number, ["8000012010038"]);
+        assert!(checked.recipients.name.is_empty());
+    }
 }

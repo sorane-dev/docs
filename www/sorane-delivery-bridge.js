@@ -80,9 +80,9 @@ export function createDeliveryBridge(options = {}) {
     async inspectRecipient({ bytes, filename, mimeType = '' }, extraRelays = []) {
       const checked = await checkDocument(new Uint8Array(bytes), filename, mimeType);
       const { queries, names } = documentRecipientQueries(checked.recipients);
-      if (!queries.length && names[0]) {
+      if (names[0]) {
         const alias = pinnedRecipientAlias(names[0], aliasVault.list());
-        if (alias) queries.push(alias);
+        if (alias && !queries.includes(alias)) queries.push(alias);
       }
       const matches = await Promise.all(queries.map((query) => this.resolveRecipient(query, extraRelays)));
       const resolved = matches[0] ?? null;
@@ -93,7 +93,11 @@ export function createDeliveryBridge(options = {}) {
     },
 
     async checkRecipientHints(recipients, did) {
-      const { queries } = documentRecipientQueries(recipients);
+      const { queries, names } = documentRecipientQueries(recipients);
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
       for (const query of queries) {
         if (query === did) continue;
         const resolved = await this.resolveRecipient(query);

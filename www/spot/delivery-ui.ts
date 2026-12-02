@@ -581,9 +581,9 @@ export function initDeliveryPanel(): void {
       }
       for (const check of checks) checkedDocumentMime(check);
       const { queries, names } = documentRecipientQueries(...checks.map((check) => check.recipients));
-      if (!queries.length && names[0]) {
+      if (names[0]) {
         const alias = pinnedRecipientAlias(names[0], aliasVault.list());
-        if (alias) queries.push(alias);
+        if (alias && !queries.includes(alias)) queries.push(alias);
       }
       if (!queries.length) {
         sendStatus.textContent = names.length ? `文書の宛先名: ${names[0]}。照合用の法人番号、エイリアス、DID を指定してください。` : '文書に宛先候補が見つかりません。';
@@ -669,7 +669,11 @@ export function initDeliveryPanel(): void {
       const attachmentCheck = attachedFile && plainBytes
         ? await inspectDeliveryDocument(plainBytes, attachedFile.name, attachedFile.type) : undefined;
       const mimeType = attachmentCheck ? checkedDocumentMime(attachmentCheck) : undefined;
-      const { queries } = documentRecipientQueries(documentCheck.recipients, ...(attachmentCheck ? [attachmentCheck.recipients] : []));
+      const { queries, names } = documentRecipientQueries(documentCheck.recipients, ...(attachmentCheck ? [attachmentCheck.recipients] : []));
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
       for (const query of queries) {
         if (query === targetManifest.subject_did) continue;
         const resolved = await resolveDeliveryRecipient(query);

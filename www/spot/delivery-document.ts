@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { loadWasm } from '../wasm-loader.js';
 import { corporateAliasKey, normalizeJapaneseOrgName } from './alias-normalization.js';
 import { extractRecipientDidFromDocument } from './delivery-envelope.js';
 
@@ -26,6 +25,7 @@ export function setDeliveryDocumentInspector(inspect: Inspect): void {
 }
 
 async function loadInspector(): Promise<Inspect> {
+  const { loadWasm } = await import('../wasm-loader.js');
   const glueUrl = new URL('../pkg/ibis_office_app.js', import.meta.url);
   const manifestUrl = new URL('ibis_office_app_bg.manifest.json', glueUrl);
   const wasm = await import(glueUrl.href) as {
