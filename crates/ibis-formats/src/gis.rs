@@ -729,6 +729,16 @@ fn escape_svg_text(s: &str) -> String {
 }
 
 pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
+    dataset_to_svg_with_line_stroke(ds, None)
+}
+
+pub(crate) fn dataset_to_svg_with_line_stroke(
+    ds: &GisDataset,
+    line_stroke: Option<&str>,
+) -> Result<String, Error> {
+    let line_style = line_stroke.map_or_else(String::new, |color| {
+        format!(" stroke=\"{}\"", escape_svg_text(color))
+    });
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut expand = |x: f64, y: f64| {
@@ -802,7 +812,7 @@ pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
                         .map(|(x, y)| format!("{x:.6},{:.6}", -y))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    svg.push_str(&format!("  <polyline points=\"{s}\" fill=\"none\"/>\n"));
+                    svg.push_str(&format!("  <polyline points=\"{s}\" fill=\"none\"{line_style}/>\n"));
                 }
                 GisGeometry::Polygon(rings) => {
                     if anchor.is_none() {

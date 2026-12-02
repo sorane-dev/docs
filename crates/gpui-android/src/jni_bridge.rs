@@ -100,6 +100,11 @@ pub fn init(app: &AndroidApp) {
                     fn_ptr: native_on_open_path as *mut std::ffi::c_void,
                 },
                 NativeMethod {
+                    name: "nativeOnOpenUrl".into(),
+                    sig: "(Ljava/lang/String;)V".into(),
+                    fn_ptr: native_on_open_url as *mut std::ffi::c_void,
+                },
+                NativeMethod {
                     name: "nativeOnImeCommit".into(),
                     sig: "(Ljava/lang/String;)V".into(),
                     fn_ptr: native_on_ime_commit as *mut std::ffi::c_void,
@@ -190,6 +195,23 @@ pub fn hide_keyboard() {
         env.call_method(activity, "hideKeyboard", "()V", &[])?;
         Ok(())
     });
+}
+
+pub fn load_google_session() -> Option<String> {
+    with_env(|env, activity| {
+        let value = env.call_method(activity, "loadGoogleSession", "()Ljava/lang/String;", &[])?.l()?;
+        Ok(jstring_to_option(env, JString::from(value)))
+    }).flatten()
+}
+
+pub fn store_google_session(value: Option<&str>) -> bool {
+    with_env(|env, activity| {
+        let value = match value {
+            Some(value) => JObject::from(env.new_string(value)?),
+            None => JObject::null(),
+        };
+        env.call_method(activity, "storeGoogleSession", "(Ljava/lang/String;)Z", &[JValue::Object(&value)])?.z()
+    }).unwrap_or(false)
 }
 
 pub fn open_url(url: &str) {
@@ -428,6 +450,19 @@ extern "system" fn native_on_open_path(
             state.open_paths.lock().push_back(format!("file://{escaped}"));
             state.waker.wake();
         }
+    }
+}
+
+extern "system" fn native_on_open_url(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    url: JString<'_>,
+) {
+    if let Some(url) = jstring_to_option(&mut env, url)
+        && let Some(state) = BRIDGE.get()
+    {
+        state.open_paths.lock().push_back(url);
+        state.waker.wake();
     }
 }
 

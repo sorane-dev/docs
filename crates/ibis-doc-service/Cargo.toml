@@ -31,3 +31,4 @@ datacraft-jet = "0.2"
 
 [dev-dependencies]
 ibis-test-support.workspace = true
+ibis-ooxml.workspace = true

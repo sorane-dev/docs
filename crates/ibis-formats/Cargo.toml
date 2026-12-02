@@ -30,6 +30,7 @@ lewton = "0.10"
 serde-saphyr = { version = "1.3", default-features = false, features = ["deserialize"] }
 unicode-segmentation = "1.13.3"
 pulldown-cmark = { version = "0.13", default-features = false }
+ovba = "0.7"
 ibis-pdf.workspace = true
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

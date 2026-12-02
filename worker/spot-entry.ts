@@ -18,6 +18,12 @@ import {
   type DeliveryRelayStore,
   type DeliveryStoredEnvelope,
 } from './delivery-relay';
+import type {
+  DeliveryThreadMessage,
+  DeliveryThreadRecord,
+  DeliveryThreadStatus,
+  DeliveryThreadStore,
+} from './delivery-threads';
 import type { EndpointManifest } from '../www/spot/delivery-verify';
 
 interface SpotEntryEnv extends SpotRelayEnv {
@@ -70,6 +76,34 @@ export class SpotTenantRelay extends DurableObject {
         received_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_delivery_envelopes_received_at ON delivery_envelopes(received_at);
+      CREATE TABLE IF NOT EXISTS delivery_threads (
+        thread_id TEXT PRIMARY KEY,
+        procedure TEXT NOT NULL,
+        participants_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS delivery_thread_messages (
+        message_id TEXT PRIMARY KEY,
+        thread_id TEXT NOT NULL,
+        sender_bucket TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        envelope TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_delivery_thread_messages_thread_time
+        ON delivery_thread_messages(thread_id, created_at);
+      CREATE TABLE IF NOT EXISTS delivery_thread_index (
+        thread_id TEXT PRIMARY KEY,
+        procedure TEXT NOT NULL,
+        participants_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_delivery_thread_index_updated_at
+        ON delivery_thread_index(updated_at DESC);
     `);
     this.initialized = true;
   }
@@ -317,6 +351,191 @@ export class SpotTenantRelay extends DurableObject {
     }
     return count;
   }
+
+  // --- Distributed Document Delivery v2 Thread DO SQLite methods ---
+
+  async createDeliveryThread(
+    record: DeliveryThreadRecord,
+    initialMessage?: DeliveryThreadMessage,
+  ): Promise<{ outcome: 'created' | 'duplicate' | 'full'; participants: string[] }> {
+    this.ensureSchema();
+    const existing = this.ctx.storage.sql
+      .exec('SELECT 1 FROM delivery_threads WHERE thread_id = ?1 LIMIT 1', record.thread_id)
+      .toArray();
+    if (existing.length > 0) {
+      return { outcome: 'duplicate', participants: [] };
+    }
+    const participants = [...new Set(record.participants)];
+    if (participants.length > 16) {
+      return { outcome: 'full', participants: [] };
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO delivery_threads (thread_id, procedure, participants_json, status, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+      record.thread_id,
+      record.procedure,
+      JSON.stringify(participants),
+      record.status,
+      record.created_at,
+      record.updated_at,
+    );
+    if (initialMessage) {
+      this.ctx.storage.sql.exec(
+        'INSERT INTO delivery_thread_messages (message_id, thread_id, sender_bucket, kind, envelope, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+        initialMessage.message_id,
+        initialMessage.thread_id,
+        initialMessage.sender_bucket,
+        initialMessage.kind,
+        initialMessage.envelope,
+        initialMessage.created_at,
+      );
+    }
+    return { outcome: 'created', participants };
+  }
+
+  async getDeliveryThread(threadId: string): Promise<DeliveryThreadRecord | null> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec(
+        'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_threads WHERE thread_id = ?1 LIMIT 1',
+        threadId,
+      )
+      .toArray();
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+      thread_id: String(row.thread_id),
+      procedure: String(row.procedure),
+      participants: JSON.parse(String(row.participants_json)) as string[],
+      status: String(row.status) as DeliveryThreadStatus,
+      created_at: Number(row.created_at),
+      updated_at: Number(row.updated_at),
+    };
+  }
+
+  async appendDeliveryThreadMessage(input: {
+    message: DeliveryThreadMessage;
+    nextStatus: DeliveryThreadStatus;
+    inviteBucket?: string;
+  }): Promise<
+    | { ok: true; thread: DeliveryThreadRecord; duplicate: boolean }
+    | { ok: false; reason: 'not_found' | 'forbidden' | 'full' }
+  > {
+    this.ensureSchema();
+    const thread = await this.getDeliveryThread(input.message.thread_id);
+    if (!thread) {
+      return { ok: false, reason: 'not_found' };
+    }
+    if (!thread.participants.includes(input.message.sender_bucket)) {
+      return { ok: false, reason: 'forbidden' };
+    }
+    const existingMsg = this.ctx.storage.sql
+      .exec(
+        'SELECT 1 FROM delivery_thread_messages WHERE message_id = ?1 AND thread_id = ?2 LIMIT 1',
+        input.message.message_id,
+        input.message.thread_id,
+      )
+      .toArray();
+    if (existingMsg.length > 0) {
+      return { ok: true, thread, duplicate: true };
+    }
+    const countRows = this.ctx.storage.sql
+      .exec('SELECT COUNT(*) AS cnt FROM delivery_thread_messages WHERE thread_id = ?1', input.message.thread_id)
+      .toArray();
+    const msgCount = Number(countRows[0]?.cnt ?? 0);
+    const addsParticipant = Boolean(input.inviteBucket && !thread.participants.includes(input.inviteBucket));
+    if (msgCount >= 200 || (addsParticipant && thread.participants.length >= 16)) {
+      return { ok: false, reason: 'full' };
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT INTO delivery_thread_messages (message_id, thread_id, sender_bucket, kind, envelope, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)',
+      input.message.message_id,
+      input.message.thread_id,
+      input.message.sender_bucket,
+      input.message.kind,
+      input.message.envelope,
+      input.message.created_at,
+    );
+    const participants = [...thread.participants];
+    if (input.inviteBucket && addsParticipant) {
+      participants.push(input.inviteBucket);
+    }
+    const updated: DeliveryThreadRecord = {
+      ...thread,
+      participants,
+      status: input.nextStatus,
+      updated_at: input.message.created_at,
+    };
+    this.ctx.storage.sql.exec(
+      'UPDATE delivery_threads SET participants_json = ?1, status = ?2, updated_at = ?3 WHERE thread_id = ?4',
+      JSON.stringify(updated.participants),
+      updated.status,
+      updated.updated_at,
+      updated.thread_id,
+    );
+    return { ok: true, thread: updated, duplicate: false };
+  }
+
+  async listDeliveryThreadMessages(threadId: string, since: number): Promise<DeliveryThreadMessage[]> {
+    this.ensureSchema();
+    const rows = this.ctx.storage.sql
+      .exec(
+        'SELECT message_id, thread_id, sender_bucket, kind, envelope, created_at FROM delivery_thread_messages WHERE thread_id = ?1 AND created_at >= ?2 ORDER BY created_at ASC',
+        threadId,
+        since,
+      )
+      .toArray();
+    return rows.map((row) => ({
+      message_id: String(row.message_id),
+      thread_id: String(row.thread_id),
+      sender_bucket: String(row.sender_bucket),
+      kind: String(row.kind) as DeliveryThreadMessage['kind'],
+      envelope: String(row.envelope),
+      created_at: Number(row.created_at),
+    }));
+  }
+
+  async upsertParticipantThreadIndex(record: DeliveryThreadRecord): Promise<void> {
+    this.ensureSchema();
+    this.ctx.storage.sql.exec(
+      `INSERT INTO delivery_thread_index (thread_id, procedure, participants_json, status, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         procedure = excluded.procedure,
+         participants_json = excluded.participants_json,
+         status = excluded.status,
+         updated_at = excluded.updated_at`,
+      record.thread_id,
+      record.procedure,
+      JSON.stringify(record.participants),
+      record.status,
+      record.created_at,
+      record.updated_at,
+    );
+  }
+
+  async listParticipantThreads(status?: DeliveryThreadStatus): Promise<DeliveryThreadRecord[]> {
+    this.ensureSchema();
+    const rows = status
+      ? this.ctx.storage.sql
+          .exec(
+            'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_thread_index WHERE status = ?1 ORDER BY updated_at DESC',
+            status,
+          )
+          .toArray()
+      : this.ctx.storage.sql
+          .exec(
+            'SELECT thread_id, procedure, participants_json, status, created_at, updated_at FROM delivery_thread_index ORDER BY updated_at DESC',
+          )
+          .toArray();
+    return rows.map((row) => ({
+      thread_id: String(row.thread_id),
+      procedure: String(row.procedure),
+      participants: JSON.parse(String(row.participants_json)) as string[],
+      status: String(row.status) as DeliveryThreadStatus,
+      created_at: Number(row.created_at),
+      updated_at: Number(row.updated_at),
+    }));
+  }
 }
 
 export function createDurableStore(namespace: DurableObjectNamespace<SpotTenantRelay>): SpotRelayStore {
@@ -449,6 +668,39 @@ export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
 }
 
 
+export function createDurableDeliveryThreadStore(
+  namespace: DurableObjectNamespace<SpotTenantRelay>,
+): DeliveryThreadStore {
+  const threadStub = (threadId: string) => namespace.get(namespace.idFromName(`thread:${threadId}`));
+  const bucketStub = (bucket: string) => namespace.get(namespace.idFromName(`delivery:${bucket}`));
+  return {
+    async createThread(record, initialMessage) {
+      const res = await threadStub(record.thread_id).createDeliveryThread(record, initialMessage);
+      if (res.outcome === 'created') {
+        const indexedRecord: DeliveryThreadRecord = { ...record, participants: res.participants };
+        await Promise.all(res.participants.map((b) => bucketStub(b).upsertParticipantThreadIndex(indexedRecord)));
+      }
+      return res.outcome;
+    },
+    getThread(threadId) {
+      return threadStub(threadId).getDeliveryThread(threadId);
+    },
+    async appendMessage(input) {
+      const res = await threadStub(input.message.thread_id).appendDeliveryThreadMessage(input);
+      if (res.ok && !res.duplicate) {
+        await Promise.all(res.thread.participants.map((b) => bucketStub(b).upsertParticipantThreadIndex(res.thread)));
+      }
+      return res;
+    },
+    listMessages(threadId, since) {
+      return threadStub(threadId).listDeliveryThreadMessages(threadId, since);
+    },
+    listThreadsForParticipant(bucket, status) {
+      return bucketStub(bucket).listParticipantThreads(status);
+    },
+  };
+}
+
 export default {
   async fetch(request: Request, env: SpotEntryEnv): Promise<Response> {
     const spotStore = env.SPOT_RELAY_DO ? createDurableStore(env.SPOT_RELAY_DO) : undefined;
@@ -456,10 +708,16 @@ export default {
     if (relayResponse) return relayResponse;
 
     const deliveryStore = env.SPOT_RELAY_DO ? createDurableDeliveryStore(env.SPOT_RELAY_DO) : undefined;
+    const threadStore = env.SPOT_RELAY_DO ? createDurableDeliveryThreadStore(env.SPOT_RELAY_DO) : undefined;
     const blobStore = env.DELIVERY_BLOBS ? createR2BlobStore(env.DELIVERY_BLOBS) : undefined;
     const trustedIssuerJwks = parseTrustedIssuerJwksEnv(env.VC_TRUSTED_ISSUER_JWKS);
     const trustedIssuers = parseTrustedIssuersEnv(env.TRUSTED_VC_ISSUERS);
-    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, { blobStore, trustedIssuerJwks, trustedIssuers });
+    const deliveryResponse = await dispatchDeliveryRelay(request, deliveryStore, {
+      blobStore,
+      threadStore,
+      trustedIssuerJwks,
+      trustedIssuers,
+    });
     if (deliveryResponse) return deliveryResponse;
 
     return env.ASSETS.fetch(request);

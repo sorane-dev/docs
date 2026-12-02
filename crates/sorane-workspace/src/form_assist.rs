@@ -68,6 +68,24 @@ pub enum FormAssistMode {
 
 type PdfInspectCache = Option<(PathBuf, Result<(bool, Vec<PdfFormFieldTarget>), String>)>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FormAssistCardKind {
+    #[default]
+    MyNumber,
+    DriverLicense,
+    Passport,
+}
+
+impl FormAssistCardKind {
+    pub const fn label_ja(self) -> &'static str {
+        match self {
+            Self::MyNumber => "マイナンバー",
+            Self::DriverLicense => "運転免許証",
+            Self::Passport => "パスポート",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FormAssistState {
     pub mode: FormAssistMode,
@@ -104,6 +122,15 @@ pub struct FormAssistState {
     pub verifier_jwk_input: Entity<InputState>,
     /// Phase 3: most recent batch verification report.
     pub last_verify_report: Option<BatchVerifyReport>,
+    /// Native PC/SC IC card reader panel state.
+    pub card_panel_open: bool,
+    pub card_kind: FormAssistCardKind,
+    pub card_readers: Vec<String>,
+    pub selected_card_reader: Option<String>,
+    pub card_pin1_input: Entity<InputState>,
+    pub card_pin2_input: Entity<InputState>,
+    pub card_expiry_input: Entity<InputState>,
+    pub card_busy: bool,
     /// Last action feedback message `(message, is_error)`.
     pub status_message: Option<(String, bool)>,
 }
@@ -115,6 +142,15 @@ impl FormAssistState {
         });
         let verifier_jwk_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("任意: 信頼する Issuer 公開鍵 JWK JSON")
+        });
+        let card_pin1_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("暗証番号4桁 / PIN1 / 旅券番号")
+        });
+        let card_pin2_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("任意 PIN2 / 生年月日(YYMMDD)")
+        });
+        let card_expiry_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("有効期限(YYMMDD・旅券のみ)")
         });
         let mut state = Self {
             mode: FormAssistMode::Fill,
@@ -136,6 +172,14 @@ impl FormAssistState {
             verifier_request_path: None,
             verifier_jwk_input,
             last_verify_report: None,
+            card_panel_open: false,
+            card_kind: FormAssistCardKind::MyNumber,
+            card_readers: Vec::new(),
+            selected_card_reader: None,
+            card_pin1_input,
+            card_pin2_input,
+            card_expiry_input,
+            card_busy: false,
             status_message: None,
         };
         state.refresh_key_badges();
@@ -925,6 +969,378 @@ impl SoraneWorkspace {
             })
             .detach();
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn open_delivery_thread_modal(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (req_opt, _) = self.active_oid4vp_request(cx);
+        let Some(req) = req_opt else {
+            self.form_assist.status_message = Some((
+                "提出先の OID4VP 要求がないため、VP 付きのスレッドは開けません。提出先の要求を読み込んでください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+
+        let prepared = match self.prepare_submission_payload(&req, cx) {
+            Ok(p) => p,
+            Err(err) => {
+                self.form_assist.status_message = Some((err, true));
+                cx.notify();
+                return;
+            }
+        };
+
+        let title = if req.client_id.is_empty() {
+            "電子申請フォーム".to_string()
+        } else {
+            req.client_id.clone()
+        };
+        let recipient_id = req.client_id.clone();
+        let mut fields_map = serde_json::Map::new();
+        for (key, value) in &self.form_assist.credential_disclosure_items {
+            if self.form_assist.credential_disclosures.get(key).copied().unwrap_or(true) {
+                fields_map.insert(key.clone(), serde_json::Value::String(value.clone()));
+            }
+        }
+        if fields_map.is_empty() {
+            fields_map.insert("vp_token_attached".to_string(), serde_json::Value::Bool(true));
+        }
+        let fields_json = serde_json::Value::Object(fields_map).to_string();
+        let vp_token = prepared.vp_token;
+        let relay_base = std::env::var("SORANE_DELIVERY_URL")
+            .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
+
+        self.form_assist.status_message = Some(("暗号化 Delivery Thread を送信中…".into(), false));
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = ibis_office_shell::vc_transport::submit_delivery_thread_native(
+                &relay_base,
+                "e-application",
+                &title,
+                &recipient_id,
+                &fields_json,
+                &vp_token,
+            );
+            let _ = tx.send(res);
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rx.recv()
+                        .unwrap_or_else(|e| Err(format!("スレッド送信タスクが中断されました: {e}")))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, _window, cx| {
+                match res {
+                    Ok(outcome) => {
+                        ws.form_assist.status_message = Some((
+                            format!(
+                                "暗号化 Delivery Thread 送信完了: {} ({})",
+                                outcome.thread_id, outcome.status
+                            ),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        ws.form_assist.status_message = Some((err, true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_mobile_vc_import(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let res =
+                    ibis_office_shell::vc_transport::open_cross_device_vc_modal_async().await;
+                if let Err(err) = res {
+                    let _ = this.update_in(cx, |ws, _window, cx| {
+                        ws.form_assist.status_message = Some((err, true));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let origin = std::env::var("SORANE_SPOT_ORIGIN")
+                .unwrap_or_else(|_| "https://ibis.sorane.dev".to_string());
+            let relay_base = std::env::var("SORANE_DELIVERY_URL")
+                .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
+            let mut session =
+                match ibis_office_shell::vc_transport::DesktopCrossDeviceVcSession::new(
+                    &origin,
+                    &relay_base,
+                ) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        self.form_assist.status_message = Some((err, true));
+                        cx.notify();
+                        return;
+                    }
+                };
+            cx.write_to_clipboard(ClipboardItem::new_string(session.qr_uri.clone()));
+            self.form_assist.status_message = Some((
+                format!(
+                    "📱 セッション URI をクリップボードにコピーしました。spot-relay ポーリング中… ({})",
+                    &session.tenant_id[..session.tenant_id.len().min(14)]
+                ),
+                false,
+            ));
+            cx.notify();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut since = 0u64;
+                let mut outcome: Result<String, String> =
+                    Err("スマホ / Wallet からの応答がタイムアウトしました (60秒)。再度お試しください。".to_string());
+                for _ in 0..30 {
+                    if let Ok((Some(cred), _)) = session.poll_once(since) {
+                        outcome = Ok(cred);
+                        break;
+                    }
+                    if let Ok((_, next)) = session.poll_once(since) {
+                        since = next;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                let _ = tx.send(outcome);
+            });
+
+            cx.spawn_in(window, async move |this, cx| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        rx.recv()
+                            .unwrap_or_else(|e| Err(format!("VC 取込ポーリングが中断されました: {e}")))
+                    })
+                    .await;
+                let _ = this.update_in(cx, |ws, _window, cx| {
+                    match res {
+                        Ok(cred_text) => {
+                            if let Some(vault) = ws.vault.as_ref() {
+                                let ts = current_unix_timestamp();
+                                let rel = format!("credentials/mobile-{ts}.sd-jwt");
+                                let dest = vault.root().join(&rel);
+                                if let Some(parent) = dest.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                match std::fs::write(&dest, cred_text.as_bytes()) {
+                                    Ok(()) => {
+                                        ws.form_assist.selected_credential_path = Some(rel.clone());
+                                        ws.form_assist.status_message = Some((
+                                            format!("📱 スマホから VC を取り込みました: {rel}"),
+                                            false,
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        ws.form_assist.status_message = Some((
+                                            format!("VC の保存に失敗しました: {e}"),
+                                            true,
+                                        ));
+                                    }
+                                }
+                            } else {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cred_text));
+                                ws.form_assist.status_message = Some((
+                                    "📱 スマホから VC を受信しクリップボードにコピーしました (Vault 未オープン)".into(),
+                                    false,
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            ws.form_assist.status_message = Some((err, true));
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) fn refresh_pcsc_readers(&mut self, cx: &mut Context<Self>) {
+        match ibis_office_shell::card_evidence::list_pcsc_readers_native() {
+            Ok(readers) => {
+                self.form_assist.selected_card_reader = readers.first().cloned();
+                let count = readers.len();
+                self.form_assist.card_readers = readers;
+                self.form_assist.status_message = Some((
+                    if count == 0 {
+                        "PC/SC カードリーダーが見つかりませんでした。リーダーを接続して再検出してください。".into()
+                    } else {
+                        format!("PC/SC カードリーダー {count} 台を検出しました。")
+                    },
+                    count == 0,
+                ));
+            }
+            Err(err) => {
+                self.form_assist.card_readers.clear();
+                self.form_assist.selected_card_reader = None;
+                self.form_assist.status_message = Some((err, true));
+            }
+        }
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) fn read_ic_card_and_save_vc(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.form_assist.card_busy {
+            return;
+        }
+        let card_kind = self.form_assist.card_kind;
+        let reader = self.form_assist.selected_card_reader.clone();
+        let pin1 = self.form_assist.card_pin1_input.read(cx).value().trim().to_string();
+        let pin2 = self.form_assist.card_pin2_input.read(cx).value().trim().to_string();
+        let expiry = self.form_assist.card_expiry_input.read(cx).value().trim().to_string();
+
+        if pin1.is_empty() {
+            self.form_assist.status_message = Some((
+                "暗証番号 / PIN1 / 旅券番号を入力してください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+        if matches!(card_kind, FormAssistCardKind::Passport)
+            && (pin2.len() != 6 || expiry.len() != 6)
+        {
+            self.form_assist.status_message = Some((
+                "パスポート読取には生年月日(YYMMDD)と有効期限(YYMMDD)が必要です。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        }
+
+        // Clear sensitive PIN inputs immediately after copying into the worker thread.
+        self.form_assist.card_pin1_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_assist.card_pin2_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_assist.card_expiry_input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.form_assist.card_busy = true;
+        self.form_assist.status_message = Some((
+            format!("{} を PC/SC リーダーから読み取り中…", card_kind.label_ja()),
+            false,
+        ));
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use ibis_office_shell::card_evidence::{CardInput, read_card_to_sd_jwt_native};
+            let res = match card_kind {
+                FormAssistCardKind::MyNumber => read_card_to_sd_jwt_native(
+                    reader.as_deref(),
+                    CardInput::MyNumber {
+                        pin: &pin1,
+                        number_purpose: None,
+                        read_surface: false,
+                    },
+                ),
+                FormAssistCardKind::DriverLicense => read_card_to_sd_jwt_native(
+                    reader.as_deref(),
+                    CardInput::DriverLicense {
+                        pin1: &pin1,
+                        pin2: (!pin2.is_empty()).then_some(pin2.as_str()),
+                    },
+                ),
+                FormAssistCardKind::Passport => read_card_to_sd_jwt_native(
+                    reader.as_deref(),
+                    CardInput::Passport {
+                        number: &pin1,
+                        birth: &pin2,
+                        expiry: &expiry,
+                    },
+                ),
+            };
+            let _ = tx.send(res);
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rx.recv()
+                        .unwrap_or_else(|e| Err(format!("IC カード読取が中断されました: {e}")))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, _window, cx| {
+                ws.form_assist.card_busy = false;
+                match res {
+                    Ok((sd_jwt, claim_count)) => {
+                        let kind_slug = match card_kind {
+                            FormAssistCardKind::MyNumber => "mynumber",
+                            FormAssistCardKind::DriverLicense => "jpdl",
+                            FormAssistCardKind::Passport => "passport",
+                        };
+                        if let Some(vault) = ws.vault.as_ref() {
+                            let ts = current_unix_timestamp();
+                            let rel = format!("credentials/card-{kind_slug}-{ts}.sd-jwt");
+                            let dest = vault.root().join(&rel);
+                            if let Some(parent) = dest.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            match std::fs::write(&dest, sd_jwt.as_bytes()) {
+                                Ok(()) => {
+                                    ws.form_assist.selected_credential_path = Some(rel.clone());
+                                    ws.form_assist.card_panel_open = false;
+                                    ws.form_assist.status_message = Some((
+                                        format!(
+                                            "💳 {} から {claim_count} 件の属性を読み取り Vault に保存しました: {rel}",
+                                            card_kind.label_ja()
+                                        ),
+                                        false,
+                                    ));
+                                }
+                                Err(e) => {
+                                    ws.form_assist.status_message = Some((
+                                        format!("VC 保存に失敗しました: {e}"),
+                                        true,
+                                    ));
+                                }
+                            }
+                        } else {
+                            cx.write_to_clipboard(ClipboardItem::new_string(sd_jwt));
+                            ws.form_assist.status_message = Some((
+                                format!(
+                                    "💳 {} から {claim_count} 件の属性を読み取りクリップボードにコピーしました (Vault 未オープン)",
+                                    card_kind.label_ja()
+                                ),
+                                false,
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        ws.form_assist.status_message = Some((err, true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     #[cfg(target_family = "wasm")]
@@ -3413,37 +3829,41 @@ impl SoraneWorkspace {
                     })),
             );
         }
-        #[cfg(target_family = "wasm")]
+        submit_actions = submit_actions
+            .child(
+                Button::new("ws-submit-delivery-thread")
+                    .xsmall()
+                    .label("暗号化スレッド送信 (Delivery)")
+                    .disabled(busy || !has_source)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_delivery_thread_modal(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("ws-submit-mobile-import")
+                    .xsmall()
+                    .label("📱 スマホ / Wallet から取込")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_mobile_vc_import(window, cx);
+                    })),
+            );
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         {
-            submit_actions = submit_actions
-                .child(
-                    Button::new("ws-submit-delivery-thread")
-                        .xsmall()
-                        .label("暗号化スレッド送信 (Delivery)")
-                        .disabled(busy || !has_source)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_delivery_thread_modal(window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("ws-submit-mobile-import")
-                        .xsmall()
-                        .label("📱 スマホ / Wallet から取込")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.spawn_in(window, async move |this, cx| {
-                                let res =
-                                    ibis_office_shell::vc_transport::open_cross_device_vc_modal_async()
-                                        .await;
-                                if let Err(err) = res {
-                                    let _ = this.update_in(cx, |ws, _window, cx| {
-                                        ws.form_assist.status_message = Some((err, true));
-                                        cx.notify();
-                                    });
-                                }
-                            })
-                            .detach();
-                        })),
-                );
+            submit_actions = submit_actions.child(
+                Button::new("ws-submit-card-reader")
+                    .xsmall()
+                    .label("💳 IC カード読取 (PC/SC)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.form_assist.card_panel_open = !this.form_assist.card_panel_open;
+                        if this.form_assist.card_panel_open
+                            && this.form_assist.card_readers.is_empty()
+                        {
+                            this.refresh_pcsc_readers(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         root = root.child(
             v_flex()
@@ -3461,6 +3881,111 @@ impl SoraneWorkspace {
                 )
                 .child(submit_actions),
         );
+
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if self.form_assist.card_panel_open {
+            let cur_kind = self.form_assist.card_kind;
+            let mut kind_pills = h_flex().gap(px(4.)).flex_wrap();
+            for (idx, kind) in [
+                FormAssistCardKind::MyNumber,
+                FormAssistCardKind::DriverLicense,
+                FormAssistCardKind::Passport,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let active = cur_kind == kind;
+                kind_pills = kind_pills.child(
+                    div()
+                        .id(SharedString::from(format!("ws-card-kind:{idx}")))
+                        .cursor_pointer()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .text_size(px(10.5))
+                        .when(active, |d| {
+                            d.bg(theme.accent)
+                                .text_color(theme.accent_foreground)
+                                .font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .when(!active, |d| {
+                            d.bg(theme.muted)
+                                .text_color(theme.foreground)
+                                .hover(|h| h.bg(theme.secondary))
+                        })
+                        .child(kind.label_ja())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.form_assist.card_kind = kind;
+                            cx.notify();
+                        })),
+                );
+            }
+            let reader_label = self
+                .form_assist
+                .selected_card_reader
+                .clone()
+                .unwrap_or_else(|| "リーダー未検出".to_string());
+            let mut card_box = v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("💳 IC カード / VC リーダー (PC/SC)"),
+                        )
+                        .child(
+                            Button::new("ws-card-refresh")
+                                .xsmall()
+                                .label("リーダー再検出")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_pcsc_readers(cx);
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(theme.muted_foreground)
+                        .child(format!("検出リーダー: {reader_label}")),
+                )
+                .child(kind_pills)
+                .child(Input::new(&self.form_assist.card_pin1_input).small());
+            if matches!(
+                cur_kind,
+                FormAssistCardKind::DriverLicense | FormAssistCardKind::Passport
+            ) {
+                card_box = card_box.child(Input::new(&self.form_assist.card_pin2_input).small());
+            }
+            if matches!(cur_kind, FormAssistCardKind::Passport) {
+                card_box = card_box.child(Input::new(&self.form_assist.card_expiry_input).small());
+            }
+            card_box = card_box.child(
+                h_flex().gap(px(6.)).child(
+                    Button::new("ws-card-read")
+                        .xsmall()
+                        .primary()
+                        .label(if self.form_assist.card_busy {
+                            "読み取り中…"
+                        } else {
+                            "読み取って VC (.sd-jwt) 保存"
+                        })
+                        .disabled(self.form_assist.card_busy)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.read_ic_card_and_save_vc(window, cx);
+                        })),
+                ),
+            );
+            root = root.child(card_box);
+        }
 
         root
     }

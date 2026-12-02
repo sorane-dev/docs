@@ -21,6 +21,10 @@ const JA_SERIF_CANDIDATES: &[&str] = &[
     "ＭＳ Ｐ明朝",
     "BIZ UDMincho",
     "BIZ UDMincho Medium",
+    "BIZUDMincho",
+    "BIZ UDPMincho",
+    "BIZ UD明朝",
+    "BIZ UDP明朝",
     "Noto Serif CJK JP",
     "Noto Serif JP",
     "IPAexMincho",
@@ -45,6 +49,10 @@ const JA_SANS_CANDIDATES: &[&str] = &[
     "ＭＳ ゴシック",
     "ＭＳ Ｐゴシック",
     "BIZ UDGothic",
+    "BIZUDGothic",
+    "BIZ UDPGothic",
+    "BIZ UDゴシック",
+    "BIZ UDPゴシック",
     "Noto Sans CJK JP",
     "Noto Sans JP",
     "IPAexGothic",
@@ -150,7 +158,7 @@ pub(crate) fn build_font_resolver(text_system: Arc<TextSystem>) -> FontResolver 
                 guard.name_map = text_system
                     .all_font_names()
                     .into_iter()
-                    .map(|name| (name.to_ascii_lowercase(), SharedString::from(name)))
+                    .map(|name| (family_key(&name), SharedString::from(name)))
                     .collect();
                 guard.resolved.clear();
                 guard.generation = current_gen;
@@ -161,7 +169,8 @@ pub(crate) fn build_font_resolver(text_system: Arc<TextSystem>) -> FontResolver 
             guard.name_map.clone()
         };
 
-        let result = resolve_from_text_system(&text_system, &name_map, req);
+        let result = resolve_from_text_system(&text_system, &name_map, req)
+            .or_else(|| resolve_from_installed_files(req));
 
         let mut guard = cache.lock().expect("pdf font resolver cache poisoned");
         if guard.generation == current_gen {
@@ -196,6 +205,51 @@ fn resolve_from_text_system(
         }
     }
     None
+}
+
+/// A family name as compared: lower case, without spaces, hyphens and underscores
+/// (`BIZ UDGothic` = `BIZUDGothic` = `biz-ud-gothic`).
+fn family_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '_' | '\u{3000}'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn looks_cjk(req: &FallbackFontRequest) -> bool {
+    looks_japanese(req)
+        || matches!(
+            req.cid_collection,
+            Some(
+                CidCollection::Japan1
+                    | CidCollection::GB1
+                    | CidCollection::CNS1
+                    | CidCollection::Korea1
+            )
+        )
+}
+
+/// When the text system has no matching CJK family, use the BIZ UD file already
+/// installed by セットアップ, if it is on disk. This does not download.
+fn resolve_from_installed_files(req: &FallbackFontRequest) -> Option<(Arc<Vec<u8>>, u32)> {
+    if !looks_cjk(req) {
+        return None;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let serif = if looks_japanese(req) {
+            prefers_serif_ja(req)
+        } else {
+            req.is_serif
+        };
+        ibis_office_shell::font_setup::load_installed_pdf_fallback(serif)
+            .or_else(|| ibis_office_shell::font_setup::load_installed_pdf_fallback(!serif))
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = req;
+        None
+    }
 }
 
 fn strip_pdf_font_suffixes(raw: &str) -> Vec<String> {
@@ -304,7 +358,7 @@ fn candidate_families(
 ) -> Vec<SharedString> {
     let mut out = Vec::new();
     let mut push_if_present = |name: &str| {
-        if let Some(resolved) = name_map.get(&name.to_ascii_lowercase())
+        if let Some(resolved) = name_map.get(&family_key(name))
             && !out.contains(resolved)
         {
             out.push(resolved.clone());
@@ -388,7 +442,7 @@ mod tests {
             ("hiragino mincho pron", SharedString::from("Hiragino Mincho ProN")),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
+        .map(|(k, v)| (family_key(k), v))
         .collect();
 
         let req = req_for("HeiseiMin-W3-UniJIS-UCS2-H", Some(CidCollection::Japan1), false);
@@ -409,7 +463,7 @@ mod tests {
             ("biz udgothic", SharedString::from("BIZ UDGothic")),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
+        .map(|(k, v)| (family_key(k), v))
         .collect();
 
         let req = req_for("HeiseiKakuGo-W5-UniJIS-UCS2-H", Some(CidCollection::Japan1), false);
@@ -421,5 +475,50 @@ mod tests {
                 SharedString::from("BIZ UDMincho"),
             ]
         );
+    }
+
+    #[test]
+    fn family_key_equates_spaced_and_compact_biz_ud_names() {
+        assert_eq!(family_key("BIZ UDGothic"), family_key("BIZUDGothic"));
+        assert_eq!(family_key("BIZ UDGothic"), family_key("biz-ud-gothic"));
+        assert_eq!(family_key("BIZ UD Mincho"), family_key("BIZUDMincho"));
+        assert_ne!(family_key("BIZ UDGothic"), family_key("BIZ UDゴシック"));
+    }
+
+    #[test]
+    fn japan1_finds_biz_ud_when_text_system_uses_compact_or_japanese_names() {
+        let name_map: HashMap<String, SharedString> = [
+            ("BIZUDGothic", SharedString::from("BIZUDGothic")),
+            ("BIZ UD明朝", SharedString::from("BIZ UD明朝")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (family_key(k), v))
+        .collect();
+
+        let gothic = req_for("GothicBBB-Medium-90ms-RKSJ-H", Some(CidCollection::Japan1), false);
+        assert_eq!(
+            candidate_families(&gothic, &name_map),
+            vec![SharedString::from("BIZUDGothic"), SharedString::from("BIZ UD明朝")]
+        );
+
+        let mincho = req_for("Ryumin-Light-90ms-RKSJ-H", Some(CidCollection::Japan1), true);
+        assert_eq!(
+            candidate_families(&mincho, &name_map),
+            vec![SharedString::from("BIZ UD明朝"), SharedString::from("BIZUDGothic")]
+        );
+    }
+
+    #[test]
+    fn ryumin_prefers_mincho_file_and_gothicbbb_prefers_gothic() {
+        assert!(prefers_serif_ja(&req_for(
+            "Ryumin-Light-90ms-RKSJ-H",
+            Some(CidCollection::Japan1),
+            false
+        )));
+        assert!(!prefers_serif_ja(&req_for(
+            "GothicBBB-Medium-UniJIS-UCS2-H",
+            Some(CidCollection::Japan1),
+            true
+        )));
     }
 }

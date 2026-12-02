@@ -566,6 +566,436 @@ mod native {
             redirect_uri,
         })
     }
+
+    pub struct DesktopCrossDeviceVcSession {
+        pub session_id: String,
+        pub nonce: String,
+        pub tenant_id: String,
+        pub relay_base: String,
+        pub qr_uri: String,
+        ecdh_private: Option<ring::agreement::EphemeralPrivateKey>,
+        spot_pkcs8: Vec<u8>,
+        spot_pub_b64u: String,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct DeliveryThreadSubmitOutcome {
+        pub thread_id: String,
+        pub status: String,
+        pub relay_base: String,
+    }
+
+    fn sha256_bytes(data: &[u8]) -> [u8; 32] {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(data).into()
+    }
+
+    fn sha256_hex_str(data: &[u8]) -> String {
+        sha256_bytes(data).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn b64u_encode(bytes: &[u8]) -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    }
+
+    fn b64u_decode(s: &str) -> Result<Vec<u8>, String> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(s)
+            .map_err(|e| format!("base64url decode error: {e}"))
+    }
+
+    impl DesktopCrossDeviceVcSession {
+        pub fn new(origin: &str, relay_base: &str) -> Result<Self, String> {
+            use ring::agreement;
+            use ring::rand::{SecureRandom as _, SystemRandom};
+            use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
+
+            let rng = SystemRandom::new();
+            let mut rnd1 = [0u8; 16];
+            let mut rnd2 = [0u8; 16];
+            rng.fill(&mut rnd1).map_err(|_| "RNG failed".to_string())?;
+            rng.fill(&mut rnd2).map_err(|_| "RNG failed".to_string())?;
+            let session_id = format!("n-{}", b64u_encode(&rnd1));
+            let nonce = format!("n-{}", b64u_encode(&rnd2));
+
+            let ecdh_private = agreement::EphemeralPrivateKey::generate(&agreement::ECDH_P256, &rng)
+                .map_err(|_| "ECDH P-256 鍵生成に失敗しました".to_string())?;
+            let ecdh_pub = ecdh_private
+                .compute_public_key()
+                .map_err(|_| "ECDH P-256 公開鍵計算に失敗しました".to_string())?;
+            let pub_bytes = ecdh_pub.as_ref();
+            if pub_bytes.len() != 65 || pub_bytes[0] != 0x04 {
+                return Err("予期しない ECDH P-256 公開鍵形式です".to_string());
+            }
+            let epk_json = serde_json::json!({
+                "kty": "EC",
+                "crv": "P-256",
+                "x": b64u_encode(&pub_bytes[1..33]),
+                "y": b64u_encode(&pub_bytes[33..65]),
+            });
+
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
+                .map_err(|_| "Spot 署名鍵の生成に失敗しました".to_string())?;
+            let spot_pair = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                pkcs8.as_ref(),
+                &rng,
+            )
+            .map_err(|_| "Spot 署名鍵の読み込みに失敗しました".to_string())?;
+            let spot_pub = spot_pair.public_key().as_ref();
+
+            let mut tenant_preimage = Vec::with_capacity(64 + spot_pub.len());
+            tenant_preimage.extend_from_slice(b"sorane.spot.tenant.v1\0ES256\0");
+            tenant_preimage.extend_from_slice(spot_pub);
+            let tenant_id = format!("k1.{}", b64u_encode(&sha256_bytes(&tenant_preimage)));
+
+            let base = origin.trim_end_matches('/');
+            let relay_clean = relay_base.trim_end_matches('/');
+            let epk_enc = url::form_urlencoded::byte_serialize(epk_json.to_string().as_bytes())
+                .collect::<String>();
+            let relay_enc =
+                url::form_urlencoded::byte_serialize(relay_clean.as_bytes()).collect::<String>();
+            let qr_uri = format!(
+                "{base}/spot/?vc_session={session_id}&nonce={nonce}&epk={epk_enc}&tenant_id={tenant_id}&relay={relay_enc}"
+            );
+
+            Ok(Self {
+                session_id,
+                nonce,
+                tenant_id,
+                relay_base: relay_clean.to_string(),
+                qr_uri,
+                ecdh_private: Some(ecdh_private),
+                spot_pkcs8: pkcs8.as_ref().to_vec(),
+                spot_pub_b64u: b64u_encode(spot_pub),
+            })
+        }
+
+        pub fn decrypt_envelope(&mut self, envelope: &serde_json::Value) -> Result<String, String> {
+            let alg = envelope.get("alg").and_then(|v| v.as_str()).unwrap_or("");
+            if alg != "ECDH-ES+A256GCM" {
+                return Err(format!("未対応の封筒アルゴリズムです: {alg}"));
+            }
+            let epk = envelope
+                .get("epk")
+                .ok_or_else(|| "封筒に epk がありません".to_string())?;
+            let x = b64u_decode(epk.get("x").and_then(|v| v.as_str()).unwrap_or(""))?;
+            let y = b64u_decode(epk.get("y").and_then(|v| v.as_str()).unwrap_or(""))?;
+            if x.len() != 32 || y.len() != 32 {
+                return Err("epk 座標長が不正です".to_string());
+            }
+            let mut peer_pub = Vec::with_capacity(65);
+            peer_pub.push(0x04);
+            peer_pub.extend_from_slice(&x);
+            peer_pub.extend_from_slice(&y);
+
+            let iv = b64u_decode(envelope.get("iv").and_then(|v| v.as_str()).unwrap_or(""))?;
+            let ct = b64u_decode(envelope.get("ct").and_then(|v| v.as_str()).unwrap_or(""))?;
+            if iv.len() != 12 {
+                return Err("AES-GCM IV 長が不正です".to_string());
+            }
+
+            let priv_key = self
+                .ecdh_private
+                .take()
+                .ok_or_else(|| "ECDH セッション鍵は既に使用済みです".to_string())?;
+
+            let peer = ring::agreement::UnparsedPublicKey::new(&ring::agreement::ECDH_P256, peer_pub);
+            let pt_result = ring::agreement::agree_ephemeral(priv_key, &peer, |shared| {
+                let unbound = ring::aead::UnboundKey::new(&ring::aead::AES_256_GCM, shared)
+                    .map_err(|_| "AES-256-GCM 鍵の初期化に失敗しました".to_string())?;
+                let key = ring::aead::LessSafeKey::new(unbound);
+                let nonce_arr: [u8; 12] = iv
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| "IV 変換に失敗しました".to_string())?;
+                let nonce = ring::aead::Nonce::assume_unique_for_key(nonce_arr);
+                let mut in_out = ct;
+                let plain = key
+                    .open_in_place(nonce, ring::aead::Aad::empty(), &mut in_out)
+                    .map_err(|_| "暗号化 VC 封筒の復号・認証に失敗しました".to_string())?;
+                String::from_utf8(plain.to_vec())
+                    .map_err(|e| format!("復号ペイロードが UTF-8 ではありません: {e}"))
+            });
+            pt_result.map_err(|_| "ECDH 鍵合意に失敗しました".to_string())?
+        }
+
+        pub fn poll_once(&mut self, since: u64) -> Result<(Option<String>, u64), String> {
+            use ring::rand::{SecureRandom as _, SystemRandom};
+            use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
+
+            let rng = SystemRandom::new();
+            let mut n_bytes = [0u8; 16];
+            rng.fill(&mut n_bytes).map_err(|_| "RNG failed".to_string())?;
+            let req_nonce = b64u_encode(&n_bytes);
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let path_and_query = format!(
+                "/api/relay/v1/inbox?tenant_id={}&since={since}",
+                self.tenant_id
+            );
+            let empty_hash = sha256_hex_str(&[]);
+            let canonical = format!(
+                "sorane.spot.relay.sig.v1\nGET\n{path_and_query}\n{ts}\n{req_nonce}\n{empty_hash}"
+            );
+            let pair = EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                &self.spot_pkcs8,
+                &rng,
+            )
+            .map_err(|_| "Spot 署名鍵の復元に失敗しました".to_string())?;
+            let sig = pair
+                .sign(&rng, canonical.as_bytes())
+                .map_err(|_| "Spot 署名に失敗しました".to_string())?;
+
+            let url = format!("{}{path_and_query}", self.relay_base);
+            let output = std::process::Command::new("curl")
+                .arg("-sS")
+                .arg("--max-time")
+                .arg("10")
+                .arg("-H")
+                .arg("x-spot-alg: ES256")
+                .arg("-H")
+                .arg(format!("x-spot-key: {}", self.spot_pub_b64u))
+                .arg("-H")
+                .arg(format!("x-spot-timestamp: {ts}"))
+                .arg("-H")
+                .arg(format!("x-spot-nonce: {req_nonce}"))
+                .arg("-H")
+                .arg(format!("x-spot-signature: {}", b64u_encode(sig.as_ref())))
+                .arg(&url)
+                .output()
+                .map_err(|e| format!("curl の実行に失敗しました: {e}"))?;
+
+            if !output.status.success() {
+                return Err(format!(
+                    "spot-relay ポーリング失敗: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            let body: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .map_err(|e| format!("spot-relay 応答 JSON の解析に失敗しました: {e}"))?;
+            let items = body.get("items").and_then(|v| v.as_array());
+            let mut next_since = since;
+            if let Some(items) = items {
+                for item in items {
+                    if let Some(ra) = item.get("received_at").and_then(|v| v.as_u64())
+                        && ra >= next_since
+                    {
+                        next_since = ra + 1;
+                    }
+                    let raw_env = item
+                        .get("envelope")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let json_text = raw_env.strip_prefix("spot1:").unwrap_or(raw_env).trim();
+                    if !json_text.starts_with('{') {
+                        continue;
+                    }
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(json_text) {
+                        let env_val = parsed
+                            .get("payload")
+                            .filter(|p| p.get("alg").and_then(|a| a.as_str()) == Some("ECDH-ES+A256GCM"))
+                            .unwrap_or(&parsed);
+                        if env_val.get("alg").and_then(|a| a.as_str()) == Some("ECDH-ES+A256GCM")
+                            && let Ok(cred) = self.decrypt_envelope(env_val)
+                        {
+                            return Ok((Some(cred), next_since));
+                        }
+                    }
+                }
+            }
+            Ok((None, next_since))
+        }
+    }
+
+    fn cbor_uint(major: u8, n: u64, out: &mut Vec<u8>) {
+        let base = major << 5;
+        if n < 24 {
+            out.push(base | (n as u8));
+        } else if n <= 0xFF {
+            out.push(base | 24);
+            out.push(n as u8);
+        } else if n <= 0xFFFF {
+            out.push(base | 25);
+            out.extend_from_slice(&(n as u16).to_be_bytes());
+        } else {
+            out.push(base | 26);
+            out.extend_from_slice(&(n as u32).to_be_bytes());
+        }
+    }
+
+    fn cbor_bytes(bytes: &[u8], out: &mut Vec<u8>) {
+        cbor_uint(2, bytes.len() as u64, out);
+        out.extend_from_slice(bytes);
+    }
+
+    pub fn build_delivery_cose_sign1(
+        key: &ibis_doc_model::Es256KeyPair,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use p256::ecdsa::signature::Signer as _;
+        let signing_key = p256::ecdsa::SigningKey::from_slice(&key.d)
+            .map_err(|e| format!("ES256 秘密鍵の読み込みに失敗しました: {e}"))?;
+        // Protected header: {1: -7} (ES256)
+        let protected = [0xA1u8, 0x01, 0x26];
+        // Sig_structure = ["Signature1", protected, b"", payload]
+        let mut sig_structure = Vec::with_capacity(32 + payload.len());
+        sig_structure.push(0x84);
+        let label = b"Signature1";
+        cbor_uint(3, label.len() as u64, &mut sig_structure);
+        sig_structure.extend_from_slice(label);
+        cbor_bytes(&protected, &mut sig_structure);
+        cbor_bytes(&[], &mut sig_structure);
+        cbor_bytes(payload, &mut sig_structure);
+
+        let sig: p256::ecdsa::Signature = signing_key.sign(&sig_structure);
+        let sig_bytes = sig.to_bytes();
+
+        // COSE_Sign1 = #6.18([protected, {}, payload, signature])
+        let mut cose = Vec::with_capacity(32 + payload.len() + sig_bytes.len());
+        cose.extend_from_slice(&[0xD2, 0x84]);
+        cbor_bytes(&protected, &mut cose);
+        cose.push(0xA0); // empty unprotected map
+        cbor_bytes(payload, &mut cose);
+        cbor_bytes(sig_bytes.as_slice(), &mut cose);
+        Ok(cose)
+    }
+
+    pub fn submit_delivery_thread_native(
+        relay_base: &str,
+        procedure: &str,
+        title: &str,
+        recipient_id: &str,
+        fields_json: &str,
+        vp_token: &str,
+    ) -> Result<DeliveryThreadSubmitOutcome, String> {
+        let holder = load_or_create_holder_key();
+        let jwk_json = holder.key.to_public_jwk_json();
+        let did = format!("did:jwk:{}", b64u_encode(jwk_json.as_bytes()));
+        let sender_bucket = sha256_hex_str(did.as_bytes());
+        let recipient_bucket = if recipient_id.len() == 64
+            && recipient_id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            recipient_id.to_ascii_lowercase()
+        } else {
+            sha256_hex_str(recipient_id.as_bytes())
+        };
+
+        let base = relay_base.trim_end_matches('/');
+        let challenge_url = format!("{base}/api/delivery/v1/challenge?recipient_bucket={sender_bucket}");
+        let ch_out = std::process::Command::new("curl")
+            .arg("-sS")
+            .arg("--max-time")
+            .arg("10")
+            .arg(&challenge_url)
+            .output()
+            .map_err(|e| format!("Delivery challenge 取得に失敗しました: {e}"))?;
+        if !ch_out.status.success() {
+            return Err(format!(
+                "Delivery challenge HTTP エラー: {}",
+                String::from_utf8_lossy(&ch_out.stderr).trim()
+            ));
+        }
+        let ch_json: serde_json::Value = serde_json::from_slice(&ch_out.stdout)
+            .map_err(|e| format!("Delivery challenge JSON エラー: {e}"))?;
+        let nonce = ch_json
+            .get("nonce")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Delivery challenge に nonce が含まれていません".to_string())?;
+
+        let sig_payload = format!("{nonce}:{sender_bucket}");
+        let cose = build_delivery_cose_sign1(&holder.key, sig_payload.as_bytes())?;
+        let sig_b64 = b64u_encode(&cose);
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let thread_id = format!("thr_{now_ms}_{}", &sender_bucket[..8]);
+        let message_id = format!("msg_{now_ms}_01");
+        let fields_val: serde_json::Value =
+            serde_json::from_str(fields_json).unwrap_or_else(|_| serde_json::json!({}));
+        let envelope_json = serde_json::json!({
+            "v": 2,
+            "kind": "submission",
+            "title": title,
+            "procedure": procedure,
+            "sender_did": did,
+            "fields": fields_val,
+            "verifiable_credentials": [vp_token],
+        });
+        let req_body = serde_json::json!({
+            "thread_id": thread_id,
+            "procedure": procedure,
+            "participants": [sender_bucket, recipient_bucket],
+            "message_id": message_id,
+            "envelope": envelope_json.to_string(),
+        });
+
+        let post_url = format!("{base}/api/delivery/v1/threads");
+        let mut child = std::process::Command::new("curl")
+            .arg("-sS")
+            .arg("--max-time")
+            .arg("15")
+            .arg("-X")
+            .arg("POST")
+            .arg("-H")
+            .arg("content-type: application/json")
+            .arg("-H")
+            .arg(format!("x-delivery-did: {did}"))
+            .arg("-H")
+            .arg(format!("x-delivery-nonce: {nonce}"))
+            .arg("-H")
+            .arg(format!("x-delivery-sig: {sig_b64}"))
+            .arg("--data-binary")
+            .arg("@-")
+            .arg(&post_url)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Delivery Thread 送信 curl 起動失敗: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write as _;
+            stdin
+                .write_all(req_body.to_string().as_bytes())
+                .map_err(|e| format!("Delivery Thread ペイロード書込失敗: {e}"))?;
+        }
+        let post_out = child
+            .wait_with_output()
+            .map_err(|e| format!("Delivery Thread curl 待機失敗: {e}"))?;
+        if !post_out.status.success() {
+            return Err(format!(
+                "Delivery Thread 送信エラー: {}",
+                String::from_utf8_lossy(&post_out.stderr).trim()
+            ));
+        }
+        let resp: serde_json::Value = serde_json::from_slice(&post_out.stdout)
+            .map_err(|e| format!("Delivery Thread 応答 JSON 解析失敗: {e}"))?;
+        if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
+            return Err(format!("Delivery Thread API エラー: {err}"));
+        }
+        let status = resp
+            .get("thread")
+            .and_then(|t| t.get("status"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("submitted")
+            .to_string();
+
+        Ok(DeliveryThreadSubmitOutcome {
+            thread_id,
+            status,
+            relay_base: base.to_string(),
+        })
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -1068,5 +1498,79 @@ mod tests {
         assert_eq!(result["unexpected_paths"], json!([]));
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn desktop_cross_device_session_decrypts_ecdh_envelope_and_builds_cose_sign1() {
+        use base64::Engine as _;
+        use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
+        use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
+        use ring::rand::{SecureRandom as _, SystemRandom};
+
+        let mut session =
+            DesktopCrossDeviceVcSession::new("https://ibis.sorane.dev", "https://docs.sorane.dev")
+                .expect("create session");
+        assert!(session.tenant_id.starts_with("k1."));
+        assert!(session.qr_uri.contains("vc_session="));
+        assert!(session.qr_uri.contains("tenant_id=k1."));
+
+        let parsed_url = url::Url::parse(&session.qr_uri).expect("valid qr_uri");
+        let epk_str = parsed_url
+            .query_pairs()
+            .find(|(k, _)| k == "epk")
+            .map(|(_, v)| v.into_owned())
+            .expect("epk param");
+        let epk_json: serde_json::Value = serde_json::from_str(&epk_str).expect("epk json");
+        let rx_x = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(epk_json["x"].as_str().unwrap())
+            .unwrap();
+        let rx_y = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(epk_json["y"].as_str().unwrap())
+            .unwrap();
+        let mut rx_pub = vec![0x04u8];
+        rx_pub.extend_from_slice(&rx_x);
+        rx_pub.extend_from_slice(&rx_y);
+
+        let rng = SystemRandom::new();
+        let sender_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let sender_pub = sender_priv.compute_public_key().unwrap();
+        let sender_pub_bytes = sender_pub.as_ref();
+        let mut iv = [0u8; 12];
+        rng.fill(&mut iv).unwrap();
+        let plaintext = b"eyJhbGciOiJFUzI1NiJ9.eyJfc2QiOlsiYWJjIl19.sig~";
+        let mut ct = plaintext.to_vec();
+        agree_ephemeral(
+            sender_priv,
+            &UnparsedPublicKey::new(&ECDH_P256, rx_pub),
+            |shared| {
+                let key = LessSafeKey::new(UnboundKey::new(&ring::aead::AES_256_GCM, shared).unwrap());
+                key.seal_in_place_append_tag(
+                    Nonce::assume_unique_for_key(iv),
+                    Aad::empty(),
+                    &mut ct,
+                )
+                .unwrap();
+            },
+        )
+        .unwrap();
+
+        let envelope = json!({
+            "v": 1,
+            "alg": "ECDH-ES+A256GCM",
+            "epk": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&sender_pub_bytes[1..33]),
+                "y": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&sender_pub_bytes[33..65]),
+            },
+            "iv": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(iv),
+            "ct": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&ct),
+        });
+        let decrypted = session.decrypt_envelope(&envelope).expect("decrypt envelope");
+        assert_eq!(decrypted.as_bytes(), plaintext);
+
+        let holder = load_or_create_holder_key();
+        let cose = build_delivery_cose_sign1(&holder.key, b"nonce-1:bucket-1").expect("cose_sign1");
+        assert_eq!(&cose[0..2], &[0xD2, 0x84]);
     }
 }

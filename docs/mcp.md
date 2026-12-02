@@ -146,6 +146,42 @@ On desktop, use **Data → Queries & Connections → Refresh SQL reports** to se
 
 The tools do not correspond one to one to the menu commands: they cover reading and the common edits, with the same tool names whatever the format. With `--read-only`, only the read tools are available.
 
+### PDF page operations & redaction (`pdf_*`)
+
+- `pdf_get_info`: Inspect page count, page dimensions (pt), rotation, encryption, revision count, and signature count.
+- `pdf_merge`: Merge multiple PDF files in order into a single PDF file.
+- `pdf_transform_pages`: Extract, reorder, delete omitted pages (purging unreferenced objects), and/or rotate pages in 90-degree steps.
+- `pdf_split`: Split a PDF file into multiple output PDF files by 1-based page groups.
+- `pdf_redact`: True PDF redaction—removes matching text operators (by `boxes` or text `queries`) and intersecting annotations from content streams, paints solid black boxes, and performs a full rewrite (`strip_metadata` enabled by default).
+
+### Pre-publication risk inspection & sanitization (`doc_*`)
+
+- `doc_inspect_risks`: Inspect `.xlsx`, `.docx`, or `.pptx` files for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, check-digit-validated My Number).
+- `doc_sanitize`: Selectively strip metadata, comments, hidden sheets/rows/columns, tracked changes (accept insertions / drop deletions), and speaker notes into a clean output file.
+
+### Generic DOCX mail merge (`docx_*`)
+
+- `docx_list_merge_fields`: List all `{{field}}` placeholders in a `.docx` template (including split Word runs).
+- `docx_mail_merge`: Merge a `.docx` template with a UTF-8/Shift_JIS `.csv` or `.xlsx` roster into either a single combined `.docx` (separated by page breaks) or individual `.docx` files (`|wareki`, `|sama`, `|onchu` filters supported).
+
+### Batch file consolidation (`xlsx_consolidate_*`)
+
+- `xlsx_consolidate_tables`: Vertically stack matching table rows across multiple collected `.xlsx` or `.csv` files into a single `.xlsx` or `.csv` with a `_source_file` provenance column.
+- `xlsx_consolidate_forms`: Extract specified A1 cell coordinates (e.g. `C4`, `E10`) from multiple fixed-form `.xlsx` files into one summary table.
+
+### Email & Archive inspection/extraction (`archive_*`)
+
+- `archive_list_entries`: List entries/attachments inside `.zip` (with Shift_JIS/CP932 filename decoding), `.lzh`, `.7z`, `.eml`, `.msg`, `.mbox`, or `.dat` (`winmail.dat`) without extracting to disk, including email headers and body preview.
+- `archive_extract_entry`: Safely extract one or all entries/attachments into an allowed directory.
+
+### Two-document comparison (`doc_compare`)
+
+- `doc_compare`: Compare two files—cell-by-cell value & formula diff for `.xlsx`, or LCS line diff and side-by-side comparison Markdown (`shinkyu_markdown`) for `.docx`, `.pptx`, `.pdf`, `.jtd`, `.md`, `.csv`, and `.txt`.
+
+### Static VBA macro inspection (`vba_inspect`)
+
+- `vba_inspect`: Extract VBA modules/source from `.xlsm`, `.docm`, `.pptm`, or `vbaProject.bin`, flag Win32/Shell/network APIs, and suggest native `soraneDocs` / Google Workspace replacements.
+
 ## Connecting Claude Desktop
 
 Claude Desktop starts the server itself. Open the configuration file from Claude Desktop (Settings, Developer, Edit Config), or edit it directly:
