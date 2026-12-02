@@ -30,6 +30,11 @@ pub const PASSPORT_VC_DEFAULT_VCT: &str = "urn:icao:9303:epassport:v1";
 pub const MYNUMBER_MDOC_DOCTYPE: &str = "jp.go.digital.mynumber.1";
 pub const MYNUMBER_MDOC_NAMESPACE: &str = "jp.go.digital.mynumber.1";
 
+/// Official ISO/IEC 23220 mDOC `docType` / `nameSpace` for Japan smartphone-loaded
+/// My Number Card (カード代替電磁的記録 in Apple Wallet / Google Wallet).
+pub const MYNUMBER_OFFICIAL_MDOC_DOCTYPE: &str = "org.iso.23220.1.jp.mnc";
+pub const MYNUMBER_OFFICIAL_MDOC_NAMESPACE: &str = "org.iso.23220.1.jp";
+
 /// Default mDOC `docType` / `nameSpace` for Japanese Driver's License identity evidence.
 pub const DRIVERS_LICENSE_MDOC_DOCTYPE: &str = "org.iso.18013.5.1.mDL";
 pub const DRIVERS_LICENSE_MDOC_NAMESPACE: &str = "jp.go.npa.drivers_license.1";
