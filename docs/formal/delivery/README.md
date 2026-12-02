@@ -1,0 +1,19 @@
+# Distributed Document Delivery v2 — Lean 4 Formal Specification
+
+このディレクトリは [Distributed Document Delivery 設計書](../../design/distributed-document-delivery.md) および [DID 名前解決設計書](../../design/did-name-resolution.md) の主要なプロトコル不変条件を Lean 4（`v4.36.0`、外部依存なし）で形式化し、機械的に検証するための仕様スイートです。
+
+## モジュール構成と検証済み定理
+
+| モジュール | 検証内容 | 主な定理 |
+| :--- | :--- | :--- |
+| [Basic.lean](DeliverySpec/Basic.lean) | コア型定義（DID、暗号スイート、AliasKind、RelayProvider、ThreadStatus） | — |
+| [Crypto.lean](DeliverySpec/Crypto.lean) | 暗号アジリティー・HNDL 耐性・宛先バインディング | `selectWrapKeys_hndl_exclusive`, `selectWrapKeys_no_mixed_classical_and_pqc`, `alg_confusion_rejected`, `openEnvelope_recipient_binding` |
+| [Directory.lean](DeliverySpec/Directory.lean) | ディレクトリーサービス不変条件・存在オラクル非干渉 | `putManifest_seq_monotonic`, `reserved_prefix_rejects_self_asserted`, `vc_attested_cannot_takeover_other_did`, `deleteAlias_only_owner`, `blind_resolve_no_existence_oracle` |
+| [Bcp.lean](DeliverySpec/Bcp.lean) | BCP マルチリレー配信・DTN 回収・スレッド状態マージ・Blob 容量/所有権 | `bcp_deliverable_if_one_relay_up`, `collectInbox_complete_under_outage`, `submission_after_clarification_is_resubmitted`, `mergeThreadSummary_idempotent`, `mergeThreadSummary_assoc`, `mergeThreadSummary_preserves_max_timestamp`, `addParticipant_preserves_cap`, `putBlob_exclusive_ownership`, `putBlob_preserves_quota`, `canDeleteBlob_authorized` |
+
+## 検証コマンド
+
+```sh
+cd docs/formal/delivery
+lake build
+```

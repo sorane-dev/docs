@@ -1,7 +1,8 @@
 # Distributed Document Delivery（汎用分散文書配信基盤）設計書
 
-> **ステータス**: 実装中（Phase 1–3・R2 Blob・PQC・双方向スレッド実装済み、Durable Object スレッド永続化は [#380](https://github.com/sorane-dev/docs/issues/380) で追跡 / 更新 2026-12-01）  
-> **関連ドキュメント**: [DID 名前解決＆表記揺らぎ正規化設計書](did-name-resolution.md) / [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
+> **ステータス**: 実装中（Phase 1–3・R2 Blob・PQC・双方向スレッド・BCP マルチリレー実装済み、Durable Object スレッド永続化は [#380](https://github.com/sorane-dev/docs/issues/380) で追跡 / 更新 2026-12-01）  
+> **関連ドキュメント**: [DID 名前解決＆表記揺らぎ正規化設計書](did-name-resolution.md) / [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)  
+> **機械可読仕様・形式検証**: [Protocol JSON Schema](../schemas/delivery-protocol-v2.schema.json) / [Relay OpenAPI 3.1](../schemas/delivery-relay-v1.openapi.json) / [Lean 4 形式検証スイート](../formal/delivery/README.md)
 
 ---
 
@@ -132,6 +133,21 @@ flowchart TB
 - **外側（配送エンベロープ・Inbox）**: 相手ごとに発行する非相関の **`did:jwk`（ペアワイズ鍵またはランダムな Mailbox ID）** を用いる。
 - **内側（暗号化ペイロード）**: デジタル認証サービスから取得した **本人確認済み VC（SD-JWT / mDOC）** を COSE 暗号文の内部に格納し、復号した受信者だけが送信者の実名・属性を検証できるようにする。
 
+### 3.5 分散ディレクトリーサービス（Directory Service）設計
+
+本基盤のディレクトリーサービスは中央集権的な単一ディレクトリを持たず、**公開フェデレーション層・テナント限定ブラインド層・ローカル TOFU キャッシュ／ミラー層**の 3 層で構成される（詳細および表記揺らぎ正規化は [DID 名前解決設計書](did-name-resolution.md) を参照）。
+
+| 層 | エンドポイント / 実装 | 公開範囲 | 認証・信頼要件 | 災害時・BCP 耐性 |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. 公開フェデレーションディレクトリ** | `POST /api/delivery/v1/aliases/bind`<br>`GET /api/delivery/v1/aliases/resolve`<br>`PUT/GET /api/delivery/v1/manifests/:key_hash` | 公開（`github:*`, `gitlab:*`, `google:*`, `corp:jp:*`, ローカル接頭辞） | 予約接頭辞（`corp:jp:*`・IdP 系）は **`self_asserted` を `403` で拒否**し、Git OAuth / OIDC ID Token / 検証済み VC（SD-JWT + `kb+jwt` 等）を必須とする。`Manifest` は `seq` 単調増加（巻き戻しは `409 stale_manifest_seq`） | 複数クラウド（Cloudflare DO SQLite / Firestore / Container `node:sqlite`）に独立配置可能 |
+| **2. ブラインドディレクトリ（個人情報保護）** | `person:blind:<hmac_hex>`<br>（`POST/GET /api/delivery/v1/aliases/*`） | **非公開**（`tenant_id` 必須） | 氏名・住所・生年月日・性別を正規化後、組織秘密 `tenant_pepper` で `HMAC-SHA256` 化。`GET /aliases/resolve` は **レコード存在確認の前に** 認証ヘッダの有無を検査し、未認証は一律 `401 blind_alias_requires_tenant_auth` を返して**存在オラクル（Existence Oracle）を防止** | 認証は `DELIVERY_BLIND_READ_TOKEN`・`DELIVERY_TENANT_AUTH_TOKENS`・テナント PoP JWT（`iat`/`exp`/`jti` 必須、5 分 TTL、使い捨て `jti`）・Google Workspace `hd` OIDC・本人ルート鍵チャレンジに対応 |
+| **3. ローカル TOFU Vault & 静的ミラー** | [`AliasVaultStore`](../../www/spot/alias-vault.ts)<br>[`git-mirror.ts`](../../www/spot/git-mirror.ts) | クライアントローカル（`localStorage`）＋ GitHub/GitLab ミラー | 解決時に `verifySignedManifest` および `manifest.subject_did === did` をローカル再検証してからピン留め | ディレクトリーサーバーや IdP が完全停止しても、ピン留め済み `(AliasKey -> did:jwk, EndpointManifest, TrustLevel)` で暗号化送信を継続可能 |
+
+#### ディレクトリー不変条件（乗っ取り・奪取防止）
+1. **他 DID による上書き禁止**: `vc_attested` および `self_asserted` の登録において、既に別の `did:jwk` に紐づいている `alias_key` への上書きは `409 alias_already_bound` で拒否する（同一 DID による更新のみ許可）。
+2. **所有者限定の紐づけ解除**: `DELETE /api/delivery/v1/aliases/bind` はルート鍵のチャレンジ署名に加え `existing.did === auth.did` を検証し、他者による解除を `403 alias_owner_mismatch` で拒否する。
+3. **リプレイ防止**: `vc_attested` の SD-JWT Key Binding（`kb+jwt`）はリレーが `GET /challenge` で発行した使い捨て `nonce` を `consumeChallenge` で消費し、提示の再利用を防ぐ。
+
 ---
 
 ## 4. 「取り違えを原理的に防ぐ」宛先指定モデル
@@ -187,7 +203,7 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 - **Blob ハイブリッドモード（`> 64 KiB`、XLSX / DOCX / PDF 等）**:
   1. クライアントがランダムな `blob_key`（256-bit）と `blob_iv`（96-bit）を生成し、文書バイナリを `AES-256-GCM` で暗号化する。
   2. リレーから取得した Presigned Upload URL を使い、暗号化済み Blob を **R2 / S3 へ直接アップロード**する（リレーのメモリを経由しない）。
-  3. `DeliveryPayload` には文書本体の代わりに **参照情報（`blob_url`, `blob_sha256`, `blob_key`, `blob_iv`, `filename`, `mime_type`, `size`）** を格納し、COSE Sign-then-Encrypt でリレーへ送信する。
+  3. `DeliveryPayload` には文書本体の代わりに **参照情報（`blob_url`, `plain_sha256`, `blob_key`, `blob_iv`, `filename`, `mime_type`, `size`）** を格納し、COSE Sign-then-Encrypt でリレーへ送信する。
 
 ### 5.4 暗号アジリティーと耐量子計算機暗号（PQC）移行方針
 1. **アルゴリズム・レジストリと明示的 `alg`**:
@@ -228,7 +244,35 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 
 ---
 
-## 7. 段階的実装ロードマップ
+## 7. BCP（事業継続計画）＆災害・リージョン断絶耐性仕様
+
+本基盤は「特定クラウド・特定 IdP・特定リージョンの停止」を前提とした **Survivable Delivery（生残性のある文書配送）** を要件とし、[`www/spot/delivery-client.ts`](../../www/spot/delivery-client.ts)・[`www/spot/drop-transport.ts`](../../www/spot/drop-transport.ts)・[`test/web/bcp-multi-relay.test.mjs`](../../test/web/bcp-multi-relay.test.mjs) で以下の BCP 動作を規定・検証している。
+
+### 7.1 障害シナリオ別の縮退・継続マトリクス
+
+| 障害シナリオ | 影響範囲 | 自動縮退・継続メカニズム | 復旧・同期挙動 |
+| :--- | :--- | :--- | :--- |
+| **Primary HTTP Relay 障害**<br>（Cloudflare Workers / DO 停止等） | 優先度 1 リレーへの送信・取得不可 | `EndpointManifest.relays[]` の `priority` 順フォールバック（`mode: 'fallback'`）または並列マルチキャスト（`mode: 'fanout'`）で `priority: 2`（Firebase / GovCloud 等）へ自動切替 | `envelope_id = SHA-256(cose_bytes)` の冪等性により、復旧後に生存ノードと重複なく合流 |
+| **全 HTTP Relay 障害**<br>（主要クラウド全滅・広域通信制限） | HTTP `/api/delivery/v1` 全滅 | **Ad-hoc Dead Drop**（`github-drop`, `gitlab-drop`, `googledrive-drop`）へ自動縮退し、`<bucket12>-<envelope_id>.sdd` ファイルとして配置・回収 | 制約: Drop プロバイダは双方向スレッド API（`sortHttpRelays` で除外）および大容量 Blob API 非対応のため、インラインモード（`<= 64 KiB`）へ縮退 |
+| **インターネット完全断絶**<br>（避難所・孤立拠点） | 全クラウド・Git API 到達不可 | `spot1:` / `sdd1:` による静止 QR コード輸送、ローカル Wi-Fi AP HTTP リレー、ブラウザ IndexedDB 送信キューで一時保持 | 回線回復後、キュー内封筒を生存リレーへ自動再送（冪等重複排除） |
+| **IdP / ディレクトリー障害**<br>（GitHub / Google / OIDC / 法人番号 DB 停止） | 新規エイリアス解決・OAuth ログイン不可 | **送信側**: `AliasVaultStore` の TOFU ピン留め済み `(did:jwk, EndpointManifest)` で暗号化継続<br>**受信側**: `GET /inbox`・`POST /inbox/ack`・`/threads*`・`DELETE /blobs/:id` は **ルート鍵（`did:jwk`）チャレンジ署名のみ**で認可・回収 | IdP 復旧後に `forceRefresh` で最新 `Manifest.seq` を再取得 |
+
+### 7.2 マルチリレー回収・状態マージの不変条件
+
+1. **封筒回収の完全性と重複排除（`collectInboxFromRelays`）**:
+   - 受信クライアントは設定された全リレー（HTTP リレーおよび Ad-hoc Drop）を巡回し、一部リレーがタイムアウト・5xx・ネットワーク断を起こしても中断せず、生存リレーから回収した封筒と `errors[]` を返却する。
+   - 回収した封筒は `envelope_id` をキーとして重複排除し、どのリレーから取得したかを `sources[]` に記録した上で `received_at` 昇順に整列する。
+2. **双方向スレッド状態のマージ（`getDeliveryThreadFromRelays` / `listDeliveryThreadsFromRelays`）**:
+   - リレー間でスレッド状態の同期を行わないため、クライアントは全 HTTP リレーからスレッドを取得して結合する。
+   - `DeliveryThreadRecord` は **`updated_at` が最大（最新）のレコード**を採用し、メッセージ一覧は `message_id` で重複排除した上で `created_at` 昇順にマージする。
+   - これにより、Primary 停止中に Backup へ投稿されたメッセージ（例: `msg-2`）と、Primary 復旧後に Primary へ投稿されたメッセージ（例: `msg-3`）が欠落なく統合される。
+3. **大容量 Blob の冗長化と認可削除（`uploadEncryptedBlobToRelays` / `downloadEncryptedBlobFromRelays` / `ackInboxEnvelopes`）**:
+   - Blob は `blob_id = SHA-256(encrypted_bytes)` の Content-Addressed 形式であり、`fanout` で複数リレーへ複製可能。受信側は生存中の任意のリレーからダウンロードし、`plain_sha256` と `blob_key` / `blob_iv` で完全性検証・復号を行う。
+   - `PUT /blobs/:id` 時に `x-delivery-recipients` ヘッダで受信者バケットを認可しておくことで、受信側が `POST /inbox/ack` 時に生存リレー上の紐づく Blob も安全に削除できる。
+
+---
+
+## 8. 段階的実装ロードマップ
 
 ### Phase 1: 鍵ベース DID ＋ GitHub・GitLab 連携 ＋ Sign-then-Encrypt PoC（Cloudflare 無料枠）
 - **鍵・Manifest**: ブラウザ（Web Crypto）でルート鍵（`did:jwk`）と暗号化サブ鍵を生成し、署名付き Endpoint Manifest を [`worker/github-vault.ts`](../../worker/github-vault.ts) 等経由で GitHub（Gist/Repo）・GitLab（Repo/Snippet）・`docs.sorane.dev`・Cloudflare Node に配置できるようにする。
@@ -251,9 +295,9 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 
 ---
 
-## 8. 本番デプロイ・環境変数・セキュリティ不変条件
+## 9. 本番デプロイ・環境変数・セキュリティ不変条件
 
-### 8.1 Cloudflare Worker / コンテナ / Firebase 環境設定
+### 9.1 Cloudflare Worker / コンテナ / Firebase 環境設定
 - **Cloudflare Durable Object SQLite**: [`wrangler.jsonc`](../../wrangler.jsonc) に `SPOT_RELAY_DO`（`SpotTenantRelay`）をバインドし、[`worker/index.ts`](../../worker/index.ts) から `/api/delivery/v1/*`・`/api/relay/v1/*` を SQLite 永続化で処理する。
 - **大容量 Blob 永続化（R2 オプション）**: 128 KiB 超の暗号化添付（`blob_ref`）を永続化する場合は Cloudflare R2 バケットを作成し、`wrangler.jsonc` に `r2_buckets`（`binding: "DELIVERY_BLOBS"`）を追加する（未バインド時は Isolate 内メモリフォールバック）。
 - **環境変数 / シークレット**（[`deliveryRelayOptionsFromEnv`](../../worker/delivery-relay.ts) 経由で 4 系統すべてで共通読込）:
@@ -262,13 +306,24 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
   - `DELIVERY_BLIND_READ_TOKEN`: 管理者/運用者向けの `person:blind:*` 読み取り用 Bearer トークン。
   - `TRUSTED_VC_ISSUERS`: 動的発見（did:web / OpenID 構成 → JWKS）を許す Issuer の許可リスト。ホスト名だけの項目（`issuer.example.jp`）はそのホスト自身の Issuer（`https://issuer.example.jp`・`did:web:issuer.example.jp`）だけに一致し、パス付きテナント（`https://host/tenant`・`did:web:host:tenant`）は完全一致で個別に列挙する。did 文書は `id` が `iss` と一致し、鍵は `assertionMethod` が指すもののみ。OpenID 構成は `issuer` が `iss` と一致すること。発見文書は 64 KiB まで、失敗は 60 秒キャッシュ。
 
-### 8.2 セキュリティ不変条件と回帰テスト
+### 9.2 セキュリティ不変条件と回帰テスト
 1. **呼び出し元指定 OIDC 鍵の信頼禁止（#304）**: `POST /api/delivery/v1/accounts/bind-oidc` および `/aliases/bind` では、リクエストボディ由来の任意 `jwks_uri`・`accepted_issuers` 等で検証鍵を差し替えられないようサーバー設定プリセットを優先し、未検証 VC も拒否する。
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
    - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
    - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。容量は保存前にマーカー/サイドカーを置いてから数えるので、同じ鍵の同時アップロードが合わせて上限を超えることはない（上限付近では両方拒否されうる）。R2 のバケット全体上限は持たない（毎回全マーカーの列挙が要るため。ライフサイクルルールと課金アラートで抑える）。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
 4. **自動検証スイート**:
-   - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストアテスト）
+   - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストア・スキーマ整合性テスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）
+
+### 9.3 機械可読仕様と Lean 4 による形式検証
+- **機械可読仕様**:
+  - データモデル（JSON Schema Draft 2020-12）: [`docs/schemas/delivery-protocol-v2.schema.json`](../schemas/delivery-protocol-v2.schema.json)
+  - Relay HTTP API（OpenAPI 3.1.0）: [`docs/schemas/delivery-relay-v1.openapi.json`](../schemas/delivery-relay-v1.openapi.json)
+  - 実装定数・生成成果物との整合性は [`test/web/delivery-schema.test.mjs`](../../test/web/delivery-schema.test.mjs) で自動検証する。
+- **Lean 4 形式検証スイート（[`docs/formal/delivery/`](../formal/delivery/README.md)）**:
+  - `DeliverySpec.Crypto`: `X-Wing` 優先時の古典鍵非混在（HNDL 保持）、Algorithm Confusion 拒否、External AAD による宛先バインディングを証明。
+  - `DeliverySpec.Directory`: 予約接頭辞への `self_asserted` 拒否、`person:blind:*` 未認証解決の存在オラクル非干渉（Non-Interference）、他 DID からの奪取・解除拒否、`Manifest.seq` 狭義単調増加を証明。
+  - `DeliverySpec.Bcp`: 部分障害下での配信可能性・回収完全性、マルチリレースレッド統合（`updated_at` 最新優先）の結合律・冪等性、参加者上限（`<= 16`）、Blob 排他的所有権・容量上限定理を証明（`lake build` で `sorry` なし検証済み）。
+
 
