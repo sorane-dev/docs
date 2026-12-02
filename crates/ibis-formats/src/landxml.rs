@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
-//! Plan-view preview of J-LandXML terrain triangulations.
+//! Plan-view preview of J-LandXML terrain and alignments.
 
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -10,7 +10,9 @@ use quick_xml::{NsReader, events::Event, name::ResolveResult};
 use roxmltree::Node;
 
 use crate::Error;
-use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_svg};
+use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_svg_with_line_stroke};
+
+mod alignment;
 
 const NS: &str = "http://www.landxml.org/schema/LandXML-1.2";
 const MAX_PREVIEW_FACES: usize = 20_000;
@@ -76,14 +78,14 @@ fn label(value: Option<&str>) -> String {
 }
 
 #[derive(Default)]
-struct Terrain {
+struct Preview {
     markdown: String,
     dataset: GisDataset,
     rendered: usize,
     visible: usize,
 }
 
-impl Terrain {
+impl Preview {
     fn add_surface(
         &mut self,
         group: Node<'_, '_>,
@@ -173,7 +175,7 @@ impl Terrain {
     }
 }
 
-fn read(data: &[u8], render: bool) -> Result<Terrain, Error> {
+fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
     let text = std::str::from_utf8(data).map_err(|_| Error::new("J-LandXML requires UTF-8"))?;
     let xml = roxmltree::Document::parse(text)
         .map_err(|err| Error::new(format!("Invalid J-LandXML: {err}")))?;
@@ -182,9 +184,9 @@ fn read(data: &[u8], render: bool) -> Result<Terrain, Error> {
         return Err(Error::new("Expected a LandXML 1.2 document"));
     }
 
-    let mut terrain = Terrain::default();
-    let markdown = &mut terrain.markdown;
-    markdown.push_str("# J-LandXML 地形プレビュー\n\n");
+    let mut preview = Preview::default();
+    let markdown = &mut preview.markdown;
+    markdown.push_str("# J-LandXML プレビュー\n\n");
     let units = children(root, "Units").next();
     let linear_unit = units.and_then(|units| {
         units.children().find_map(|child| {
@@ -223,34 +225,35 @@ fn read(data: &[u8], render: bool) -> Result<Terrain, Error> {
             ),
         );
         for (group, surface, definition) in surfaces {
-            terrain.add_surface(group, surface, definition, render)?;
+            preview.add_surface(group, surface, definition, render)?;
         }
-        terrain
+        preview
             .markdown
             .push_str("\n座標と標高の範囲は各地形面に含まれる全ての有効点から集計しています。\n");
-        if terrain.visible > MAX_PREVIEW_FACES {
+        if preview.visible > MAX_PREVIEW_FACES {
             let _ = writeln!(
-                terrain.markdown,
+                preview.markdown,
                 "\n平面図は表示対象 {} 面のうち先頭の {MAX_PREVIEW_FACES} 面を描画します。",
-                terrain.visible,
+                preview.visible,
             );
         }
     }
-    terrain
+    alignment::append(root, &mut preview.markdown, &mut preview.dataset, render);
+    preview
         .markdown
-        .push_str("\n中心線形・縦断・横断は表示対象外です。\n");
-    Ok(terrain)
+        .push_str("\n縦断・横断は表示対象外です。\n");
+    Ok(preview)
 }
 
 fn render_svg(dataset: &GisDataset) -> Result<Option<String>, Error> {
     if dataset.features.is_empty() {
         return Ok(None);
     }
-    dataset_to_svg(dataset).map(Some)
+    dataset_to_svg_with_line_stroke(dataset, Some("#b45309")).map(Some)
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
-    read(data, false).map(|terrain| terrain.markdown)
+    read(data, false).map(|preview| preview.markdown)
 }
 
 pub fn to_svg(data: &[u8]) -> Result<Option<String>, Error> {
@@ -258,9 +261,9 @@ pub fn to_svg(data: &[u8]) -> Result<Option<String>, Error> {
 }
 
 pub(crate) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
-    let terrain = read(data, true)?;
-    let svg = render_svg(&terrain.dataset)?;
-    Ok((terrain.markdown, svg))
+    let preview = read(data, true)?;
+    let svg = render_svg(&preview.dataset)?;
+    Ok((preview.markdown, svg))
 }
 
 #[cfg(test)]
@@ -321,6 +324,76 @@ mod tests {
         assert!(!is_landxml(
             b"<doc><LandXML xmlns='http://www.landxml.org/schema/LandXML-1.2'/></doc>"
         ));
+    }
+
+    #[test]
+    fn landxml_alignment_only_opens_and_exports_straights_and_stationing() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments name="road"><Alignment name="design" staStart="100" length="18">
+            <CoordGeom>
+              <Line length="3"><Start name="BP">10 20</Start><End name="A">13 20 1</End></Line>
+              <Curve length="10"><Start>13 20</Start><End>23 20</End></Curve>
+              <Line><Start name="B">23 20</Start><End name="EP">26 24 -2</End></Line>
+            </CoordGeom>
+            <StaEquation staInternal="105" staBack="105" staAhead="85"/>
+            <Feature name="Interval">
+              <Property label="main" value="20"/><Property label="sub" value="5"/>
+            </Feature>
+          </Alignment></Alignments>
+        </LandXML>"#;
+
+        let opened = crate::save::open(xml.to_vec()).unwrap();
+        assert_eq!(crate::Kind::of(&opened.presentation), crate::Kind::Document);
+        let summary = crate::extract::extract_to_markdown(Some("xml"), xml).unwrap();
+        assert_eq!(summary.format, "landxml");
+        assert!(summary.markdown.contains("開始距離標：100"));
+        assert!(
+            summary
+                .markdown
+                .contains("終了距離標（ブレーキ適用前）：118")
+        );
+        assert!(summary.markdown.contains("主測点間隔：20"));
+        assert!(summary.markdown.contains("副測点間隔（記載値）：5"));
+        assert!(summary.markdown.contains("| 105 | 105 | 85 |"));
+        assert!(summary.markdown.contains("Curve（1 件）"));
+        assert!(
+            summary
+                .markdown
+                .contains("| BP (10, 20, —) | A (13, 20, 1) | 100 | 103 |")
+        );
+        assert!(
+            summary
+                .markdown
+                .contains("| B (23, 20, —) | EP (26, 24, -2) | 113 | 118 |")
+        );
+
+        let svg = crate::extract::export_svg(Some("xml"), xml)
+            .unwrap()
+            .unwrap();
+        assert_eq!(svg.matches("<polyline ").count(), 2);
+        assert!(svg.contains(
+            "points=\"20.000000,-10.000000 20.000000,-13.000000\" fill=\"none\" stroke=\"#b45309\""
+        ));
+        assert!(svg.contains("points=\"20.000000,-23.000000 24.000000,-26.000000\""));
+    }
+
+    #[test]
+    fn landxml_preserves_straight_geometry_when_stationing_is_unknown() {
+        let xml = br#"<LandXML xmlns="http://www.landxml.org/schema/LandXML-1.2">
+          <Alignments><Alignment name="south #" staStart="20" length="12">
+            <CoordGeom>
+              <Line length="0"><Start>10 20</Start><End>10 24</End></Line>
+              <Spiral><Start>10 24</Start><End>14 25</End></Spiral>
+              <Line length="5"><Start>14 25</Start><End>19 25</End></Line>
+            </CoordGeom>
+          </Alignment></Alignments>
+        </LandXML>"#;
+        let (summary, svg) = preview(xml).unwrap();
+        assert!(summary.contains("### 中心線形 south &#35;"));
+        assert!(summary.contains("| — (10, 20, —) | — (10, 24, —) | 20 | 24 |"));
+        assert!(summary.contains("| — (14, 25, —) | — (19, 25, —) | — | — |"));
+        assert!(summary.contains("端点間の平面距離で距離標を計算"));
+        assert_eq!(svg.unwrap().matches("<polyline ").count(), 2);
     }
 
     #[test]
