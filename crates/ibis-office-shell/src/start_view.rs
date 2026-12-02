@@ -186,6 +186,7 @@ thread_local! {
     // editor struct so a layout-only change does not touch its field list.
     static MOBILE_NEW_SHEET_OPEN: Cell<bool> = const { Cell::new(false) };
     static MOBILE_SAMPLES_OPEN: Cell<Option<bool>> = const { Cell::new(None) };
+    static START_HISTORY_EDITORS: RefCell<std::collections::HashSet<u64>> = RefCell::new(std::collections::HashSet::new());
 }
 
 fn mobile_new_sheet_open() -> bool {
@@ -427,28 +428,64 @@ fn request_panel(muted: Hsla) -> Div {
 }
 
 impl SlideEditor {
+    pub fn is_start_history_mode(&self) -> bool {
+        START_HISTORY_EDITORS.with(|set| set.borrow().contains(&self.file_id))
+    }
+
+    pub fn set_start_history_mode(&mut self, history: bool, cx: &mut Context<Self>) {
+        START_HISTORY_EDITORS.with(|set| {
+            let mut set = set.borrow_mut();
+            if history {
+                set.insert(self.file_id);
+            } else {
+                set.remove(&self.file_id);
+            }
+        });
+        cx.notify();
+    }
+
     /// The white page under the title bar while no file is open.
     pub(crate) fn render_start_view(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        if narrow {
-            return self.render_mobile_start_view(cx);
-        }
-        // Leaving phone mode must not leave the sheet open for the next visit.
         set_mobile_new_sheet_open(false);
+        let muted = cx.theme().muted_foreground;
+        if self.is_start_history_mode() {
+            return self.render_start_history_view(narrow, cx);
+        }
+        div()
+            .id("start-view")
+            .key_context(crate::editor::WORKSPACE_CONTEXT)
+            .track_focus(&self.focus_handle)
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(rgb(0xffffff))
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .children(self.render_crash_report_banner(cx))
+            .child(self.render_start_chat_card(narrow, cx))
+            .when_some(self.status.clone(), |d, status| {
+                d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status))
+            })
+            .into_any_element()
+    }
+
+    fn render_start_history_view(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+        use gpui_kit::component::Sizable as _;
+        use gpui_kit::component::button::ButtonVariants as _;
         let theme = cx.theme();
         let muted = theme.muted_foreground;
+        let in_workspace = self.embedded_chrome.is_some();
         let open = div()
             .id("start-open")
-            .ml_4()
-            .mt(px(-ICON_EDGE))
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1p5()
             .text_color(rgb(LINK_COLOR))
-            .text_base()
-            .line_height(px(20.))
+            .text_sm()
             .cursor_pointer()
             .hover(|s| s.underline())
-            .child(Icon::new(Material("folder_open")).size(px(20.)).text_color(rgb(LINK_COLOR)))
+            .child(Icon::new(Material("folder_open")).size(px(18.)).text_color(rgb(LINK_COLOR)))
             .child(crate::i18n::text("start.open"))
             .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx)));
         let select_action = start_view_config().and_then(|c| c.select_action).map(|sa| {
@@ -456,7 +493,6 @@ impl SlideEditor {
             let url = sa.url.clone();
             div()
                 .id("start-select-action")
-                .mt(px(-ICON_EDGE))
                 .px_3()
                 .py_1()
                 .rounded(px(999.))
@@ -467,11 +503,11 @@ impl SlideEditor {
                 .items_center()
                 .gap_1()
                 .text_color(rgb(LINK_COLOR))
-                .text_sm()
+                .text_xs()
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(0xe8f0fe)).border_color(rgb(LINK_COLOR)))
-                .child(Icon::new(Material("cloud")).size(px(16.)).text_color(rgb(LINK_COLOR)))
+                .child(Icon::new(Material("cloud")).size(px(15.)).text_color(rgb(LINK_COLOR)))
                 .child(sa.label)
                 .on_click(move |_, _, cx| {
                     if let Some(act) = &action {
@@ -483,17 +519,50 @@ impl SlideEditor {
                     }
                 })
         });
-        // The first badge's left edge under 新規作成's.
-        let new_files = div()
+
+        let header = div()
+            .w_full()
             .flex()
-            .gap_4()
             .flex_wrap()
-            .ml(px(BADGE_OVERHANG - TILE_PADDING))
-            .child(self.new_markdown_tile(cx))
-            .children(crate::format::creatable_infos().into_iter().map(|(kind, info)| self.new_file_tile(kind, info.extension, info.new_badge_color, cx)));
-        let new_files = new_files.when(!crate::host::is_connected(), |row| {
-            row.child(self.render_new_tile("vsdx", 0x2563a8, |this, window, cx| this.new_visio_draft(window, cx), cx))
-        });
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(!in_workspace, |row| {
+                        row.child(
+                            gpui_kit::component::button::Button::new("start-history-back")
+                                .ghost()
+                                .xsmall()
+                                .label("← チャットに戻る")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_start_history_mode(false, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("履歴"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(open)
+                    .when_some(select_action, |row, btn| row.child(btn)),
+            );
 
         div()
             .id("start-view")
@@ -505,45 +574,21 @@ impl SlideEditor {
             .bg(rgb(0xffffff))
             .overflow_hidden()
             .flex()
-            .items_start()
+            .flex_col()
             .child(
                 v_flex()
-                    .w(px(COLUMN_WIDTH))
-                    .min_w(px(if narrow { 0. } else { COLUMN_MIN_WIDTH }))
-                    .flex_shrink(1.0)
-                    .h_full()
-                    .when(narrow, |column| column.px_4())
-                    .when(!narrow, |column| column.px_8())
-                    .pb(px(BOTTOM_MARGIN))
-                    .children(self.render_crash_report_banner(cx))
-                    .child(self.render_start_chat_card(narrow, cx))
-                    .child(section_title("start.new", BOTTOM_MARGIN, 0.0))
-                    .child(new_files)
-                    // The pages' padding (their hover) is part of the space above 選択.
-                    .child(section_title("start.select", BOTTOM_MARGIN - TILE_PADDING, TITLE_GAP))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_4()
-                            .child(open)
-                            .when_some(select_action, |row, btn| row.child(btn)),
-                    )
+                    .w_full()
+                    .max_w(px(760.))
+                    .mx_auto()
+                    .flex_1()
+                    .min_h_0()
+                    .px(px(if narrow { 16. } else { 24. }))
+                    .py(px(if narrow { 12. } else { 20. }))
+                    .child(header)
                     .map(|d| self.recent_files_list(d, cx))
                     .when_some(self.status.clone(), |d, status| d.child(div().mt_3().text_sm().text_color(muted).child(status))),
             )
-            .when(!narrow, |view| view.child(v_flex().w(px(REQUEST_WIDTH)).min_w(px(REQUEST_MIN_WIDTH)).flex_shrink(1.).mr(px(COLUMN_PADDING)).mt(px(BOTTOM_MARGIN)).gap_4()
-                .children(Self::update_button())
-                .child(crate::chrome::brand_logo("start-app-logo",REQUEST_WIDTH / crate::chrome::LOGO_ASPECT,true))
-                .child(Self::version_line(muted))
-                .child(
-                    match start_view_config().and_then(|c| c.panel) {
-                        Some(panel) => custom_panel(&panel, muted).w_full().mt_0().mr_0(),
-                        None => request_panel(muted).w_full().mt_0().mr_0(),
-                    }
-                )))
-        .into_any_element()
+            .into_any_element()
     }
 
     fn render_crash_report_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
