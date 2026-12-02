@@ -46,10 +46,11 @@ impl Item {
                 index,
                 ..
             } => {
-                use crate::actions::{CloseFile, MinimizeWindow, Open, Print, Save, SaveAs};
+                use crate::actions::{CloseFile, MinimizeWindow, Open, Print, ReadIdentityCard, Save, SaveAs};
                 // Retain the native actions and shortcuts for these commands.
                 let item = match id {
                     "file.open" => MenuItem::action(label, Open),
+                    "card-scan.title" => MenuItem::action(label, ReadIdentityCard),
                     "file.save" => MenuItem::action(label, Save),
                     "file.save-as" => MenuItem::action(label, SaveAs),
                     "file.print" => MenuItem::action(label, Print),
@@ -202,6 +203,14 @@ pub fn sync(editor: &SlideEditor, window: &Window, cx: &mut Context<SlideEditor>
                 items.push(Item::Separator);
             }
             items.extend(projection.entries(entries));
+            if id == BarMenu::Static(MenuId::File) {
+                let index = items.iter().position(|item| matches!(item, Item::Command { id: "file.open", .. }));
+                if let Some(index) = index {
+                    let scan = crate::chrome::MenuItem::tr("card-scan.title")
+                        .on(|editor, window, cx| editor.open_card_scan(window, cx));
+                    items.insert(index + 1, projection.command(scan));
+                }
+            }
             if id == BarMenu::Static(MenuId::View) {
                 let toggle = crate::chrome::MenuItem::tr("shell.menu.window-bar")
                     .checked(editor.show_menu_bar)
