@@ -1066,6 +1066,50 @@ pub fn issue_sheet_sd_jwt(
 // Step 4: OID4VP Authorization Request Parser & Key Binding JWT (kb+jwt)
 // ---------------------------------------------------------------------------
 
+/// A single credential query inside an OpenID4VP 1.0 `dcql_query.credentials` array.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DcqlCredentialQuery {
+    /// Credential query identifier (`id`), used as the key in OpenID4VP 1.0 `vp_token` JSON objects.
+    pub id: String,
+    /// Requested credential format (e.g. `"mso_mdoc"`, `"dc+sd-jwt"`).
+    pub format: Option<String>,
+    /// For `mso_mdoc`, the requested `meta.doctype_value` (e.g. `org.iso.23220.1.jp.mnc`).
+    pub doctype_value: Option<String>,
+    /// For `dc+sd-jwt`, the requested `meta.vct_values`.
+    pub vct_values: Vec<String>,
+    /// Canonical claim paths requested for this credential query.
+    pub claims: Vec<String>,
+}
+
+impl DcqlCredentialQuery {
+    /// Returns `true` when this query targets the official smartphone-loaded My Number Card
+    /// (`org.iso.23220.1.jp.mnc` in Apple Wallet / Google Wallet), which must be fulfilled via
+    /// the OS wallet without persisting a copy inside Docs (Pattern A split-wallet flow).
+    pub fn is_official_mobile_mynumber(&self) -> bool {
+        self.format.as_deref() == Some("mso_mdoc")
+            && self.doctype_value.as_deref() == Some(crate::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE)
+    }
+}
+
+/// A credential set constraint inside OpenID4VP 1.0 `dcql_query.credential_sets`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DcqlCredentialSet {
+    /// Alternative combinations of credential query IDs (`options`), any one of which satisfies the set.
+    pub options: Vec<Vec<String>>,
+    /// Whether this credential set must be satisfied (defaults to `true` per OpenID4VP 1.0 §6.1).
+    pub required: bool,
+}
+
+/// Pattern A split-wallet partition of an OpenID4VP 1.0 multi-credential DCQL request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitWalletPartition<'a> {
+    /// Queries targeting OS-managed SE credentials (e.g., Apple Wallet / Google Wallet My Number Card)
+    /// that must be presented directly from the OS wallet to the Verifier without local persistence.
+    pub external_os_wallet: Vec<&'a DcqlCredentialQuery>,
+    /// Queries that Docs can satisfy locally from stored `.mdoc.cose` / SD-JWT credentials.
+    pub local_docs_wallet: Vec<&'a DcqlCredentialQuery>,
+}
+
 /// Parsed OpenID for Verifiable Presentations (OID4VP) Authorization Request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Oid4vpRequest {
@@ -1082,6 +1126,10 @@ pub struct Oid4vpRequest {
     /// Optional DCQL credential query `id` (`dcql_query.credentials[0].id`), used to wrap `vp_token`
     /// as OpenID4VP 1.0 JSON object `{ "<id>": ["<vp_token>"] }`.
     pub dcql_credential_id: Option<String>,
+    /// All parsed OpenID4VP 1.0 DCQL credential queries (`dcql_query.credentials`).
+    pub dcql_credentials: Vec<DcqlCredentialQuery>,
+    /// Optional OpenID4VP 1.0 DCQL `credential_sets` constraints.
+    pub dcql_credential_sets: Vec<DcqlCredentialSet>,
     /// Canonical dot-separated claim paths requested via DCQL (`dcql_query`) or Presentation Exchange (`presentation_definition`).
     pub requested_claims: Vec<String>,
 }
@@ -1446,17 +1494,115 @@ pub fn percent_encode_form_component(input: &str) -> String {
     out
 }
 
-fn extract_dcql_credential_id(json: &str) -> Option<String> {
-    let val: serde_json::Value = serde_json::from_str(json).ok()?;
+fn extract_dcql_details(json: &str) -> (Vec<DcqlCredentialQuery>, Vec<DcqlCredentialSet>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (Vec::new(), Vec::new());
+    };
     let dcql = val.get("dcql_query").unwrap_or(&val);
-    dcql.get("credentials")?
-        .as_array()?
-        .first()?
-        .get("id")?
-        .as_str()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
+    let mut credentials = Vec::new();
+    if let Some(arr) = dcql.get("credentials").and_then(serde_json::Value::as_array) {
+        for item in arr {
+            let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let format = item
+                .get("format")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let meta = item.get("meta");
+            let doctype_value = meta
+                .and_then(|m| m.get("doctype_value"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let vct_values = meta
+                .and_then(|m| m.get("vct_values"))
+                .and_then(serde_json::Value::as_array)
+                .map(|xs| {
+                    xs.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut claims = Vec::new();
+            if let Some(claim_arr) = item.get("claims").and_then(serde_json::Value::as_array) {
+                for c in claim_arr {
+                    if let Some(path_arr) = c.get("path").and_then(serde_json::Value::as_array) {
+                        let segs: Vec<&str> = path_arr
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        if !segs.is_empty() {
+                            let joined = if format.as_deref() == Some("mso_mdoc") && segs.len() == 2 {
+                                format!("{}.{}", segs[0], segs[1])
+                            } else {
+                                segs.join(".")
+                            };
+                            if !claims.contains(&joined) {
+                                claims.push(joined);
+                            }
+                        }
+                    }
+                }
+            }
+            credentials.push(DcqlCredentialQuery {
+                id: id.to_string(),
+                format,
+                doctype_value,
+                vct_values,
+                claims,
+            });
+        }
+    }
+
+    let mut credential_sets = Vec::new();
+    if let Some(sets) = dcql
+        .get("credential_sets")
+        .and_then(serde_json::Value::as_array)
+    {
+        for set in sets {
+            let Some(opts_arr) = set.get("options").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            let mut options = Vec::new();
+            for opt in opts_arr {
+                if let Some(ids) = opt.as_array() {
+                    let parsed_ids: Vec<String> = ids
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    if !parsed_ids.is_empty() {
+                        options.push(parsed_ids);
+                    }
+                }
+            }
+            if !options.is_empty() {
+                let required = set
+                    .get("required")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                credential_sets.push(DcqlCredentialSet { options, required });
+            }
+        }
+    }
+
+    (credentials, credential_sets)
 }
 
 /// Stand-in `client_id` used when a request names no verifier. A key-binding JWT must never carry it as `aud`.
@@ -1501,6 +1647,8 @@ impl Oid4vpRequest {
         let mut response_mode = None;
         let mut state = None;
         let mut dcql_credential_id = None;
+        let mut dcql_credentials = Vec::new();
+        let mut dcql_credential_sets = Vec::new();
         let mut requested_claims = Vec::new();
 
         for pair in query.split('&') {
@@ -1529,8 +1677,13 @@ impl Oid4vpRequest {
                     }
                 }
                 "dcql_query" | "presentation_definition" => {
-                    if k == "dcql_query" && dcql_credential_id.is_none() {
-                        dcql_credential_id = extract_dcql_credential_id(&v);
+                    if k == "dcql_query" && dcql_credentials.is_empty() {
+                        let (creds, sets) = extract_dcql_details(&v);
+                        if dcql_credential_id.is_none() {
+                            dcql_credential_id = creds.first().map(|c| c.id.clone());
+                        }
+                        dcql_credentials = creds;
+                        dcql_credential_sets = sets;
                     }
                     for path in extract_requested_claim_paths_from_json(&v) {
                         if !requested_claims.contains(&path) {
@@ -1553,7 +1706,11 @@ impl Oid4vpRequest {
             }
         }
 
-        if client_id.is_none() && nonce.is_none() && requested_claims.is_empty() {
+        if client_id.is_none()
+            && nonce.is_none()
+            && requested_claims.is_empty()
+            && dcql_credentials.is_empty()
+        {
             return None;
         }
 
@@ -1564,6 +1721,8 @@ impl Oid4vpRequest {
             response_mode,
             state,
             dcql_credential_id,
+            dcql_credentials,
+            dcql_credential_sets,
             requested_claims,
         })
     }
@@ -1577,12 +1736,14 @@ impl Oid4vpRequest {
             .or_else(|| extract_json_string_field(json, "redirect_uri"));
         let response_mode = extract_json_string_field(json, "response_mode");
         let state = extract_json_string_field(json, "state");
-        let dcql_credential_id = extract_dcql_credential_id(json);
+        let (dcql_credentials, dcql_credential_sets) = extract_dcql_details(json);
+        let dcql_credential_id = dcql_credentials.first().map(|c| c.id.clone());
         let requested_claims = extract_requested_claim_paths_from_json(json);
 
         if extract_json_string_field(json, "client_id").is_none()
             && extract_json_string_field(json, "nonce").is_none()
             && requested_claims.is_empty()
+            && dcql_credentials.is_empty()
         {
             return None;
         }
@@ -1594,8 +1755,30 @@ impl Oid4vpRequest {
             response_mode,
             state,
             dcql_credential_id,
+            dcql_credentials,
+            dcql_credential_sets,
             requested_claims,
         })
+    }
+
+    /// Partitions a multi-credential DCQL request according to Pattern A (Split-Wallet Verifier
+    /// Session Binding): official smartphone-loaded My Number Card queries (`org.iso.23220.1.jp.mnc`)
+    /// are routed to the OS Wallet (Apple Wallet / Google Wallet) without ever persisting a copy in
+    /// Docs, while all remaining queries are fulfilled locally by Docs.
+    pub fn partition_for_split_wallet(&self) -> SplitWalletPartition<'_> {
+        let mut external_os_wallet = Vec::new();
+        let mut local_docs_wallet = Vec::new();
+        for query in &self.dcql_credentials {
+            if query.is_official_mobile_mynumber() {
+                external_os_wallet.push(query);
+            } else {
+                local_docs_wallet.push(query);
+            }
+        }
+        SplitWalletPartition {
+            external_os_wallet,
+            local_docs_wallet,
+        }
     }
 
     /// Builds an `application/x-www-form-urlencoded` body for OpenID4VP `response_mode=direct_post`.
@@ -1613,6 +1796,48 @@ impl Oid4vpRequest {
             body.push_str(&percent_encode_form_component(state));
         }
         body
+    }
+
+    /// Builds an OpenID4VP 1.0 multi-credential `application/x-www-form-urlencoded` `direct_post` body
+    /// bundling multiple presentations keyed by their DCQL credential query IDs:
+    /// `vp_token={"<id1>":["<tok1>"],"<id2>":["<tok2>"]}&state=...`.
+    pub fn build_multi_credential_direct_post_body(
+        &self,
+        presentations: &std::collections::BTreeMap<String, Vec<String>>,
+    ) -> Result<String, String> {
+        if presentations.is_empty() {
+            return Err("Multi-credential vp_token must contain at least one credential".into());
+        }
+        for (id, tokens) in presentations {
+            let trimmed = id.trim();
+            if trimmed.is_empty()
+                || !trimmed
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            {
+                return Err(format!("Invalid DCQL credential id: {id}"));
+            }
+            if !self.dcql_credentials.is_empty()
+                && !self.dcql_credentials.iter().any(|q| q.id == trimmed)
+            {
+                return Err(format!(
+                    "Presentation credential id '{trimmed}' is not present in dcql_query"
+                ));
+            }
+            if tokens.is_empty() || tokens.iter().any(|t| t.trim().is_empty()) {
+                return Err(format!(
+                    "Presentation list for credential id '{trimmed}' must be non-empty"
+                ));
+            }
+        }
+        let vp_value = serde_json::to_string(presentations)
+            .map_err(|e| format!("Failed to serialize multi-credential vp_token: {e}"))?;
+        let mut body = format!("vp_token={}", percent_encode_form_component(&vp_value));
+        if let Some(state) = self.state.as_deref().filter(|s| !s.is_empty()) {
+            body.push_str("&state=");
+            body.push_str(&percent_encode_form_component(state));
+        }
+        Ok(body)
     }
 }
 

@@ -762,3 +762,72 @@ fn presentation_audience_refuses_placeholder_or_missing_client_id() {
     let real = Oid4vpRequest::parse("openid4vp://?client_id=https%3A%2F%2Fcity.example.jp%2Fverifier&nonce=n1").expect("parses");
     assert_eq!(real.presentation_audience(), Ok("https://city.example.jp/verifier"));
 }
+
+#[test]
+fn oid4vp_multi_credential_dcql_and_split_wallet_partition() {
+    use std::collections::BTreeMap;
+    use ibis_doc_model::Oid4vpRequest;
+    use ibis_doc_model::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE;
+
+    let req_json = format!(
+        r#"{{
+            "client_id": "x509_san_dns:verifier.example.jp",
+            "nonce": "nonce-multi-01",
+            "response_mode": "direct_post",
+            "response_uri": "https://verifier.example.jp/vp",
+            "state": "st-split-1",
+            "dcql_query": {{
+                "credentials": [
+                    {{
+                        "id": "jp_mobile_mnc",
+                        "format": "mso_mdoc",
+                        "meta": {{ "doctype_value": "{MYNUMBER_OFFICIAL_MDOC_DOCTYPE}" }},
+                        "claims": [{{ "path": ["org.iso.23220.1.jp", "name"] }}]
+                    }},
+                    {{
+                        "id": "emp_badge",
+                        "format": "dc+sd-jwt",
+                        "meta": {{ "vct_values": ["https://example.jp/vc/employee"] }},
+                        "claims": [{{ "path": ["department"] }}]
+                    }}
+                ],
+                "credential_sets": [
+                    {{
+                        "options": [["jp_mobile_mnc", "emp_badge"]],
+                        "required": true
+                    }}
+                ]
+            }}
+        }}"#
+    );
+
+    let req = Oid4vpRequest::parse(&req_json).expect("parses multi-credential DCQL");
+    assert_eq!(req.dcql_credential_id.as_deref(), Some("jp_mobile_mnc"));
+    assert_eq!(req.dcql_credentials.len(), 2);
+    assert_eq!(req.dcql_credential_sets.len(), 1);
+    assert!(req.dcql_credential_sets[0].required);
+
+    let part = req.partition_for_split_wallet();
+    assert_eq!(part.external_os_wallet.len(), 1);
+    assert_eq!(part.external_os_wallet[0].id, "jp_mobile_mnc");
+    assert_eq!(part.local_docs_wallet.len(), 1);
+    assert_eq!(part.local_docs_wallet[0].id, "emp_badge");
+
+    let body = req
+        .build_multi_credential_direct_post_body(&BTreeMap::from([
+            ("emp_badge".to_string(), vec!["eyJ.eyJ.sig~".to_string()]),
+        ]))
+        .expect("builds partial local direct_post body");
+    assert!(body.starts_with("vp_token="));
+    assert!(body.ends_with("&state=st-split-1"));
+
+    // Reject unknown DCQL credential id
+    assert!(
+        req.build_multi_credential_direct_post_body(&BTreeMap::from([(
+            "unknown_id".to_string(),
+            vec!["tok".to_string()],
+        )]))
+        .is_err()
+    );
+}
+
