@@ -1,7 +1,8 @@
 # DID 名前解決（Alias Resolution）＆ 表記揺らぎ正規化設計書
 
 > **ステータス**: Implemented（Step 1–3 実装・単体テスト済み / 2026-11-29）  
-> **関連ドキュメント**: [Distributed Document Delivery 設計書](distributed-document-delivery.md) / [シート正規化ソース設計](sheet-normalization-sources.md) / [名寄せ・データクレンジング Phase 1](data-cleansing-phase1.md)
+> **関連ドキュメント**: [Distributed Document Delivery 設計書](distributed-document-delivery.md) / [シート正規化ソース設計](sheet-normalization-sources.md) / [名寄せ・データクレンジング Phase 1](data-cleansing-phase1.md)  
+> **機械可読仕様・形式検証**: [Protocol JSON Schema](../schemas/delivery-protocol-v2.schema.json) / [Relay OpenAPI 3.1](../schemas/delivery-relay-v1.openapi.json) / [Lean 4 形式検証スイート](../formal/delivery/README.md)
 
 ---
 

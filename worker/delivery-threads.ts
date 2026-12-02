@@ -177,6 +177,9 @@ function nextStatusForMessage(
   current: DeliveryThreadStatus,
   kind: DeliveryThreadMessageKind,
 ): DeliveryThreadStatus {
+  if (current === 'accepted') {
+    return 'accepted';
+  }
   switch (kind) {
     case 'submission':
       return current === 'needs_clarification' || current === 'escalated'

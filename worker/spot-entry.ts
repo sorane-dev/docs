@@ -658,6 +658,46 @@ export function createR2BlobStore(bucket: R2Bucket): DeliveryBlobStore {
       const recipients = (head.customMetadata?.recipients ?? '').split(',').filter(Boolean);
       return recipients.includes(callerBucket);
     },
+    async ackRecipient(blobId, callerBucket) {
+      const head = await bucket.head(blobId);
+      if (!head) return 'not_found';
+      const owner = head.customMetadata?.owner;
+      const ackPrefix = `acks/${blobId}/`;
+      const deleteWithMarkers = async () => {
+        const ackKeys: string[] = [];
+        let cursor: string | undefined;
+        do {
+          const page = await bucket.list({ prefix: ackPrefix, cursor });
+          for (const obj of page.objects) ackKeys.push(obj.key);
+          cursor = page.truncated ? page.cursor : undefined;
+        } while (cursor);
+        const keys = owner ? [blobId, marker(owner, blobId), ...ackKeys] : [blobId, ...ackKeys];
+        await bucket.delete(keys);
+      };
+      if (owner === callerBucket) {
+        await deleteWithMarkers();
+        return 'deleted';
+      }
+      const recipients = (head.customMetadata?.recipients ?? '').split(',').filter(Boolean);
+      if (!recipients.includes(callerBucket)) {
+        return 'forbidden';
+      }
+      await bucket.put(`${ackPrefix}${callerBucket}`, new Uint8Array(0));
+      const acked = new Set<string>();
+      let cursor: string | undefined;
+      do {
+        const page = await bucket.list({ prefix: ackPrefix, cursor });
+        for (const obj of page.objects) {
+          acked.add(obj.key.slice(ackPrefix.length));
+        }
+        cursor = page.truncated ? page.cursor : undefined;
+      } while (cursor);
+      if (recipients.every((r) => acked.has(r))) {
+        await deleteWithMarkers();
+        return 'deleted';
+      }
+      return 'retained';
+    },
     async delete(blobId) {
       const head = await bucket.head(blobId);
       const owner = head?.customMetadata?.owner;
