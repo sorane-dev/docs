@@ -8,18 +8,60 @@
   body { margin: 0; font: 16px system-ui, sans-serif; color: #edf1f5; background: #18212d; }
   main { max-width: 960px; margin: auto; padding: 16px; }
   h1 { margin: 0; font-size: 20px; }
-  #selection { white-space: pre-wrap; }
+  #selection, #properties { white-space: pre-wrap; }
   canvas { display: block; width: 100%; height: min(65vh, 520px); touch-action: none; background: #2c3649; }
 </style>
 <main>
   <h1>ibisOffice wgpu viewport</h1>
-  <p>Click an IFC part to inspect it. Drag to orbit, scroll to zoom, C to toggle the section, [ and ] to move it, R to reset.</p>
+  <p>Click an IFC part to inspect it. Drag to orbit, scroll to zoom, C to toggle the section, [ and ] to move it, R to reset, P to export a PNG.</p>
   <canvas id="viewport" aria-label="3D viewport"></canvas>
   <p id="status" role="status">Starting WebGPU…</p>
+  <p id="export-status" role="status"></p>
   <pre id="selection" aria-live="polite"></pre>
+  <pre id="properties" aria-live="polite"></pre>
 </main>
 <script type="module">
   import init, { start } from './pkg/viewport.js';
+
+  window.addEventListener('ibis-viewport-png', event => {
+    const href = URL.createObjectURL(new Blob([event.detail], {type: 'image/png'}));
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = 'viewport.png';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1000);
+  });
+
+  function connectIfc(value) {
+    const source = new URL(value, location.href);
+    if (source.origin !== location.origin) throw new Error('Serve the IFC from this origin.');
+    const selection = document.getElementById('selection');
+    const properties = document.getElementById('properties');
+    let worker;
+    let request = 0;
+    new MutationObserver(() => {
+      request++;
+      const selectionData = selection.getAttribute('data-ifc-part');
+      if (!selectionData) {
+        properties.textContent = '';
+        return;
+      }
+      if (!worker) {
+        worker = new Worker('./ifc-properties-worker.mjs', {type:'module'});
+        worker.onmessage = ({data}) => {
+          if (data.request === request) properties.textContent = data.error || data.text;
+        };
+        worker.onerror = () => {
+          properties.textContent = 'Could not start the IFC property reader.';
+          worker.terminate();
+          worker = undefined;
+        };
+      }
+      const [expressId, globalId] = JSON.parse(selectionData);
+      properties.textContent = 'Reading property sets…';
+      worker.postMessage({source:source.href, request, expressId, globalId});
+    }).observe(selection, {attributes: true, attributeFilter: ['data-ifc-part']});
+  }
 
   async function load() {
     const query = new URLSearchParams(location.search);
@@ -54,6 +96,7 @@
         offset += chunk.length;
       }
     }
+    if (query.has('ifc')) connectIfc(query.get('ifc'));
     await init();
     start(bytes, query.get('benchmark') === '1');
   }

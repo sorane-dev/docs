@@ -1,4 +1,7 @@
 mod benchmark;
+mod capture;
+#[cfg(not(target_arch = "wasm32"))]
+mod properties;
 mod renderer;
 mod scene;
 
@@ -22,7 +25,12 @@ struct Gpu {
     backend: wgpu::Backend,
 }
 
-type InitResult = Result<Box<Gpu>, String>;
+enum UserEvent {
+    Initialized(Result<Box<Gpu>, String>),
+    Snapshot(Result<Vec<u8>, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Properties(u64, Result<String, String>),
+}
 
 #[derive(Default)]
 struct App {
@@ -35,8 +43,14 @@ struct App {
     scene: Arc<Scene>,
     triangles: usize,
     benchmark: Option<Benchmark>,
-    #[cfg(target_arch = "wasm32")]
-    proxy: Option<winit::event_loop::EventLoopProxy<InitResult>>,
+    proxy: Option<winit::event_loop::EventLoopProxy<UserEvent>>,
+    capturing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    png_path: std::path::PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
+    properties: Option<std::sync::mpsc::Sender<properties::Request>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    property_generation: u64,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -137,9 +151,94 @@ GlobalId: {}",
             eprintln!("{text}");
         }
     }
+
+    fn selection_changed(&mut self) {
+        let part = self.view.selected.and_then(|id| self.scene.parts.get(&id));
+        #[cfg(target_arch = "wasm32")]
+        {
+            let element = web_sys::window()
+                .unwrap()
+                .document()
+                .unwrap()
+                .get_element_by_id("selection")
+                .unwrap();
+            if let Some(part) = part {
+                let request = serde_json::json!([part.express_id, &part.global_id]).to_string();
+                let _ = element.set_attribute("data-ifc-part", &request);
+            } else {
+                let _ = element.remove_attribute("data-ifc-part");
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.property_generation += 1;
+            if let (Some(part), Some(properties)) = (part, &self.properties) {
+                let _ = properties.send(properties::Request {
+                    generation: self.property_generation,
+                    express_id: part.express_id,
+                    global_id: part.global_id.clone(),
+                });
+            }
+        }
+    }
+
+    fn export_png(&mut self, window: &Window) {
+        if self.capturing || self.benchmark.is_some() {
+            return;
+        }
+        let Some(gpu) = &self.gpu else { return };
+        let size = window.inner_size();
+        let snapshot = match gpu.viewport.snapshot(size.width, size.height, &self.view) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                report_export(&error);
+                return;
+            }
+        };
+        self.capturing = true;
+        let section = self.view.section;
+        let part = self
+            .view
+            .selected
+            .and_then(|id| self.scene.parts.get(&id))
+            .map(|part| (part.express_id, part.global_id.clone()));
+        let proxy = self
+            .proxy
+            .as_ref()
+            .expect("application event proxy")
+            .clone();
+        report_export("Exporting PNG…");
+
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = snapshot.encode(section, part).await;
+            let _ = proxy.send_event(UserEvent::Snapshot(result));
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || {
+            let result = snapshot
+                .wait()
+                .and_then(|()| pollster::block_on(snapshot.encode(section, part)));
+            let _ = proxy.send_event(UserEvent::Snapshot(result));
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_png(&self, bytes: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        let mut file = std::fs::File::create_new(&self.png_path)
+            .map_err(|error| format!("{}: {error}", self.png_path.display()))?;
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&self.png_path);
+            return Err(error.to_string());
+        }
+        report_export(&format!("Saved {}", self.png_path.display()));
+        Ok(())
+    }
 }
 
-impl ApplicationHandler<InitResult> for App {
+impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
@@ -176,17 +275,41 @@ impl ApplicationHandler<InitResult> for App {
             }))
         };
         #[cfg(not(target_arch = "wasm32"))]
-        self.user_event(event_loop, pollster::block_on(init));
+        self.user_event(event_loop, UserEvent::Initialized(pollster::block_on(init)));
         #[cfg(target_arch = "wasm32")]
         {
             let proxy = self.proxy.as_ref().expect("Web event loop proxy").clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let _ = proxy.send_event(init.await);
+                let _ = proxy.send_event(UserEvent::Initialized(init.await));
             });
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, result: InitResult) {
+    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+        let result = match event {
+            UserEvent::Initialized(result) => result,
+            UserEvent::Snapshot(result) => {
+                self.capturing = false;
+                #[cfg(not(target_arch = "wasm32"))]
+                let result = result.and_then(|bytes| self.save_png(&bytes));
+                #[cfg(target_arch = "wasm32")]
+                let result = result.and_then(|bytes| download_png(&bytes));
+                if let Err(error) = result {
+                    report_export(&error);
+                }
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            UserEvent::Properties(generation, result) => {
+                if generation == self.property_generation {
+                    match result {
+                        Ok(text) => eprintln!("{text}"),
+                        Err(error) => eprintln!("IFC properties: {error}"),
+                    }
+                }
+                return;
+            }
+        };
         let window = self.window.as_ref().expect("viewport window");
         match result {
             Ok(gpu) => {
@@ -295,6 +418,7 @@ impl ApplicationHandler<InitResult> for App {
                         if size.width > 0 && size.height > 0 {
                             let x = 2.0 * (position.x / f64::from(size.width)) as f32 - 1.0;
                             let y = 1.0 - 2.0 * (position.y / f64::from(size.height)) as f32;
+                            let previous = self.view.selected;
                             self.view.selected = self.scene.pick(
                                 &self.view,
                                 x,
@@ -304,6 +428,9 @@ impl ApplicationHandler<InitResult> for App {
                             self.update_status();
                             self.update_selection(window);
                             window.request_redraw();
+                            if previous != self.view.selected {
+                                self.selection_changed();
+                            }
                         }
                     }
                     self.pressed = None;
@@ -322,6 +449,7 @@ impl ApplicationHandler<InitResult> for App {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let section = self.view.section.unwrap_or_default();
+                let previous = self.view.selected;
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::KeyC) if !event.repeat => {
                         self.view.section = self.view.section.is_none().then_some(0.0);
@@ -333,19 +461,27 @@ impl ApplicationHandler<InitResult> for App {
                         self.view.section = Some((section + 0.1).min(1.2))
                     }
                     PhysicalKey::Code(KeyCode::KeyR) => self.view = View::default(),
+                    PhysicalKey::Code(KeyCode::KeyP) if !event.repeat => {
+                        let window = Arc::clone(window);
+                        self.export_png(&window);
+                        return;
+                    }
                     _ => return,
                 }
                 self.update_status();
                 self.update_selection(window);
                 window.request_redraw();
+                if previous != self.view.selected {
+                    self.selection_changed();
+                }
             }
             _ => {}
         }
     }
 }
 
-fn event_loop() -> EventLoop<InitResult> {
-    EventLoop::<InitResult>::with_user_event()
+fn event_loop() -> EventLoop<UserEvent> {
+    EventLoop::<UserEvent>::with_user_event()
         .build()
         .expect("create event loop")
 }
@@ -355,13 +491,20 @@ fn main() -> Result<(), String> {
     use std::io::Read;
     let mut model = None;
     let mut benchmark = false;
-    for argument in std::env::args_os().skip(1) {
+    let mut source = None;
+    let mut png_path = "viewport.png".into();
+    let mut arguments = std::env::args_os().skip(1);
+    while let Some(argument) = arguments.next() {
         if argument == "--benchmark" {
             benchmark = true;
+        } else if argument == "--ifc" {
+            source = Some(arguments.next().ok_or("--ifc needs an input path")?);
+        } else if argument == "--png" {
+            png_path = arguments.next().ok_or("--png needs an output path")?.into();
         } else if model.is_none() {
             model = Some(argument);
         } else {
-            return Err("Usage: ibis-wgpu-viewport [--benchmark] [model.glb]".into());
+            return Err("Usage: ibis-wgpu-viewport [--benchmark] [--ifc source.ifc] [--png output.png] [model.glb]".into());
         }
     }
     let scene = match model {
@@ -375,8 +518,17 @@ fn main() -> Result<(), String> {
         }
         None => read_glb(FIXTURE)?,
     };
-    event_loop()
-        .run_app(&mut App::new(scene, benchmark))
+    let event_loop = event_loop();
+    let proxy = event_loop.create_proxy();
+    let properties = source.map(|path| properties::start_query_worker(path.into(), proxy.clone()));
+    let mut app = App {
+        proxy: Some(proxy),
+        properties,
+        png_path,
+        ..App::new(scene, benchmark)
+    };
+    event_loop
+        .run_app(&mut app)
         .map_err(|error| error.to_string())
 }
 
@@ -395,5 +547,33 @@ pub fn start(model: Option<Vec<u8>>, benchmark: bool) -> Result<(), wasm_bindgen
         proxy,
         ..App::new(scene, benchmark)
     });
+    Ok(())
+}
+
+fn report_export(message: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    eprintln!("{message}");
+    #[cfg(target_arch = "wasm32")]
+    web_sys::window()
+        .unwrap()
+        .document()
+        .unwrap()
+        .get_element_by_id("export-status")
+        .unwrap()
+        .set_text_content(Some(message));
+}
+
+#[cfg(target_arch = "wasm32")]
+fn download_png(bytes: &[u8]) -> Result<(), String> {
+    let array = js_sys::Uint8Array::from(bytes);
+    let init = web_sys::CustomEventInit::new();
+    init.set_detail(array.as_ref());
+    let event = web_sys::CustomEvent::new_with_event_init_dict("ibis-viewport-png", &init)
+        .map_err(|_| "Could not create PNG download event")?;
+    web_sys::window()
+        .unwrap()
+        .dispatch_event(&event)
+        .map_err(|_| "Could not dispatch PNG download event")?;
+    report_export("PNG exported.");
     Ok(())
 }

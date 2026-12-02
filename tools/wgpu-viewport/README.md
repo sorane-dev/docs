@@ -9,7 +9,7 @@ normalized scene units. Textures, animation and source-format metadata are
 outside the scope of this probe.
 
 Drag to orbit, scroll to zoom, press C to toggle the X section plane, use [ and ]
-to move it, or press R to reset. In the browser, click the canvas to give it
+to move it, R to reset, or P to export a PNG. In the browser, click the canvas to give it
 keyboard focus.
 
 Run the following commands from this directory.
@@ -101,11 +101,41 @@ node. Node extras carry the source identity. In Three.js, set
 `mesh.userData.ibisIfc` before GLTFExporter so the value ends up in
 `node.extras.ibisIfc`. It contains `expressId`, `globalId`, `type` and, when
 available, `name`, `tag`, `description` and `objectType`. The same Express ID
-can appear on several nodes when their attributes agree. Basic IFC attributes
-travel with the GLB. Property-set queries still use the original IFC reader.
+can appear on several nodes when their attributes agree. Basic IFC attributes travel with the GLB. The original IFC supplies the
+property sets when opened alongside the GLB.
 
 For a manual check with the converted models, click the center of the canvas
 and repeat after pressing C. Duplex changes from exterior wall #5498 to party
 wall #4465. Schependomlaan changes from roof covering #860975 to floor slab
 #603896. The browser check compared the selected IDs and basic attributes of
 71 distinct parts with IfcOpenShell reading the original IFC files.
+
+
+## Original IFC properties and PNG
+
+Install the optional IFC reader from this directory before querying property
+sets. The same web-ifc dependency handles the source in a browser worker and
+in a local Node process launched by the native probe.
+
+```sh
+npm ci --ignore-scripts
+cargo run --locked --release -- --ifc /path/to/source.ifc --png /path/to/view.png /path/to/model.glb
+```
+
+For the Web build put both inputs in `data/` and open
+<http://localhost:8796/?model=data/model.glb&ifc=data/source.ifc>. Select a part
+to query the original file. Both the Express ID and GlobalId must match.
+The viewer lists readable scalar, list and enumerated properties from
+occurrence and type property sets. On the desktop it prints them to the
+terminal.
+
+Press C, select a part, then press P. The same renderer draws the current
+camera, section and part highlight into the PNG. The output uses the viewport's
+physical pixel size, up to 4096 pixels per side. PNG text metadata includes
+the section X coordinate and the selected Express ID and GlobalId when present.
+The native probe saves to `--png` (default `viewport.png`) and preserves a file
+already at that path. The browser downloads `viewport.png`.
+
+For Schependomlaan, the center click after C selects slab #603896. Its
+`Pset_SlabCommon` contains `LoadBearing: true` and `IsExternal: false`. Duplex
+selects party wall #4465 and retrieves `Pset_WallCommon` from the source IFC.
