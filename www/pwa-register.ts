@@ -82,15 +82,18 @@ export async function registerServiceWorker(options: RegisterOptions = {}): Prom
     reload();
   });
   const accept = () => { awaitingReload = true; };
-  if (registration.waiting) showUpdateBanner(registration, options, accept);
-  registration.addEventListener('updatefound', () => {
-    const worker = registration.installing;
+  const watchInstalling = (worker: ServiceWorker | null) => {
     if (!worker) return;
     worker.addEventListener('statechange', () => {
       if (worker.state === 'installed' && navigator.serviceWorker.controller) {
         showUpdateBanner(registration, options, accept);
       }
     });
+  };
+  if (registration.waiting) showUpdateBanner(registration, options, accept);
+  watchInstalling(registration.installing);
+  registration.addEventListener('updatefound', () => {
+    watchInstalling(registration.installing);
   });
   if (navigator.onLine) void registration.update().catch(() => {});
   showOfflineBanner(!navigator.onLine, options);
