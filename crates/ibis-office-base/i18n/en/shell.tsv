@@ -2129,6 +2129,9 @@ card-evidence.assurance-read	The capture records an IC card read. Issuer trust i
 card-evidence.assurance-passport	Passport passive authentication passed at capture. Evidence issuer trust is unverified.
 card-evidence.assurance-unknown	Capture verification status is unknown. Issuer trust is unverified.
 card-evidence.hidden	Hidden
+card-evidence.show-tree-tools	Show tree tools
+card-evidence.hide-tree-tools	Hide tree tools
+card-evidence.number	My Number
 card-evidence.image-field	Card face image
 card-evidence.show-number	Show My Number
 card-evidence.hide-number	Hide My Number
@@ -2138,7 +2141,7 @@ card-evidence.photo-loading	Loading portrait…
 card-evidence.photo-error	The portrait could not be displayed.
 card-evidence.passkey-macos	Open this evidence in Docs for macOS with Passkey PRF support.
 card-scan.title	Read IC card…
-card-scan.card-prompt	Place the card on the PC/SC reader and select its type.
+card-scan.card-prompt	Place your My Number Card, driver’s license, or passport on the card reader.
 card-scan.kind-my-number	My Number Card
 card-scan.kind-licence	Driving licence
 card-scan.kind-passport	Passport
@@ -2151,6 +2154,9 @@ card-scan.passport-expiry	Expiration from the MRZ (YYMMDD)
 card-scan.include-photo	Read the card portrait as well
 card-scan.invalid-mrz	Enter the MRZ passport number and six-digit dates.
 card-scan.select-issuer	Choose issuer folder…
+card-scan.change-issuer	Change issuer…
+card-scan.show-settings	Show advanced settings
+card-scan.hide-settings	Hide advanced settings
 card-scan.issuer-required	Select the folder containing the issuer configuration, key and certificates.
 card-scan.save	Protect with Passkey and save…
 card-scan.issuer-name	Issuer configuration file name
@@ -2158,18 +2164,17 @@ card-scan.output-name	Evidence file name
 card-scan.save-folder	Choose evidence destination folder
 card-scan.invalid-filename	Enter file names without a directory path.
 card-scan.changed	The evidence file changed while opening it.
-card-presentation.action	Create VP…
+card-presentation.action	Create presentation…
 card-presentation.request	Choose verifier request JSON
 card-presentation.confirm	Review the presentation
-card-presentation.save	Save VP…
+card-presentation.save	Choose where to save…
 card-presentation.folder	Choose VP destination folder
 card-presentation.saved	VP saved
 card-presentation.failed	Could not create the VP
 card-presentation.invalid	Check the verification request. Its recipient and disclosures must fit in the confirmation dialog.
 card-presentation.format	Format
 card-presentation.untrusted	A VP containing My Number requires a verifier ID and response URL registered in the trusted verifier settings.
-card-presentation.cleartext-output	The VP containing the selected disclosures will be saved as an unencrypted JSON file.
-card-presentation.output-location	Save to
+card-presentation.cleartext-output	The presentation is saved as an unencrypted JSON file.
 card-presentation.purpose-required	Specify the purpose for presenting My Number.
 card-presentation.verifier	Verifier ID
 card-presentation.endpoint	Response URL
@@ -2181,10 +2186,11 @@ card-scan.photo-use-number	Use My Number on my card only to read its portrait
 card-scan.surface-code	Verification code B (14 digits)
 card-scan.surface-code-help	Enter the six-digit birth date, four-digit expiration year, and four-digit security code from the card front.
 card-scan.invalid-surface-code	Enter all 14 digits of verification code B.
-card-scan.refresh-readers	Refresh readers
-card-scan.select-reader	Choose a card reader
-card-scan.no-readers	Connect a card reader and refresh this list.
+card-scan.no-readers	Connect a card reader.
 card-scan.checking-readers	Checking for card readers…
+card-scan.unsupported-card	Could not identify this card. Lift it off the reader and try again.
+card-scan.multiple-cards	Leave just one card on the readers.
+card-scan.card-removed	The card was removed. Place it on the reader and enter your details again.
 card-scan.working	Working…
 card-scan.configure-wallet-folder	Set Wallet folder… (optional)
 card-scan.reset-wallet-folder	Clear Wallet folder preference

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
-use gpui_kit::component::{Disableable as _, Selectable as _};
 use gpui_kit::*;
 use zeroize::Zeroizing;
 
@@ -12,12 +15,11 @@ use crate::card_wallet_location;
 use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
 use crate::editor::SlideEditor;
 use crate::i18n::text;
-use crate::jpki_card::MyNumberPortrait;
 use crate::jpki_card::pcsc_native::PcscCardTransport;
+use crate::jpki_card::{AID_CARD_AP, CardTransport, MyNumberPortrait, select_df_response};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Card {
-    #[default]
     MyNumber,
     Licence,
     Passport,
@@ -31,20 +33,141 @@ impl Card {
             Self::Passport => "card-scan.kind-passport",
         }
     }
+
+    fn detect(transport: &mut dyn CardTransport) -> Result<Option<Self>, String> {
+        // SELECT is public and does not try any credential, even on a locked card.
+        use crate::{jpdl_card::AID_JPDL_DF1, passport_card::AID_EPASSPORT};
+        let card_applications: [(Self, &[u8]); 3] = [
+            (Self::MyNumber, &AID_CARD_AP),
+            (Self::Licence, &AID_JPDL_DF1),
+            (Self::Passport, &AID_EPASSPORT),
+        ];
+        for (kind, aid) in card_applications {
+            if select_df_response(transport, aid)?.is_ok() {
+                return Ok(Some(kind));
+            }
+        }
+        Ok(None)
+    }
+}
+
+type CardSession = Arc<Mutex<Option<PcscCardTransport>>>;
+
+enum ReaderState {
+    Checking,
+    NoReaders,
+    Waiting,
+    Unsupported,
+    Multiple,
+    Error(String),
+    Ready(Card, CardSession),
+}
+
+impl ReaderState {
+    fn label(&self) -> SharedString {
+        match self {
+            Self::Checking => text("card-scan.checking-readers"),
+            Self::NoReaders => text("card-scan.no-readers"),
+            Self::Waiting => text("card-scan.card-prompt"),
+            Self::Unsupported => text("card-scan.unsupported-card"),
+            Self::Multiple => text("card-scan.multiple-cards"),
+            Self::Error(error) => error.clone().into(),
+            Self::Ready(card, _) => text(card.title()),
+        }
+    }
+}
+
+impl PartialEq for ReaderState {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Ready(left_card, left), Self::Ready(right_card, right)) => {
+                left_card == right_card && Arc::ptr_eq(left, right)
+            }
+            (Self::Error(left), Self::Error(right)) => left == right,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
+struct ConnectedCard {
+    reader_name: String,
+    kind: Option<Card>,
+    session: CardSession,
+}
+
+#[derive(Default)]
+struct CardMonitor {
+    cards: Vec<ConnectedCard>,
+}
+
+impl CardMonitor {
+    fn poll(&mut self) -> ReaderState {
+        let readers = match PcscCardTransport::list_readers() {
+            Ok(readers) => readers,
+            Err(error) => {
+                self.cards.clear();
+                return ReaderState::Error(error);
+            }
+        };
+        self.cards.retain(|card| {
+            readers.contains(&card.reader_name)
+                && card.session.lock().is_ok_and(|session| {
+                    session.as_ref().is_some_and(PcscCardTransport::is_present)
+                })
+        });
+        if readers.is_empty() {
+            return ReaderState::NoReaders;
+        }
+        let mut last_error = None;
+        for reader_name in readers {
+            if self
+                .cards
+                .iter()
+                .any(|card| card.reader_name == reader_name)
+            {
+                continue;
+            }
+            let mut transport = match PcscCardTransport::connect_if_present(&reader_name) {
+                Ok(Some(transport)) => transport,
+                Ok(None) => continue,
+                Err(error) => {
+                    last_error = Some(error);
+                    continue;
+                }
+            };
+            match Card::detect(&mut transport) {
+                Ok(kind) => self.cards.push(ConnectedCard {
+                    reader_name,
+                    kind,
+                    session: Arc::new(Mutex::new(Some(transport))),
+                }),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        let mut supported = self
+            .cards
+            .iter()
+            .filter_map(|card| card.kind.map(|kind| (kind, card.session.clone())));
+        match (supported.next(), supported.next()) {
+            (Some(_), Some(_)) => ReaderState::Multiple,
+            (Some((kind, session)), None) => ReaderState::Ready(kind, session),
+            (None, _) if !self.cards.is_empty() => ReaderState::Unsupported,
+            _ => last_error.map_or(ReaderState::Waiting, ReaderState::Error),
+        }
+    }
 }
 
 pub(crate) struct CardScanDialog {
-    card: Card,
+    reader_state: ReaderState,
     secrets: [Entity<InputState>; 3],
     retain_number: bool,
     photo: bool,
     photo_with_number: bool,
-    readers: Option<Result<Vec<String>, String>>,
-    reader: Option<String>,
     issuer_directory: Option<PathBuf>,
     issuer_name: Entity<InputState>,
     output_name: Entity<InputState>,
     wallet_folder: Option<PathBuf>,
+    show_settings: bool,
     error: Option<String>,
 }
 
@@ -121,79 +244,94 @@ impl SlideEditor {
         if self.card_scan_running {
             return;
         }
+        if self.card_scan.is_some() {
+            self.sidebar_open = true;
+            cx.notify();
+            return;
+        }
         self.end_text_edit(window, cx);
         if self.dialog.active {
             self.close_dialog(window, cx);
         }
         self.card_scan = Some(CardScanDialog {
-            card: Card::MyNumber,
+            reader_state: ReaderState::Checking,
             secrets: std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true))),
             retain_number: false,
             photo: false,
             photo_with_number: false,
-            readers: None,
-            reader: None,
             issuer_directory: None,
             issuer_name: cx.new(|cx| InputState::new(window, cx).default_value("scan.json")),
             output_name: cx.new(|cx| InputState::new(window, cx).default_value("identity.sorid")),
             wallet_folder: card_wallet_location::configured_folder(),
+            show_settings: false,
             error: None,
         });
         self.sidebar_open = true;
-        self.refresh_card_readers(window, cx);
+        self.monitor_card_readers(window, cx);
     }
 
-    fn refresh_card_readers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.card_scan.as_mut() else {
+    fn monitor_card_readers(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.card_scan.as_ref() else {
             return;
         };
         let form = state.issuer_name.entity_id();
-        state.readers = None;
         cx.notify();
-        let readers = cx
-            .background_executor()
-            .spawn(async { PcscCardTransport::list_readers() });
         cx.spawn_in(window, async move |this, cx| {
-            let readers = readers.await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(state) = this
-                    .card_scan
-                    .as_mut()
-                    .filter(|state| state.issuer_name.entity_id() == form)
+            let mut monitor = CardMonitor::default();
+            loop {
+                let Some(running) = this
+                    .update(cx, |editor, _| {
+                        editor
+                            .card_scan
+                            .as_ref()
+                            .filter(|state| state.issuer_name.entity_id() == form)
+                            .map(|_| editor.card_scan_running)
+                    })
+                    .ok()
+                    .flatten()
                 else {
-                    return;
+                    break;
                 };
-                if let Ok(names) = &readers {
-                    state.reader = state
-                        .reader
-                        .take()
-                        .filter(|name| names.contains(name))
-                        .or_else(|| (names.len() == 1).then(|| names[0].clone()));
-                } else {
-                    state.reader = None;
+                if !running {
+                    let (next_monitor, detected) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let detected = monitor.poll();
+                            (monitor, detected)
+                        })
+                        .await;
+                    monitor = next_monitor;
+                    let _ = this.update_in(cx, |editor, window, cx| {
+                        let Some(state) = editor.card_scan.as_mut().filter(|state| {
+                            state.issuer_name.entity_id() == form && !editor.card_scan_running
+                        }) else {
+                            return;
+                        };
+                        if state.reader_state != detected {
+                            state.reader_state = detected;
+                            state.secrets = std::array::from_fn(|_| {
+                                cx.new(|cx| InputState::new(window, cx).masked(true))
+                            });
+                            state.retain_number = false;
+                            state.photo = false;
+                            state.photo_with_number = false;
+                            cx.notify();
+                        }
+                    });
                 }
-                state.readers = Some(readers);
-                cx.notify();
-            });
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+            }
         })
         .detach();
     }
 
-    fn select_card_kind(&mut self, card: Card, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.card_scan.as_mut() else {
+    fn choose_card_issuer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.card_scan.as_ref() else {
             return;
         };
-        if state.card == card {
-            return;
-        }
-        state.card = card;
-        state.secrets =
-            std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
-        state.error = None;
-        cx.notify();
-    }
-
-    fn choose_card_issuer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = state.issuer_name.entity_id();
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -209,7 +347,11 @@ impl SlideEditor {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                if let Some(state) = this.card_scan.as_mut() {
+                if let Some(state) = this
+                    .card_scan
+                    .as_mut()
+                    .filter(|state| state.issuer_name.entity_id() == form)
+                {
                     state.issuer_directory = Some(path);
                     state.error = None;
                     cx.notify();
@@ -257,56 +399,45 @@ impl SlideEditor {
 
     pub(crate) fn card_scan_panel(&self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let state = self.card_scan.as_ref()?;
-        let card = state.card;
-        let mut body =
-            crate::chrome::panel_form()
-                .child(crate::chrome::panel_note(text("card-scan.card-prompt")))
-                .child(
-                    crate::chrome::action_button("card-scan-refresh-readers")
-                        .label(text("card-scan.refresh-readers"))
-                        .disabled(self.card_scan_running || state.readers.is_none())
-                        .on_click(cx.listener(|editor, _, window, cx| {
-                            editor.refresh_card_readers(window, cx)
-                        })),
-                );
-        body = match state.readers.as_ref() {
-            Some(Ok(readers)) if !readers.is_empty() => body
-                .child(crate::chrome::panel_note(text("card-scan.select-reader")))
-                .children(readers.iter().enumerate().map(|(index, name)| {
-                    let name = name.clone();
-                    crate::chrome::action_button(("card-scan-reader", index))
-                        .selected(state.reader.as_ref() == Some(&name))
-                        .disabled(self.card_scan_running)
-                        .label(name.clone())
-                        .on_click(cx.listener(move |editor, _, _, cx| {
-                            if let Some(state) = editor.card_scan.as_mut() {
-                                state.reader = Some(name.clone());
-                                state.error = None;
-                                cx.notify();
-                            }
-                        }))
-                })),
-            Some(Ok(_)) => body.child(crate::chrome::panel_note(text("card-scan.no-readers"))),
-            Some(Err(error)) => body.child(crate::chrome::panel_note(error.clone())),
-            None => body.child(crate::chrome::panel_note(text(
-                "card-scan.checking-readers",
-            ))),
-        };
-        body = body.child(
-            gpui_kit::component::h_flex().gap_2().flex_wrap().children(
-                [Card::MyNumber, Card::Licence, Card::Passport]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, kind)| {
-                        crate::chrome::action_button(("card-scan-type", index))
-                            .selected(kind == card)
-                            .disabled(self.card_scan_running)
-                            .label(text(kind.title()))
-                            .on_click(cx.listener(move |editor, _, window, cx| {
-                                editor.select_card_kind(kind, window, cx)
-                            }))
+        let body = match &state.reader_state {
+            ReaderState::Ready(card, _) => self.card_scan_fields(*card, state, cx),
+            state => crate::chrome::panel_form().child(crate::chrome::panel_note(state.label())),
+        }
+        .children(crate::chrome::panel_message(
+            state.error.as_deref().unwrap_or(""),
+        ));
+
+        let mut actions = crate::chrome::action_bar();
+        if matches!(state.reader_state, ReaderState::Ready(..)) {
+            actions = actions.action(
+                ActionDefinition::new(
+                    "card-scan-save",
+                    text(if self.card_scan_running {
+                        "card-scan.working"
+                    } else {
+                        "card-scan.save"
                     }),
-            ),
+                    ActionButtonKind::Primary,
+                )
+                .disabled(self.card_scan_running)
+                .on_click(
+                    cx.listener(|editor, _, window, cx| editor.scan_card_to_file(window, cx)),
+                ),
+            );
+        }
+        Some(SidebarPanel::with_footer(
+            text("card-scan.title"),
+            body.into_any_element(),
+            actions.action(crate::chrome::dialog_cancel_definition(cx)),
+        ))
+    }
+
+    fn card_scan_fields(&self, card: Card, state: &CardScanDialog, cx: &mut Context<Self>) -> Div {
+        let mut body = crate::chrome::panel_form().child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text(card.title())),
         );
         let labels: &[&str] = match card {
             Card::MyNumber => &["card-scan.my-number-pin"],
@@ -326,41 +457,44 @@ impl SlideEditor {
         }
         if card == Card::MyNumber {
             body = body
-                .child(
-                    crate::chrome::action_button("card-scan-retain-number")
-                        .selected(state.retain_number)
-                        .disabled(self.card_scan_running)
-                        .label(text("card-scan.retain-number"))
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            if let Some(state) = editor.card_scan.as_mut() {
-                                state.retain_number = !state.retain_number;
-                                cx.notify();
-                            }
-                        })),
-                )
-                .child(
-                    crate::chrome::action_button("card-scan-photo")
-                        .selected(state.photo)
-                        .disabled(self.card_scan_running)
-                        .label(text("card-scan.include-photo"))
-                        .on_click(cx.listener(|editor, _, _, cx| {
-                            if let Some(state) = editor.card_scan.as_mut() {
-                                state.photo = !state.photo;
-                                cx.notify();
-                            }
-                        })),
-                )
+                .child(crate::chrome::checkbox_button(
+                    "card-scan-photo",
+                    text("card-scan.include-photo"),
+                    state.photo,
+                    self.card_scan_running,
+                    cx.listener(|editor, _, _, cx| {
+                        if let Some(state) = editor.card_scan.as_mut() {
+                            state.photo = !state.photo;
+                            cx.notify();
+                        }
+                    }),
+                ))
+                .child(crate::chrome::checkbox_button(
+                    "card-scan-retain-number",
+                    text("card-scan.retain-number"),
+                    state.retain_number,
+                    self.card_scan_running,
+                    cx.listener(|editor, _, _, cx| {
+                        if let Some(state) = editor.card_scan.as_mut() {
+                            state.retain_number = !state.retain_number;
+                            cx.notify();
+                        }
+                    }),
+                ))
                 .children((state.photo && !state.retain_number).then(|| {
-                    crate::chrome::action_button("card-scan-photo-use-number")
-                        .selected(state.photo_with_number)
-                        .disabled(self.card_scan_running)
-                        .label(text("card-scan.photo-use-number"))
-                        .on_click(cx.listener(|editor, _, _, cx| {
+                    crate::chrome::checkbox_button(
+                        "card-scan-photo-use-number",
+                        text("card-scan.photo-use-number"),
+                        state.photo_with_number,
+                        self.card_scan_running,
+                        cx.listener(|editor, _, _, cx| {
                             if let Some(state) = editor.card_scan.as_mut() {
                                 state.photo_with_number = !state.photo_with_number;
                                 cx.notify();
                             }
-                        }))
+                        }),
+                    )
+                    .ml_4()
                 }))
                 .children(
                     (state.photo && !state.retain_number && !state.photo_with_number).then(|| {
@@ -377,27 +511,60 @@ impl SlideEditor {
                     }),
                 );
         }
-        body = body.child(
+        let issuer = state
+            .issuer_directory
+            .as_ref()
+            .and_then(|path| path.file_name());
+        body.child(
             gpui_kit::component::h_flex()
                 .gap_2()
+                .flex_wrap()
                 .items_center()
                 .child(
                     crate::chrome::action_button("card-scan-issuer")
-                        .label(text("card-scan.select-issuer"))
+                        .label(text(if issuer.is_some() {
+                            "card-scan.change-issuer"
+                        } else {
+                            "card-scan.select-issuer"
+                        }))
                         .disabled(self.card_scan_running)
                         .on_click(cx.listener(|editor, _, window, cx| {
                             editor.choose_card_issuer(window, cx)
                         })),
                 )
                 .children(
-                    state
-                        .issuer_directory
-                        .as_ref()
-                        .and_then(|p| p.file_name())
-                        .map(|name| div().text_sm().child(name.to_string_lossy().into_owned())),
+                    issuer
+                        .map(|name| crate::chrome::panel_note(name.to_string_lossy().into_owned())),
                 ),
-        );
-        body = body
+        )
+        .child(
+            gpui_kit::component::h_flex().child(
+                crate::chrome::action_button("card-scan-settings")
+                    .ghost()
+                    .label(text(if state.show_settings {
+                        "card-scan.hide-settings"
+                    } else {
+                        "card-scan.show-settings"
+                    }))
+                    .disabled(self.card_scan_running)
+                    .on_click(cx.listener(|editor, _, _, cx| {
+                        if let Some(state) = editor.card_scan.as_mut() {
+                            state.show_settings = !state.show_settings;
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
+        .children(
+            state
+                .show_settings
+                .then(|| self.card_scan_settings(state, cx)),
+        )
+    }
+
+    fn card_scan_settings(&self, state: &CardScanDialog, cx: &mut Context<Self>) -> Div {
+        let body = crate::chrome::panel_form().pl_4();
+        let body = body
             .child(div().text_sm().child(text("card-scan.issuer-name")))
             .child(
                 crate::chrome::transient_text_field(&state.issuer_name)
@@ -410,66 +577,37 @@ impl SlideEditor {
                     .full_width()
                     .disabled(self.card_scan_running),
             );
-        body = body
-            .child(
-                gpui_kit::component::h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        crate::chrome::action_button("card-scan-wallet-folder")
-                            .disabled(self.card_scan_running)
-                            .label(text("card-scan.configure-wallet-folder"))
-                            .on_click(cx.listener(|editor, _, window, cx| {
-                                editor.choose_wallet_folder(window, cx)
-                            })),
-                    )
-                    .children(state.wallet_folder.as_ref().map(|_| {
-                        crate::chrome::action_button("card-scan-wallet-folder-reset")
-                            .disabled(self.card_scan_running)
-                            .label(text("card-scan.reset-wallet-folder"))
-                            .on_click(cx.listener(|editor, _, _, cx| {
-                                if let Some(state) = editor.card_scan.as_mut() {
-                                    card_wallet_location::reset_folder();
-                                    state.wallet_folder = None;
-                                    cx.notify();
-                                }
-                            }))
-                    })),
-            )
-            .children(
-                state
-                    .wallet_folder
-                    .as_ref()
-                    .map(|path| crate::chrome::panel_note(path.to_string_lossy().into_owned())),
-            )
-            .children(crate::chrome::panel_message(
-                state.error.as_deref().unwrap_or(""),
-            ));
-
-        let actions = crate::chrome::action_bar()
-            .action(
-                ActionDefinition::new(
-                    "card-scan-save",
-                    text(if self.card_scan_running {
-                        "card-scan.working"
-                    } else {
-                        "card-scan.save"
-                    }),
-                    ActionButtonKind::Primary,
+        body.child(
+            gpui_kit::component::h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    crate::chrome::action_button("card-scan-wallet-folder")
+                        .disabled(self.card_scan_running)
+                        .label(text("card-scan.configure-wallet-folder"))
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.choose_wallet_folder(window, cx)
+                        })),
                 )
-                .disabled(
-                    self.card_scan_running || state.readers.is_none() || state.reader.is_none(),
-                )
-                .on_click(
-                    cx.listener(|editor, _, window, cx| editor.scan_card_to_file(window, cx)),
-                ),
-            )
-            .action(crate::chrome::dialog_cancel_definition(cx));
-        Some(SidebarPanel::with_footer(
-            text("card-scan.title"),
-            body.into_any_element(),
-            actions,
-        ))
+                .children(state.wallet_folder.as_ref().map(|_| {
+                    crate::chrome::action_button("card-scan-wallet-folder-reset")
+                        .disabled(self.card_scan_running)
+                        .label(text("card-scan.reset-wallet-folder"))
+                        .on_click(cx.listener(|editor, _, _, cx| {
+                            if let Some(state) = editor.card_scan.as_mut() {
+                                card_wallet_location::reset_folder();
+                                state.wallet_folder = None;
+                                cx.notify();
+                            }
+                        }))
+                })),
+        )
+        .children(
+            state
+                .wallet_folder
+                .as_ref()
+                .map(|path| crate::chrome::panel_note(path.to_string_lossy().into_owned())),
+        )
     }
 
     fn scan_card_to_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -479,9 +617,10 @@ impl SlideEditor {
         let Some(state) = self.card_scan.as_mut() else {
             return;
         };
-        let Some(reader) = state.reader.clone() else {
+        let ReaderState::Ready(card, session) = &state.reader_state else {
             return;
         };
+        let session = session.clone();
         let Some(issuer_directory) = state.issuer_directory.as_ref() else {
             state.error = Some(text("card-scan.issuer-required").to_string());
             cx.notify();
@@ -493,6 +632,7 @@ impl SlideEditor {
             file_name(issuer_name.as_str()),
             file_name(output_name.as_str()),
         ) else {
+            state.show_settings = true;
             state.error = Some(text("card-scan.invalid-filename").to_string());
             cx.notify();
             return;
@@ -506,7 +646,7 @@ impl SlideEditor {
             output_name.add_extension("sorid");
         }
         let input = ScanValues {
-            card: state.card,
+            card: *card,
             values: state
                 .secrets
                 .each_ref()
@@ -564,7 +704,14 @@ impl SlideEditor {
                 let (bytes, loaded) = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut reader = PcscCardTransport::connect(Some(&reader))?;
+                        // Use the same PC/SC handle as detection. Never reconnect
+                        // and apply the submitted PIN to a replacement card.
+                        let mut reader = session
+                            .lock()
+                            .ok()
+                            .and_then(|mut session| session.take())
+                            .filter(PcscCardTransport::is_present)
+                            .ok_or_else(|| text("card-scan.card-removed").to_string())?;
                         let (bytes, preview) = card_evidence::capture_with_passkey(
                             &mut reader,
                             input.card_input(),
@@ -661,4 +808,52 @@ pub(crate) async fn unlock_card_evidence(
 fn file_name(value: &str) -> Option<&str> {
     let name = value.trim();
     (std::path::Path::new(name).file_name()? == name).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Card;
+    use crate::{
+        jpdl_card::AID_JPDL_DF1,
+        jpki_card::{AID_CARD_AP, CardTransport},
+        passport_card::AID_EPASSPORT,
+    };
+
+    struct DetectionCard<'a> {
+        selected: Option<&'a [u8]>,
+        probes: usize,
+    }
+
+    impl CardTransport for DetectionCard<'_> {
+        fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
+            let [0x00, 0xA4, 0x04, 0x0C, len, aid @ ..] = apdu else {
+                panic!("detection must only send SELECT by AID");
+            };
+            assert_eq!(usize::from(*len), aid.len());
+            self.probes += 1;
+            Ok(if self.selected == Some(aid) {
+                vec![0x90, 0x00]
+            } else {
+                vec![0x6A, 0x82]
+            })
+        }
+    }
+
+    #[test]
+    fn card_scan_detects_supported_cards_without_authentication() {
+        let cases: [(Option<&[u8]>, Option<Card>, usize); 4] = [
+            (Some(&AID_CARD_AP), Some(Card::MyNumber), 1),
+            (Some(&AID_JPDL_DF1), Some(Card::Licence), 2),
+            (Some(&AID_EPASSPORT), Some(Card::Passport), 3),
+            (None, None, 3),
+        ];
+        for (selected, expected, probes) in cases {
+            let mut card = DetectionCard {
+                selected,
+                probes: 0,
+            };
+            assert_eq!(Card::detect(&mut card), Ok(expected));
+            assert_eq!(card.probes, probes);
+        }
+    }
 }

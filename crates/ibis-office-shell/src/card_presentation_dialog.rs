@@ -55,9 +55,7 @@ fn review(request: &Request) -> Result<String, String> {
         return Err(text("card-presentation.invalid").to_string());
     }
     let mut message = format!(
-        "{}  {}\n{}  {}\n{}  {}\n{}  {}\n{}",
-        text("card-presentation.format"),
-        request.format_name(),
+        "{}  {}\n{}  {}\n\n{}\n{}\n{}",
         text("card-presentation.verifier"),
         request.client_id,
         text("card-presentation.endpoint"),
@@ -72,6 +70,12 @@ fn review(request: &Request) -> Result<String, String> {
             text("card-presentation.number")
         ));
     }
+    message.push_str(&format!(
+        "\n\n{}  {}\n{}",
+        text("card-presentation.format"),
+        request.format_name(),
+        text("card-presentation.cleartext-output"),
+    ));
     Ok(message)
 }
 
@@ -117,32 +121,6 @@ pub(crate) fn export(
                     Ok::<_, String>((request, message, bytes, binding))
                 })
                 .await?;
-            let selected_folder = cx
-                .update(|_, cx| {
-                    cx.prompt_for_paths(PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        extensions: Vec::new(),
-                        multiple: false,
-                        prompt: Some(text("card-presentation.folder").into()),
-                    })
-                })
-                .map_err(|error| error.to_string())?;
-            let Some(folder) = selected_folder
-                .await
-                .map_err(|_| "Could not select the VP destination folder")?
-                .map_err(|error| error.to_string())?
-                .and_then(|paths| paths.into_iter().next())
-            else {
-                return Ok(None);
-            };
-            let output = folder.join(filename);
-            let mut message = message;
-            message.push_str(&format!(
-                "\n\n{}\n{}  {output:?}",
-                text("card-presentation.cleartext-output"),
-                text("card-presentation.output-location"),
-            ));
             let buttons = [
                 PromptButton::ok(text("card-presentation.save")),
                 PromptButton::cancel(text("_shell.cancel")),
@@ -161,6 +139,26 @@ pub(crate) fn export(
             if confirmation.await.ok() != Some(0) {
                 return Ok(None);
             }
+            let selected_folder = view
+                .update_in(cx, |_, _, cx| {
+                    cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        extensions: Vec::new(),
+                        multiple: false,
+                        prompt: Some(text("card-presentation.folder").into()),
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(folder) = selected_folder
+                .await
+                .map_err(|_| "Could not select the VP destination folder")?
+                .map_err(|error| error.to_string())?
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return Ok(None);
+            };
+            let output = folder.join(filename);
             if view.update(cx, |_, _| ()).is_err() {
                 return Ok(None);
             }
