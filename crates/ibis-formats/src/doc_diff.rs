@@ -161,44 +161,70 @@ pub fn diff_xlsx(before_bytes: &[u8], after_bytes: &[u8]) -> Result<XlsxDiffRepo
     Ok(report)
 }
 
+/// The most cells of the LCS table (`u32`, 64 MiB). Beyond it the changed middle is shown as removed then added, without matching lines in it.
+const MAX_LCS_CELLS: usize = 16 * 1024 * 1024;
+
 /// Compute an LCS line-level diff and a side-by-side 新旧対照表 Markdown table.
+///
+/// The lines the two texts start and end with in common are matched first, and the LCS table is only built for the changed middle, up to
+/// [`MAX_LCS_CELLS`]: a table for whole long documents (tens of thousands of lines each) would take gigabytes and abort the process.
 pub fn diff_text_lines(before: &str, after: &str) -> TextDiffReport {
     let a: Vec<&str> = before.lines().collect();
     let b: Vec<&str> = after.lines().collect();
     let m = a.len();
     let n = b.len();
 
-    // DP table for LCS lengths
-    let mut dp = vec![vec![0usize; n + 1]; m + 1];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            if a[i] == b[j] {
-                dp[i][j] = dp[i + 1][j + 1] + 1;
-            } else {
-                dp[i][j] = dp[i + 1][j].max(dp[i][j + 1]);
+    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (a_end, b_end) = (m - suffix, n - suffix);
+    let (rows, cols) = (a_end - prefix, b_end - prefix);
+
+    // LCS lengths of the middle: dp[li * (cols + 1) + lj] for a[prefix + li..a_end] and b[prefix + lj..b_end].
+    let width = cols + 1;
+    let use_lcs = (rows + 1).checked_mul(width).is_some_and(|cells| cells <= MAX_LCS_CELLS);
+    let mut dp = if use_lcs { vec![0u32; (rows + 1) * width] } else { Vec::new() };
+    if use_lcs {
+        for li in (0..rows).rev() {
+            for lj in (0..cols).rev() {
+                dp[li * width + lj] = if a[prefix + li] == b[prefix + lj] {
+                    dp[(li + 1) * width + lj + 1] + 1
+                } else {
+                    dp[(li + 1) * width + lj].max(dp[li * width + lj + 1])
+                };
             }
         }
     }
 
     let mut report = TextDiffReport::default();
-    let mut i = 0usize;
-    let mut j = 0usize;
     let mut md = String::from("| 旧 (Before) | 新 (After) |\n| --- | --- |\n");
-
     let esc = |s: &str| s.replace('|', "\\|");
 
-    while i < m || j < n {
-        if i < m && j < n && a[i] == b[j] {
-            report.unchanged_lines += 1;
-            report.hunks.push(LineDiffItem {
-                kind: "unchanged".to_string(),
-                before_line: Some(i + 1),
-                after_line: Some(j + 1),
-                text: a[i].to_string(),
-            });
+    let unchanged = |report: &mut TextDiffReport, i: usize, j: usize| {
+        report.unchanged_lines += 1;
+        report.hunks.push(LineDiffItem {
+            kind: "unchanged".to_string(),
+            before_line: Some(i + 1),
+            after_line: Some(j + 1),
+            text: a[i].to_string(),
+        });
+    };
+
+    for k in 0..prefix {
+        unchanged(&mut report, k, k);
+    }
+
+    let (mut i, mut j) = (prefix, prefix);
+    while i < a_end || j < b_end {
+        if i < a_end && j < b_end && a[i] == b[j] {
+            unchanged(&mut report, i, j);
             i += 1;
             j += 1;
-        } else if i < m && (j == n || dp[i + 1][j] >= dp[i][j + 1]) {
+        } else if i < a_end
+            && (j == b_end || !use_lcs || {
+                let (li, lj) = (i - prefix, j - prefix);
+                dp[(li + 1) * width + lj] >= dp[li * width + lj + 1]
+            })
+        {
             report.removed_lines += 1;
             report.hunks.push(LineDiffItem {
                 kind: "removed".to_string(),
@@ -208,7 +234,7 @@ pub fn diff_text_lines(before: &str, after: &str) -> TextDiffReport {
             });
             md.push_str(&format!("| ~~{}~~ | |\n", esc(a[i])));
             i += 1;
-        } else if j < n {
+        } else {
             report.added_lines += 1;
             report.hunks.push(LineDiffItem {
                 kind: "added".to_string(),
@@ -219,6 +245,10 @@ pub fn diff_text_lines(before: &str, after: &str) -> TextDiffReport {
             md.push_str(&format!("| | **{}** |\n", esc(b[j])));
             j += 1;
         }
+    }
+
+    for k in 0..suffix {
+        unchanged(&mut report, a_end + k, b_end + k);
     }
 
     report.shinkyu_markdown = md;
@@ -261,5 +291,33 @@ mod tests {
         assert_eq!(rep.unchanged_lines, 1);
         assert!(rep.shinkyu_markdown.contains("~~第1条 旧規定~~"));
         assert!(rep.shinkyu_markdown.contains("**第1条 新規定**"));
+    }
+
+    #[test]
+    fn diff_text_lines_matches_common_ends_and_bounds_memory_on_long_texts() {
+        // 30,000 changed lines on each side: a full LCS table would be 900M cells (7 GB as usize).
+        let before: String = (0..30_000).map(|k| format!("旧 {k}\n")).collect::<String>() + "末尾 共通";
+        let after: String = "先頭 追加\n".to_string() + &(0..30_000).map(|k| format!("新 {k}\n")).collect::<String>() + "末尾 共通";
+        let rep = diff_text_lines(&before, &after);
+        assert_eq!(rep.removed_lines, 30_000);
+        assert_eq!(rep.added_lines, 30_001);
+        assert_eq!(rep.unchanged_lines, 1);
+        let last = rep.hunks.last().unwrap();
+        assert_eq!((last.kind.as_str(), last.before_line, last.after_line), ("unchanged", Some(30_001), Some(30_002)));
+
+        // Common first and last lines are kept with their line numbers around a small change.
+        let rep = diff_text_lines("a\nb\nc\nd", "a\nx\nc\nd");
+        let kinds: Vec<(&str, Option<usize>, Option<usize>)> =
+            rep.hunks.iter().map(|h| (h.kind.as_str(), h.before_line, h.after_line)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("unchanged", Some(1), Some(1)),
+                ("removed", Some(2), None),
+                ("added", None, Some(2)),
+                ("unchanged", Some(3), Some(3)),
+                ("unchanged", Some(4), Some(4)),
+            ]
+        );
     }
 }
