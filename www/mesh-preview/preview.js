@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {
-  Box3, Color, DirectionalLight, HemisphereLight, LoadingManager,
+  Box3, BufferAttribute, BufferGeometry, Color, DirectionalLight, DoubleSide, HemisphereLight, LoadingManager,
   Matrix4, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import { OrbitControls } from './vendor/examples/jsm/controls/OrbitControls.js';
@@ -9,6 +9,7 @@ import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from './vendor/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from './vendor/examples/jsm/loaders/STLLoader.js';
 import { localAxes, unpackTile } from './plateau.js';
+import { readCityGml } from './citygml.js';
 
 const SAMPLE = 'https://assets.cms.plateau.reearth.io/assets/3f/e07412-5455-40c0-9f64-2ac43086a209/13101_chiyoda-ku_pref_2025_citygml_1_op_bldg_3dtiles_13101_chiyoda-ku_lod1/data/data11.b3dm';
 const MAX_BYTES = 32 * 1024 * 1024;
@@ -100,12 +101,21 @@ async function loadMesh(input, extension) {
   if (!input.byteLength || input.byteLength > MAX_BYTES) {
     throw new Error('32 MiB以下のファイルを選んでください。');
   }
+  if (extension === 'gml' || extension === 'citygml') {
+    const { positions, ...summary } = readCityGml(new TextDecoder().decode(input), MAX_TRIANGLES);
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    const mesh = new Mesh(geometry, new MeshStandardMaterial({ color: 0xb5cbe3, side: DoubleSide }));
+    mesh.userData.cityGml = summary;
+    return mesh;
+  }
   if (extension === 'obj') return new OBJLoader().parse(new TextDecoder().decode(input));
   if (extension === 'stl') {
     return new Mesh(new STLLoader().parse(input), new MeshStandardMaterial({ color: 0xb5cbe3 }));
   }
   if (extension !== 'glb' && extension !== 'b3dm') {
-    throw new Error('B3DM・GLB・OBJ・STLを選んでください。');
+    throw new Error('CityGML・B3DM・GLB・OBJ・STLを選んでください。');
   }
   const { glb, center } = extension === 'b3dm' ? unpackTile(input) : { glb: input };
   if (new TextDecoder().decode(glb.slice(0, 4)) !== 'glTF') throw new Error('GLB ヘッダーが不正です。');
@@ -154,10 +164,16 @@ async function setup() {
       mesh = await loadMesh(await read(request.signal), name.split('.').pop().toLowerCase());
       if (generation !== id) return;
       const { count, bounds } = geometrySummary(mesh);
+      const city = mesh.userData.cityGml;
       view.show(mesh, bounds);
       mesh = undefined;
       reset.disabled = false;
       status.textContent = name + ' · ' + count.toLocaleString('ja-JP') + ' 三角形';
+      if (city) {
+        status.textContent += ` · LOD2 ${city.counts[2]}／LOD1 ${city.counts[1]} 建物・建物部分`;
+        if (city.skipped) status.textContent += ` · 未読込の面・参照 ${city.skipped} 件`;
+        if (city.limited) status.textContent += ' · 表示上限に達しました';
+      }
     } catch (error) {
       if (generation === id) status.textContent = '開けませんでした。' + (error instanceof Error ? error.message : String(error));
     } finally {
