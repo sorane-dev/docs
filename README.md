@@ -60,6 +60,7 @@ Each area below summarizes what this fork has built and contributed — noting i
 - **LAS/LAZ point clouds** *(Fork)*: Plan preview, recorded coordinate reference system, point counts, elevation range, and classification counts.
 - **Interactive 3D preview** *(Fork)*: A WebGL 2 viewer for PLATEAU CityGML building surfaces (EPSG:6697, LOD1/2), individual B3DM tiles, and local GLB, OBJ, and STL meshes. Includes a sample from Chiyoda City, Tokyo. Local IFC files open in a Web workspace tab with orbit, part selection and IFC properties. The viewer uses WebGPU with a WebGL fallback.
 - **OOXML & ODF Compatibility** *(Adopted: [#190](https://github.com/ibisjp/ibis-office/issues/190), [#221](https://github.com/ibisjp/ibis-office/issues/221))*: Office 2007 Standard encryption decryption, DOCX `w14:paraId` preservation, and extended ODF nested/hidden-row/column import.
+- **GeoPackage (`.gpkg`)** *(Fork)*: Desktop layer inventory with recorded CRS and bounds, plus a bounded vector map preview. Tile and attribute tables are listed.
 
 ### WordPerfect compatibility
 

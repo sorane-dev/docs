@@ -40,6 +40,10 @@
 | Web・PWA・認証・配信 | `docs.sorane.dev` / `ibis.sorane.dev` での PWA オフラインローカルファイル対応、GitHub App Vault 連携、Google アカウントログイン・Google Drive 保存、macOS Passkey Associated Domains、構造化 HTML 書き出し、Wasm Brotli 単一/分割配信、静的日本語フォントサブセット。 | [PWA](pwa-ja.md)、[HTML 出力](browser-html-export.md)、[埋め込み](web-embedding-ja.md)、[Wasm 配信](web-wasm-delivery.md) |
 | デスクトップ・モバイル・Pocket・CI | `soraneDocs` ブランディング、Android（`gpui-android`、Play 内部トラック自動配信）/ iOS（`gpui-ios`）移植、M5Stack Cardputer Zero 向け Slint 軽量版（`crates/sorane-pocket`）、CycloneDX 1.6 SBOM/CBOM 生成、Linux AppImage の GitHub Artifact Attestations 来歴署名。 | [開発者ガイド](developer-guide-ja.md)、[運用](fork-workflow.md)、[Cardputer Zero](cardputer-zero.md)、[サプライチェーン検証](supply-chain-fit-gap.md) |
 
+### GeoPackage の閲覧
+
+デスクトップ版では、単体の GeoPackage（`.gpkg`、256 MiB まで）からレイヤー名、データ種別、座標参照系、登録範囲を表示します。平面図には、先頭の最大8ベクターレイヤーのうち描画できる最初のレイヤーを元の座標系で表示します。対象は基本の WKB 地物で、最大128地物・20,000頂点をプレビューします。属性テーブルやタイルレイヤーは一覧で確認できます。CLI は Markdown／SVG 出力、MCP は Markdown／構造抽出に対応します。
+
 ## 確認方法
 
 upstream を取り込んだら、比較 SHA、導線の欠落、CI 結果を確認して本ドキュメントを更新する。
