@@ -6,6 +6,7 @@
 
 use std::fs;
 
+use ibis_formats::embedded_objects;
 use ibis_formats::sanitize::{SanitizeOptions, inspect_ooxml_risks, sanitize_ooxml};
 use serde_json::{Value, json};
 
@@ -86,8 +87,63 @@ fn sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     }))
 }
 
+fn read_embedded_source(path: &std::path::Path) -> Result<Vec<u8>, ToolError> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(embedded_objects::MAX_DOCUMENT_BYTES as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| ToolError::invalid(format!("{}: {error}", path.display())))?;
+    Ok(bytes)
+}
+
+fn inspect_embedded_objects(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs, args.str_arg("path")?,
+        &["docx", "xlsx", "pptx", "docm", "xlsm", "pptm"], true,
+    )?;
+    let bytes = read_embedded_source(&path)?;
+    let findings = embedded_objects::inspect(&bytes).map_err(ToolError::invalid)?;
+    Ok(json!({ "findings": findings }))
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn strip_embedded_objects(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use std::io::Write as _;
+    let source = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["docx"], true)?;
+    let output = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["docx"], false)?;
+    let bytes = read_embedded_source(&source)?;
+    let (copy, removed) = embedded_objects::strip_word(&bytes).map_err(ToolError::invalid)?;
+    let parent = output.parent().ok_or_else(|| ToolError::invalid("Invalid output path"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| ToolError::new("internal", error.to_string()))?;
+    staged.write_all(&copy).map_err(|error| ToolError::new("internal", error.to_string()))?;
+    staged.persist_noclobber(&output)
+        .map_err(|error| ToolError::invalid(format!("{}: {}", output.display(), error.error)))?;
+    Ok(json!({ "written": output.display().to_string(), "bytes": copy.len(), "removed": removed }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
+        Tool {
+            name: "doc_inspect_embedded_objects",
+            description: "Look for selected executable and OLE fingerprints in the expanded parts of an OOXML document.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[("path", string("Readable Office OOXML document path."))], &["path"]),
+            run: inspect_embedded_objects,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "doc_strip_embedded_objects",
+            description: "Create a new DOCX copy omitting embedded objects matched by the fingerprint policy. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| object(&[
+                ("path", string("Source DOCX file.")),
+                ("output_path", string("New DOCX destination.")),
+            ], &["path", "output_path"]),
+            run: strip_embedded_objects,
+        },
         Tool {
             name: "doc_inspect_risks",
             description: "Inspect an OOXML file (.xlsx, .docx, .pptx) before external publication for author/company metadata, hidden sheets/rows/columns, comments, tracked changes, speaker notes, and masked PII candidates (email, JP phone, My Number).",
@@ -151,4 +207,24 @@ mod tests {
         assert_eq!(r2["hidden_sheets"], json!([]));
         assert!(r2["metadata"]["creator"].is_null());
     }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn embedded_object_copy_never_overwrites_existing_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.docx");
+        let output = dir.path().join("output.docx");
+        let mut zip = Writer::new();
+        zip.add("[Content_Types].xml", EntryMeta::new(), b"<Types/>").unwrap();
+        zip.add("word/document.xml", EntryMeta::new(), b"<document/>").unwrap();
+        let original = zip.finish().unwrap();
+        fs::write(&source, &original).unwrap();
+        fs::write(&output, b"existing destination").unwrap();
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let args = json!({ "path": source, "output_path": output });
+        assert!(strip_embedded_objects(&mut service, &args).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"existing destination");
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
 }

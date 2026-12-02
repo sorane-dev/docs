@@ -43,6 +43,7 @@ mod comments;
 pub mod art_borders;
 pub mod binary_inspect;
 pub mod delivery_preflight;
+pub mod embedded_objects;
 mod blank;
 mod cfb;
 mod cell_style;
