@@ -354,6 +354,10 @@ export async function createSignedManifest(input: {
     encryption_keys: input.encryptionKeys.map((k) => ({
       id: k.id,
       alg: k.alg,
+      ...(k.status !== undefined ? { status: k.status } : {}),
+      ...(k.decrypt_only_until !== undefined ? { decrypt_only_until: k.decrypt_only_until } : {}),
+      ...(k.holder_label !== undefined ? { holder_label: k.holder_label } : {}),
+      ...(k.role !== undefined ? { role: k.role } : {}),
       publicKeyJwk: k.alg === ENCRYPTION_ALG_XWING
         ? canonicalPublicXWingJwk(k.publicKeyJwk)
         : k.alg === ENCRYPTION_ALG_ECDH_P256

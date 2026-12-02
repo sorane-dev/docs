@@ -65,6 +65,10 @@ export interface RelayEndpoint {
 export interface ManifestEncryptionKey {
   id: string;
   alg: string;
+  status?: 'active' | 'retiring';
+  decrypt_only_until?: number;
+  holder_label?: string;
+  role?: 'primary' | 'duty_officer' | 'escrow';
   publicKeyJwk: DeliveryPublicJwk | Record<string, unknown>;
 }
 
@@ -468,10 +472,16 @@ function canonicalManifestEncryptionKey(k: ManifestEncryptionKey): ManifestEncry
   if (!k.publicKeyJwk || typeof k.publicKeyJwk !== 'object') {
     throw new Error(`Manifest encryption key ${k.id} missing publicKeyJwk`);
   }
+  const extra: Partial<ManifestEncryptionKey> = {};
+  if (k.status !== undefined) extra.status = k.status;
+  if (k.decrypt_only_until !== undefined) extra.decrypt_only_until = k.decrypt_only_until;
+  if (k.holder_label !== undefined) extra.holder_label = k.holder_label;
+  if (k.role !== undefined) extra.role = k.role;
   if (k.alg === ENCRYPTION_ALG_XWING) {
     return {
       id: k.id,
       alg: k.alg,
+      ...extra,
       publicKeyJwk: canonicalPublicXWingJwk(k.publicKeyJwk),
     };
   }
@@ -479,6 +489,7 @@ function canonicalManifestEncryptionKey(k: ManifestEncryptionKey): ManifestEncry
     return {
       id: k.id,
       alg: k.alg,
+      ...extra,
       publicKeyJwk: canonicalPublicP256Jwk(k.publicKeyJwk),
     };
   }
@@ -486,6 +497,7 @@ function canonicalManifestEncryptionKey(k: ManifestEncryptionKey): ManifestEncry
   return {
     id: k.id,
     alg: k.alg,
+    ...extra,
     publicKeyJwk: k.publicKeyJwk,
   };
 }
