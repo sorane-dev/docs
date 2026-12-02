@@ -12,15 +12,24 @@
   <header>
     <div class="title"><a href="../">soraneDocs</a><h1>3Dプレビュー</h1></div>
     <div class="actions">
-      <label class="choose">ファイルを開く<input id="file" type="file" accept=".gml,.citygml,.b3dm,.glb,.obj,.stl"></label>
-      <button id="sample" type="button">千代田区のサンプル</button>
+      <label class="choose">ファイルを開く<input id="file" type="file" disabled accept=".ifc,.gml,.citygml,.b3dm,.glb,.obj,.stl"></label>
+      <button id="sample" type="button" disabled>千代田区のサンプル</button>
+      <button id="save-view" type="button" disabled>視点をPNGで保存</button>
       <button id="reset" type="button" disabled>視点を戻す</button>
     </div>
   </header>
   <main>
-    <div id="viewport" aria-label="3Dモデル"></div>
-    <footer><span id="status" role="status">CityGML・B3DM・GLB・OBJ・STLを開けます。</span><span>ドラッグで回転・スクロールで拡大縮小</span>
-      <a href="https://www.mlit.go.jp/plateau/">サンプル出典　国土交通省 Project PLATEAU</a></footer>
+    <div id="viewport" aria-label="3Dモデル">
+      <aside id="inspector" aria-labelledby="inspector-title" hidden>
+        <div><h2 id="inspector-title">部材属性</h2><button id="close-inspector" aria-label="部材属性を閉じる" type="button">×</button></div>
+        <dl id="attributes"></dl>
+      </aside>
+    </div>
+    <footer><span id="status" role="status">IFC・CityGML・B3DM・GLB・OBJ・STLを開けます。</span><span id="controls-hint">ドラッグで回転・スクロールで拡大縮小</span>
+      <a href="https://www.mlit.go.jp/plateau/">サンプル出典　国土交通省 Project PLATEAU</a>
+      <a href="./vendor/ifc/LICENSE.md">web-ifc ライセンス</a>
+      <a href="https://github.com/ThatOpen/engine_web-ifc/tree/8e9bfebfbc6505960f01376c24f5a8e76ded6042">web-ifc ソース</a>
+    </footer>
   </main>
 </body>
 </html>
