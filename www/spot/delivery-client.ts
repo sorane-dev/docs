@@ -890,6 +890,30 @@ export async function postDeliveryThreadMessageOnRelays(
   throw new Error(`All relays failed to post thread message: ${results.map((r) => r.error).join('; ')}`);
 }
 
+const THREAD_STATUS_RANK: Record<ThreadStatus, number> = {
+  submitted: 0,
+  needs_clarification: 1,
+  escalated: 2,
+  resubmitted: 3,
+  accepted: 4,
+};
+
+export function joinThreadStatus(a: ThreadStatus, b: ThreadStatus): ThreadStatus {
+  if (a === 'accepted' || b === 'accepted') return 'accepted';
+  return THREAD_STATUS_RANK[b] > THREAD_STATUS_RANK[a] ? b : a;
+}
+
+function mergeThreadRecords(a: ThreadRecord, b: ThreadRecord): ThreadRecord {
+  const newest = b.updated_at > a.updated_at ? b : a;
+  return {
+    ...newest,
+    participants: Array.from(new Set([...a.participants, ...b.participants])),
+    status: joinThreadStatus(a.status, b.status),
+    created_at: Math.min(a.created_at, b.created_at),
+    updated_at: Math.max(a.updated_at, b.updated_at),
+  };
+}
+
 export async function getDeliveryThreadFromRelays(
   relays: RelayEndpoint[],
   auth: ThreadAuth,
@@ -898,16 +922,14 @@ export async function getDeliveryThreadFromRelays(
 ): Promise<{ thread: ThreadRecord; items: ThreadMessageItem[]; errors: Array<{ relay: string; error: string }> }> {
   const targets = sortHttpRelays(relays);
   const errors: Array<{ relay: string; error: string }> = [];
-  let freshestThread: ThreadRecord | null = null;
+  let mergedThread: ThreadRecord | null = null;
   const seen = new Map<string, ThreadMessageItem>();
 
   await Promise.all(
     targets.map(async (relay) => {
       try {
         const res = await getDeliveryThread(relay.url, auth, threadId, options);
-        if (!freshestThread || res.thread.updated_at > freshestThread.updated_at) {
-          freshestThread = res.thread;
-        }
+        mergedThread = mergedThread ? mergeThreadRecords(mergedThread, res.thread) : res.thread;
         for (const item of res.items) {
           if (!seen.has(item.message_id)) {
             seen.set(item.message_id, item);
@@ -919,11 +941,11 @@ export async function getDeliveryThreadFromRelays(
     }),
   );
 
-  if (!freshestThread) {
+  if (!mergedThread) {
     throw new Error(`All relays failed to fetch thread: ${errors.map((e) => e.error).join('; ')}`);
   }
   const items = [...seen.values()].sort((a, b) => a.created_at - b.created_at);
-  return { thread: freshestThread, items, errors };
+  return { thread: mergedThread, items, errors };
 }
 
 export async function listDeliveryThreadsFromRelays(
@@ -943,9 +965,7 @@ export async function listDeliveryThreadsFromRelays(
         okCount += 1;
         for (const t of items) {
           const prev = seen.get(t.thread_id);
-          if (!prev || t.updated_at > prev.updated_at) {
-            seen.set(t.thread_id, t);
-          }
+          seen.set(t.thread_id, prev ? mergeThreadRecords(prev, t) : t);
         }
       } catch (err) {
         errors.push({ relay: relay.url, error: err instanceof Error ? err.message : String(err) });

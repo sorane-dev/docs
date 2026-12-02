@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
+import { createFileBlobStore, createSqliteDeliveryThreadStore } from '../../deploy/container/server.mjs';
 import { createFirestoreDeliveryThreadStore } from '../../deploy/firebase/firestore-delivery-store.js';
 import {
   createSignedManifest,
@@ -25,6 +25,7 @@ import {
   deliverEnvelopeToRelays,
   downloadEncryptedBlobFromRelays,
   getDeliveryThreadFromRelays,
+  joinThreadStatus,
   listDeliveryThreadsFromRelays,
   postDeliveryThreadMessageOnRelays,
   uploadEncryptedBlobToRelays,
@@ -539,4 +540,143 @@ test('Ad-hoc github-drop enforces createOnly non-overwrite and supports deleteFr
   assert.equal(deleted, true);
   assert.equal((await collectFromDropRelay(relay, bucket, auth, fetchImpl)).length, 0);
 });
+
+test('createFileBlobStore ackRecipient retains CC blob until all recipients ack', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sorane-fs-blob-'));
+  try {
+    const store = createFileBlobStore(dir);
+    const blobId = 'd'.repeat(64);
+    const owner = '1'.repeat(64);
+    const r1 = '2'.repeat(64);
+    const r2 = '3'.repeat(64);
+    const bytes = new Uint8Array([10, 20, 30, 40]);
+
+    const putRes = await store.put(blobId, bytes, owner, {
+      maxOwnerBytes: 1024,
+      recipients: [r1, r2],
+    });
+    assert.equal(putRes, 'stored');
+
+    assert.equal(await store.ackRecipient(blobId, '9'.repeat(64)), 'forbidden');
+    assert.equal(await store.ackRecipient(blobId, r1), 'retained');
+    assert.deepEqual(await store.get(blobId), bytes);
+
+    assert.equal(await store.ackRecipient(blobId, r2), 'deleted');
+    assert.equal(await store.get(blobId), null);
+    assert.equal(await store.ackRecipient(blobId, r2), 'not_found');
+
+    const blobId2 = 'e'.repeat(64);
+    await store.put(blobId2, bytes, owner, { maxOwnerBytes: 1024, recipients: [r1, r2] });
+    assert.equal(await store.ackRecipient(blobId2, owner), 'deleted');
+    assert.equal(await store.get(blobId2), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('delivery thread status lattice: accepted is terminal/absorbing across messages and skewed relays', async () => {
+  assert.equal(joinThreadStatus('accepted', 'needs_clarification'), 'accepted');
+  assert.equal(joinThreadStatus('needs_clarification', 'accepted'), 'accepted');
+  assert.equal(joinThreadStatus('submitted', 'escalated'), 'escalated');
+
+  const aliceSign = await generateSigningKeyPair();
+  const aliceDid = didJwkFromPublicJwk(aliceSign.publicJwk);
+  const aliceKeyHash = await keyHashFromDid(aliceDid);
+  const bobSign = await generateSigningKeyPair();
+  const bobDid = didJwkFromPublicJwk(bobSign.publicJwk);
+  const bobKeyHash = await keyHashFromDid(bobDid);
+
+  const relaysMap = new Map([
+    [
+      'https://relay-a.example',
+      {
+        store: createMemoryDeliveryRelayStore(),
+        blobStore: createMemoryBlobStore(),
+        threadStore: createMemoryDeliveryThreadStore(),
+        down: false,
+        nowMs: () => 1_700_000_000_000,
+      },
+    ],
+    [
+      'https://relay-b.example',
+      {
+        store: createMemoryDeliveryRelayStore(),
+        blobStore: createMemoryBlobStore(),
+        threadStore: createMemoryDeliveryThreadStore(),
+        down: false,
+        nowMs: () => 1_700_000_000_000,
+      },
+    ],
+  ]);
+  const fetchImpl = createMultiRelayRouter(relaysMap);
+  const relays = [
+    { priority: 1, url: 'https://relay-a.example/api/delivery/v1', provider: 'cloudflare' },
+    { priority: 2, url: 'https://relay-b.example/api/delivery/v1', provider: 'cloudflare' },
+  ];
+  const aliceAuth = { rootPrivateJwk: aliceSign.privateJwk, rootPublicJwk: aliceSign.publicJwk };
+  const bobAuth = { rootPrivateJwk: bobSign.privateJwk, rootPublicJwk: bobSign.publicJwk };
+
+  await createDeliveryThreadOnRelays(
+    relays,
+    aliceAuth,
+    {
+      threadId: 'th-lattice-1',
+      procedure: 'transcript',
+      participants: [aliceKeyHash, bobKeyHash],
+      messageId: 'msg-l-1',
+      envelope: 'enc-1',
+    },
+    { mode: 'fanout', fetchImpl },
+  );
+
+  // Relay A receives 'acceptance' -> accepted (at t=1_700_000_000_000)
+  await postDeliveryThreadMessageOnRelays(
+    [relays[0]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-2',
+      kind: 'acceptance',
+      envelope: 'enc-2',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  // Posting clarification_request after accepted on Relay A must NOT regress from accepted
+  await postDeliveryThreadMessageOnRelays(
+    [relays[0]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-3',
+      kind: 'clarification_request',
+      envelope: 'enc-3',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  const relayAThread = await getDeliveryThreadFromRelays([relays[0]], aliceAuth, 'th-lattice-1', { fetchImpl });
+  assert.equal(relayAThread.thread.status, 'accepted');
+
+  // Relay B receives only 'clarification_request' at a NEWER timestamp -> needs_clarification
+  relaysMap.get('https://relay-b.example').nowMs = () => 1_700_000_050_000;
+  await postDeliveryThreadMessageOnRelays(
+    [relays[1]],
+    bobAuth,
+    {
+      threadId: 'th-lattice-1',
+      messageId: 'msg-l-4',
+      kind: 'clarification_request',
+      envelope: 'enc-4',
+    },
+    { mode: 'fallback', fetchImpl },
+  );
+
+  // Aggregating across both relays must join statuses -> 'accepted' wins over newer 'needs_clarification'
+  const merged = await getDeliveryThreadFromRelays(relays, aliceAuth, 'th-lattice-1', { fetchImpl });
+  assert.equal(merged.thread.status, 'accepted');
+  const listed = await listDeliveryThreadsFromRelays(relays, aliceAuth, { fetchImpl });
+  assert.equal(listed.items.find((t) => t.thread_id === 'th-lattice-1')?.status, 'accepted');
+});
+
 
