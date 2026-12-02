@@ -2182,6 +2182,13 @@ mod web {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
     }
 
+    /// Check decrypted bytes locally, before a delivery client opens or acknowledges them.
+    #[wasm_bindgen]
+    pub fn inspect_delivery_document(bytes: &[u8], name: &str, mime: &str) -> Result<String, JsValue> {
+        ibis_formats::delivery_preflight::inspect_json(bytes, name, mime)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
     /// Start the editor in the page. Icons are fetched from
     /// `<asset_base>/assets/icons/*.svg`. Pass an absolute URL such as
     /// `location.origin`: the icon loader fetches with reqwest, which rejects
