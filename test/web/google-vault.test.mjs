@@ -501,6 +501,27 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
     assert.ok(chat.headers.get('X-Sorane-Google-Session'));
     assert.equal(chat.headers.get('Set-Cookie'), null);
     assert.match(await chat.text(), /モバイル接続確認/);
+
+    let liveAuth = '';
+    const liveMobile = await dispatchGoogleVault(
+      new Request(`${origin}/api/google/gemini/live`, {
+        headers: { authorization: `Bearer ${token}`, Upgrade: 'websocket' },
+      }),
+      env,
+      {
+        fetchImpl: async (_url, init) => {
+          liveAuth = init?.headers?.Authorization ?? '';
+          return { status: 101, webSocket: { accept() {}, send() {}, close() {}, addEventListener() {} } };
+        },
+        webSocketPairFactory: () => [
+          { accept() {}, send() {}, close() {}, addEventListener() {} },
+          { accept() {}, send() {}, close() {}, addEventListener() {} },
+        ],
+        webSocketResponseFactory: (client) => ({ status: 101, webSocket: client, headers: new Headers() }),
+      },
+    );
+    assert.equal(liveMobile.status, 101);
+    assert.equal(liveAuth, 'Bearer mobile-access');
   });
 
   // Logged in WITHOUT Gemini scope -> 403 gemini_scope_required

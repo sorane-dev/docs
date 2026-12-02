@@ -5487,6 +5487,8 @@ impl SlideEditor {
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
                 .child(div().flex_1().min_h_0().w_full().child(view));
         }
+        #[cfg(target_os = "android")]
+        self.poll_android_live_voice_events(cx);
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         self.update_phone_view(narrow_phone, window, cx);
         let mobile_viewer = self.phone_view_only();
