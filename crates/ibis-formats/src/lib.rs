@@ -162,6 +162,7 @@ pub mod access;
 pub mod mdbx;
 pub mod fgd;
 pub mod gsi_dem;
+pub mod landxml;
 pub mod gis;
 pub mod gtfs;
 pub mod just_legacy;
