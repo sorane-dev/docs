@@ -201,18 +201,25 @@ alongside the viewport and additional monitors need their own measurements.
    selection. Keep IFC properties in the source reader, keyed by document and
    source identity. The external Node process used by this experiment is a
    verification aid.
-2. **Start with local IFC in a separate native window.** Wire open, orbit,
-   part selection, a movable section and PNG capture from the app. Keep the
-   source IFC associated with its inspection view. Reuse the editor’s existing
-   picture insertion command for the exported PNG. Use the winit surface for interactive native
-   drawing. Use the same renderer behind an opt-in WebGPU canvas while the
-   existing Three.js/WebGL viewer handles unsupported browsers and current
-   PLATEAU workflows. Release gates include Windows/D3D12 execution and
-   Linux Vulkan on hardware, alongside macOS and Chrome. Qualify mobile
-   separately with touch, memory limits and suspend/resume.
+2. **Open local IFC as a 3D tab or a full-screen viewer inside the app.**
+   Keep the source IFC associated with its inspection view across navigation
+   and reuse the editor’s existing picture insertion command for PNG capture.
+   On the Web, mount an HTML canvas inside the current page and use the
+   workspace tab to control its visibility, focus and size. The existing
+   prototype already binds a supplied canvas. Try WebGPU on a usable adapter
+   and use the existing Three.js/WebGL viewer on initialization failure.
+   Qualify Android Chrome and iPhone/iPad Safari with touch, tab changes,
+   orientation and background/foreground transitions.
+   For the native Android and iOS apps, first evaluate a full-screen viewer
+   within the current Activity or view controller. An Android Surface and
+   an iOS Metal layer are candidates for the native wgpu target. Check
+   surface recreation, memory limits and return to the original document.
+   The independent desktop winit window remains the benchmark baseline and
+   a possible detached view. Windows/D3D12 and Linux Vulkan on hardware
+   remain desktop release gates.
 3. **Use CPU composition for static previews and bounded experiments.** It
-   allows ordinary GPUI layout, overlays and input routing. For a future
-   interactive embedded viewport, require asynchronous producer/consumer
+   allows ordinary GPUI layout, overlays and input routing. For a native
+   interactive viewport composited inside the GPUI document area, require asynchronous producer/consumer
    synchronization and bounded buffering. Test scrolling and clipping,
    popup priority, pointer capture, keyboard focus, resize and monitor scale
    changes alongside an active document. Compare UI-thread and input latency
