@@ -680,18 +680,14 @@ pub fn read_card_to_sd_jwt_native(
     let claims = match input {
         CardInput::MyNumber {
             pin,
-            number_purpose,
-            read_surface,
+            retain_number,
+            portrait,
         } => {
-            let purpose = number_purpose.map(str::trim);
-            if purpose == Some("") || (read_surface && purpose.is_none()) {
-                return Err("個人番号の読み取りには法定利用目的の指定が必要です".into());
-            }
             let c = crate::jpki_card::read_mynumber_attributes(
                 &mut transport,
                 pin,
-                purpose.is_some(),
-                read_surface,
+                retain_number,
+                portrait,
             )?;
             c.to_bound_claims(Some(&hidden))
         }
