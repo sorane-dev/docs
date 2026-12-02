@@ -92,7 +92,7 @@ export async function registerServiceWorker(options: RegisterOptions = {}): Prom
       }
     });
   });
-  void registration.update();
+  if (navigator.onLine) void registration.update().catch(() => {});
   showOfflineBanner(!navigator.onLine, options);
   window.addEventListener('online', () => showOfflineBanner(false, options));
   window.addEventListener('offline', () => showOfflineBanner(true, options));
