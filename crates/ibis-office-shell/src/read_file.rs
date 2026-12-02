@@ -151,6 +151,15 @@ pub(crate) fn open_document_bytes_with_password(
             is_law: false,
         }));
     }
+    if let Some(icba_md) = ibis_formats::building_confirmation::input_to_markdown(data).map_err(|e| e.to_string())? {
+        let opened = open_markdown_bytes(icba_md.into_bytes(), base_dir, false)?;
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: None,
+            bom_format: None,
+            is_law: false,
+        }));
+    }
     if let Some(ext) = extension.filter(|ext| ibis_formats::structured_preview::supports_extension(ext)) {
         #[cfg(not(target_family = "wasm"))]
         let definition = base_dir.zip(virtual_path.file_name())

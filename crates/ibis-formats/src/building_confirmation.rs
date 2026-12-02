@@ -477,6 +477,62 @@ impl BuildingConfirmationData {
     }
 }
 
+/// Returns `true` when `data` looks like an ICBA building confirmation XML document.
+pub fn is_icba_xml(data: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return false;
+    };
+    text.contains(ICBA_NS) || text.contains("<ConfirmationApplication")
+}
+
+/// Convert an ICBA building confirmation XML document into a structured Markdown summary
+/// suitable for opening directly in the editor/viewer.
+pub fn input_to_markdown(data: &[u8]) -> Result<Option<String>, Error> {
+    if !is_icba_xml(data) {
+        return Ok(None);
+    }
+    let xml = std::str::from_utf8(data).map_err(|e| Error::new(e.to_string()))?;
+    let parsed = BuildingConfirmationData::from_icba_xml(xml)?;
+    let mut md = String::new();
+    md.push_str("---\n");
+    md.push_str(&format!("title: \"建築確認申請サマリー ({})\"\n", parsed.building.name.replace('"', "\\\"")));
+    md.push_str("---\n\n");
+    md.push_str(&format!("# 建築確認申請サマリー: {}\n\n", parsed.building.name));
+    md.push_str(&format!("> ICBA XML (`{ICBA_NS}`, schema v{}) として読み込み・検証済みです。\n\n", parsed.schema_version));
+    md.push_str("## 申請・設計者情報\n\n");
+    md.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    md.push_str(&format!("| 申請種別 | {} |\n", parsed.application.kind));
+    md.push_str(&format!("| 提出先 | {} |\n", parsed.application.target_authority));
+    md.push_str(&format!("| 申請日 | {} |\n", parsed.application.submission_date));
+    md.push_str(&format!("| 建築主 | {} ({}) |\n", parsed.applicant.name, parsed.applicant.address));
+    md.push_str(&format!(
+        "| 設計者 | {} ({} {}) / {} |\n\n",
+        parsed.designer.name, parsed.designer.license_class, parsed.designer.license_number, parsed.designer.office_name
+    ));
+    md.push_str("## 敷地・建築物・省エネ概要\n\n");
+    md.push_str("| 項目 | 内容 |\n| --- | --- |\n");
+    md.push_str(&format!("| 敷地地名地番 | {} |\n", parsed.site.address));
+    md.push_str(&format!("| 用途地域 / 防火地域 | {} / {} |\n", parsed.site.use_district, parsed.site.fire_zone));
+    md.push_str(&format!("| 敷地面積 | {:.2} m² |\n", parsed.site.site_area_m2));
+    md.push_str(&format!("| 主要用途 | {} ({}) |\n", parsed.building.primary_use_label, parsed.building.primary_use_code));
+    md.push_str(&format!("| 工事種別 / 構造 | {} / {} |\n", parsed.building.work_type, parsed.building.structure));
+    md.push_str(&format!("| 階数 | 地上 {} 階 / 地下 {} 階 |\n", parsed.building.stories_above, parsed.building.stories_below));
+    md.push_str(&format!(
+        "| 建築面積 / 延べ面積 | {:.2} m² / {:.2} m² |\n",
+        parsed.building.building_area_m2, parsed.building.total_floor_area_m2
+    ));
+    md.push_str(&format!("| 最高の高さ | {:.2} m |\n", parsed.building.max_height_m));
+    md.push_str(&format!("| 工期 | {} 〜 {} |\n", parsed.building.start_date, parsed.building.completion_date));
+    md.push_str(&format!("| 工事予定金額 | {} 千円 |\n", parsed.building.estimated_cost_thousand_yen));
+    md.push_str(&format!(
+        "| 省エネ基準 | {} (地域区分 {}, UA={:.2}, ηAC={:.1}) |\n\n",
+        parsed.energy.compliance_path, parsed.energy.climate_zone, parsed.energy.ua_value, parsed.energy.eta_ac_value
+    ));
+    md.push_str("## ワークフロー連携\n\n");
+    md.push_str("- `building_confirm` CLI または MCP ツール (`app_validate_building_confirmation`, `app_convert_icba_building_xml`, `app_prefill_building_xlsx`) で XLSX 申請書への転記・差分比較を行えます。\n");
+    Ok(Some(md))
+}
+
 fn flatten_json(val: &Value, prefix: &str, out: &mut BTreeMap<String, Value>) {
     match val {
         Value::Object(map) => {
@@ -927,5 +983,17 @@ mod tests {
         assert_eq!(meta.storeys[1].gross_floor_area_m2, None);
         assert_eq!(meta.total_floor_area_m2, None);
         assert_eq!(meta.stories_unknown, 1);
+    }
+
+    #[test]
+    fn icba_xml_input_to_markdown_summarizes_icba_and_ignores_other_xml() {
+        assert!(!is_icba_xml(b"<root><item>hello</item></root>"));
+        assert!(input_to_markdown(b"<root><item>hello</item></root>").unwrap().is_none());
+
+        assert!(is_icba_xml(SAMPLE_XML.as_bytes()));
+        let md = input_to_markdown(SAMPLE_XML.as_bytes()).unwrap().expect("icba markdown");
+        assert!(md.contains("建築確認申請サマリー:"));
+        assert!(md.contains("申請・設計者情報"));
+        assert!(md.contains("敷地・建築物・省エネ概要"));
     }
 }
