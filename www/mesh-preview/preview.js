@@ -23,6 +23,8 @@ const status = document.querySelector('#status');
 const save = document.querySelector('#save-view');
 const inspector = document.querySelector('#inspector');
 const attributes = document.querySelector('#attributes');
+const captionOption = document.querySelector('#caption-option');
+const includeCaption = document.querySelector('#include-caption');
 
 function dispose(root) {
   root.userData.ifc?.dispose();
@@ -83,6 +85,7 @@ function renderer(onPick) {
     ), camera);
     const face = ray.intersectObject(current, false)[0]?.faceIndex;
     onPick(current.userData.ifc, face);
+    draw();
   });
 
   return {
@@ -109,9 +112,29 @@ function renderer(onPick) {
       draw();
     },
     reset: () => controls.reset(),
-    snapshot: () => new Promise((resolve) => {
+    draw,
+    snapshot: (part) => new Promise((resolve) => {
       draw();
-      canvas.toBlob(resolve, 'image/png');
+      if (!part) {
+        canvas.toBlob(resolve, 'image/png');
+        return;
+      }
+      const image = document.createElement('canvas');
+      const ratio = renderer.getPixelRatio();
+      const padding = 14 * ratio;
+      image.width = canvas.width;
+      image.height = canvas.height + Math.round(58 * ratio);
+      const label = image.getContext('2d');
+      if (!label) { resolve(null); return; }
+      label.drawImage(canvas, 0, 0);
+      label.fillStyle = '#1a2432';
+      label.fillRect(0, canvas.height, image.width, image.height - canvas.height);
+      label.fillStyle = '#ecf1f7';
+      label.font = `600 ${15 * ratio}px system-ui, sans-serif`;
+      label.fillText(part.name || part.type, padding, canvas.height + 22 * ratio, image.width - 2 * padding);
+      label.font = `${13 * ratio}px monospace`;
+      label.fillText(`GlobalId: ${part.globalId}`, padding, canvas.height + 43 * ratio, image.width - 2 * padding);
+      image.toBlob(resolve, 'image/png');
     }),
   };
 }
@@ -182,6 +205,13 @@ function geometrySummary(root) {
 
 async function setup() {
   let selection = 0;
+  let selectedIfc;
+  let caption;
+
+  function hideCaption() {
+    caption = undefined;
+    captionOption.hidden = true;
+  }
   function showAttributes(entries) {
     attributes.replaceChildren();
     for (const [name, value] of entries) {
@@ -195,23 +225,35 @@ async function setup() {
   }
   const view = renderer((ifc, face) => {
     const id = ++selection;
-    if (face == null) {
+    const expressId = ifc.select(face);
+    hideCaption();
+    selectedIfc = expressId === undefined ? undefined : ifc;
+    if (!selectedIfc) {
       inspector.hidden = true;
       return;
     }
     showAttributes([['状態', '読み込み中…']]);
-    ifc.query(face, (entries) => {
-      if (selection === id) showAttributes(entries.length ? entries : [['状態', '属性を取得できませんでした。']]);
+    ifc.query(expressId, ({ entries, part }) => {
+      if (selection !== id) return;
+      showAttributes(entries.length ? entries : [['状態', '属性を取得できませんでした。']]);
+      if (part?.globalId) {
+        caption = part;
+        captionOption.hidden = false;
+      }
     });
   });
   document.querySelector('#close-inspector').addEventListener('click', () => {
     selection++;
+    selectedIfc?.select();
+    selectedIfc = undefined;
+    hideCaption();
     inspector.hidden = true;
+    view.draw();
   });
   let currentName = '';
   save.addEventListener('click', async () => {
     const name = currentName;
-    const png = await view.snapshot();
+    const png = await view.snapshot(includeCaption.checked ? caption : undefined);
     if (!png) return;
     const url = URL.createObjectURL(png);
     const link = document.createElement('a');
@@ -236,6 +278,8 @@ async function setup() {
       const { count, bounds } = geometrySummary(mesh);
       const { cityGml: city, ifc } = mesh.userData;
       selection++;
+      selectedIfc = undefined;
+      hideCaption();
       inspector.hidden = true;
       view.show(mesh, bounds);
       mesh = undefined;

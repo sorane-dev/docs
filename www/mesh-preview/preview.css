@@ -22,3 +22,6 @@ footer a { color: #a8bad1; }
 #attributes { margin: .5rem 0 0; display: grid; gap: .2rem .5rem; grid-template-columns: minmax(4rem, auto) minmax(0, 1fr); }
 #attributes dt, #attributes dd { margin: 0; overflow-wrap: anywhere; }
 #attributes dt { color: #a8bad1; }
+
+#caption-option { font-size: .875rem; white-space: nowrap; }
+#include-caption { vertical-align: middle; margin-inline-end: .3rem; }
