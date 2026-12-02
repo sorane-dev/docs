@@ -92,11 +92,17 @@ pub(crate) fn check_sw(resp: &ApduResponse, context: &str) -> Result<(), String>
 }
 
 pub fn select_df(transport: &mut dyn CardTransport, aid: &[u8]) -> Result<(), String> {
+    check_sw(&select_df_response(transport, aid)?, "SELECT DF")
+}
+
+pub(crate) fn select_df_response(
+    transport: &mut dyn CardTransport,
+    aid: &[u8],
+) -> Result<ApduResponse, String> {
     let mut apdu = Vec::with_capacity(5 + aid.len());
     apdu.extend_from_slice(&[0x00, 0xA4, 0x04, 0x0C, aid.len() as u8]);
     apdu.extend_from_slice(aid);
-    let resp = transmit_auto(transport, &apdu)?;
-    check_sw(&resp, "SELECT DF")
+    transmit_auto(transport, &apdu)
 }
 
 pub fn select_ef(transport: &mut dyn CardTransport, fid: [u8; 2]) -> Result<(), String> {
@@ -485,16 +491,22 @@ fn read_card_ap_ef(transport: &mut dyn CardTransport, id: u8) -> Result<Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub enum MyNumberPortrait<'a> {
+    None,
+    UseMyNumber,
+    CodeB(&'a str),
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub fn read_mynumber_attributes(
     transport: &mut dyn CardTransport,
     pin: &str,
     retain_number: bool,
-    read_surface: bool,
-    surface_code_b: Option<&str>,
+    portrait: MyNumberPortrait<'_>,
 ) -> Result<MyNumberCardClaims, String> {
     validate_pin4(pin)?;
-    if read_surface && !retain_number {
-        validate_surface_code_b(surface_code_b.unwrap_or_default())?;
+    if let MyNumberPortrait::CodeB(code) = portrait {
+        validate_surface_code_b(code)?;
     }
     select_df(transport, &AID_CARD_AP)?;
     select_ef(transport, [0, 0x11])?;
@@ -507,19 +519,22 @@ pub fn read_mynumber_attributes(
         gender: (!info.gender.is_empty()).then_some(info.gender),
         ..Default::default()
     };
-    let mut number = if retain_number {
+    let mut number = if retain_number || matches!(portrait, MyNumberPortrait::UseMyNumber) {
         let raw = zeroize::Zeroizing::new(read_card_ap_ef(transport, 1)?);
         Some(zeroize::Zeroizing::new(parse_my_number_ef(&raw)?))
     } else {
         None
     };
-    if read_surface {
+    let access = match portrait {
+        MyNumberPortrait::None => None,
+        MyNumberPortrait::UseMyNumber => Some((
+            0x13,
+            number.as_ref().ok_or("Missing My Number for the portrait")?.as_bytes(),
+        )),
+        MyNumberPortrait::CodeB(code) => Some((0x12, code.as_bytes())),
+    };
+    if let Some((reference, password)) = access {
         select_df(transport, &AID_SURFACE_AP)?;
-        // Surface-AP code B opens the front of the card without reading My Number.
-        let (reference, password) = match number.as_ref() {
-            Some(number) => (0x13, number.as_bytes()),
-            None => (0x12, surface_code_b.unwrap_or_default().as_bytes()),
-        };
         select_ef(transport, [0, reference])?;
         verify_pin(transport, password)?;
         let raw = zeroize::Zeroizing::new(read_tlv_ef(transport, [0, 2], 16384)?);
@@ -529,7 +544,9 @@ pub fn read_mynumber_attributes(
             .ok_or("The card surface data did not contain a face image")?;
         populate_surface_photo(&mut claims, photo.value);
     }
-    claims.my_number = number.as_mut().map(|number| std::mem::take(&mut **number));
+    if retain_number {
+        claims.my_number = number.as_mut().map(|number| std::mem::take(&mut **number));
+    }
     Ok(claims)
 }
 
@@ -632,7 +649,7 @@ pub fn read_mynumber_card(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod pcsc_native {
-    use std::ffi::{CString, c_char, c_void};
+    use std::ffi::{CStr, CString, c_char, c_void};
     use super::CardTransport;
 
     #[cfg(target_os = "macos")]
@@ -647,6 +664,8 @@ pub mod pcsc_native {
         pub const SCARD_PROTOCOL_T0: DWord = 1;
         pub const SCARD_PROTOCOL_T1: DWord = 2;
         pub const SCARD_RESET_CARD: DWord = 1;
+        pub const SCARD_SPECIFIC: DWord = 0x0040;
+        pub const SCARD_E_NO_SMARTCARD: Long = 0x8010_000C_u32 as Long;
 
         #[repr(C)]
         pub struct SCardIoRequest {
@@ -680,6 +699,15 @@ pub mod pcsc_native {
                 active_protocol: *mut DWord,
             ) -> Long;
             pub fn SCardDisconnect(card: SCardHandle, disposition: DWord) -> Long;
+            pub fn SCardStatus(
+                card: SCardHandle,
+                reader: *mut c_char,
+                reader_len: *mut DWord,
+                state: *mut DWord,
+                protocol: *mut DWord,
+                atr: *mut u8,
+                atr_len: *mut DWord,
+            ) -> Long;
             pub fn SCardTransmit(
                 card: SCardHandle,
                 send_pci: *const SCardIoRequest,
@@ -806,6 +834,43 @@ pub mod pcsc_native {
                     .ok_or_else(|| "No PC/SC smart card readers found".to_string())?,
             };
             let c_reader = CString::new(target).map_err(|_| "Invalid reader name".to_string())?;
+            Self::connect_named(&c_reader)
+                .map_err(|(operation, rc)| format!("{operation} failed: 0x{rc:08X}"))
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(crate) fn connect_if_present(reader: &str) -> Result<Option<Self>, String> {
+            let reader = CString::new(reader).map_err(|_| "Invalid reader name".to_string())?;
+            match Self::connect_named(&reader) {
+                Ok(card) => Ok(Some(card)),
+                Err(("SCardConnect", sys::SCARD_E_NO_SMARTCARD)) => Ok(None),
+                Err((operation, rc)) => Err(format!("{operation} failed: 0x{rc:08X}")),
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        pub(crate) fn is_present(&self) -> bool {
+            let mut reader = [0; 256];
+            let mut reader_len = reader.len() as sys::DWord;
+            let mut state = 0;
+            let mut protocol = 0;
+            let mut atr = [0; 64];
+            let mut atr_len = atr.len() as sys::DWord;
+            let rc = unsafe {
+                sys::SCardStatus(
+                    self.card,
+                    reader.as_mut_ptr(),
+                    &mut reader_len,
+                    &mut state,
+                    &mut protocol,
+                    atr.as_mut_ptr(),
+                    &mut atr_len,
+                )
+            };
+            rc == 0 && state & sys::SCARD_SPECIFIC != 0 && protocol == self.protocol
+        }
+
+        fn connect_named(c_reader: &CStr) -> Result<Self, (&'static str, sys::Long)> {
             unsafe {
                 let mut ctx: sys::SCardContext = 0;
                 let rc = sys::SCardEstablishContext(
@@ -815,7 +880,7 @@ pub mod pcsc_native {
                     &mut ctx,
                 );
                 if rc != 0 {
-                    return Err(format!("SCardEstablishContext failed: 0x{rc:08X}"));
+                    return Err(("SCardEstablishContext", rc));
                 }
                 let mut card: sys::SCardHandle = 0;
                 let mut proto: sys::DWord = 0;
@@ -829,7 +894,7 @@ pub mod pcsc_native {
                 );
                 if rc2 != 0 {
                     sys::SCardReleaseContext(ctx);
-                    return Err(format!("SCardConnect failed: 0x{rc2:08X}"));
+                    return Err(("SCardConnect", rc2));
                 }
                 Ok(Self {
                     ctx,
