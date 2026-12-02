@@ -72,10 +72,15 @@ function valueOf(field) {
 async function properties(expressId) {
   const row = engine.GetLine(model, expressId);
   if (!row) throw new Error('部材の属性を読み込めません。');
-  const core = [
-    ['IFC型', engine.GetNameFromTypeCode(row.type)],
-    ['GlobalId', valueOf(row.GlobalId)],
-    ['名前', valueOf(row.Name)],
+  const part = {
+    type: engine.GetNameFromTypeCode(row.type),
+    globalId: valueOf(row.GlobalId),
+    name: valueOf(row.Name),
+  };
+  const entries = [
+    ['IFC型', part.type],
+    ['GlobalId', part.globalId],
+    ['名前', part.name],
     ['説明', valueOf(row.Description)],
     ['部材種別', valueOf(row.ObjectType)],
     ['タグ', valueOf(row.Tag)],
@@ -86,10 +91,10 @@ async function properties(expressId) {
       const property = engine.GetLine(model, ref.value);
       const name = valueOf(property?.Name);
       const value = valueOf(property?.NominalValue);
-      if (name && value) core.push([[valueOf(set.Name), name].filter(Boolean).join(' / '), value]);
+      if (name && value) entries.push([[valueOf(set.Name), name].filter(Boolean).join(' / '), value]);
     }
   }
-  return core;
+  return { part, entries };
 }
 
 self.onmessage = async ({ data }) => {
@@ -107,8 +112,8 @@ self.onmessage = async ({ data }) => {
         positions.buffer, normals.buffer, colors.buffer, elementIds.buffer,
       ]);
     } else if (data.kind === 'properties') {
-      const entries = await properties(data.expressId);
-      self.postMessage({ kind: 'properties', id: data.id, entries });
+      const result = await properties(data.expressId);
+      self.postMessage({ kind: 'properties', id: data.id, ...result });
     }
   } catch (error) {
     if (data.kind === 'open' && model !== null && model >= 0 && engine.IsModelOpen(model)) {
