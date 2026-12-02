@@ -375,10 +375,12 @@ pub fn open_path_in_app(path: std::path::PathBuf, cx: &mut App) {
     if crate::window_editors::try_open_path_via_factory(&path, cx) {
         return;
     }
+    let mobile_ifc = cfg!(target_os = "ios")
+        && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("ifc"));
     for window in cx.windows() {
         let editor = crate::window_editors::active_in_window(window, cx);
         if let Some(editor) = editor
-            && (cfg!(target_os = "android") || editor.read(cx).replaceable_by_open())
+            && (cfg!(target_os = "android") || mobile_ifc || editor.read(cx).replaceable_by_open())
         {
             window
                 .update(cx, |_, window, cx| editor.update(cx, |e, cx| e.open_path(path.clone(), None, window, cx)))

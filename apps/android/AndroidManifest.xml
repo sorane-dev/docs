@@ -78,6 +78,8 @@
                 <data android:pathPattern=".*\\.JTDC" />
                 <data android:pathPattern=".*\\.xdw" />
                 <data android:pathPattern=".*\\.xbd" />
+                <data android:pathPattern=".*\\.ifc" />
+                <data android:pathPattern=".*\\.IFC" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

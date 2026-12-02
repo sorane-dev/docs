@@ -7553,6 +7553,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9410,6 +9416,7 @@ dependencies = [
  "encoding_rs",
  "exr",
  "foreign-types",
+ "glam",
  "ibis-calc",
  "ibis-doc-model",
  "ibis-emf",
@@ -9760,6 +9767,7 @@ dependencies = [
  "futures",
  "getrandom 0.3.4",
  "gix",
+ "glam",
  "gpui-android",
  "gpui-ios",
  "gpui-kit",
@@ -9786,6 +9794,7 @@ dependencies = [
  "ibis-ooxml",
  "ibis-pdf",
  "ibis-vsdx",
+ "ibis-wgpu-viewport",
  "ibis-xdw",
  "ibis-xps",
  "image",
@@ -9800,6 +9809,7 @@ dependencies = [
  "objc",
  "p256 0.13.2",
  "p384 0.13.1",
+ "pollster 0.4.0",
  "pulldown-cmark",
  "reqwest",
  "ring",

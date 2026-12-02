@@ -79,6 +79,8 @@ impl SlideEditor {
     /// another window has is raised instead; this window's own file is raised too (the window
     /// is already in front, so nothing changes: opening it again must not drop its edits).
     pub fn open_path_or_raise(&mut self, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.open_mobile_ifc(&path, window, cx) { return; }
         let own = self.shows_path(&path);
         if own || raise_if_open(&path, Some(cx.entity_id()), cx) {
             if own {

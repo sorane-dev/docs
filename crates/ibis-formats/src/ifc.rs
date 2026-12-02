@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use crate::Error;
 
 mod building;
+mod native_mesh;
+pub use native_mesh::{NativeIfcMesh, read_native_ifc_mesh};
 pub use building::{IfcBuildingMetadata, IfcStoreyMetadata, extract_ifc_building_metadata};
 
 /// Extracted property set summary.

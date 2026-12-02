@@ -67,6 +67,16 @@
             <key>LSItemContentTypes</key>
             <array><string>dev.sorane.docs.xdw</string></array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>IFC model</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array><string>dev.sorane.docs.ifc</string></array>
+        </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
@@ -83,6 +93,19 @@
                 <array><string>xdw</string></array>
                 <key>public.mime-type</key>
                 <array><string>application/vnd.fujixerox.docuworks</string></array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>dev.sorane.docs.ifc</string>
+            <key>UTTypeDescription</key>
+            <string>IFC model</string>
+            <key>UTTypeConformsTo</key>
+            <array><string>public.data</string><string>public.content</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array><string>ifc</string></array>
             </dict>
         </dict>
     </array>

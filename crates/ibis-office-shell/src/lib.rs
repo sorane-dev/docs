@@ -262,3 +262,6 @@ pub(crate) mod workspace;
 pub mod ribbon {
     pub use super::status_bar::thousands;
 }
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_ifc;

@@ -562,6 +562,8 @@ pub struct SlideEditor {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) recent_checking: std::cell::Cell<bool>,
     /// A file is open; until one is, the window shows the start view.
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) mobile_ifc: Option<Entity<crate::mobile_ifc::MobileIfc>>,
     pub has_document: bool,
     /// How many times a file was closed (`close_file`): a file still being
     /// read when the count changes is not opened.
@@ -1012,6 +1014,8 @@ impl SlideEditor {
             recent_exists: Default::default(),
             #[cfg(not(target_family = "wasm"))]
             recent_checking: Default::default(),
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_ifc: None,
             has_document: false,
             closed: 0,
             #[cfg(target_family = "wasm")]
@@ -2409,6 +2413,11 @@ impl SlideEditor {
     /// loads (`begin_loading`).
     #[cfg(not(target_family = "wasm"))]
     pub fn open_path(&mut self, path: std::path::PathBuf, slide: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            if self.open_mobile_ifc(&path, window, cx) { return; }
+            self.dismiss_mobile_ifc(window, cx);
+        }
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         if Self::opens_as_analysis_source(&path) {
             self.open_selected_analysis_source(path, window, cx);
@@ -5164,6 +5173,10 @@ impl SlideEditor {
 
 impl Render for SlideEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Some(view) = &self.mobile_ifc {
+            return view.clone().into_any_element();
+        }
         self.splitter_lines.borrow_mut().clear();
         crate::cmyk::set_display_gamut(self.has_document && self.cmyk_on() && self.soft_proof);
         self.sync_zoom_slider(window, cx);
@@ -5373,7 +5386,7 @@ impl Render for SlideEditor {
         if self.manages_window_chrome_sync() {
             crate::macos_menu::sync(self, window, cx);
         }
-        root
+        root.into_any_element()
     }
 }
 
