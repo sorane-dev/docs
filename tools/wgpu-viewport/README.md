@@ -139,3 +139,96 @@ already at that path. The browser downloads `viewport.png`.
 For Schependomlaan, the center click after C selects slab #603896. Its
 `Pset_SlabCommon` contains `LoadBearing: true` and `IsExternal: false`. Duplex
 selects party wall #4465 and retrieves `Pset_WallCommon` from the source IFC.
+
+## macOS GPUI composition experiment
+
+From the repository root, initialize the three pinned submodules:
+
+```sh
+git submodule update --init forks/gpui-pre forks/gpui-pre-apple forks/gpui-pre-macos
+```
+
+Then run from `tools/wgpu-viewport`:
+
+```sh
+WGPU_BACKEND=metal cargo run --locked --release --manifest-path gpui-composition/Cargo.toml
+WGPU_BACKEND=metal cargo run --locked --release --manifest-path gpui-composition/Cargo.toml -- \
+  --benchmark data/schependomlaan-selection.glb
+```
+
+The GPUI window uses the same renderer and WGSL as the winit window and the
+browser. It draws to an offscreen BGRA texture, waits for the texture readback,
+then displays the bytes through the public `Window::paint_image` API. Click
+**Section off** to activate the section, click an IFC part to log its Express
+ID, and drag to orbit. **Toggle overlay** places a GPUI panel over the image and
+blocks clicks behind it. Resizing recomputes the physical pixel dimensions
+from the GPUI layout and its scale factor. The probe caches the last frame at rest.
+
+A macOS check dispatched mouse events through GPUI and rendered the resulting
+GPUI scene to an image. With Schependomlaan, clipping and a center click
+selected slab #603896. The overlay drew above the viewport and consumed a
+click without changing selection. Dragging changed the rendered camera.
+Resizing at 2× changed the render target
+from 1600 × 1042 to 1440 × 920. The check used GPUI event injection and
+offscreen capture. macOS system input and on-screen capture remain open.
+
+Both probes used a 30-frame warmup and the same 120-frame orbit and section
+sequence in three runs per model on an Apple M3 Retina display. The winit
+viewport measured 1600 × 1040 physical pixels and the GPUI viewport measured
+1600 × 1042.
+
+| Model | Triangles | winit frame interval p95 | GPUI frame interval p95 | GPUI render + readback p95 | GPUI image + atlas upload p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Duplex Apartment | 26,774 | 17.02–17.12 ms | 17.33–17.52 ms | 5.01–5.10 ms | 1.89–1.98 ms |
+| Schependomlaan | 261,321 | 17.07–17.10 ms | 17.36–17.62 ms | 7.33–8.26 ms | 1.97–2.13 ms |
+
+These are wall times. The GPUI draw waits on the UI thread, allocates temporary
+targets and copies about 6.4 MiB of pixel data per updated frame before the
+atlas upload. The last column ends when `paint_image` returns. It excludes
+GPUI's final Metal composition and display latency. Similar frame intervals
+at 60 Hz leave the UI-thread cost visible. A repeat with the final locked GPUI
+build produced 17.04 ms frame interval p95 and 7.37 ms render plus readback
+p95 for Schependomlaan. Larger windows, document editing
+alongside the viewport and additional monitors need their own measurements.
+
+## 3D integration plan
+
+1. **Share the scene and renderer.** Keep the camera, depth test, section
+   plane, picking, highlight and snapshot in Rust/WGSL. Keep the window,
+   input routing, device/surface lifetime and UI in each host. Treat GLB as
+   the experiment's transport. The product scene needs explicit units, source
+   coordinates and a local origin, plus stable source identifiers for
+   selection. Keep IFC properties in the source reader, keyed by document and
+   source identity. The external Node process used by this experiment is a
+   verification aid.
+2. **Start with local IFC in a separate native window.** Wire open, orbit,
+   part selection, a movable section and PNG capture from the app. Keep the
+   source IFC associated with its inspection view. Reuse the editor’s existing
+   picture insertion command for the exported PNG. Use the winit surface for interactive native
+   drawing. Use the same renderer behind an opt-in WebGPU canvas while the
+   existing Three.js/WebGL viewer handles unsupported browsers and current
+   PLATEAU workflows. Release gates include Windows/D3D12 execution and
+   Linux Vulkan on hardware, alongside macOS and Chrome. Qualify mobile
+   separately with touch, memory limits and suspend/resume.
+3. **Use CPU composition for static previews and bounded experiments.** It
+   allows ordinary GPUI layout, overlays and input routing. For a future
+   interactive embedded viewport, require asynchronous producer/consumer
+   synchronization and bounded buffering. Test scrolling and clipping,
+   popup priority, pointer capture, keyboard focus, resize and monitor scale
+   changes alongside an active document. Compare UI-thread and input latency
+   with the independent window before enabling continuous composition.
+4. **Keep native GPU composition behind a platform adapter.** The pinned
+   macOS renderer accepts two-plane full-range YCbCr through `paint_surface`.
+   Zed's current implementation at
+   [ce4f6196](https://github.com/zed-industries/zed/blob/ce4f6196546f5df075a4a82d6b4a7481c6e30f60/crates/gpui_apple/src/metal_renderer.rs#L1176)
+   does the same. The [BGRA PR](https://github.com/zed-industries/zed/pull/61291)
+   closed without merging. Continue the
+   [existing upstream surface discussion](https://github.com/zed-industries/zed/discussions/64849)
+   if embedded performance requires it. Confirm color format, device
+   compatibility, producer completion before sampling and consumer completion
+   before reuse. Each backend needs the corresponding lifetime contract.
+5. **Stage support for larger and georeferenced data.** Use local CityGML or
+   terrain next to validate units, local origins and shared rendering. Keep
+   streamed PLATEAU tiles and point clouds on their existing paths until the
+   renderer supports incremental upload, spatial indexing, LOD and bounded
+   GPU memory. Treat model editing and round-trip export as separate work.

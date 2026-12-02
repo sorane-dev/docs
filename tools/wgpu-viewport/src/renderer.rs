@@ -119,26 +119,37 @@ impl Viewport {
     }
 
     pub fn snapshot(&self, width: u32, height: u32, view: &View) -> Result<Snapshot, String> {
-        let limit = self
-            .renderer
-            .device
-            .limits()
-            .max_texture_dimension_2d
-            .min(4096);
-        if width == 0 || height == 0 || width > limit || height > limit {
-            return Err(format!(
-                "PNG capture requires dimensions from 1 to {limit} pixels"
-            ));
-        }
-        let mut target = CopyTarget::new(&self.renderer.device, self.color_format, width, height)?;
-        self.renderer.paint(
-            &mut target.encoder,
-            &target.color_view,
-            &self.renderer.depth_texture(width, height),
-            width as f32 / height as f32,
-            view,
-        );
-        Ok(target.submit(&self.renderer.device, &self.renderer.queue))
+        self.renderer
+            .snapshot(self.color_format, width, height, view)
+    }
+}
+
+/// Render into CPU-readable pixels for the native composition experiment.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Offscreen(Renderer);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Offscreen {
+    pub async fn new(vertices: &[Vertex]) -> Result<Self, String> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = instance
+            .request_adapter(&Default::default())
+            .await
+            .map_err(|error| error.to_string())?;
+        let (device, queue) = request_device(&adapter).await?;
+        Ok(Self(Renderer::new(
+            device,
+            queue,
+            wgpu::TextureFormat::Bgra8UnormSrgb,
+            vertices,
+        )))
+    }
+
+    pub fn read_bgra(&self, width: u32, height: u32, view: &View) -> Result<Vec<u8>, String> {
+        self.0
+            .snapshot(wgpu::TextureFormat::Bgra8UnormSrgb, width, height, view)?
+            .read_bgra()
     }
 }
 
@@ -220,6 +231,30 @@ impl Renderer {
             view_buffer,
             view_bindings,
         }
+    }
+
+    fn snapshot(
+        &self,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        view: &View,
+    ) -> Result<Snapshot, String> {
+        let limit = self.device.limits().max_texture_dimension_2d.min(4096);
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err(format!(
+                "Offscreen target requires dimensions from 1 to {limit} pixels"
+            ));
+        }
+        let mut target = CopyTarget::new(&self.device, format, width, height)?;
+        self.paint(
+            &mut target.encoder,
+            &target.color_view,
+            &self.depth_texture(width, height),
+            width as f32 / height as f32,
+            view,
+        );
+        Ok(target.submit(&self.device, &self.queue))
     }
 
     fn depth_texture(&self, width: u32, height: u32) -> wgpu::TextureView {

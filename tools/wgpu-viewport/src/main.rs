@@ -1,15 +1,12 @@
 mod benchmark;
-mod capture;
 #[cfg(not(target_arch = "wasm32"))]
 mod properties;
-mod renderer;
-mod scene;
 
 use std::sync::Arc;
 
 use benchmark::Benchmark;
-use renderer::{FrameStatus, Viewport};
-use scene::{FIXTURE, Scene, View, read_glb};
+use ibis_wgpu_viewport::renderer::{FrameStatus, Viewport};
+use ibis_wgpu_viewport::scene::{FIXTURE, Scene, View, read_glb};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -511,7 +508,7 @@ fn main() -> Result<(), String> {
         Some(path) => {
             let file = std::fs::File::open(&path).map_err(|error| format!("{path:?}: {error}"))?;
             let mut bytes = Vec::new();
-            file.take(scene::MAX_GLB_BYTES as u64 + 1)
+            file.take(ibis_wgpu_viewport::scene::MAX_GLB_BYTES as u64 + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|error| error.to_string())?;
             read_glb(&bytes)?

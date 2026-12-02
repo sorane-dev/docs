@@ -1,6 +1,6 @@
 use web_time::Instant;
 
-use crate::scene::View;
+use ibis_wgpu_viewport::scene::View;
 
 // web-time uses performance.now() in the browser and std::time on native.
 #[allow(clippy::disallowed_methods)]

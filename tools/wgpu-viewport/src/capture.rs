@@ -119,31 +119,43 @@ impl Snapshot {
         Ok(())
     }
 
-    pub async fn encode(
-        self,
-        section: Option<f32>,
-        part: Option<(u32, String)>,
-    ) -> Result<Vec<u8>, String> {
+    async fn pixels(self, bgra: bool) -> Result<Vec<u8>, String> {
         self.mapped
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         let view = self.buffer.slice(..).get_mapped_range();
         let row_size = self.size.width as usize * 4;
-        let mut rgba = Vec::with_capacity(row_size * self.size.height as usize);
+        let mut pixels = Vec::with_capacity(row_size * self.size.height as usize);
         for row in view.chunks_exact(self.pitch as usize) {
-            rgba.extend_from_slice(&row[..row_size]);
+            pixels.extend_from_slice(&row[..row_size]);
         }
         drop(view);
         self.buffer.unmap();
-        if self.bgra {
-            for pixel in rgba.as_chunks_mut::<4>().0 {
+        if self.bgra != bgra {
+            for pixel in pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
         }
 
+        Ok(pixels)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_bgra(self) -> Result<Vec<u8>, String> {
+        self.wait()?;
+        pollster::block_on(self.pixels(true))
+    }
+
+    pub async fn encode(
+        self,
+        section: Option<f32>,
+        part: Option<(u32, String)>,
+    ) -> Result<Vec<u8>, String> {
+        let (width, height) = (self.size.width, self.size.height);
+        let rgba = self.pixels(false).await?;
         let mut png = Vec::new();
-        let mut encoder = png::Encoder::new(&mut png, self.size.width, self.size.height);
+        let mut encoder = png::Encoder::new(&mut png, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
         if let Some(x) = section {

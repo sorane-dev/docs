@@ -1,0 +1,20 @@
+[package]
+name = "ibis-wgpu-gpui-composition"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.6", default-features = false }
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.6", default-features = false, features = ["font-kit", "runtime_shaders"] }
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+ibis-wgpu-viewport = { path = "..", default-features = false }
+pollster = "0.4"
+
+[patch.crates-io]
+gpui-pre = { path = "../../../forks/gpui-pre" }
+gpui-pre-apple = { path = "../../../forks/gpui-pre-apple" }
+gpui-pre-macos = { path = "../../../forks/gpui-pre-macos" }
