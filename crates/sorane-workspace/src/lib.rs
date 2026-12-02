@@ -20,6 +20,8 @@ pub mod outline;
 pub mod proofread;
 mod quick_switcher;
 pub mod session;
+#[cfg(target_family = "wasm")]
+mod web_ifc;
 pub mod workspace;
 
 pub use workspace::SoraneWorkspace;

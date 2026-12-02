@@ -2118,6 +2118,21 @@ mod web {
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
     }
 
+    /// Route the browser's local IFC picker into the workspace, when one is open.
+    #[wasm_bindgen]
+    pub fn open_workspace_ifc(name: String, bytes: Vec<u8>) -> bool {
+        if !ibis_formats::ifc::is_ifc(&bytes) {
+            return false;
+        }
+        with_app(|cx| {
+            with_workspace(cx, |ws, window, cx| {
+                ws.open_web_bytes_tab(name, bytes, window, cx);
+            })
+        })
+        .flatten()
+        .is_some()
+    }
+
     /// The host gives a document (`IbisOfficeHandle.load`): shown as the page's document, tied to the host's file when `bound`.
     #[wasm_bindgen]
     pub fn host_load(name: String, bytes: Vec<u8>, version: String, folder_id: Option<String>, read_only: bool, read_only_message: Option<String>, bound: bool) -> Result<(), JsValue> {

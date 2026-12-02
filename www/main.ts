@@ -19,12 +19,14 @@ import init, {
   host_snapshot_name,
   host_editor_ready,
   open_local_file,
+  open_workspace_ifc,
   set_web_vault_tree,
   hydrate_web_vault_file,
   focus_student_record_field,
   live_read_active_source,
   live_replace_active_source,
 } from './pkg/ibis_office_app.js';
+import { installIfcWorkspace } from './ifc-workspace.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
 import { loadInvoiceRegistration } from './invoice-registration.js';
@@ -203,6 +205,8 @@ function flag(params: URLSearchParams, name: string): boolean | undefined {
 }
 
 const standaloneEditor = document.body.hasAttribute('data-phone-editor');
+const ifcWorkspace = document.body.hasAttribute('data-ifc-workspace');
+if (ifcWorkspace) installIfcWorkspace();
 
 /** The embedding options: JavaScript's over the URL's, and everything off by default. */
 function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView'>> & Pick<EmbedOptions, 'eventTarget'> {
@@ -1075,6 +1079,8 @@ async function pickDocumentFile(): Promise<PickedFile | null> {
   window.dispatchEvent(new CustomEvent('sorane:github-file-opened', { detail: null }));
   window.dispatchEvent(new CustomEvent('sorane:google-file-opened', { detail: null }));
   await rememberLocalOpen(picked);
+  if (ifcWorkspace && extensionOf(picked.name) === 'ifc'
+      && open_workspace_ifc(picked.name, picked.bytes)) return null;
   return { name: picked.name, bytes: picked.bytes };
 }
 
@@ -1425,7 +1431,12 @@ if (!('gpu' in navigator)) {
         // Ignore malformed pending delivery markdown
       }
     }
-    await run(base, file?.name, file?.bytes);
+    if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {
+      await run(base);
+      open_local_file(file.name, file.bytes);
+    } else {
+      await run(base, file?.name, file?.bytes);
+    }
     installLocalFileDrop();
     status?.remove();
     if (!hostLoader) {

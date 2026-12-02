@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Serve the built worktree root before running this test.
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright-core';
+import { wasmVersion } from './browser-test-version.mjs';
+
+const root = process.env.IBIS_IFC_TEST_ROOT ?? 'http://127.0.0.1:8801';
+const chrome = process.env.IBIS_CHROME_PATH ?? (process.platform === 'darwin'
+  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+  : '/usr/bin/google-chrome');
+const fixture = await readFile(new URL('../test/fixtures/mesh-preview/preview-wall.ifc', import.meta.url));
+const browser = await chromium.launch({ executablePath: chrome, headless: false });
+
+async function openByDrop(pageOrFrame, name, bytes) {
+  await pageOrFrame.evaluate(({ name, bytes }) => {
+    const files = new DataTransfer();
+    files.items.add(new File([new Uint8Array(bytes)], name));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: files }));
+  }, { name, bytes: Array.from(bytes) });
+}
+
+async function waitForTitle(page, name) {
+  await page.waitForFunction(name => document.title.includes(name), name, { polling: 100 });
+}
+
+try {
+  for (const fallback of [false, true]) {
+    const mobile = fallback ? { isMobile: true, hasTouch: true } : {};
+    const width = fallback ? 430 : 1100;
+    const page = await browser.newPage({ viewport: { width, height: 810 }, deviceScaleFactor: 2, serviceWorkers: 'block', ...mobile });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => {
+      if (message.type() === 'warning' && message.text().includes('could not open')) console.log(message.text());
+    });
+    if (fallback) {
+      await page.route('**/pkg/mesh-viewport/ibis_wgpu_viewport.js', route => route.fulfill({
+        contentType: 'text/javascript',
+        body: "throw new Error('Forced WebGPU initialization failure');",
+      }));
+    }
+    await page.addInitScript(version => {
+      localStorage.setItem('ibisoffice-lang', 'ja');
+      localStorage.setItem('ibisOffice.app.last-started-version', version);
+      localStorage.setItem('ibisOffice.font-setup.checked-version', version);
+    }, wasmVersion);
+    await page.bringToFront();
+    await page.goto(`${root}/www/`, { waitUntil: 'domcontentloaded' });
+    console.log(`Waiting for the workspace (${width}px)`);
+    await page.waitForFunction(() => !document.querySelector('#status') && document.querySelector('body > canvas'),
+      null, { polling: 100, timeout: 90_000 });
+    await page.evaluate(async () => {
+      const editor = await import('/www/pkg/ibis_office_app.js');
+      editor.open_local_file('notes.md', new TextEncoder().encode('# Document tab\n\nKeep this document open.'));
+    });
+    await waitForTitle(page, 'notes.md');
+    console.log(`Opened the document tab (${width}px)`);
+
+    if (fallback) {
+      // Replace only the OS file dialog. The application handles the selected file normally.
+      await page.evaluate(async bytes => {
+        const file = new File([new Uint8Array(bytes)], 'preview-wall.ifc');
+        window.showOpenFilePicker = async () => [{ kind: 'file', name: file.name, getFile: async () => file }];
+        await window.ibisOfficePickFile();
+      }, Array.from(fixture));
+    } else {
+      await openByDrop(page, 'preview-wall.ifc', fixture);
+    }
+    await waitForTitle(page, 'preview-wall.ifc');
+
+    const frame = page.locator('iframe.ifc-workspace-frame');
+    const child = frame.contentFrame();
+    const backend = fallback ? 'WebGL' : 'WebGPU';
+    const canvas = child.locator(`#viewport[data-renderer="${backend}"] canvas`);
+    await canvas.waitFor({ timeout: 30_000 });
+    await child.locator('#status').getByText('IFC4 · 1 部材').waitFor();
+    console.log(`Opened the IFC tab via ${backend}`);
+    assert.equal(page.context().pages().length, 1);
+
+    if (fallback) await canvas.tap();
+    else await canvas.click();
+    await child.getByText('部材 #12').waitFor();
+    await child.getByText(/Pset_WallCommon \/ IsExternal/).waitFor();
+
+    // The regular workspace tab strip sits immediately above the IFC content area.
+    const bounds = await frame.boundingBox();
+    assert(bounds && bounds.y > 0 && bounds.width <= width);
+    const tabScale = bounds.y / 34;
+    const y = bounds.y / 2;
+    await page.mouse.click(bounds.x + 110 * tabScale, y);
+    await waitForTitle(page, 'notes.md');
+    await frame.waitFor({ state: 'hidden' });
+
+    await page.mouse.click(bounds.x + 232 * tabScale, y);
+    await waitForTitle(page, 'preview-wall.ifc');
+    await frame.waitFor();
+    await child.getByText('部材 #12').waitFor();
+    assert.equal(page.context().pages().length, 1);
+    assert.deepEqual(errors, []);
+    console.log(`PASS: ${backend} IFC tab, source properties, and document tab switching`);
+    await page.close();
+  }
+} finally {
+  await browser.close();
+}

@@ -9902,6 +9902,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-wgpu-viewport"
+version = "0.8.0"
+dependencies = [
+ "bytemuck",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu 29.0.4",
+]
+
+[[package]]
 name = "ibis-xdw"
 version = "0.8.0"
 dependencies = [
@@ -16484,6 +16495,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sorane-github",
+ "wasm-bindgen",
 ]
 
 [[package]]
