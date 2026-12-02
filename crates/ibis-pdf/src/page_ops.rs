@@ -1090,4 +1090,21 @@ mod tests {
         // /Info stripped
         assert!(c.revisions()[c.latest_revision_index()].trailer.get(b"Info").is_none());
     }
+
+    #[cfg(feature = "interpret")]
+    #[test]
+    fn redact_text_queries_removes_matched_text_via_scene() {
+        let pdf = make_test_pdf(&["PublicHeader", "SecretToken123"]);
+        let (redacted, report) = redact_text_queries(
+            &pdf,
+            Some(&[2]),
+            &["SecretToken123"],
+            RedactionOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(report.redacted_pages, 1);
+        assert_eq!(report.removed_text_ops, 1);
+        assert!(!redacted.windows(b"SecretToken123".len()).any(|w| w == b"SecretToken123"));
+        assert!(redacted.windows(b"PublicHeader".len()).any(|w| w == b"PublicHeader"));
+    }
 }
