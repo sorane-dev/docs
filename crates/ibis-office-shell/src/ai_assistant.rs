@@ -143,9 +143,21 @@ impl AiReplacementTarget {
 }
 
 #[derive(Clone, Debug)]
+pub struct ChatAttachment {
+    pub name: String,
+    #[cfg(not(target_family = "wasm"))]
+    pub path: Option<std::path::PathBuf>,
+    #[cfg(target_family = "wasm")]
+    pub bytes: Option<Vec<u8>>,
+    #[cfg(target_family = "wasm")]
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct UiMessage {
     pub kind: UiMessageKind,
     pub text: String,
+    pub attachments: Vec<ChatAttachment>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     folder_references: Vec<crate::folder_context::FolderReference>,
     #[cfg(target_family = "wasm")]
@@ -159,6 +171,7 @@ impl UiMessage {
         Self {
             kind,
             text: text.into(),
+            attachments: Vec::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             folder_references: Vec::new(),
             #[cfg(target_family = "wasm")]
@@ -260,6 +273,7 @@ pub struct AiAssistantState {
     assistant_review: Option<AssistantReview>,
     #[cfg(not(target_family = "wasm"))]
     assistant_history_start: Option<usize>,
+    pub pending_attachments: Vec<ChatAttachment>,
 }
 
 /// The desktop assistant edits a private model so subsequent reads see proposed changes.
@@ -1357,6 +1371,7 @@ impl SlideEditor {
                 acp_cancel: None,
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 acp_session: None,
+                pending_attachments: Vec::new(),
             });
             prompt_input.update(cx, |input, cx| input.focus(window, cx));
         }
@@ -1405,6 +1420,155 @@ impl SlideEditor {
         let was_open = self.sidebar_open;
         self.open_ai_assistant_panel(window, cx);
         self.sidebar_open = was_open;
+    }
+
+    pub(crate) fn open_start_history(&mut self, cx: &mut Context<Self>) {
+        if crate::window_editors::has_window_factory(cx) {
+            cx.defer(|cx| {
+                crate::app::open_history_tab(cx);
+            });
+        } else {
+            self.set_start_history_mode(true, cx);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_path_in_new_tab_or_raise(&self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        if let Some(handle) = crate::open_guard::find_open_window(&path, None, cx) {
+            let _ = crate::window_editors::activate_path_in_window(handle, &path, cx);
+            crate::open_guard::raise(handle, cx);
+            return;
+        }
+        cx.defer(move |cx| {
+            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                editor.open_path(path, None, window, cx);
+            });
+        });
+    }
+
+    pub(crate) fn open_chat_attachment_in_new_tab(&mut self, attachment: &ChatAttachment, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(path) = attachment.path.clone() {
+            self.open_path_in_new_tab_or_raise(path, cx);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let name = attachment.name.clone();
+            if let Some(data) = attachment.bytes.clone() {
+                cx.defer(move |cx| {
+                    crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                        editor.open_web_bytes(name, data, false, window, cx);
+                    });
+                });
+            } else if let Some(url) = attachment.url.clone() {
+                cx.defer(move |cx| {
+                    crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                        editor.open_web_url(url, name, window, cx);
+                    });
+                });
+            }
+        }
+    }
+
+    pub(crate) fn pick_chat_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_ref() else { return };
+        if panel.streaming {
+            return;
+        }
+        let panel_id = panel.prompt_input.entity_id();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let picked = cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                extensions: Vec::new(),
+                multiple: true,
+                prompt: Some("チャットに添付するファイルを選択".into()),
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(paths))) = picked.await else { return };
+                if paths.is_empty() {
+                    return;
+                }
+                let _ = this.update(cx, |editor, cx| {
+                    let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                    if panel.prompt_input.entity_id() != panel_id || panel.streaming {
+                        return;
+                    }
+                    for path in paths {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("file")
+                            .to_string();
+                        if !panel.pending_attachments.iter().any(|a| a.path.as_ref() == Some(&path)) {
+                            panel.pending_attachments.push(ChatAttachment {
+                                name,
+                                path: Some(path),
+                            });
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some((name, data))) = crate::web::pick_file().await else { return };
+                let _ = this.update(cx, |editor, cx| {
+                    let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                    if panel.prompt_input.entity_id() != panel_id || panel.streaming {
+                        return;
+                    }
+                    panel.pending_attachments.push(ChatAttachment {
+                        name,
+                        bytes: Some(data),
+                        url: None,
+                    });
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn format_attachments_prompt_context(attachments: &[ChatAttachment]) -> String {
+        if attachments.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from("\n\n[添付ファイル]");
+        for att in attachments {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if let Some(path) = &att.path {
+                    out.push_str(&format!("\n- {} ({})", att.name, path.display()));
+                } else {
+                    out.push_str(&format!("\n- {}", att.name));
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                out.push_str(&format!("\n- {}", att.name));
+                if let Some(bytes) = &att.bytes {
+                    let ext = att
+                        .name
+                        .rsplit_once('.')
+                        .map(|(_, e)| e.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if matches!(
+                        ext.as_str(),
+                        "md" | "markdown" | "txt" | "csv" | "json" | "jsonl" | "ndjson" | "xml" | "lawtext" | "yaml" | "yml"
+                    ) && bytes.len() <= 32 * 1024
+                        && let Ok(text) = std::str::from_utf8(bytes)
+                    {
+                        out.push_str(&format!("\n```{ext}\n{text}\n```"));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn sanitize_note_filename(title: &str) -> String {
@@ -1515,7 +1679,13 @@ impl SlideEditor {
                 {
                     if let Some(url) = parsed.url.as_deref().filter(|u| u.starts_with('/') && !u.starts_with("//")) {
                         let fallback = parsed.name.clone().unwrap_or_else(|| "document".to_string());
-                        self.open_web_url(url.to_string(), fallback.clone(), window, cx);
+                        let url_owned = url.to_string();
+                        let name_owned = fallback.clone();
+                        cx.defer(move |cx| {
+                            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                                editor.open_web_url(url_owned, name_owned, window, cx);
+                            });
+                        });
                         return (json!({ "opened": true, "url": url, "name": fallback }).to_string(), format!("✓ open_document ({fallback})"));
                     }
                     let needle = parsed
@@ -1543,7 +1713,13 @@ impl SlideEditor {
                                 })
                             });
                         if let Some(item) = matched {
-                            self.open_web_url(item.url.clone(), item.name.clone(), window, cx);
+                            let url_owned = item.url.clone();
+                            let name_owned = item.name.clone();
+                            cx.defer(move |cx| {
+                                crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                                    editor.open_web_url(url_owned, name_owned, window, cx);
+                                });
+                            });
                             return (
                                 json!({ "opened": true, "name": item.name, "title": item.title, "url": item.url }).to_string(),
                                 format!("✓ open_document ({})", item.title),
@@ -1563,12 +1739,12 @@ impl SlideEditor {
                         && let Ok(resolved) = pane.folder.resolve_file_path(needle)
                     {
                         let label = resolved.file_name().and_then(|n| n.to_str()).unwrap_or(needle).to_string();
-                        self.open_path_or_raise(resolved, window, cx);
+                        self.open_path_in_new_tab_or_raise(resolved, cx);
                         return (json!({ "opened": true, "path": needle }).to_string(), format!("✓ open_document ({label})"));
                     }
                     let direct = std::path::PathBuf::from(needle);
                     if direct.is_file() {
-                        self.open_path_or_raise(direct, window, cx);
+                        self.open_path_in_new_tab_or_raise(direct, cx);
                         return (json!({ "opened": true, "path": needle }).to_string(), format!("✓ open_document ({needle})"));
                     }
                     (json!({ "error": "document_not_found" }).to_string(), "✗ open_document (見つかりません)".to_string())
@@ -2640,6 +2816,7 @@ impl SlideEditor {
             p.streaming_text.clear();
             p.messages.clear();
             p.history.clear();
+            p.pending_attachments.clear();
             p.browser_pending = None;
             #[cfg(not(target_family = "wasm"))]
             {
@@ -3170,9 +3347,12 @@ impl SlideEditor {
     fn send_ai_assistant_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), &'static str> {
         let panel = self.ai_assistant.as_ref().ok_or("the Assistant sidebar is closed")?;
         panel.check_prompt_available()?;
-        let prompt = panel.prompt_input.read(cx).value().trim().to_string();
+        let mut prompt = panel.prompt_input.read(cx).value().trim().to_string();
         if prompt.is_empty() {
-            return Err("prompt text is empty");
+            if panel.pending_attachments.is_empty() {
+                return Err("prompt text is empty");
+            }
+            prompt = "添付ファイルを確認してください".to_string();
         }
         panel.prompt_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.submit_ai_assistant_text(prompt, window, cx);
@@ -3359,8 +3539,13 @@ impl SlideEditor {
             if trace {
                 emit(json!({"event":"started","run_id":p.run_id,"text":prompt,"skill":skill.as_ref().map(|s| &s.metadata.name)}));
             }
-            p.messages.push(UiMessage::new(UiMessageKind::User, prompt.clone()));
+            let attachments = std::mem::take(&mut p.pending_attachments);
+            let attachment_ctx = Self::format_attachments_prompt_context(&attachments);
+            let mut user_msg = UiMessage::new(UiMessageKind::User, prompt.clone());
+            user_msg.attachments = attachments;
+            p.messages.push(user_msg);
             p.scroll_handle.scroll_to_bottom();
+            let prompt = format!("{prompt}{attachment_ctx}");
             if !formula_only && p.history.is_empty() {
                 let sys = if launcher_only {
                     "You are soraneDocs AI Assistant inside ibisOffice. \
@@ -4281,7 +4466,14 @@ impl SlideEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let latest = wrap_browser_user(&prompt, &document, truncated);
+        let attachments = self
+            .ai_assistant
+            .as_mut()
+            .map(|panel| std::mem::take(&mut panel.pending_attachments))
+            .unwrap_or_default();
+        let attachment_ctx = Self::format_attachments_prompt_context(&attachments);
+        let prompt_with_attachments = format!("{prompt}{attachment_ctx}");
+        let latest = wrap_browser_user(&prompt_with_attachments, &document, truncated);
         let rewrite_selection = replacement.is_some();
         let prior = if rewrite_selection {
             Vec::new()
@@ -4320,9 +4512,11 @@ impl SlideEditor {
             panel.run_id = panel.run_id.wrapping_add(1);
             panel.streaming = true;
             panel.streaming_text.clear();
-            panel.messages.push(UiMessage::new(UiMessageKind::User, shown));
+            let mut user_msg = UiMessage::new(UiMessageKind::User, shown);
+            user_msg.attachments = attachments;
+            panel.messages.push(user_msg);
             if !rewrite_selection {
-                panel.history.push(ChatMessage::user(prompt));
+                panel.history.push(ChatMessage::user(prompt_with_attachments));
             }
             panel.scroll_handle.scroll_to_bottom();
             panel.run_id
@@ -7323,6 +7517,16 @@ impl SlideEditor {
             });
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             let folder_links = std::iter::empty::<AnyElement>();
+            let attachment_links = msg.attachments.iter().enumerate().map(|(att_idx, att)| {
+                let att = att.clone();
+                Button::new(("ai-attachment-link", (idx * 16 + att_idx) as u64))
+                    .ghost()
+                    .xsmall()
+                    .label(format!("📎 {}", att.name))
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.open_chat_attachment_in_new_tab(&att, cx);
+                    }))
+            });
             msg_list = msg_list.child(
                 v_flex()
                     .p_2()
@@ -7331,6 +7535,7 @@ impl SlideEditor {
                     .bg(bg)
                     .child(div().text_xs().text_color(fg).child(msg.text.clone()))
                     .children(replacement_ui)
+                    .children(attachment_links)
                     .children(folder_links)
                     .when(show_copy, |box_el| {
                         box_el.child(
@@ -7576,7 +7781,8 @@ impl SlideEditor {
         let streaming = panel.streaming;
         let show_settings = panel.show_settings;
         let has_messages = !panel.messages.is_empty() || streaming;
-        let can_send = !streaming && !panel.prompt_input.read(cx).value().trim().is_empty();
+        let has_attachments = !panel.pending_attachments.is_empty();
+        let can_send = !streaming && (!panel.prompt_input.read(cx).value().trim().is_empty() || has_attachments);
 
         let quick_chips = [
             ("start-chat-sample", "サンプルを開く", "利用可能なサンプル一覧を見せて、おすすめのサンプルを開いてください"),
@@ -7585,7 +7791,7 @@ impl SlideEditor {
             ("start-chat-filing", "電子申請をはじめる", "電子申請・文書提出の画面を開いてください"),
         ];
 
-        let mut chips_row = h_flex().flex_wrap().gap_1p5();
+        let mut chips_row = h_flex().flex_wrap().justify_center().gap_1p5();
         for (id, label, prompt_text) in quick_chips {
             let prompt_owned = prompt_text.to_string();
             chips_row = chips_row.child(
@@ -7600,60 +7806,71 @@ impl SlideEditor {
             );
         }
 
+        let top_bar = h_flex()
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .pb_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .child("AI チャット"),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .when(has_messages && !streaming, |row| {
+                        row.child(
+                            Button::new("start-chat-clear")
+                                .ghost()
+                                .xsmall()
+                                .label("新しいチャット")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_ai_assistant_history(cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("start-chat-history")
+                            .ghost()
+                            .xsmall()
+                            .label("履歴")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_start_history(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("start-chat-settings")
+                            .ghost()
+                            .xsmall()
+                            .label(if show_settings { "設定を閉じる" } else { "AI 設定" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(p) = this.ai_assistant.as_mut() {
+                                    p.show_settings = !p.show_settings;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+
         let mut card = v_flex()
             .id("start-chat-card")
             .w_full()
-            .p_3()
-            .mb_3()
+            .max_w(px(760.))
+            .mx_auto()
+            .flex_1()
+            .min_h_0()
+            .px(px(if compact { 12. } else { 24. }))
+            .pt(px(if compact { 10. } else { 16. }))
+            .pb(px(if compact { 12. } else { 20. }))
             .gap_2()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.28))
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child("アシスタントに頼む"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .whitespace_normal()
-                                    .text_color(theme.muted_foreground)
-                                    .child("ファイル操作を意識せず、サンプル・Vault 検索・新規メモ・電子申請をチャットから始められます。"),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .gap_1()
-                            .child(
-                                Button::new("start-chat-settings")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(if show_settings { "設定を閉じる" } else { "AI 設定" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if let Some(p) = this.ai_assistant.as_mut() {
-                                            p.show_settings = !p.show_settings;
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
-            .child(chips_row);
+            .child(top_bar);
 
         #[cfg(target_family = "wasm")]
         if show_settings {
@@ -7669,6 +7886,7 @@ impl SlideEditor {
                 })
                 .collect();
             let mut settings_col = v_flex()
+                .flex_shrink_0()
                 .gap_2()
                 .p_2()
                 .rounded_md()
@@ -7733,6 +7951,7 @@ impl SlideEditor {
         if show_settings {
             card = card.child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .p_2()
@@ -7744,50 +7963,182 @@ impl SlideEditor {
             );
         }
 
-        if has_messages {
-            let mut msg_list = v_flex()
-                .id("start-chat-messages")
-                .w_full()
-                .max_h(px(if compact { 180. } else { 240. }))
-                .overflow_y_scroll()
-                .track_scroll(&panel.scroll_handle)
-                .gap_1p5()
-                .p_2()
-                .rounded_md()
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background);
-            for msg in &panel.messages {
-                let (prefix, color) = match msg.kind {
-                    UiMessageKind::User => ("あなた: ", theme.foreground),
-                    UiMessageKind::Assistant => ("AI: ", theme.foreground),
-                    UiMessageKind::Tool => ("", theme.muted_foreground),
-                    UiMessageKind::Error => ("エラー: ", gpui::rgb(0xb91c1c).into()),
-                };
-                msg_list = msg_list.child(
+        let logo_height = if compact { 56.0 } else { 84.0 };
+        let hero = v_flex()
+            .w_full()
+            .items_center()
+            .pt(px(if compact { 12. } else { 28. }))
+            .pb(px(if compact { 12. } else { 20. }))
+            .gap_3()
+            .child(crate::chrome::brand_logo("start-app-logo", logo_height, false))
+            .child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .whitespace_normal()
+                    .text_color(theme.muted_foreground)
+                    .child("ファイル操作を意識せず、サンプル・Vault 検索・新規メモ・電子申請・添付文書の分析をチャットから始められます。"),
+            )
+            .child(chips_row);
+
+        let mut msg_list = v_flex()
+            .id("start-chat-messages")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&panel.scroll_handle)
+            .gap_2()
+            .py_2()
+            .child(hero);
+
+        for (idx, msg) in panel.messages.iter().enumerate() {
+            let (is_user, bg, fg) = match msg.kind {
+                UiMessageKind::User => (true, theme.primary.opacity(0.10), theme.foreground),
+                UiMessageKind::Assistant => (false, theme.secondary.opacity(0.45), theme.foreground),
+                UiMessageKind::Tool => (false, theme.secondary.opacity(0.22), theme.muted_foreground),
+                UiMessageKind::Error => (false, theme.danger.opacity(0.14), theme.danger),
+            };
+            let attachment_links = msg.attachments.iter().enumerate().map(|(att_idx, att)| {
+                let att = att.clone();
+                Button::new(("start-chat-att-link", (idx * 16 + att_idx) as u64))
+                    .ghost()
+                    .xsmall()
+                    .label(format!("📎 {}", att.name))
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.open_chat_attachment_in_new_tab(&att, cx);
+                    }))
+            });
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            let folder_links = msg.folder_references.iter().enumerate().map(|(ref_idx, reference)| {
+                let reference = reference.clone();
+                Button::new(("start-chat-folder-ref", (idx * 16 + ref_idx) as u64))
+                    .ghost()
+                    .xsmall()
+                    .label(reference.label())
+                    .on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.open_folder_reference(&reference, window, cx);
+                    }))
+            });
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            let folder_links = std::iter::empty::<AnyElement>();
+
+            let bubble = v_flex()
+                .max_w(px(620.))
+                .px_3()
+                .py_2()
+                .gap_1()
+                .rounded(px(10.))
+                .bg(bg)
+                .child(
                     div()
-                        .text_xs()
-                        .text_color(color)
+                        .text_sm()
+                        .text_color(fg)
                         .whitespace_normal()
-                        .child(format!("{prefix}{}", msg.text)),
-                );
-            }
-            if streaming {
-                let preview = if panel.streaming_text.is_empty() {
-                    "考え中…".to_string()
-                } else {
-                    format!("AI: {}", panel.streaming_text)
-                };
-                msg_list = msg_list.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .whitespace_normal()
-                        .child(preview),
-                );
-            }
-            card = card.child(msg_list);
+                        .child(msg.text.clone()),
+                )
+                .when(!msg.attachments.is_empty(), |col| {
+                    col.child(h_flex().flex_wrap().gap_1().children(attachment_links))
+                })
+                .children(folder_links);
+
+            msg_list = msg_list.child(
+                h_flex()
+                    .w_full()
+                    .when(is_user, |row| row.justify_end())
+                    .when(!is_user, |row| row.justify_start())
+                    .child(bubble),
+            );
         }
+
+        if streaming {
+            let preview = if panel.streaming_text.is_empty() {
+                "考え中…".to_string()
+            } else {
+                panel.streaming_text.clone()
+            };
+            msg_list = msg_list.child(
+                h_flex().w_full().justify_start().child(
+                    div()
+                        .max_w(px(620.))
+                        .px_3()
+                        .py_2()
+                        .rounded(px(10.))
+                        .bg(theme.secondary.opacity(0.45))
+                        .text_sm()
+                        .text_color(theme.foreground)
+                        .whitespace_normal()
+                        .child(format!("{preview}▌")),
+                ),
+            );
+        }
+
+        card = card.child(msg_list);
+
+        let mut composer = v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_1p5()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme.border);
+
+        if has_attachments {
+            let mut att_row = h_flex().w_full().flex_wrap().gap_1p5().items_center();
+            for (att_idx, att) in panel.pending_attachments.iter().enumerate() {
+                let att_open = att.clone();
+                att_row = att_row.child(
+                    h_flex()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.secondary.opacity(0.35))
+                        .child(
+                            div()
+                                .id(("start-chat-pending-att", att_idx as u64))
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .child(format!("📎 {}", att.name))
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    editor.open_chat_attachment_in_new_tab(&att_open, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .id(("start-chat-pending-att-rm", att_idx as u64))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(theme.foreground))
+                                .child("×")
+                                .on_click(cx.listener(move |editor, _, _, cx| {
+                                    if let Some(p) = editor.ai_assistant.as_mut()
+                                        && att_idx < p.pending_attachments.len()
+                                    {
+                                        p.pending_attachments.remove(att_idx);
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                );
+            }
+            composer = composer.child(att_row);
+        }
+
+        let attach_btn = Button::new("start-chat-attach")
+            .outline()
+            .small()
+            .disabled(streaming)
+            .icon(gpui_kit::component::Icon::new(crate::icons::Material("attach_file")).size(px(16.)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.pick_chat_attachments(window, cx);
+            }));
 
         let action_btn = if streaming {
             Button::new("start-chat-stop")
@@ -7804,15 +8155,17 @@ impl SlideEditor {
                 .on_click(cx.listener(|this, _, window, cx| this.send_ai_assistant_prompt(window, cx)))
         };
 
-        card = card.child(
+        composer = composer.child(
             h_flex()
                 .w_full()
                 .items_end()
                 .gap_2()
+                .child(attach_btn)
                 .child(div().flex_1().min_w_0().child(Textarea::new(&panel.prompt_input).small()))
                 .child(action_btn),
         );
 
+        card = card.child(composer);
         card.into_any_element()
     }
 }

@@ -859,6 +859,11 @@ impl SoraneWorkspace {
             toolbar_override,
             right_sidebar_override,
         );
+        if !editor.has_document {
+            policy.show_title_row = false;
+            policy.show_menu_bar = false;
+            policy.show_toolbar = false;
+        }
         if editor.has_git_workspace() {
             policy.show_left_pane = true;
         }
@@ -873,16 +878,23 @@ impl SoraneWorkspace {
         let path = e.file_path();
         let kind = e.format.kind();
         let is_law = e.is_law_document();
-        let title = e
-            .file_name
-            .as_ref()
-            .map(|s| s.to_string())
-            .or_else(|| {
-                path.as_ref()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "無題".to_owned());
+        let title = if !e.has_document {
+            if e.is_start_history_mode() {
+                "履歴".to_owned()
+            } else {
+                "AI チャット".to_owned()
+            }
+        } else {
+            e.file_name
+                .as_ref()
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    path.as_ref()
+                        .and_then(|p| p.file_name())
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "無題".to_owned())
+        };
         (path, title, kind, is_law)
     }
 
@@ -6063,6 +6075,7 @@ impl SoraneWorkspace {
                 .into_any_element(),
         };
 
+        let hide_tabs = self.is_chat_launch_mode(cx);
         v_flex()
             .id(SharedString::from(format!("sorane-pane-{}", pane_id.0)))
             .flex_1()
@@ -6079,7 +6092,7 @@ impl SoraneWorkspace {
                     }
                 }),
             )
-            .child(tab_strip)
+            .when(!hide_tabs, |pane_el| pane_el.child(tab_strip))
             .child(div().flex_1().min_w_0().min_h_0().w_full().child(editor_view))
             .into_any_element()
     }
@@ -7299,6 +7312,7 @@ impl Render for SoraneWorkspace {
         self.sync_tab_metadata_and_chrome(window, cx);
         let theme = cx.theme().clone();
 
+        let chat_launch_mode = self.is_chat_launch_mode(cx);
         v_flex()
             .id("sorane-workspace-root")
             .key_context(WORKSPACE_CONTEXT)
@@ -7406,17 +7420,29 @@ impl Render for SoraneWorkspace {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(self.render_activity_ribbon(cx))
+                    .when(!chat_launch_mode, |row| row.child(self.render_activity_ribbon(cx)))
                     .children(self.render_left_sidebar(cx))
                     .child(self.render_panes_area(cx))
                     .children(self.render_right_sidebar(cx)),
             )
-        .child(self.render_status_bar(cx))
+            .when(!chat_launch_mode, |root| root.child(self.render_status_bar(cx)))
             .children(self.render_quick_switcher(cx))
     }
 }
 
 impl SoraneWorkspace {
+    fn is_chat_launch_mode(&self, cx: &App) -> bool {
+        self.panes.len() == 1
+            && self.panes[0].tabs.len() == 1
+            && !self.has_any_document(cx)
+            && !self.left_sidebar_open
+            && !self.right_sidebar_open
+            && self.vault.is_none()
+            && !self.panes[0].tabs[0]
+                .state
+                .resident()
+                .is_some_and(|e| e.read(cx).is_start_history_mode())
+    }
     #[cfg(not(target_family = "wasm"))]
     fn save_active_file_to_google_drive(
         &mut self,
