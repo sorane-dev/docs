@@ -437,8 +437,17 @@ pub fn redact_boxes(
 
         // 1. Decode and redact /Contents
         let raw_content = read_page_contents(&mut container, &page_dict)?;
-        let (redacted_stream, removed_ops) =
-            redact_content_stream(&raw_content, rects, opts.draw_black_box);
+        let xobjects = page_xobject_areas(&mut container, page_id)?;
+        let (redacted_stream, removed_ops, unremovable) =
+            redact_content_stream(&raw_content, rects, opts.draw_black_box, &xobjects);
+        // Images and form XObjects are drawn as a whole, and their content is not rewritten here: a black box over them would leave the
+        // pixels or the text in the file. Refuse rather than return a PDF that only looks redacted.
+        if let Some(what) = unremovable.first() {
+            return Err(Error::new(format!(
+                "redaction on page {} overlaps {what}, whose content cannot be removed; the PDF was not redacted",
+                page_idx + 1
+            )));
+        }
         report.removed_text_ops += removed_ops;
 
         let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&redacted_stream, 6);
@@ -759,12 +768,94 @@ fn text_bbox(ctm: Matrix, tm: Matrix, font_size: f32, width: f32) -> PdfRect {
     PdfRect { x0, y0, x1, y1 }
 }
 
+/// Where a named XObject of a page is drawn, in its own space (before the CTM of its `Do`).
+#[derive(Clone, Copy, Debug)]
+enum XObjectArea {
+    /// An image fills the unit square.
+    Image,
+    /// A form is clipped to its `/BBox`, mapped by its `/Matrix`.
+    Form { bbox: PdfRect, matrix: Matrix },
+}
+
+/// The image and form XObjects in the (inherited) `/Resources` of a page, by name.
+fn page_xobject_areas(container: &mut PdfContainer, page_id: ObjectId) -> Result<HashMap<Vec<u8>, XObjectArea>> {
+    let mut areas = HashMap::new();
+    let Some(resources) = resolve_inherited_resources(container, page_id)? else {
+        return Ok(areas);
+    };
+    let resources = container.deref(&resources)?;
+    let Some(xobject) = resources.as_dict().and_then(|d| d.get(b"XObject")).cloned() else {
+        return Ok(areas);
+    };
+    let xobject = container.deref(&xobject)?;
+    let Some(entries) = xobject.as_dict() else {
+        return Ok(areas);
+    };
+    for (name, value) in entries.entries() {
+        let dict = match container.deref(value)? {
+            CosObj::Stream { dict, .. } => dict,
+            CosObj::Dict(dict) => dict,
+            _ => continue,
+        };
+        let area = match dict.get_name(b"Subtype") {
+            Some(b"Image") => XObjectArea::Image,
+            Some(b"Form") => {
+                let bbox = dict.get_array(b"BBox").and_then(parse_pdf_rect).unwrap_or(PdfRect {
+                    x0: f32::NEG_INFINITY,
+                    y0: f32::NEG_INFINITY,
+                    x1: f32::INFINITY,
+                    y1: f32::INFINITY,
+                });
+                let matrix = dict
+                    .get_array(b"Matrix")
+                    .filter(|m| m.len() >= 6)
+                    .and_then(|m| {
+                        let v: Option<Vec<f32>> = m[..6].iter().map(|o| o.as_f64().map(|f| f as f32)).collect();
+                        v.map(|v| Matrix([v[0], v[1], v[2], v[3], v[4], v[5]]))
+                    })
+                    .unwrap_or_else(Matrix::identity);
+                XObjectArea::Form { bbox, matrix }
+            }
+            _ => continue,
+        };
+        areas.insert(name.clone(), area);
+    }
+    Ok(areas)
+}
+
+/// The bounding box, in user space, of `rect` mapped by `m`.
+fn transformed_bbox(m: Matrix, rect: PdfRect) -> PdfRect {
+    if !rect.x0.is_finite() || !rect.y0.is_finite() || !rect.x1.is_finite() || !rect.y1.is_finite() {
+        return rect;
+    }
+    let corners = [
+        m.transform_point(rect.x0, rect.y0),
+        m.transform_point(rect.x1, rect.y0),
+        m.transform_point(rect.x0, rect.y1),
+        m.transform_point(rect.x1, rect.y1),
+    ];
+    let mut out = PdfRect { x0: f32::INFINITY, y0: f32::INFINITY, x1: f32::NEG_INFINITY, y1: f32::NEG_INFINITY };
+    for (x, y) in corners {
+        out.x0 = out.x0.min(x);
+        out.y0 = out.y0.min(y);
+        out.x1 = out.x1.max(x);
+        out.y1 = out.y1.max(y);
+    }
+    out
+}
+
+const UNIT_SQUARE: PdfRect = PdfRect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
+
+/// The content stream with the text that intersects `rects` taken out, the number of text operators removed, and what intersects `rects` but
+/// cannot be taken out (images and form XObjects, inline images).
 fn redact_content_stream(
     stream: &[u8],
     rects: &[PdfRect],
     draw_black_box: bool,
-) -> (Vec<u8>, usize) {
+    xobjects: &HashMap<Vec<u8>, XObjectArea>,
+) -> (Vec<u8>, usize, Vec<String>) {
     let ops = parse_content_ops(stream);
+    let mut unremovable = Vec::new();
     let mut out = Vec::with_capacity(stream.len() + rects.len() * 64);
     let mut stack: Vec<GState> = Vec::new();
     let mut gs = GState::default();
@@ -775,6 +866,9 @@ fn redact_content_stream(
     for item in ops {
         let op = item.op.as_slice();
         if op == b"BI_RAW" {
+            if rects.iter().any(|r| rects_intersect(transformed_bbox(gs.ctm, UNIT_SQUARE), *r)) {
+                unremovable.push("an inline image".to_string());
+            }
             out.extend_from_slice(b"BI");
             if let Some(CosObj::Str(CosString::Literal(raw))) = item.operands.first() {
                 out.extend_from_slice(raw);
@@ -922,6 +1016,23 @@ fn redact_content_stream(
                     }
                 }
             }
+            b"Do" => {
+                let name = item.operands.last().and_then(|o| match o {
+                    CosObj::Name(n) => Some(n.as_slice()),
+                    _ => None,
+                });
+                if let Some(name) = name
+                    && let Some(area) = xobjects.get(name)
+                {
+                    let (bbox, kind) = match *area {
+                        XObjectArea::Image => (transformed_bbox(gs.ctm, UNIT_SQUARE), "image"),
+                        XObjectArea::Form { bbox, matrix } => (transformed_bbox(matrix.mul(gs.ctm), bbox), "form XObject"),
+                    };
+                    if rects.iter().any(|r| rects_intersect(bbox, *r)) {
+                        unremovable.push(format!("the {kind} /{}", String::from_utf8_lossy(name)));
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -942,7 +1053,7 @@ fn redact_content_stream(
         }
     }
 
-    (out, removed_ops)
+    (out, removed_ops, unremovable)
 }
 
 #[cfg(test)]
@@ -1089,5 +1200,112 @@ mod tests {
         assert!(text.contains("0 0 0 rg"), "missing black redaction box");
         // /Info stripped
         assert!(c.revisions()[c.latest_revision_index()].trailer.get(b"Info").is_none());
+    }
+
+    /// A one-page PDF whose text is in a form XObject (/Fm1 at 72,700, 300x40) and that draws an image (/Im1 at 300,100, 100x50).
+    fn make_xobject_pdf() -> Vec<u8> {
+        let mut builder = PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+
+        let mut font_dict = CosDict::new();
+        font_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        font_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+        font_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"Helvetica".to_vec()));
+        let font_id = builder.alloc(CosObj::Dict(font_dict));
+        let mut fonts = CosDict::new();
+        fonts.set(b"F1".to_vec(), CosObj::Ref(font_id));
+        let mut form_res = CosDict::new();
+        form_res.set(b"Font".to_vec(), CosObj::Dict(fonts));
+
+        let form_bytes = b"BT /F1 12 Tf 0 20 Td (SECRET-IN-FORM) Tj ET\n".to_vec();
+        let mut form = CosDict::new();
+        form.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        form.set(b"Subtype".to_vec(), CosObj::Name(b"Form".to_vec()));
+        form.set(b"BBox".to_vec(), rect_to_cos_array(PdfRect { x0: 0.0, y0: 0.0, x1: 300.0, y1: 40.0 }));
+        form.set(b"Resources".to_vec(), CosObj::Dict(form_res));
+        form.set(b"Length".to_vec(), CosObj::Int(form_bytes.len() as i64));
+        let form_id = builder.alloc(CosObj::Stream { dict: form, data: StreamData::Owned { bytes: form_bytes, encoded: false } });
+
+        let mut image = CosDict::new();
+        image.set(b"Type".to_vec(), CosObj::Name(b"XObject".to_vec()));
+        image.set(b"Subtype".to_vec(), CosObj::Name(b"Image".to_vec()));
+        image.set(b"Width".to_vec(), CosObj::Int(1));
+        image.set(b"Height".to_vec(), CosObj::Int(1));
+        image.set(b"ColorSpace".to_vec(), CosObj::Name(b"DeviceGray".to_vec()));
+        image.set(b"BitsPerComponent".to_vec(), CosObj::Int(8));
+        image.set(b"Length".to_vec(), CosObj::Int(1));
+        let image_id = builder.alloc(CosObj::Stream { dict: image, data: StreamData::Owned { bytes: vec![0x80], encoded: false } });
+
+        let mut xobjects = CosDict::new();
+        xobjects.set(b"Fm1".to_vec(), CosObj::Ref(form_id));
+        xobjects.set(b"Im1".to_vec(), CosObj::Ref(image_id));
+        let mut res = CosDict::new();
+        res.set(b"XObject".to_vec(), CosObj::Dict(xobjects));
+
+        let content = b"q 1 0 0 1 72 700 cm /Fm1 Do Q\nq 100 0 0 50 300 100 cm /Im1 Do Q\n".to_vec();
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(content.len() as i64));
+        let content_id = builder.alloc(CosObj::Stream { dict: sdict, data: StreamData::Owned { bytes: content, encoded: false } });
+
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(b"MediaBox".to_vec(), rect_to_cos_array(PdfRect { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 }));
+        pdict.set(b"Resources".to_vec(), CosObj::Dict(res));
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(content_id));
+        let pid = builder.alloc(CosObj::Dict(pdict));
+
+        let mut pages_dict = CosDict::new();
+        pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages_dict.set(b"Count".to_vec(), CosObj::Int(1));
+        pages_dict.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(pid)]));
+        builder.set(pages_id, CosObj::Dict(pages_dict));
+
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        builder.finish(root_id, None)
+    }
+
+    fn redact_one(pdf: &[u8], rect: PdfRect) -> Result<(Vec<u8>, RedactionReport)> {
+        redact_boxes(pdf, &[RedactionBox { page_1based: 1, rect }], RedactionOptions::default())
+    }
+
+    #[test]
+    fn redact_boxes_refuses_to_cover_form_xobject_text_or_images() {
+        let pdf = make_xobject_pdf();
+
+        // Over the text drawn by the form XObject: the text would stay in the form's stream under the black box.
+        let err = redact_one(&pdf, PdfRect { x0: 70.0, y0: 715.0, x1: 250.0, y1: 735.0 }).unwrap_err();
+        assert!(err.to_string().contains("form XObject /Fm1"), "{err}");
+
+        // Over the image: its pixels would stay in the file under the black box.
+        let err = redact_one(&pdf, PdfRect { x0: 320.0, y0: 110.0, x1: 340.0, y1: 120.0 }).unwrap_err();
+        assert!(err.to_string().contains("image /Im1"), "{err}");
+
+        // Elsewhere on the page the redaction still goes through.
+        let (_, report) = redact_one(&pdf, PdfRect { x0: 70.0, y0: 400.0, x1: 250.0, y1: 420.0 }).unwrap();
+        assert_eq!(report.redacted_pages, 1);
+    }
+
+    #[test]
+    fn redact_boxes_refuses_to_cover_inline_images() {
+        let mut builder_pdf = make_test_pdf(&["x"]);
+        // Swap the page content for an inline image drawn at 100,100 (50x50).
+        let mut c = PdfContainer::from_bytes(builder_pdf.clone()).unwrap();
+        let pages = collect_pages(&mut c).unwrap();
+        let mut pdict = c.resolve(pages[0].object_id).unwrap().as_dict().cloned().unwrap();
+        let content = b"q 50 0 0 50 100 100 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q\n".to_vec();
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(content.len() as i64));
+        let id = c.alloc_object(CosObj::Stream { dict: sdict, data: StreamData::Owned { bytes: content, encoded: false } });
+        pdict.set(b"Contents".to_vec(), CosObj::Ref(id));
+        c.set_object(pages[0].object_id, CosObj::Dict(pdict));
+        builder_pdf = c.save(crate::container::SaveMode::FullRewrite).unwrap();
+
+        let err = redact_one(&builder_pdf, PdfRect { x0: 110.0, y0: 110.0, x1: 120.0, y1: 120.0 }).unwrap_err();
+        assert!(err.to_string().contains("inline image"), "{err}");
+        assert!(redact_one(&builder_pdf, PdfRect { x0: 300.0, y0: 300.0, x1: 320.0, y1: 320.0 }).is_ok());
     }
 }
