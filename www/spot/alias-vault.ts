@@ -15,8 +15,10 @@ import {
 import {
   base64UrlEncodeBytes,
   keyHashFromDid,
+  verifyKeySuccessionCert,
   verifySignedManifest,
   type EndpointManifest,
+  type KeySuccessionCert,
 } from './delivery-verify.js';
 import type { FetchLike } from './delivery-client.js';
 
@@ -209,6 +211,7 @@ export async function resolveAliasWithVaultCache(
           verified_name?: string;
           org_domain?: string;
           manifest?: EndpointManifest;
+          successor?: KeySuccessionCert;
         };
         if (data.manifest && data.did) {
           await verifySignedManifest(data.manifest, nowSec);
@@ -217,7 +220,11 @@ export async function resolveAliasWithVaultCache(
           }
           if (existingPinned) {
             if (existingPinned.did !== data.did && !options.allowDidChange) {
-              throw new Error(`TOFU DID mismatch for ${aliasKey}: pinned ${existingPinned.did}, got ${data.did}`);
+              const cert = data.manifest.successor ?? data.successor;
+              if (!cert) {
+                throw new Error(`TOFU DID mismatch for ${aliasKey}: pinned ${existingPinned.did}, got ${data.did}`);
+              }
+              await verifyKeySuccessionCert(cert, existingPinned.did, data.did);
             }
             if (existingPinned.did === data.did) {
               if (data.manifest.seq < existingPinned.manifest.seq) {

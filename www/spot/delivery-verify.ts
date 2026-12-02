@@ -79,6 +79,20 @@ export interface ManifestSigningKey {
   publicKeyJwk: DeliveryPublicJwk | Record<string, unknown>;
 }
 
+export interface KeySuccessionCert {
+  old_did: string;
+  new_did: string;
+  issued_at: number;
+  old_sig: string;
+  new_sig: string;
+}
+
+export interface SubmissionPolicy {
+  min_trust_level?: 'vc_attested' | 'idp_verified' | 'self_asserted';
+  pow_difficulty?: number;
+  quarantine_unknown_senders?: boolean;
+}
+
 export interface EndpointManifest {
   schema: 'sorane.delivery.manifest.v2';
   subject_did: string;
@@ -87,6 +101,8 @@ export interface EndpointManifest {
   expires_at: number;
   encryption_keys: ManifestEncryptionKey[];
   signing_keys?: ManifestSigningKey[];
+  successor?: KeySuccessionCert;
+  submission_policy?: SubmissionPolicy;
   relays: RelayEndpoint[];
   proof: string;
 }
@@ -528,6 +544,69 @@ export function extractCoseSign1Kid(coseBytes: Uint8Array): string | null {
   return typeof kid === 'string' ? kid : null;
 }
 
+export function canonicalSuccessionPayloadBytes(
+  oldDid: string,
+  newDid: string,
+  issuedAt: number,
+): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify({
+    schema: 'sorane.delivery.succession.v1',
+    old_did: oldDid,
+    new_did: newDid,
+    issued_at: issuedAt,
+  }));
+}
+
+export async function verifyKeySuccessionCert(
+  cert: KeySuccessionCert,
+  expectedOldDid?: string,
+  expectedNewDid?: string,
+): Promise<KeySuccessionCert> {
+  if (!cert || typeof cert !== 'object') {
+    throw new Error('Invalid KeySuccessionCert');
+  }
+  if (typeof cert.old_did !== 'string' || !cert.old_did.startsWith('did:jwk:')) {
+    throw new Error('Invalid succession old_did');
+  }
+  if (typeof cert.new_did !== 'string' || !cert.new_did.startsWith('did:jwk:')) {
+    throw new Error('Invalid succession new_did');
+  }
+  if (cert.old_did === cert.new_did) {
+    throw new Error('Succession old_did and new_did must differ');
+  }
+  if (expectedOldDid && cert.old_did !== expectedOldDid) {
+    throw new Error(`Succession old_did mismatch: expected ${expectedOldDid}, got ${cert.old_did}`);
+  }
+  if (expectedNewDid && cert.new_did !== expectedNewDid) {
+    throw new Error(`Succession new_did mismatch: expected ${expectedNewDid}, got ${cert.new_did}`);
+  }
+  if (!Number.isInteger(cert.issued_at) || cert.issued_at < 0) {
+    throw new Error('Invalid succession issued_at');
+  }
+  if (typeof cert.old_sig !== 'string' || !cert.old_sig || typeof cert.new_sig !== 'string' || !cert.new_sig) {
+    throw new Error('Missing succession signatures');
+  }
+  const oldPublicJwk = publicJwkFromDidJwk(cert.old_did);
+  const newPublicJwk = publicJwkFromDidJwk(cert.new_did);
+  const expectedBytes = canonicalSuccessionPayloadBytes(cert.old_did, cert.new_did, cert.issued_at);
+
+  const oldVerified = await verifyCoseSign1(base64UrlDecodeBytes(cert.old_sig), oldPublicJwk);
+  if (
+    oldVerified.payload.length !== expectedBytes.length
+    || oldVerified.payload.some((b, i) => b !== expectedBytes[i])
+  ) {
+    throw new Error('Succession old_sig payload mismatch');
+  }
+  const newVerified = await verifyCoseSign1(base64UrlDecodeBytes(cert.new_sig), newPublicJwk);
+  if (
+    newVerified.payload.length !== expectedBytes.length
+    || newVerified.payload.some((b, i) => b !== expectedBytes[i])
+  ) {
+    throw new Error('Succession new_sig payload mismatch');
+  }
+  return cert;
+}
+
 export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, 'proof'>): Uint8Array {
   const ordered: Record<string, unknown> = {
     schema: manifest.schema,
@@ -544,6 +623,32 @@ export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, '
             ...(sk.expires_at !== undefined ? { expires_at: sk.expires_at } : {}),
             publicKeyJwk: canonicalPublicSigningJwk(sk.publicKeyJwk as Record<string, unknown>),
           })),
+        }
+      : {}),
+    ...(manifest.successor !== undefined
+      ? {
+          successor: {
+            old_did: manifest.successor.old_did,
+            new_did: manifest.successor.new_did,
+            issued_at: manifest.successor.issued_at,
+            old_sig: manifest.successor.old_sig,
+            new_sig: manifest.successor.new_sig,
+          },
+        }
+      : {}),
+    ...(manifest.submission_policy !== undefined
+      ? {
+          submission_policy: {
+            ...(manifest.submission_policy.min_trust_level !== undefined
+              ? { min_trust_level: manifest.submission_policy.min_trust_level }
+              : {}),
+            ...(manifest.submission_policy.pow_difficulty !== undefined
+              ? { pow_difficulty: manifest.submission_policy.pow_difficulty }
+              : {}),
+            ...(manifest.submission_policy.quarantine_unknown_senders !== undefined
+              ? { quarantine_unknown_senders: manifest.submission_policy.quarantine_unknown_senders }
+              : {}),
+          },
         }
       : {}),
     relays: manifest.relays.map((r) => ({
@@ -580,6 +685,15 @@ export async function verifySignedManifest(
     || verified.payload.some((b, i) => b !== expectedBytes[i])
   ) {
     throw new Error('Manifest payload mismatch');
+  }
+  if (manifest.successor !== undefined) {
+    await verifyKeySuccessionCert(manifest.successor);
+    if (
+      manifest.successor.old_did !== manifest.subject_did
+      && manifest.successor.new_did !== manifest.subject_did
+    ) {
+      throw new Error('Manifest successor does not reference subject_did');
+    }
   }
   return manifest;
 }

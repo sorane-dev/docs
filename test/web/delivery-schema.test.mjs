@@ -15,6 +15,7 @@ import {
   SIGNING_ALG_ES256,
   SIGNING_ALG_FN_DSA_512,
   SIGNING_ALG_SLH_DSA_SHA2_128F,
+  createKeySuccessionCert,
   createOrgOpenAuditEntry,
   createSignedManifest,
   didJwkFromPublicJwk,
@@ -24,6 +25,7 @@ import {
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  verifyKeySuccessionCert,
   verifyOrgOpenAuditEntry,
 } from '../../www/spot/delivery-envelope.js';
 import {
@@ -746,6 +748,143 @@ test('CC shared blob stays available for unread recipients until all recipients 
   const getAfterAllAck = await callRelay(`https://relay.example.jp/api/delivery/v1/blobs/${blob.ref.blob_id}`);
   assert.equal(getAfterAllAck.status, 404);
 });
+
+test('KeySuccessionCert rotates root DID via POST /manifests/{key_hash}/succeed and migrates TOFU Vault', async () => {
+  const openapi = JSON.parse(readFileSync(openapiPath, 'utf8'));
+  assertDeclaredStatus(openapi, '/manifests/{key_hash}/succeed', 'post', 200);
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const store = createMemoryDeliveryRelayStore();
+  const callRelay = async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const res = await dispatchDeliveryRelay(req, store, {
+      blobStore: createMemoryBlobStore(),
+      threadStore: createMemoryDeliveryThreadStore(),
+      nowMs: () => nowMs,
+    });
+    assert.ok(res);
+    return res;
+  };
+
+  const oldKp = await generateSigningKeyPair();
+  const oldEnc = await generateEncryptionKeyPair('#enc-old');
+  const oldDid = didJwkFromPublicJwk(oldKp.publicJwk);
+  const oldKeyHash = await keyHashFromDid(oldDid);
+
+  const newKp = await generateSigningKeyPair();
+  const newEnc = await generateEncryptionKeyPair('#enc-new');
+  const newDid = didJwkFromPublicJwk(newKp.publicJwk);
+  const newKeyHash = await keyHashFromDid(newDid);
+
+  const relays = [{ priority: 1, url: 'https://relay.example.jp/api/delivery/v1', provider: 'cloudflare' }];
+  const oldManifestV1 = await createSignedManifest({
+    rootPrivateJwk: oldKp.privateJwk,
+    rootPublicJwk: oldKp.publicJwk,
+    encryptionKeys: [{ id: oldEnc.id, alg: oldEnc.alg, publicKeyJwk: oldEnc.publicJwk }],
+    relays,
+    seq: 1,
+    now: nowSec,
+  });
+
+  await store.putManifest(oldKeyHash, oldManifestV1);
+  await store.bindAlias({
+    alias_key: 'github:example-org',
+    key_hash: oldKeyHash,
+    did: oldDid,
+    trust_level: 'idp_verified',
+    verified_name: 'Example Org',
+    updated_at: nowMs,
+  });
+
+  const cert = await createKeySuccessionCert({
+    oldPrivateJwk: oldKp.privateJwk,
+    oldPublicJwk: oldKp.publicJwk,
+    newPrivateJwk: newKp.privateJwk,
+    newPublicJwk: newKp.publicJwk,
+    issuedAt: nowSec,
+  });
+  await verifyKeySuccessionCert(cert, oldDid, newDid);
+
+  const newManifest = await createSignedManifest({
+    rootPrivateJwk: newKp.privateJwk,
+    rootPublicJwk: newKp.publicJwk,
+    encryptionKeys: [{ id: newEnc.id, alg: newEnc.alg, publicKeyJwk: newEnc.publicJwk }],
+    successor: cert,
+    relays,
+    seq: 1,
+    now: nowSec,
+  });
+  const oldManifestV2 = await createSignedManifest({
+    rootPrivateJwk: oldKp.privateJwk,
+    rootPublicJwk: oldKp.publicJwk,
+    encryptionKeys: [{ id: oldEnc.id, alg: oldEnc.alg, publicKeyJwk: oldEnc.publicJwk }],
+    successor: cert,
+    relays,
+    seq: 2,
+    now: nowSec,
+  });
+
+  // 1) Forged cert (signed with wrong key) must be rejected with 400
+  const intruderKp = await generateSigningKeyPair();
+  const forgedCert = await createKeySuccessionCert({
+    oldPrivateJwk: intruderKp.privateJwk,
+    oldPublicJwk: intruderKp.publicJwk,
+    newPrivateJwk: newKp.privateJwk,
+    newPublicJwk: newKp.publicJwk,
+    issuedAt: nowSec,
+  });
+  const forgedRes = await callRelay(`https://relay.example.jp/api/delivery/v1/manifests/${oldKeyHash}/succeed`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ cert: forgedCert, new_manifest: newManifest }),
+  });
+  assert.equal(forgedRes.status, 400);
+
+  // 2) Valid succession stores new_manifest, updates old_manifest, and migrates alias_keys
+  const okRes = await callRelay(`https://relay.example.jp/api/delivery/v1/manifests/${oldKeyHash}/succeed`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      cert,
+      new_manifest: newManifest,
+      old_manifest: oldManifestV2,
+      alias_keys: ['github:example-org'],
+    }),
+  });
+  assert.equal(okRes.status, 200);
+  const okJson = await okRes.json();
+  assert.equal(okJson.new_key_hash, newKeyHash);
+  assert.deepEqual(okJson.migrated_aliases, ['github:example-org']);
+
+  const storedOld = await store.getManifest(oldKeyHash);
+  assert.equal(storedOld?.seq, 2);
+  assert.equal(storedOld?.successor?.new_did, newDid);
+  const storedNew = await store.getManifest(newKeyHash);
+  assert.equal(storedNew?.subject_did, newDid);
+
+  // 3) AliasVault TOFU automatically migrates when manifest.successor is valid (without allowDidChange)
+  const vault = createAliasVaultStore(null);
+  vault.pin({
+    aliasKey: 'github:example-org',
+    did: oldDid,
+    manifest: oldManifestV1,
+    trustLevel: 'idp_verified',
+    verifiedName: 'Example Org',
+    cachedAt: nowMs,
+    pinned: true,
+    source: 'relay',
+  });
+  const migrated = await resolveAliasWithVaultCache('github:example-org', {
+    vault,
+    relayUrls: ['https://relay.example.jp/api/delivery/v1'],
+    fetchImpl: callRelay,
+    forceRefresh: true,
+    nowMs: () => nowMs,
+  });
+  assert.equal(migrated?.did, newDid);
+  assert.equal(vault.get('github:example-org')?.did, newDid);
+});
+
 
 
 

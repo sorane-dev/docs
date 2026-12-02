@@ -43,6 +43,9 @@
       "EndpointManifest": {
         "$ref": "./delivery-protocol-v2.schema.json#/$defs/EndpointManifest"
       },
+      "KeySuccessionCert": {
+        "$ref": "./delivery-protocol-v2.schema.json#/$defs/KeySuccessionCert"
+      },
       "AliasBindingRecord": {
         "$ref": "./delivery-protocol-v2.schema.json#/$defs/AliasBindingRecord"
       },
@@ -134,6 +137,37 @@
         "responses": {
           "200": { "description": "Manifest stored" },
           "400": { "description": "invalid_json | invalid_manifest | key_hash_mismatch" },
+          "409": { "description": "stale_manifest_seq" },
+          "413": { "description": "payload_too_large" }
+        }
+      }
+    },
+    "/manifests/{key_hash}/succeed": {
+      "post": {
+        "summary": "Rotate root DID via mutually signed KeySuccessionCert and optionally migrate alias bindings",
+        "parameters": [
+          { "name": "key_hash", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["cert", "new_manifest"],
+                "properties": {
+                  "cert": { "$ref": "#/components/schemas/KeySuccessionCert" },
+                  "new_manifest": { "$ref": "#/components/schemas/EndpointManifest" },
+                  "old_manifest": { "$ref": "#/components/schemas/EndpointManifest" },
+                  "alias_keys": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Key succession recorded and new manifest stored" },
+          "400": { "description": "invalid_json | invalid_succession_request | invalid_succession | key_hash_mismatch | new_manifest_did_mismatch | old_manifest_did_mismatch | old_manifest_successor_mismatch" },
           "409": { "description": "stale_manifest_seq" },
           "413": { "description": "payload_too_large" }
         }

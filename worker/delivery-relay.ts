@@ -9,8 +9,10 @@ import {
   publicJwkFromDidJwk,
   sha256HexBytes,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
   type EndpointManifest,
+  type KeySuccessionCert,
 } from '../www/spot/delivery-verify.js';
 import {
   corporateAliasKey,
@@ -752,6 +754,97 @@ export async function dispatchDeliveryRelay(
       }
       return jsonResponse({ ok: true, key_hash: keyHash, seq: manifest.seq }, 200);
     }
+  }
+
+  const succeedMatch = url.pathname.match(/^\/api\/delivery\/v1\/manifests\/([a-f0-9]{64})\/succeed$/);
+  if (succeedMatch && request.method === 'POST') {
+    const oldKeyHash = succeedMatch[1];
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+
+    const cert = body.cert as KeySuccessionCert | undefined;
+    const newManifest = body.new_manifest as EndpointManifest | undefined;
+    const oldManifest = body.old_manifest as EndpointManifest | undefined;
+    if (!cert || !newManifest) {
+      return jsonResponse({ error: 'invalid_succession_request' }, 400);
+    }
+
+    let newKeyHash: string;
+    try {
+      await verifyKeySuccessionCert(cert);
+      const computedOldHash = await keyHashFromDid(cert.old_did);
+      if (computedOldHash !== oldKeyHash) {
+        return jsonResponse({ error: 'key_hash_mismatch' }, 400);
+      }
+      await verifySignedManifest(newManifest, nowSec);
+      if (newManifest.subject_did !== cert.new_did) {
+        return jsonResponse({ error: 'new_manifest_did_mismatch' }, 400);
+      }
+      newKeyHash = await keyHashFromDid(newManifest.subject_did);
+      if (oldManifest !== undefined) {
+        await verifySignedManifest(oldManifest, nowSec);
+        if (oldManifest.subject_did !== cert.old_did) {
+          return jsonResponse({ error: 'old_manifest_did_mismatch' }, 400);
+        }
+        if (
+          oldManifest.successor
+          && (
+            oldManifest.successor.old_did !== cert.old_did
+            || oldManifest.successor.new_did !== cert.new_did
+            || oldManifest.successor.issued_at !== cert.issued_at
+            || oldManifest.successor.old_sig !== cert.old_sig
+            || oldManifest.successor.new_sig !== cert.new_sig
+          )
+        ) {
+          return jsonResponse({ error: 'old_manifest_successor_mismatch' }, 400);
+        }
+      }
+    } catch (err) {
+      return jsonResponse(
+        { error: 'invalid_succession', detail: err instanceof Error ? err.message : String(err) },
+        400,
+      );
+    }
+
+    if (oldManifest !== undefined) {
+      const oldOutcome = await store.putManifest(oldKeyHash, oldManifest);
+      if (oldOutcome === 'stale_seq') {
+        return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+      }
+    }
+    const newOutcome = await store.putManifest(newKeyHash, newManifest);
+    if (newOutcome === 'stale_seq') {
+      return jsonResponse({ error: 'stale_manifest_seq' }, 409);
+    }
+
+    const migratedAliases: string[] = [];
+    if (Array.isArray(body.alias_keys)) {
+      for (const rawKey of body.alias_keys) {
+        if (typeof rawKey !== 'string' || !rawKey.trim()) continue;
+        const existing = await store.getAliasBinding(rawKey);
+        if (existing && existing.key_hash === oldKeyHash) {
+          await store.bindAlias({
+            ...existing,
+            key_hash: newKeyHash,
+            did: cert.new_did,
+            updated_at: nowMs,
+          });
+          migratedAliases.push(rawKey);
+        }
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      old_key_hash: oldKeyHash,
+      new_key_hash: newKeyHash,
+      new_seq: newManifest.seq,
+      migrated_aliases: migratedAliases,
+    }, 200);
   }
 
   if (url.pathname === '/api/delivery/v1/accounts/bind' && request.method === 'POST') {

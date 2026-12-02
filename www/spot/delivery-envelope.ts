@@ -40,20 +40,24 @@ import {
   canonicalPublicSlhDsaJwk,
   canonicalPublicXWingJwk,
   canonicalPublicSigningJwk,
+  canonicalSuccessionPayloadBytes,
   didJwkFromPublicJwk,
   extractCoseSign1Kid,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
   type DeliveryPublicJwk,
   type EndpointManifest,
   type FnDsaPublicJwk,
+  type KeySuccessionCert,
   type ManifestEncryptionKey,
   type ManifestSigningKey,
   type P256PublicJwk,
   type RelayEndpoint,
   type SlhDsaPublicJwk,
+  type SubmissionPolicy,
   type XWingPublicJwk,
 } from './delivery-verify.js';
 import { ml_kem768_x25519 } from './vendor/xwing.mjs';
@@ -70,20 +74,24 @@ export {
   SIGNING_ALG_ES256,
   SIGNING_ALG_FN_DSA_512,
   SIGNING_ALG_SLH_DSA_SHA2_128F,
+  canonicalSuccessionPayloadBytes,
   didJwkFromPublicJwk,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
+  verifyKeySuccessionCert,
   verifySignedManifest,
 };
 export type {
   DeliveryPublicJwk,
   EndpointManifest,
   FnDsaPublicJwk,
+  KeySuccessionCert,
   ManifestEncryptionKey,
   P256PublicJwk,
   RelayEndpoint,
   SlhDsaPublicJwk,
+  SubmissionPolicy,
   XWingPublicJwk,
 };
 
@@ -335,12 +343,41 @@ export async function signCoseSign1(
   return concatBytes(encodeHeader(6, COSE_SIGN1_TAG), body);
 }
 
+export async function createKeySuccessionCert(input: {
+  oldPrivateJwk: DeliverySigningPrivateJwk;
+  oldPublicJwk?: DeliverySigningPublicJwk;
+  newPrivateJwk: DeliverySigningPrivateJwk;
+  newPublicJwk?: DeliverySigningPublicJwk;
+  issuedAt?: number;
+}): Promise<KeySuccessionCert> {
+  const oldPub = input.oldPublicJwk ?? canonicalPublicJwk(input.oldPrivateJwk as unknown as Record<string, unknown>);
+  const newPub = input.newPublicJwk ?? canonicalPublicJwk(input.newPrivateJwk as unknown as Record<string, unknown>);
+  const oldDid = didJwkFromPublicJwk(oldPub);
+  const newDid = didJwkFromPublicJwk(newPub);
+  if (oldDid === newDid) {
+    throw new Error('Cannot create key succession cert for identical DIDs');
+  }
+  const issuedAt = input.issuedAt ?? Math.floor(Date.now() / 1000);
+  const payloadBytes = canonicalSuccessionPayloadBytes(oldDid, newDid, issuedAt);
+  const oldSig = await signCoseSign1(payloadBytes, input.oldPrivateJwk, { kid: `${oldDid}#root` });
+  const newSig = await signCoseSign1(payloadBytes, input.newPrivateJwk, { kid: `${newDid}#root` });
+  return {
+    old_did: oldDid,
+    new_did: newDid,
+    issued_at: issuedAt,
+    old_sig: base64UrlEncode(oldSig),
+    new_sig: base64UrlEncode(newSig),
+  };
+}
+
 export async function createSignedManifest(input: {
   rootPrivateJwk: DeliverySigningPrivateJwk;
   rootPublicJwk?: DeliverySigningPublicJwk;
   seq: number;
   encryptionKeys: ManifestEncryptionKey[];
   signingKeys?: ManifestSigningKey[];
+  successor?: KeySuccessionCert;
+  submissionPolicy?: SubmissionPolicy;
   relays: RelayEndpoint[];
   now?: number;
   ttlSeconds?: number;
@@ -378,6 +415,8 @@ export async function createSignedManifest(input: {
           })),
         }
       : {}),
+    ...(input.successor !== undefined ? { successor: input.successor } : {}),
+    ...(input.submissionPolicy !== undefined ? { submission_policy: input.submissionPolicy } : {}),
     relays: [...input.relays].sort((a, b) => a.priority - b.priority),
   };
   const coseSig = await signCoseSign1(canonicalManifestPayloadBytes(body), input.rootPrivateJwk, {
