@@ -47,6 +47,15 @@ pub enum CadEntity {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct CadAttachment {
+    pub name: String,
+    pub kind: String,
+    pub bytes: usize,
+    pub dimensions: Option<(u32, u32)>,
+    pub summary_lines: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct CadDrawing {
     pub format: String,
@@ -54,6 +63,9 @@ pub struct CadDrawing {
     pub entities: Vec<CadEntity>,
     pub layers: BTreeSet<String>,
     pub skipped_items: usize,
+    pub attachments: Vec<CadAttachment>,
+    pub unresolved_attachments: Vec<String>,
+    pub unsupported_elements: BTreeSet<String>,
 }
 
 pub fn is_jww(data: &[u8]) -> bool {
@@ -84,8 +96,21 @@ pub fn is_dxf(data: &[u8]) -> bool {
     head.contains("SECTION") && (head.contains("ENTITIES") || head.contains("HEADER"))
 }
 
+pub fn is_sxf_archive(data: &[u8]) -> bool {
+    if !(data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06")) {
+        return false;
+    }
+    let Ok(archive) = ibis_ooxml::zip::Archive::new(data.into()) else {
+        return false;
+    };
+    archive.entries().iter().any(|entry| {
+        let lower = entry.name.to_ascii_lowercase();
+        !entry.name.ends_with('/') && (lower.ends_with(".p21") || lower.ends_with(".sfc"))
+    })
+}
+
 pub fn is_cad(data: &[u8]) -> bool {
-    is_jww(data) || is_sxf_sfc(data) || is_sxf_p21(data) || is_dxf(data)
+    is_jww(data) || is_sxf_sfc(data) || is_sxf_p21(data) || is_dxf(data) || is_sxf_archive(data)
 }
 
 fn decode_cad_text(data: &[u8]) -> String {
@@ -99,6 +124,9 @@ fn decode_cad_text(data: &[u8]) -> String {
 }
 
 pub fn parse(data: &[u8]) -> Result<CadDrawing, Error> {
+    if data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06") {
+        return parse_sxf_archive(data);
+    }
     if is_jww(data) {
         return Ok(parse_jww(data)?);
     }
@@ -117,7 +145,198 @@ pub fn parse(data: &[u8]) -> Result<CadDrawing, Error> {
     if is_dxf(data) {
         return Ok(parse_dxf(&decode_cad_text(data)));
     }
-    Err(Error::new("unsupported CAD format (expected DXF, SXF .sfc/.p21, or Jw_cad .jww)"))
+    Err(Error::new("unsupported CAD format (expected DXF, SXF .sfc/.p21/.sfz/.p2z, or Jw_cad .jww)"))
+}
+
+fn normalize_zip_path(base_dir: &str, rel: &str) -> String {
+    let cleaned = rel.trim().replace('\\', "/");
+    let combined = if cleaned.starts_with('/') || base_dir.is_empty() {
+        cleaned.trim_start_matches('/').to_string()
+    } else {
+        format!("{base_dir}/{cleaned}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn extract_sxf_references(text: &str) -> Vec<String> {
+    const EXTS: &[&str] = &[".saf", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp"];
+    let mut refs = Vec::new();
+    for token in text.split(|c: char| matches!(c, '\'' | '"' | ',' | '(' | ')' | ';' | '=' | '\r' | '\n' | '\t' | ' ')) {
+        let trimmed = token.trim();
+        if trimmed.is_empty() || trimmed.len() > 260 {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if EXTS.iter().any(|ext| lower.ends_with(ext))
+            && !refs.iter().any(|r: &String| r.eq_ignore_ascii_case(trimmed))
+        {
+            refs.push(trimmed.to_string());
+        }
+    }
+    refs
+}
+
+fn find_zip_entry_case_insensitive(names: &[String], target: &str) -> Option<String> {
+    if let Some(exact) = names.iter().find(|n| n.as_str() == target) {
+        return Some(exact.clone());
+    }
+    names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(target))
+        .cloned()
+}
+
+fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
+    let archive = ibis_ooxml::zip::Archive::new(data.into())
+        .map_err(|e| Error::new(format!("SXF P2Z/SFZ ZIP アーカイブの読み込みに失敗しました: {e}")))?;
+    let all_names: Vec<String> = archive
+        .entries()
+        .iter()
+        .filter(|e| !e.name.ends_with('/'))
+        .map(|e| e.name.clone())
+        .collect();
+    let drawings: Vec<String> = all_names
+        .iter()
+        .filter(|n| {
+            let lower = n.to_ascii_lowercase();
+            lower.ends_with(".p21") || lower.ends_with(".sfc")
+        })
+        .cloned()
+        .collect();
+    if drawings.is_empty() {
+        return Err(Error::new(
+            "P2Z/SFZ アーカイブ内に .p21 または .sfc 図面ファイルが見つかりません",
+        ));
+    }
+    if drawings.len() > 1 {
+        return Err(Error::new(format!(
+            "P2Z/SFZ アーカイブ内に複数の図面ファイル ({}) が含まれています（1件のみ対応）",
+            drawings.len()
+        )));
+    }
+    let drawing_entry_name = &drawings[0];
+    let drawing_entry = archive
+        .entries()
+        .iter()
+        .find(|e| e.name == *drawing_entry_name)
+        .ok_or_else(|| Error::new(format!("{drawing_entry_name} の読み込みに失敗しました")))?;
+    let drawing_bytes = archive
+        .read(drawing_entry)
+        .map_err(|e| Error::new(format!("{drawing_entry_name} の読み込みに失敗しました: {e}")))?;
+    let drawing_text = decode_cad_text(&drawing_bytes);
+    let is_p21 = drawing_entry_name.to_ascii_lowercase().ends_with(".p21");
+    let mut drawing = if is_p21 {
+        let mut d = parse_sxf_p21(&drawing_text);
+        d.format = "SXF (.p2z / .p21)".into();
+        d
+    } else {
+        let mut d = parse_sxf_sfc(&drawing_text);
+        d.format = "SXF (.sfz / .sfc)".into();
+        d
+    };
+
+    let base_dir = drawing_entry_name
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or("");
+
+    let mut queue: Vec<(String, String)> = extract_sxf_references(&drawing_text)
+        .into_iter()
+        .map(|r| (r, base_dir.to_string()))
+        .collect();
+    for name in &all_names {
+        if name.to_ascii_lowercase().ends_with(".saf")
+            && !queue
+                .iter()
+                .any(|(q, dir)| normalize_zip_path(dir, q).eq_ignore_ascii_case(name))
+        {
+            queue.push((name.clone(), String::new()));
+        }
+    }
+
+    let mut seen_entries = BTreeSet::new();
+    let mut idx = 0usize;
+    while idx < queue.len() {
+        let (raw_ref, origin_dir) = queue[idx].clone();
+        idx += 1;
+        let normalized_origin = normalize_zip_path(&origin_dir, &raw_ref);
+        let normalized_base = normalize_zip_path(base_dir, &raw_ref);
+        let resolved = find_zip_entry_case_insensitive(&all_names, &normalized_origin)
+            .or_else(|| find_zip_entry_case_insensitive(&all_names, &normalized_base))
+            .or_else(|| {
+                find_zip_entry_case_insensitive(&all_names, raw_ref.trim_start_matches("./"))
+            });
+        let Some(entry_name) = resolved else {
+            if !drawing.unresolved_attachments.contains(&raw_ref) {
+                drawing.unresolved_attachments.push(raw_ref);
+            }
+            continue;
+        };
+        if !seen_entries.insert(entry_name.clone()) {
+            continue;
+        }
+        let Some(zip_entry) = archive.entries().iter().find(|e| e.name == entry_name) else {
+            drawing.unresolved_attachments.push(raw_ref);
+            continue;
+        };
+        let Ok(bytes) = archive.read(zip_entry) else {
+            drawing.unresolved_attachments.push(raw_ref);
+            continue;
+        };
+        let lower = entry_name.to_ascii_lowercase();
+        if lower.ends_with(".saf") {
+            let saf_text = decode_cad_text(&bytes);
+            let saf_dir = entry_name
+                .rsplit_once('/')
+                .map(|(dir, _)| dir.to_string())
+                .unwrap_or_default();
+            for sub_ref in extract_sxf_references(&saf_text) {
+                if !queue
+                    .iter()
+                    .any(|(q, dir)| q.eq_ignore_ascii_case(&sub_ref) && dir == &saf_dir)
+                {
+                    queue.push((sub_ref, saf_dir.clone()));
+                }
+            }
+            let summary_lines: Vec<String> = saf_text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .take(30)
+                .map(str::to_owned)
+                .collect();
+            drawing.attachments.push(CadAttachment {
+                name: entry_name,
+                kind: "SAF".into(),
+                bytes: bytes.len(),
+                dimensions: None,
+                summary_lines,
+            });
+        } else {
+            let dimensions = image::load_from_memory(&bytes)
+                .ok()
+                .map(|img| (img.width(), img.height()));
+            drawing.attachments.push(CadAttachment {
+                name: entry_name,
+                kind: "Image".into(),
+                bytes: bytes.len(),
+                dimensions,
+                summary_lines: Vec::new(),
+            });
+        }
+    }
+
+    Ok(drawing)
 }
 
 fn read_jww_cstring(data: &[u8], pos: usize) -> Option<(usize, &[u8])> {
@@ -152,9 +371,7 @@ fn parse_jww(data: &[u8]) -> Result<CadDrawing, Error> {
     let mut drawing = CadDrawing {
         format: format!("Jw_cad (.jww, version {version})"),
         title: "Jw_cad Drawing".into(),
-        entities: Vec::new(),
-        layers: BTreeSet::new(),
-        skipped_items: 0,
+        ..Default::default()
     };
 
     let mut i = 12usize;
@@ -1024,6 +1241,42 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
             ));
         }
     }
+    if !drawing.attachments.is_empty() {
+        md.push_str("\n## Attachments (SAF / Images)\n\n| File | Kind | Size | Details |\n| --- | --- | --- | --- |\n");
+        for att in &drawing.attachments {
+            let details = if let Some((w, h)) = att.dimensions {
+                format!("{w}x{h} px")
+            } else if !att.summary_lines.is_empty() {
+                att.summary_lines
+                    .iter()
+                    .take(3)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            } else {
+                "-".to_string()
+            };
+            md.push_str(&format!(
+                "| `{}` | {} | {} B | {} |\n",
+                att.name.replace('|', "\\|"),
+                att.kind,
+                att.bytes,
+                details.replace('|', "\\|")
+            ));
+        }
+    }
+    if !drawing.unresolved_attachments.is_empty() {
+        md.push_str("\n## Unresolved Attachments\n\n");
+        for missing in &drawing.unresolved_attachments {
+            md.push_str(&format!("- `{}`\n", missing));
+        }
+    }
+    if !drawing.unsupported_elements.is_empty() {
+        md.push_str("\n## Unsupported Elements\n\n");
+        for elem in &drawing.unsupported_elements {
+            md.push_str(&format!("- `{}`\n", elem));
+        }
+    }
     Ok(md)
 }
 
@@ -1201,5 +1454,59 @@ ENDSEC; END-ISO-10303-21;"#;
         let md = to_markdown(&jww).unwrap();
         assert!(md.contains("建築平面図"));
         assert!(md.contains("耐震天井"));
+    }
+
+    #[test]
+    fn parses_sxf_p2z_and_sfz_archives_with_saf_and_images() {
+        let mut png_bytes = Vec::new();
+        let img = image::RgbaImage::from_pixel(2, 3, image::Rgba([255, 0, 0, 255]));
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+
+        let sfc_text = concat!(
+            "SCADEC\n",
+            "/*SXF\n",
+            "drawing_sheet_feature('平面図',1,0,841,594)\n",
+            "layer_feature('1','WALL')\n",
+            "line_feature('1',1,0,0,100,50,1,1)\n",
+            "text_string_feature('1',1,10,10,5,0,0,'./attr/info.saf',0,1,1)\n",
+            "text_string_feature('1',1,20,20,5,0,0,'missing.tif',0,1,1)\n",
+            "SXF*/\n",
+        );
+        let saf_text = "DRAWING_NO=A-001\nIMAGE=./img/ref.png\n";
+
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        let meta = ibis_ooxml::zip::EntryMeta::default();
+        writer.add("drawings/plan.sfc", meta.clone(), sfc_text.as_bytes()).unwrap();
+        writer.add("drawings/attr/info.saf", meta.clone(), saf_text.as_bytes()).unwrap();
+        writer.add("drawings/attr/img/ref.png", meta.clone(), &png_bytes).unwrap();
+        let sfz = writer.finish().unwrap();
+
+        assert!(is_sxf_archive(&sfz));
+        assert!(is_cad(&sfz));
+
+        let drawing = parse(&sfz).unwrap();
+        assert_eq!(drawing.format, "SXF (.sfz / .sfc)");
+        assert_eq!(drawing.title, "平面図");
+        assert!(!drawing.entities.is_empty());
+        assert_eq!(drawing.attachments.len(), 2);
+        assert!(drawing.attachments.iter().any(|a| a.kind == "SAF" && a.name == "drawings/attr/info.saf"));
+        assert!(drawing.attachments.iter().any(|a| a.kind == "Image" && a.dimensions == Some((2, 3))));
+        assert_eq!(drawing.unresolved_attachments, vec!["missing.tif".to_string()]);
+
+        let svg = to_svg(&sfz).unwrap();
+        assert!(svg.contains("<line"));
+        let md = to_markdown(&sfz).unwrap();
+        assert!(md.contains("## Attachments (SAF / Images)"));
+        assert!(md.contains("2x3 px"));
+        assert!(md.contains("## Unresolved Attachments"));
+        assert!(md.contains("missing.tif"));
+
+        let mut multi_writer = ibis_ooxml::zip::Writer::new();
+        multi_writer.add("a.p21", meta.clone(), b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n").unwrap();
+        multi_writer.add("b.sfc", meta, sfc_text.as_bytes()).unwrap();
+        let multi_zip = multi_writer.finish().unwrap();
+        assert!(parse(&multi_zip).is_err());
     }
 }
