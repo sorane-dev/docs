@@ -85,6 +85,12 @@ pub mod jpdl_card;
 pub mod jpki_card;
 #[cfg(not(target_family = "wasm"))]
 pub mod card_evidence;
+#[cfg(target_os = "macos")]
+mod card_scan_dialog;
+#[cfg(target_os = "macos")]
+mod card_presentation_dialog;
+#[cfg(target_os = "macos")]
+mod card_wallet_location;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod card_evidence_cli;
 pub mod csca;

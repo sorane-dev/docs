@@ -42,10 +42,46 @@ fn main() {
 
     let target = |name: &str| std::env::var(name).unwrap_or_default();
     let os = target("CARGO_CFG_TARGET_OS");
+    if os == "macos" {
+        build_card_passkey(&target("CARGO_CFG_TARGET_ARCH"));
+    }
     println!("cargo::rustc-check-cfg=cfg(headless_export)");
     if std::env::var_os("CARGO_FEATURE_EXPORT").is_some() && (os == "macos" || os == "windows" || os == "linux") {
         println!("cargo::rustc-cfg=headless_export");
     }
+}
+
+fn build_card_passkey(arch: &str) {
+    use std::process::Command;
+    let source = "src/card_evidence/passkey_mac.m";
+    println!("cargo:rerun-if-changed={source}");
+    let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let object = output.join("docs_card_passkey.o");
+    let archive = output.join("libdocs_card_passkey.a");
+    let arch = if arch == "aarch64" { "arm64" } else { arch };
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let minimum = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| {
+        if arch == "arm64" { "11.0" } else { "10.12" }.to_owned()
+    });
+    let status = Command::new("xcrun")
+        .args(["--sdk", "macosx", "clang", "-fobjc-arc", "-arch", arch])
+        .arg(format!("-mmacosx-version-min={minimum}"))
+        .args(["-c", source, "-o"])
+        .arg(&object)
+        .status()
+        .expect("run clang for the native Passkey bridge");
+    assert!(status.success(), "Could not compile the native Passkey bridge");
+    let status = Command::new("xcrun")
+        .args(["ar", "crs"])
+        .arg(&archive)
+        .arg(object)
+        .status()
+        .expect("archive the native Passkey bridge");
+    assert!(status.success(), "Could not archive the native Passkey bridge");
+    println!("cargo:rustc-link-search=native={}", output.display());
+    println!("cargo:rustc-link-lib=static=docs_card_passkey");
+    println!("cargo:rustc-link-lib=framework=AuthenticationServices");
+    println!("cargo:rustc-link-lib=framework=Security");
 }
 
 /// The version the app shows (`IBIS_VERSION`), the one build-version.txt (at the top of the repository: a platform, a tab and its

@@ -338,6 +338,8 @@ impl SlideEditor {
             "replace_fonts_panel" => { self.replace_fonts = None; return; }
             "rename_file_panel" => { self.rename_file = None; return; }
             "dicom_dialog" => { self.dicom_dialog = None; return; }
+            #[cfg(target_os = "macos")]
+            "card_scan_dialog" => { self.card_scan = None; return; }
             #[cfg(not(target_family = "wasm"))]
             "password_dialog" => { self.password_dialog = None; return; }
             "host_file_dialog" => { self.host_fd_discard(); return; }

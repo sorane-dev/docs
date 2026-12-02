@@ -21,7 +21,10 @@ import init, {
   open_local_file,
   set_web_vault_tree,
   hydrate_web_vault_file,
-  focus_student_record_field, inspect_delivery_document,
+  focus_student_record_field,
+  inspect_delivery_document,
+  live_read_active_source,
+  live_replace_active_source,
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
@@ -108,6 +111,7 @@ declare global {
     ibisOfficeNotifyGitHubFile?: (path: string, name: string) => void;
     ibisOfficeSetWebVaultTree?: (label: string, files: string[]) => void;
     ibisOfficeHydrateWebVaultFile?: (relPath: string, content: string) => void;
+    ibisOfficeLiveToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
     /** Optional runtime updater for the Web start view configuration. */
     ibisOfficeSetStartView?: (config: Record<string, unknown>) => void;
     /** Record a file in the local recent-files history (no contents). */
@@ -144,6 +148,8 @@ declare global {
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
     soraneSaveToGoogleDrive?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    /** Optional silent save hook installed by sorane-google-vault.js. */
+    soraneSilentVaultSave?: (name: string, bytes: Uint8Array) => void;
     /** Suggests a filename from H1 heading content for auto-named drafts. */
     soraneSuggestNoteFileName?: (currentName: string, bytes: Uint8Array) => string;
     /** Called from Rust at a print click, before the PDF is made: a blank tab opened while the click still counts (the popup blocker lets it). `null` when the browser refused. */
@@ -1315,6 +1321,43 @@ if (!('gpu' in navigator)) {
       } catch {
         pendingVaultContents.push({ relPath, content });
       }
+    };
+    window.ibisOfficeLiveToolCall = async (name, args) => {
+      if (name === 'read_active_document') {
+        try {
+          const parsed = JSON.parse(live_read_active_source()) as { ok?: boolean };
+          if (parsed && parsed.ok) return parsed;
+        } catch {
+          // Fall back to Drive/Vault handler when no Markdown editor is active.
+        }
+        return undefined;
+      }
+      if (name === 'replace_document_text') {
+        try {
+          const expected = typeof args?.expected === 'string' ? args.expected : '';
+          const replacement = typeof args?.replacement === 'string' ? args.replacement : '';
+          const parsed = JSON.parse(live_replace_active_source(expected, replacement)) as {
+            ok?: boolean;
+            length?: number;
+            content?: string;
+            error?: string;
+          };
+          if (parsed && parsed.ok) {
+            if (typeof window.soraneSilentVaultSave === 'function' && typeof parsed.content === 'string') {
+              const nameHint = host_snapshot_name?.() || 'Untitled.md';
+              window.soraneSilentVaultSave(nameHint, new TextEncoder().encode(parsed.content));
+            }
+            return { ok: true, length: parsed.length, source: 'wasm_editor' };
+          }
+          if (parsed && parsed.error && !String(parsed.error).includes('Markdown')) {
+            return parsed;
+          }
+        } catch {
+          // Fall back to Drive/Vault handler when no Markdown editor is active.
+        }
+        return undefined;
+      }
+      return undefined;
     };
     window.soraneResolveDeliveryAlias = (candidate = {}) => {
       if (window.soraneDelivery?.openReconcileDeliveryModal) {
