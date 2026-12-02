@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { inspectDeliveryFixture } from './delivery-inspector-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -189,8 +190,8 @@ test('Track B sorane-delivery-bridge sends encrypted school-record submission an
     }),
   );
 
-  const senderBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
-  const recipientBridge = createDeliveryBridge({ deliveryBaseUrl: relayBase, fetchImpl });
+  const senderBridge = createDeliveryBridge({ inspectDocument: inspectDeliveryFixture, deliveryBaseUrl: relayBase, fetchImpl });
+  const recipientBridge = createDeliveryBridge({ inspectDocument: inspectDeliveryFixture, deliveryBaseUrl: relayBase, fetchImpl });
 
   const senderAuth = { rootPrivateJwk: senderKeys.privateJwk, rootPublicJwk: senderKeys.publicJwk };
   const recipientAuth = { rootPrivateJwk: recipientKeys.privateJwk, rootPublicJwk: recipientKeys.publicJwk };
