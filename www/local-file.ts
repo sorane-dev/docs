@@ -26,7 +26,7 @@ export const OPEN_EXTENSIONS = [
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
-  'dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml',
+  'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
   'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
   'mdb', 'accdb', 'mde', 'accde',
   'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
@@ -106,7 +106,7 @@ const OPEN_FILE_GROUPS = [
   },
   {
     description: 'CAD / BIM',
-    accept: { 'application/octet-stream': ['.dxf', '.sfc', '.p21', '.jww', '.ifc'] },
+    accept: { 'application/octet-stream': ['.dxf', '.sfc', '.p21', '.p2z', '.sfz', '.jww', '.ifc'] },
   },
   {
     description: 'GIS',

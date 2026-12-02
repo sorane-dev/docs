@@ -161,7 +161,7 @@ impl FormatDesc {
 
 fn extract_shp_zip(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
     if ext == Some("zip") && crate::gis::is_shp_zip(data) {
-        let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
+        let markdown = crate::gis::to_markdown(data)?;
         Ok(Some(extracted("geo", markdown)))
     } else {
         Ok(None)
@@ -300,7 +300,7 @@ const SHP_ZIP: FormatDesc = FormatDesc {
     web_open: true,
     sniff: Some(crate::gis::is_shp_zip),
     extract: Some(ExtractHow::Custom(extract_shp_zip)),
-    svg: None,
+    svg: Some(SvgHow::SniffOnly(crate::gis::to_svg)),
     preview: Some(PreviewHow::Custom(preview_shp_zip)),
 };
 
@@ -509,7 +509,7 @@ const PUBLISHER: FormatDesc = FormatDesc {
 
 const CAD: FormatDesc = FormatDesc {
     id: "cad",
-    extensions: &["dxf", "sfc", "p21", "jww"],
+    extensions: &["dxf", "sfc", "p21", "jww", "p2z", "sfz"],
     mime_by_ext: &[],
     web_open: true,
     sniff: Some(crate::cad::is_cad),
@@ -726,7 +726,7 @@ pub static EXTRACT_ORDER: &[&FormatDesc] = &[
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &IFC, &GSI_DEM, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD,
+    &SHP_ZIP, &IFC, &GSI_DEM, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD,
     &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
 ];
 
@@ -781,9 +781,13 @@ pub fn extractable_extensions() -> &'static [&'static str] {
     .as_slice()
 }
 
-/// Whether a `.zip` file is one the extract tools accept (currently Shapefile ZIPs).
+/// Recognize the named ZIP distributions supported by both extract tools.
 pub fn is_extractable_zip(data: &[u8]) -> bool {
-    crate::gis::is_shp_zip(data)
+    data.starts_with(b"PK\x03\x04")
+        && (crate::gis::is_shp_zip(data)
+            || crate::gsi_dem::is_dem(data)
+            || crate::fgd::is_gsi_vector(data)
+            || crate::gtfs::is_gtfs(data))
 }
 
 /// Walk [`EXTRACT_ORDER`] and return the first match.
@@ -828,7 +832,8 @@ mod tests {
     #[test]
     fn extractable_extensions_cover_registered_formats_and_keep_current_order() {
         let list = extractable_extensions();
-        assert_eq!(list, TOOL_EXTRACTABLE_EXTENSIONS);
+        assert_eq!(&list[..TOOL_EXTRACTABLE_EXTENSIONS.len()], TOOL_EXTRACTABLE_EXTENSIONS);
+        assert_eq!(&list[TOOL_EXTRACTABLE_EXTENSIONS.len()..], &["p2z", "sfz"]);
         for fmt in EXTRACT_ORDER {
             for ext in fmt.extensions {
                 assert!(
@@ -838,6 +843,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shapefile_zip_keeps_the_same_layers_in_open_and_extract() {
+        let mut point = vec![0_u8; 128];
+        point[0..4].copy_from_slice(&9994_u32.to_be_bytes());
+        point[24..28].copy_from_slice(&64_u32.to_be_bytes());
+        point[28..32].copy_from_slice(&1000_u32.to_le_bytes());
+        point[32..36].copy_from_slice(&1_u32.to_le_bytes());
+        point[100..104].copy_from_slice(&1_u32.to_be_bytes());
+        point[104..108].copy_from_slice(&10_u32.to_be_bytes());
+        point[108..112].copy_from_slice(&1_u32.to_le_bytes());
+        point[112..120].copy_from_slice(&139_f64.to_le_bytes());
+        point[120..128].copy_from_slice(&35_f64.to_le_bytes());
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        for name in ["road.shp", "river.shp"] {
+            writer.add(name, ibis_ooxml::zip::EntryMeta::new(), &point).unwrap();
+        }
+        let zip = writer.finish().unwrap();
+        let (preview, svg) = preview_markdown_and_svg(&zip).unwrap().unwrap();
+        let extracted = crate::extract::extract_to_markdown(Some("ZIP"), &zip).unwrap();
+        assert_eq!(extracted.format, "geo");
+        assert_eq!(extracted.markdown, preview);
+        assert!(preview.contains("## road.shp") && preview.contains("## river.shp"));
+        assert_eq!(crate::extract::export_svg(Some("zip"), &zip).unwrap(), svg);
+        assert_eq!(svg.unwrap().matches("<circle ").count(), 2);
+        assert!(crate::save::open(zip).is_ok());
     }
 
     #[test]
