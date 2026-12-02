@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ibisOffice wgpu viewport</title>
+<style>
+  body { margin: 0; font: 16px system-ui, sans-serif; color: #edf1f5; background: #18212d; }
+  main { max-width: 960px; margin: auto; padding: 16px; }
+  h1 { margin: 0; font-size: 20px; }
+  canvas { display: block; width: 100%; height: min(65vh, 520px); touch-action: none; background: #2c3649; }
+</style>
+<main>
+  <h1>ibisOffice wgpu viewport</h1>
+  <p>Click the viewport to focus. Drag to orbit, scroll to zoom, C to toggle the section, [ and ] to move it, R to reset.</p>
+  <canvas id="viewport" aria-label="3D viewport"></canvas>
+  <p id="status" role="status">Starting WebGPU…</p>
+</main>
+<script type="module">
+  import init from './pkg/viewport.js';
+  init().catch(error => {
+    document.getElementById('status').textContent = error.message || String(error);
+    console.error(error);
+  });
+</script>
+</html>
