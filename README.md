@@ -58,6 +58,7 @@ Each area below summarizes what this fork has built and contributed — noting i
 - **CAD, BIM, GIS & GeoTIFF** *(Fork)*: Viewing and Markdown/structured extraction for DXF, SXF (`.sfc`, `.p21` drawing sheets and placed subfigures), JWW, IFC, CityGML, J-LandXML (.xml, terrain TIN, straight and circular alignments, and stationing), GSI Fundamental Geospatial Data GML (standalone & ZIP), GeoTIFF (coordinates & signed rasters), GeoJSON, Shapefile/DBF, KML/KMZ, GPX, and GTFS.
 - **EPUB 3, Access, Production Images & Structured Data** *(Fork)*: Native EPUB 3 import, Access (`.mdb`, `.accdb`, `.mde`, `.accde`), HEIC, DPX, Cineon, OpenEXR, and JPEG 2000 preview ([docs/production-image-preview-ja.md](docs/production-image-preview-ja.md)), plus structured preview for Parquet, Arrow IPC, JSONL, YAML, TOML, Jupyter notebooks, and RDF.
 - **OOXML & ODF Compatibility** *(Adopted: [#190](https://github.com/ibisjp/ibis-office/issues/190), [#221](https://github.com/ibisjp/ibis-office/issues/221))*: Office 2007 Standard encryption decryption, DOCX `w14:paraId` preservation, and extended ODF nested/hidden-row/column import.
+- **GeoPackage (`.gpkg`)** *(Fork)*: Desktop layer inventory with recorded CRS and bounds, plus a bounded vector map preview. Tile and attribute tables are listed.
 
 ### WordPerfect compatibility
 

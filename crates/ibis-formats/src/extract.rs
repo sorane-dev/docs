@@ -12,6 +12,10 @@ pub struct ExtractedMarkdown {
 
 pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<ExtractedMarkdown, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
+    if ext.as_deref() == Some("gpkg") || crate::geopackage::is_geopackage(data) {
+        let markdown = crate::geopackage::to_markdown(data)?;
+        return Ok(ExtractedMarkdown { format: "geopackage", markdown, page_count: None });
+    }
     if ext.as_deref() == Some("zip") && crate::gis::is_shp_zip(data) {
         let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
         return Ok(ExtractedMarkdown { format: "geo", markdown, page_count: None });
@@ -230,6 +234,9 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
 /// Renders an extended/engineering/DTP/GIS/CAD/BIM/PIM/3D format to SVG if supported.
 pub fn export_svg(extension: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
     let ext = extension.map(str::to_ascii_lowercase);
+    if ext.as_deref() == Some("gpkg") || crate::geopackage::is_geopackage(data) {
+        return crate::geopackage::to_svg(data);
+    }
     if matches!(ext.as_deref(), Some("ifc")) || crate::ifc::is_ifc(data) {
         return crate::ifc::to_svg(data).map(Some);
     }
