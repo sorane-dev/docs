@@ -4,6 +4,7 @@
 
 use crate::binary_inspect::{DetectedFormat as F, sniff_format};
 use ibis_ooxml::zip::Archive;
+use ibis_pdf::{CosDict, CosObj, ObjectId, PdfContainer};
 use serde::Serialize;
 use std::{collections::HashSet, sync::Arc};
 
@@ -158,6 +159,50 @@ fn xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, &'static str> {
     roxmltree::Document::parse(text).map_err(|_| "invalid_structure")
 }
 
+fn check_ooxml_links(archive: &Archive) -> Result<(), &'static str> {
+    const RELS_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    for entry in archive.entries() {
+        let path = entry.name.to_ascii_lowercase();
+        if path.starts_with("xl/externallinks/")
+            || path == "xl/connections.xml"
+            || path.starts_with("xl/querytables/")
+        {
+            return Err("external_content");
+        }
+        if !path.ends_with(".rels") {
+            continue;
+        }
+        if entry.size > MAX_XML {
+            return Err("package_limits");
+        }
+        let bytes = archive.read(entry).map_err(|_| "invalid_structure")?;
+        let document = xml(&bytes)?;
+        let root = document.root_element();
+        if !root.has_tag_name((RELS_NS, "Relationships")) {
+            return Err("invalid_structure");
+        }
+        for node in root.children().filter(|node| node.is_element()) {
+            if !node.has_tag_name((RELS_NS, "Relationship")) {
+                return Err("invalid_structure");
+            }
+            let target = node.attribute("Target").ok_or("invalid_structure")?.trim();
+            if node
+                .attribute("TargetMode")
+                .is_some_and(|mode| mode.eq_ignore_ascii_case("External"))
+                || target.starts_with("//")
+                || target.contains('\\')
+                || target
+                    .split('/')
+                    .next()
+                    .is_some_and(|first| first.contains(':'))
+            {
+                return Err("external_content");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_ooxml(
     archive: &Archive,
     format: F,
@@ -191,6 +236,7 @@ fn read_ooxml(
         ),
         _ => return Err("unsupported_format"),
     };
+    check_ooxml_links(archive)?;
     let types_bytes = xml_part(archive, "[Content_Types].xml")?;
     let types = xml(&types_bytes)?;
     if types.root_element().tag_name().namespace()
@@ -349,6 +395,99 @@ fn is_text(text: &str) -> bool {
         .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
+fn check_pdf(data: &[u8]) -> Result<(), &'static str> {
+    let mut pdf =
+        PdfContainer::from_bytes(Arc::<[u8]>::from(data)).map_err(|_| "invalid_structure")?;
+    if pdf.is_encrypted() {
+        return Err("encrypted_content");
+    }
+    let (root, catalog) = pdf.catalog().map_err(|_| "invalid_structure")?;
+    let mut walker = PdfInspection {
+        pdf: &mut pdf,
+        visited: HashSet::from([root]),
+        remaining: 100_000,
+    };
+    walker.visit(CosObj::Dict(catalog), 0)
+}
+
+struct PdfInspection<'a> {
+    pdf: &'a mut PdfContainer,
+    visited: HashSet<ObjectId>,
+    remaining: usize,
+}
+
+impl PdfInspection<'_> {
+    fn visit(&mut self, object: CosObj, depth: usize) -> Result<(), &'static str> {
+        if depth > 64 || self.remaining == 0 {
+            return Err("pdf_limits");
+        }
+        self.remaining -= 1;
+        match object {
+            CosObj::Ref(id) if self.visited.insert(id) => {
+                let object = self.pdf.resolve(id).map_err(|_| "invalid_structure")?;
+                self.visit(object, depth + 1)?;
+            }
+            CosObj::Dict(dict) | CosObj::Stream { dict, .. } => {
+                Self::check_dict(&dict)?;
+                for (_, value) in dict.entries() {
+                    self.visit(value.clone(), depth + 1)?;
+                }
+            }
+            CosObj::Array(items) => {
+                for item in items {
+                    self.visit(item, depth + 1)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn check_dict(dict: &CosDict) -> Result<(), &'static str> {
+        if dict.entries().iter().any(|(key, _)| {
+            matches!(
+                key.as_slice(),
+                b"OpenAction"
+                    | b"AA"
+                    | b"AcroForm"
+                    | b"XFA"
+                    | b"JS"
+                    | b"JavaScript"
+                    | b"EF"
+                    | b"AF"
+                    | b"EmbeddedFiles"
+                    | b"RichMediaContent"
+                    | b"RichMediaSettings"
+            )
+        }) || dict.get_name(b"Type") == Some(b"Action")
+            || (dict.get(b"A").is_some()
+                && (dict.get(b"Subtype").is_some() || dict.get(b"Title").is_some()))
+            || matches!(
+                dict.get_name(b"S"),
+                Some(
+                    b"JavaScript"
+                        | b"Launch"
+                        | b"URI"
+                        | b"GoToR"
+                        | b"GoToE"
+                        | b"SubmitForm"
+                        | b"ImportData"
+                        | b"Rendition"
+                        | b"Movie"
+                        | b"Sound"
+                )
+            )
+            || matches!(
+                dict.get_name(b"Subtype"),
+                Some(b"FileAttachment" | b"RichMedia" | b"Screen" | b"3D")
+            )
+        {
+            return Err("active_content");
+        }
+        Ok(())
+    }
+}
+
 fn inspect_structure(
     data: &[u8],
     format: F,
@@ -383,21 +522,7 @@ fn inspect_structure(
             }
             Ok(())
         }
-        Pdf => {
-            let mut pdf = ibis_pdf::PdfContainer::from_bytes(Arc::<[u8]>::from(data))
-                .map_err(|_| "invalid_structure")?;
-            if pdf.is_encrypted() {
-                return Err("encrypted_content");
-            }
-            let (_, catalog) = pdf.catalog().map_err(|_| "invalid_structure")?;
-            if [b"OpenAction".as_slice(), b"AA", b"AcroForm"]
-                .iter()
-                .any(|key| catalog.get(key).is_some())
-            {
-                return Err("active_content");
-            }
-            Ok(())
-        }
+        Pdf => check_pdf(data),
         Json => {
             let body = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
             let value: serde_json::Value =
@@ -718,5 +843,66 @@ mod tests {
         assert_eq!(checked.rejection, None);
         assert_eq!(checked.recipients.corporate_number, ["8000012010038"]);
         assert!(checked.recipients.name.is_empty());
+    }
+
+    #[test]
+    fn holds_office_document_with_external_relationship() {
+        let types = br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+        let document = br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+        let relationships = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" TargetMode="External" Target="https://example.invalid/image.png"/></Relationships>"#;
+        let bytes = zip(&[
+            ("[Content_Types].xml", types),
+            ("word/document.xml", document),
+            ("word/_rels/document.xml.rels", relationships),
+        ]);
+        assert_eq!(
+            inspect(&bytes, "linked.docx", "").rejection,
+            Some("external_content")
+        );
+    }
+
+    fn pdf_with_annotation(annotation: &str) -> Vec<u8> {
+        use std::fmt::Write as _;
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (index, object) in [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>",
+            annotation,
+        ]
+        .iter()
+        .enumerate()
+        {
+            offsets.push(pdf.len());
+            writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+        }
+        let xref = pdf.len();
+        pdf.push_str("xref\n0 5\n0000000000 65535 f \n");
+        for offset in offsets {
+            writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+        }
+        writeln!(
+            pdf,
+            "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+        )
+        .unwrap();
+        pdf.into_bytes()
+    }
+
+    #[test]
+    fn checks_pdf_actions_below_catalog_without_looping_on_page_parents() {
+        let passive = pdf_with_annotation("<< /Subtype /Text /Rect [1 1 10 10] >>");
+        assert_eq!(
+            inspect(&passive, "note.pdf", "application/pdf").rejection,
+            None
+        );
+        let active = pdf_with_annotation(
+            "<< /Subtype /Link /Rect [1 1 10 10] /A << /S /URI /URI (https://example.invalid/) >> >>",
+        );
+        assert_eq!(
+            inspect(&active, "linked.pdf", "application/pdf").rejection,
+            Some("active_content")
+        );
     }
 }
