@@ -46,6 +46,7 @@ pub struct StructuredSource {
 struct CardView {
     evidence: crate::card_evidence::CardEvidencePreview,
     show_number: bool,
+    show_tree_tools: bool,
     portrait: Option<Result<Arc<Image>, ()>>,
     portrait_loading: bool,
     #[cfg(target_os = "macos")]
@@ -153,6 +154,7 @@ impl StructuredCodeView {
             view.card = Some(CardView {
                 evidence,
                 show_number: false,
+                show_tree_tools: false,
                 portrait: None,
                 portrait_loading: false,
                 #[cfg(target_os = "macos")]
@@ -243,48 +245,50 @@ impl StructuredCodeView {
                     .text_color(theme.muted_foreground)
                     .child(text(card.evidence.assurance_key)),
             );
+        let mut actions = h_flex().gap_2().flex_wrap().items_center();
         #[cfg(target_os = "macos")]
-        if let Some(digest) = card.evidence.passkey_digest.filter(|_| !card.evidence.expired) {
+        if let Some(digest) = card
+            .evidence
+            .passkey_digest
+            .filter(|_| !card.evidence.expired)
+        {
             let path = card.path.clone();
-            header = header.child(
+            actions = actions.child(
                 Button::new("card-present")
                     .xsmall()
-                    .outline()
+                    .primary()
                     .label(text("card-presentation.action"))
                     .disabled(card.exporting_vp)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp) {
                             card.exporting_vp = true;
-                            crate::card_presentation_dialog::export(path.clone(), digest, window, cx);
+                            crate::card_presentation_dialog::export(
+                                path.clone(),
+                                digest,
+                                window,
+                                cx,
+                            );
                             cx.notify();
                         }
                     })),
             );
         }
-        if let Some(number) = &card.evidence.number {
-            header = header.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        Button::new("card-number")
-                            .xsmall()
-                            .outline()
-                            .label(text(if card.show_number {
-                                "card-evidence.hide-number"
-                            } else {
-                                "card-evidence.show-number"
-                            }))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(card) = view.card.as_mut() {
-                                    card.show_number = !card.show_number;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                    .when(card.show_number, |row| {
-                        row.child(div().font_family("monospace").child(number.to_string()))
-                    }),
+        if card.evidence.number.is_some() {
+            actions = actions.child(
+                Button::new("card-number")
+                    .xsmall()
+                    .ghost()
+                    .label(text(if card.show_number {
+                        "card-evidence.hide-number"
+                    } else {
+                        "card-evidence.show-number"
+                    }))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Some(card) = view.card.as_mut() {
+                            card.show_number = !card.show_number;
+                            cx.notify();
+                        }
+                    })),
             );
         }
         if card.evidence.photo.is_some() {
@@ -295,27 +299,58 @@ impl StructuredCodeView {
             } else {
                 "card-evidence.show-photo"
             };
-            header = header.child(
+            actions = actions.child(
                 Button::new("card-photo")
                     .xsmall()
-                    .outline()
+                    .ghost()
                     .label(text(key))
                     .disabled(card.portrait_loading)
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_card_portrait(cx))),
             );
-            if let Some(portrait) = &card.portrait {
-                header = match portrait {
-                    Ok(image) => header.child(
-                        img(image.clone())
-                            .w(px(128.))
-                            .h(px(144.))
-                            .object_fit(ObjectFit::Contain),
-                    ),
-                    Err(()) => {
-                        header.child(div().text_sm().child(text("card-evidence.photo-error")))
-                    }
-                };
-            }
+        }
+        header = header.child(
+            actions.child(
+                Button::new("card-tree-tools")
+                    .xsmall()
+                    .ghost()
+                    .label(text(if card.show_tree_tools {
+                        "card-evidence.hide-tree-tools"
+                    } else {
+                        "card-evidence.show-tree-tools"
+                    }))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if let Some(card) = view.card.as_mut() {
+                            card.show_tree_tools = !card.show_tree_tools;
+                            if !card.show_tree_tools {
+                                view.search.update(cx, |input, cx| {
+                                    input.set_value("", window, cx);
+                                });
+                            }
+                            cx.notify();
+                        }
+                    })),
+            ),
+        );
+        if let Some(number) = card.evidence.number.as_ref().filter(|_| card.show_number) {
+            header = header.child(
+                div()
+                    .text_sm()
+                    .font_family("monospace")
+                    .child(text("card-evidence.number"))
+                    .child("  ")
+                    .child(number.to_string()),
+            );
+        }
+        if let Some(portrait) = &card.portrait {
+            header = match portrait {
+                Ok(image) => header.child(
+                    img(image.clone())
+                        .w(px(128.))
+                        .h(px(144.))
+                        .object_fit(ObjectFit::Contain),
+                ),
+                Err(()) => header.child(div().text_sm().child(text("card-evidence.photo-error"))),
+            };
         }
         Some(header)
     }
@@ -651,6 +686,10 @@ impl Render for StructuredCodeView {
             .child(div().child(format!("表示中: {visible_len} 行")));
 
         #[cfg(not(target_family = "wasm"))]
+        let show_tools = self.card.as_ref().is_none_or(|card| card.show_tree_tools);
+        #[cfg(target_family = "wasm")]
+        let show_tools = true;
+        #[cfg(not(target_family = "wasm"))]
         let card_summary = self.card_summary(cx);
         #[cfg(target_family = "wasm")]
         let card_summary = None::<Div>;
@@ -659,8 +698,8 @@ impl Render for StructuredCodeView {
             .bg(theme.background)
             .text_color(fg)
             .children(card_summary)
-            .child(header)
+            .children(show_tools.then_some(header))
             .child(div().flex_1().min_h_0().w_full().child(list))
-            .child(footer)
+            .children(show_tools.then_some(footer))
     }
 }

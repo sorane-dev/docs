@@ -2128,6 +2128,9 @@ card-evidence.assurance-read	取得時の記録は IC カード読取です。�
 card-evidence.assurance-passport	取得時に旅券の受動認証を確認済みです。証跡発行者の信頼性は未検証です。
 card-evidence.assurance-unknown	取得時の検証状態は不明です。発行者の信頼性は未検証です。
 card-evidence.hidden	非表示
+card-evidence.show-tree-tools	ツリー操作を表示
+card-evidence.hide-tree-tools	ツリー操作を隠す
+card-evidence.number	個人番号
 card-evidence.image-field	券面画像
 card-evidence.show-number	個人番号を表示
 card-evidence.hide-number	個人番号を隠す
@@ -2137,7 +2140,7 @@ card-evidence.photo-loading	顔写真を読み込み中…
 card-evidence.photo-error	顔写真を表示できません。
 card-evidence.passkey-macos	この証跡を解除するには Passkey PRF に対応した macOS 版 Docs が必要です。
 card-scan.title	IC カードを読み取る…
-card-scan.card-prompt	PC/SC リーダーにカードを置き、種類を選んでください。
+card-scan.card-prompt	マイナンバーカード、運転免許証、またはパスポートをカードリーダーに置いてください。
 card-scan.kind-my-number	マイナンバーカード
 card-scan.kind-licence	運転免許証
 card-scan.kind-passport	パスポート
@@ -2147,11 +2150,12 @@ card-scan.licence-pin2	暗証番号2（任意・本籍や顔写真を読み取�
 card-scan.passport-number	MRZ に記載された旅券番号
 card-scan.passport-birth	MRZ の生年月日（YYMMDD）
 card-scan.passport-expiry	MRZ の有効期限（YYMMDD）
-card-scan.number-purpose	個人番号を保存する場合の法令に基づく事務（任意）
 card-scan.include-photo	券面の顔写真も読み取る
-card-scan.photo-needs-purpose	券面の顔写真を読み取るには、個人番号を取り扱う事務を指定してください。
 card-scan.invalid-mrz	MRZ の旅券番号と、数字6桁の日付を入力してください。
 card-scan.select-issuer	発行者のフォルダーを選択…
+card-scan.change-issuer	発行者を変更…
+card-scan.show-settings	詳細設定を表示
+card-scan.hide-settings	詳細設定を隠す
 card-scan.issuer-required	発行者設定、鍵、証明書があるフォルダーを選択してください。
 card-scan.save	Passkey で保護して保存…
 card-scan.issuer-name	発行者設定のファイル名
@@ -2159,17 +2163,34 @@ card-scan.output-name	証跡のファイル名
 card-scan.save-folder	証跡の保存先フォルダーを選択
 card-scan.invalid-filename	フォルダーのパスを含まないファイル名を入力してください。
 card-scan.changed	証跡を開いている間にファイルが変更されました。
-card-presentation.action	VP を作成…
+card-presentation.action	提示を作成…
 card-presentation.request	検証者から受け取った要求 JSON を選択
 card-presentation.confirm	提示内容を確認
-card-presentation.save	VP を保存…
+card-presentation.save	保存先を選択…
 card-presentation.folder	VP の保存先フォルダーを選択
 card-presentation.saved	VP を保存しました
 card-presentation.failed	VP を作成できませんでした
 card-presentation.invalid	検証要求を確認してください。提出先と開示内容は確認画面に収まる長さにしてください。
 card-presentation.format	形式
+card-presentation.untrusted	個人番号を含む VP には、信頼済み検証者設定に登録した検証者 ID と応答先 URL が必要です。
+card-presentation.cleartext-output	提示ファイルは暗号化されていない JSON で保存されます。
+card-presentation.purpose-required	個人番号の提出目的を指定してください。
 card-presentation.verifier	検証者 ID
 card-presentation.endpoint	応答先 URL
 card-presentation.claims	開示項目
 card-presentation.metadata	カードの読取時刻と検証状態も含まれます。
 card-presentation.number	この提示には、次の法令に基づく事務のために個人番号が含まれます。
+card-scan.retain-number	個人番号を証跡に保存する
+card-scan.photo-use-number	自分のカードの個人番号を写真の読取にだけ使う
+card-scan.surface-code	照合番号 B（数字14桁）
+card-scan.surface-code-help	券面の生年月日6桁、有効期限の西暦4桁、セキュリティコード4桁を続けて入力します。
+card-scan.invalid-surface-code	照合番号 B を数字14桁で入力してください。
+card-scan.no-readers	カードリーダーを接続してください。
+card-scan.checking-readers	カードリーダーを確認中…
+card-scan.unsupported-card	カードの種類を認識できませんでした。カードを置き直してください。
+card-scan.multiple-cards	読み取るカードを1枚だけ置いてください。
+card-scan.card-removed	カードが取り外されました。置き直してから入力してください。
+card-scan.working	処理中…
+card-scan.configure-wallet-folder	Wallet フォルダーを設定…（任意）
+card-scan.reset-wallet-folder	Wallet フォルダーの設定を解除
+card-scan.wallet-folder-encoding	このフォルダー名は設定に記録できません。
