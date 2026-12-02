@@ -23,6 +23,11 @@ sha2 = "0.10"
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tempfile = "3"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+miniz_oxide = "0.8"
+pdf-writer = "0.15"
+
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dev-dependencies]
 apache-avro = { version = "0.22", default-features = false }
 arrow-array = "60"

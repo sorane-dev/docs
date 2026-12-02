@@ -26,7 +26,7 @@ const TEXT_POLICY_VERSION: &str = "sorane-docs-text-v1";
 pub(crate) fn tool() -> Tool {
     Tool {
         name: "doc_sanitize_copy",
-        description: "Create a new document copy at the requested sanitization level. Level 1 writes an editable DOCX for supported inputs. Level 2 freezes saved XLSX cell values. Level 4 writes UTF-8 plain text.",
+        description: "Create a new document copy at the requested sanitization level. Level 1 writes an editable DOCX for supported inputs. Level 2 freezes saved XLSX cell values. Level 3 writes an image-only PDF on supported macOS installations. Level 4 writes UTF-8 plain text.",
         access: Access::File,
         returns_content: false,
         schema: &|| {
@@ -36,7 +36,7 @@ pub(crate) fn tool() -> Tool {
                     (
                         "output_path",
                         string(
-                            "New .docx path for level 1, .xlsx for level 2, or .txt for level 4, under an allowed folder.",
+                            "New .docx path for level 1, .xlsx for level 2, .pdf for level 3, or .txt for level 4, under an allowed folder.",
                         ),
                     ),
                     (
@@ -44,7 +44,7 @@ pub(crate) fn tool() -> Tool {
                         json!({
                             "type": "integer",
                             "enum": [1, 2, 3, 4],
-                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Currently available: 1 (DOCX), 2 (XLSX), and 4."
+                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Supported inputs: DOCX for 1, XLSX for 2, PDF on macOS with Homebrew Poppler for 3, and multiple formats for 4."
                         }),
                     ),
                 ],
@@ -109,10 +109,13 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
         SanitizationLevel::Editable => (&["docx"], "docx"),
         SanitizationLevel::ValuesAndAppearance => (&["xlsx"], "xlsx"),
         SanitizationLevel::TextOnly => (TEXT_INPUTS, "txt"),
-        _ => {
+        #[cfg(target_os = "macos")]
+        SanitizationLevel::ViewOnly => (&["pdf"], "pdf"),
+        #[cfg(not(target_os = "macos"))]
+        SanitizationLevel::ViewOnly => {
             return Err(ToolError::new(
                 "unsupported_profile",
-                "This copy tool currently implements levels 1 (DOCX), 2 (XLSX), and 4",
+                "The isolated PDF renderer is available only on macOS",
             ));
         }
     };
@@ -149,7 +152,11 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
             "Document exceeds the copy profile's file size limit",
         ));
     }
-    if level != SanitizationLevel::TextOnly && ibis_formats::is_encrypted(&bytes) {
+    if matches!(
+        level,
+        SanitizationLevel::Editable | SanitizationLevel::ValuesAndAppearance
+    ) && ibis_formats::is_encrypted(&bytes)
+    {
         return Err(ToolError::new(
             "needs_password",
             "Unlock the Office document locally first",
@@ -180,6 +187,17 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
             "text/plain; charset=utf-8",
             None,
         ),
+        #[cfg(target_os = "macos")]
+        SanitizationLevel::ViewOnly => {
+            let (copy, changes) = crate::tools_sanitization_view::rasterize_pdf(&bytes)?;
+            (
+                copy,
+                crate::tools_sanitization_view::POLICY_VERSION,
+                "application/pdf",
+                Some(json!(changes)),
+            )
+        }
+        #[cfg(not(target_os = "macos"))]
         SanitizationLevel::ViewOnly => {
             unreachable!("unsupported profiles return before file access")
         }
@@ -461,6 +479,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn unavailable_level_produces_no_file() {
         let directory = tempfile::tempdir().unwrap();
