@@ -1,6 +1,6 @@
 use wgpu::util::DeviceExt;
 
-use crate::scene::{Vertex, View, fixture_vertices};
+use crate::scene::{Vertex, View};
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
 
@@ -12,8 +12,9 @@ pub struct Viewport {
 }
 
 pub enum FrameStatus {
-    Done,
+    Presented,
     Retry,
+    Skipped,
 }
 
 struct Renderer {
@@ -30,6 +31,7 @@ impl Viewport {
     pub async fn new(
         instance: &wgpu::Instance,
         surface: &wgpu::Surface<'_>,
+        vertices: &[Vertex],
     ) -> Result<(Self, wgpu::Backend), String> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -48,7 +50,7 @@ impl Viewport {
             config.view_formats.push(color_format);
         }
         let (device, queue) = request_device(&adapter).await?;
-        let renderer = Renderer::new(device, queue, color_format, &fixture_vertices());
+        let renderer = Renderer::new(device, queue, color_format, vertices);
         Ok((
             Self {
                 config,
@@ -68,7 +70,7 @@ impl Viewport {
         view: &View,
     ) -> Result<FrameStatus, &'static str> {
         if width == 0 || height == 0 {
-            return Ok(FrameStatus::Done);
+            return Ok(FrameStatus::Skipped);
         }
         let max_size = self.renderer.device.limits().max_texture_dimension_2d;
         let width = width.min(max_size);
@@ -87,7 +89,7 @@ impl Viewport {
                 self.depth = None;
                 return Ok(FrameStatus::Retry);
             }
-            Timeout | Occluded => return Ok(FrameStatus::Done),
+            Timeout | Occluded => return Ok(FrameStatus::Skipped),
             Lost => return Err("GPU surface lost; reopen the viewer"),
             Validation => return Err("GPU surface validation failed"),
         };
@@ -112,7 +114,7 @@ impl Viewport {
         if reconfigure {
             self.depth = None;
         }
-        Ok(FrameStatus::Done)
+        Ok(FrameStatus::Presented)
     }
 }
 
@@ -340,7 +342,7 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         eprintln!("{:?}", adapter.get_info());
         let (device, queue) = pollster::block_on(request_device(&adapter)).unwrap();
-        let vertices = fixture_vertices();
+        let vertices = crate::scene::read_glb(crate::scene::FIXTURE).unwrap();
         let reversed: Vec<_> = vertices.rchunks_exact(3).flatten().copied().collect();
         let renderer = Renderer::new(device.clone(), queue.clone(), FORMAT, &vertices);
         let reversed_renderer = Renderer::new(device, queue, FORMAT, &reversed);

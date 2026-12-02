@@ -1,10 +1,12 @@
+mod benchmark;
 mod renderer;
 mod scene;
 
 use std::sync::Arc;
 
+use benchmark::Benchmark;
 use renderer::{FrameStatus, Viewport};
-use scene::View;
+use scene::{FIXTURE, Vertex, View, read_glb};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -29,6 +31,9 @@ struct App {
     view: View,
     cursor: Option<PhysicalPosition<f64>>,
     dragging: bool,
+    vertices: Option<Vec<Vertex>>,
+    triangles: usize,
+    benchmark: Option<Benchmark>,
     #[cfg(target_arch = "wasm32")]
     proxy: Option<winit::event_loop::EventLoopProxy<InitResult>>,
 }
@@ -59,13 +64,28 @@ fn set_status(window: &Window, status: &str) {
 }
 
 impl App {
+    fn new(vertices: Vec<Vertex>, benchmark: bool) -> Self {
+        Self {
+            triangles: vertices.len() / 3,
+            vertices: Some(vertices),
+            benchmark: benchmark.then(Benchmark::default),
+            ..Self::default()
+        }
+    }
+
     fn update_status(&self) {
         if let (Some(window), Some(gpu)) = (&self.window, &self.gpu) {
             let section = match self.view.section {
                 Some(x) => format!("Section X = {x:.2}"),
                 None => "Section off".to_string(),
             };
-            set_status(window, &format!("{:?} | {section}", gpu.backend));
+            set_status(
+                window,
+                &format!(
+                    "{:?} | {} triangles | {section}",
+                    gpu.backend, self.triangles
+                ),
+            );
         }
     }
 }
@@ -94,11 +114,12 @@ impl ApplicationHandler<InitResult> for App {
             ));
         let surface_target = window.clone();
         self.window = Some(window);
+        let vertices = self.vertices.take().expect("viewport geometry");
         let init = async move {
             let surface = instance
                 .create_surface(surface_target)
                 .map_err(|error| error.to_string())?;
-            let (viewport, backend) = Viewport::new(&instance, &surface).await?;
+            let (viewport, backend) = Viewport::new(&instance, &surface, &vertices).await?;
             Ok(Box::new(Gpu {
                 surface,
                 viewport,
@@ -121,7 +142,7 @@ impl ApplicationHandler<InitResult> for App {
         match result {
             Ok(gpu) => {
                 #[cfg(not(target_arch = "wasm32"))]
-                eprintln!("{} | {:?}", TITLE, gpu.backend);
+                eprintln!("{TITLE} | {:?} | {} triangles", gpu.backend, self.triangles);
                 self.gpu = Some(gpu);
                 self.update_status();
                 window.request_redraw();
@@ -143,12 +164,40 @@ impl ApplicationHandler<InitResult> for App {
             WindowEvent::RedrawRequested => {
                 if let Some(gpu) = &mut self.gpu {
                     let size = window.inner_size();
+                    let started = self.benchmark.as_ref().map(|benchmark| {
+                        benchmark.advance(&mut self.view);
+                        benchmark::now()
+                    });
                     match gpu
                         .viewport
                         .draw(&gpu.surface, size.width, size.height, &self.view)
                     {
-                        Ok(FrameStatus::Done) => {}
+                        Ok(FrameStatus::Presented) => {
+                            if let Some((benchmark, started)) = self.benchmark.as_mut().zip(started)
+                            {
+                                if let Some(result) = benchmark.presented(started) {
+                                    let result = format!(
+                                        "{:?} | {} triangles | {}x{} | {result}",
+                                        gpu.backend, self.triangles, size.width, size.height
+                                    );
+                                    set_status(window, &result);
+                                    self.benchmark = None;
+                                    #[cfg(not(target_arch = "wasm32"))]
+                                    {
+                                        eprintln!("{result}");
+                                        event_loop.exit();
+                                    }
+                                } else {
+                                    window.request_redraw();
+                                }
+                            }
+                        }
                         Ok(FrameStatus::Retry) => window.request_redraw(),
+                        Ok(FrameStatus::Skipped) => {
+                            if self.benchmark.is_some() && size.width > 0 && size.height > 0 {
+                                window.request_redraw();
+                            }
+                        }
                         Err(error) => set_status(window, error),
                     }
                 }
@@ -209,21 +258,56 @@ impl ApplicationHandler<InitResult> for App {
     }
 }
 
-fn main() {
-    let event_loop = EventLoop::<InitResult>::with_user_event()
+fn event_loop() -> EventLoop<InitResult> {
+    EventLoop::<InitResult>::with_user_event()
         .build()
-        .expect("create event loop");
-    #[cfg(not(target_arch = "wasm32"))]
-    event_loop
-        .run_app(&mut App::default())
-        .expect("run viewport");
-    #[cfg(target_arch = "wasm32")]
-    {
-        use winit::platform::web::EventLoopExtWebSys;
-        let proxy = Some(event_loop.create_proxy());
-        event_loop.spawn_app(App {
-            proxy,
-            ..Default::default()
-        });
+        .expect("create event loop")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() -> Result<(), String> {
+    use std::io::Read;
+    let mut model = None;
+    let mut benchmark = false;
+    for argument in std::env::args_os().skip(1) {
+        if argument == "--benchmark" {
+            benchmark = true;
+        } else if model.is_none() {
+            model = Some(argument);
+        } else {
+            return Err("Usage: ibis-wgpu-viewport [--benchmark] [model.glb]".into());
+        }
     }
+    let vertices = match model {
+        Some(path) => {
+            let file = std::fs::File::open(&path).map_err(|error| format!("{path:?}: {error}"))?;
+            let mut bytes = Vec::new();
+            file.take(scene::MAX_GLB_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            read_glb(&bytes)?
+        }
+        None => read_glb(FIXTURE)?,
+    };
+    event_loop()
+        .run_app(&mut App::new(vertices, benchmark))
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn start(model: Option<Vec<u8>>, benchmark: bool) -> Result<(), wasm_bindgen::JsValue> {
+    use winit::platform::web::EventLoopExtWebSys;
+    let vertices = read_glb(model.as_deref().unwrap_or(FIXTURE))
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error))?;
+    let event_loop = event_loop();
+    let proxy = Some(event_loop.create_proxy());
+    event_loop.spawn_app(App {
+        proxy,
+        ..App::new(vertices, benchmark)
+    });
+    Ok(())
 }

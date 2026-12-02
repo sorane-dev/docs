@@ -17,10 +17,47 @@
   <p id="status" role="status">Starting WebGPU…</p>
 </main>
 <script type="module">
-  import init from './pkg/viewport.js';
-  init().catch(error => {
+  import init, { start } from './pkg/viewport.js';
+
+  async function load() {
+    const query = new URLSearchParams(location.search);
+    const model = query.get('model');
+    let bytes;
+    if (model) {
+      const url = new URL(model, location.href);
+      if (url.origin !== location.origin) throw new Error('Serve the GLB from this origin.');
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('Could not load the GLB.');
+      const limit = 64 * 1024 * 1024;
+      if (Number(response.headers.get('Content-Length')) > limit) {
+        throw new Error('GLB exceeds the 64 MiB input limit.');
+      }
+      const reader = response.body.getReader();
+      const chunks = [];
+      let length = 0;
+      for (;;) {
+        const {done, value} = await reader.read();
+        if (done) break;
+        length += value.length;
+        if (length > limit) {
+          await reader.cancel();
+          throw new Error('GLB exceeds the 64 MiB input limit.');
+        }
+        chunks.push(value);
+      }
+      bytes = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+    }
+    await init();
+    start(bytes, query.get('benchmark') === '1');
+  }
+
+  load().catch(error => {
     document.getElementById('status').textContent = error.message || String(error);
     console.error(error);
   });
 </script>
-</html>

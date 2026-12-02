@@ -1,9 +1,12 @@
 # wgpu 3D viewport experiment
 
-One Rust renderer and one WGSL shader draw the bundled GLB in a native winit
-window or a browser canvas. The GLB is a synthetic fixture with two intersecting
-boxes. The scene reader handles the vertex data, node transforms and flat
-material colors needed by that fixture.
+One Rust renderer and one WGSL shader draw a GLB in a native winit window or
+a browser canvas. The default scene is a synthetic fixture with two intersecting
+boxes. The reader accepts embedded triangle meshes up to 64 MiB and 1 million
+expanded triangles, with node transforms, vertex normals and base or vertex
+colors. It centers and scales the scene to fit, so the section coordinate uses
+normalized scene units. Textures, animation and source-format metadata are
+outside the scope of this probe.
 
 Drag to orbit, scroll to zoom, press C to toggle the X section plane, use [ and ]
 to move it, or press R to reset. In the browser, click the canvas to give it
@@ -15,6 +18,8 @@ Run the following commands from this directory.
 
 ```sh
 cargo run --locked
+cargo run --locked --release -- /path/to/model.glb
+cargo run --locked --release -- --benchmark /path/to/model.glb
 ```
 
 The window title shows the backend and the current section. The pixel test uses
@@ -41,5 +46,43 @@ python3 -m http.server 8796 --bind 127.0.0.1
 ```
 
 Open <http://localhost:8796/> in a browser with WebGPU and check the status
-under the canvas. This probe uses WebGPU. The ibisOffice Web viewer uses its
-existing Three.js/WebGL path.
+under the canvas. Put a test GLB in the ignored `data/` directory and open
+<http://localhost:8796/?model=data/model.glb>. Append `&benchmark=1` to run the
+same benchmark as the native command. The Web probe uses WebGPU.
+
+## Benchmark
+
+The camera orbits for 30 warmup frames and 120 measured frames. The second half
+of the measured frames moves an X clipping plane. The result reports the p50
+and p95 intervals between presented redraws and the wall time of the draw call,
+including surface acquisition and presentation. The wall time can include
+waiting for a drawable. These measurements exclude GLB decoding, GPU timestamps,
+and display latency.
+
+For the real-data run, the existing
+[CityGML and IFC readers](https://github.com/sorane-dev/docs/tree/b50862b61474aba467334470deb2ae68ec8e51b4/www/mesh-preview)
+were used to generate Three.js meshes. The Three.js GLTFExporter exported those
+meshes to binary glTF. For CityGML, the GLB contains positions and a flat base
+color, and the Rust reader derives the triangle normals. The IFC GLBs preserve
+positions, normals and vertex colors. The original samples and derived GLBs
+are kept outside Git.
+
+- [PLATEAU Edogawa 2025, building mesh 53394649](https://assets.cms.plateau.reearth.io/assets/e6/75f5f9-3352-4d80-a79c-3a2421f75d5a/13123_edogawa-ku_pref_2025_citygml_1_op/udx/bldg/53394649_bldg_6697_op.gml)
+  used 4,500 LOD1 and 50 LOD2 buildings or building parts.
+- [Duplex Apartment IFC](https://github.com/buildingsmart-community/Community-Sample-Test-Files/blob/7ddf57a201f88a0c213d5322b02ed15e94a60a40/IFC%202.3.0.1%20%28IFC%202x3%29/Duplex%20Apartment/Duplex_A_20110907.ifc)
+  produced 215 mesh-bearing elements.
+- [Schependomlaan IFC](https://github.com/buildingsmart-community/Community-Sample-Test-Files/blob/31eb1dd0a0406fb9ebf0ebd823b48e1ec95afc08/IFC%202.3.0.1%20%28IFC%202x3%29/Schependomlaan/Design%20model%20IFC/IFC%20Schependomlaan.ifc)
+  produced 3,504 mesh-bearing elements.
+
+The Apple M3 run used 1600 × 1040 physical pixels. Each range is the observed p95 frame intervals in milliseconds at that
+resolution across two or more runs.
+
+| Model | Triangles | Metal p95 (ms) | Chrome WebGPU p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Duplex Apartment | 26,774 | 17.12–17.13 | 17.00–17.30 |
+| Edogawa | 86,664 | 17.08–17.21 | 17.10–17.90 |
+| Schependomlaan | 261,321 | 16.78–17.08 | 17.00–18.30 |
+
+On an Ubuntu ARM64 VM using Mesa llvmpipe and X11 at 800 × 520, the Vulkan
+run presented both Edogawa and Schependomlaan. The p95 frame intervals were
+19.32 and 49.34 ms respectively. Windows passed the x86_64 MSVC target check.
