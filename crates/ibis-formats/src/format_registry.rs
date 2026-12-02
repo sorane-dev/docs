@@ -237,6 +237,22 @@ fn preview_landxml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Erro
     }
 }
 
+fn export_point_cloud_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    if ext_matches(ext, &["las", "laz"]) || crate::point_cloud::is_point_cloud(data) {
+        crate::point_cloud::to_svg(data)
+    } else {
+        Ok(None)
+    }
+}
+
+fn preview_point_cloud(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if crate::point_cloud::is_point_cloud(data) {
+        crate::point_cloud::preview(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
 fn extract_oasys(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
     if ext_matches(ext, &["oas", "oa2"])
         || (ext == Some("bin") && crate::oasys::has_online_signature(data))
@@ -717,16 +733,27 @@ const DICOM: FormatDesc = FormatDesc {
     preview: None,
 };
 
+const POINT_CLOUD: FormatDesc = FormatDesc {
+    id: "point-cloud",
+    extensions: &["las", "laz"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::point_cloud::is_point_cloud),
+    extract: Some(ExtractHow::ExtOrSniff(crate::point_cloud::to_markdown)),
+    svg: Some(SvgHow::Custom(export_point_cloud_svg)),
+    preview: Some(PreviewHow::Custom(preview_point_cloud)),
+};
+
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &LANDXML,
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &IFC, &GSI_DEM, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD,
+    &SHP_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD,
     &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
 ];
 
@@ -734,14 +761,14 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &LANDXML, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &CAD, &SHP_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &LANDXML,
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
     &ACCESS, &OASYS, &DICOM,
@@ -757,7 +784,7 @@ const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
     "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
     "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
-    "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
+    "las", "laz", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
     "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
     "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
