@@ -39,7 +39,9 @@ import {
   canonicalPublicP256Jwk,
   canonicalPublicSlhDsaJwk,
   canonicalPublicXWingJwk,
+  canonicalPublicSigningJwk,
   didJwkFromPublicJwk,
+  extractCoseSign1Kid,
   keyHashFromDid,
   publicJwkFromDidJwk,
   verifyCoseSign1,
@@ -48,6 +50,7 @@ import {
   type EndpointManifest,
   type FnDsaPublicJwk,
   type ManifestEncryptionKey,
+  type ManifestSigningKey,
   type P256PublicJwk,
   type RelayEndpoint,
   type SlhDsaPublicJwk,
@@ -337,6 +340,7 @@ export async function createSignedManifest(input: {
   rootPublicJwk?: DeliverySigningPublicJwk;
   seq: number;
   encryptionKeys: ManifestEncryptionKey[];
+  signingKeys?: ManifestSigningKey[];
   relays: RelayEndpoint[];
   now?: number;
   ttlSeconds?: number;
@@ -364,6 +368,16 @@ export async function createSignedManifest(input: {
           ? canonicalPublicP256Jwk(k.publicKeyJwk)
           : k.publicKeyJwk,
     })),
+    ...(input.signingKeys !== undefined
+      ? {
+          signing_keys: input.signingKeys.map((sk) => ({
+            id: sk.id,
+            alg: sk.alg,
+            ...(sk.expires_at !== undefined ? { expires_at: sk.expires_at } : {}),
+            publicKeyJwk: canonicalPublicSigningJwk(sk.publicKeyJwk as Record<string, unknown>),
+          })),
+        }
+      : {}),
     relays: [...input.relays].sort((a, b) => a.priority - b.priority),
   };
   const coseSig = await signCoseSign1(canonicalManifestPayloadBytes(body), input.rootPrivateJwk, {
@@ -570,6 +584,8 @@ const KEM_BY_COSE_ALG = new Map<number, KemProvider>(
 export async function sealDeliveryEnvelope(input: {
   senderPrivateJwk: DeliverySigningPrivateJwk;
   senderPublicJwk?: DeliverySigningPublicJwk;
+  senderDid?: string;
+  senderSigningKeyId?: string;
   recipientManifest: EndpointManifest;
   docId: string;
   contentType: string;
@@ -581,7 +597,7 @@ export async function sealDeliveryEnvelope(input: {
   await verifySignedManifest(input.recipientManifest, now);
 
   const senderPublic = input.senderPublicJwk ?? canonicalPublicJwk(input.senderPrivateJwk as unknown as Record<string, unknown>);
-  const senderDid = didJwkFromPublicJwk(senderPublic);
+  const senderDid = input.senderDid ?? didJwkFromPublicJwk(senderPublic);
   const recipientDid = input.recipientManifest.subject_did;
 
   const ctx: DeliveryEnvelopeContext = {
@@ -595,7 +611,7 @@ export async function sealDeliveryEnvelope(input: {
 
   const payloadBytes = new TextEncoder().encode(JSON.stringify(input.payload));
   const sign1Bytes = await signCoseSign1(payloadBytes, input.senderPrivateJwk, {
-    kid: `${senderDid}#root`,
+    kid: input.senderSigningKeyId ?? `${senderDid}#root`,
     externalAad,
     unprotected: new Map<number | string, number | string>([
       ['iat', now],
@@ -703,6 +719,8 @@ export async function openDeliveryEnvelope<T = unknown>(
     recipientPrivateJwk: DeliveryPrivateJwk | DeliveryPrivateJwk[];
     recipientDid: string;
     expectedSenderDid?: string;
+    senderManifest?: EndpointManifest;
+    now?: number;
     docSha256?: string;
   },
 ): Promise<OpenedDeliveryEnvelope<T>> {
@@ -833,7 +851,30 @@ export async function openDeliveryEnvelope<T = unknown>(
   );
   const sign1Bytes = await decompressPayload(decryptedCompressed);
 
-  const senderPublicJwk = publicJwkFromDidJwk(senderDid);
+  const nowSec = input.now ?? Math.floor(Date.now() / 1000);
+  const sign1Kid = extractCoseSign1Kid(sign1Bytes);
+  let senderPublicJwk: DeliveryPublicJwk | Record<string, unknown>;
+  if (!sign1Kid || sign1Kid === `${senderDid}#root`) {
+    senderPublicJwk = publicJwkFromDidJwk(senderDid);
+  } else {
+    if (!input.senderManifest) {
+      throw new Error(`Sender manifest required to verify operational subkey ${sign1Kid}`);
+    }
+    await verifySignedManifest(input.senderManifest, nowSec);
+    if (input.senderManifest.subject_did !== senderDid) {
+      throw new Error(`Sender manifest subject_did mismatch: expected ${senderDid}, got ${input.senderManifest.subject_did}`);
+    }
+    const subkey = (input.senderManifest.signing_keys ?? []).find(
+      (sk) => sk.id === sign1Kid || `${senderDid}${sk.id}` === sign1Kid,
+    );
+    if (!subkey) {
+      throw new Error(`Revoked or unknown sender signing subkey: ${sign1Kid}`);
+    }
+    if (subkey.expires_at !== undefined && subkey.expires_at <= nowSec) {
+      throw new Error(`Expired sender signing subkey: ${sign1Kid}`);
+    }
+    senderPublicJwk = subkey.publicKeyJwk;
+  }
   const verified = await verifyCoseSign1(sign1Bytes, senderPublicJwk, externalAad);
   const innerSenderDid = verified.unprotected.get('sender_did');
   const issuedAt = verified.unprotected.get('iat');

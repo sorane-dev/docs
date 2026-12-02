@@ -13,6 +13,7 @@
 | [Trace.lean](DeliverySpec/Trace.lean) | TOFU Vault 状態遷移・End-to-End 配送トレース精査・Tombstone/Drop/サブ鍵失効 | `tofu_did_immutable`, `tofu_seq_no_rollback`, `tofu_no_equivocation`, `e2e_survivable_delivery`, `e2e_confidentiality_recipient_isolation`, `e2e_ack_removes_from_up_relays`, `zombie_tombstone_at_most_once`, `drop_createOnly_preserves_existing`, `subkey_revocation_preserves_bucket` |
 | [Concurrency.lean](DeliverySpec/Concurrency.lean) | 並行インターリーブ（TOCTOU）検証 | `concurrent_blob_quota_invariant`, `concurrent_thread_cap_invariant`, `concurrent_tofu_did_invariant` |
 | [Adversary.lean](DeliverySpec/Adversary.lean) | Dolev-Yao 能動的攻撃者モデル（なりすまし・取り違え防止） | `dolev_yao_no_impersonation`, `dolev_yao_no_misdelivery` |
+| [Refinement.lean](DeliverySpec/Refinement.lean) | スレッド Lattice 収束・サブ鍵/継承・PoP JWT 境界・CC Blob 保護 | `statusJoin_assoc`, `expired_subkey_rejected`, `revoked_subkey_rejected`, `succession_requires_both_signatures`, `pop_jwt_no_replay`, `pop_jwt_bounded_lifetime`, `cc_unread_recipient_blob_preserved` |
 
 ## 検証コマンド
 

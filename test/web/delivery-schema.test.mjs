@@ -578,4 +578,174 @@ test('PairwiseIdentityStore isolates peer DIDs and collectPairwiseInboxes polls 
   assert.equal(polled[0].items.length, 1);
 });
 
+test('openDeliveryEnvelope verifies active operational signing subkey and rejects revoked subkeys', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const nowMs = nowSec * 1000;
+  const senderRoot = await generateSigningKeyPair();
+  const senderDid = didJwkFromPublicJwk(senderRoot.publicJwk);
+  const senderSubkey = await generateSigningKeyPair();
+  const senderEnc = await generateEncryptionKeyPair('#s-enc');
+  const recRoot = await generateSigningKeyPair();
+  const recEnc = await generateEncryptionKeyPair('#r-enc');
+
+  const senderManifest = await createSignedManifest({
+    rootPrivateJwk: senderRoot.privateJwk,
+    rootPublicJwk: senderRoot.publicJwk,
+    encryptionKeys: [{ id: senderEnc.id, alg: senderEnc.alg, publicKeyJwk: senderEnc.publicJwk }],
+    signingKeys: [{
+      id: '#sign-pc',
+      alg: 'ES256',
+      expires_at: nowSec + 3600,
+      publicKeyJwk: senderSubkey.publicJwk,
+    }],
+    relays: [{ priority: 1, url: 'https://relay.example.jp/api/delivery/v1', provider: 'cloudflare' }],
+    seq: 1,
+    now: nowSec,
+  });
+
+  const recManifest = await createSignedManifest({
+    rootPrivateJwk: recRoot.privateJwk,
+    rootPublicJwk: recRoot.publicJwk,
+    encryptionKeys: [{ id: recEnc.id, alg: recEnc.alg, publicKeyJwk: recEnc.publicJwk }],
+    relays: [{ priority: 1, url: 'https://relay.example.jp/api/delivery/v1', provider: 'cloudflare' }],
+    seq: 1,
+    now: nowSec,
+  });
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: senderSubkey.privateJwk,
+    senderPublicJwk: senderSubkey.publicJwk,
+    senderDid,
+    senderSigningKeyId: `${senderDid}#sign-pc`,
+    recipientManifest: recManifest,
+    docId: 'doc-subkey-1',
+    contentType: 'text/plain',
+    payload: { kind: 'jtd', text: 'Signed by subkey' },
+    now: nowSec,
+  });
+
+  // Active subkey succeeds with senderManifest
+  const opened = await openDeliveryEnvelope(sealed.envelope, {
+    recipientDid: recManifest.subject_did,
+    recipientPrivateJwk: recEnc.privateJwk,
+    senderManifest,
+    now: nowSec,
+  });
+  assert.equal(opened.senderDid, senderDid);
+  assert.equal(opened.payload.text, 'Signed by subkey');
+
+  // Revoked subkey (removed from signing_keys in seq 2) must be rejected
+  const revokedManifest = await createSignedManifest({
+    rootPrivateJwk: senderRoot.privateJwk,
+    rootPublicJwk: senderRoot.publicJwk,
+    encryptionKeys: [{ id: senderEnc.id, alg: senderEnc.alg, publicKeyJwk: senderEnc.publicJwk }],
+    signingKeys: [],
+    relays: senderManifest.relays,
+    seq: 2,
+    now: nowSec + 1,
+  });
+  await assert.rejects(
+    openDeliveryEnvelope(sealed.envelope, {
+      recipientDid: recManifest.subject_did,
+      recipientPrivateJwk: recEnc.privateJwk,
+      senderManifest: revokedManifest,
+      now: nowSec + 1,
+    }),
+    /Revoked or unknown sender signing subkey/,
+  );
+  assert.ok(nowMs > 0);
+});
+
+test('CC shared blob stays available for unread recipients until all recipients ACK', async () => {
+  const nowMs = Date.now();
+  const store = createMemoryDeliveryRelayStore();
+  const blobStore = createMemoryBlobStore();
+  const callRelay = async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const res = await dispatchDeliveryRelay(req, store, {
+      blobStore,
+      threadStore: createMemoryDeliveryThreadStore(),
+      nowMs: () => nowMs,
+    });
+    assert.ok(res);
+    return res;
+  };
+
+  const alice = await generateSigningKeyPair();
+  const bob = await generateSigningKeyPair();
+  const carol = await generateSigningKeyPair();
+  const bobBucket = await keyHashFromDid(didJwkFromPublicJwk(bob.publicJwk));
+  const carolBucket = await keyHashFromDid(didJwkFromPublicJwk(carol.publicJwk));
+
+  const blob = await encryptBlobBytes(new TextEncoder().encode('CC Shared Attachment'), {
+    filename: 'cc.pdf',
+    mimeType: 'application/pdf',
+  });
+
+  const putHeaders = await buildChallengeHeaders(
+    alice.privateJwk,
+    alice.publicJwk,
+    'https://relay.example.jp/api/delivery/v1',
+    callRelay,
+  );
+  const putRes = await callRelay(`https://relay.example.jp/api/delivery/v1/blobs/${blob.ref.blob_id}`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/octet-stream',
+      'x-delivery-recipients': `${bobBucket},${carolBucket}`,
+      ...putHeaders,
+    },
+    body: blob.encryptedBytes,
+  });
+  assert.equal(putRes.status, 201);
+
+  const envId1 = '1'.repeat(64);
+  const envId2 = '2'.repeat(64);
+  await callRelay('https://relay.example.jp/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recipient_bucket: bobBucket, items: [{ envelope_id: envId1, envelope: 'sdd1:bob' }] }),
+  });
+  await callRelay('https://relay.example.jp/api/delivery/v1/submit', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ recipient_bucket: carolBucket, items: [{ envelope_id: envId2, envelope: 'sdd1:carol' }] }),
+  });
+
+  // Bob ACKs first -> blob must still be retained for Carol
+  const bobAckHeaders = await buildChallengeHeaders(
+    bob.privateJwk,
+    bob.publicJwk,
+    'https://relay.example.jp/api/delivery/v1',
+    callRelay,
+  );
+  const bobAck = await callRelay('https://relay.example.jp/api/delivery/v1/inbox/ack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...bobAckHeaders },
+    body: JSON.stringify({ envelope_ids: [envId1], blob_ids: [blob.ref.blob_id] }),
+  });
+  assert.equal((await bobAck.json()).blobs_deleted, 0);
+
+  const getForCarol = await callRelay(`https://relay.example.jp/api/delivery/v1/blobs/${blob.ref.blob_id}`);
+  assert.equal(getForCarol.status, 200);
+
+  // Carol ACKs second -> all recipients have ACKed, so blob is now deleted
+  const carolAckHeaders = await buildChallengeHeaders(
+    carol.privateJwk,
+    carol.publicJwk,
+    'https://relay.example.jp/api/delivery/v1',
+    callRelay,
+  );
+  const carolAck = await callRelay('https://relay.example.jp/api/delivery/v1/inbox/ack', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...carolAckHeaders },
+    body: JSON.stringify({ envelope_ids: [envId2], blob_ids: [blob.ref.blob_id] }),
+  });
+  assert.equal((await carolAck.json()).blobs_deleted, 1);
+
+  const getAfterAllAck = await callRelay(`https://relay.example.jp/api/delivery/v1/blobs/${blob.ref.blob_id}`);
+  assert.equal(getAfterAllAck.status, 404);
+});
+
+
 

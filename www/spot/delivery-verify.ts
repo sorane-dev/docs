@@ -72,6 +72,13 @@ export interface ManifestEncryptionKey {
   publicKeyJwk: DeliveryPublicJwk | Record<string, unknown>;
 }
 
+export interface ManifestSigningKey {
+  id: string;
+  alg: string;
+  expires_at?: number;
+  publicKeyJwk: DeliveryPublicJwk | Record<string, unknown>;
+}
+
 export interface EndpointManifest {
   schema: 'sorane.delivery.manifest.v2';
   subject_did: string;
@@ -79,6 +86,7 @@ export interface EndpointManifest {
   updated_at: number;
   expires_at: number;
   encryption_keys: ManifestEncryptionKey[];
+  signing_keys?: ManifestSigningKey[];
   relays: RelayEndpoint[];
   proof: string;
 }
@@ -502,14 +510,41 @@ function canonicalManifestEncryptionKey(k: ManifestEncryptionKey): ManifestEncry
   };
 }
 
+export function extractCoseSign1Kid(coseBytes: Uint8Array): string | null {
+  const decoded = decodeCborExact(coseBytes);
+  if (decoded.tag !== COSE_SIGN1_TAG || !Array.isArray(decoded.value) || decoded.value.length !== 4) {
+    throw new Error('Invalid COSE_Sign1 structure');
+  }
+  const [protectedBytes] = decoded.value;
+  if (!(protectedBytes instanceof Uint8Array)) {
+    throw new Error('Malformed COSE_Sign1 protected header');
+  }
+  const protectedMap = decodeCborExact(protectedBytes).value;
+  if (!(protectedMap instanceof Map)) {
+    throw new Error('Malformed COSE_Sign1 protected header');
+  }
+  const kid = protectedMap.get(4);
+  return typeof kid === 'string' ? kid : null;
+}
+
 export function canonicalManifestPayloadBytes(manifest: Omit<EndpointManifest, 'proof'>): Uint8Array {
-  const ordered = {
+  const ordered: Record<string, unknown> = {
     schema: manifest.schema,
     subject_did: manifest.subject_did,
     seq: manifest.seq,
     updated_at: manifest.updated_at,
     expires_at: manifest.expires_at,
     encryption_keys: manifest.encryption_keys.map(canonicalManifestEncryptionKey),
+    ...(manifest.signing_keys !== undefined
+      ? {
+          signing_keys: manifest.signing_keys.map((sk) => ({
+            id: sk.id,
+            alg: sk.alg,
+            ...(sk.expires_at !== undefined ? { expires_at: sk.expires_at } : {}),
+            publicKeyJwk: canonicalPublicSigningJwk(sk.publicKeyJwk as Record<string, unknown>),
+          })),
+        }
+      : {}),
     relays: manifest.relays.map((r) => ({
       priority: r.priority,
       url: r.url,

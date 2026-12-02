@@ -220,10 +220,11 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 2. **HNDL 対策としてのハイブリッド KEM（`X-Wing` 標準採用）**:
    - 通常配信のデフォルト KEM には IETF `X-Wing`（`ML-KEM-768 + X25519`、`kty: "AKP"`）を採用し、リレー上の一時保管データに対する Harvest Now, Decrypt Later（HNDL）攻撃を防ぐ。
    - QR コード等の超軽量オフライン経路（および既存 `spot1:` 互換）向けに、`ECDH-ES+HKDF-256`（`P-256`）もレジストリに併設する。
-   - Manifest に X-Wing と P-256 が並んでいても、送信側は X-Wing にだけ CEK をラップする。両方にラップすると古典暗号の P-256 だけで開けてしまい、HNDL 対策が P-256 の強度まで落ちるため。
+   - Manifest に X-Wing と P-256 が並んでいても、送信側は X-Wing にだけ CEK をラップする。両方にラップすると古典暗号の P-256 だけで開けてしまい、HNDL 対策が P-256 の強度まで落ちるため。一方、**X-Wing を持たない制約端末・QR 経路（`P-256` のみ）の受信は現時点で禁止せずフォールバックを許容**する。
    - 対称暗号・ハッシュ（`AES-256-GCM`・`SHA-256`）は量子耐性を満たすため維持する。
-3. **Forward Compatibility（前方互換性）**:
+3. **Forward Compatibility（前方互換性）と運用サブ鍵検証**:
    - Manifest 署名検証は未知の `alg` エントリを改変せず保持し、送信側は対応済みアルゴリズムのうち最優先のもの（X-Wing が P-256 より上）を選び、そのアルゴリズムの鍵（端末ごと）にだけラップする。受信側も `COSE_Encrypt.recipients[]` 内の未知 `alg` エントリをスキップする。
+   - 送信側が `COSE_Sign1` の `kid` にルート鍵（`<sender_did>#root`）以外の運用サブ鍵（`signing_keys[]`）を指定した場合、[`openDeliveryEnvelope`](../../www/spot/delivery-envelope.ts) は `senderManifest` を検証した上で `signing_keys[]` 内の有効期限内（`expires_at > now`）・未失効の公開鍵で署名を検証する。
 4. **PQC 署名（SLH-DSA / FN-DSA / 将来の ML-DSA）の暗号アジリティー対応**:
    - オンライン認証（Manifest / リレーチャレンジ）は当面コンパクトかつ高速（Cloudflare Workers 無料枠 10ms CPU 制限内）な `ES256`（`did:jwk`）をデフォルトとする。
    - 暗号アジリティーの実証として、`COSE_Sign1`・`did:jwk` レジストリに **`SLH-DSA-SHA2-128f`（`-65538`、`slh-dsa.mjs` 約 22 KB）** および **`FN-DSA-512`（`-65539`、`fn-dsa.mjs` 約 80 KB）** を実装済み。いずれも動的 `import()` により必要時のみ遅延ロードし、通常利用の初期バンドル肥大化を防ぐ。
@@ -335,7 +336,8 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 2. **Blob ID パスインジェクション防止（#317）**: `blob_id` は Relay URL 組み立て前に必ず 64 桁の小文字 SHA-256 hex（`/^[a-f0-9]{64}$/`）であることを検証する。
 3. **ダウンロード Blob URL の遅延解放（#319）**: ブラウザ側での復号ファイル保存時は `URL.revokeObjectURL` を即時実行せず、ダウンロード開始後に遅延解放する。
    - **テナント PoP JWT の再利用禁止**: `person:blind:*` 解決に使う did:web / https テナント JWT は `iat`・`exp`・`jti` 必須。寿命（`exp - iat`）は 5 分以内（Relay のチャレンジ TTL と同じ）、`iat` の未来ずれは 60 秒まで。使用済み `jti` は失効まで Isolate 内キャッシュで拒否する（別 Isolate への 5 分以内の再送は検出できない）。
-   - **Blob の所有者と容量上限**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。容量は保存前にマーカー/サイドカーを置いてから数えるので、同じ鍵の同時アップロードが合わせて上限を超えることはない（上限付近では両方拒否されうる）。R2 のバケット全体上限は持たない（毎回全マーカーの列挙が要るため。ライフサイクルルールと課金アラートで抑える）。鍵は無料で作れるため、鍵ごとの上限は 1 送信者の上限であって全体の上限ではない。
+   - **Blob の所有者と容量上限・CC 保護・GC サイクル**: `PUT /blobs/{id}` は他の書き込みと同じ鍵チャレンジ署名が必須で、アップロードした鍵（バケット）を所有者として記録する（R2 は customMetadata と `owners/<bucket>/<id>` マーカー、コンテナはサイドカー `<id>.owner`）。`DELETE` は所有者の署名のみ（他鍵は 403）。1 鍵あたりの保存量は 200 MiB まで（`507 blob_quota_exceeded`）、Isolate 内メモリストアは全体 256 MiB、コンテナは全体 `BLOB_MAX_TOTAL_BYTES`（既定 10 GiB）まで（`507 blob_store_full`）。所有権は排他的作成で決まる（R2 は `If-None-Match: *`、コンテナはサイドカーの `wx`）ため、同じ id への同時 PUT でも最初の 1 鍵だけが所有者になり、既存 id への他鍵の PUT は `409 blob_owned_by_another_key`、所有者自身の再 PUT は容量を増やさない `200`。複数受信者（CC）へ同一 `blob_id` を共有した場合、`POST /inbox/ack` は `ackRecipient` により当該受信者を `recipients` から外し、全受信者が ACK した時点または 30 日 TTL（`DEFAULT_DELIVERY_TTL_MS`）の GC サイクル（`pruneExpired`）で削除する。
+   - **Atomicity（原子的保証）と Eventual Consistency（結果整合）の境界**: 単一の Durable Object / SQLite トランザクション内では `putManifest` の `seq` 単調性・`consumeChallenge` の使い捨て消費・`putBlob` 容量予約・`ThreadStore` 参加者上限（`<= 16`）が厳密に原子的に成立する。一方、R2 バケット全体容量・複数 Isolate 間の `jti` リプレイキャッシュ・複数リレー間の非同期配送/スレッド統合は結果整合（Eventual Consistency）として扱う。
 4. **自動検証スイート**:
    - `npm run check:worker && npm run test:web`（単体・API・SQLite/Firestore ストア・OpenAPI 契約テスト）
    - `npm run test:delivery-browser`（Playwright Chromium による DID 生成・エイリアス解決・TOFU Vault・`blob_ref` 添付送受信・`inbox/ack` 実ブラウザ E2E、`Web CI` 組み込み済み）
@@ -351,6 +353,7 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
   - `DeliverySpec.Bcp`: 部分障害下での配信可能性・回収完全性、マルチリレースレッド統合（`updated_at` 最新優先）の結合律・冪等性、参加者上限（`<= 16`）、Blob 排他的所有権・容量上限定理を証明。
   - `DeliverySpec.Trace`: TOFU Vault の無断 DID 変更・`seq` ロールバック・equivocation 拒否、および `seal -> fanout -> partial_outage -> collect -> open -> ack` の End-to-End 配送トレースにおける生残性・機密性・ACK 削除、Tombstone によるゾンビ封筒抑止、Drop `createOnly` 非上書き、サブ鍵失効時のバケット不変性を証明。
   - `DeliverySpec.Concurrency`: `putBlob` と `pruneBlob`・`addThreadParticipant`・`pinVault` の任意インターリーブ（Small-step 遷移）において Blob 容量上限・スレッド参加者上限（`<= 16`）・TOFU DID 不変性が保たれることを証明。
-  - `DeliverySpec.Adversary`: ネットワーク上の Dolev-Yao 能動的攻撃者（傍受・リプレイ・外側再ラップ・侵害鍵偽造）に対し、非侵害送信者のなりすまし不可能（`dolev_yao_no_impersonation`）および意図しない受信者への誤配送不可能（`dolev_yao_no_misdelivery`）を証明（`lake build` で `sorry` なし検証済み）。
+  - `DeliverySpec.Adversary`: ネットワーク上の Dolev-Yao 能動的攻撃者（傍受・リプレイ・外側再ラップ・侵害鍵偽造）に対し、非侵害送信者のなりすまし不可能（`dolev_yao_no_impersonation`）および意図しない受信者への誤配送不可能（`dolev_yao_no_misdelivery`）を証明。
+  - `DeliverySpec.Refinement`: スレッド状態の単調 Lattice 収束（`statusJoin_assoc`）、運用サブ鍵の失効/期限切れ拒否と `KeySuccessionCert` 双方向署名強制、PoP JWT 時刻窓/リプレイ境界、および CC 共有 Blob の未読受信者保護（`cc_unread_recipient_blob_preserved`）を証明（`lake build` で `sorry` なし検証済み）。
 
 

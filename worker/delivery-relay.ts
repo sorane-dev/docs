@@ -147,6 +147,8 @@ export interface DeliveryBlobStore {
   ownerOf(blobId: string): Promise<string | null>;
   /** True if `bucket` (uploader or uploader-authorized recipient) may delete `blobId`. */
   canDelete?(blobId: string, bucket: string): Promise<boolean>;
+  /** Reference-counted ACK for CC blobs: removes `bucket` from recipients and deletes only when empty or owner. */
+  ackRecipient?(blobId: string, bucket: string): Promise<'deleted' | 'retained' | 'forbidden' | 'not_found'>;
   delete(blobId: string): Promise<boolean>;
   pruneExpired?(nowMs: number): Promise<number>;
 }
@@ -487,6 +489,23 @@ export function createMemoryBlobStore(maxTotalBytes = 256 * 1024 * 1024): Delive
       const entry = blobs.get(blobId);
       if (!entry) return false;
       return entry.owner === bucket || entry.recipients.has(bucket);
+    },
+    async ackRecipient(blobId, bucket) {
+      const entry = blobs.get(blobId);
+      if (!entry) return 'not_found';
+      if (entry.owner === bucket) {
+        deleteEntry(blobId);
+        return 'deleted';
+      }
+      if (!entry.recipients.has(bucket)) {
+        return 'forbidden';
+      }
+      entry.recipients.delete(bucket);
+      if (entry.recipients.size === 0) {
+        deleteEntry(blobId);
+        return 'deleted';
+      }
+      return 'retained';
     },
     async delete(blobId) {
       return deleteEntry(blobId);
@@ -1380,6 +1399,11 @@ export async function dispatchDeliveryRelay(
         .filter((id): id is string => typeof id === 'string' && HEX_SHA256_RE.test(id))
         .slice(0, MAX_BATCH_ITEMS);
       for (const blobId of blobIds) {
+        if (blobStore.ackRecipient) {
+          const outcome = await blobStore.ackRecipient(blobId, auth.bucket);
+          if (outcome === 'deleted') blobsDeleted++;
+          continue;
+        }
         const owner = await blobStore.ownerOf(blobId);
         if (owner === null) continue;
         const allowed = blobStore.canDelete
