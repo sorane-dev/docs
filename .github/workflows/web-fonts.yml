@@ -179,6 +179,7 @@ jobs:
           mkdir -p "$IBIS_HTML_ARTIFACTS"
           npm run test:html-browser
           npm run test:office-html-browser
+          node scripts/test-citygml-mesh-browser.mjs
           npm run test:pwa-offline
           npm run test:mdbx-browser
           npm run test:delivery-browser
