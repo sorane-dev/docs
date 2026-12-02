@@ -608,6 +608,32 @@ pub fn pdf_fallback_for(families: &[String]) -> (&'static str, &'static str) {
     if serif { PDF_FALLBACK_MINCHO } else { PDF_FALLBACK_GOTHIC }
 }
 
+/// The path of the already-installed PDF fallback font (BIZ UD Mincho or Gothic) in セットアップ's folder, if the
+/// fonts directory is known. This does not download, and does not require the font list.
+#[cfg(not(target_family = "wasm"))]
+pub fn installed_pdf_fallback_path(serif: bool) -> Option<std::path::PathBuf> {
+    let (id, file) = if serif { PDF_FALLBACK_MINCHO } else { PDF_FALLBACK_GOTHIC };
+    Some(ibis_office_base::app_data::fonts_dir()?.join(id).join(file))
+}
+
+/// Bytes of an already-installed PDF fallback font file, if it can be read. Rejects an empty file.
+/// Used by tests and by [`load_installed_pdf_fallback`].
+#[cfg(not(target_family = "wasm"))]
+pub fn load_pdf_fallback_file(path: &std::path::Path) -> Option<(std::sync::Arc<Vec<u8>>, u32)> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 4 {
+        return None;
+    }
+    Some((std::sync::Arc::new(bytes), 0))
+}
+
+/// The already-installed file of [`PDF_FALLBACK_MINCHO`] or [`PDF_FALLBACK_GOTHIC`], if it is on disk.
+/// This does not download: a PDF opened for viewing must not fetch fonts.
+#[cfg(not(target_family = "wasm"))]
+pub fn load_installed_pdf_fallback(serif: bool) -> Option<(std::sync::Arc<Vec<u8>>, u32)> {
+    load_pdf_fallback_file(&installed_pdf_fallback_path(serif)?)
+}
+
 /// The font file `file` of the list's font `id`, for the PDF: the copy already kept (`load`) is used as it is; else the list is read
 /// (`list`), the font is downloaded as セットアップ does (`download`, which keeps it where `load` finds it) and loaded. `None` when
 /// the list cannot be read or does not name the font, the download fails, or the file is not there after it (the PDF is then written
@@ -734,7 +760,7 @@ pub mod test_support {
 
 #[cfg(test)]
 mod tests {
-    use super::{all_checked, build_rows, has_new, is_installed_on_pc, list_url, obtain_font, parse_list, parse_list_at, pdf_fallback_for, size_text, toggle_all, FontEntry};
+    use super::{all_checked, build_rows, has_new, is_installed_on_pc, list_url, load_pdf_fallback_file, obtain_font, parse_list, parse_list_at, pdf_fallback_for, size_text, toggle_all, FontEntry, PDF_FALLBACK_GOTHIC, PDF_FALLBACK_MINCHO};
 
     fn entry(file: &str) -> FontEntry {
         parse_list(&format!("{{\"name_en\":\"N\",\"file\":\"{file}\",\"url\":\"https://example.com/{file}\"}}")).remove(0)
@@ -890,6 +916,34 @@ mod tests {
         assert_eq!(f(&["Times New Roman"]), "BIZUDMincho");
         assert_eq!(f(&["\u{30e1}\u{30a4}\u{30ea}\u{30aa}", "sans-serif"]), "BIZUDGothic");
         assert_eq!(f(&[]), "BIZUDGothic");
+    }
+
+    #[test]
+    fn installed_pdf_fallback_path_uses_the_fonts_folder_and_the_constant_names() {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(path) = super::installed_pdf_fallback_path(false) {
+                assert!(path.ends_with(std::path::Path::new(PDF_FALLBACK_GOTHIC.0).join(PDF_FALLBACK_GOTHIC.1)));
+            }
+            if let Some(path) = super::installed_pdf_fallback_path(true) {
+                assert!(path.ends_with(std::path::Path::new(PDF_FALLBACK_MINCHO.0).join(PDF_FALLBACK_MINCHO.1)));
+            }
+        }
+    }
+
+    #[test]
+    fn load_pdf_fallback_file_returns_the_bytes_of_an_existing_file() {
+        let dir = std::env::temp_dir().join(format!("ibis-pdf-fallback-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("BIZUDGothic-Regular.ttf");
+        std::fs::write(&path, b"OTTO....fake").unwrap();
+        let (bytes, index) = load_pdf_fallback_file(&path).expect("readable file");
+        assert_eq!(&bytes[..], b"OTTO....fake");
+        assert_eq!(index, 0);
+        assert!(load_pdf_fallback_file(&dir.join("missing.ttf")).is_none());
+        std::fs::write(&path, b"xx").unwrap();
+        assert!(load_pdf_fallback_file(&path).is_none(), "too short to be a font");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
