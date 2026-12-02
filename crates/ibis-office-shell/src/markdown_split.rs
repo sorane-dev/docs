@@ -2100,6 +2100,10 @@ impl SlideEditor {
             .clone()
             .unwrap_or_else(|| crate::i18n::text("docx.view.markdown-source"));
 
+        let sync_active = mode == MarkdownViewMode::Split;
+        let copilot_readonly = self.is_read_only() || mode == MarkdownViewMode::Visual;
+        let copilot_editor = host.map(|ms| ms.editor.clone());
+
         div()
             .id(SharedString::from(format!("{id_prefix}-mode-bar")))
             .flex()
@@ -2119,6 +2123,7 @@ impl SlideEditor {
                     .items_center()
                     .gap(px(8.))
                     .min_w_0()
+                    .children(self.render_structured_mode_segmented(cx))
                     .child(
                         div()
                             .px(px(5.))
@@ -2167,34 +2172,46 @@ impl SlideEditor {
                     .flex_row()
                     .items_center()
                     .gap(px(6.))
-                    .when(!compact_mobile && mode == MarkdownViewMode::Split, |row| {
+                    .child(self.render_inline_completion_toggle(
+                        id_prefix,
+                        copilot_editor,
+                        copilot_readonly,
+                        cx,
+                    ))
+                    .when(!compact_mobile, |row| {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("{id_prefix}-sync-scroll")))
                                 .px(px(6.))
                                 .py(px(3.))
                                 .rounded(px(4.))
-                                .cursor_pointer()
                                 .text_size(px(11.5))
-                                .when(sync_scroll_enabled, |d| {
-                                    d.bg(theme.accent)
-                                        .text_color(theme.accent_foreground)
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                .when(sync_active, |d| {
+                                    d.cursor_pointer()
+                                        .when(sync_scroll_enabled, |d| {
+                                            d.bg(theme.accent)
+                                                .text_color(theme.accent_foreground)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .when(!sync_scroll_enabled, |d| {
+                                            d.text_color(theme.muted_foreground).hover(|h| {
+                                                h.bg(theme.secondary).text_color(theme.foreground)
+                                            })
+                                        })
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "スライド／シート連動 (スクロール・カーソル同期)",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            on_toggle_sync(this, cx);
+                                        }))
                                 })
-                                .when(!sync_scroll_enabled, |d| {
-                                    d.text_color(theme.muted_foreground)
-                                        .hover(|h| h.bg(theme.secondary).text_color(theme.foreground))
+                                .when(!sync_active, |d| {
+                                    d.text_color(theme.muted_foreground.opacity(0.35))
                                 })
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new(
-                                        "スライド／シート連動 (スクロール・カーソル同期)",
-                                    )
-                                    .build(window, cx)
-                                })
-                                .child("⇅")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    on_toggle_sync(this, cx);
-                                })),
+                                .child("⇅"),
                         )
                     })
                     .child(
@@ -2276,16 +2293,15 @@ impl SlideEditor {
             );
         }
 
-        pane.child(self.render_inline_completion_bar(id_prefix, editor_entity.clone(), readonly, cx))
-            .child(
-                div().flex_1().min_w_0().min_h_0().child(
-                    Editor::new(&editor_entity)
-                        .h(relative(1.0))
-                        .bordered(false)
-                        .readonly(readonly),
-                ),
-            )
-            .into_any_element()
+        pane.child(
+            div().flex_1().min_w_0().min_h_0().child(
+                Editor::new(&editor_entity)
+                    .h(relative(1.0))
+                    .bordered(false)
+                    .readonly(readonly),
+            ),
+        )
+        .into_any_element()
     }
 
     fn trigger_inline_completion_via_public_api(
@@ -2385,101 +2401,56 @@ impl SlideEditor {
         }));
     }
 
-    pub fn render_inline_completion_bar(
+    pub fn render_inline_completion_toggle(
         &self,
         id_prefix: &'static str,
-        editor: Entity<EditorState>,
+        editor: Option<Entity<EditorState>>,
         readonly: bool,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
-        use gpui_kit::component::Disableable as _;
-        use gpui_kit::component::button::{Button, ButtonVariants as _};
-
         let theme = cx.theme().clone();
         let enabled = self.inline_completion.enabled;
+        let interactive = !readonly && editor.is_some();
         let tooltip_text: SharedString = if let Some(err) = &self.inline_completion.error {
             err.clone().into()
+        } else if enabled {
+            "Copilot インライン補完: ON (Alt+]: 補完 / Tab: 確定 / Esc: 却下)".into()
         } else {
-            "AIインライン補完 (Alt+]: 今すぐ補完 / Tab: 確定 / Esc: 却下)".into()
+            "Copilot インライン補完: OFF".into()
         };
 
-        let toggle_label = if enabled {
-            "AI補完: ON"
+        let icon_color = if !interactive {
+            theme.muted_foreground.opacity(0.35)
+        } else if enabled {
+            theme.accent_foreground
         } else {
-            "AI補完: OFF"
+            theme.muted_foreground
         };
 
-        let mut bar = div()
-            .id(SharedString::from(format!("{id_prefix}-inline-completion-bar")))
+        div()
+            .id(SharedString::from(format!("{id_prefix}-inline-toggle")))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(4.))
-            .bg(theme.muted)
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(px(12.))
-            .child(
-                Button::new(SharedString::from(format!("{id_prefix}-inline-toggle")))
-                    .label(toggle_label)
-                    .compact()
-                    .disabled(readonly)
-                    .when(enabled, |btn| btn.primary())
-                    .when(!enabled, |btn| btn.ghost())
-                    .tooltip(tooltip_text)
-                    .on_click(cx.listener({
-                        let editor = editor.clone();
-                        move |this, _ev, window, cx| {
-                            this.toggle_inline_completion(Some(editor.clone()), window, cx);
-                        }
-                    })),
-            )
-            .child(div().flex_1());
-
-        let current_kind = self.current_text_content_kind();
-        bar = bar.child(
-            div()
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(4.))
-                .bg(theme.background)
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.muted_foreground)
-                .child(format!("自動判定: {}", current_kind.badge_label())),
-        );
-
-        if !readonly {
-            let templates: [(&'static str, &'static str, &'static str); 3] = [
-                ("marp", "Marp", TEMPLATE_MARP),
-                ("sheet", "Sheet", TEMPLATE_WORKBOOK),
-                ("law", "Law", TEMPLATE_LAWTEXT),
-            ];
-            for (slug, label, body) in templates {
-                let ed = editor.clone();
-                bar = bar.child(
-                    Button::new(SharedString::from(format!("{id_prefix}-tpl-{slug}")))
-                        .label(label)
-                        .compact()
-                        .ghost()
-                        .on_click(cx.listener(move |this, _ev, window, cx| {
-                            ed.update(cx, |state, cx| {
-                                state.set_value(body.to_string(), window, cx);
-                            });
-                            let _ = this.reopen_text_source_as_detected(
-                                body.to_string(),
-                                window,
-                                cx,
-                            );
-                        })),
-                );
-            }
-        }
-
-        bar.into_any_element()
+            .justify_center()
+            .px(px(6.))
+            .py(px(3.))
+            .rounded(px(4.))
+            .when(interactive, |d| {
+                d.cursor_pointer()
+                    .when(enabled, |d| d.bg(theme.accent))
+                    .when(!enabled, |d| {
+                        d.hover(|h| h.bg(theme.secondary))
+                    })
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone())
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
+                        this.toggle_inline_completion(editor.clone(), window, cx);
+                    }))
+            })
+            .child(crate::chrome::icon("ibis/copilot", 14.0, icon_color))
+            .into_any_element()
     }
 
     pub fn current_text_content_kind(&self) -> TextContentKind {

@@ -372,6 +372,18 @@ pub async fn save_local(name: &str, mime: &str, bytes: &[u8], save_as: bool) -> 
     Ok(Some(value.as_string().unwrap_or_else(|| name.to_string())))
 }
 
+/// Current local `(year, month 1..=12, day 1..=31, hour 0..=23, minute 0..=59)` in the browser.
+pub fn local_timestamp_ymd_hm() -> (i32, u32, u32, u32, u32) {
+    let d = js_sys::Date::new_0();
+    (
+        d.get_full_year() as i32,
+        d.get_month() + 1,
+        d.get_date(),
+        d.get_hours(),
+        d.get_minutes(),
+    )
+}
+
 fn describe(err: JsValue) -> String {
     err.as_string().or_else(|| js_sys::Reflect::get(&err, &JsValue::from_str("message")).ok().and_then(|m| m.as_string())).unwrap_or_else(|| format!("{err:?}"))
 }

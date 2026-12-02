@@ -33,6 +33,7 @@ import { SubsetLoader, subsetsOf, type BlockStore } from './subset-fetch.js';
 import type { IbisOfficeEvent } from './ibisoffice-host.js';
 
 import { BRAND_NAME } from './brand.js';
+import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
 import { registerServiceWorker } from './pwa-register.js';
 import {
@@ -142,6 +143,8 @@ declare global {
     soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
     /** Optional hook installed by sorane-google-vault.js to save directly to Google Drive. */
     soraneSaveToGoogleDrive?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    /** Suggests a filename from H1 heading content for auto-named drafts. */
+    soraneSuggestNoteFileName?: (currentName: string, bytes: Uint8Array) => string;
     /** Called from Rust at a print click, before the PDF is made: a blank tab opened while the click still counts (the popup blocker lets it). `null` when the browser refused. */
     ibisOfficeBlankTab: () => Window | null;
     /** Called from Rust when the print's PDF is made: shown in `tab` (a Blob URL), or in a new tab when `tab` is `null`; a tab left over is closed with `bytes` empty. */
@@ -930,9 +933,9 @@ async function fetchSameOriginUrl(url: string): Promise<PickedFile> {
 window.ibisOfficeDecodeHeic = decodeHeic;
 window.ibisOfficePickFile = () => pickDocumentFile();
 window.ibisOfficeFetchUrl = fetchSameOriginUrl;
-const WEB_STARTER_TEMPLATES: Record<string, { name: string; content: string }> = {
+const WEB_STARTER_TEMPLATES: Record<string, { ext: string; content: string }> = {
   'new-marp': {
-    name: 'Untitled.marp.md',
+    ext: '.marp.md',
     content: [
       '---',
       'marp: true',
@@ -940,9 +943,7 @@ const WEB_STARTER_TEMPLATES: Record<string, { name: string; content: string }> =
       'paginate: true',
       '---',
       '',
-      '# タイトル',
-      '',
-      'サブタイトル',
+      '# ',
       '',
       '---',
       '',
@@ -954,7 +955,7 @@ const WEB_STARTER_TEMPLATES: Record<string, { name: string; content: string }> =
     ].join('\n'),
   },
   'new-workbook-md': {
-    name: 'Untitled.sheet.md',
+    ext: '.sheet.md',
     content: [
       '---',
       'workbook: true',
@@ -973,7 +974,7 @@ const WEB_STARTER_TEMPLATES: Record<string, { name: string; content: string }> =
     ].join('\n'),
   },
   'new-lawtext': {
-    name: 'Untitled.lawtext',
+    ext: '.lawtext',
     content: [
       '令和六年架空規則第一号',
       '新規法令案',
@@ -996,9 +997,10 @@ window.ibisOfficeStartAction = (action: string) => {
   const starter = WEB_STARTER_TEMPLATES[action];
   if (starter) {
     const bytes = new TextEncoder().encode(starter.content);
+    const fileName = formatTimestampNoteName(starter.ext);
     queueMicrotask(() => {
       try {
-        open_local_file(starter.name, bytes);
+        open_local_file(fileName, bytes);
       } catch (error) {
         console.warn('ibisOffice: could not create starter draft', error);
       }
@@ -1042,21 +1044,23 @@ window.ibisOfficeDownloadDocx = (name, bytes) => downloadJtdConversion(name, byt
 window.ibisOfficeDownloadHtml = (name, bytes) => downloadJtdConversion(name, bytes, 'text/html;charset=utf-8');
 
 window.ibisOfficeEmbedAction = embedAction;
+window.soraneSuggestNoteFileName = suggestNoteFileNameFromContent;
 window.ibisOfficeSaveFile = saveFile;
 window.ibisOfficeSaveLocal = async (name, mime, bytes, saveAs) => {
+  const suggestedName = suggestNoteFileNameFromContent(name, bytes);
   if (!saveAs && window.soraneSaveToGitHub) {
-    const githubResult = await window.soraneSaveToGitHub(name, bytes);
+    const githubResult = await window.soraneSaveToGitHub(suggestedName, bytes);
     if (githubResult.handled) {
       return githubResult.name;
     }
   }
   if (!saveAs && window.soraneSaveToGoogleDrive) {
-    const googleResult = await window.soraneSaveToGoogleDrive(name, bytes);
+    const googleResult = await window.soraneSaveToGoogleDrive(suggestedName, bytes);
     if (googleResult.handled) {
       return googleResult.name;
     }
   }
-  const result = await saveLocalFile(name, mime, bytes, saveAs);
+  const result = await saveLocalFile(suggestedName, mime, bytes, saveAs);
   return result ? result.name : null;
 };
 

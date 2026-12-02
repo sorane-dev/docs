@@ -753,6 +753,10 @@ impl FormatEditor for Workbook {
         editor.civic_guidance_banner(cx)
     }
 
+    fn shows_markdown_mode_bar(editor: &SlideEditor) -> bool {
+        editor.xlsx_shows_markdown_bar()
+    }
+
     fn live_analysis_preview_diff(editor: &SlideEditor, args: &serde_json::Value) -> serde_json::Value {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         return crate::query_report_panel::QueryReportPanelExtCrate::live_report_preview_diff(editor, args);

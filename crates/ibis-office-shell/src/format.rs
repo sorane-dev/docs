@@ -412,6 +412,11 @@ pub trait FormatEditor {
         None
     }
 
+    /// Whether this format renders its own Markdown mode bar (so the shell's structured mode bar is merged into it).
+    fn shows_markdown_mode_bar(_editor: &SlideEditor) -> bool {
+        false
+    }
+
     /// The scroll of the screen's page tabs, when the status bar is to give it a scrollbar (a workbook's sheet tabs).
     fn status_tab_scroll(_editor: &SlideEditor) -> Option<ScrollHandle> {
         None
@@ -1462,6 +1467,7 @@ pub trait FormatDriver: Sync {
     fn status_items_at_right(&self) -> bool;
     fn status_hint(&self, _editor: &SlideEditor) -> Option<SharedString>;
     fn top_banner(&self, _editor: &mut SlideEditor, _cx: &mut Context<SlideEditor>) -> Option<AnyElement>;
+    fn shows_markdown_mode_bar(&self, _editor: &SlideEditor) -> bool;
     fn status_tab_scroll(&self, _editor: &SlideEditor) -> Option<ScrollHandle>;
     fn wants_text_input(&self, _editor: &mut SlideEditor, _window: &mut Window, _cx: &mut Context<SlideEditor>) -> bool;
     fn tap_on_text_place(&self, _editor: &SlideEditor, _point: Point<Pixels>) -> bool;
@@ -1762,6 +1768,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn top_banner(&self, _editor: &mut SlideEditor, _cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
         F::top_banner(_editor, _cx)
+    }
+    fn shows_markdown_mode_bar(&self, _editor: &SlideEditor) -> bool {
+        F::shows_markdown_mode_bar(_editor)
     }
     fn status_tab_scroll(&self, _editor: &SlideEditor) -> Option<ScrollHandle> {
         F::status_tab_scroll(_editor)
