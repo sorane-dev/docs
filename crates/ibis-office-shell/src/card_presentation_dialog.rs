@@ -11,6 +11,7 @@ use crate::i18n::text;
 use crate::structured_code_view::StructuredCodeView;
 
 fn review(request: &Request) -> Result<String, String> {
+    request.presentation().validate_number_purpose()?;
     // Keep the complete review visible in the native dialog. Prevent request
     // text from supplying a new line or changing the direction of the labels.
     let safe = |value: &str, maximum: usize| {
@@ -54,9 +55,7 @@ fn review(request: &Request) -> Result<String, String> {
         return Err(text("card-presentation.invalid").to_string());
     }
     let mut message = format!(
-        "{}  {}\n{}  {}\n{}  {}\n{}  {}\n{}",
-        text("card-presentation.format"),
-        request.format_name(),
+        "{}  {}\n{}  {}\n\n{}\n{}\n{}",
         text("card-presentation.verifier"),
         request.client_id,
         text("card-presentation.endpoint"),
@@ -71,6 +70,12 @@ fn review(request: &Request) -> Result<String, String> {
             text("card-presentation.number")
         ));
     }
+    message.push_str(&format!(
+        "\n\n{}  {}\n{}",
+        text("card-presentation.format"),
+        request.format_name(),
+        text("card-presentation.cleartext-output"),
+    ));
     Ok(message)
 }
 
@@ -106,6 +111,7 @@ pub(crate) fn export(
                 .background_executor()
                 .spawn(async move {
                     let request = Request::load(&request_path)?;
+                    request.validate_sensitive_recipient()?;
                     let message = review(&request)?;
                     let bytes = crate::read_file::read_card_evidence_bytes(&evidence_path)?;
                     if card_evidence::passkey_digest(&bytes) != expected_digest {
@@ -133,8 +139,8 @@ pub(crate) fn export(
             if confirmation.await.ok() != Some(0) {
                 return Ok(None);
             }
-            let selected_folder = cx
-                .update(|_, cx| {
+            let selected_folder = view
+                .update_in(cx, |_, _, cx| {
                     cx.prompt_for_paths(PathPromptOptions {
                         files: false,
                         directories: true,
@@ -162,6 +168,7 @@ pub(crate) fn export(
             }
             cx.background_executor()
                 .spawn(async move {
+                    request.validate_sensitive_recipient()?;
                     let vp = Zeroizing::new(card_evidence::present_with_passkey(
                         &bytes,
                         &binding,

@@ -46,10 +46,11 @@ impl Item {
                 index,
                 ..
             } => {
-                use crate::actions::{CloseFile, MinimizeWindow, Open, Print, Save, SaveAs};
+                use crate::actions::{CloseFile, MinimizeWindow, Open, Print, ReadIdentityCard, Save, SaveAs};
                 // Retain the native actions and shortcuts for these commands.
                 let item = match id {
                     "file.open" => MenuItem::action(label, Open),
+                    "card-scan.title" => MenuItem::action(label, ReadIdentityCard),
                     "file.save" => MenuItem::action(label, Save),
                     "file.save-as" => MenuItem::action(label, SaveAs),
                     "file.print" => MenuItem::action(label, Print),
