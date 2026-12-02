@@ -892,11 +892,15 @@ test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits a
   assert.equal(setupMsg.setup.model, 'models/gemini-3.8-live');
   assert.deepEqual(setupMsg.setup.generationConfig.responseModalities, ['AUDIO']);
   const decls = setupMsg.setup.tools[0].functionDeclarations;
-  assert.equal(decls.length, 2);
+  assert.equal(decls.length, 4);
   assert.equal(decls[0].name, 'read_active_document');
   assert.equal(decls[0].behavior, 'NON_BLOCKING');
   assert.equal(decls[1].name, 'replace_document_text');
   assert.equal(decls[1].behavior, 'NON_BLOCKING');
+  assert.equal(decls[2].name, 'append_document_text');
+  assert.equal(decls[2].behavior, 'NON_BLOCKING');
+  assert.equal(decls[3].name, 'undo_last_document_edit');
+  assert.equal(decls[3].behavior, 'NON_BLOCKING');
 
   // Audio PCM16 round-trip
   const src = new Float32Array(480);
@@ -905,9 +909,10 @@ test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits a
   const decoded = pcm16Base64ToFloat32(b64);
   assert.equal(decoded.length, 160);
 
-  // Document tool controller read & replace
+  // Document tool controller read, replace, append, and undo
   let driveText = '# 議事録\n\n第1案のテキストです。\n';
   const hydrated = [];
+  const edits = [];
   const controller = createLiveDocumentController({
     getOpenedFile: () => ({ id: 'file-123', name: 'minutes.md' }),
     readFileText: async () => driveText,
@@ -915,12 +920,15 @@ test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits a
       driveText = content;
     },
     onHydrate: (name, content) => hydrated.push({ name, content }),
+    onEditRecorded: (ev) => edits.push(ev),
   });
 
   const readRes = await controller.executeToolCall({ name: 'read_active_document', args: {} });
   assert.equal(readRes.ok, true);
   assert.equal(readRes.name, 'minutes.md');
   assert.ok(readRes.content.includes('第1案のテキストです。'));
+  assert.ok(readRes.numbered_content.includes('1: # 議事録'));
+  assert.ok(readRes.total_lines >= 3);
 
   const editRes = await controller.executeToolCall({
     name: 'replace_document_text',
@@ -930,6 +938,19 @@ test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits a
   assert.ok(driveText.includes('音声対話で更新したテキストです。'));
   assert.equal(hydrated.length, 1);
   assert.equal(hydrated[0].name, 'minutes.md');
+
+  const appendRes = await controller.executeToolCall({
+    name: 'append_document_text',
+    args: { text: '## 次回アクション\n- テスト実施' },
+  });
+  assert.equal(appendRes.ok, true);
+  assert.ok(driveText.includes('## 次回アクション'));
+  assert.equal(controller.canUndo(), true);
+
+  const undoRes = await controller.executeToolCall({ name: 'undo_last_document_edit', args: {} });
+  assert.equal(undoRes.ok, true);
+  assert.ok(!driveText.includes('## 次回アクション'));
+  assert.ok(driveText.includes('音声対話で更新したテキストです。'));
 
   const missingRes = await controller.executeToolCall({
     name: 'replace_document_text',
