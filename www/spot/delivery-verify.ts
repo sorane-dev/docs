@@ -524,6 +524,7 @@ export function extractCoseSign1Kid(coseBytes: Uint8Array): string | null {
     throw new Error('Malformed COSE_Sign1 protected header');
   }
   const kid = protectedMap.get(4);
+  if (kid instanceof Uint8Array) return new TextDecoder().decode(kid);
   return typeof kid === 'string' ? kid : null;
 }
 
