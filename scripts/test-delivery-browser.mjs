@@ -21,6 +21,7 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.wasm': 'application/wasm',
 };
 
 const store = createSqliteDeliveryRelayStore(':memory:');
@@ -162,7 +163,13 @@ try {
   });
 
   // 2. Resolve github:sorane-e2e via Relay API and pin to TOFU Vault
-  await page.fill('#delivery-recipient-lookup', '@sorane-e2e');
+  await page.fill('#delivery-doc-text', '宛先エイリアス: github:sorane-e2e\n本文は保持します。');
+  await page.click('#btn-delivery-read-recipient');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-send-status')?.textContent ?? '';
+    return t.includes('文書の宛先候補');
+  });
+  assert.equal(await page.inputValue('#delivery-recipient-lookup'), 'github:sorane-e2e');
   await page.click('#btn-delivery-resolve-recipient');
   await page.waitForFunction(() => {
     const t = document.getElementById('delivery-send-status')?.textContent ?? '';
@@ -171,6 +178,7 @@ try {
 
   const docVal = await page.inputValue('#delivery-doc-text');
   assert.ok(docVal.includes(alice.did));
+  assert.ok(docVal.includes('本文は保持します。'));
 
   // 3. Reload page and verify TOFU Vault address book persists in localStorage
   await page.reload({ waitUntil: 'networkidle' });
@@ -185,6 +193,17 @@ try {
   await page.waitForFunction(() => {
     const t = document.getElementById('delivery-send-status')?.textContent ?? '';
     return t.includes('宛先解決完了');
+  });
+
+  await page.setInputFiles('#delivery-attachment-file', {
+    name: 'e2e-doc.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('E2E-BLOB-DATA'),
+  });
+  await page.click('#btn-delivery-send');
+  await page.waitForFunction(() => {
+    const t = document.getElementById('delivery-send-status')?.textContent ?? '';
+    return t.includes('extension_mismatch');
   });
 
   await page.setInputFiles('#delivery-attachment-file', {

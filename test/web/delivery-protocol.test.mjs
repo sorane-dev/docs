@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { inspectDeliveryFixture } from './delivery-inspector-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -949,6 +950,7 @@ test('Phase 3B: Delivery bridge embeds SD-JWT VC, verifies holder-binding, and s
   };
 
   const bridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
     deliveryBaseUrl: 'https://docs.sorane.dev/api/delivery/v1',
     googleVault: mockGoogleVault,
     fetchImpl: relayFetch,
@@ -1502,6 +1504,7 @@ test('Post-delivery cleanup: receiveToVault + inbox/ack delete authorized blobs,
   }
 
   const bridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
     deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
     fetchImpl,
   });

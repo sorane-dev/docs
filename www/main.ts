@@ -21,7 +21,7 @@ import init, {
   open_local_file,
   set_web_vault_tree,
   hydrate_web_vault_file,
-  focus_student_record_field,
+  focus_student_record_field, inspect_delivery_document,
 } from './pkg/ibis_office_app.js';
 import { installHostLoader, resolveOptionUrls, waitForEditor, type HostSession } from './host-loader.js';
 import { abrRegistrationManifest, readAbrRegistration } from './abr-registration.js';
@@ -35,6 +35,7 @@ import type { IbisOfficeEvent } from './ibisoffice-host.js';
 import { BRAND_NAME } from './brand.js';
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
+import { setDeliveryDocumentInspector } from './spot/delivery-document.js';
 import { registerServiceWorker } from './pwa-register.js';
 import {
   OPEN_EXTENSIONS,
@@ -1261,6 +1262,7 @@ if (!('gpu' in navigator)) {
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
+    setDeliveryDocumentInspector(inspect_delivery_document);
     // Icons load from <base>/assets/icons/*.svg, next to this page (the site
     // may live under a path, as on GitHub Pages). The base must be absolute:
     // the icon loader fetches with reqwest, which rejects relative URLs.
