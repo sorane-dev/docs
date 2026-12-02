@@ -87,6 +87,8 @@ pub mod jpki_card;
 pub mod card_evidence;
 #[cfg(not(target_family = "wasm"))]
 pub mod cose_mdoc_store;
+#[cfg(not(target_family = "wasm"))]
+mod mobile_card_scan;
 #[cfg(target_os = "macos")]
 mod card_scan_dialog;
 #[cfg(target_os = "macos")]

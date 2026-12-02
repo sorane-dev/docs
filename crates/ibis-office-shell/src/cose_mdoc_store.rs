@@ -18,6 +18,8 @@ use ibis_doc_model::sd_jwt_mdoc::{
     cose_encrypt0_protected_a256gcm, decode_cose_encrypt0, encode_cose_encrypt0, is_cose_encrypt0,
     parse_issuer_signed_mdoc, present_holder_bound_mdoc_with_signer,
 };
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use ibis_doc_model::sd_jwt_mdoc::{P256PublicKey, der_ecdsa_p256_to_raw};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use zeroize::Zeroizing;
 
@@ -26,6 +28,79 @@ pub const MAX_COSE_MDOC_BYTES: usize = 4 * 1024 * 1024;
 
 /// Domain-separation `external_aad` bound into RFC 9052 `Enc_structure` for stored mDOC blobs.
 pub const MDOC_STORE_EXTERNAL_AAD: &[u8] = b"sorane-docs:mdoc-store:v1";
+
+/// Default alias for the hardware-isolated EC P-256 Device Key (AndroidKeyStore / Secure Enclave).
+pub const DEFAULT_DEVICE_KEY_ALIAS: &str = "dev.sorane.docs.card-evidence.device-key.v1";
+
+/// Default alias for the hardware-protected AES-256-GCM at-rest wrapping key.
+pub const DEFAULT_STORAGE_KEY_ALIAS: &str = "dev.sorane.docs.card-evidence.storage-key.v1";
+
+/// Hardware-backed EC P-256 [`DeviceKeySigner`] backed by AndroidKeyStore (StrongBox/TEE) on
+/// Android and Secure Enclave / Keychain on iOS. Private key bytes never enter Rust memory.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Clone, Debug)]
+pub struct HardwareDeviceKey {
+    alias: String,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl HardwareDeviceKey {
+    pub fn default_device_key() -> Self {
+        Self {
+            alias: DEFAULT_DEVICE_KEY_ALIAS.to_string(),
+        }
+    }
+
+    pub fn with_alias(alias: impl Into<String>) -> Self {
+        Self {
+            alias: alias.into(),
+        }
+    }
+
+    pub fn alias(&self) -> &str {
+        &self.alias
+    }
+}
+
+#[cfg(target_os = "android")]
+impl DeviceKeySigner for HardwareDeviceKey {
+    fn public_key(&self) -> Result<P256PublicKey, String> {
+        let sec1 = gpui_android::hw_ec_public_key(&self.alias)?;
+        P256PublicKey::from_uncompressed_sec1(&sec1)
+    }
+
+    fn sign_es256(&self, payload: &[u8]) -> Result<[u8; 64], String> {
+        let der = gpui_android::hw_ec_sign(&self.alias, payload)?;
+        der_ecdsa_p256_to_raw(&der)
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl DeviceKeySigner for HardwareDeviceKey {
+    fn public_key(&self) -> Result<P256PublicKey, String> {
+        let sec1 = gpui_ios::hw_ec_public_key(&self.alias)?;
+        P256PublicKey::from_uncompressed_sec1(&sec1)
+    }
+
+    fn sign_es256(&self, payload: &[u8]) -> Result<[u8; 64], String> {
+        let der = gpui_ios::hw_ec_sign(&self.alias, payload)?;
+        der_ecdsa_p256_to_raw(&der)
+    }
+}
+
+/// Loads or creates the 32-byte `COSE_Encrypt0` at-rest storage key protected by OS hardware
+/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS).
+#[cfg(target_os = "android")]
+pub fn load_hardware_storage_key(alias: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    gpui_android::hw_storage_key(alias).map(Zeroizing::new)
+}
+
+/// Loads or creates the 32-byte `COSE_Encrypt0` at-rest storage key protected by OS hardware
+/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS).
+#[cfg(target_os = "ios")]
+pub fn load_hardware_storage_key(alias: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    gpui_ios::hw_storage_key(alias).map(Zeroizing::new)
+}
 
 fn make_aead_key(key: &[u8; 32]) -> Result<LessSafeKey, String> {
     UnboundKey::new(&AES_256_GCM, key)

@@ -2377,6 +2377,13 @@ impl SlideEditor {
                 { None::<SidebarPanel> }
             } {
                 Some(panel.modal_named("card_scan_dialog"))
+            } else if let Some(panel) = {
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                { self.mobile_card_scan_panel(cx) }
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                { None::<SidebarPanel> }
+            } {
+                Some(panel.modal_named("mobile_card_scan_dialog"))
             } else if let Some(panel) = self.password_panel_if_open(cx) {
                 Some(panel.modal_named("password_dialog"))
             } else if let Some(panel) = with_format!(self, ruler_panel(self, cx)) {

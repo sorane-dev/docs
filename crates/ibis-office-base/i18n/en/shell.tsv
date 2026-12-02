@@ -2196,3 +2196,17 @@ card-scan.working	Working…
 card-scan.configure-wallet-folder	Set Wallet folder… (optional)
 card-scan.reset-wallet-folder	Clear Wallet folder preference
 card-scan.wallet-folder-encoding	This folder name cannot be saved in settings.
+card-evidence.ephemeral-issuer	Not issued (ephemeral preview only)
+card-evidence.ephemeral-expires	Cleared when closed
+card-scan.mobile-subtitle	My Number Card, Driver's License, or Passport (NFC)
+card-scan.mobile-nfc-unavailable	NFC is unavailable on this device. Enable NFC in device settings.
+card-scan.mobile-card-type	Card type
+card-scan.mobile-hold-prompt	Tap "Scan with NFC" and hold your card against the device.
+card-scan.mobile-scan-action	Scan with NFC
+card-scan.mobile-save-cose	Save on device as encrypted mdoc (COSE + hardware key)
+card-scan.mobile-import-issuer	Import issuer bundle JSON…
+card-scan.mobile-issuer-ready	Issuer bundle configured
+card-scan.mobile-issuer-missing	Import an issuer bundle JSON to save (ephemeral viewing works without one).
+card-scan.mobile-wrong-card	A different IC card was detected. No PIN was sent.
+card-scan.mobile-saved-cose	Saved encrypted mdoc to this device.
+card-presentation.mobile-copied	Copied selectively disclosed VP (vp_token JSON) to clipboard.

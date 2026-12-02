@@ -31,6 +31,15 @@ unsafe extern "C" {
         resp_cap: u32,
     ) -> i32;
     fn ibis_ios_nfc_close(error_msg: *const c_char);
+    fn ibis_ios_hw_ec_public_key(alias: *const c_char, out_buf: *mut u8, out_cap: u32) -> i32;
+    fn ibis_ios_hw_ec_sign(
+        alias: *const c_char,
+        data: *const u8,
+        data_len: u32,
+        out_buf: *mut u8,
+        out_cap: u32,
+    ) -> i32;
+    fn ibis_ios_hw_storage_key(alias: *const c_char, out_key_32: *mut u8) -> bool;
 }
 
 #[derive(Debug)]
@@ -370,4 +379,43 @@ pub fn nfc_close(error_msg: Option<&str>) {
     let c_msg = error_msg.and_then(|s| CString::new(s).ok());
     let ptr = c_msg.as_ref().map_or(std::ptr::null(), |c| c.as_ptr());
     unsafe { ibis_ios_nfc_close(ptr) };
+}
+
+pub fn hw_ec_public_key(alias: &str) -> Result<Vec<u8>, String> {
+    let c_alias = CString::new(alias).map_err(|_| "Invalid hardware key alias".to_string())?;
+    let mut buf = vec![0u8; 65];
+    let n = unsafe { ibis_ios_hw_ec_public_key(c_alias.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n != 65 {
+        return Err("iOS Secure Enclave EC P-256 public key unavailable".into());
+    }
+    Ok(buf)
+}
+
+pub fn hw_ec_sign(alias: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let c_alias = CString::new(alias).map_err(|_| "Invalid hardware key alias".to_string())?;
+    let mut buf = vec![0u8; 128];
+    let n = unsafe {
+        ibis_ios_hw_ec_sign(
+            c_alias.as_ptr(),
+            payload.as_ptr(),
+            payload.len() as u32,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+        )
+    };
+    if n <= 0 {
+        return Err("iOS Secure Enclave ECDSA signing failed".into());
+    }
+    buf.truncate(n as usize);
+    Ok(buf)
+}
+
+pub fn hw_storage_key(alias: &str) -> Result<[u8; 32], String> {
+    let c_alias = CString::new(alias).map_err(|_| "Invalid storage key alias".to_string())?;
+    let mut key = [0u8; 32];
+    let ok = unsafe { ibis_ios_hw_storage_key(c_alias.as_ptr(), key.as_mut_ptr()) };
+    if !ok {
+        return Err("iOS Keychain storage key unavailable".into());
+    }
+    Ok(key)
 }

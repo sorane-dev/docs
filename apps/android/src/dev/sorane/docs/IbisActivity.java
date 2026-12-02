@@ -19,6 +19,7 @@ import android.net.Uri;
 import android.nfc.NfcAdapter;
 import android.nfc.Tag;
 import android.nfc.tech.IsoDep;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -51,11 +52,20 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.ECPublicKey;
+import java.security.spec.ECGenParameterSpec;
+import java.security.spec.ECPoint;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -266,6 +276,154 @@ public class IbisActivity extends NativeActivity {
         } catch (Exception e) {
             if (out != null) file.failWrite(out);
             return false;
+        }
+    }
+
+    private static byte[] toFixed32(BigInteger value) {
+        byte[] raw = value.toByteArray();
+        byte[] out = new byte[32];
+        int srcPos = 0;
+        int len = raw.length;
+        if (len == 33 && raw[0] == 0) {
+            srcPos = 1;
+            len = 32;
+        }
+        if (len > 32) {
+            throw new IllegalArgumentException("EC coordinate exceeds 32 bytes");
+        }
+        System.arraycopy(raw, srcPos, out, 32 - len, len);
+        return out;
+    }
+
+    private static String sha256HexPrefix(String text) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] hash = md.digest(text.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < 16; i++) {
+            sb.append(String.format(Locale.US, "%02x", hash[i] & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private void ensureHardwareEcKey(KeyStore keys, String alias) throws Exception {
+        if (keys.containsAlias(alias)) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+                        KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+                KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                        alias, KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .setIsStrongBoxBacked(true)
+                        .build();
+                kpg.initialize(spec);
+                kpg.generateKeyPair();
+                return;
+            } catch (Exception ignored) {
+                // Fall back to TEE-backed AndroidKeyStore when StrongBox is unavailable.
+            }
+        }
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+        KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                alias, KeyProperties.PURPOSE_SIGN)
+                .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                .setDigests(KeyProperties.DIGEST_SHA256)
+                .build();
+        kpg.initialize(spec);
+        kpg.generateKeyPair();
+    }
+
+    public byte[] hwEcPublicKey(String alias) {
+        if (alias == null || alias.isEmpty()) return null;
+        try {
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            ensureHardwareEcKey(keys, alias);
+            java.security.cert.Certificate cert = keys.getCertificate(alias);
+            if (cert == null) return null;
+            PublicKey pub = cert.getPublicKey();
+            if (!(pub instanceof ECPublicKey)) return null;
+            ECPoint w = ((ECPublicKey) pub).getW();
+            byte[] x = toFixed32(w.getAffineX());
+            byte[] y = toFixed32(w.getAffineY());
+            byte[] sec1 = new byte[65];
+            sec1[0] = 0x04;
+            System.arraycopy(x, 0, sec1, 1, 32);
+            System.arraycopy(y, 0, sec1, 33, 32);
+            return sec1;
+        } catch (Exception e) {
+            Log.w(TAG, "hwEcPublicKey failed", e);
+            return null;
+        }
+    }
+
+    public byte[] hwEcSign(String alias, byte[] payload) {
+        if (alias == null || alias.isEmpty() || payload == null) return null;
+        try {
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            PrivateKey priv = (PrivateKey) keys.getKey(alias, null);
+            if (priv == null) return null;
+            Signature sig = Signature.getInstance("SHA256withECDSA");
+            sig.initSign(priv);
+            sig.update(payload);
+            return sig.sign();
+        } catch (Exception e) {
+            Log.w(TAG, "hwEcSign failed", e);
+            return null;
+        }
+    }
+
+    public byte[] hwStorageKey(String alias) {
+        if (alias == null || alias.isEmpty()) return null;
+        FileOutputStream out = null;
+        AtomicFile file = null;
+        try {
+            String wrapAlias = alias + ".wrap";
+            file = new AtomicFile(new File(getNoBackupFilesDir(), "mdoc-key-" + sha256HexPrefix(alias) + ".bin"));
+            KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
+            keys.load(null);
+            SecretKey wrapKey = (SecretKey) keys.getKey(wrapAlias, null);
+            if (wrapKey != null && file.getBaseFile().exists()) {
+                byte[] encrypted = file.readFully();
+                if (encrypted.length > 28) {
+                    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                    cipher.init(Cipher.DECRYPT_MODE, wrapKey, new GCMParameterSpec(128, encrypted, 0, 12));
+                    byte[] raw = cipher.doFinal(encrypted, 12, encrypted.length - 12);
+                    if (raw.length == 32) {
+                        return raw;
+                    }
+                }
+            }
+            if (wrapKey == null) {
+                KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+                generator.init(new KeyGenParameterSpec.Builder(wrapAlias,
+                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .build());
+                wrapKey = generator.generateKey();
+            }
+            byte[] dek = new byte[32];
+            new SecureRandom().nextBytes(dek);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, wrapKey);
+            byte[] iv = cipher.getIV();
+            if (iv.length != 12) return null;
+            byte[] encrypted = cipher.doFinal(dek);
+            out = file.startWrite();
+            out.write(iv);
+            out.write(encrypted);
+            file.finishWrite(out);
+            return dek;
+        } catch (Exception e) {
+            if (out != null && file != null) file.failWrite(out);
+            Log.w(TAG, "hwStorageKey failed", e);
+            return null;
         }
     }
 

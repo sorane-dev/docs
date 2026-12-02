@@ -492,7 +492,11 @@ impl SlideEditor {
         let scan_card = Some(crate::chrome::action_button("start-card-scan")
             .label(crate::i18n::text("card-scan.title"))
             .on_click(cx.listener(|editor, _, window, cx| editor.open_card_scan(window, cx))));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let scan_card = Some(crate::chrome::action_button("start-card-scan")
+            .label(crate::i18n::text("card-scan.title"))
+            .on_click(cx.listener(|editor, _, window, cx| editor.open_mobile_card_scan(window, cx))));
+        #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
         let scan_card = None::<gpui_kit::component::button::Button>;
         let select_action = start_view_config().and_then(|c| c.select_action).map(|sa| {
             let action = sa.action.clone();
@@ -758,6 +762,23 @@ impl SlideEditor {
             |this, _, window, cx| this.open_file(&Open, window, cx),
             cx,
         ));
+
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            body = body.child(self.mobile_action_button(
+                "start-card-scan",
+                "badge",
+                crate::i18n::text("card-scan.title"),
+                Some(crate::i18n::text("card-scan.mobile-subtitle")),
+                foreground,
+                muted,
+                border,
+                hover,
+                background,
+                |this, _, window, cx| this.open_mobile_card_scan(window, cx),
+                cx,
+            ));
+        }
 
         if let Some(sa) = select_action {
             let action = sa.action.clone();

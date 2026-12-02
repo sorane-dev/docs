@@ -393,6 +393,80 @@ pub fn nfc_close() {
     });
 }
 
+pub fn hw_ec_public_key(alias: &str) -> Result<Vec<u8>, String> {
+    let out = with_env(|env, activity| {
+        let j_alias = env.new_string(alias)?;
+        let res = env
+            .call_method(
+                activity,
+                "hwEcPublicKey",
+                "(Ljava/lang/String;)[B",
+                &[JValue::Object(&j_alias)],
+            )?
+            .l()?;
+        if res.is_null() {
+            return Ok(None);
+        }
+        let j_arr: jni::objects::JByteArray = res.into();
+        Ok(Some(env.convert_byte_array(j_arr)?))
+    });
+    match out {
+        Some(Some(bytes)) if bytes.len() == 65 => Ok(bytes),
+        _ => Err("AndroidKeyStore EC P-256 public key unavailable".into()),
+    }
+}
+
+pub fn hw_ec_sign(alias: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+    let out = with_env(|env, activity| {
+        let j_alias = env.new_string(alias)?;
+        let j_payload = env.byte_array_from_slice(payload)?;
+        let res = env
+            .call_method(
+                activity,
+                "hwEcSign",
+                "(Ljava/lang/String;[B)[B",
+                &[JValue::Object(&j_alias), JValue::Object(&j_payload)],
+            )?
+            .l()?;
+        if res.is_null() {
+            return Ok(None);
+        }
+        let j_arr: jni::objects::JByteArray = res.into();
+        Ok(Some(env.convert_byte_array(j_arr)?))
+    });
+    match out {
+        Some(Some(bytes)) if !bytes.is_empty() => Ok(bytes),
+        _ => Err("AndroidKeyStore ECDSA signing failed".into()),
+    }
+}
+
+pub fn hw_storage_key(alias: &str) -> Result<[u8; 32], String> {
+    let out = with_env(|env, activity| {
+        let j_alias = env.new_string(alias)?;
+        let res = env
+            .call_method(
+                activity,
+                "hwStorageKey",
+                "(Ljava/lang/String;)[B",
+                &[JValue::Object(&j_alias)],
+            )?
+            .l()?;
+        if res.is_null() {
+            return Ok(None);
+        }
+        let j_arr: jni::objects::JByteArray = res.into();
+        Ok(Some(env.convert_byte_array(j_arr)?))
+    });
+    match out {
+        Some(Some(bytes)) if bytes.len() == 32 => {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            Ok(key)
+        }
+        _ => Err("AndroidKeyStore storage key unavailable".into()),
+    }
+}
+
 pub fn drain_ime_events() -> Vec<ImeBridgeEvent> {
     let Some(state) = BRIDGE.get() else {
         return Vec::new();
