@@ -771,10 +771,21 @@ const GEOPACKAGE: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::Custom(preview_geopackage)),
 };
 
+const HDF5: FormatDesc = FormatDesc {
+    id: "hdf5",
+    extensions: &["h5", "hdf5", "he5"],
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: Some(crate::hdf5::is_hdf5),
+    extract: Some(ExtractHow::ExtOrSniff(crate::hdf5::to_markdown)),
+    svg: None,
+    preview: Some(PreviewHow::MarkdownOnly(crate::hdf5::is_hdf5, crate::hdf5::to_markdown)),
+};
+
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD, &GIS, &VSD, &ONENOTE,
+    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
@@ -789,14 +800,14 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
     &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
-    &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &CAD, &SHP_ZIP, &GIS,
+    &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD, &GIS, &VSD, &ONENOTE,
+    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
     &ACCESS, &OASYS, &DICOM,
 ];
@@ -811,7 +822,7 @@ const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
     "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
     "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
     "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
-    "las", "laz", "gpkg", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
+    "las", "laz", "gpkg", "h5", "hdf5", "he5", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
     "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
     "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
     "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",

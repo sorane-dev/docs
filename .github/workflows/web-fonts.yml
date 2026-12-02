@@ -43,6 +43,7 @@ jobs:
       - run: 'cargo test --locked -p ibis-jtd --lib'
       - run: cargo test --locked -p ibis-formats --test html_export
       - run: cargo test --locked -p ibis-formats --lib markdown::tests
+      - run: cargo test --locked -p ibis-formats --lib hdf5
       - run: cargo test --locked -p ibis-formats --lib landxml
       - run: cargo test --locked -p ibis-formats --lib point_cloud
       - run: cargo test --locked -p ibis-formats --lib format_registry
