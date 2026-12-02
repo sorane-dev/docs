@@ -246,7 +246,8 @@ pub struct MunicipalityRecord {
 #[derive(Debug, Default)]
 pub struct InMemoryPhoneMunicipalityIndex {
     by_code: HashMap<String, MunicipalityRecord>,
-    area_to_prefecture: HashMap<String, String>,
+    // A stored None is an ambiguous prefix, distinct from an absent prefix.
+    area_to_prefecture: HashMap<String, Option<String>>,
     area_prefixes: Vec<String>,
 }
 
@@ -276,7 +277,12 @@ impl InMemoryPhoneMunicipalityIndex {
             if !area_code.is_empty() && !prefecture.is_empty() {
                 area_to_prefecture
                     .entry(area_code.clone())
-                    .or_insert_with(|| prefecture.clone());
+                    .and_modify(|state: &mut Option<String>| {
+                        if state.as_deref().is_some_and(|existing| existing != prefecture.as_str()) {
+                            *state = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(prefecture.clone()));
             }
             by_code.insert(
                 code,
@@ -310,7 +316,8 @@ impl InMemoryPhoneMunicipalityIndex {
         let digits = normalize_digits(phone);
         for prefix in &self.area_prefixes {
             if digits.starts_with(prefix) {
-                return self.area_to_prefecture.get(prefix).cloned();
+                // The longest matching prefix wins, even if it is ambiguous.
+                return self.area_to_prefecture.get(prefix).cloned().flatten();
             }
         }
         None
