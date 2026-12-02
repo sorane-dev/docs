@@ -58,6 +58,9 @@ const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
+const DEFAULT_GEMINI_MODEL = { key: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', fast: true };
+const LEGACY_GEMINI_CHAT_MODEL = /^gemini-(?:2\.0-|2\.5-(?:flash|pro)$)/;
+const NON_TEXT_GEMINI_MODEL = /-(?:tts|image|native-audio)(?:-|$)/;
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{1,80}$/;
 const SAFE_FILE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -605,11 +608,6 @@ export async function dispatchGoogleVault(
     if (activeSession.hasGeminiScope === false) {
       return json({ error: 'gemini_scope_required' }, 403);
     }
-    const fallbackModels = [
-      { key: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', fast: true },
-      { key: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-      { key: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', fast: true },
-    ];
     try {
       const modelsRes = await fetchImpl(`${GEMINI_API}/models`, {
         headers: { authorization: `Bearer ${activeSession.accessToken}` },
@@ -635,18 +633,30 @@ export async function dispatchGoogleVault(
               label: typeof m.displayName === 'string' && m.displayName ? m.displayName : key,
               fast: key.includes('flash'),
             };
-          });
+          })
+          // Google can still list retired models and models that generate non-text output.
+          .filter(({ key }) => !LEGACY_GEMINI_CHAT_MODEL.test(key) && !NON_TEXT_GEMINI_MODEL.test(key));
         if (listed.length > 0) {
-          const defaultModel = listed.some((m) => m.key === 'gemini-2.5-flash')
-            ? 'gemini-2.5-flash'
-            : listed[0].key;
-          return json({ models: listed, default_model: defaultModel, csrf: '' }, 200);
+          const defaultModel = listed.find((m) => m.key === DEFAULT_GEMINI_MODEL.key)
+            ?? listed.find((m) => m.fast)
+            ?? listed[0];
+          return json({
+            models: listed,
+            default_model: defaultModel.key,
+            completion_model: defaultModel.key,
+            csrf: '',
+          });
         }
       }
     } catch {
       // Fall back to curated Gemini models on transient catalog fetch errors.
     }
-    return json({ models: fallbackModels, default_model: 'gemini-2.5-flash', csrf: '' }, 200);
+    return json({
+      models: [DEFAULT_GEMINI_MODEL],
+      default_model: DEFAULT_GEMINI_MODEL.key,
+      completion_model: DEFAULT_GEMINI_MODEL.key,
+      csrf: '',
+    });
   }
 
   if ((url.pathname === '/api/google/gemini/stream' || mobileChat) && request.method === 'POST') {
@@ -660,7 +670,7 @@ export async function dispatchGoogleVault(
     if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
     if (!body) return json({ error: 'invalid_json' }, 400);
 
-    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'gemini-2.5-flash';
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_GEMINI_MODEL.key;
     if (!SAFE_MODEL_RE.test(model)) {
       return json({ error: 'invalid_model' }, 400);
     }
@@ -902,7 +912,7 @@ export async function dispatchGoogleVault(
     if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
     if (!body) return json({ error: 'invalid_json' }, 400);
 
-    const model = typeof body.model === 'string' ? body.model : 'gemini-2.5-flash';
+    const model = typeof body.model === 'string' ? body.model : DEFAULT_GEMINI_MODEL.key;
     if (!SAFE_MODEL_RE.test(model)) {
       return json({ error: 'invalid_model_name' }, 400);
     }
