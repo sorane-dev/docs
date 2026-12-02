@@ -148,7 +148,7 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
         ));
     }
     let (copy, policy_version, content_type, changes) = if level == SanitizationLevel::Editable {
-        if ibis_ooxml::encryption::is_encrypted(&bytes) {
+        if ibis_formats::is_encrypted(&bytes) {
             return Err(ToolError::new(
                 "needs_password",
                 "Unlock the Word document locally first",
