@@ -20,10 +20,6 @@ type Inspect = (bytes: Uint8Array, name: string, mime: string) => string;
 
 let inspector: Promise<Inspect> | undefined;
 
-export function setDeliveryDocumentInspector(inspect: Inspect): void {
-  inspector = Promise.resolve(inspect);
-}
-
 async function loadInspector(): Promise<Inspect> {
   const { loadWasm } = await import('../wasm-loader.js');
   const glueUrl = new URL('../pkg/ibis_office_app.js', import.meta.url);
@@ -37,6 +33,10 @@ async function loadInspector(): Promise<Inspect> {
 }
 
 export async function inspectDeliveryDocument(bytes: Uint8Array, name: string, mime: string): Promise<DeliveryDocumentCheck> {
+  const host = globalThis as typeof globalThis & { ibisOfficeInspectDeliveryDocument?: Inspect };
+  if (host.ibisOfficeInspectDeliveryDocument) {
+    return JSON.parse(host.ibisOfficeInspectDeliveryDocument(bytes, name, mime)) as DeliveryDocumentCheck;
+  }
   inspector ??= loadInspector().catch((error) => {
     inspector = undefined;
     throw error;

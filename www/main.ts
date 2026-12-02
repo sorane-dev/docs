@@ -35,7 +35,6 @@ import type { IbisOfficeEvent } from './ibisoffice-host.js';
 import { BRAND_NAME } from './brand.js';
 import { formatTimestampNoteName, suggestNoteFileNameFromContent } from './note-naming.js';
 import { loadWasm } from './wasm-loader.js';
-import { setDeliveryDocumentInspector } from './spot/delivery-document.js';
 import { registerServiceWorker } from './pwa-register.js';
 import {
   OPEN_EXTENSIONS,
@@ -99,6 +98,7 @@ interface EmbedOptions {
 
 declare global {
   interface Window {
+    ibisOfficeInspectDeliveryDocument?: typeof inspect_delivery_document;
     /** Called from Rust for ファイル → 開く. */
     ibisOfficePickFile: () => Promise<PickedFile | null>;
     /** Called from Rust to open a same-origin URL from the Web start view without reloading WASM. */
@@ -1262,7 +1262,7 @@ if (!('gpu' in navigator)) {
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
-    setDeliveryDocumentInspector(inspect_delivery_document);
+    window.ibisOfficeInspectDeliveryDocument = inspect_delivery_document;
     // Icons load from <base>/assets/icons/*.svg, next to this page (the site
     // may live under a path, as on GitHub Pages). The base must be absolute:
     // the icon loader fetches with reqwest, which rejects relative URLs.
