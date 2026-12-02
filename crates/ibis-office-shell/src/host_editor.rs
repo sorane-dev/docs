@@ -16,6 +16,7 @@ use gpui_kit::component::Root;
 use gpui_kit::*;
 
 use crate::editor::SlideEditor;
+use crate::format::with_format;
 use crate::host::{self, DocumentSource, HostEvent, HostFailure, HostReason, SaveAsRequest, SaveKind, SaveTrigger, SavedAs};
 use crate::i18n::{format, text};
 
@@ -436,6 +437,31 @@ impl SlideEditor {
         self.host.last_dirty = false;
         self.host.saving = false;
         host::emit(HostEvent::DocumentChanged(source));
+    }
+
+    pub fn live_read_markdown_source(&self) -> Result<(String, String), String> {
+        let source = with_format!(self, ai_editable_source(self, crate::ai_tools::EditableSourceKind::Markdown))?;
+        Ok((source.target, source.text))
+    }
+
+    pub fn live_replace_markdown_source(
+        &mut self,
+        expected: &str,
+        replacement: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<String, String> {
+        let source = with_format!(self, ai_editable_source(self, crate::ai_tools::EditableSourceKind::Markdown))?;
+        let updated = if expected.is_empty() {
+            if !source.text.trim().is_empty() {
+                return Err("文書が空ではないため、置換対象の expected を指定してください。".into());
+            }
+            replacement.to_owned()
+        } else {
+            crate::ai_tools::replace_unique_source(&source.text, expected, replacement)
+                .map_err(str::to_string)?
+        };
+        with_format!(self, apply_ai_source(self, crate::ai_tools::EditableSourceKind::Markdown, updated.clone(), cx))?;
+        Ok(updated)
     }
 }
 

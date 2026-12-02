@@ -297,7 +297,7 @@ pub struct DesignSystemTheme {
 pub fn default_system_dir() -> Option<PathBuf> {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = env("IBIS_DATA_DIR").or_else(|| {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
             env("HOME").map(|home| home.join("Library/Application Support"))
         }
@@ -305,7 +305,7 @@ pub fn default_system_dir() -> Option<PathBuf> {
         {
             env("APPDATA")
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
         {
             env("XDG_DATA_HOME").or_else(|| env("HOME").map(|home| home.join(".local/share")))
         }

@@ -8135,7 +8135,7 @@ impl SlideEditor {
             .outline()
             .small()
             .disabled(streaming)
-            .icon(gpui_kit::component::Icon::new(crate::icons::Material("attach_file")).size(px(16.)))
+            .icon(gpui_kit::component::Icon::new(crate::icons::Material("attachment")).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.pick_chat_attachments(window, cx);
             }));

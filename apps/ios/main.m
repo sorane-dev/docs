@@ -19,16 +19,90 @@ extern void ibis_ios_on_save_path_picked(int64_t request_id, const char *path);
 extern void ibis_ios_on_open_path(const char *path);
 extern void ibis_ios_on_open_url(const char *url);
 extern void ibis_ios_ime_commit(const char *text);
+extern void ibis_ios_ime_composing(const char *text);
+extern void ibis_ios_ime_finish_composing(void);
 extern void ibis_ios_ime_backspace(void);
 extern void ibis_ios_ime_enter(void);
+extern void ibis_ios_key_event(const char *key, const char *key_char, uint32_t modifiers, bool is_down);
+extern void ibis_ios_keyboard_changed(float height, int32_t kind, float duration);
 
-@interface IbisMetalView : UIView <UIKeyInput>
+@interface IbisTextPosition : UITextPosition
+@property (nonatomic, assign) NSUInteger index;
++ (instancetype)positionWithIndex:(NSUInteger)index;
+@end
+
+@interface IbisTextRange : UITextRange
+@property (nonatomic, assign) NSRange range;
++ (instancetype)rangeWithNSRange:(NSRange)range;
+@end
+
+@interface IbisMetalView : UIView <UIKeyInput, UITextInput>
 @property (nonatomic, assign) CGFloat lastPinchScale;
+@property (nonatomic, strong) NSMutableString *backingText;
+@property (nonatomic, assign) NSRange markedRangeInternal;
+@property (nonatomic, assign) NSRange selectedRangeInternal;
+@property (nonatomic, strong) UITextInputStringTokenizer *textTokenizer;
+@property (nonatomic, weak) id<UITextInputDelegate> inputDelegate;
+@property (nonatomic, copy) NSDictionary<NSAttributedStringKey, id> *markedTextStyle;
 @end
 
 static IbisMetalView *g_metalView = nil;
 static UIViewController *g_rootVC = nil;
 static NSMutableDictionary<NSString *, NSURL *> *g_exportUrlByTempPath = nil;
+
+@implementation IbisTextPosition
++ (instancetype)positionWithIndex:(NSUInteger)index {
+    IbisTextPosition *pos = [[IbisTextPosition alloc] init];
+    pos.index = index;
+    return pos;
+}
+@end
+
+@implementation IbisTextRange
++ (instancetype)rangeWithNSRange:(NSRange)range {
+    IbisTextRange *r = [[IbisTextRange alloc] init];
+    r.range = range;
+    return r;
+}
+- (UITextPosition *)start {
+    return [IbisTextPosition positionWithIndex:self.range.location == NSNotFound ? 0 : self.range.location];
+}
+- (UITextPosition *)end {
+    if (self.range.location == NSNotFound) {
+        return [IbisTextPosition positionWithIndex:0];
+    }
+    return [IbisTextPosition positionWithIndex:self.range.location + self.range.length];
+}
+- (BOOL)isEmpty {
+    return self.range.location == NSNotFound || self.range.length == 0;
+}
+@end
+
+static uint32_t IbisModifiersFromUIKeyFlags(UIKeyModifierFlags flags) {
+    uint32_t m = 0;
+    if (flags & UIKeyModifierShift) m |= 1u;
+    if (flags & UIKeyModifierControl) m |= 2u;
+    if (flags & UIKeyModifierAlternate) m |= 4u;
+    if (flags & UIKeyModifierCommand) m |= 8u;
+    return m;
+}
+
+static const char *IbisSpecialKeyName(UIKeyboardHIDUsage code) {
+    switch (code) {
+        case UIKeyboardHIDUsageKeyboardUpArrow: return "up";
+        case UIKeyboardHIDUsageKeyboardDownArrow: return "down";
+        case UIKeyboardHIDUsageKeyboardLeftArrow: return "left";
+        case UIKeyboardHIDUsageKeyboardRightArrow: return "right";
+        case UIKeyboardHIDUsageKeyboardEscape: return "escape";
+        case UIKeyboardHIDUsageKeyboardTab: return "tab";
+        case UIKeyboardHIDUsageKeyboardDeleteForward: return "delete";
+        case UIKeyboardHIDUsageKeyboardHome: return "home";
+        case UIKeyboardHIDUsageKeyboardEnd: return "end";
+        case UIKeyboardHIDUsageKeyboardPageUp: return "pageup";
+        case UIKeyboardHIDUsageKeyboardPageDown: return "pagedown";
+        default: return NULL;
+    }
+}
 
 @implementation IbisMetalView
 
@@ -43,6 +117,10 @@ static NSMutableDictionary<NSString *, NSURL *> *g_exportUrlByTempPath = nil;
         self.contentScaleFactor = [UIScreen mainScreen].scale;
         CAMetalLayer *metalLayer = (CAMetalLayer *)self.layer;
         metalLayer.contentsScale = self.contentScaleFactor;
+        self.backingText = [NSMutableString string];
+        self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+        self.selectedRangeInternal = NSMakeRange(0, 0);
+        self.textTokenizer = [[UITextInputStringTokenizer alloc] initWithTextInput:self];
 
         UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handlePinch:)];
         [self addGestureRecognizer:pinch];
@@ -58,16 +136,307 @@ static NSMutableDictionary<NSString *, NSURL *> *g_exportUrlByTempPath = nil;
     return YES;
 }
 
+- (NSUInteger)clampedIndex:(NSUInteger)idx {
+    return MIN(idx, self.backingText.length);
+}
+
+- (NSRange)clampedRange:(NSRange)range {
+    if (range.location == NSNotFound) {
+        return NSMakeRange(NSNotFound, 0);
+    }
+    NSUInteger start = MIN(range.location, self.backingText.length);
+    NSUInteger maxLen = self.backingText.length - start;
+    return NSMakeRange(start, MIN(range.length, maxLen));
+}
+
 - (void)insertText:(NSString *)text {
-    if ([text isEqualToString:@"\n"]) {
+    if (!text) return;
+    NSRange target = self.markedRangeInternal.location != NSNotFound
+        ? [self clampedRange:self.markedRangeInternal]
+        : [self clampedRange:self.selectedRangeInternal];
+    if (target.location != NSNotFound) {
+        [self.backingText replaceCharactersInRange:target withString:text];
+        self.selectedRangeInternal = NSMakeRange(target.location + text.length, 0);
+    }
+    self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+    if (self.backingText.length > 4096) {
+        NSUInteger trim = self.backingText.length - 2048;
+        [self.backingText deleteCharactersInRange:NSMakeRange(0, trim)];
+        self.selectedRangeInternal = NSMakeRange(
+            self.selectedRangeInternal.location > trim ? self.selectedRangeInternal.location - trim : 0,
+            0
+        );
+    }
+
+    if ([text isEqualToString:@"\n"] || [text isEqualToString:@"\r"]) {
         ibis_ios_ime_enter();
     } else if (text.length > 0) {
-        ibis_ios_ime_commit([text UTF8String]);
+        if ([text hasSuffix:@"\n"] || [text hasSuffix:@"\r"]) {
+            NSString *prefix = [text substringToIndex:text.length - 1];
+            if (prefix.length > 0) {
+                ibis_ios_ime_commit([prefix UTF8String]);
+            }
+            ibis_ios_ime_enter();
+        } else {
+            ibis_ios_ime_commit([text UTF8String]);
+        }
     }
 }
 
 - (void)deleteBackward {
+    if (self.markedRangeInternal.location != NSNotFound) {
+        NSRange marked = [self clampedRange:self.markedRangeInternal];
+        if (marked.length > 0) {
+            NSRange del = [self.backingText rangeOfComposedCharacterSequenceAtIndex:marked.location + marked.length - 1];
+            [self.backingText deleteCharactersInRange:del];
+            NSUInteger newLen = marked.length > del.length ? marked.length - del.length : 0;
+            if (newLen > 0) {
+                self.markedRangeInternal = NSMakeRange(marked.location, newLen);
+                self.selectedRangeInternal = NSMakeRange(marked.location + newLen, 0);
+                NSString *remaining = [self.backingText substringWithRange:self.markedRangeInternal];
+                ibis_ios_ime_composing([remaining UTF8String]);
+            } else {
+                self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+                self.selectedRangeInternal = NSMakeRange(marked.location, 0);
+                ibis_ios_ime_composing("");
+                ibis_ios_ime_finish_composing();
+            }
+            return;
+        }
+        self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+    }
+    NSRange sel = [self clampedRange:self.selectedRangeInternal];
+    if (sel.length > 0) {
+        [self.backingText deleteCharactersInRange:sel];
+        self.selectedRangeInternal = NSMakeRange(sel.location, 0);
+    } else if (sel.location > 0) {
+        NSRange del = [self.backingText rangeOfComposedCharacterSequenceAtIndex:sel.location - 1];
+        [self.backingText deleteCharactersInRange:del];
+        self.selectedRangeInternal = NSMakeRange(del.location, 0);
+    }
     ibis_ios_ime_backspace();
+}
+
+// MARK: - UITextInput
+
+- (id<UITextInputTokenizer>)tokenizer {
+    return self.textTokenizer;
+}
+
+- (UITextPosition *)beginningOfDocument {
+    return [IbisTextPosition positionWithIndex:0];
+}
+
+- (UITextPosition *)endOfDocument {
+    return [IbisTextPosition positionWithIndex:self.backingText.length];
+}
+
+- (UITextRange *)selectedTextRange {
+    return [IbisTextRange rangeWithNSRange:[self clampedRange:self.selectedRangeInternal]];
+}
+
+- (void)setSelectedTextRange:(UITextRange *)selectedTextRange {
+    if ([selectedTextRange isKindOfClass:[IbisTextRange class]]) {
+        self.selectedRangeInternal = [self clampedRange:((IbisTextRange *)selectedTextRange).range];
+    }
+}
+
+- (UITextRange *)markedTextRange {
+    if (self.markedRangeInternal.location == NSNotFound) {
+        return nil;
+    }
+    return [IbisTextRange rangeWithNSRange:[self clampedRange:self.markedRangeInternal]];
+}
+
+- (void)setMarkedText:(NSString *)markedText selectedRange:(NSRange)selectedRange {
+    NSString *text = markedText ?: @"";
+    NSRange target = self.markedRangeInternal.location != NSNotFound
+        ? [self clampedRange:self.markedRangeInternal]
+        : [self clampedRange:self.selectedRangeInternal];
+    if (target.location == NSNotFound) {
+        target = NSMakeRange(self.backingText.length, 0);
+    }
+    [self.backingText replaceCharactersInRange:target withString:text];
+    if (text.length > 0) {
+        self.markedRangeInternal = NSMakeRange(target.location, text.length);
+        NSUInteger selLoc = target.location + MIN(selectedRange.location, text.length);
+        NSUInteger selLen = MIN(selectedRange.length, target.location + text.length - selLoc);
+        self.selectedRangeInternal = NSMakeRange(selLoc, selLen);
+    } else {
+        self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+        self.selectedRangeInternal = NSMakeRange(target.location, 0);
+    }
+    ibis_ios_ime_composing([text UTF8String]);
+}
+
+- (void)unmarkText {
+    if (self.markedRangeInternal.location != NSNotFound) {
+        NSRange marked = [self clampedRange:self.markedRangeInternal];
+        self.selectedRangeInternal = NSMakeRange(marked.location + marked.length, 0);
+        self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+    }
+    ibis_ios_ime_finish_composing();
+}
+
+- (NSString *)textInRange:(UITextRange *)range {
+    if (![range isKindOfClass:[IbisTextRange class]]) return nil;
+    NSRange r = [self clampedRange:((IbisTextRange *)range).range];
+    if (r.location == NSNotFound) return nil;
+    return [self.backingText substringWithRange:r];
+}
+
+- (void)replaceRange:(UITextRange *)range withText:(NSString *)text {
+    if (![range isKindOfClass:[IbisTextRange class]]) return;
+    NSRange r = [self clampedRange:((IbisTextRange *)range).range];
+    if (r.location == NSNotFound) return;
+    NSString *replacement = text ?: @"";
+    [self.backingText replaceCharactersInRange:r withString:replacement];
+    self.selectedRangeInternal = NSMakeRange(r.location + replacement.length, 0);
+    self.markedRangeInternal = NSMakeRange(NSNotFound, 0);
+    if (replacement.length > 0) {
+        ibis_ios_ime_commit([replacement UTF8String]);
+    }
+}
+
+- (UITextRange *)textRangeFromPosition:(UITextPosition *)fromPosition toPosition:(UITextPosition *)toPosition {
+    NSUInteger fromIdx = [fromPosition isKindOfClass:[IbisTextPosition class]] ? [self clampedIndex:((IbisTextPosition *)fromPosition).index] : 0;
+    NSUInteger toIdx = [toPosition isKindOfClass:[IbisTextPosition class]] ? [self clampedIndex:((IbisTextPosition *)toPosition).index] : 0;
+    NSUInteger start = MIN(fromIdx, toIdx);
+    NSUInteger len = MAX(fromIdx, toIdx) - start;
+    return [IbisTextRange rangeWithNSRange:NSMakeRange(start, len)];
+}
+
+- (UITextPosition *)positionFromPosition:(UITextPosition *)position offset:(NSInteger)offset {
+    NSUInteger idx = [position isKindOfClass:[IbisTextPosition class]] ? ((IbisTextPosition *)position).index : 0;
+    NSInteger next = (NSInteger)idx + offset;
+    if (next < 0 || next > (NSInteger)self.backingText.length) {
+        return nil;
+    }
+    return [IbisTextPosition positionWithIndex:(NSUInteger)next];
+}
+
+- (UITextPosition *)positionFromPosition:(UITextPosition *)position inDirection:(UITextLayoutDirection)direction offset:(NSInteger)offset {
+    NSInteger delta = (direction == UITextLayoutDirectionLeft || direction == UITextLayoutDirectionUp) ? -offset : offset;
+    return [self positionFromPosition:position offset:delta];
+}
+
+- (NSComparisonResult)comparePosition:(UITextPosition *)position toPosition:(UITextPosition *)other {
+    NSUInteger a = [position isKindOfClass:[IbisTextPosition class]] ? ((IbisTextPosition *)position).index : 0;
+    NSUInteger b = [other isKindOfClass:[IbisTextPosition class]] ? ((IbisTextPosition *)other).index : 0;
+    if (a < b) return NSOrderedAscending;
+    if (a > b) return NSOrderedDescending;
+    return NSOrderedSame;
+}
+
+- (NSInteger)offsetFromPosition:(UITextPosition *)from toPosition:(UITextPosition *)toPosition {
+    NSUInteger a = [from isKindOfClass:[IbisTextPosition class]] ? ((IbisTextPosition *)from).index : 0;
+    NSUInteger b = [toPosition isKindOfClass:[IbisTextPosition class]] ? ((IbisTextPosition *)toPosition).index : 0;
+    return (NSInteger)b - (NSInteger)a;
+}
+
+- (UITextPosition *)positionWithinRange:(UITextRange *)range farthestInDirection:(UITextLayoutDirection)direction {
+    if (![range isKindOfClass:[IbisTextRange class]]) return [self beginningOfDocument];
+    NSRange r = [self clampedRange:((IbisTextRange *)range).range];
+    if (r.location == NSNotFound) return [self beginningOfDocument];
+    if (direction == UITextLayoutDirectionLeft || direction == UITextLayoutDirectionUp) {
+        return [IbisTextPosition positionWithIndex:r.location];
+    }
+    return [IbisTextPosition positionWithIndex:r.location + r.length];
+}
+
+- (UITextRange *)characterRangeByExtendingPosition:(UITextPosition *)position inDirection:(UITextLayoutDirection)direction {
+    NSUInteger idx = [position isKindOfClass:[IbisTextPosition class]] ? [self clampedIndex:((IbisTextPosition *)position).index] : 0;
+    if (direction == UITextLayoutDirectionLeft || direction == UITextLayoutDirectionUp) {
+        return [IbisTextRange rangeWithNSRange:NSMakeRange(0, idx)];
+    }
+    return [IbisTextRange rangeWithNSRange:NSMakeRange(idx, self.backingText.length - idx)];
+}
+
+- (NSWritingDirection)baseWritingDirectionForPosition:(UITextPosition *)position inDirection:(UITextStorageDirection)direction {
+    return NSWritingDirectionLeftToRight;
+}
+
+- (void)setBaseWritingDirection:(NSWritingDirection)writingDirection forRange:(UITextRange *)range {
+}
+
+- (CGRect)firstRectForRange:(UITextRange *)range {
+    return CGRectMake(20.0, self.bounds.size.height * 0.5, 1.0, 20.0);
+}
+
+- (CGRect)caretRectForPosition:(UITextPosition *)position {
+    return CGRectMake(20.0, self.bounds.size.height * 0.5, 2.0, 20.0);
+}
+
+- (NSArray<UITextSelectionRect *> *)selectionRectsForRange:(UITextRange *)range {
+    return @[];
+}
+
+- (UITextPosition *)closestPositionToPoint:(CGPoint)point {
+    return [self endOfDocument];
+}
+
+- (UITextPosition *)closestPositionToPoint:(CGPoint)point withinRange:(UITextRange *)range {
+    return [self closestPositionToPoint:point];
+}
+
+- (UITextRange *)characterRangeAtPoint:(CGPoint)point {
+    return [IbisTextRange rangeWithNSRange:NSMakeRange(self.backingText.length, 0)];
+}
+
+// MARK: - Hardware Keyboard
+
+- (BOOL)handleHardwarePress:(UIPress *)press isDown:(BOOL)isDown {
+    UIKey *key = press.key;
+    if (!key) return NO;
+    UIKeyModifierFlags flags = key.modifierFlags;
+    uint32_t mods = IbisModifiersFromUIKeyFlags(flags);
+    BOOL hasShortcutMod = (flags & (UIKeyModifierCommand | UIKeyModifierControl | UIKeyModifierAlternate)) != 0;
+    const char *special = IbisSpecialKeyName(key.keyCode);
+    if (special != NULL) {
+        ibis_ios_key_event(special, NULL, mods, isDown);
+        return YES;
+    }
+    if ((key.keyCode == UIKeyboardHIDUsageKeyboardReturnOrEnter || key.keyCode == UIKeyboardHIDUsageKeypadEnter)
+        && ((flags & UIKeyModifierShift) != 0 || hasShortcutMod)) {
+        ibis_ios_key_event("enter", NULL, mods, isDown);
+        return YES;
+    }
+    if (key.keyCode == UIKeyboardHIDUsageKeyboardDeleteOrBackspace && hasShortcutMod) {
+        ibis_ios_key_event("backspace", NULL, mods, isDown);
+        return YES;
+    }
+    if (hasShortcutMod) {
+        NSString *chars = key.charactersIgnoringModifiers.lowercaseString;
+        if (chars.length > 0) {
+            ibis_ios_key_event([chars UTF8String], NULL, mods, isDown);
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSMutableSet<UIPress *> *unhandled = [NSMutableSet set];
+    for (UIPress *press in presses) {
+        if (![self handleHardwarePress:press isDown:YES]) {
+            [unhandled addObject:press];
+        }
+    }
+    if (unhandled.count > 0) {
+        [super pressesBegan:unhandled withEvent:event];
+    }
+}
+
+- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {
+    NSMutableSet<UIPress *> *unhandled = [NSMutableSet set];
+    for (UIPress *press in presses) {
+        if (![self handleHardwarePress:press isDown:NO]) {
+            [unhandled addObject:press];
+        }
+    }
+    if (unhandled.count > 0) {
+        [super pressesEnded:unhandled withEvent:event];
+    }
 }
 
 - (void)layoutSubviews {
@@ -179,6 +548,41 @@ static NSString *CopyUrlToOpenedStorage(NSURL *url) {
 
     self.displayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onFrame:)];
     [self.displayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(keyboardWillChangeFrame:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [nc addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)keyboardWillChangeFrame:(NSNotification *)note {
+    if (!g_metalView) return;
+    NSDictionary *info = note.userInfo;
+    CGRect endFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    NSTimeInterval duration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    CGRect localFrame = [g_metalView convertRect:endFrame fromView:nil];
+    CGRect overlap = CGRectIntersection(g_metalView.bounds, localFrame);
+    CGFloat height = CGRectIsNull(overlap) ? 0.0 : overlap.size.height;
+    int32_t kind = 0;
+    if (height > 0.5) {
+        if (localFrame.size.width < g_metalView.bounds.size.width * 0.9 ||
+            CGRectGetMaxY(localFrame) < CGRectGetMaxY(g_metalView.bounds) - 1.0) {
+            kind = 1;
+        } else if (height <= 60.0) {
+            kind = 2;
+        } else if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
+            kind = 3;
+        }
+    }
+    ibis_ios_keyboard_changed((float)height, kind, (float)duration);
+}
+
+- (void)keyboardWillHide:(NSNotification *)note {
+    NSTimeInterval duration = [note.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    ibis_ios_keyboard_changed(0.0f, 0, (float)duration);
 }
 
 - (void)viewDidLayoutSubviews {
