@@ -8,13 +8,15 @@
   body { margin: 0; font: 16px system-ui, sans-serif; color: #edf1f5; background: #18212d; }
   main { max-width: 960px; margin: auto; padding: 16px; }
   h1 { margin: 0; font-size: 20px; }
+  #selection { white-space: pre-wrap; }
   canvas { display: block; width: 100%; height: min(65vh, 520px); touch-action: none; background: #2c3649; }
 </style>
 <main>
   <h1>ibisOffice wgpu viewport</h1>
-  <p>Click the viewport to focus. Drag to orbit, scroll to zoom, C to toggle the section, [ and ] to move it, R to reset.</p>
+  <p>Click an IFC part to inspect it. Drag to orbit, scroll to zoom, C to toggle the section, [ and ] to move it, R to reset.</p>
   <canvas id="viewport" aria-label="3D viewport"></canvas>
   <p id="status" role="status">Starting WebGPU…</p>
+  <pre id="selection" aria-live="polite"></pre>
 </main>
 <script type="module">
   import init, { start } from './pkg/viewport.js';

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use benchmark::Benchmark;
 use renderer::{FrameStatus, Viewport};
-use scene::{FIXTURE, Vertex, View, read_glb};
+use scene::{FIXTURE, Scene, View, read_glb};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -30,8 +30,9 @@ struct App {
     gpu: Option<Box<Gpu>>,
     view: View,
     cursor: Option<PhysicalPosition<f64>>,
+    pressed: Option<PhysicalPosition<f64>>,
     dragging: bool,
-    vertices: Option<Vec<Vertex>>,
+    scene: Arc<Scene>,
     triangles: usize,
     benchmark: Option<Benchmark>,
     #[cfg(target_arch = "wasm32")]
@@ -64,10 +65,10 @@ fn set_status(window: &Window, status: &str) {
 }
 
 impl App {
-    fn new(vertices: Vec<Vertex>, benchmark: bool) -> Self {
+    fn new(scene: Scene, benchmark: bool) -> Self {
         Self {
-            triangles: vertices.len() / 3,
-            vertices: Some(vertices),
+            triangles: scene.vertices.len() / 3,
+            scene: Arc::new(scene),
             benchmark: benchmark.then(Benchmark::default),
             ..Self::default()
         }
@@ -86,6 +87,54 @@ impl App {
                     gpu.backend, self.triangles
                 ),
             );
+        }
+    }
+
+    fn update_selection(&self, window: &Window) {
+        let part = self.view.selected.and_then(|id| self.scene.parts.get(&id));
+        let text = match part {
+            Some(part) => {
+                let mut text = format!(
+                    "{} #{}
+GlobalId: {}",
+                    part.kind, part.express_id, part.global_id
+                );
+                for (label, value) in [
+                    ("Name", &part.name),
+                    ("Tag", &part.tag),
+                    ("Description", &part.description),
+                    ("Object type", &part.object_type),
+                ] {
+                    if !value.is_empty() {
+                        text.push_str(&format!(
+                            "
+{label}: {value}"
+                        ));
+                    }
+                }
+                text
+            }
+            None if self.scene.parts.is_empty() => String::new(),
+            None => "No IFC part selected.".into(),
+        };
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = window;
+            web_sys::window()
+                .unwrap()
+                .document()
+                .unwrap()
+                .get_element_by_id("selection")
+                .unwrap()
+                .set_text_content(Some(&text));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(part) = part {
+            window.set_title(&format!(
+                "{TITLE} | {} #{} | {}",
+                part.kind, part.express_id, part.global_id
+            ));
+            eprintln!("{text}");
         }
     }
 }
@@ -114,12 +163,12 @@ impl ApplicationHandler<InitResult> for App {
             ));
         let surface_target = window.clone();
         self.window = Some(window);
-        let vertices = self.vertices.take().expect("viewport geometry");
+        let scene = self.scene.clone();
         let init = async move {
             let surface = instance
                 .create_surface(surface_target)
                 .map_err(|error| error.to_string())?;
-            let (viewport, backend) = Viewport::new(&instance, &surface, &vertices).await?;
+            let (viewport, backend) = Viewport::new(&instance, &surface, &scene.vertices).await?;
             Ok(Box::new(Gpu {
                 surface,
                 viewport,
@@ -145,6 +194,7 @@ impl ApplicationHandler<InitResult> for App {
                 eprintln!("{TITLE} | {:?} | {} triangles", gpu.backend, self.triangles);
                 self.gpu = Some(gpu);
                 self.update_status();
+                self.update_selection(window);
                 window.request_redraw();
             }
             Err(error) => {
@@ -203,19 +253,29 @@ impl ApplicationHandler<InitResult> for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if let Some(previous) = self.cursor.replace(position)
-                    && self.dragging
-                {
+                let previous = self.cursor.replace(position);
+                if let Some(start) = self.pressed {
                     let scale = window.scale_factor();
-                    self.view.orbit(
-                        (position.x - previous.x) / scale,
-                        (position.y - previous.y) / scale,
-                    );
-                    window.request_redraw();
+                    if self.dragging {
+                        let previous = previous.unwrap_or(start);
+                        self.view.orbit(
+                            (position.x - previous.x) / scale,
+                            (position.y - previous.y) / scale,
+                        );
+                        window.request_redraw();
+                    } else if (position.x - start.x).hypot(position.y - start.y) > 4.0 * scale {
+                        self.dragging = true;
+                        self.view.orbit(
+                            (position.x - start.x) / scale,
+                            (position.y - start.y) / scale,
+                        );
+                        window.request_redraw();
+                    }
                 }
             }
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
                 self.cursor = None;
+                self.pressed = None;
                 self.dragging = false;
             }
             WindowEvent::MouseInput {
@@ -223,7 +283,32 @@ impl ApplicationHandler<InitResult> for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                self.dragging = state.is_pressed();
+                if state.is_pressed() {
+                    self.pressed = self.cursor;
+                } else {
+                    if let Some(position) = self.cursor
+                        && self.pressed.take().is_some()
+                        && !self.dragging
+                        && self.benchmark.is_none()
+                    {
+                        let size = window.inner_size();
+                        if size.width > 0 && size.height > 0 {
+                            let x = 2.0 * (position.x / f64::from(size.width)) as f32 - 1.0;
+                            let y = 1.0 - 2.0 * (position.y / f64::from(size.height)) as f32;
+                            self.view.selected = self.scene.pick(
+                                &self.view,
+                                x,
+                                y,
+                                size.width as f32 / size.height as f32,
+                            );
+                            self.update_status();
+                            self.update_selection(window);
+                            window.request_redraw();
+                        }
+                    }
+                    self.pressed = None;
+                    self.dragging = false;
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
@@ -251,6 +336,7 @@ impl ApplicationHandler<InitResult> for App {
                     _ => return,
                 }
                 self.update_status();
+                self.update_selection(window);
                 window.request_redraw();
             }
             _ => {}
@@ -278,7 +364,7 @@ fn main() -> Result<(), String> {
             return Err("Usage: ibis-wgpu-viewport [--benchmark] [model.glb]".into());
         }
     }
-    let vertices = match model {
+    let scene = match model {
         Some(path) => {
             let file = std::fs::File::open(&path).map_err(|error| format!("{path:?}: {error}"))?;
             let mut bytes = Vec::new();
@@ -290,7 +376,7 @@ fn main() -> Result<(), String> {
         None => read_glb(FIXTURE)?,
     };
     event_loop()
-        .run_app(&mut App::new(vertices, benchmark))
+        .run_app(&mut App::new(scene, benchmark))
         .map_err(|error| error.to_string())
 }
 
@@ -301,13 +387,13 @@ fn main() {}
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn start(model: Option<Vec<u8>>, benchmark: bool) -> Result<(), wasm_bindgen::JsValue> {
     use winit::platform::web::EventLoopExtWebSys;
-    let vertices = read_glb(model.as_deref().unwrap_or(FIXTURE))
+    let scene = read_glb(model.as_deref().unwrap_or(FIXTURE))
         .map_err(|error| wasm_bindgen::JsValue::from_str(&error))?;
     let event_loop = event_loop();
     let proxy = Some(event_loop.create_proxy());
     event_loop.spawn_app(App {
         proxy,
-        ..App::new(vertices, benchmark)
+        ..App::new(scene, benchmark)
     });
     Ok(())
 }

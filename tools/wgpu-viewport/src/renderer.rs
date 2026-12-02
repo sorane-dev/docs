@@ -157,7 +157,7 @@ impl Renderer {
                 buffers: &[wgpu::VertexBufferLayout {
                     array_stride: size_of::<Vertex>() as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32],
                 }],
             },
             fragment: Some(wgpu::FragmentState {
@@ -342,7 +342,9 @@ mod tests {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
         eprintln!("{:?}", adapter.get_info());
         let (device, queue) = pollster::block_on(request_device(&adapter)).unwrap();
-        let vertices = crate::scene::read_glb(crate::scene::FIXTURE).unwrap();
+        let vertices = crate::scene::read_glb(crate::scene::FIXTURE)
+            .unwrap()
+            .vertices;
         let reversed: Vec<_> = vertices.rchunks_exact(3).flatten().copied().collect();
         let renderer = Renderer::new(device.clone(), queue.clone(), FORMAT, &vertices);
         let reversed_renderer = Renderer::new(device, queue, FORMAT, &reversed);

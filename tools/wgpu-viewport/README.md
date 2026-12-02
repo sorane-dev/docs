@@ -86,3 +86,26 @@ resolution across two or more runs.
 On an Ubuntu ARM64 VM using Mesa llvmpipe and X11 at 800 × 520, the Vulkan
 run presented both Edogawa and Schependomlaan. The p95 frame intervals were
 19.32 and 49.34 ms respectively. Windows passed the x86_64 MSVC target check.
+
+## IFC selection experiment
+
+Click an IFC part to highlight it and inspect its IFC type, Express ID,
+GlobalId, name and other available basic attributes. In the native probe the
+window title shows the identity and the terminal prints the attributes. The
+browser displays them below the canvas. A click uses the nearest surface
+remaining after the same section plane used for drawing.
+
+For the two IFC samples above, the conversion grouped the existing IFC worker's
+triangles by their source Express ID and exported each group as a GLB mesh
+node. Node extras carry the source identity. In Three.js, set
+`mesh.userData.ibisIfc` before GLTFExporter so the value ends up in
+`node.extras.ibisIfc`. It contains `expressId`, `globalId`, `type` and, when
+available, `name`, `tag`, `description` and `objectType`. The same Express ID
+can appear on several nodes when their attributes agree. Basic IFC attributes
+travel with the GLB. Property-set queries still use the original IFC reader.
+
+For a manual check with the converted models, click the center of the canvas
+and repeat after pressing C. Duplex changes from exterior wall #5498 to party
+wall #4465. Schependomlaan changes from roof covering #860975 to floor slab
+#603896. The browser check compared the selected IDs and basic attributes of
+71 distinct parts with IfcOpenShell reading the original IFC files.
