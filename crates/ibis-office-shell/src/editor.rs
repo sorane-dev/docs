@@ -1754,7 +1754,11 @@ impl SlideEditor {
         {
             let extensions = ibis_formats::Kind::OPENABLE_EXTENSIONS.iter().copied();
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            let extensions = extensions.chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied()).chain(["sorid"]);
+            let extensions = extensions
+                .chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied())
+                .chain(["sorid", "cose"]);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let extensions = extensions.chain(["cose"]);
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,

@@ -250,31 +250,51 @@ impl StructuredCodeView {
             );
         let mut actions = h_flex().gap_2().flex_wrap().items_center();
         #[cfg(target_os = "macos")]
-        if let (Some(digest), Some(path)) = (
-            card.evidence
-                .passkey_digest
-                .filter(|_| !card.evidence.expired),
-            card.path.clone(),
-        ) {
-            actions = actions.child(
-                Button::new("card-present")
-                    .xsmall()
-                    .primary()
-                    .label(text("card-presentation.action"))
-                    .disabled(card.exporting_vp)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp) {
-                            card.exporting_vp = true;
-                            crate::card_presentation_dialog::export(
-                                path.clone(),
-                                digest,
-                                window,
-                                cx,
-                            );
-                            cx.notify();
-                        }
-                    })),
-            );
+        if !card.evidence.expired
+            && let Some(path) = card.path.clone()
+        {
+            if let Some(digest) = card.evidence.passkey_digest {
+                actions = actions.child(
+                    Button::new("card-present")
+                        .xsmall()
+                        .primary()
+                        .label(text("card-presentation.action"))
+                        .disabled(card.exporting_vp)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp)
+                            {
+                                card.exporting_vp = true;
+                                crate::card_presentation_dialog::export(
+                                    path.clone(),
+                                    digest,
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+            } else if card.evidence.cose_mdoc {
+                actions = actions.child(
+                    Button::new("card-present")
+                        .xsmall()
+                        .primary()
+                        .label(text("card-presentation.action"))
+                        .disabled(card.exporting_vp)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp)
+                            {
+                                card.exporting_vp = true;
+                                crate::card_presentation_dialog::export_cose_mdoc(
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
         }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if card.evidence.cose_mdoc

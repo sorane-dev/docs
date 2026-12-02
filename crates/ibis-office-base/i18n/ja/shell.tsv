@@ -2208,3 +2208,4 @@ card-scan.mobile-issuer-missing	保存するには発行者バンドル JSON を
 card-scan.mobile-wrong-card	選択した種類と異なる IC カードが検出されました。暗証番号は送信していません。
 card-scan.mobile-saved-cose	暗号化 mdoc を端末に保存しました。
 card-presentation.mobile-copied	選択的開示 VP（vp_token JSON）をクリップボードにコピーしました。
+card-scan.use-cose-mdoc	標準 mdoc（COSE + Secure Enclave）として保存する（推奨）

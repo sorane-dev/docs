@@ -13,10 +13,14 @@ use zeroize::Zeroizing;
 use crate::card_evidence::{self, CardInput};
 use crate::card_wallet_location;
 use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
+use crate::cose_mdoc_store::{
+    DEFAULT_STORAGE_KEY_ALIAS, HardwareDeviceKey, load_hardware_storage_key,
+};
 use crate::editor::SlideEditor;
 use crate::i18n::text;
 use crate::jpki_card::pcsc_native::PcscCardTransport;
 use crate::jpki_card::{AID_CARD_AP, CardTransport, MyNumberPortrait, select_df_response};
+use ibis_doc_model::sd_jwt_mdoc::DeviceKeySigner as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Card {
@@ -167,6 +171,7 @@ pub(crate) struct CardScanDialog {
     issuer_name: Entity<InputState>,
     output_name: Entity<InputState>,
     wallet_folder: Option<PathBuf>,
+    use_cose_mdoc: bool,
     show_settings: bool,
     error: Option<String>,
 }
@@ -261,8 +266,9 @@ impl SlideEditor {
             photo_with_number: false,
             issuer_directory: None,
             issuer_name: cx.new(|cx| InputState::new(window, cx).default_value("scan.json")),
-            output_name: cx.new(|cx| InputState::new(window, cx).default_value("identity.sorid")),
+            output_name: cx.new(|cx| InputState::new(window, cx).default_value("identity.mdoc.cose")),
             wallet_folder: card_wallet_location::configured_folder(),
+            use_cose_mdoc: true,
             show_settings: false,
             error: None,
         });
@@ -565,6 +571,30 @@ impl SlideEditor {
     fn card_scan_settings(&self, state: &CardScanDialog, cx: &mut Context<Self>) -> Div {
         let body = crate::chrome::panel_form().pl_4();
         let body = body
+            .child(crate::chrome::checkbox_button(
+                "card-scan-use-cose-mdoc",
+                text("card-scan.use-cose-mdoc"),
+                state.use_cose_mdoc,
+                self.card_scan_running,
+                cx.listener(|editor, _, window, cx| {
+                    if let Some(state) = editor.card_scan.as_mut() {
+                        state.use_cose_mdoc = !state.use_cose_mdoc;
+                        let current = state.output_name.read(cx).value().to_string();
+                        let updated = if state.use_cose_mdoc && current == "identity.sorid" {
+                            Some("identity.mdoc.cose")
+                        } else if !state.use_cose_mdoc && current == "identity.mdoc.cose" {
+                            Some("identity.sorid")
+                        } else {
+                            None
+                        };
+                        if let Some(next_name) = updated {
+                            state.output_name =
+                                cx.new(|cx| InputState::new(window, cx).default_value(next_name));
+                        }
+                        cx.notify();
+                    }
+                }),
+            ))
             .child(div().text_sm().child(text("card-scan.issuer-name")))
             .child(
                 crate::chrome::transient_text_field(&state.issuer_name)
@@ -637,9 +667,17 @@ impl SlideEditor {
             cx.notify();
             return;
         };
+        let use_cose_mdoc = state.use_cose_mdoc;
         let config = issuer_directory.join(issuer_name);
         let mut output_name = PathBuf::from(output_name);
-        if !output_name
+        if use_cose_mdoc {
+            if !output_name
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("cose"))
+            {
+                output_name.add_extension("mdoc.cose");
+            }
+        } else if !output_name
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("sorid"))
         {
@@ -697,31 +735,58 @@ impl SlideEditor {
                 if !this.update(cx, active).unwrap_or(false) {
                     return Ok(None);
                 }
-                let (binding, key) = card_evidence::passkey::mac::for_new_evidence().await?;
-                if !this.update(cx, active).unwrap_or(false) {
-                    return Ok(None);
-                }
-                let (bytes, loaded) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        // Use the same PC/SC handle as detection. Never reconnect
-                        // and apply the submitted PIN to a replacement card.
-                        let mut reader = session
-                            .lock()
-                            .ok()
-                            .and_then(|mut session| session.take())
-                            .filter(PcscCardTransport::is_present)
-                            .ok_or_else(|| text("card-scan.card-removed").to_string())?;
-                        let (bytes, preview) = card_evidence::capture_with_passkey(
-                            &mut reader,
-                            input.card_input(),
-                            &issuer,
-                            &binding,
-                            &key,
-                        )?;
-                        Ok::<_, String>((bytes, crate::read_file::load_card_preview(preview)?))
-                    })
-                    .await?;
+                let (bytes, loaded) = if use_cose_mdoc {
+                    cx.background_executor()
+                        .spawn(async move {
+                            // Use the same PC/SC handle as detection. Never reconnect
+                            // and apply the submitted PIN to a replacement card.
+                            let mut reader = session
+                                .lock()
+                                .ok()
+                                .and_then(|mut session| session.take())
+                                .filter(PcscCardTransport::is_present)
+                                .ok_or_else(|| text("card-scan.card-removed").to_string())?;
+                            let hw_signer = HardwareDeviceKey::default_device_key();
+                            let holder_pub = hw_signer.public_key()?;
+                            let storage_key =
+                                load_hardware_storage_key(DEFAULT_STORAGE_KEY_ALIAS)?;
+                            let (bytes, preview) = card_evidence::capture_cose_mdoc(
+                                &mut reader,
+                                input.card_input(),
+                                &issuer,
+                                &holder_pub,
+                                &storage_key,
+                                DEFAULT_STORAGE_KEY_ALIAS.as_bytes(),
+                            )?;
+                            Ok::<_, String>((bytes, crate::read_file::load_card_preview(preview)?))
+                        })
+                        .await?
+                } else {
+                    let (binding, key) = card_evidence::passkey::mac::for_new_evidence().await?;
+                    if !this.update(cx, active).unwrap_or(false) {
+                        return Ok(None);
+                    }
+                    cx.background_executor()
+                        .spawn(async move {
+                            // Use the same PC/SC handle as detection. Never reconnect
+                            // and apply the submitted PIN to a replacement card.
+                            let mut reader = session
+                                .lock()
+                                .ok()
+                                .and_then(|mut session| session.take())
+                                .filter(PcscCardTransport::is_present)
+                                .ok_or_else(|| text("card-scan.card-removed").to_string())?;
+                            let (bytes, preview) = card_evidence::capture_with_passkey(
+                                &mut reader,
+                                input.card_input(),
+                                &issuer,
+                                &binding,
+                                &key,
+                            )?;
+                            Ok::<_, String>((bytes, crate::read_file::load_card_preview(preview)?))
+                        })
+                        .await?
+                };
                 if !this.update(cx, active).unwrap_or(false) {
                     return Ok(None);
                 }

@@ -202,6 +202,126 @@ pub(crate) fn export(
     .detach();
 }
 
+pub(crate) fn export_cose_mdoc(
+    evidence_path: PathBuf,
+    window: &mut Window,
+    cx: &mut Context<StructuredCodeView>,
+) {
+    use crate::cose_mdoc_store::{
+        DEFAULT_STORAGE_KEY_ALIAS, HardwareDeviceKey, load_hardware_storage_key,
+    };
+
+    let selected_request = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        extensions: vec!["json".into()],
+        multiple: false,
+        prompt: Some(text("card-presentation.request").into()),
+    });
+    cx.spawn_in(window, async move |view, cx| {
+        let outcome = async {
+            let Some(request_path) = selected_request
+                .await
+                .map_err(|_| "Could not select the presentation request")?
+                .map_err(|error| error.to_string())?
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return Ok::<_, String>(None);
+            };
+            let mut filename = PathBuf::from(request_path.file_stem().unwrap_or_default());
+            if filename.as_os_str().is_empty() {
+                filename = "identity".into();
+            }
+            filename.add_extension("vp.json");
+            let (request, message, bytes) = cx
+                .background_executor()
+                .spawn(async move {
+                    let request = Request::load(&request_path)?;
+                    request.validate_sensitive_recipient()?;
+                    let message = review(&request)?;
+                    let bytes = crate::read_file::read_card_evidence_bytes(&evidence_path)?;
+                    Ok::<_, String>((request, message, bytes))
+                })
+                .await?;
+            let buttons = [
+                PromptButton::ok(text("card-presentation.save")),
+                PromptButton::cancel(text("_shell.cancel")),
+            ];
+            let Ok(confirmation) = view.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    &text("card-presentation.confirm"),
+                    Some(&message),
+                    &buttons,
+                    cx,
+                )
+            }) else {
+                return Ok(None);
+            };
+            if confirmation.await.ok() != Some(0) {
+                return Ok(None);
+            }
+            let selected_folder = view
+                .update_in(cx, |_, _, cx| {
+                    cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        extensions: Vec::new(),
+                        multiple: false,
+                        prompt: Some(text("card-presentation.folder").into()),
+                    })
+                })
+                .map_err(|error| error.to_string())?;
+            let Some(folder) = selected_folder
+                .await
+                .map_err(|_| "Could not select the VP destination folder")?
+                .map_err(|error| error.to_string())?
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return Ok(None);
+            };
+            let output = folder.join(filename);
+            if view.update(cx, |_, _| ()).is_err() {
+                return Ok(None);
+            }
+            cx.background_executor()
+                .spawn(async move {
+                    request.validate_sensitive_recipient()?;
+                    let storage_key = load_hardware_storage_key(DEFAULT_STORAGE_KEY_ALIAS)?;
+                    let hw_signer = HardwareDeviceKey::default_device_key();
+                    let vp = Zeroizing::new(card_evidence::present_cose_mdoc(
+                        &bytes,
+                        &storage_key,
+                        &request.presentation(),
+                        &hw_signer,
+                    )?);
+                    write_new(&output, vp.as_bytes())?;
+                    Ok(Some(output))
+                })
+                .await
+        }
+        .await;
+        let _ = view.update_in(cx, |view, window, cx| {
+            view.finish_card_presentation(cx);
+            let (level, title, message) = match outcome {
+                Ok(Some(path)) => (
+                    PromptLevel::Info,
+                    text("card-presentation.saved"),
+                    path.to_string_lossy().into_owned(),
+                ),
+                Ok(None) => return,
+                Err(error) => (
+                    PromptLevel::Warning,
+                    text("card-presentation.failed"),
+                    error,
+                ),
+            };
+            let _ = window.prompt(level, &title, Some(&message), &[PromptButton::ok("OK")], cx);
+        });
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod tests {
     use super::review;

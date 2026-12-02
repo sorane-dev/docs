@@ -18,7 +18,7 @@ use ibis_doc_model::sd_jwt_mdoc::{
     cose_encrypt0_protected_a256gcm, decode_cose_encrypt0, encode_cose_encrypt0, is_cose_encrypt0,
     parse_issuer_signed_mdoc, present_holder_bound_mdoc_with_signer,
 };
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
 use ibis_doc_model::sd_jwt_mdoc::{P256PublicKey, der_ecdsa_p256_to_raw};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use zeroize::Zeroizing;
@@ -36,14 +36,14 @@ pub const DEFAULT_DEVICE_KEY_ALIAS: &str = "dev.sorane.docs.card-evidence.device
 pub const DEFAULT_STORAGE_KEY_ALIAS: &str = "dev.sorane.docs.card-evidence.storage-key.v1";
 
 /// Hardware-backed EC P-256 [`DeviceKeySigner`] backed by AndroidKeyStore (StrongBox/TEE) on
-/// Android and Secure Enclave / Keychain on iOS. Private key bytes never enter Rust memory.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+/// Android and Secure Enclave / Keychain on iOS and macOS. Private key bytes never enter Rust memory.
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
 #[derive(Clone, Debug)]
 pub struct HardwareDeviceKey {
     alias: String,
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
 impl HardwareDeviceKey {
     pub fn default_device_key() -> Self {
         Self {
@@ -88,18 +88,96 @@ impl DeviceKeySigner for HardwareDeviceKey {
     }
 }
 
+#[cfg(target_os = "macos")]
+mod mac_hw {
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn docs_mac_hw_ec_public_key(alias: *const c_char, out_buf: *mut u8, out_cap: u32) -> i32;
+        fn docs_mac_hw_ec_sign(
+            alias: *const c_char,
+            data: *const u8,
+            data_len: u32,
+            out_buf: *mut u8,
+            out_cap: u32,
+        ) -> i32;
+        fn docs_mac_hw_storage_key(alias: *const c_char, out_key_32: *mut u8) -> bool;
+    }
+
+    pub(super) fn ec_public_key(alias: &str) -> Result<Vec<u8>, String> {
+        let c_alias = CString::new(alias).map_err(|_| "Invalid hardware key alias".to_string())?;
+        let mut buf = vec![0u8; 65];
+        let n = unsafe {
+            docs_mac_hw_ec_public_key(c_alias.as_ptr(), buf.as_mut_ptr(), buf.len() as u32)
+        };
+        if n != 65 {
+            return Err("macOS Secure Enclave / Keychain EC P-256 public key unavailable".into());
+        }
+        Ok(buf)
+    }
+
+    pub(super) fn ec_sign(alias: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
+        let c_alias = CString::new(alias).map_err(|_| "Invalid hardware key alias".to_string())?;
+        let mut buf = vec![0u8; 128];
+        let n = unsafe {
+            docs_mac_hw_ec_sign(
+                c_alias.as_ptr(),
+                payload.as_ptr(),
+                payload.len() as u32,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+            )
+        };
+        if n <= 0 {
+            return Err("macOS Secure Enclave / Keychain ECDSA signing failed".into());
+        }
+        buf.truncate(n as usize);
+        Ok(buf)
+    }
+
+    pub(super) fn storage_key(alias: &str) -> Result<[u8; 32], String> {
+        let c_alias = CString::new(alias).map_err(|_| "Invalid storage key alias".to_string())?;
+        let mut key = [0u8; 32];
+        let ok = unsafe { docs_mac_hw_storage_key(c_alias.as_ptr(), key.as_mut_ptr()) };
+        if !ok {
+            return Err("macOS Keychain storage key unavailable".into());
+        }
+        Ok(key)
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl DeviceKeySigner for HardwareDeviceKey {
+    fn public_key(&self) -> Result<P256PublicKey, String> {
+        let sec1 = mac_hw::ec_public_key(&self.alias)?;
+        P256PublicKey::from_uncompressed_sec1(&sec1)
+    }
+
+    fn sign_es256(&self, payload: &[u8]) -> Result<[u8; 64], String> {
+        let der = mac_hw::ec_sign(&self.alias, payload)?;
+        der_ecdsa_p256_to_raw(&der)
+    }
+}
+
 /// Loads or creates the 32-byte `COSE_Encrypt0` at-rest storage key protected by OS hardware
-/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS).
+/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS/macOS).
 #[cfg(target_os = "android")]
 pub fn load_hardware_storage_key(alias: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     gpui_android::hw_storage_key(alias).map(Zeroizing::new)
 }
 
 /// Loads or creates the 32-byte `COSE_Encrypt0` at-rest storage key protected by OS hardware
-/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS).
+/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS/macOS).
 #[cfg(target_os = "ios")]
 pub fn load_hardware_storage_key(alias: &str) -> Result<Zeroizing<[u8; 32]>, String> {
     gpui_ios::hw_storage_key(alias).map(Zeroizing::new)
+}
+
+/// Loads or creates the 32-byte `COSE_Encrypt0` at-rest storage key protected by OS hardware
+/// keystore (AndroidKeyStore AES-GCM wrapper on Android, device-only Keychain on iOS/macOS).
+#[cfg(target_os = "macos")]
+pub fn load_hardware_storage_key(alias: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    mac_hw::storage_key(alias).map(Zeroizing::new)
 }
 
 fn make_aead_key(key: &[u8; 32]) -> Result<LessSafeKey, String> {

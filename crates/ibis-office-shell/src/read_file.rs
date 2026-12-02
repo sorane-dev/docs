@@ -680,7 +680,7 @@ fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encod
         }
         return load_card_preview(preview(&bytes, password.ok_or(NEEDS_PASSWORD)?)?);
     }
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cose")) {
         let bytes = read_card_evidence_bytes(path)?;
         if ibis_doc_model::sd_jwt_mdoc::is_cose_encrypt0(&bytes) {
