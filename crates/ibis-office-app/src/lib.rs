@@ -2049,6 +2049,42 @@ mod web {
         }
     }
 
+    #[wasm_bindgen]
+    pub fn live_read_active_source() -> Result<String, JsValue> {
+        let res = with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, _, _| {
+                editor.live_read_markdown_source()
+            })
+        });
+        match res.flatten() {
+            Some(Ok((target, content))) => Ok(serde_json::json!({
+                "ok": true,
+                "target": target,
+                "content": content,
+            }).to_string()),
+            Some(Err(err)) => Ok(serde_json::json!({ "error": err }).to_string()),
+            None => Err(JsValue::from_str("the editor is not running")),
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn live_replace_active_source(expected: String, replacement: String) -> Result<String, JsValue> {
+        let res = with_app(|cx| {
+            crate::shell::host_editor::with_editor(cx, |editor, _, cx| {
+                editor.live_replace_markdown_source(&expected, &replacement, cx)
+            })
+        });
+        match res.flatten() {
+            Some(Ok(updated)) => Ok(serde_json::json!({
+                "ok": true,
+                "length": updated.len(),
+                "content": updated,
+            }).to_string()),
+            Some(Err(err)) => Ok(serde_json::json!({ "error": err }).to_string()),
+            None => Err(JsValue::from_str("the editor is not running")),
+        }
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
