@@ -55,7 +55,7 @@ test('CAD and GIS files are selectable in both Web file pickers', async () => {
   assert.equal(picked.name, path);
 
   const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
-  for (const extension of ['dxf', 'sfc', 'p21', 'jww', 'ifc', 'gml', 'citygml', 'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip']) {
+  for (const extension of ['dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml', 'geojson', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip']) {
     assert.ok(acceptAttribute().split(',').includes(`.${extension}`), extension);
     assert.ok(offered.includes(`.${extension}`), extension);
   }
