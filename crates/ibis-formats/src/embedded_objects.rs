@@ -12,7 +12,9 @@ use serde::Serialize;
 use std::{collections::BTreeSet, sync::Arc};
 
 mod editable;
+mod values;
 pub use editable::editable_word_copy;
+pub use values::workbook_values_copy;
 
 pub const MAX_DOCUMENT_BYTES: usize = 25 * 1024 * 1024;
 const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
