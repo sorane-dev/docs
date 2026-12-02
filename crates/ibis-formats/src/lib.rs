@@ -55,6 +55,9 @@ pub mod dicom;
 #[cfg(target_family = "wasm")]
 #[path = "dicom_wasm.rs"]
 pub mod dicom;
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "dicom_wasm.rs"]
+mod dicom_wasm_test;
 pub mod markdown_source_map;
 pub mod production_image;
 pub mod sanitize;
