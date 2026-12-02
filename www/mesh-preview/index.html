@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>3Dプレビュー | soraneDocs</title>
+  <link rel="stylesheet" href="./preview.css">
+  <script type="importmap">{"imports":{"three":"./vendor/build/three.module.js"}}</script>
+  <script type="module" src="./preview.js"></script>
+</head>
+<body>
+  <header>
+    <div class="title"><a href="../">soraneDocs</a><h1>3Dプレビュー</h1></div>
+    <div class="actions">
+      <label class="choose">ファイルを開く<input id="file" type="file" accept=".b3dm,.glb,.obj,.stl"></label>
+      <button id="sample" type="button">千代田区のサンプル</button>
+      <button id="reset" type="button" disabled>視点を戻す</button>
+    </div>
+  </header>
+  <main>
+    <div id="viewport" aria-label="3Dモデル"></div>
+    <footer><span id="status" role="status">B3DM・GLB・OBJ・STLを開けます。</span><span>ドラッグで回転・スクロールで拡大縮小</span>
+      <a href="https://www.mlit.go.jp/plateau/">サンプル出典　国土交通省 Project PLATEAU</a></footer>
+  </main>
+</body>
+</html>
