@@ -122,3 +122,57 @@ void docs_card_passkey(
     }
     callback(context, NULL, 0, NULL, 0, "Passkey PRF requires macOS 15 or later.");
 }
+
+typedef void (*DocsFolderResult)(void *, const char *, void *, const char *);
+
+// Choose a directory so the user's selection grants the temporary file and
+// its final name access in the sandbox. The initial location is only a hint.
+void docs_card_choose_folder(
+    const char *initial, const char *prompt, void *context, DocsFolderResult callback
+) {
+    if (!NSThread.isMainThread) {
+        callback(context, NULL, NULL, "The folder picker requires the main thread.");
+        return;
+    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    if (!panel) {
+        callback(context, NULL, NULL, "Could not open the folder picker.");
+        return;
+    }
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.canCreateDirectories = YES;
+    panel.resolvesAliases = NO;
+    panel.prompt = @(prompt);
+    if (initial) {
+        panel.directoryURL = [NSURL fileURLWithFileSystemRepresentation:initial
+                                                           isDirectory:YES
+                                                         relativeToURL:nil];
+    }
+    void (^complete)(NSModalResponse) = ^(NSModalResponse response) {
+        if (response != NSModalResponseOK) {
+            callback(context, NULL, NULL, NULL);
+            return;
+        }
+        NSURL *url = panel.URL;
+        const char *path = url.isFileURL ? url.fileSystemRepresentation : NULL;
+        if (path) {
+            callback(context, path, (__bridge_retained void *)url, NULL);
+        } else {
+            [url stopAccessingSecurityScopedResource];
+            callback(context, NULL, NULL, "The folder picker returned no local folder.");
+        }
+    };
+    NSWindow *window = NSApp.keyWindow ?: NSApp.mainWindow;
+    if (window) {
+        [panel beginSheetModalForWindow:window completionHandler:complete];
+    } else {
+        [panel beginWithCompletionHandler:complete];
+    }
+}
+
+void docs_card_release_folder(void *grant) {
+    NSURL *url = CFBridgingRelease(grant);
+    [url stopAccessingSecurityScopedResource];
+}
