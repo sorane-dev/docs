@@ -351,18 +351,29 @@ export function createMemoryDeliveryRelayStore(): DeliveryRelayStore {
 const MAX_CHALLENGE_DID_CHARS = 4096;
 const MAX_CHALLENGE_NONCE_CHARS = 256;
 const MAX_CHALLENGE_SIG_CHARS = 32768;
+const MAX_AUTH_SESSIONS_PER_STORE = 10_000;
 
-async function verifyKeyChallenge(
-  request: Request,
+const storeAuthSessions = new WeakMap<
+  DeliveryRelayStore,
+  Map<string, { did: string; bucket: string; expiresAt: number }>
+>();
+
+function getAuthSessionMap(store: DeliveryRelayStore): Map<string, { did: string; bucket: string; expiresAt: number }> {
+  let map = storeAuthSessions.get(store);
+  if (!map) {
+    map = new Map();
+    storeAuthSessions.set(store, map);
+  }
+  return map;
+}
+
+async function verifyChallengeCredentials(
+  did: string,
+  nonce: string,
+  sigB64: string,
   store: DeliveryRelayStore,
   nowMs: number,
 ): Promise<{ ok: true; did: string; bucket: string } | { ok: false; response: Response }> {
-  const did = request.headers.get('x-delivery-did') ?? '';
-  const nonce = request.headers.get('x-delivery-nonce') ?? '';
-  const sigB64 = request.headers.get('x-delivery-sig') ?? '';
-  if (!did || !nonce || !sigB64) {
-    return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
-  }
   if (did.length > MAX_CHALLENGE_DID_CHARS) {
     return { ok: false, response: jsonResponse({ error: 'invalid_did' }, 400) };
   }
@@ -398,6 +409,32 @@ async function verifyKeyChallenge(
   }
 
   return { ok: true, did, bucket };
+}
+
+async function verifyKeyChallenge(
+  request: Request,
+  store: DeliveryRelayStore,
+  nowMs: number,
+): Promise<{ ok: true; did: string; bucket: string } | { ok: false; response: Response }> {
+  const authHeader = request.headers.get('authorization') ?? '';
+  if (authHeader.startsWith('Bearer sdd_sess_')) {
+    const token = authHeader.slice(7).trim();
+    const sessions = getAuthSessionMap(store);
+    const sess = sessions.get(token);
+    if (!sess || sess.expiresAt <= nowMs) {
+      if (sess) sessions.delete(token);
+      return { ok: false, response: jsonResponse({ error: 'invalid_or_expired_session' }, 401) };
+    }
+    return { ok: true, did: sess.did, bucket: sess.bucket };
+  }
+
+  const did = request.headers.get('x-delivery-did') ?? '';
+  const nonce = request.headers.get('x-delivery-nonce') ?? '';
+  const sigB64 = request.headers.get('x-delivery-sig') ?? '';
+  if (!did || !nonce || !sigB64) {
+    return { ok: false, response: jsonResponse({ error: 'missing_challenge_headers' }, 401) };
+  }
+  return verifyChallengeCredentials(did, nonce, sigB64, store, nowMs);
 }
 
 const defaultStore = createMemoryDeliveryRelayStore();
@@ -619,6 +656,45 @@ export async function dispatchDeliveryRelay(
     const nonce = randomNonceHex();
     await store.putChallenge(nonce, bucket, nowMs + CHALLENGE_TTL_MS);
     return jsonResponse({ nonce, recipient_bucket: bucket, expires_in_ms: CHALLENGE_TTL_MS }, 200);
+  }
+
+  if (url.pathname === '/api/delivery/v1/auth/session' && request.method === 'POST') {
+    const body = await readJsonObject(request, 64 * 1024).catch((err) => {
+      if (err instanceof BodyTooLargeError) return 'too_large' as const;
+      throw err;
+    });
+    if (body === 'too_large') return jsonResponse({ error: 'payload_too_large' }, 413);
+    if (!body) return jsonResponse({ error: 'invalid_json' }, 400);
+    const did = typeof body.did === 'string' ? body.did : '';
+    const nonce = typeof body.nonce === 'string' ? body.nonce : '';
+    const sig = typeof body.sig === 'string' ? body.sig : '';
+    if (!did || !nonce || !sig) {
+      return jsonResponse({ error: 'invalid_session_request' }, 400);
+    }
+    const auth = await verifyChallengeCredentials(did, nonce, sig, store, nowMs);
+    if (!auth.ok) return auth.response;
+
+    const sessions = getAuthSessionMap(store);
+    for (const [k, v] of sessions.entries()) {
+      if (v.expiresAt <= nowMs) sessions.delete(k);
+    }
+    if (sessions.size >= MAX_AUTH_SESSIONS_PER_STORE) {
+      const oldestKey = sessions.keys().next().value;
+      if (oldestKey) sessions.delete(oldestKey);
+    }
+    const token = `sdd_sess_${randomNonceHex()}${randomNonceHex()}`;
+    sessions.set(token, {
+      did: auth.did,
+      bucket: auth.bucket,
+      expiresAt: nowMs + CHALLENGE_TTL_MS,
+    });
+    return jsonResponse({
+      ok: true,
+      token,
+      did: auth.did,
+      recipient_bucket: auth.bucket,
+      expires_in_ms: CHALLENGE_TTL_MS,
+    }, 200);
   }
 
   const manifestMatch = url.pathname.match(/^\/api\/delivery\/v1\/manifests\/([a-f0-9]{64})$/);

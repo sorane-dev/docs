@@ -27,7 +27,7 @@ import {
   createAliasVaultStore,
   resolveAliasWithVaultCache,
 } from '../../www/spot/alias-vault.js';
-import { buildChallengeHeaders } from '../../www/spot/delivery-client.js';
+import { buildChallengeHeaders, exchangeAuthSession } from '../../www/spot/delivery-client.js';
 import {
   createMemoryBlobStore,
   createMemoryDeliveryRelayStore,
@@ -409,3 +409,37 @@ test('AliasVaultStore TOFU blocks DID swap and manifest seq rollback on forceRef
   });
   assert.equal(rotated?.did, didJwkFromPublicJwk(kp2.publicJwk));
 });
+
+test('POST /api/delivery/v1/auth/session exchanges body-signed challenge for Bearer session token', async () => {
+  const openapi = JSON.parse(readFileSync(openapiPath, 'utf8'));
+  const nowMs = Date.now();
+  const store = createMemoryDeliveryRelayStore();
+  const callRelay = async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    const res = await dispatchDeliveryRelay(req, store, {
+      blobStore: createMemoryBlobStore(),
+      threadStore: createMemoryDeliveryThreadStore(),
+      nowMs: () => nowMs,
+    });
+    assert.ok(res);
+    return res;
+  };
+
+  const kp = await generateSigningKeyPair();
+  const session = await exchangeAuthSession(
+    kp.privateJwk,
+    kp.publicJwk,
+    'https://relay.example.jp/api/delivery/v1',
+    callRelay,
+  );
+  assert.ok(session.token.startsWith('sdd_sess_'));
+  assertDeclaredStatus(openapi, '/auth/session', 'post', 200);
+
+  const inboxRes = await callRelay('https://relay.example.jp/api/delivery/v1/inbox', {
+    headers: session.headers,
+  });
+  assert.equal(inboxRes.status, 200);
+  const inboxJson = await inboxRes.json();
+  assert.equal(inboxJson.recipient_did, session.did);
+});
+

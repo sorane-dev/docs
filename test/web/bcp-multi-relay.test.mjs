@@ -18,8 +18,10 @@ import {
   sealDeliveryEnvelope,
 } from '../../www/spot/delivery-envelope.js';
 import {
+  ackInboxEnvelopes,
   collectInboxFromRelays,
   createDeliveryThreadOnRelays,
+  createProcessedEnvelopeStore,
   deliverEnvelopeToRelays,
   downloadEncryptedBlobFromRelays,
   getDeliveryThreadFromRelays,
@@ -27,6 +29,11 @@ import {
   postDeliveryThreadMessageOnRelays,
   uploadEncryptedBlobToRelays,
 } from '../../www/spot/delivery-client.js';
+import {
+  collectFromDropRelay,
+  deleteFromDropRelay,
+  submitToDropRelay,
+} from '../../www/spot/drop-transport.js';
 import {
   createMemoryBlobStore,
   createMemoryDeliveryRelayStore,
@@ -381,3 +388,155 @@ test('firebase Firestore DeliveryThreadStore creates, appends, invites, and quer
   assert.equal(carolThreads.length, 1);
   assert.equal(carolThreads[0].thread_id, 'th-fs-1');
 });
+
+test('ProcessedEnvelopeStore prevents zombie envelopes and triggers opportunistic re-ack on relay recovery', async () => {
+  const nowMs = Date.now();
+  const relayA = {
+    origin: 'https://relay-a.example.jp',
+    store: createMemoryDeliveryRelayStore(),
+    threadStore: createMemoryDeliveryThreadStore(),
+    blobStore: createMemoryBlobStore(),
+    down: false,
+    nowMs: () => nowMs,
+  };
+  const relayB = {
+    origin: 'https://relay-b.example.jp',
+    store: createMemoryDeliveryRelayStore(),
+    threadStore: createMemoryDeliveryThreadStore(),
+    blobStore: createMemoryBlobStore(),
+    down: false,
+    nowMs: () => nowMs,
+  };
+  const fetchImpl = createMultiRelayRouter(new Map([
+    [relayA.origin, relayA],
+    [relayB.origin, relayB],
+  ]));
+
+  const aliceSign = await generateSigningKeyPair();
+  const bobSign = await generateSigningKeyPair();
+  const bobEnc = await generateEncryptionKeyPair('#enc-1');
+  const relays = [
+    { priority: 1, url: `${relayA.origin}/api/delivery/v1`, provider: 'cloudflare' },
+    { priority: 2, url: `${relayB.origin}/api/delivery/v1`, provider: 'cloudflare' },
+  ];
+  const bobManifest = await createSignedManifest({
+    rootPrivateJwk: bobSign.privateJwk,
+    rootPublicJwk: bobSign.publicJwk,
+    encryptionKeys: [{ id: bobEnc.id, alg: bobEnc.alg, publicKeyJwk: bobEnc.publicJwk }],
+    relays,
+    seq: 1,
+    nowMs,
+  });
+
+  const sealed = await sealDeliveryEnvelope({
+    senderPrivateJwk: aliceSign.privateJwk,
+    senderPublicJwk: aliceSign.publicJwk,
+    recipientManifest: bobManifest,
+    docId: 'doc-zombie-1',
+    contentType: 'text/plain',
+    payload: { kind: 'jtd', filename: 'zombie.jtd', text: 'No Zombie' },
+    nowMs,
+  });
+
+  // 1) Fanout to both relays
+  await deliverEnvelopeToRelays(bobManifest, sealed, { mode: 'fanout', fetchImpl });
+
+  // 2) Relay B goes down while Bob collects & acks
+  relayB.down = true;
+  const processedStore = createProcessedEnvelopeStore(null);
+  const firstCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(firstCollect.items.length, 1);
+
+  await ackInboxEnvelopes(relays, bobSign.privateJwk, bobSign.publicJwk, [sealed.envelopeId], {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.deepEqual(processedStore.get(sealed.envelopeId)?.pendingRelays, [relays[1].url]);
+
+  // 3) Relay B recovers: zombie is suppressed AND opportunistically acked on Relay B
+  relayB.down = false;
+  const secondCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(secondCollect.items.length, 0);
+  assert.equal(secondCollect.reackedCount, 1);
+  assert.deepEqual(processedStore.get(sealed.envelopeId)?.pendingRelays, []);
+
+  // 4) Subsequent collect sees 0 items and 0 re-acks
+  const thirdCollect = await collectInboxFromRelays(relays, bobSign.privateJwk, bobSign.publicJwk, {
+    fetchImpl,
+    processedStore,
+    nowMs: () => nowMs,
+  });
+  assert.equal(thirdCollect.items.length, 0);
+  assert.equal(thirdCollect.reackedCount, 0);
+});
+
+test('Ad-hoc github-drop enforces createOnly non-overwrite and supports deleteFromDropRelay GC', async () => {
+  const files = new Map();
+  let putCount = 0;
+  const fetchImpl = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    const method = init?.method ?? 'GET';
+    const match = url.pathname.match(/^\/repos\/org\/drop\/contents\/?(.*)$/);
+    if (!match) return new Response('not found', { status: 404 });
+    const path = decodeURIComponent(match[1]);
+
+    if (method === 'GET') {
+      if (path === 'inbox') {
+        const list = [...files.entries()].map(([p, entry]) => ({
+          type: 'file',
+          name: p.split('/').pop(),
+          path: p,
+          sha: entry.sha,
+        }));
+        return new Response(JSON.stringify(list), { status: 200 });
+      }
+      const entry = files.get(path);
+      if (!entry) return new Response('not found', { status: 404 });
+      return new Response(JSON.stringify({ content: entry.contentB64, sha: entry.sha }), { status: 200 });
+    }
+
+    if (method === 'PUT') {
+      putCount += 1;
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const sha = `sha-${putCount}`;
+      files.set(path, { contentB64: body.content, sha });
+      return new Response(JSON.stringify({ content: { sha } }), { status: 201 });
+    }
+
+    if (method === 'DELETE') {
+      files.delete(path);
+      return new Response(JSON.stringify({ commit: { sha: 'del-1' } }), { status: 200 });
+    }
+    return new Response('method not allowed', { status: 405 });
+  };
+
+  const relay = { priority: 3, url: 'github://org/drop/main/inbox', provider: 'github-drop' };
+  const bucket = 'a'.repeat(64);
+  const envelopeId = 'b'.repeat(64);
+  const sealed = { envelopeId, envelope: 'sdd1:test-envelope', bytes: new Uint8Array([1, 2]) };
+  const auth = { githubToken: 'ghp_test' };
+
+  await submitToDropRelay(relay, bucket, sealed, auth, fetchImpl);
+  assert.equal(putCount, 1);
+  // Second submit with same envelopeId must not overwrite (createOnly)
+  await submitToDropRelay(relay, bucket, sealed, auth, fetchImpl);
+  assert.equal(putCount, 1);
+
+  const collected = await collectFromDropRelay(relay, bucket, auth, fetchImpl);
+  assert.equal(collected.length, 1);
+  assert.equal(collected[0].envelope_id, envelopeId);
+
+  const deleted = await deleteFromDropRelay(relay, bucket, envelopeId, auth, fetchImpl);
+  assert.equal(deleted, true);
+  assert.equal((await collectFromDropRelay(relay, bucket, auth, fetchImpl)).length, 0);
+});
+

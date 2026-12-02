@@ -80,7 +80,41 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "alg": { "type": "string", "minLength": 1 },
+        "status": { "enum": ["active", "retiring"] },
+        "decrypt_only_until": { "type": "integer", "minimum": 0 },
         "publicKeyJwk": { "type": "object" }
+      }
+    },
+    "ManifestSigningKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "alg", "publicKeyJwk"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "alg": { "$ref": "#/$defs/SigningAlg" },
+        "expires_at": { "type": "integer", "minimum": 0 },
+        "publicKeyJwk": { "type": "object" }
+      }
+    },
+    "KeySuccessionCert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["old_did", "new_did", "issued_at", "old_sig", "new_sig"],
+      "properties": {
+        "old_did": { "$ref": "#/$defs/DidJwk" },
+        "new_did": { "$ref": "#/$defs/DidJwk" },
+        "issued_at": { "type": "integer", "minimum": 0 },
+        "old_sig": { "type": "string", "minLength": 1 },
+        "new_sig": { "type": "string", "minLength": 1 }
+      }
+    },
+    "SubmissionPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_trust_level": { "$ref": "#/$defs/TrustLevel" },
+        "pow_difficulty": { "type": "integer", "minimum": 0, "maximum": 32 },
+        "quarantine_unknown_senders": { "type": "boolean" }
       }
     },
     "EndpointManifest": {
@@ -107,6 +141,12 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/ManifestEncryptionKey" }
         },
+        "signing_keys": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ManifestSigningKey" }
+        },
+        "successor": { "$ref": "#/$defs/KeySuccessionCert" },
+        "submission_policy": { "$ref": "#/$defs/SubmissionPolicy" },
         "relays": {
           "type": "array",
           "items": { "$ref": "#/$defs/RelayEndpoint" }

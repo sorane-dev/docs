@@ -92,7 +92,8 @@ export async function upsertGitMirrorFile(
   commitMessage: string,
   accessToken: string,
   fetchImpl: FetchLike = fetch,
-): Promise<{ revision: string; status: 'created' | 'updated' }> {
+  options: { createOnly?: boolean } = {},
+): Promise<{ revision: string; status: 'created' | 'updated' | 'unchanged' }> {
   const apiBase = apiBaseForHost(target.provider, target.host);
   const headers: Record<string, string> = {
     accept: 'application/json',
@@ -102,6 +103,9 @@ export async function upsertGitMirrorFile(
   };
 
   const existing = await readGitMirrorFile(target, accessToken, fetchImpl);
+  if (existing && options.createOnly) {
+    return { revision: existing.revision, status: 'unchanged' };
+  }
   const contentB64 = utf8ToBase64(content);
 
   if (target.provider === 'github') {
@@ -144,6 +148,52 @@ export async function upsertGitMirrorFile(
     revision: data.commit_id ?? '',
     status: existing ? 'updated' : 'created',
   };
+}
+
+export async function deleteGitMirrorFile(
+  target: GitMirrorTarget,
+  commitMessage: string,
+  accessToken: string,
+  fetchImpl: FetchLike = fetch,
+): Promise<boolean> {
+  const existing = await readGitMirrorFile(target, accessToken, fetchImpl);
+  if (!existing) return false;
+
+  const apiBase = apiBaseForHost(target.provider, target.host);
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'content-type': 'application/json',
+    authorization: `Bearer ${accessToken}`,
+    'user-agent': 'sorane-delivery/2.0',
+  };
+
+  if (target.provider === 'github') {
+    const encodedPath = target.path.split('/').map(encodeURIComponent).join('/');
+    const url = `${apiBase}/repos/${target.repository}/contents/${encodedPath}`;
+    const res = await fetchImpl(url, {
+      method: 'DELETE',
+      headers,
+      body: JSON.stringify({
+        message: commitMessage,
+        sha: existing.revision,
+        branch: target.branch,
+      }),
+    });
+    return res.ok;
+  }
+
+  const projectId = encodeURIComponent(target.repository);
+  const filePath = encodeURIComponent(target.path);
+  const url = `${apiBase}/projects/${projectId}/repository/files/${filePath}`;
+  const res = await fetchImpl(url, {
+    method: 'DELETE',
+    headers,
+    body: JSON.stringify({
+      branch: target.branch,
+      commit_message: commitMessage,
+    }),
+  });
+  return res.ok;
 }
 
 export async function listGitMirrorFiles(

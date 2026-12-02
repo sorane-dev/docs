@@ -10,7 +10,7 @@
 | [Crypto.lean](DeliverySpec/Crypto.lean) | 暗号アジリティー・HNDL 耐性・宛先バインディング | `selectWrapKeys_hndl_exclusive`, `selectWrapKeys_no_mixed_classical_and_pqc`, `alg_confusion_rejected`, `openEnvelope_recipient_binding` |
 | [Directory.lean](DeliverySpec/Directory.lean) | ディレクトリーサービス不変条件・存在オラクル非干渉 | `putManifest_seq_monotonic`, `reserved_prefix_rejects_self_asserted`, `vc_attested_cannot_takeover_other_did`, `deleteAlias_only_owner`, `blind_resolve_no_existence_oracle` |
 | [Bcp.lean](DeliverySpec/Bcp.lean) | BCP マルチリレー配信・DTN 回収・スレッド状態マージ・Blob 容量/所有権 | `bcp_deliverable_if_one_relay_up`, `collectInbox_complete_under_outage`, `submission_after_clarification_is_resubmitted`, `mergeThreadSummary_idempotent`, `mergeThreadSummary_assoc`, `mergeThreadSummary_preserves_max_timestamp`, `addParticipant_preserves_cap`, `putBlob_exclusive_ownership`, `putBlob_preserves_quota`, `canDeleteBlob_authorized` |
-| [Trace.lean](DeliverySpec/Trace.lean) | TOFU Vault 状態遷移・End-to-End 配送トレース精査 | `tofu_did_immutable`, `tofu_seq_no_rollback`, `tofu_no_equivocation`, `e2e_survivable_delivery`, `e2e_confidentiality_recipient_isolation`, `e2e_ack_removes_from_up_relays` |
+| [Trace.lean](DeliverySpec/Trace.lean) | TOFU Vault 状態遷移・End-to-End 配送トレース精査・Tombstone/Drop/サブ鍵失効 | `tofu_did_immutable`, `tofu_seq_no_rollback`, `tofu_no_equivocation`, `e2e_survivable_delivery`, `e2e_confidentiality_recipient_isolation`, `e2e_ack_removes_from_up_relays`, `zombie_tombstone_at_most_once`, `drop_createOnly_preserves_existing`, `subkey_revocation_preserves_bucket` |
 
 ## 検証コマンド
 

@@ -229,18 +229,20 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 
 | エンドポイント | 認証 | 用途 |
 | :--- | :--- | :--- |
-| `PUT /api/delivery/v1/manifests/:key_hash` | Manifest 本体の `COSE_Sign1` 署名検証 | 署名付き **Endpoint Manifest**（暗号化鍵＋優先リレー一覧）を登録・更新（`seq` 単調増加で巻き戻し防止） |
+| `POST /api/delivery/v1/auth/session` | JSON ボディでの `COSE_Sign1` チャレンジ署名 | `SLH-DSA` 等の大容量 PQC 署名を HTTP ボディで検証し、短命（5 分）の `Bearer sdd_sess_...` トークンを発行 |
+| `PUT /api/delivery/v1/manifests/:key_hash` | Manifest 本体の `COSE_Sign1` 署名検証 | 署名付き **Endpoint Manifest**（暗号化鍵・運用サブ鍵・優先リレー・受信ポリシー）を登録・更新（`seq` 単調増加で巻き戻し防止） |
 | `GET /api/delivery/v1/manifests/:key_hash` | 公開 | キャッシュ・ミラー用の最新 Endpoint Manifest を取得 |
 | `POST /api/delivery/v1/accounts/bind` | IdP OAuth (GitHub / g-Biz ID 等) | 認証済みアカウントとルート鍵（`did:jwk`）の紐づけ証明を登録（`did:web` エイリアス解決用） |
 | `PUT` / `GET /api/delivery/v1/blobs/:blob_id` | 送信者署名検証（削除は所有者のみ・容量上限あり） | Content-addressed 大容量暗号化 Blob（R2 等）の登録・取得 |
 | `POST /api/delivery/v1/submit` | 送信者署名チャレンジ（オープン受付時は不要） | 暗号化済み COSE 封筒（`envelope_id`, `recipient_bucket`, `envelope`）の冪等登録 |
-| `GET /api/delivery/v1/inbox` | **鍵所有権証明**（ルート鍵によるチャレンジ署名） | 自分宛ての未読封筒一覧を取得（サーバーは中身を読めない・IdP 停止時も鍵のみで回収可能） |
+| `GET /api/delivery/v1/inbox` | **鍵所有権証明**（ヘッダ署名または `Bearer sdd_sess_...`） | 自分宛ての未読封筒一覧を取得（サーバーは中身を読めない・IdP 停止時も鍵のみで回収可能） |
 | `POST /api/delivery/v1/inbox/ack` | 同上 | 復号・保存完了した封筒の既読マーク・削除（および紐づく Blob 削除） |
-| `POST` / `GET /api/delivery/v1/threads*` | 鍵所有権証明 | ゼロ知識双方向配送スレッドの作成・メッセージ送受信・一覧取得 |
+| `POST` / `GET /api/delivery/v1/threads*` | 同上 | ゼロ知識双方向配送スレッドの作成・メッセージ送受信・一覧取得 |
 
-### 6.1 受信認可の独立性（IdP が落ちていても受信できる）
+### 6.1 受信認可の独立性（IdP が落ちていても受信できる）と PQC セッション交換
 Inbox の読み取り認可を「IdP セッションのみ」に依存させると、災害時に GitHub や OIDC プロバイダが停止した際に自分の Inbox を回収できなくなる。
 そのため、受信認可の第一手段は **「自身のルート鍵（`did:jwk`）によるチャレンジ・レスポンス署名」** とし、IdP（GitHub 等）が停止していても手元の鍵さえあれば生存中の任意の Public Node（Cloudflare / Firebase 等）から未読文書を回収できるようにする。
+また、`SLH-DSA-SHA2-128f` 等の PQC 署名は HTTP ヘッダー上限（8〜16 KB）を超えるため、クライアント（[`buildChallengeHeaders`](../../www/spot/delivery-client.ts)）は署名が 6,000 文字を超える場合に自動的に `POST /api/delivery/v1/auth/session` へボディ署名を送って短命 `Bearer sdd_sess_...` トークンへ交換する。
 
 ---
 
@@ -253,33 +255,36 @@ Inbox の読み取り認可を「IdP セッションのみ」に依存させる�
 | 障害シナリオ | 影響範囲 | 自動縮退・継続メカニズム | 復旧・同期挙動 |
 | :--- | :--- | :--- | :--- |
 | **Primary HTTP Relay 障害**<br>（Cloudflare Workers / DO 停止等） | 優先度 1 リレーへの送信・取得不可 | `EndpointManifest.relays[]` の `priority` 順フォールバック（`mode: 'fallback'`）または並列マルチキャスト（`mode: 'fanout'`）で `priority: 2`（Firebase / GovCloud 等）へ自動切替 | `envelope_id = SHA-256(cose_bytes)` の冪等性により、復旧後に生存ノードと重複なく合流 |
-| **全 HTTP Relay 障害**<br>（主要クラウド全滅・広域通信制限） | HTTP `/api/delivery/v1` 全滅 | **Ad-hoc Dead Drop**（`github-drop`, `gitlab-drop`, `googledrive-drop`）へ自動縮退し、`<bucket12>-<envelope_id>.sdd` ファイルとして配置・回収 | 制約: Drop プロバイダは双方向スレッド API（`sortHttpRelays` で除外）および大容量 Blob API 非対応のため、インラインモード（`<= 64 KiB`）へ縮退 |
+| **全 HTTP Relay 障害**<br>（主要クラウド全滅・広域通信制限） | HTTP `/api/delivery/v1` 全滅 | **Ad-hoc Dead Drop**（`github-drop`, `gitlab-drop`, `googledrive-drop`）へ自動縮退し、`<bucket64>-<envelope_id>.sdd`（旧 `<bucket12>-` も互換読取）を `createOnly` で非上書き配置 | `ackInboxEnvelopes` で `dropAuth` 指定時は Drop 先も GC 削除。制約: スレッド・大容量 Blob 非対応のためインラインモード（`<= 64 KiB`）へ縮退 |
 | **インターネット完全断絶**<br>（避難所・孤立拠点） | 全クラウド・Git API 到達不可 | `spot1:` / `sdd1:` による静止 QR コード輸送、ローカル Wi-Fi AP HTTP リレー、ブラウザ IndexedDB 送信キューで一時保持 | 回線回復後、キュー内封筒を生存リレーへ自動再送（冪等重複排除） |
 | **IdP / ディレクトリー障害**<br>（GitHub / Google / OIDC / 法人番号 DB 停止） | 新規エイリアス解決・OAuth ログイン不可 | **送信側**: `AliasVaultStore` の TOFU ピン留め済み `(did:jwk, EndpointManifest)` で暗号化継続<br>**受信側**: `GET /inbox`・`POST /inbox/ack`・`/threads*`・`DELETE /blobs/:id` は **ルート鍵（`did:jwk`）チャレンジ署名のみ**で認可・回収 | IdP 復旧後に `forceRefresh` で最新 `Manifest.seq` を再取得 |
 
-### 7.2 マルチリレー回収・状態マージの不変条件
+### 7.2 マルチリレー回収・状態マージ・ゾンビ封筒防止の不変条件
 
 1. **封筒回収の完全性と重複排除（`collectInboxFromRelays`）**:
    - 受信クライアントは設定された全リレー（HTTP リレーおよび Ad-hoc Drop）を巡回し、一部リレーがタイムアウト・5xx・ネットワーク断を起こしても中断せず、生存リレーから回収した封筒と `errors[]` を返却する。
    - 回収した封筒は `envelope_id` をキーとして重複排除し、どのリレーから取得したかを `sources[]` に記録した上で `received_at` 昇順に整列する。
-2. **双方向スレッド状態のマージ（`getDeliveryThreadFromRelays` / `listDeliveryThreadsFromRelays`）**:
+2. **ゾンビ封筒防止（`ProcessedEnvelopeStore` + Opportunistic Re-Ack）**:
+   - リレー B の停止中に `ackInboxEnvelopes` を実行するとリレー A からのみ削除されるが、クライアントが [`createProcessedEnvelopeStore`](../../www/spot/delivery-client.ts) に処理済み `envelope_id` と未 ACK リレー一覧（`pendingRelays`）を永続化する。
+   - リレー B 復旧後の `collectInboxFromRelays` は、既知の `envelope_id` を UI へ再出現させず即除外した上で、復旧リレーへバックグラウンドで `POST /inbox/ack`（または Drop GC）を自動再送する（At-Most-Once Delivery）。
+3. **双方向スレッド状態のマージ（`getDeliveryThreadFromRelays` / `listDeliveryThreadsFromRelays`）**:
    - リレー間でスレッド状態の同期を行わないため、クライアントは全 HTTP リレーからスレッドを取得して結合する。
    - `DeliveryThreadRecord` は **`updated_at` が最大（最新）のレコード**を採用し、メッセージ一覧は `message_id` で重複排除した上で `created_at` 昇順にマージする。
    - これにより、Primary 停止中に Backup へ投稿されたメッセージ（例: `msg-2`）と、Primary 復旧後に Primary へ投稿されたメッセージ（例: `msg-3`）が欠落なく統合される。
-3. **大容量 Blob の冗長化と認可削除（`uploadEncryptedBlobToRelays` / `downloadEncryptedBlobFromRelays` / `ackInboxEnvelopes`）**:
+4. **大容量 Blob の冗長化と認可削除（`uploadEncryptedBlobToRelays` / `downloadEncryptedBlobFromRelays` / `ackInboxEnvelopes`）**:
    - Blob は `blob_id = SHA-256(encrypted_bytes)` の Content-Addressed 形式であり、`fanout` で複数リレーへ複製可能。受信側は生存中の任意のリレーからダウンロードし、`plain_sha256` と `blob_key` / `blob_iv` で完全性検証・復号を行う。
    - `PUT /blobs/:id` 時に `x-delivery-recipients` ヘッダで受信者バケットを認可しておくことで、受信側が `POST /inbox/ack` 時に生存リレー上の紐づく Blob も安全に削除できる。
 
-### 7.3 TOFU 保護と今後の拡張課題（BCP・セキュリティ強化）
+### 7.3 鍵階層分離・TOFU 保護・今後の拡張課題
 1. **クライアント側 TOFU ロールバック／DID 変更防御（実装済み）**:
    - [`resolveAliasWithVaultCache`](../../www/spot/alias-vault.ts) は `forceRefresh: true` の再解決時でも、ピン留め済み `did` からの無断変更（`allowDidChange` 明示時以外）および `manifest.seq` の巻き戻し・同一 `seq` での別署名（Equivocation）を拒否する。
    - サーバー側でも `/accounts/bind`・`/accounts/bind-oidc`・`/aliases/bind` の全経路で既存 Manifest に対する `seq` 巻き戻し・equivocation を `409 stale_manifest_seq` で拒否する。
-2. **端末喪失時のルート鍵リカバリ（次期拡張）**:
-   - ブラウザ内ルート鍵の破損・端末水没に備え、パスキー PRF による暗号化鍵バックアップ、紙 QR オフラインバックアップ、または組織エスクロー（`k-of-n` 分散）の標準化を進める。
-3. **匿名 `POST /submit` のスパム・枯渇防御（次期拡張）**:
-   - バケット単位の未読件数・容量上限、レート制限、および平時向けの送信者署名チャレンジ／PoW オプションを導入し、公開受信箱への DoS 耐性を強化する。
-4. **スレッド復旧再同期（Anti-Entropy）と送達証跡（次期拡張）**:
-   - 障害復旧後にクライアントが欠落メッセージを他リレーへ差分書き戻しする再同期機構、および `inbox/ack` 後の受領証明（Receipt）・透明性ログ／TSA 連携を整備する。
+2. **3 層鍵階層とルート鍵移行（スキーマ定義済み・クライアント統合予定）**:
+   - `EndpointManifest`（[`delivery-protocol-v2.schema.json`](../schemas/delivery-protocol-v2.schema.json)）に `signing_keys[]`（端末別運用署名サブ鍵）、`encryption_keys[].status` / `decrypt_only_until`（復号猶予期間）、および双方向署名付き `successor`（`KeySuccessionCert`）を定義済み。運用サブ鍵を失効しても `subject_did` と `recipient_bucket` が維持される。
+3. **クライアント側検疫と `submission_policy`（スキーマ定義済み・UI 統合予定）**:
+   - `EndpointManifest.submission_policy`（`min_trust_level`, `pow_difficulty`, `quarantine_unknown_senders`）により、未確認送信者からの `blob_ref` 自動取得保留・隔離フォルダ振り分けを行う。
+4. **端末喪失時のルート鍵リカバリ・Anti-Entropy・送達証跡（次期拡張）**:
+   - パスキー PRF による鍵バックアップ／紙 QR 分散、復旧後のスレッド差分書き戻し、および `inbox/ack` 後の受領証明（Receipt）・透明性ログ／TSA 連携を整備する。
 
 ---
 

@@ -19,6 +19,11 @@
         "name": "x-delivery-sig",
         "description": "Challenge-response COSE_Sign1 proof using x-delivery-did, x-delivery-nonce (from GET /challenge), and x-delivery-sig over `${nonce}:${bucket}`."
       },
+      "DeliverySessionAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Short-lived (5 min) bucket-scoped session token (`sdd_sess_...`) issued by POST /auth/session for large PQC signatures."
+      },
       "TenantBearerAuth": {
         "type": "http",
         "scheme": "bearer",
@@ -79,6 +84,33 @@
             }
           },
           "400": { "description": "invalid_recipient_bucket" }
+        }
+      }
+    },
+    "/auth/session": {
+      "post": {
+        "summary": "Exchange body-signed key challenge (supports large PQC signatures) for a 5-minute Bearer session token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["did", "nonce", "sig"],
+                "properties": {
+                  "did": { "type": "string" },
+                  "nonce": { "type": "string" },
+                  "sig": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Issued short-lived Bearer session token" },
+          "400": { "description": "invalid_json | invalid_session_request | invalid_did" },
+          "401": { "description": "invalid_or_expired_nonce | challenge_payload_mismatch | invalid_challenge_signature" },
+          "413": { "description": "payload_too_large" }
         }
       }
     },

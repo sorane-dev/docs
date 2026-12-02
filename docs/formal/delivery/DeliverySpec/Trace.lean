@@ -123,4 +123,55 @@ theorem e2e_ack_removes_from_up_relays (relays : List RelayNode) (eid : Envelope
     subst hr_eq
     simp [hdown] at hr'_up
 
+/-- Tombstone-filtered collection (ProcessedEnvelopeStore): once an envelope is recorded
+    in `tombstone`, it is never returned again even after arbitrary relay outages/recoveries. -/
+def collectWithTombstone (relays : List RelayNode) (tombstone : List EnvelopeId) : List EnvelopeId :=
+  (dedupEnvelopes (collectInboxRaw relays)).filter (fun eid => !(eid ∈ tombstone))
+
+theorem zombie_tombstone_at_most_once (relays : List RelayNode) (tombstone : List EnvelopeId)
+    (eid : EnvelopeId) (hprocessed : eid ∈ tombstone) :
+    eid ∉ collectWithTombstone relays tombstone := by
+  unfold collectWithTombstone
+  intro hmem
+  rw [List.mem_filter] at hmem
+  simp [hprocessed] at hmem
+
+/-- Ad-hoc Dead Drop createOnly write: never overwrites an existing envelope entry. -/
+def upsertDrop (store : EnvelopeId → Option String) (eid : EnvelopeId) (payload : String)
+    (createOnly : Bool) : EnvelopeId → Option String :=
+  match store eid with
+  | some _ =>
+    if createOnly then store
+    else fun x => if x == eid then some payload else store x
+  | none =>
+    fun x => if x == eid then some payload else store x
+
+theorem drop_createOnly_preserves_existing (store : EnvelopeId → Option String)
+    (eid : EnvelopeId) (existingPayload newPayload : String)
+    (hex : store eid = some existingPayload) :
+    upsertDrop store eid newPayload true eid = some existingPayload := by
+  unfold upsertDrop
+  simp [hex]
+
+/-- Operational subkey revocation preserves subject_did and recipient_bucket (keyHash). -/
+structure ManifestWithSubkeys where
+  subjectDid : Did
+  recipientBucket : KeyHash
+  seq : Nat
+  signingSubkeys : List String
+  deriving DecidableEq, Repr
+
+def revokeSigningSubkey (m : ManifestWithSubkeys) (kid : String) : ManifestWithSubkeys :=
+  { m with
+    seq := m.seq + 1
+    signingSubkeys := m.signingSubkeys.filter (fun k => k != kid) }
+
+theorem subkey_revocation_preserves_bucket (m : ManifestWithSubkeys) (kid : String) :
+    (revokeSigningSubkey m kid).subjectDid = m.subjectDid ∧
+    (revokeSigningSubkey m kid).recipientBucket = m.recipientBucket ∧
+    kid ∉ (revokeSigningSubkey m kid).signingSubkeys := by
+  unfold revokeSigningSubkey
+  refine ⟨rfl, rfl, ?_⟩
+  simp
+
 end DeliverySpec.Trace
