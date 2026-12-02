@@ -9,6 +9,7 @@ mod live_assistant;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod assistant_workspace;
 mod cli;
+mod cog;
 mod http;
 mod protocol;
 mod stdio;

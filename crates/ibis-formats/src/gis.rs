@@ -3,7 +3,7 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Pure-Rust GIS reader for GeoJSON (`.geojson`), ESRI Shapefile (`.shp`), and dBase (`.dbf`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -357,7 +357,9 @@ fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
             if f_off + *flen > rec.len() {
                 row.push(String::new());
             } else {
-                row.push(decode_dbf_str(&rec[f_off..f_off + *flen]).trim().to_string());
+                row.push(decode_dbf_str(&rec[f_off..f_off + *flen])
+                    .trim_matches(|ch: char| ch == '\0' || ch.is_whitespace())
+                    .to_string());
             }
             f_off += *flen;
         }
@@ -615,22 +617,94 @@ pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, 
     Ok(ds)
 }
 
-pub fn parse_shp_zip(data: &[u8]) -> Result<GisDataset, Error> {
+struct ShapefileLayer {
+    name: String,
+    dataset: GisDataset,
+}
+
+fn shapefile_layers(data: &[u8]) -> Result<Vec<ShapefileLayer>, Error> {
+    const MAX_LAYERS: usize = 128;
+    const MAX_EXPANSION: usize = 256 * 1024 * 1024;
     let archive = crate::zip::Archive::new(data)?;
     let mut names = archive.names();
-    names.sort();
-    let shp_name = names
-        .iter()
-        .find(|name| name.to_ascii_lowercase().ends_with(".shp"))
-        .ok_or_else(|| Error::new("ZIP archive does not contain a .shp file"))?;
-    let (stem, _) = shp_name.rsplit_once('.').expect("matched .shp suffix");
-    let expected_dbf = format!("{stem}.dbf");
-    let dbf_name = names.iter().find(|name| name.eq_ignore_ascii_case(&expected_dbf));
-    let shp_bytes = archive
-        .read(shp_name)?
-        .ok_or_else(|| Error::new("Missing .shp entry in ZIP"))?;
-    let dbf_bytes = dbf_name.and_then(|name| archive.read(name).ok().flatten());
-    parse_shp_with_dbf(&shp_bytes, dbf_bytes.as_deref())
+    names.sort_unstable();
+    let shapes: Vec<_> = names.iter()
+        .filter(|name| name.to_ascii_lowercase().ends_with(".shp")).collect();
+    if shapes.is_empty() {
+        return Err(Error::new("ZIP archive does not contain a .shp file"));
+    }
+    if shapes.len() > MAX_LAYERS {
+        return Err(Error::new("ZIP archive contains too many Shapefile layers"));
+    }
+    let mut remaining = MAX_EXPANSION;
+    let mut read = |name: &str| -> Result<Vec<u8>, Error> {
+        let bytes = archive.read_bounded(name, remaining)?
+            .ok_or_else(|| Error::new(format!("Missing ZIP entry: {name}")))?;
+        remaining -= bytes.len();
+        Ok(bytes)
+    };
+    let mut layers = Vec::with_capacity(shapes.len());
+    for name in shapes {
+        let (stem, _) = name.rsplit_once('.').expect("matched the Shapefile suffix");
+        let expected_dbf = format!("{stem}.dbf");
+        let shp = read(name)?;
+        let dbf = names.iter()
+            .find(|other| other.as_str() == expected_dbf)
+            .or_else(|| {
+                let mut matches = names.iter().filter(|other| other.eq_ignore_ascii_case(&expected_dbf));
+                matches.next().filter(|_| matches.next().is_none())
+            }).map(|name| read(name)).transpose()?;
+        layers.push(ShapefileLayer {
+            name: name.clone(),
+            dataset: parse_shp_with_dbf(&shp, dbf.as_deref())?,
+        });
+    }
+    Ok(layers)
+}
+
+fn merge_shapefile_layers(mut layers: Vec<ShapefileLayer>) -> GisDataset {
+    if layers.len() == 1 {
+        return layers.pop().expect("one layer").dataset;
+    }
+    let mut result = GisDataset { format: "ESRI Shapefile ZIP".into(), ..Default::default() };
+    let mut keys = BTreeSet::new();
+    for layer in layers {
+        keys.extend(layer.dataset.property_keys);
+        result.features.extend(layer.dataset.features);
+    }
+    result.property_keys.extend(keys);
+    result
+}
+
+pub fn parse_shp_zip(data: &[u8]) -> Result<GisDataset, Error> {
+    Ok(merge_shapefile_layers(shapefile_layers(data)?))
+}
+
+fn shapefile_layers_markdown(layers: &[ShapefileLayer]) -> String {
+    if let [layer] = layers {
+        return dataset_to_markdown(&layer.dataset);
+    }
+    let count: usize = layers.iter().map(|layer| layer.dataset.features.len()).sum();
+    let mut markdown = format!("# ESRI Shapefile ZIP\n\n- **Features:** {count}\n");
+    let rows_per_layer = (500 / layers.len()).max(1);
+    for layer in layers {
+        let name = layer.name.replace(['\n', '\r'], " ");
+        let count = layer.dataset.features.len();
+        markdown.push_str(&format!("\n## {name}\n\n- **Features:** {count}\n"));
+        let keys = &layer.dataset.property_keys;
+        if !keys.is_empty() {
+            markdown.push('\n');
+            let rows = attribute_rows(&layer.dataset, rows_per_layer);
+            markdown.push_str(&render_table_markdown("Attributes", keys, &rows));
+        }
+    }
+    markdown
+}
+
+pub(crate) fn preview_shp_zip(data: &[u8]) -> Result<(String, Option<String>), Error> {
+    let layers = shapefile_layers(data)?;
+    let markdown = shapefile_layers_markdown(&layers);
+    Ok((markdown, dataset_to_svg(&merge_shapefile_layers(layers)).ok()))
 }
 
 fn feature_label(f: &GisFeature) -> Option<&str> {
@@ -655,6 +729,16 @@ fn escape_svg_text(s: &str) -> String {
 }
 
 pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
+    dataset_to_svg_with_line_stroke(ds, None)
+}
+
+pub(crate) fn dataset_to_svg_with_line_stroke(
+    ds: &GisDataset,
+    line_stroke: Option<&str>,
+) -> Result<String, Error> {
+    let line_style = line_stroke.map_or_else(String::new, |color| {
+        format!(" stroke=\"{}\"", escape_svg_text(color))
+    });
     let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
     let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     let mut expand = |x: f64, y: f64| {
@@ -728,7 +812,7 @@ pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
                         .map(|(x, y)| format!("{x:.6},{:.6}", -y))
                         .collect::<Vec<_>>()
                         .join(" ");
-                    svg.push_str(&format!("  <polyline points=\"{s}\" fill=\"none\"/>\n"));
+                    svg.push_str(&format!("  <polyline points=\"{s}\" fill=\"none\"{line_style}/>\n"));
                 }
                 GisGeometry::Polygon(rings) => {
                     if anchor.is_none() {
@@ -807,20 +891,18 @@ pub fn to_svg_with_dbf(shp: &[u8], dbf: &[u8]) -> Result<String, Error> {
     dataset_to_svg(&ds)
 }
 
+fn attribute_rows(ds: &GisDataset, limit: usize) -> Vec<Vec<String>> {
+    ds.features.iter().take(limit).map(|feature| {
+        ds.property_keys.iter().map(|key| {
+            feature.properties.get(key).cloned().unwrap_or_default()
+        }).collect()
+    }).collect()
+}
+
 pub fn dataset_to_markdown(ds: &GisDataset) -> String {
     let mut md = format!("# {}\n\n- **Features:** {}\n", ds.format, ds.features.len());
     if !ds.property_keys.is_empty() {
-        let rows: Vec<Vec<String>> = ds
-            .features
-            .iter()
-            .take(500)
-            .map(|f| {
-                ds.property_keys
-                    .iter()
-                    .map(|k| f.properties.get(k).cloned().unwrap_or_default())
-                    .collect()
-            })
-            .collect();
+        let rows = attribute_rows(ds, 500);
         md.push('\n');
         md.push_str(&render_table_markdown("Attributes", &ds.property_keys, &rows));
     }
@@ -828,6 +910,9 @@ pub fn dataset_to_markdown(ds: &GisDataset) -> String {
 }
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
+    if is_shp_zip(data) {
+        return Ok(shapefile_layers_markdown(&shapefile_layers(data)?));
+    }
     if is_dbf(data) {
         let (headers, rows) = parse_dbf(data)?;
         return Ok(render_table_markdown("dBase (.dbf) Attribute Table", &headers, &rows));
@@ -911,7 +996,7 @@ mod tests {
         dbf[32 + 16] = 10;
         dbf[64] = 0x0D;
         dbf[65] = b' ';
-        dbf[66..76].copy_from_slice(b"Tokyo     ");
+        dbf[66..76].copy_from_slice(b"Tokyo\0 \0  ");
         assert!(is_dbf(&dbf));
         let (headers, rows) = parse_dbf(&dbf).unwrap();
         assert_eq!(headers, vec!["NAME"]);
@@ -997,7 +1082,7 @@ mod tests {
         dbf[32 + 16] = 10;
         dbf[64] = 0x0D;
         dbf[65] = b' ';
-        dbf[66..76].copy_from_slice(b"Tokyo     ");
+        dbf[66..76].copy_from_slice(b"Tokyo\0 \0  ");
 
         let svg = to_svg_with_dbf(&shp, &dbf).expect("to_svg_with_dbf");
         assert!(svg.contains("<circle"));
@@ -1030,5 +1115,25 @@ mod tests {
         let ds = parse_shp_zip(&zip).unwrap();
         assert!(ds.features[0].properties.is_empty());
         assert_eq!(ds.features[1].properties["NAME"], "Tokyo");
+        let mut multi = ibis_ooxml::zip::Writer::new();
+        multi.add("a/point.shp", meta, &shp).unwrap();
+        multi.add("a/point.dbf", meta, &dbf).unwrap();
+        multi.add("b/point.shp", meta, &shp).unwrap();
+        multi.add("c/point.shp", meta, &shp).unwrap();
+        dbf[77..87].copy_from_slice(b"Osaka     ");
+        multi.add("c/point.dbf", meta, &dbf).unwrap();
+        let multi = multi.finish().unwrap();
+        let layers = shapefile_layers(&multi).unwrap();
+        assert_eq!(layers.len(), 3);
+        assert!(layers[1].dataset.features.iter().all(|f| f.properties.is_empty()));
+        assert_eq!(layers[0].dataset.features[1].properties["NAME"], "Tokyo");
+        assert_eq!(layers[2].dataset.features[1].properties["NAME"], "Osaka");
+        let md = to_markdown(&multi).unwrap();
+        for name in ["a/point.shp", "b/point.shp", "c/point.shp", "Tokyo", "Osaka"] {
+            assert!(md.contains(name));
+        }
+        assert!(!md.contains('\0'));
+        assert_eq!(to_svg(&multi).unwrap().matches("<circle ").count(), 6);
+
     }
 }

@@ -4,6 +4,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -40,6 +42,14 @@ pub struct StructuredSource {
     pub active_mode: StructuredViewMode,
 }
 
+#[cfg(not(target_family = "wasm"))]
+struct CardView {
+    evidence: crate::card_evidence::CardEvidencePreview,
+    show_number: bool,
+    portrait: Option<Result<Arc<Image>, ()>>,
+    portrait_loading: bool,
+}
+
 pub struct StructuredCodeView {
     pub title: SharedString,
     doc: CodeDocument,
@@ -53,6 +63,8 @@ pub struct StructuredCodeView {
     on_switch_mode: Option<Box<dyn Fn(StructuredViewMode, &mut Window, &mut App) + 'static>>,
     available_modes: Vec<StructuredViewMode>,
     _subscription: Subscription,
+    #[cfg(not(target_family = "wasm"))]
+    card: Option<CardView>,
 }
 
 impl StructuredCodeView {
@@ -66,14 +78,33 @@ impl StructuredCodeView {
         cx: &mut Context<Self>,
     ) -> Result<Self, String> {
         let doc = CodeDocument::parse(extension, bytes)?;
+        Ok(Self::with_document(
+            title,
+            doc,
+            available_modes,
+            on_switch_mode,
+            window,
+            cx,
+        ))
+    }
+
+    fn with_document(
+        title: SharedString,
+        doc: CodeDocument,
+        available_modes: Vec<StructuredViewMode>,
+        on_switch_mode: Option<Box<dyn Fn(StructuredViewMode, &mut Window, &mut App) + 'static>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let visible = doc.visible_lines();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("検索 (キー / 値 / パス)…"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("検索 (キー / 値 / パス)…"));
         let subscription = cx.subscribe(&search, |view: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.update_search(cx);
             }
         });
-        Ok(Self {
+        Self {
             title,
             doc,
             visible,
@@ -86,7 +117,180 @@ impl StructuredCodeView {
             on_switch_mode,
             available_modes,
             _subscription: subscription,
+            #[cfg(not(target_family = "wasm"))]
+            card: None,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn for_card<T: 'static>(
+        title: SharedString,
+        mut evidence: crate::card_evidence::CardEvidencePreview,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Result<Entity<Self>, String> {
+        let hidden = crate::i18n::text("card-evidence.hidden");
+        for (name, exists) in [
+            ("my_number", evidence.number.is_some()),
+            ("face_photo", evidence.photo.is_some()),
+        ] {
+            if exists {
+                evidence
+                    .fields
+                    .insert(name.into(), serde_json::Value::String(hidden.to_string()));
+            }
+        }
+        let fields = serde_json::Value::Object(std::mem::take(&mut evidence.fields));
+        let raw = serde_json::to_vec(&fields).map_err(|_| "Could not display evidence claims")?;
+        let doc = CodeDocument::parse("json", &raw)?;
+        Ok(cx.new(|cx| {
+            let mut view = Self::with_document(title, doc, vec![], None, window, cx);
+            view.card = Some(CardView {
+                evidence,
+                show_number: false,
+                portrait: None,
+                portrait_loading: false,
+            });
+            view
+        }))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn is_card_evidence(&self) -> bool {
+        self.card.is_some()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn toggle_card_portrait(&mut self, cx: &mut Context<Self>) {
+        let Some(card) = self.card.as_mut() else {
+            return;
+        };
+        if card.portrait.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let Some(photo) = card.evidence.photo.as_ref() else {
+            return;
+        };
+        let media_type = photo.media_type.clone();
+        let bytes = photo.bytes.clone();
+        card.portrait_loading = true;
+        let task = cx.background_executor().spawn(async move {
+            ibis_formats::production_image::card_portrait_png(&media_type, &bytes)
+                .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                .map_err(|_| ())
+        });
+        cx.spawn(async move |view, cx| {
+            let image = task.await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(card) = view.card.as_mut() {
+                    card.portrait_loading = false;
+                    card.portrait = Some(image);
+                    cx.notify();
+                }
+            });
         })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn card_summary(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let card = self.card.as_ref()?;
+        let text = crate::i18n::text;
+        let theme = cx.theme().clone();
+        let expires = if card.evidence.expired {
+            "card-evidence.expired"
+        } else {
+            "card-evidence.expires"
+        };
+        let mut header = v_flex()
+            .px_4()
+            .py_3()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text(card.evidence.title_key)),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .flex_wrap()
+                    .text_sm()
+                    .child(div().child(format!(
+                        "{}  {}",
+                        text("structured-preview.issuer"),
+                        card.evidence.issuer
+                    )))
+                    .child(div().child(format!("{}  {}", text(expires), card.evidence.expires_at))),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(text(card.evidence.assurance_key)),
+            );
+        if let Some(number) = &card.evidence.number {
+            header = header.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Button::new("card-number")
+                            .xsmall()
+                            .outline()
+                            .label(text(if card.show_number {
+                                "card-evidence.hide-number"
+                            } else {
+                                "card-evidence.show-number"
+                            }))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(card) = view.card.as_mut() {
+                                    card.show_number = !card.show_number;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+                    .when(card.show_number, |row| {
+                        row.child(div().font_family("monospace").child(number.to_string()))
+                    }),
+            );
+        }
+        if card.evidence.photo.is_some() {
+            let key = if card.portrait_loading {
+                "card-evidence.photo-loading"
+            } else if card.portrait.is_some() {
+                "card-evidence.hide-photo"
+            } else {
+                "card-evidence.show-photo"
+            };
+            header = header.child(
+                Button::new("card-photo")
+                    .xsmall()
+                    .outline()
+                    .label(text(key))
+                    .disabled(card.portrait_loading)
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_card_portrait(cx))),
+            );
+            if let Some(portrait) = &card.portrait {
+                header = match portrait {
+                    Ok(image) => header.child(
+                        img(image.clone())
+                            .w(px(128.))
+                            .h(px(144.))
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                    Err(()) => {
+                        header.child(div().text_sm().child(text("card-evidence.photo-error")))
+                    }
+                };
+            }
+        }
+        Some(header)
     }
 
     fn refresh_visible(&mut self) {
@@ -154,8 +358,12 @@ impl StructuredCodeView {
 
     fn token_color(kind: TokenKind, is_dark: bool, fg: Hsla, muted: Hsla) -> Hsla {
         match (kind, is_dark) {
-            (TokenKind::Key | TokenKind::TagName | TokenKind::Heading, true) => rgb(0x7dd3fc).into(),
-            (TokenKind::Key | TokenKind::TagName | TokenKind::Heading, false) => rgb(0x0369a1).into(),
+            (TokenKind::Key | TokenKind::TagName | TokenKind::Heading, true) => {
+                rgb(0x7dd3fc).into()
+            }
+            (TokenKind::Key | TokenKind::TagName | TokenKind::Heading, false) => {
+                rgb(0x0369a1).into()
+            }
             (TokenKind::AttrName, true) => rgb(0xfdba74).into(),
             (TokenKind::AttrName, false) => rgb(0xb45309).into(),
             (TokenKind::String | TokenKind::AttrValue, true) => rgb(0x86efac).into(),
@@ -209,16 +417,11 @@ impl Render for StructuredCodeView {
                             .font_weight(FontWeight::BOLD)
                             .child(self.doc.format_label),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(format!(
-                                "{} 行 · {} B",
-                                self.doc.lines.len(),
-                                self.doc.byte_size
-                            )),
-                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "{} 行 · {} B",
+                        self.doc.lines.len(),
+                        self.doc.byte_size
+                    )))
                     .child(
                         Button::new("code-expand-all")
                             .ghost()
@@ -246,8 +449,8 @@ impl Render for StructuredCodeView {
                     .gap_2()
                     .items_center()
                     .when(self.available_modes.len() > 1, |bar| {
-                        bar.child(h_flex().gap_1().children(self.available_modes.iter().copied().map(
-                            |mode| {
+                        bar.child(h_flex().gap_1().children(
+                            self.available_modes.iter().copied().map(|mode| {
                                 let is_active = mode == StructuredViewMode::Code;
                                 Button::new(("mode-switch", mode as usize))
                                     .xsmall()
@@ -261,8 +464,8 @@ impl Render for StructuredCodeView {
                                             cb(mode, window, cx);
                                         }
                                     }))
-                            },
-                        )))
+                            }),
+                        ))
                     })
                     .child(div().w(px(220.)).child(Input::new(&self.search).small()))
                     .when(!self.query.is_empty(), |bar| {
@@ -412,10 +615,15 @@ impl Render for StructuredCodeView {
             .child(div().truncate().child(selected_path))
             .child(div().child(format!("表示中: {visible_len} 行")));
 
+        #[cfg(not(target_family = "wasm"))]
+        let card_summary = self.card_summary(cx);
+        #[cfg(target_family = "wasm")]
+        let card_summary = None::<Div>;
         v_flex()
             .size_full()
             .bg(theme.background)
             .text_color(fg)
+            .children(card_summary)
             .child(header)
             .child(div().flex_1().min_h_0().w_full().child(list))
             .child(footer)

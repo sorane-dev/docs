@@ -1871,6 +1871,59 @@ lg_code,machiaza_id,pref,county,city,ward,oaza_cho,chome,koaza
     }
 
     #[test]
+    fn registered_phone_prefix_does_not_guess_a_prefecture() {
+        let rows = [
+            "000001,埼玉県,架空甲市,04",
+            "000002,千葉県,架空乙市,04",
+            "000003,千葉県,架空丙市,04",
+            "000004,北海道,架空丁市,011",
+            "000005,北海道,架空戊市,011",
+            "000006,東京都,架空己市,03",
+            "000007,東京都,架空庚市,042",
+        ];
+        for reverse in [false, true] {
+            let mut csv = String::from("code,prefecture,municipality,area_code\n");
+            for i in 0..rows.len() {
+                let index = if reverse { rows.len() - 1 - i } else { i };
+                csv.push_str(rows[index]);
+                csv.push('\n');
+            }
+            let reg = ExternalReconcileRegistry::new();
+            reg.register_bytes(
+                ExternalDatasetKind::PhoneMunicipality,
+                ExternalDatasetFormat::Csv,
+                csv.into_bytes(),
+                "phone.csv".to_owned(),
+                ProvenanceOverrides::default(),
+            )
+            .unwrap();
+
+            assert_eq!(
+                reg.area_code_prefecture("04-7000-0000"),
+                None,
+                "reverse={reverse}"
+            );
+            assert_eq!(
+                reg.area_code_prefecture("011-000-0000").as_deref(),
+                Some("北海道")
+            );
+            assert_eq!(
+                reg.area_code_prefecture("03-0000-0000").as_deref(),
+                Some("東京都")
+            );
+            assert_eq!(
+                reg.area_code_prefecture("042-000-0000").as_deref(),
+                Some("東京都")
+            );
+            assert_eq!(reg.area_code_prefecture("090-0000-0000"), None);
+            assert_eq!(
+                reg.municipality_by_code("000001"),
+                Some(("埼玉県".to_owned(), "架空甲市".to_owned()))
+            );
+        }
+    }
+
+    #[test]
     fn lazy_domain_extensions_corporate_name_variant_and_phone() {
         let reg = ExternalReconcileRegistry::new();
 

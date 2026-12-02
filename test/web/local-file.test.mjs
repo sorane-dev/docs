@@ -73,6 +73,24 @@ test('OASYS documents are selectable in both Web file pickers', () => {
   }
 });
 
+test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats are selectable in Web pickers', async () => {
+  let pickerOptions;
+  await pickLocalFile({ remember: false }, {
+    showOpenFilePicker: async (options) => {
+      pickerOptions = options;
+      return [{ getFile: async () => ({ name: 'sample.odt', arrayBuffer: async () => new ArrayBuffer(0) }) }];
+    },
+  });
+  const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
+  for (const extension of ['odt', 'ott', 'dcm', 'dicom', 'mdb', 'accdb', 'yaml', 'yml', 'toml', 'jsonl', 'parquet', 'heic', 'jtd', 'hwp', 'hwpx', 'uot', 'wpd']) {
+    assert.ok(OPEN_EXTENSIONS.includes(extension), `OPEN_EXTENSIONS missing ${extension}`);
+    assert.ok(acceptAttribute().split(',').includes(`.${extension}`), `acceptAttribute missing .${extension}`);
+    assert.ok(offered.includes(`.${extension}`), `picker types missing .${extension}`);
+  }
+  assert.ok(OPEN_EXTENSIONS.includes('lawtext'));
+  assert.ok(FILE_HANDLER_GROUPS.some((g) => Object.values(g.accept).flat().includes('.lawtext')));
+});
+
 test('File System Access is detected only when both pickers exist', () => {
   assert.equal(hasFileSystemAccess({}), false);
   assert.equal(hasFileSystemAccess({ showOpenFilePicker: () => {}, showSaveFilePicker: () => {} }), true);

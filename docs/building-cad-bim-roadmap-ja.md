@@ -18,6 +18,12 @@ python3 scripts/building-confirmation/ifc_extract.py \
   test/fixtures/building-confirmation/sample-building.ifc
 ```
 
+Rust CLI の `building_confirm inspect-ifc` と MCP の `app_inspect_building_ifc` は同じ抽出処理を使います。STEP ID が最小の建物を対象とし、`IfcRelAggregates` でたどれる階の `GrossFloorArea` を m² に換算します。建物が1棟で階との集約関係がない場合は、親を持たない階を対象とします。
+
+- 数量の単位を優先し、省略時はプロジェクトの面積単位を使います。単位の指定がどちらにもない場合は m² として扱います。指定された単位を換算できない場合、面積は `null` になります。
+- `totalFloorAreaM2` は対象階すべての総床面積が得られた場合の合計です。建物に直接登録された総床面積は `buildingGrossFloorAreaM2` に別途返します。
+- `storiesAbove` と `storiesBelow` は `IfcBuildingStorey.Elevation` の符号から数え、標高の記載がない階は `storiesUnknown` に含めます。建物と各階のプロパティは、それぞれに直接関連付けられた値を返します。
+
 ## 2. 建築 CAD 形式（SXF / DXF / JWW）の評価方針
 
 日本の建築設計および自治体の作成例では、PDF に加えて SXF（`.p21` / `.sfc`）、DXF、JWW（Jw_cad）が流通しています。

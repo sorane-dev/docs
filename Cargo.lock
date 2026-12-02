@@ -9347,6 +9347,7 @@ dependencies = [
  "ibis-formats",
  "ibis-jtd",
  "ibis-odf",
+ "ibis-ooxml",
  "ibis-pdf",
  "ibis-test-support",
  "serde",
@@ -9417,6 +9418,7 @@ dependencies = [
  "krilla",
  "lewton",
  "miniz_oxide 0.8.9",
+ "ovba",
  "percent-encoding",
  "pulldown-cmark",
  "pure_jpegls",
@@ -9502,11 +9504,14 @@ name = "ibis-mcp"
 version = "0.8.0"
 dependencies = [
  "ibis-doc-service",
+ "ibis-formats",
  "ibis-test-support",
  "libc",
  "serde_json",
  "tempfile",
  "tiny_http",
+ "ureq",
+ "url",
 ]
 
 [[package]]

@@ -3273,13 +3273,31 @@ impl SoraneWorkspace {
                                     .child("ローカル保存中 · クラウド同期する場合は GitHub に接続できます。"),
                             )
                             .child(
-                                Button::new("ws-vault-cloud-sync")
-                                    .xsmall()
-                                    .label("GitHub でクラウド同期…")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.left_panel = LeftPanelKind::Git;
-                                        cx.notify();
-                                    })),
+                                h_flex()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .child(
+                                        Button::new("ws-vault-cloud-sync")
+                                            .xsmall()
+                                            .label("GitHub でクラウド同期…")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.left_panel = LeftPanelKind::Git;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(cfg!(not(target_family = "wasm")), |row| {
+                                        row.child(
+                                            Button::new("ws-vault-google-drive-save")
+                                                .xsmall()
+                                                .label("Google Drive に保存")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    #[cfg(not(target_family = "wasm"))]
+                                                    this.save_active_file_to_google_drive(window, cx);
+                                                    #[cfg(target_family = "wasm")]
+                                                    let _ = (this, window, cx);
+                                                })),
+                                        )
+                                    }),
                             ),
                     );
                 }
@@ -7296,8 +7314,83 @@ impl Render for SoraneWorkspace {
                     .child(self.render_panes_area(cx))
                     .children(self.render_right_sidebar(cx)),
             )
-            .child(self.render_status_bar(cx))
+        .child(self.render_status_bar(cx))
             .children(self.render_quick_switcher(cx))
+    }
+}
+
+impl SoraneWorkspace {
+    #[cfg(not(target_family = "wasm"))]
+    fn save_active_file_to_google_drive(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = self.active_editor(cx).and_then(|ed| ed.read(cx).file_path()) else {
+            self.form_assist.status_message = Some((
+                "Google Drive に保存するファイルを開いてください。".into(),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document")
+            .to_string();
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.form_assist.status_message =
+                    Some((format!("ファイルの読み込みに失敗しました: {e}"), true));
+                cx.notify();
+                return;
+            }
+        };
+        self.form_assist.status_message =
+            Some((format!("Google Drive に「{file_name}」を保存中…"), false));
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let res = (|| {
+                let folder_id =
+                    ibis_office_shell::mobile_google::drive_init_vault(None)?;
+                ibis_office_shell::mobile_google::drive_save_file(
+                    &file_name,
+                    bytes,
+                    None,
+                    Some(&folder_id),
+                )
+            })();
+            let _ = tx.send(res);
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    rx.recv()
+                        .unwrap_or_else(|e| Err(format!("Google Drive 保存が中断されました: {e}")))
+                })
+                .await;
+            let _ = this.update_in(cx, |ws, _window, cx| {
+                match res {
+                    Ok(entry) => {
+                        ws.form_assist.status_message = Some((
+                            format!("Google Drive に保存しました: {} ({})", entry.name, entry.id),
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        ws.form_assist.status_message = Some((err, true));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 

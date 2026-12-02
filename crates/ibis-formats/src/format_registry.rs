@@ -161,7 +161,16 @@ impl FormatDesc {
 
 fn extract_shp_zip(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
     if ext == Some("zip") && crate::gis::is_shp_zip(data) {
-        Ok(Some(extracted("geo", crate::gis::to_markdown(data)?)))
+        let markdown = crate::gis::dataset_to_markdown(&crate::gis::parse_shp_zip(data)?);
+        Ok(Some(extracted("geo", markdown)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn preview_shp_zip(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if crate::gis::is_shp_zip(data) {
+        crate::gis::preview_shp_zip(data).map(Some)
     } else {
         Ok(None)
     }
@@ -204,6 +213,50 @@ fn extract_geotiff(_ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMa
     Ok(Some(extracted("geotiff", markdown)))
 }
 
+fn extract_fgd(_ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if let Some(format) = crate::fgd::format_id(data) {
+        Ok(Some(extracted(format, crate::fgd::to_markdown(data)?)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn export_landxml_svg(_ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    if crate::landxml::is_landxml(data) {
+        crate::landxml::to_svg(data)
+    } else {
+        Ok(None)
+    }
+}
+
+fn preview_landxml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if crate::landxml::is_landxml(data) {
+        crate::landxml::preview(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+fn extract_oasys(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if ext_matches(ext, &["oas", "oa2"])
+        || (ext == Some("bin") && crate::oasys::has_online_signature(data))
+    {
+        let opened = crate::oasys::open(data, "OASYS text preview").map_err(Error::new)?;
+        let markdown = crate::markdown::export_presentation_to_markdown(&opened.presentation)?;
+        Ok(Some(extracted("oasys", markdown)))
+    } else {
+        Ok(None)
+    }
+}
+
+fn extract_dicom(_ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
+    if let Some(markdown) = crate::dicom::input_to_markdown(data)? {
+        Ok(Some(extracted("dicom", markdown)))
+    } else {
+        Ok(None)
+    }
+}
+
 fn extract_archive(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMarkdown>, Error> {
     if ext_matches(ext, &["lzh", "7z"]) || crate::archive::is_lzh(data) || crate::archive::is_7z(data) {
         Ok(Some(extracted("archive", crate::archive::to_markdown(data)?)))
@@ -213,7 +266,7 @@ fn extract_archive(ext: Option<&str>, data: &[u8]) -> Result<Option<ExtractedMar
 }
 
 fn preview_fgd(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    if crate::fgd::is_fgd(data) {
+    if crate::fgd::is_gsi_vector(data) {
         crate::fgd::preview(data).map(Some)
     } else {
         Ok(None)
@@ -248,7 +301,7 @@ const SHP_ZIP: FormatDesc = FormatDesc {
     sniff: Some(crate::gis::is_shp_zip),
     extract: Some(ExtractHow::Custom(extract_shp_zip)),
     svg: None,
-    preview: None,
+    preview: Some(PreviewHow::Custom(preview_shp_zip)),
 };
 
 const EPUB: FormatDesc = FormatDesc {
@@ -339,13 +392,35 @@ const IFC: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownAndSvg(crate::ifc::is_ifc, crate::ifc::to_markdown, crate::ifc::to_svg)),
 };
 
+const GSI_DEM: FormatDesc = FormatDesc {
+    id: "gsi-dem",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::gsi_dem::is_dem),
+    extract: Some(ExtractHow::SniffOnly(crate::gsi_dem::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::gsi_dem::to_svg)),
+    preview: None,
+};
+
+const LANDXML: FormatDesc = FormatDesc {
+    id: "landxml",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::landxml::is_landxml),
+    extract: Some(ExtractHow::SniffOnly(crate::landxml::to_markdown)),
+    svg: Some(SvgHow::Custom(export_landxml_svg)),
+    preview: Some(PreviewHow::Custom(preview_landxml)),
+};
+
 const FGD: FormatDesc = FormatDesc {
     id: "fgd-gml",
     extensions: &[],
     mime_by_ext: &[],
     web_open: false,
-    sniff: Some(crate::fgd::is_fgd),
-    extract: Some(ExtractHow::SniffOnly(crate::fgd::to_markdown)),
+    sniff: Some(crate::fgd::is_gsi_vector),
+    extract: Some(ExtractHow::Custom(extract_fgd)),
     svg: Some(SvgHow::SniffOnly(crate::fgd::to_svg)),
     preview: Some(PreviewHow::Custom(preview_fgd)),
 };
@@ -626,51 +701,67 @@ const OASYS: FormatDesc = FormatDesc {
     ],
     web_open: true,
     sniff: None,
-    extract: None,
+    extract: Some(ExtractHow::Custom(extract_oasys)),
+    svg: None,
+    preview: None,
+};
+
+const DICOM: FormatDesc = FormatDesc {
+    id: "dicom",
+    extensions: &["dcm", "dicom"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: None,
+    extract: Some(ExtractHow::Custom(extract_dicom)),
     svg: None,
     preview: None,
 };
 
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &FGD, &CITYGML, &IDML,
-    &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE, &IWORK, &MODEL3D, &PIM,
-    &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL,
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &LANDXML,
+    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
+    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &IFC, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
-    &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
+    &IFC, &GSI_DEM, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD,
+    &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
 ];
 
 /// Preview-cluster walk order in `save/mod.rs` (email … archive). Earlier
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE, &MODEL3D,
-    &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &CAD, &GIS, &GTFS, &ACCESS, &ARCHIVE,
+    &EMAIL, &ETAX, &LANDXML, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &CAD, &SHP_ZIP, &GIS,
+    &GTFS, &ACCESS, &ARCHIVE,
 ];
 
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
-    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &FGD, &CITYGML, &IDML,
-    &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE, &IWORK, &MODEL3D, &PIM,
-    &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &ACCESS, &OASYS,
+    &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &LANDXML,
+    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &CAD, &GIS, &VSD, &ONENOTE,
+    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
+    &ACCESS, &OASYS, &DICOM,
 ];
 
 /// Allow-list used by the doc-service extract tools, in the order shown in
 /// `unsupported_format` error messages. Extensions from new registry rows that
 /// are not already listed are appended.
 const TOOL_EXTRACTABLE_EXTENSIONS: &[&str] = &[
-    "pdf", "jtd", "jtt", "jttc", "hwp", "hwpx", "wpd", "wp6", "uot", "epub", "odt", "ott", "ods",
-    "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot", "xlsx", "xlsm", "xlsb",
-    "xls", "csv", "tsv", "tab", "pptx", "pptm", "ppsx", "ppsm", "ppt", "md", "markdown", "ifc",
-    "gml", "citygml", "idml", "etax", "xtx", "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc",
-    "p21", "jww", "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd", "one",
-    "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "lzh",
-    "7z", "eml", "msg", "mbox", "dat", "drawio", "dio", "dot", "xbrl", "tex", "adoc", "rst", "ttf",
-    "otf", "tif", "tiff",
+    "pdf", "jtd", "jtt", "jttc", "oas", "oa2", "hwp", "hwpx", "wpd", "wp6", "uot", "epub",
+    "odt", "ott", "ods", "ots", "odp", "otp", "docx", "docm", "dotx", "dotm", "doc", "dot",
+    "xlsx", "xlsm", "xlsb", "xls", "xltx", "xltm", "xlk", "csv", "tsv", "tab",
+    "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "md", "markdown",
+    "dcm", "dicom", "json", "ifc", "gml", "citygml", "idml", "etax", "xtx",
+    "mpp", "mpx", "mspdi", "xsn", "xml", "dxf", "sfc", "p21", "jww",
+    "geojson", "shp", "dbf", "zip", "pub", "kml", "kmz", "gpx", "vsd",
+    "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb",
+    "ics", "vcf", "p7s", "lzh", "7z", "eml", "msg", "mbox", "dat",
+    "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "tif", "tiff",
+    "jsd", "jst", "jhd", "jhb", "mdb", "accdb", "mde", "accde",
 ];
 
 /// Extensions accepted by `app_get_document_markdown` and `app_get_document_structure`.

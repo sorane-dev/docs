@@ -449,13 +449,13 @@ sys.stdout.buffer.write(buf.getvalue())
   await editingTap(16, 362, 18); // Download the initially opened document.
   await assertDownloadContains('初期編集');
 
-  await editingTap(10, 28, 788); // File (bottom bar on narrow touch)
-  await editing.waitForTimeout(1000);
   const chooser = editing.waitForEvent('filechooser', { timeout: 15_000 }).catch(async err => {
     if (process.env.IBIS_TOUCH_ARTIFACTS) await editing.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/editing-filechooser-failure.png` });
     throw err;
   });
-  await editingTap(11, 80, 414); // Open (2nd item in upward-opening File menu)
+  // Open with the platform shortcut so the file-picker setup is independent
+  // of the File menu's height. The edit and download still use touch.
+  await editing.keyboard.press('ControlOrMeta+o');
   await editing.waitForTimeout(1000);
   // Downloading a copy leaves the edited file dirty. Acknowledge the save prompt
   // before opening another local document in this browser tab.

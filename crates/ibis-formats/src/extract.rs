@@ -27,6 +27,10 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
     }
 
     if ext.as_deref() == Some("zip") {
+        if crate::gtfs::is_gtfs(data) {
+            let markdown = crate::gtfs::to_markdown(data)?;
+            return Ok(ExtractedMarkdown { format: "gtfs", markdown, page_count: None });
+        }
         return Err(Error::new("ZIP archive does not match a supported extraction format"));
     }
 

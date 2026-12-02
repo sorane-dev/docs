@@ -13,6 +13,8 @@ unsafe extern "C" {
     fn ibis_ios_wake_main();
     fn ibis_ios_show_keyboard();
     fn ibis_ios_hide_keyboard();
+    fn ibis_ios_load_google_session() -> *mut c_char;
+    fn ibis_ios_store_google_session(value: *const c_char) -> bool;
     fn ibis_ios_open_url(url: *const c_char);
     fn ibis_ios_get_clipboard_text() -> *mut c_char;
     fn ibis_ios_free_c_string(ptr: *mut c_char);
@@ -117,6 +119,24 @@ pub fn hide_keyboard() {
     unsafe { ibis_ios_hide_keyboard() };
 }
 
+pub fn load_google_session() -> Option<String> {
+    let value = unsafe { ibis_ios_load_google_session() };
+    if value.is_null() {
+        return None;
+    }
+    let session = unsafe { CStr::from_ptr(value) }.to_str().ok().map(str::to_owned);
+    unsafe { ibis_ios_free_c_string(value) };
+    session
+}
+
+pub fn store_google_session(value: Option<&str>) -> bool {
+    let value = match value.map(CString::new).transpose() {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    unsafe { ibis_ios_store_google_session(value.as_ref().map_or(std::ptr::null(), |value| value.as_ptr())) }
+}
+
 pub fn open_url(url: &str) {
     if let Ok(c) = CString::new(url) {
         unsafe { ibis_ios_open_url(c.as_ptr()) };
@@ -213,6 +233,16 @@ pub extern "C" fn ibis_ios_on_open_path(path: *const c_char) {
     }
     let s = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
     state().open_paths.lock().push_back(format!("file://{s}"));
+    wake_main();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ibis_ios_on_open_url(url: *const c_char) {
+    if url.is_null() {
+        return;
+    }
+    let url = unsafe { CStr::from_ptr(url) }.to_string_lossy().into_owned();
+    state().open_paths.lock().push_back(url);
     wake_main();
 }
 

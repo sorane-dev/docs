@@ -12,6 +12,7 @@ mod window;
 pub use android_activity;
 pub use jni_bridge::{
     KeyboardInfo, KeyboardKind, SafeAreaFn, hide_keyboard, keyboard, nfc_close, nfc_is_available,
+    load_google_session, store_google_session,
     nfc_transceive, nfc_wait_for_tag, safe_area, set_safe_area_fn, share_text, sync_saved_file,
 };
 pub use platform::AndroidPlatform;

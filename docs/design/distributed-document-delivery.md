@@ -1,6 +1,6 @@
 # Distributed Document Delivery（汎用分散文書配信基盤）設計書
 
-> **ステータス**: Draft（設計策定 / 2026-11-29）  
+> **ステータス**: 実装中（Phase 1–3・R2 Blob・PQC・双方向スレッド実装済み、Durable Object スレッド永続化は [#380](https://github.com/sorane-dev/docs/issues/380) で追跡 / 更新 2026-12-01）  
 > **関連ドキュメント**: [DID 名前解決＆表記揺らぎ正規化設計書](did-name-resolution.md) / [Spot Relay プロトコル設計（PoC）](spot-relay-protocol.md) / [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [Phase 4 設計書（Web・モバイル・レシピ）](phase4-web-mobile-vc.md)
 
 ---
@@ -216,10 +216,11 @@ Cloudflare Workers 無料枠のメモリ・リクエストサイズ制限、お�
 | `PUT /api/delivery/v1/manifests/:key_hash` | Manifest 本体の `COSE_Sign1` 署名検証 | 署名付き **Endpoint Manifest**（暗号化鍵＋優先リレー一覧）を登録・更新（`seq` 単調増加で巻き戻し防止） |
 | `GET /api/delivery/v1/manifests/:key_hash` | 公開 | キャッシュ・ミラー用の最新 Endpoint Manifest を取得 |
 | `POST /api/delivery/v1/accounts/bind` | IdP OAuth (GitHub / g-Biz ID 等) | 認証済みアカウントとルート鍵（`did:jwk`）の紐づけ証明を登録（`did:web` エイリアス解決用） |
-| `POST /api/delivery/v1/blobs/upload-url` | 送信者署名チャレンジ（または PoW） | 大容量暗号化 Blob 用の署名付きアップロード URL（R2 / Firebase Storage / S3）発行 |
+| `PUT` / `GET /api/delivery/v1/blobs/:blob_id` | 送信者署名検証（削除は所有者のみ・容量上限あり） | Content-addressed 大容量暗号化 Blob（R2 等）の登録・取得 |
 | `POST /api/delivery/v1/submit` | 送信者署名チャレンジ（オープン受付時は不要） | 暗号化済み COSE 封筒（`envelope_id`, `recipient_bucket`, `envelope`）の冪等登録 |
 | `GET /api/delivery/v1/inbox` | **鍵所有権証明**（ルート鍵によるチャレンジ署名） | 自分宛ての未読封筒一覧を取得（サーバーは中身を読めない・IdP 停止時も鍵のみで回収可能） |
 | `POST /api/delivery/v1/inbox/ack` | 同上 | 復号・保存完了した封筒の既読マーク・削除（および紐づく Blob 削除） |
+| `POST` / `GET /api/delivery/v1/threads*` | 鍵所有権証明 | ゼロ知識双方向配送スレッドの作成・メッセージ送受信・一覧取得 |
 
 ### 6.1 受信認可の独立性（IdP が落ちていても受信できる）
 Inbox の読み取り認可を「IdP セッションのみ」に依存させると、災害時に GitHub や OIDC プロバイダが停止した際に自分の Inbox を回収できなくなる。

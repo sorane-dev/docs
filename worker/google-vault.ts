@@ -41,16 +41,27 @@ interface GoogleStatePayload {
   redirectAfter: string;
   includeGemini?: boolean;
   iat: number;
+  mobileChallenge?: string;
+  loopbackPort?: number;
 }
 
 const SESSION_COOKIE = 'sorane_google_session';
 const STATE_COOKIE = 'sorane_google_state';
+const MOBILE_STATE_COOKIE = 'sorane_google_mobile_state';
+const MOBILE_SESSION_HEADER = 'X-Sorane-Google-Session';
+const MOBILE_PREFIX = '/api/google/mobile/';
+const MOBILE_CALLBACK = 'dev.sorane.docs://google-oauth/callback';
+const GEMINI_SCOPE = 'https://www.googleapis.com/auth/generative-language.retriever';
+const PKCE_VALUE = /^[A-Za-z0-9_-]{43}$/;
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
 const MAX_DRIVE_UPLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_GEMINI_REQ_BYTES = 1024 * 1024;
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
+const DEFAULT_GEMINI_MODEL = { key: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', fast: true };
+const LEGACY_GEMINI_CHAT_MODEL = /^gemini-(?:2\.0-|2\.5-(?:flash|pro)$)/;
+const NON_TEXT_GEMINI_MODEL = /-(?:tts|image|native-audio)(?:-|$)/;
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{1,80}$/;
 const SAFE_FILE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -83,8 +94,10 @@ function cookieFlags(request: Request): string {
   return `Path=/; HttpOnly; SameSite=Lax${isHttps ? '; Secure' : ''}`;
 }
 
+const GOOGLE_COOKIE_KDF_DOMAIN = 'sorane.google-vault.cookie.v1\u0000';
+
 async function deriveCookieKey(secret: string): Promise<CryptoKey> {
-  const raw = new TextEncoder().encode(secret);
+  const raw = new TextEncoder().encode(`${GOOGLE_COOKIE_KDF_DOMAIN}${secret}`);
   const digest = await crypto.subtle.digest('SHA-256', raw);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
@@ -103,6 +116,7 @@ async function unsealCookie<T>(secret: string, token: string | undefined): Promi
   if (dot <= 0) return null;
   try {
     const iv = base64UrlDecodeBytes(token.slice(0, dot));
+    if (iv.length !== 12) return null;
     const ct = base64UrlDecodeBytes(token.slice(dot + 1));
     const key = await deriveCookieKey(secret);
     const ivCopy = new Uint8Array(iv.byteLength);
@@ -152,15 +166,35 @@ export async function dispatchGoogleVault(
   const nowSec = options.nowSec ? options.nowSec() : Math.floor(Date.now() / 1000);
   const secret = getSessionSecret(env);
 
-  if (url.pathname === '/api/google/auth/login' && request.method === 'GET') {
+  const mobileLogin = url.pathname === `${MOBILE_PREFIX}login`;
+  const mobileExchange = url.pathname === `${MOBILE_PREFIX}exchange`;
+  const mobileModels = url.pathname === `${MOBILE_PREFIX}models`;
+  const mobileChat = url.pathname === `${MOBILE_PREFIX}chat/completions`;
+  const mobileApi = mobileModels || mobileChat;
+  const mobileTicketKey = `mobile-handoff\0${secret}`;
+  const mobileSessionKey = `mobile-session\0${secret}`;
+
+  if ((url.pathname === '/api/google/auth/login' || mobileLogin) && request.method === 'GET') {
     if (!isConfigured(env)) {
       return json({ error: 'google_oauth_not_configured' }, 503);
     }
     const state = randomBase64Url(16);
     const nonce = randomBase64Url(16);
-    const codeVerifier = randomBase64Url(32);
-    const codeChallenge = await pkceChallengeS256(codeVerifier);
-    const includeGemini = url.searchParams.get('include_gemini') === '1';
+    const mobileChallenge = mobileLogin ? url.searchParams.get('code_challenge') ?? '' : undefined;
+    if (mobileChallenge !== undefined && !PKCE_VALUE.test(mobileChallenge)) {
+      return json({ error: 'invalid_code_challenge' }, 400);
+    }
+    let loopbackPort: number | undefined;
+    if (mobileLogin && url.searchParams.has('loopback_port')) {
+      const parsedPort = Number(url.searchParams.get('loopback_port'));
+      if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+        return json({ error: 'invalid_loopback_port' }, 400);
+      }
+      loopbackPort = parsedPort;
+    }
+    const codeVerifier = mobileLogin ? '' : randomBase64Url(32);
+    const codeChallenge = mobileChallenge ?? await pkceChallengeS256(codeVerifier);
+    const includeGemini = mobileLogin || url.searchParams.get('include_gemini') === '1';
     const hostedDomain = url.searchParams.get('hd') ?? undefined;
     const redirectAfter = safeRedirectPath(url.searchParams.get('redirect'));
 
@@ -168,11 +202,9 @@ export async function dispatchGoogleVault(
       'openid',
       'email',
       'profile',
-      'https://www.googleapis.com/auth/drive.file',
     ];
-    if (includeGemini) {
-      scopes.push('https://www.googleapis.com/auth/generative-language.retriever');
-    }
+    if (!mobileLogin || loopbackPort !== undefined) scopes.push('https://www.googleapis.com/auth/drive.file');
+    if (includeGemini) scopes.push(GEMINI_SCOPE);
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;
     const authUrlObj = new URL(buildOidcAuthorizeUrl(GOOGLE_OIDC_PRESET, {
@@ -185,6 +217,7 @@ export async function dispatchGoogleVault(
       hostedDomain,
     }));
     authUrlObj.searchParams.set('access_type', 'offline');
+    if (mobileLogin) authUrlObj.searchParams.set('prompt', 'select_account consent');
     const authUrl = authUrlObj.toString();
 
     const sealedState = await sealCookie(secret, {
@@ -193,6 +226,8 @@ export async function dispatchGoogleVault(
       codeVerifier,
       redirectAfter,
       includeGemini,
+      mobileChallenge,
+      loopbackPort,
       iat: nowSec,
     } satisfies GoogleStatePayload);
 
@@ -200,22 +235,77 @@ export async function dispatchGoogleVault(
       status: 302,
       headers: {
         Location: authUrl,
-        'Set-Cookie': `${STATE_COOKIE}=${sealedState}; Max-Age=600; ${cookieFlags(request)}`,
+        'Set-Cookie': `${mobileLogin ? MOBILE_STATE_COOKIE : STATE_COOKIE}=${sealedState}; Max-Age=600; ${cookieFlags(request)}`,
         'Cache-Control': 'no-store',
       },
     });
   }
 
-  if (url.pathname === '/api/google/auth/callback' && request.method === 'GET') {
+  const oauthCallback = url.pathname === '/api/google/auth/callback' && request.method === 'GET';
+  const redeemMobile = mobileExchange && request.method === 'POST';
+  if (oauthCallback || redeemMobile) {
     if (!isConfigured(env)) {
       return json({ error: 'google_oauth_not_configured' }, 503);
     }
-    const code = url.searchParams.get('code') ?? '';
-    const state = url.searchParams.get('state') ?? '';
     const cookies = parseCookies(request.headers.get('cookie'));
-    const savedState = await unsealCookie<GoogleStatePayload>(secret, cookies[STATE_COOKIE]);
-    if (!savedState || !code || !state || savedState.state !== state || nowSec - savedState.iat > 600) {
-      return json({ error: 'invalid_oauth_state' }, 400);
+    let code: string;
+    let codeVerifier: string;
+    let savedState: GoogleStatePayload;
+    if (redeemMobile) {
+      const body = await readJsonObject(request, 8192).catch((error) => {
+        if (error instanceof BodyTooLargeError) return null;
+        throw error;
+      });
+      const ticket = typeof body?.ticket === 'string'
+        ? await unsealCookie<{ code: string; state: GoogleStatePayload }>(mobileTicketKey, body.ticket)
+        : null;
+      codeVerifier = typeof body?.code_verifier === 'string' ? body.code_verifier : '';
+      if (!ticket?.state.mobileChallenge || nowSec - ticket.state.iat > 600
+        || !PKCE_VALUE.test(codeVerifier)
+        || await pkceChallengeS256(codeVerifier) !== ticket.state.mobileChallenge) {
+        return json({ error: 'invalid_mobile_handoff' }, 400);
+      }
+      ({ code, state: savedState } = ticket);
+    } else {
+      code = url.searchParams.get('code') ?? '';
+      const state = url.searchParams.get('state') ?? '';
+      const mobile = await unsealCookie<GoogleStatePayload>(secret, cookies[MOBILE_STATE_COOKIE]);
+      const saved = mobile?.state === state
+        ? mobile
+        : await unsealCookie<GoogleStatePayload>(secret, cookies[STATE_COOKIE]);
+      if (!saved || !state || saved.state !== state || nowSec - saved.iat > 600) {
+        return json({ error: 'invalid_oauth_state' }, 400);
+      }
+      if (saved.mobileChallenge) {
+        const query = code
+          ? `challenge=${saved.mobileChallenge}&ticket=${await sealCookie(mobileTicketKey, { code, state: saved })}`
+          : `challenge=${saved.mobileChallenge}&error=google_login_cancelled`;
+        if (saved.loopbackPort) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `http://127.0.0.1:${saved.loopbackPort}/callback?${query}`,
+              'Cache-Control': 'no-store',
+              'Referrer-Policy': 'no-referrer',
+              'Set-Cookie': `${MOBILE_STATE_COOKIE}=; Max-Age=0; ${cookieFlags(request)}`,
+            },
+          });
+        }
+        const htmlQuery = query.replace(/&/g, '&amp;');
+        return new Response(
+          `<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>soraneDocs</title><p><a href="${MOBILE_CALLBACK}?${htmlQuery}">soraneDocs に戻る</a></p></html>`,
+          { headers: {
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            'Referrer-Policy': 'no-referrer',
+            'Set-Cookie': `${MOBILE_STATE_COOKIE}=; Max-Age=0; ${cookieFlags(request)}`,
+          } },
+        );
+      }
+      if (!code) return json({ error: 'invalid_oauth_state' }, 400);
+      savedState = saved;
+      codeVerifier = saved.codeVerifier;
     }
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;
@@ -226,7 +316,7 @@ export async function dispatchGoogleVault(
         client_id: env.GOOGLE_OAUTH_CLIENT_ID!,
         client_secret: env.GOOGLE_OAUTH_CLIENT_SECRET!,
         code,
-        code_verifier: savedState.codeVerifier,
+        code_verifier: codeVerifier,
         redirect_uri: redirectUri,
         grant_type: 'authorization_code',
       }).toString(),
@@ -241,8 +331,8 @@ export async function dispatchGoogleVault(
     const idToken = typeof tokenJson.id_token === 'string' ? tokenJson.id_token : '';
     const grantedScope = typeof tokenJson.scope === 'string' ? tokenJson.scope : '';
     const hasGeminiScope = grantedScope
-      ? grantedScope.split(/\s+/).includes('https://www.googleapis.com/auth/generative-language.retriever')
-      : Boolean(savedState.includeGemini);
+      ? grantedScope.split(/\s+/).includes(GEMINI_SCOPE)
+      : !redeemMobile && Boolean(savedState.includeGemini);
     if (!accessToken || !idToken) {
       return json({ error: 'missing_google_tokens' }, 401);
     }
@@ -264,7 +354,10 @@ export async function dispatchGoogleVault(
       );
     }
 
-    const existing = cookies[SESSION_COOKIE]
+    if (redeemMobile && !hasGeminiScope) {
+      return json({ error: 'gemini_scope_required' }, 403);
+    }
+    const existing = !redeemMobile && cookies[SESSION_COOKIE]
       ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
       : null;
     const email = identity.email ?? identity.username;
@@ -273,7 +366,7 @@ export async function dispatchGoogleVault(
       accessToken,
       ...(preservedRefresh ? { refreshToken: preservedRefresh } : {}),
       ...(expiresIn !== undefined ? { accessTokenExpiresAt: nowSec + expiresIn } : {}),
-      idToken,
+      ...(!redeemMobile ? { idToken } : {}),
       email,
       displayName: identity.displayName,
       orgDomain: identity.orgDomain,
@@ -282,6 +375,9 @@ export async function dispatchGoogleVault(
       iat: nowSec,
       exp: nowSec + SESSION_MAX_AGE,
     };
+    if (redeemMobile) {
+      return json({ token: await sealCookie(mobileSessionKey, session), email });
+    }
     const sealedSession = await sealCookie(secret, session);
     const headers = new Headers({
       Location: savedState.redirectAfter,
@@ -301,8 +397,15 @@ export async function dispatchGoogleVault(
   }
 
   const cookies = parseCookies(request.headers.get('cookie'));
+  if (url.pathname.startsWith(MOBILE_PREFIX) && !mobileApi) {
+    return json({ error: 'not_found' }, 404);
+  }
+  const bearer = request.headers.get('Authorization')?.match(/^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i)?.[1];
+  const bearerSessionAuth = mobileApi || (Boolean(bearer) && url.pathname.startsWith('/api/google/drive/'));
   const session = secret
-    ? await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
+    ? bearerSessionAuth
+      ? await unsealCookie<GoogleSessionPayload>(mobileSessionKey, bearer)
+      : await unsealCookie<GoogleSessionPayload>(secret, cookies[SESSION_COOKIE])
     : null;
   let activeSession = session && session.exp > nowSec ? session : null;
   let refreshed = false;
@@ -333,7 +436,7 @@ export async function dispatchGoogleVault(
             ...activeSession,
             accessToken: newAccessToken,
             accessTokenExpiresAt: nowSec + newExpiresIn,
-            exp: nowSec + SESSION_MAX_AGE,
+            exp: bearerSessionAuth ? activeSession.exp : nowSec + SESSION_MAX_AGE,
           };
           refreshed = true;
         }
@@ -343,11 +446,20 @@ export async function dispatchGoogleVault(
     }
   }
 
+  if (bearerSessionAuth && activeSession?.accessTokenExpiresAt !== undefined
+    && activeSession.accessTokenExpiresAt <= nowSec) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+
   const withRefreshedCookie = async (res: Response): Promise<Response> => {
     if (!refreshed || !activeSession || res.headers.has('set-cookie')) return res;
-    const sealed = await sealCookie(secret, activeSession);
+    const sealed = await sealCookie(bearerSessionAuth ? mobileSessionKey : secret, activeSession);
     const headers = new Headers(res.headers);
-    headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+    if (bearerSessionAuth) {
+      headers.set(MOBILE_SESSION_HEADER, sealed);
+    } else {
+      headers.append('Set-Cookie', `${SESSION_COOKIE}=${sealed}; Max-Age=${SESSION_MAX_AGE}; ${cookieFlags(request)}`);
+    }
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
   };
 
@@ -515,15 +627,10 @@ export async function dispatchGoogleVault(
     return json(await createRes.json(), 201);
   }
 
-  if (url.pathname === '/api/google/gemini/models' && request.method === 'GET') {
+  if ((url.pathname === '/api/google/gemini/models' || mobileModels) && request.method === 'GET') {
     if (activeSession.hasGeminiScope === false) {
       return json({ error: 'gemini_scope_required' }, 403);
     }
-    const fallbackModels = [
-      { key: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', fast: true },
-      { key: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
-      { key: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', fast: true },
-    ];
     try {
       const modelsRes = await fetchImpl(`${GEMINI_API}/models`, {
         headers: { authorization: `Bearer ${activeSession.accessToken}` },
@@ -549,21 +656,33 @@ export async function dispatchGoogleVault(
               label: typeof m.displayName === 'string' && m.displayName ? m.displayName : key,
               fast: key.includes('flash'),
             };
-          });
+          })
+          // Google can still list retired models and models that generate non-text output.
+          .filter(({ key }) => !LEGACY_GEMINI_CHAT_MODEL.test(key) && !NON_TEXT_GEMINI_MODEL.test(key));
         if (listed.length > 0) {
-          const defaultModel = listed.some((m) => m.key === 'gemini-2.5-flash')
-            ? 'gemini-2.5-flash'
-            : listed[0].key;
-          return json({ models: listed, default_model: defaultModel, csrf: '' }, 200);
+          const defaultModel = listed.find((m) => m.key === DEFAULT_GEMINI_MODEL.key)
+            ?? listed.find((m) => m.fast)
+            ?? listed[0];
+          return json({
+            models: listed,
+            default_model: defaultModel.key,
+            completion_model: defaultModel.key,
+            csrf: '',
+          });
         }
       }
     } catch {
       // Fall back to curated Gemini models on transient catalog fetch errors.
     }
-    return json({ models: fallbackModels, default_model: 'gemini-2.5-flash', csrf: '' }, 200);
+    return json({
+      models: [DEFAULT_GEMINI_MODEL],
+      default_model: DEFAULT_GEMINI_MODEL.key,
+      completion_model: DEFAULT_GEMINI_MODEL.key,
+      csrf: '',
+    });
   }
 
-  if (url.pathname === '/api/google/gemini/stream' && request.method === 'POST') {
+  if ((url.pathname === '/api/google/gemini/stream' || mobileChat) && request.method === 'POST') {
     if (activeSession.hasGeminiScope === false) {
       return json({ error: 'gemini_scope_required' }, 403);
     }
@@ -574,24 +693,101 @@ export async function dispatchGoogleVault(
     if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
     if (!body) return json({ error: 'invalid_json' }, 400);
 
-    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'gemini-2.5-flash';
+    const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_GEMINI_MODEL.key;
     if (!SAFE_MODEL_RE.test(model)) {
       return json({ error: 'invalid_model' }, 400);
     }
+    const sanitizeSchema = (schema: unknown): unknown => {
+      if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
+      const obj = schema as Record<string, unknown>;
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k === '$schema' || k === 'additionalProperties') continue;
+        if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+          const props: Record<string, unknown> = {};
+          for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+            props[pk] = sanitizeSchema(pv);
+          }
+          out[k] = props;
+        } else if (k === 'items') {
+          out[k] = sanitizeSchema(v);
+        } else {
+          out[k] = v;
+        }
+      }
+      return out;
+    };
+
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
-    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
     const systemTexts: string[] = [];
+    const toolCallIdToName = new Map<string, string>();
+
     for (const item of rawMessages) {
       if (!item || typeof item !== 'object') continue;
-      const msg = item as { role?: unknown; content?: unknown };
+      const msg = item as {
+        role?: unknown;
+        content?: unknown;
+        tool_calls?: unknown;
+        tool_call_id?: unknown;
+        name?: unknown;
+      };
       const text = typeof msg.content === 'string' ? msg.content : '';
-      if (!text) continue;
       if (msg.role === 'system') {
-        systemTexts.push(text);
+        if (text) systemTexts.push(text);
       } else if (msg.role === 'assistant') {
-        contents.push({ role: 'model', parts: [{ text }] });
+        const parts: Array<Record<string, unknown>> = [];
+        if (text) parts.push({ text });
+        if (Array.isArray(msg.tool_calls)) {
+          for (const tc of msg.tool_calls) {
+            if (!tc || typeof tc !== 'object') continue;
+            const call = tc as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
+            const fnName = typeof call.function?.name === 'string' ? call.function.name : '';
+            if (!fnName) continue;
+            if (typeof call.id === 'string' && call.id) {
+              toolCallIdToName.set(call.id, fnName);
+            }
+            let argsObj: Record<string, unknown> = {};
+            if (typeof call.function?.arguments === 'string' && call.function.arguments.trim()) {
+              try {
+                const parsed = JSON.parse(call.function.arguments);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  argsObj = parsed as Record<string, unknown>;
+                }
+              } catch {
+                // Keep empty args on invalid JSON
+              }
+            }
+            parts.push({ functionCall: { name: fnName, args: argsObj } });
+          }
+        }
+        if (parts.length > 0) {
+          contents.push({ role: 'model', parts });
+        }
+      } else if (msg.role === 'tool') {
+        const callId = typeof msg.tool_call_id === 'string' ? msg.tool_call_id : '';
+        const fnName = (callId ? toolCallIdToName.get(callId) : undefined)
+          ?? (typeof msg.name === 'string' ? msg.name : '')
+          ?? 'tool';
+        let responseObj: Record<string, unknown> = { result: text };
+        if (text.trim().startsWith('{')) {
+          try {
+            const parsed = JSON.parse(text);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              responseObj = parsed as Record<string, unknown>;
+            }
+          } catch {
+            // Keep string wrapper
+          }
+        }
+        contents.push({
+          role: 'user',
+          parts: [{ functionResponse: { name: fnName, response: responseObj } }],
+        });
       } else if (msg.role === 'user') {
-        contents.push({ role: 'user', parts: [{ text }] });
+        if (text) {
+          contents.push({ role: 'user', parts: [{ text }] });
+        }
       }
     }
     if (contents.length === 0) {
@@ -601,6 +797,25 @@ export async function dispatchGoogleVault(
     const geminiPayload: Record<string, unknown> = { contents };
     if (systemTexts.length > 0) {
       geminiPayload.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] };
+    }
+    if (Array.isArray(body.tools) && body.tools.length > 0) {
+      const declarations: Array<Record<string, unknown>> = [];
+      for (const tool of body.tools) {
+        if (!tool || typeof tool !== 'object') continue;
+        const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
+        if (!fn || typeof fn.name !== 'string' || !fn.name) continue;
+        const decl: Record<string, unknown> = {
+          name: fn.name,
+          description: typeof fn.description === 'string' ? fn.description : '',
+        };
+        if (fn.parameters && typeof fn.parameters === 'object') {
+          decl.parameters = sanitizeSchema(fn.parameters);
+        }
+        declarations.push(decl);
+      }
+      if (declarations.length > 0) {
+        geminiPayload.tools = [{ functionDeclarations: declarations }];
+      }
     }
 
     const geminiRes = await fetchImpl(
@@ -631,6 +846,57 @@ export async function dispatchGoogleVault(
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
     let buffer = '';
+    let nextToolIndex = 0;
+    const emitGeminiData = (raw: string, controller: TransformStreamDefaultController<Uint8Array>) => {
+      if (!raw || raw === '[DONE]') return;
+      try {
+        const parsed = JSON.parse(raw) as {
+          candidates?: Array<{
+            content?: {
+              parts?: Array<{
+                text?: string;
+                functionCall?: { name?: string; args?: unknown };
+              }>;
+            };
+          }>;
+        };
+        const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+        for (const part of parts) {
+          if (typeof part.text === 'string' && part.text) {
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: part.text } }] })}\n\n`),
+            );
+          }
+          if (part.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name) {
+            const idx = nextToolIndex++;
+            const id = `call_${idx}_${part.functionCall.name}`;
+            const argsJson = JSON.stringify(part.functionCall.args ?? {});
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  choices: [
+                    {
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: idx,
+                            id,
+                            function: { name: part.functionCall.name, arguments: argsJson },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                })}\n\n`,
+              ),
+            );
+          }
+        }
+      } catch {
+        // Ignore malformed partial SSE JSON
+      }
+    };
+
     const transform = new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
         buffer += decoder.decode(chunk, { stream: true });
@@ -639,46 +905,14 @@ export async function dispatchGoogleVault(
           const line = buffer.slice(0, nl).replace(/\r$/, '');
           buffer = buffer.slice(nl + 1);
           if (line.startsWith('data:')) {
-            const raw = line.slice(5).trim();
-            if (raw && raw !== '[DONE]') {
-              try {
-                const parsed = JSON.parse(raw) as {
-                  candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-                };
-                const parts = parsed.candidates?.[0]?.content?.parts ?? [];
-                const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-                if (text) {
-                  controller.enqueue(
-                    encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
-                  );
-                }
-              } catch {
-                // Ignore malformed partial SSE JSON
-              }
-            }
+            emitGeminiData(line.slice(5).trim(), controller);
           }
           nl = buffer.indexOf('\n');
         }
       },
       flush(controller) {
         if (buffer.trim().startsWith('data:')) {
-          const raw = buffer.trim().slice(5).trim();
-          if (raw && raw !== '[DONE]') {
-            try {
-              const parsed = JSON.parse(raw) as {
-                candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-              };
-              const parts = parsed.candidates?.[0]?.content?.parts ?? [];
-              const text = parts.map((p) => (typeof p.text === 'string' ? p.text : '')).join('');
-              if (text) {
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`),
-                );
-              }
-            } catch {
-              // Ignore trailing malformed JSON
-            }
-          }
+          emitGeminiData(buffer.trim().slice(5).trim(), controller);
         }
         controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       },
@@ -701,7 +935,7 @@ export async function dispatchGoogleVault(
     if (body === 'too_large') return json({ error: 'payload_too_large' }, 413);
     if (!body) return json({ error: 'invalid_json' }, 400);
 
-    const model = typeof body.model === 'string' ? body.model : 'gemini-2.5-flash';
+    const model = typeof body.model === 'string' ? body.model : DEFAULT_GEMINI_MODEL.key;
     if (!SAFE_MODEL_RE.test(model)) {
       return json({ error: 'invalid_model_name' }, 400);
     }
