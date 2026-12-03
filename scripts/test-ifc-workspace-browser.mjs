@@ -2,6 +2,8 @@
 // Serve the built worktree root before running this test.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { wasmVersion } from './browser-test-version.mjs';
 
@@ -9,8 +11,14 @@ const root = process.env.IBIS_IFC_TEST_ROOT ?? 'http://127.0.0.1:8801';
 const chrome = process.env.IBIS_CHROME_PATH ?? (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
   : '/usr/bin/google-chrome');
-const fixture = await readFile(new URL('../test/fixtures/mesh-preview/preview-wall.ifc', import.meta.url));
-const browser = await chromium.launch({ executablePath: chrome, headless: false });
+const fixturePath = fileURLToPath(new URL('../test/fixtures/mesh-preview/preview-wall.ifc', import.meta.url));
+const fixture = await readFile(fixturePath);
+const softwareGpu = process.env.IBIS_IFC_SOFTWARE_GPU === '1';
+const browser = await chromium.launch({
+  executablePath: chrome,
+  headless: softwareGpu,
+  args: softwareGpu ? ['--enable-unsafe-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'] : [],
+});
 
 async function openByDrop(pageOrFrame, name, bytes) {
   await pageOrFrame.evaluate(({ name, bytes }) => {
@@ -28,13 +36,18 @@ try {
   for (const fallback of [false, true]) {
     const mobile = fallback ? { isMobile: true, hasTouch: true } : {};
     const width = fallback ? 430 : 1100;
-    const page = await browser.newPage({ viewport: { width, height: 810 }, deviceScaleFactor: 2, serviceWorkers: 'block', ...mobile });
+    const page = await browser.newPage({ viewport: { width, height: 810 }, deviceScaleFactor: softwareGpu ? 1 : 2, serviceWorkers: 'block', ...mobile });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => {
       if (message.type() === 'warning' && message.text().includes('could not open')) console.log(message.text());
     });
     if (fallback) {
+      // Mobile browsers use the input picker instead of the File System Access API.
+      await page.addInitScript(() => {
+        delete window.showOpenFilePicker;
+        delete Window.prototype.showOpenFilePicker;
+      });
       await page.route('**/pkg/mesh-viewport/ibis_wgpu_viewport.js', route => route.fulfill({
         contentType: 'text/javascript',
         body: "throw new Error('Forced WebGPU initialization failure');",
@@ -48,8 +61,11 @@ try {
     await page.bringToFront();
     await page.goto(`${root}/www/`, { waitUntil: 'domcontentloaded' });
     console.log(`Waiting for the workspace (${width}px)`);
-    await page.waitForFunction(() => !document.querySelector('#status') && document.querySelector('body > canvas'),
-      null, { polling: 100, timeout: 90_000 });
+    const ready = await page.evaluateHandle(async () => (await import('/www/pkg/ibis_office_app.js')).local_file_ready);
+    await page.waitForFunction(localFileReady => {
+      return !document.querySelector('#status') && document.querySelector('body > canvas') && localFileReady();
+    }, ready, { polling: 100, timeout: 90_000 });
+    await ready.dispose();
     await page.evaluate(async () => {
       const editor = await import('/www/pkg/ibis_office_app.js');
       editor.open_local_file('notes.md', new TextEncoder().encode('# Document tab\n\nKeep this document open.'));
@@ -58,12 +74,11 @@ try {
     console.log(`Opened the document tab (${width}px)`);
 
     if (fallback) {
-      // Replace only the OS file dialog. The application handles the selected file normally.
-      await page.evaluate(async bytes => {
-        const file = new File([new Uint8Array(bytes)], 'preview-wall.ifc');
-        window.showOpenFilePicker = async () => [{ kind: 'file', name: file.name, getFile: async () => file }];
-        await window.ibisOfficePickFile();
-      }, Array.from(fixture));
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.evaluate(() => { void window.ibisOfficePickFile(); }),
+      ]);
+      await chooser.setFiles(fixturePath);
     } else {
       await openByDrop(page, 'preview-wall.ifc', fixture);
     }
@@ -110,6 +125,12 @@ try {
     }
     await page.close();
   }
+} catch (error) {
+  const page = browser.contexts().at(-1)?.pages().at(-1);
+  if (page && process.env.IBIS_HTML_ARTIFACTS) {
+    await page.screenshot({ path: join(process.env.IBIS_HTML_ARTIFACTS, 'ifc-workspace-failure.png') }).catch(console.warn);
+  }
+  throw error;
 } finally {
   await browser.close();
 }
