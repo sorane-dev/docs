@@ -524,6 +524,35 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
     assert.equal(liveAuth, 'Bearer mobile-access');
   });
 
+  await t.test('mobile handoff with include_drive=1 requests drive.file and returns custom scheme link', async () => {
+    const origin = 'https://docs.sorane.dev';
+    const mobile = `${origin}/api/google/mobile`;
+    const encoder = new TextEncoder();
+    const verifier = 'y'.repeat(43);
+    const challenge = base64UrlEncode(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(verifier))));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const login = await dispatchGoogleVault(
+      new Request(`${mobile}/login?code_challenge=${challenge}&include_drive=1`), env, { nowSec: () => nowSec },
+    );
+    assert.equal(login.status, 302);
+    const authorize = new URL(login.headers.get('location'));
+    assert.ok(authorize.searchParams.get('scope').includes('https://www.googleapis.com/auth/drive.file'));
+    assert.ok(authorize.searchParams.get('scope').includes('generative-language.retriever'));
+
+    const callback = await dispatchGoogleVault(
+      new Request(`${origin}/api/google/auth/callback?code=macos-code&state=${authorize.searchParams.get('state')}`, {
+        headers: { cookie: extractCookiesFromSetCookie(login.headers) },
+      }),
+      env, { nowSec: () => nowSec, fetchImpl: async () => assert.fail('Callback must not exchange the code') },
+    );
+    assert.equal(callback.status, 200);
+    const html = await callback.text();
+    const [link] = html.match(/dev\.sorane\.docs:\/\/google-oauth\/callback[^"]+/);
+    const handoff = new URL(link.replaceAll('&amp;', '&'));
+    assert.equal(handoff.searchParams.get('challenge'), challenge);
+    assert.ok(handoff.searchParams.get('ticket'));
+  });
+
   // Logged in WITHOUT Gemini scope -> 403 gemini_scope_required
   const noGeminiCookie = await loginAndGetCookie(false);
   const noScopeSess = await (await dispatchGoogleVault(

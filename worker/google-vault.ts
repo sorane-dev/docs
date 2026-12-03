@@ -225,7 +225,8 @@ export async function dispatchGoogleVault(
       'email',
       'profile',
     ];
-    if (!mobileLogin || loopbackPort !== undefined) scopes.push('https://www.googleapis.com/auth/drive.file');
+    const includeDrive = !mobileLogin || loopbackPort !== undefined || url.searchParams.get('include_drive') === '1';
+    if (includeDrive) scopes.push('https://www.googleapis.com/auth/drive.file');
     if (includeGemini) scopes.push(GEMINI_SCOPE);
 
     const redirectUri = `${url.origin}/api/google/auth/callback`;

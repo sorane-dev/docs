@@ -156,6 +156,17 @@ cat > "$APP/Contents/Info.plist" <<EOF
 			</dict>
 		</dict>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.sorane.docs.google-oauth</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>dev.sorane.docs</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

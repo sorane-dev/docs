@@ -1806,7 +1806,14 @@ pub fn run_native() {
     let handed = opener.clone();
     let application = gpui_kit::application().with_assets(crate::shell::icons::Assets::new(""));
     application.on_open_urls(move |urls| {
-        let paths: Vec<std::path::PathBuf> = urls.iter().filter_map(|u| url_path(u)).collect();
+        let paths: Vec<std::path::PathBuf> = urls
+            .iter()
+            .filter(|u| !crate::shell::mobile_google::receive_callback(u))
+            .filter_map(|u| url_path(u))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
         let mut state = handed.borrow_mut();
         match state.0.clone() {
             Some(cx) => {

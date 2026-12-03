@@ -118,7 +118,12 @@ pub(crate) fn begin_login() -> Result<Login, String> {
     url.query_pairs_mut()
         .append_pair("code_challenge", &challenge);
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "macos")]
+    {
+        url.query_pairs_mut().append_pair("include_drive", "1");
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")
             .map_err(|e| format!("Google ログイン用ループバック待受の起動に失敗しました: {e}"))?;
