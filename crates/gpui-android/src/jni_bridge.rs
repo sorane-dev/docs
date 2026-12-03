@@ -69,6 +69,7 @@ struct BridgeState {
     save_waiters: Mutex<HashMap<i64, oneshot::Sender<anyhow::Result<Option<PathBuf>>>>>,
     open_paths: Mutex<VecDeque<String>>,
     ime_queue: Mutex<VecDeque<ImeBridgeEvent>>,
+    gemini_live_queue: Mutex<VecDeque<String>>,
 }
 
 static BRIDGE: OnceLock<Arc<BridgeState>> = OnceLock::new();
@@ -139,6 +140,11 @@ pub fn init(app: &AndroidApp) {
                     sig: "()V".into(),
                     fn_ptr: native_on_ime_enter as *mut std::ffi::c_void,
                 },
+                NativeMethod {
+                    name: "nativeOnGeminiLiveEvent".into(),
+                    sig: "(Ljava/lang/String;)V".into(),
+                    fn_ptr: native_on_gemini_live_event as *mut std::ffi::c_void,
+                },
             ];
             if let Err(err) = env.register_native_methods(&class, &methods) {
                 log::error!("Failed to register native JNI methods: {err}");
@@ -158,6 +164,7 @@ pub fn init(app: &AndroidApp) {
         save_waiters: Mutex::new(HashMap::new()),
         open_paths: Mutex::new(VecDeque::new()),
         ime_queue: Mutex::new(VecDeque::new()),
+        gemini_live_queue: Mutex::new(VecDeque::new()),
     });
     let _ = BRIDGE.set(state);
     with_env(|env, activity| {
@@ -555,6 +562,67 @@ extern "system" fn native_on_keyboard_changed(_env: JNIEnv<'_>, _class: JClass<'
             _ => KeyboardKind::Docked,
         };
         *state.keyboard.lock() = KeyboardInfo { height: height_dp.max(0.0), kind, duration: duration.max(0.0) };
+        state.waker.wake();
+    }
+}
+
+pub fn start_gemini_live(host: &str, port: i32, path: &str, bearer_token: &str, setup_json: &str) -> bool {
+    with_env(|env, activity| {
+        let j_host = env.new_string(host)?;
+        let j_path = env.new_string(path)?;
+        let j_token = env.new_string(bearer_token)?;
+        let j_setup = env.new_string(setup_json)?;
+        let val = env.call_method(
+            activity,
+            "startGeminiLive",
+            "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[
+                JValue::Object(&j_host),
+                JValue::Int(port),
+                JValue::Object(&j_path),
+                JValue::Object(&j_token),
+                JValue::Object(&j_setup),
+            ],
+        )?;
+        val.z()
+    })
+    .unwrap_or(false)
+}
+
+pub fn send_gemini_live_json(json: &str) {
+    let _ = with_env(|env, activity| {
+        let j_json = env.new_string(json)?;
+        env.call_method(activity, "sendGeminiLiveJson", "(Ljava/lang/String;)V", &[JValue::Object(&j_json)])?;
+        Ok(())
+    });
+}
+
+pub fn set_gemini_live_muted(muted: bool) {
+    let _ = with_env(|env, activity| {
+        env.call_method(activity, "setGeminiLiveMuted", "(Z)V", &[JValue::Bool(u8::from(muted))])?;
+        Ok(())
+    });
+}
+
+pub fn stop_gemini_live() {
+    let _ = with_env(|env, activity| {
+        env.call_method(activity, "stopGeminiLive", "()V", &[])?;
+        Ok(())
+    });
+}
+
+pub fn drain_gemini_live_events() -> Vec<String> {
+    let Some(state) = BRIDGE.get() else {
+        return Vec::new();
+    };
+    state.gemini_live_queue.lock().drain(..).collect()
+}
+
+extern "system" fn native_on_gemini_live_event(mut env: JNIEnv<'_>, _class: JClass<'_>, event_json: JString<'_>) {
+    if let Ok(raw) = env.get_string(&event_json)
+        && let Some(state) = BRIDGE.get()
+    {
+        state.gemini_live_queue.lock().push_back(raw.into());
         state.waker.wake();
     }
 }

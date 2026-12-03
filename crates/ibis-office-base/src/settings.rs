@@ -37,11 +37,11 @@ mod store {
         if let Some(dir) = crate::app_data::scenario_dir() {
             return Some(dir.join("settings.txt"));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let base = env("HOME").map(|home| home.join("Library/Application Support"));
         #[cfg(target_os = "windows")]
         let base = env("APPDATA");
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
         let base = env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|home| home.join(".config")));
         Some(base?.join("ibisOffice").join("settings.txt"))
     }

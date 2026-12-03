@@ -13,6 +13,7 @@ import {
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
   verifyEmbeddedSdJwtHolderBinding,
+  verifySignedManifest,
 } from './spot/delivery-envelope.js';
 import {
   ackInboxEnvelopes,
@@ -35,18 +36,75 @@ import {
   stripSdJwtDisclosures,
 } from './spot/alias-vault.js';
 import { corporateAliasKey } from './spot/alias-normalization.js';
+import { checkedDocumentMime, documentRecipientQueries, inspectDeliveryDocument, pinnedRecipientAlias } from './spot/delivery-document.js';
 
 export function createDeliveryBridge(options = {}) {
   const deliveryBaseUrl = (options.deliveryBaseUrl ?? '/api/delivery/v1').replace(/\/+$/g, '');
   const fetchImpl = options.fetchImpl ?? fetch;
   const googleVault = options.googleVault ?? (typeof window !== 'undefined' ? window.soraneGoogleVault : null);
   const aliasVault = options.aliasVault ?? createAliasVaultStore();
+  const inspect = options.inspectDocument ?? inspectDeliveryDocument;
+
+  async function checkDocument(bytes, filename, claimedMime) {
+    const check = await inspect(bytes, filename, claimedMime);
+    return { mimeType: checkedDocumentMime(check), recipients: check.recipients };
+  }
+
+  async function checkReceived(bytes, filename, claimedMime) {
+    const { mimeType } = await checkDocument(bytes, filename, claimedMime);
+    const scanStatus = options.scanDocument
+      ? await options.scanDocument({ bytes: bytes.slice(), filename, mimeType })
+      : 'not_scanned';
+    if (scanStatus !== 'passed' && (scanStatus !== 'not_scanned' || options.requireMalwareScan)) {
+      throw new Error('マルウェア検査ポリシーにより文書を保留しました。');
+    }
+    return { mimeType, scanStatus };
+  }
+
+  async function encryptChecked(attachment, defaultName, confirmRecipient) {
+    const filename = attachment.filename || defaultName;
+    const bytes = new Uint8Array(attachment.bytes);
+    const { mimeType, recipients } = await checkDocument(bytes, filename, attachment.mimeType || '');
+    await confirmRecipient(recipients);
+    return encryptBlobBytes(bytes, { filename, mimeType });
+  }
+
 
   return {
     aliasVault,
 
     extractRecipientDid(markdownText) {
       return extractRecipientDidFromDocument(markdownText, 'markdown');
+    },
+
+    async inspectRecipient({ bytes, filename, mimeType = '' }, extraRelays = []) {
+      const checked = await checkDocument(new Uint8Array(bytes), filename, mimeType);
+      const { queries, names } = documentRecipientQueries(checked.recipients);
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
+      const matches = await Promise.all(queries.map((query) => this.resolveRecipient(query, extraRelays)));
+      const resolved = matches[0] ?? null;
+      if (matches.some((match) => match.manifest.subject_did !== resolved.manifest.subject_did)) {
+        throw new Error('文書中の宛先を同じディレクトリ登録に照合できません。');
+      }
+      return { ...checked, queries, names, resolved };
+    },
+
+    async checkRecipientHints(recipients, did) {
+      const { queries, names } = documentRecipientQueries(recipients);
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
+      for (const query of queries) {
+        if (query === did) continue;
+        const resolved = await this.resolveRecipient(query);
+        if (resolved.manifest.subject_did !== did) {
+          throw new Error('文書または添付の宛先と送信先が一致しません。');
+        }
+      }
     },
 
     async resolveRecipient(didOrSubject, extraRelays = [], resolveOptions = {}) {
@@ -57,7 +115,8 @@ export function createDeliveryBridge(options = {}) {
           try {
             const res = await fetchImpl(`${base}/manifests/${keyHash}`);
             if (res.ok) {
-              return { manifest: await res.json(), orgDomain: undefined };
+              const manifest = await verifySignedManifest(await res.json());
+              if (manifest.subject_did === didOrSubject) return { manifest, orgDomain: undefined };
             }
           } catch {
             // try next mirror
@@ -113,13 +172,13 @@ export function createDeliveryBridge(options = {}) {
       const { manifest, orgDomain } = await this.resolveRecipient(recipientDidOrSubject);
       const extracted = extractRecipientDidFromDocument(markdownText, 'markdown');
       assertRecipientMatches(extracted, manifest.subject_did);
+      const markdownCheck = await checkDocument(new TextEncoder().encode(markdownText), 'document.md', 'text/markdown');
+      await this.checkRecipientHints(markdownCheck.recipients, manifest.subject_did);
 
       let blobRef;
       if (attachment?.bytes) {
-        const encrypted = await encryptBlobBytes(attachment.bytes, {
-          filename: attachment.filename || 'attachment.bin',
-          mimeType: attachment.mimeType || 'application/octet-stream',
-        });
+        const encrypted = await encryptChecked(attachment, 'attachment.bin',
+          (hints) => this.checkRecipientHints(hints, manifest.subject_did));
         await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode,
           fetchImpl,
@@ -173,52 +232,64 @@ export function createDeliveryBridge(options = {}) {
       const ackedEnvelopeIds = [];
       const ackedBlobIds = [];
       for (const item of items) {
-        const opened = await openDeliveryEnvelope(item.envelope, {
-          recipientPrivateJwk: encPrivateJwk,
-          recipientDid,
-        });
-        const verifiedVcs = [];
-        for (const vc of opened.payload?.verifiable_credentials ?? []) {
-          if (vc.format === 'sd-jwt') {
-            const issuerJwk = vc.issuer_did ? issuerPublicJwks[vc.issuer_did] : undefined;
-            const check = await verifyEmbeddedSdJwtHolderBinding(
-              vc.credential,
-              opened.senderDid,
-              issuerJwk,
-            );
-            verifiedVcs.push({ ...check, format: vc.format });
-          }
-        }
-
-        let attachment = null;
-        if (opened.payload?.blob_ref) {
-          const ref = opened.payload.blob_ref;
-          const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id, { fetchImpl });
-          const plainBytes = await decryptBlobBytes(encBytes, ref);
-          attachment = { filename: ref.filename, mimeType: ref.mime_type, bytes: plainBytes };
-          ackedBlobIds.push(ref.blob_id);
-        }
-
-        let savedDriveFile = null;
-        if (saveToGoogleDrive && googleVault && opened.payload?.markdown) {
-          savedDriveFile = await googleVault.saveFile({
-            name: `${opened.docId}.md`,
-            content: opened.payload.markdown,
-            mimeType: 'text/markdown',
+        try {
+          const opened = await openDeliveryEnvelope(item.envelope, {
+            recipientPrivateJwk: encPrivateJwk,
+            recipientDid,
           });
-        }
+          const verifiedVcs = [];
+          for (const vc of opened.payload?.verifiable_credentials ?? []) {
+            if (vc.format === 'sd-jwt') {
+              const issuerJwk = vc.issuer_did ? issuerPublicJwks[vc.issuer_did] : undefined;
+              const check = await verifyEmbeddedSdJwtHolderBinding(
+                vc.credential,
+                opened.senderDid,
+                issuerJwk,
+              );
+              verifiedVcs.push({ ...check, format: vc.format });
+            }
+          }
 
-        ackedEnvelopeIds.push(opened.envelopeId);
-        received.push({
-          envelopeId: opened.envelopeId,
-          senderDid: opened.senderDid,
-          docId: opened.docId,
-          payload: opened.payload,
-          attachment,
-          verifiedVcs,
-          savedDriveFile,
-          sources: item.sources,
-        });
+          let attachment = null;
+          let scanStatus = 'not_scanned';
+          if (opened.payload?.markdown !== undefined) {
+            if (typeof opened.payload.markdown !== 'string') throw new Error('Markdown 本文の形式が不正です。');
+            const checked = await checkReceived(new TextEncoder().encode(opened.payload.markdown), 'document.md', opened.contentType);
+            scanStatus = checked.scanStatus;
+          }
+          if (opened.payload?.blob_ref) {
+            const ref = opened.payload.blob_ref;
+            const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id, { fetchImpl });
+            const plainBytes = await decryptBlobBytes(encBytes, ref);
+            const checked = await checkReceived(plainBytes, ref.filename, ref.mime_type);
+            attachment = { filename: ref.filename, mimeType: checked.mimeType, bytes: plainBytes, scanStatus: checked.scanStatus };
+          }
+
+          let savedDriveFile = null;
+          if (saveToGoogleDrive && googleVault && opened.payload?.markdown) {
+            savedDriveFile = await googleVault.saveFile({
+              name: `${opened.docId}.md`,
+              content: opened.payload.markdown,
+              mimeType: 'text/markdown',
+            });
+          }
+
+          if (attachment) ackedBlobIds.push(opened.payload.blob_ref.blob_id);
+          ackedEnvelopeIds.push(opened.envelopeId);
+          received.push({
+            envelopeId: opened.envelopeId,
+            senderDid: opened.senderDid,
+            docId: opened.docId,
+            payload: opened.payload,
+            attachment,
+            verifiedVcs,
+            savedDriveFile,
+            scanStatus,
+            sources: item.sources,
+          });
+        } catch (error) {
+          errors.push({ url: item.sources[0]?.url ?? deliveryBaseUrl, error: error instanceof Error ? error.message : String(error) });
+        }
       }
 
       let acked = { removed: 0, blobsDeleted: 0 };
@@ -444,10 +515,8 @@ export function createDeliveryBridge(options = {}) {
 
       let blobRef;
       if (attachment?.bytes) {
-        const encrypted = await encryptBlobBytes(attachment.bytes, {
-          filename: attachment.filename || title,
-          mimeType: attachment.mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        });
+        const encrypted = await encryptChecked(attachment, title,
+          (hints) => this.checkRecipientHints(hints, manifest.subject_did));
         await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode: 'fallback',
           fetchImpl,
@@ -520,10 +589,8 @@ export function createDeliveryBridge(options = {}) {
         const { manifest } = await this.resolveRecipient(recipientDidOrSubject);
         let blobRef;
         if (attachment?.bytes) {
-          const encrypted = await encryptBlobBytes(attachment.bytes, {
-            filename: attachment.filename || 'school-record.docx',
-            mimeType: attachment.mimeType || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          });
+          const encrypted = await encryptChecked(attachment, 'school-record.docx',
+            (hints) => this.checkRecipientHints(hints, manifest.subject_did));
           await uploadEncryptedBlobToRelays(manifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
             mode: 'fallback',
             fetchImpl,

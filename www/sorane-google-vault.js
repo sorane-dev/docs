@@ -485,6 +485,12 @@ async function initBrowserGoogleVault() {
         includeGemini: true,
         redirect: location.pathname + location.search,
       });
+    } else if (action === 'open-gemini-live') {
+      if (session.authenticated && session.include_gemini) {
+        window.soraneOpenGeminiLiveModal?.();
+      } else {
+        void openGoogleModal();
+      }
     }
   });
 
