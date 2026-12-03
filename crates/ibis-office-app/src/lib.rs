@@ -2092,6 +2092,16 @@ mod web {
         }
     }
 
+    /// Whether the workspace or standalone editor can accept local files.
+    #[wasm_bindgen]
+    pub fn local_file_ready() -> bool {
+        with_app(|cx| {
+            with_workspace(cx, |_, _, _| ()).is_some()
+                || crate::shell::host_editor::with_editor(cx, |_, _, _| ()).is_some()
+        })
+        .unwrap_or(false)
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]

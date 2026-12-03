@@ -18,6 +18,7 @@ import init, {
   host_snapshot,
   host_snapshot_name,
   host_editor_ready,
+  local_file_ready,
   open_local_file,
   open_workspace_ifc,
   set_web_vault_tree,
@@ -1432,7 +1433,9 @@ if (!('gpu' in navigator)) {
       }
     }
     if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {
+      // Start in the workspace and wait for GPUI to create its window before opening the tab.
       await run(base);
+      await waitForEditor(local_file_ready, ja ? 'エディターの準備が間に合いませんでした' : 'The editor did not become ready in time');
       open_local_file(file.name, file.bytes);
     } else {
       await run(base, file?.name, file?.bytes);
