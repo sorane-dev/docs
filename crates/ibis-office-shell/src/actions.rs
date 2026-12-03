@@ -22,6 +22,8 @@ actions!(
         Open,
         /// Open a local folder or its Git history.
         OpenFolder,
+        /// Read identity evidence from a PC/SC card on macOS.
+        ReadIdentityCard,
         /// Make a new, empty Word document (ファイル > 新規作成 > ドキュメント).
         NewDocument,
         /// The start window's ファイル > 新しい文書 (⌘D, only in the start window): a new, empty document.

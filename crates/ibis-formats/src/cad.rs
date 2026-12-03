@@ -4,7 +4,7 @@
 //! Pure-Rust 2D CAD reader and SVG/Markdown exporter for Japanese public-sector
 //! electronic delivery formats: DXF, SXF (`.sfc` / `.p21`), and Jw_cad (`.jww`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::{Error, Opened};
 
@@ -168,32 +168,56 @@ fn normalize_zip_path(base_dir: &str, rel: &str) -> String {
     parts.join("/")
 }
 
+/// Most SAF / image references followed in one P2Z/SFZ archive (drawing and SAF files together).
+const MAX_SXF_REFERENCES: usize = 1024;
+/// Largest declared (expanded) size of one entry read from a P2Z/SFZ archive.
+const MAX_SXF_ENTRY_BYTES: usize = 256 * 1024 * 1024;
+/// Largest total expanded size of the SAF / image attachments read from one archive.
+const MAX_SXF_ATTACHMENT_TOTAL_BYTES: usize = 512 * 1024 * 1024;
+
 fn extract_sxf_references(text: &str) -> Vec<String> {
     const EXTS: &[&str] = &[".saf", ".tif", ".tiff", ".jpg", ".jpeg", ".png", ".bmp"];
     let mut refs = Vec::new();
+    // Deduplicate case-insensitively through a set: a linear scan per token is quadratic, and a crafted drawing with many
+    // distinct names would stall the preview.
+    let mut seen = HashSet::new();
     for token in text.split(|c: char| matches!(c, '\'' | '"' | ',' | '(' | ')' | ';' | '=' | '\r' | '\n' | '\t' | ' ')) {
         let trimmed = token.trim();
         if trimmed.is_empty() || trimmed.len() > 260 {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if EXTS.iter().any(|ext| lower.ends_with(ext))
-            && !refs.iter().any(|r: &String| r.eq_ignore_ascii_case(trimmed))
-        {
+        if EXTS.iter().any(|ext| lower.ends_with(ext)) && seen.insert(lower) {
             refs.push(trimmed.to_string());
+            if refs.len() >= MAX_SXF_REFERENCES {
+                break;
+            }
         }
     }
     refs
 }
 
-fn find_zip_entry_case_insensitive(names: &[String], target: &str) -> Option<String> {
-    if let Some(exact) = names.iter().find(|n| n.as_str() == target) {
-        return Some(exact.clone());
+/// Entry names of an archive, looked up exactly or case-insensitively (first entry wins, as a linear scan would).
+struct ZipNameIndex {
+    exact: HashSet<String>,
+    folded: HashMap<String, String>,
+}
+
+impl ZipNameIndex {
+    fn new(names: &[String]) -> Self {
+        let mut folded = HashMap::new();
+        for name in names {
+            folded.entry(name.to_ascii_lowercase()).or_insert_with(|| name.clone());
+        }
+        Self { exact: names.iter().cloned().collect(), folded }
     }
-    names
-        .iter()
-        .find(|n| n.eq_ignore_ascii_case(target))
-        .cloned()
+
+    fn find(&self, target: &str) -> Option<String> {
+        if self.exact.contains(target) {
+            return Some(target.to_string());
+        }
+        self.folded.get(&target.to_ascii_lowercase()).cloned()
+    }
 }
 
 fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
@@ -230,6 +254,13 @@ fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
         .iter()
         .find(|e| e.name == *drawing_entry_name)
         .ok_or_else(|| Error::new(format!("{drawing_entry_name} の読み込みに失敗しました")))?;
+    // The declared size is what the entry expands to (up to 4 GiB from a few MiB of deflate): refuse it before expanding.
+    if drawing_entry.size > MAX_SXF_ENTRY_BYTES {
+        return Err(Error::new(format!(
+            "{drawing_entry_name} は展開後のサイズが上限 ({} MiB) を超えています",
+            MAX_SXF_ENTRY_BYTES / (1024 * 1024)
+        )));
+    }
     let drawing_bytes = archive
         .read(drawing_entry)
         .map_err(|e| Error::new(format!("{drawing_entry_name} の読み込みに失敗しました: {e}")))?;
@@ -250,32 +281,42 @@ fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
         .map(|(dir, _)| dir)
         .unwrap_or("");
 
+    let names = ZipNameIndex::new(&all_names);
     let mut queue: Vec<(String, String)> = extract_sxf_references(&drawing_text)
         .into_iter()
         .map(|r| (r, base_dir.to_string()))
         .collect();
+    // (lower-case reference, folder) pairs already queued, and lower-case resolved paths, so each check is a lookup.
+    let mut queued: HashSet<(String, String)> =
+        queue.iter().map(|(q, dir)| (q.to_ascii_lowercase(), dir.clone())).collect();
+    let queued_paths: HashSet<String> = queue
+        .iter()
+        .map(|(q, dir)| normalize_zip_path(dir, q).to_ascii_lowercase())
+        .collect();
     for name in &all_names {
+        if queue.len() >= MAX_SXF_REFERENCES {
+            break;
+        }
         if name.to_ascii_lowercase().ends_with(".saf")
-            && !queue
-                .iter()
-                .any(|(q, dir)| normalize_zip_path(dir, q).eq_ignore_ascii_case(name))
+            && !queued_paths.contains(&name.to_ascii_lowercase())
         {
+            queued.insert((name.to_ascii_lowercase(), String::new()));
             queue.push((name.clone(), String::new()));
         }
     }
 
     let mut seen_entries = BTreeSet::new();
+    let mut attachment_bytes = 0usize;
     let mut idx = 0usize;
     while idx < queue.len() {
         let (raw_ref, origin_dir) = queue[idx].clone();
         idx += 1;
         let normalized_origin = normalize_zip_path(&origin_dir, &raw_ref);
         let normalized_base = normalize_zip_path(base_dir, &raw_ref);
-        let resolved = find_zip_entry_case_insensitive(&all_names, &normalized_origin)
-            .or_else(|| find_zip_entry_case_insensitive(&all_names, &normalized_base))
-            .or_else(|| {
-                find_zip_entry_case_insensitive(&all_names, raw_ref.trim_start_matches("./"))
-            });
+        let resolved = names
+            .find(&normalized_origin)
+            .or_else(|| names.find(&normalized_base))
+            .or_else(|| names.find(raw_ref.trim_start_matches("./")));
         let Some(entry_name) = resolved else {
             if !drawing.unresolved_attachments.contains(&raw_ref) {
                 drawing.unresolved_attachments.push(raw_ref);
@@ -289,6 +330,14 @@ fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
             drawing.unresolved_attachments.push(raw_ref);
             continue;
         };
+        // Skip (as unresolved) attachments that would expand past the per-entry or per-archive budget.
+        if zip_entry.size > MAX_SXF_ENTRY_BYTES
+            || attachment_bytes.saturating_add(zip_entry.size) > MAX_SXF_ATTACHMENT_TOTAL_BYTES
+        {
+            drawing.unresolved_attachments.push(raw_ref);
+            continue;
+        }
+        attachment_bytes += zip_entry.size;
         let Ok(bytes) = archive.read(zip_entry) else {
             drawing.unresolved_attachments.push(raw_ref);
             continue;
@@ -301,10 +350,10 @@ fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
                 .map(|(dir, _)| dir.to_string())
                 .unwrap_or_default();
             for sub_ref in extract_sxf_references(&saf_text) {
-                if !queue
-                    .iter()
-                    .any(|(q, dir)| q.eq_ignore_ascii_case(&sub_ref) && dir == &saf_dir)
-                {
+                if queue.len() >= MAX_SXF_REFERENCES {
+                    break;
+                }
+                if queued.insert((sub_ref.to_ascii_lowercase(), saf_dir.clone())) {
                     queue.push((sub_ref, saf_dir.clone()));
                 }
             }
@@ -323,9 +372,11 @@ fn parse_sxf_archive(data: &[u8]) -> Result<CadDrawing, Error> {
                 summary_lines,
             });
         } else {
-            let dimensions = image::load_from_memory(&bytes)
+            // Only the header is read for the size: decoding the whole picture is not needed (and a crafted one is large).
+            let dimensions = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
                 .ok()
-                .map(|img| (img.width(), img.height()));
+                .and_then(|reader| reader.into_dimensions().ok());
             drawing.attachments.push(CadAttachment {
                 name: entry_name,
                 kind: "Image".into(),
@@ -1508,5 +1559,57 @@ ENDSEC; END-ISO-10303-21;"#;
         multi_writer.add("b.sfc", meta, sfc_text.as_bytes()).unwrap();
         let multi_zip = multi_writer.finish().unwrap();
         assert!(parse(&multi_zip).is_err());
+    }
+
+    fn sfz_with(sfc: &str, extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = ibis_ooxml::zip::Writer::new();
+        let meta = ibis_ooxml::zip::EntryMeta::default();
+        writer.add("drawings/plan.sfc", meta.clone(), sfc.as_bytes()).unwrap();
+        for (name, bytes) in extra {
+            writer.add(name, meta.clone(), bytes).unwrap();
+        }
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn sxf_archive_with_many_references_stays_bounded() {
+        // 200k distinct picture names: the old linear de-duplication took minutes here.
+        let mut refs = String::new();
+        for i in 0..200_000 {
+            refs.push_str(&format!("r{i}.png,"));
+        }
+        let sfc = format!(
+            "SCADEC\n/*SXF\ndrawing_sheet_feature('A',1,0,841,594)\nline_feature('1',1,0,0,100,50,1,1)\ncomment('{refs}')\nSXF*/\n"
+        );
+        let sfz = sfz_with(&sfc, &[("drawings/r1.png", b"not an image")]);
+        let started = std::time::Instant::now();
+        let drawing = parse(&sfz).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        assert_eq!(drawing.attachments.len(), 1);
+        assert_eq!(drawing.unresolved_attachments.len(), MAX_SXF_REFERENCES - 1);
+        assert!(drawing.unresolved_attachments.contains(&"r0.png".to_string()));
+    }
+
+    #[test]
+    fn sxf_archive_refuses_an_entry_that_expands_past_the_limit() {
+        let sfc = "SCADEC\n/*SXF\ndrawing_sheet_feature('A',1,0,841,594)\nSXF*/\n";
+        let mut sfz = sfz_with(sfc, &[]);
+        // Declare a 1 GiB expanded size in the central directory (a deflate bomb would carry this honestly).
+        let cd = sfz.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        sfz[cd + 24..cd + 28].copy_from_slice(&(1u32 << 30).to_le_bytes());
+        let err = parse(&sfz).unwrap_err();
+        assert!(err.to_string().contains("上限"), "{err}");
+    }
+
+    #[test]
+    fn sxf_archive_reads_attachment_size_from_the_image_header() {
+        let mut png_bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(5, 7, image::Rgba([0, 0, 0, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .unwrap();
+        let sfc = "SCADEC\n/*SXF\ndrawing_sheet_feature('A',1,0,841,594)\ncomment('./PIC.PNG')\nSXF*/\n";
+        let drawing = parse(&sfz_with(sfc, &[("drawings/pic.png", &png_bytes)])).unwrap();
+        assert_eq!(drawing.attachments.len(), 1);
+        assert_eq!(drawing.attachments[0].dimensions, Some((5, 7)));
     }
 }

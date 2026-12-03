@@ -30,7 +30,12 @@ struct Scan {
     issuer: String,
     issuer_jwk: PathBuf,
     signer_chain: Vec<PathBuf>,
+    // Older scan configurations opted in by supplying this field.
     number_purpose: Option<String>,
+    #[serde(default)]
+    retain_number: bool,
+    #[serde(default)]
+    photo_with_number: bool,
     #[serde(default)]
     read_surface: bool,
     #[serde(default)]
@@ -47,14 +52,71 @@ enum Card {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+pub(crate) struct Request {
     format: Format,
     credential_id: String,
-    client_id: String,
+    pub(crate) client_id: String,
     nonce: String,
-    response_uri: String,
-    claims: BTreeSet<String>,
-    number_purpose: Option<String>,
+    pub(crate) response_uri: String,
+    pub(crate) claims: BTreeSet<String>,
+    pub(crate) number_purpose: Option<String>,
+}
+
+impl Request {
+    pub(crate) fn load(path: &Path) -> Result<Self, String> {
+        config(path)
+    }
+
+    pub(crate) fn presentation(&self) -> PresentationRequest<'_> {
+        PresentationRequest {
+            format: match self.format {
+                Format::SdJwt => PresentationFormat::SdJwt,
+                Format::Mdoc => PresentationFormat::Mdoc,
+            },
+            credential_id: &self.credential_id,
+            client_id: &self.client_id,
+            nonce: &self.nonce,
+            response_uri: &self.response_uri,
+            claims: &self.claims,
+            number_purpose: self.number_purpose.as_deref(),
+        }
+    }
+
+    pub(crate) fn validate_sensitive_recipient(&self) -> Result<(), String> {
+        if !self.claims.contains("my_number") {
+            return Ok(());
+        }
+        let path = crate::app_data::base()
+            .ok_or_else(|| crate::i18n::text("card-presentation.untrusted").to_string())?
+            .join("ibisOffice/card-evidence/trusted-verifiers.json");
+        self.validate_trusted_recipient(&path)
+    }
+
+    fn validate_trusted_recipient(&self, path: &Path) -> Result<(), String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TrustedVerifier {
+            client_id: String,
+            response_uri: String,
+        }
+
+        let untrusted = || crate::i18n::text("card-presentation.untrusted").to_string();
+        let verifiers: Vec<TrustedVerifier> = config(path).map_err(|_| untrusted())?;
+        if !verifiers.iter().any(|entry| {
+            entry.client_id == self.client_id && entry.response_uri == self.response_uri
+        }) {
+            return Err(untrusted());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn format_name(&self) -> &'static str {
+        match self.format {
+            Format::SdJwt => "SD-JWT",
+            Format::Mdoc => "mdoc",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -92,7 +154,7 @@ fn secret(prompt: &str) -> Result<Zeroizing<String>, String> {
         .map_err(|_| "Could not read the private terminal input".into())
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -106,10 +168,50 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn load_issuer(
+    config_path: &Path,
+    id: &str,
+    key: &Path,
+    chain: &[PathBuf],
+) -> Result<Issuer, String> {
+    let dir = config_path.parent().unwrap_or(Path::new("."));
+    let jwk = Zeroizing::new(read(&dir.join(key), 16384)?);
+    let chain = chain
+        .iter()
+        .map(|path| read(&dir.join(path), 65536))
+        .collect::<Result<_, _>>()?;
+    Issuer::new(
+        id,
+        std::str::from_utf8(&jwk).map_err(|_| "Invalid JWK encoding")?,
+        chain,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn load_issuer_for_app(path: &Path) -> Result<(Issuer, Option<String>), String> {
+    #[derive(Deserialize)]
+    struct IssuerConfig {
+        issuer: String,
+        issuer_jwk: PathBuf,
+        signer_chain: Vec<PathBuf>,
+        reader: Option<String>,
+    }
+    let settings: IssuerConfig = config(path)?;
+    let issuer = load_issuer(
+        path,
+        &settings.issuer,
+        &settings.issuer_jwk,
+        &settings.signer_chain,
+    )?;
+    Ok((issuer, settings.reader))
+}
+
 fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     let config: Scan = config(config_path)?;
+    let retain_number = config.retain_number || config.number_purpose.is_some();
     if (!matches!(config.card, Card::MyNumber)
-        && (config.number_purpose.is_some() || config.read_surface))
+        && (retain_number || config.read_surface || config.photo_with_number))
+        || (config.photo_with_number && !config.read_surface)
         || (!matches!(config.card, Card::DriverLicense) && config.use_license_pin2)
     {
         return Err("Card options do not match the selected card".into());
@@ -117,17 +219,11 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     if output.exists() {
         return Err("The evidence output file already exists".into());
     }
-    let dir = config_path.parent().unwrap_or(Path::new("."));
-    let jwk = Zeroizing::new(read(&dir.join(&config.issuer_jwk), 16384)?);
-    let chain = config
-        .signer_chain
-        .iter()
-        .map(|path| read(&dir.join(path), 65536))
-        .collect::<Result<_, _>>()?;
-    let issuer = Issuer::new(
+    let issuer = load_issuer(
+        config_path,
         &config.issuer,
-        std::str::from_utf8(&jwk).map_err(|_| "Invalid JWK encoding")?,
-        chain,
+        &config.issuer_jwk,
+        &config.signer_chain,
     )?;
     let passphrase = secret("New evidence passphrase: ")?;
     if secret("Confirm evidence passphrase: ")?.as_str() != passphrase.as_str() {
@@ -136,19 +232,36 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
     let mut reader = PcscCardTransport::connect(config.reader.as_deref())?;
     let evidence = match config.card {
         Card::MyNumber => {
-            if let Some(purpose) = &config.number_purpose {
-                eprintln!("Capture and store My Number for statutory purpose {purpose:?}.");
+            use crate::jpki_card::MyNumberPortrait;
+            if retain_number || config.photo_with_number {
+                let notice = if retain_number {
+                    "Capture and save My Number in the encrypted evidence."
+                } else {
+                    "Use My Number locally to read the portrait and discard it afterwards."
+                };
+                eprintln!("{notice}");
                 if secret("Type YES to confirm: ")?.as_str() != "YES" {
                     return Err("Number capture was cancelled".into());
                 }
             }
             let pin = secret("My Number Card input-assistance PIN: ")?;
+            let surface_code_b =
+                (config.read_surface && !retain_number && !config.photo_with_number)
+                    .then(|| secret("Card front verification code B (14 digits): "))
+                    .transpose()?;
+            let portrait = if let Some(code) = surface_code_b.as_ref() {
+                MyNumberPortrait::CodeB(code)
+            } else if config.read_surface {
+                MyNumberPortrait::UseMyNumber
+            } else {
+                MyNumberPortrait::None
+            };
             card_evidence::capture(
                 &mut reader,
                 CardInput::MyNumber {
                     pin: &pin,
-                    number_purpose: config.number_purpose.as_deref(),
-                    read_surface: config.read_surface,
+                    retain_number,
+                    portrait,
                 },
                 &issuer,
                 &passphrase,
@@ -191,7 +304,9 @@ fn scan(config_path: &Path, output: &Path) -> Result<(), String> {
 }
 
 fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(), String> {
-    let request: Request = config(request_path)?;
+    let request = Request::load(request_path)?;
+    request.presentation().validate_number_purpose()?;
+    request.validate_sensitive_recipient()?;
     eprintln!(
         "Create a presentation for {:?} at {:?} with {:?}.",
         request.client_id, request.response_uri, request.claims
@@ -210,18 +325,7 @@ fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(
     let token = Zeroizing::new(card_evidence::present(
         &evidence,
         &secret,
-        &PresentationRequest {
-            format: match request.format {
-                Format::SdJwt => PresentationFormat::SdJwt,
-                Format::Mdoc => PresentationFormat::Mdoc,
-            },
-            credential_id: &request.credential_id,
-            client_id: &request.client_id,
-            nonce: &request.nonce,
-            response_uri: &request.response_uri,
-            claims: &request.claims,
-            number_purpose: request.number_purpose.as_deref(),
-        },
+        &request.presentation(),
     )?);
     write_new(output, token.as_bytes())
 }
@@ -249,4 +353,33 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
         _ => return Err(HELP.into()),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_number_verifier_requires_the_configured_id_and_exact_endpoint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trusted-verifiers.json");
+        let mut request: Request = serde_json::from_value(serde_json::json!({
+            "format": "sd_jwt",
+            "credential_id": "identity",
+            "client_id": "verifier.example",
+            "nonce": "synthetic",
+            "response_uri": "https://verifier.example/response",
+            "claims": ["my_number"],
+            "number_purpose": "synthetic purpose"
+        }))
+        .unwrap();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+        std::fs::write(&path, br#"[{"client_id":"verifier.example","response_uri":"https://verifier.example/response"}]"#).unwrap();
+        assert!(request.validate_trusted_recipient(&path).is_ok());
+        request.response_uri = "https://verifier.example/other".into();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+        request.response_uri = "https://verifier.example/response".into();
+        request.client_id = "another-verifier.example".into();
+        assert!(request.validate_trusted_recipient(&path).is_err());
+    }
 }

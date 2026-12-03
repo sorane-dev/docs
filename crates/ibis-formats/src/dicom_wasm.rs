@@ -35,6 +35,10 @@ impl fmt::Display for Tag {
     }
 }
 
+/// Most pixels decoded for a compressed preview: the same 8192 x 8192 bound as uncompressed pixel data. A few hundred
+/// bytes of JPEG 2000 / JPEG XL can declare a far larger frame, and decoding it would allocate gigabytes.
+const MAX_PREVIEW_PIXELS: u64 = 8192 * 8192;
+
 pub const DEFAULT_PII_TAGS: &[(Tag, &str)] = &[
     (Tag(0x0010, 0x0010), "PatientName"),
     (Tag(0x0010, 0x0020), "PatientID"),
@@ -611,7 +615,7 @@ fn extract_preview_png(
     if is_jpeg2000_ts(ts_uid) {
         let j2k_bytes = extract_encapsulated_frame(pixel_el.value, endian)
             .unwrap_or_else(|| pixel_el.value.to_vec());
-        let decoded = match j2k_rs::decode(&j2k_bytes) {
+        let decoded = match j2k_rs::decode_with_pixel_limit(&j2k_bytes, MAX_PREVIEW_PIXELS) {
             Ok(d) => d,
             Err(e) => {
                 warnings.push(crate::words::format("medical.dicom.warning.j2k-decode", &[("error", &e)]));
@@ -641,7 +645,7 @@ fn extract_preview_png(
             }
         };
         apply_roi_masks(&mut rgba, decoded.width, decoded.height, roi_masks);
-        return Some(encode_rgba_png(decoded.width, decoded.height, &rgba));
+        return encode_rgba_png(decoded.width, decoded.height, &rgba);
     }
 
     if is_jpeg_ts(ts_uid) {
@@ -652,7 +656,7 @@ fn extract_preview_png(
             let (w, h) = rgba_img.dimensions();
             let mut rgba = rgba_img.into_raw();
             apply_roi_masks(&mut rgba, w, h, roi_masks);
-            return Some(encode_rgba_png(w, h, &rgba));
+            return encode_rgba_png(w, h, &rgba);
         }
         warnings.push(crate::words::format("medical.dicom.warning.compressed", &[("ts_uid", &ts_uid)]));
         return None;
@@ -730,7 +734,7 @@ fn extract_preview_png(
     };
 
     apply_roi_masks(&mut rgba, cols, rows, roi_masks);
-    Some(encode_rgba_png(cols, rows, &rgba))
+    encode_rgba_png(cols, rows, &rgba)
 }
 
 fn apply_roi_masks(rgba: &mut [u8], width: u32, height: u32, masks: &[RedactionRect]) {
@@ -863,7 +867,13 @@ pub fn embed_dicom_into_docx_flow(
     Ok(asset)
 }
 
-fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+/// PNG of `width` x `height` RGBA pixels, or `None` when `rgba` is shorter than that (a decoder returned fewer samples
+/// than its header declared): slicing past the end would panic.
+fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let needed = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    if width == 0 || height == 0 || rgba.len() < needed {
+        return None;
+    }
     let mut raw_scanlines = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
     let stride = width as usize * 4;
     for y in 0..height as usize {
@@ -883,7 +893,7 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     write_png_chunk(&mut png, b"IHDR", &ihdr);
     write_png_chunk(&mut png, b"IDAT", &compressed);
     write_png_chunk(&mut png, b"IEND", &[]);
-    png
+    Some(png)
 }
 
 fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
@@ -964,5 +974,39 @@ mod tests {
         let (tags, bad) = parse_tag_list("0008,1040 (0010,0010) 00200010 invalid");
         assert_eq!(tags, vec![Tag(0x0008, 0x1040), Tag(0x0010, 0x0010), Tag(0x0020, 0x0010)]);
         assert_eq!(bad, vec!["invalid"]);
+    }
+
+    /// A tiny JPEG 2000 codestream whose SIZ header declares a `side` x `side` frame (one tile).
+    fn oversized_j2k(side: u32) -> Vec<u8> {
+        let options = j2k_rs::EncodeOptions::default();
+        let mut j2k = j2k_rs::encode_j2k(&[37, 81, 205], 1, 1, j2k_rs::PixelFormat::Rgb8, &options).unwrap();
+        let siz = j2k.windows(2).position(|w| w == [0xFF, 0x51]).unwrap();
+        // Xsiz, Ysiz, XTsiz, YTsiz
+        for offset in [6, 10, 22, 26] {
+            j2k[siz + offset..siz + offset + 4].copy_from_slice(&side.to_be_bytes());
+        }
+        j2k
+    }
+
+    #[test]
+    fn encode_rgba_png_refuses_short_pixel_data() {
+        assert!(encode_rgba_png(2, 2, &[0; 16]).is_some());
+        assert!(encode_rgba_png(2, 2, &[0; 15]).is_none());
+        assert!(encode_rgba_png(0, 2, &[]).is_none());
+    }
+
+    #[test]
+    fn wasm_dicom_skips_a_jpeg2000_frame_past_the_pixel_limit() {
+        let mut dcm = vec![0u8; 128];
+        dcm.extend_from_slice(b"DICM");
+        push_explicit_el(&mut dcm, 0x0002, 0x0010, b"UI", b"1.2.840.10008.1.2.4.90");
+        push_explicit_el(&mut dcm, 0x0008, 0x0060, b"CS", b"CT");
+        // 20000 x 20000 declared in ~100 bytes: decoding it took several GB before the limit.
+        push_explicit_el(&mut dcm, 0x7FE0, 0x0010, b"OB", &oversized_j2k(20_000));
+        let started = std::time::Instant::now();
+        let asset = anonymize_and_extract(&dcm, &DicomAnonymizationProfile::default()).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(asset.png_bytes.is_none());
+        assert!(!asset.warnings.is_empty());
     }
 }

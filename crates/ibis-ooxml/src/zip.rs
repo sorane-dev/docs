@@ -82,11 +82,11 @@ pub struct Archive {
 }
 
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?))
 }
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
 impl Archive {
@@ -137,7 +137,7 @@ impl Archive {
             let local_name = u16_at(d, local + 26).ok_or_else(bad)? as usize;
             let local_extra = u16_at(d, local + 28).ok_or_else(bad)? as usize;
             let data_offset = local + 30 + local_name + local_extra;
-            let data_end = data_offset + compressed_size;
+            let data_end = data_offset.checked_add(compressed_size).ok_or_else(bad)?;
             if data_end > d.len() {
                 return Err(Error::new(format!("{name} が途中で切れています")));
             }

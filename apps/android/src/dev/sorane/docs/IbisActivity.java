@@ -1,13 +1,20 @@
 package dev.sorane.docs;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.NativeActivity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.media.AudioAttributes;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.AudioTrack;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.nfc.NfcAdapter;
 import android.nfc.Tag;
@@ -21,6 +28,7 @@ import android.security.keystore.KeyProperties;
 import android.util.AtomicFile;
 import android.system.Os;
 import android.text.InputType;
+import android.util.Base64;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.View;
@@ -31,26 +39,40 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.SecureRandom;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import javax.net.ssl.SSLSocket;
+import javax.net.ssl.SSLSocketFactory;
 import java.util.Locale;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 public class IbisActivity extends NativeActivity {
     private static final String TAG = "ibisOffice";
     private static final int REQ_OPEN_DOCUMENT = 1001;
     private static final int REQ_CREATE_DOCUMENT = 1002;
+    private static final int REQ_RECORD_AUDIO = 1003;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private ImeBridgeView imeView;
@@ -61,6 +83,8 @@ public class IbisActivity extends NativeActivity {
     private volatile CountDownLatch nfcTagLatch = null;
     private Uri pendingOpenUri = null;
     private final ConcurrentHashMap<String, Uri> exportUriByTempPath = new ConcurrentHashMap<>();
+    private volatile GeminiLiveSession liveSession = null;
+    private volatile PendingLiveStart pendingLiveStart = null;
 
     public static native void nativeOnFilePicked(long requestId, String path);
     public static native void nativeOnSavePathPicked(long requestId, String path);
@@ -73,6 +97,7 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnKeyboardChanged(float heightDp, int kind, float duration);
     public static native void nativeOnImeBackspace();
     public static native void nativeOnImeEnter();
+    public static native void nativeOnGeminiLiveEvent(String eventJson);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -522,6 +547,507 @@ public class IbisActivity extends NativeActivity {
         } catch (Throwable ignored) {}
         String last = uri.getLastPathSegment();
         return last != null ? new File(last).getName() : null;
+    }
+
+    public boolean startGeminiLive(String host, int port, String path, String bearerToken, String setupJson) {
+        stopGeminiLive();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingLiveStart = new PendingLiveStart(host, port, path, bearerToken, setupJson);
+            mainHandler.post(() -> requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO));
+            return true;
+        }
+        launchGeminiLiveSession(host, port, path, bearerToken, setupJson);
+        return true;
+    }
+
+    private void launchGeminiLiveSession(String host, int port, String path, String bearerToken, String setupJson) {
+        GeminiLiveSession session = new GeminiLiveSession(host, port, path, bearerToken, setupJson);
+        liveSession = session;
+        session.start();
+    }
+
+    public void sendGeminiLiveJson(String json) {
+        GeminiLiveSession session = liveSession;
+        if (session != null && json != null) {
+            session.sendText(json);
+        }
+    }
+
+    public void setGeminiLiveMuted(boolean muted) {
+        GeminiLiveSession session = liveSession;
+        if (session != null) {
+            session.setMuted(muted);
+        }
+    }
+
+    public void stopGeminiLive() {
+        pendingLiveStart = null;
+        GeminiLiveSession session = liveSession;
+        liveSession = null;
+        if (session != null) {
+            session.close();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_RECORD_AUDIO) {
+            PendingLiveStart pending = pendingLiveStart;
+            pendingLiveStart = null;
+            if (pending != null) {
+                if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                    launchGeminiLiveSession(pending.host, pending.port, pending.path, pending.bearerToken, pending.setupJson);
+                } else {
+                    emitGeminiLiveError("マイク権限が許可されませんでした。");
+                }
+            }
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopGeminiLive();
+        super.onDestroy();
+    }
+
+    private static void emitGeminiLiveError(String message) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "error");
+            obj.put("message", message != null ? message : "unknown error");
+            nativeOnGeminiLiveEvent(obj.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void emitGeminiLiveClosed(int code, String reason) {
+        try {
+            JSONObject obj = new JSONObject();
+            obj.put("type", "closed");
+            obj.put("code", code);
+            obj.put("reason", reason != null ? reason : "");
+            nativeOnGeminiLiveEvent(obj.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static final class PendingLiveStart {
+        final String host;
+        final int port;
+        final String path;
+        final String bearerToken;
+        final String setupJson;
+
+        PendingLiveStart(String host, int port, String path, String bearerToken, String setupJson) {
+            this.host = host;
+            this.port = port;
+            this.path = path;
+            this.bearerToken = bearerToken;
+            this.setupJson = setupJson;
+        }
+    }
+
+    private static final class GeminiLiveSession {
+        private static final int INPUT_SAMPLE_RATE = 16000;
+        private static final int OUTPUT_SAMPLE_RATE = 24000;
+
+        private final String host;
+        private final int port;
+        private final String path;
+        private final String bearerToken;
+        private final String setupJson;
+        private final Object writeLock = new Object();
+        private final SecureRandom rng = new SecureRandom();
+        private final LinkedBlockingQueue<byte[]> playbackQueue = new LinkedBlockingQueue<>();
+
+        private volatile boolean closed = false;
+        private volatile boolean muted = false;
+        private volatile boolean micStarted = false;
+        private SSLSocket socket;
+        private OutputStream wsOut;
+        private AudioRecord audioRecord;
+        private AudioTrack audioTrack;
+
+        GeminiLiveSession(String host, int port, String path, String bearerToken, String setupJson) {
+            this.host = host;
+            this.port = port;
+            this.path = path;
+            this.bearerToken = bearerToken;
+            this.setupJson = setupJson;
+        }
+
+        void setMuted(boolean muted) {
+            this.muted = muted;
+        }
+
+        void start() {
+            Thread t = new Thread(this::runSession, "gemini-live-ws");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        void close() {
+            if (closed) return;
+            closed = true;
+            playbackQueue.clear();
+            playbackQueue.offer(new byte[0]);
+            if (socket != null) {
+                try {
+                    sendFrameLocked(0x8, new byte[0]);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    socket.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (audioRecord != null) {
+                try {
+                    audioRecord.stop();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    audioRecord.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (audioTrack != null) {
+                try {
+                    audioTrack.pause();
+                    audioTrack.flush();
+                    audioTrack.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        private void runSession() {
+            int closeCode = 1000;
+            String closeReason = "";
+            try {
+                SSLSocketFactory factory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                SSLSocket s = (SSLSocket) factory.createSocket();
+                s.connect(new InetSocketAddress(host, port), 15000);
+                s.setSoTimeout(15000);
+                s.startHandshake();
+                socket = s;
+
+                byte[] keyBytes = new byte[16];
+                rng.nextBytes(keyBytes);
+                String wsKey = Base64.encodeToString(keyBytes, Base64.NO_WRAP);
+
+                OutputStream out = s.getOutputStream();
+                wsOut = out;
+                StringBuilder req = new StringBuilder();
+                req.append("GET ").append(path).append(" HTTP/1.1\r\n");
+                req.append("Host: ").append(host).append("\r\n");
+                req.append("Upgrade: websocket\r\n");
+                req.append("Connection: Upgrade\r\n");
+                req.append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n");
+                req.append("Sec-WebSocket-Version: 13\r\n");
+                req.append("Origin: https://").append(host).append("\r\n");
+                if (bearerToken != null && !bearerToken.isEmpty()) {
+                    req.append("Authorization: Bearer ").append(bearerToken).append("\r\n");
+                }
+                req.append("\r\n");
+                out.write(req.toString().getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+
+                BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+                String statusLine = readAsciiLine(in);
+                if (statusLine == null || !statusLine.contains(" 101 ")) {
+                    emitGeminiLiveError("Live API 接続失敗: " + (statusLine != null ? statusLine : "応答なし"));
+                    return;
+                }
+                while (true) {
+                    String line = readAsciiLine(in);
+                    if (line == null || line.isEmpty()) break;
+                }
+                s.setSoTimeout(0);
+
+                initAudioTrack();
+                sendText(setupJson);
+
+                ByteArrayOutputStream fragmented = null;
+                int fragmentedOpcode = 0;
+
+                while (!closed) {
+                    int b0 = in.read();
+                    if (b0 < 0) break;
+                    int b1 = in.read();
+                    if (b1 < 0) break;
+
+                    boolean fin = (b0 & 0x80) != 0;
+                    int opcode = b0 & 0x0f;
+                    boolean masked = (b1 & 0x80) != 0;
+                    long len = b1 & 0x7f;
+                    if (len == 126) {
+                        len = ((in.read() & 0xff) << 8) | (in.read() & 0xff);
+                    } else if (len == 127) {
+                        len = 0;
+                        for (int i = 0; i < 8; i++) {
+                            int b = in.read();
+                            if (b < 0) throw new EOFException();
+                            len = (len << 8) | (b & 0xff);
+                        }
+                    }
+                    if (len < 0 || len > 16 * 1024 * 1024) {
+                        throw new IOException("Frame too large: " + len);
+                    }
+                    byte[] mask = null;
+                    if (masked) {
+                        mask = new byte[4];
+                        readFully(in, mask, 4);
+                    }
+                    byte[] payload = new byte[(int) len];
+                    readFully(in, payload, (int) len);
+                    if (mask != null) {
+                        for (int i = 0; i < payload.length; i++) {
+                            payload[i] ^= mask[i & 3];
+                        }
+                    }
+
+                    if (opcode == 0x8) { // Close
+                        if (payload.length >= 2) {
+                            closeCode = ((payload[0] & 0xff) << 8) | (payload[1] & 0xff);
+                            if (payload.length > 2) {
+                                closeReason = new String(payload, 2, payload.length - 2, StandardCharsets.UTF_8);
+                            }
+                        }
+                        break;
+                    } else if (opcode == 0x9) { // Ping
+                        sendFrameLocked(0xA, payload);
+                        continue;
+                    } else if (opcode == 0xA) { // Pong
+                        continue;
+                    } else if (opcode == 0x1 || opcode == 0x2) { // Text or Binary
+                        if (fin) {
+                            handleServerMessage(new String(payload, StandardCharsets.UTF_8));
+                        } else {
+                            fragmented = new ByteArrayOutputStream();
+                            fragmented.write(payload);
+                            fragmentedOpcode = opcode;
+                        }
+                    } else if (opcode == 0x0 && fragmented != null) { // Continuation
+                        fragmented.write(payload);
+                        if (fin) {
+                            byte[] full = fragmented.toByteArray();
+                            fragmented = null;
+                            if (fragmentedOpcode == 0x1 || fragmentedOpcode == 0x2) {
+                                handleServerMessage(new String(full, StandardCharsets.UTF_8));
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                if (!closed) {
+                    emitGeminiLiveError("音声セッションエラー: " + t.getMessage());
+                }
+            } finally {
+                close();
+                emitGeminiLiveClosed(closeCode, closeReason);
+            }
+        }
+
+        private void handleServerMessage(String rawJson) {
+            try {
+                JSONObject msg = new JSONObject(rawJson);
+                if (msg.optBoolean("setupComplete", false) || msg.has("setupComplete")) {
+                    startMicCapture();
+                }
+                JSONObject sc = msg.optJSONObject("serverContent");
+                if (sc != null) {
+                    if (sc.optBoolean("interrupted", false)) {
+                        clearPlayback();
+                    }
+                    JSONObject modelTurn = sc.optJSONObject("modelTurn");
+                    if (modelTurn != null) {
+                        JSONArray parts = modelTurn.optJSONArray("parts");
+                        if (parts != null) {
+                            for (int i = 0; i < parts.length(); i++) {
+                                JSONObject part = parts.optJSONObject(i);
+                                if (part == null) continue;
+                                JSONObject inlineData = part.optJSONObject("inlineData");
+                                if (inlineData != null) {
+                                    String mime = inlineData.optString("mimeType", "");
+                                    String data = inlineData.optString("data", "");
+                                    if (mime.startsWith("audio/pcm") && !data.isEmpty()) {
+                                        byte[] pcm = Base64.decode(data, Base64.DEFAULT);
+                                        if (pcm.length > 0) {
+                                            playbackQueue.offer(pcm);
+                                        }
+                                        inlineData.remove("data");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                nativeOnGeminiLiveEvent(msg.toString());
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to handle Live server message", t);
+            }
+        }
+
+        private void initAudioTrack() {
+            int minBuf = AudioTrack.getMinBufferSize(
+                    OUTPUT_SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            int bufSize = Math.max(minBuf, OUTPUT_SAMPLE_RATE / 5 * 2);
+            AudioTrack track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setSampleRate(OUTPUT_SAMPLE_RATE)
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build())
+                    .setBufferSizeInBytes(bufSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            track.play();
+            audioTrack = track;
+
+            Thread playThread = new Thread(() -> {
+                while (!closed) {
+                    try {
+                        byte[] chunk = playbackQueue.take();
+                        if (closed || chunk.length == 0) continue;
+                        AudioTrack tr = audioTrack;
+                        if (tr != null && !closed) {
+                            tr.write(chunk, 0, chunk.length);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "gemini-live-play");
+            playThread.setDaemon(true);
+            playThread.start();
+        }
+
+        private void clearPlayback() {
+            playbackQueue.clear();
+            AudioTrack tr = audioTrack;
+            if (tr != null) {
+                try {
+                    tr.pause();
+                    tr.flush();
+                    tr.play();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+
+        private synchronized void startMicCapture() {
+            if (micStarted || closed) return;
+            micStarted = true;
+            Thread micThread = new Thread(() -> {
+                int minBuf = AudioRecord.getMinBufferSize(
+                        INPUT_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT);
+                int bufSize = Math.max(minBuf, 6400);
+                AudioRecord rec = new AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        INPUT_SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufSize);
+                if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                    emitGeminiLiveError("マイクの初期化に失敗しました。");
+                    rec.release();
+                    return;
+                }
+                audioRecord = rec;
+                rec.startRecording();
+                byte[] buf = new byte[3200]; // 100ms @ 16kHz 16-bit mono
+                while (!closed) {
+                    int n = rec.read(buf, 0, buf.length);
+                    if (n <= 0) continue;
+                    if (muted) continue;
+                    String b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP);
+                    String chunkJson = "{\"realtimeInput\":{\"mediaChunks\":[{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\""
+                            + b64 + "\"}]}}";
+                    sendText(chunkJson);
+                }
+            }, "gemini-live-mic");
+            micThread.setDaemon(true);
+            micThread.start();
+        }
+
+        void sendText(String text) {
+            if (closed || text == null) return;
+            byte[] payload = text.getBytes(StandardCharsets.UTF_8);
+            try {
+                sendFrameLocked(0x1, payload);
+            } catch (Throwable t) {
+                if (!closed) {
+                    Log.w(TAG, "Failed to send WebSocket text frame", t);
+                }
+            }
+        }
+
+        private void sendFrameLocked(int opcode, byte[] payload) throws IOException {
+            synchronized (writeLock) {
+                OutputStream out = wsOut;
+                if (out == null || closed && opcode != 0x8) return;
+                ByteArrayOutputStream frame = new ByteArrayOutputStream(14 + payload.length);
+                frame.write(0x80 | (opcode & 0x0f));
+                int len = payload.length;
+                if (len < 126) {
+                    frame.write(0x80 | len);
+                } else if (len <= 0xffff) {
+                    frame.write(0x80 | 126);
+                    frame.write((len >> 8) & 0xff);
+                    frame.write(len & 0xff);
+                } else {
+                    frame.write(0x80 | 127);
+                    long l = len;
+                    for (int i = 7; i >= 0; i--) {
+                        frame.write((int) ((l >> (i * 8)) & 0xff));
+                    }
+                }
+                byte[] mask = new byte[4];
+                rng.nextBytes(mask);
+                frame.write(mask);
+                for (int i = 0; i < payload.length; i++) {
+                    frame.write(payload[i] ^ mask[i & 3]);
+                }
+                out.write(frame.toByteArray());
+                out.flush();
+            }
+        }
+
+        private static String readAsciiLine(InputStream in) throws IOException {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            while (true) {
+                int b = in.read();
+                if (b < 0) return buf.size() == 0 ? null : buf.toString("US-ASCII");
+                if (b == '\n') {
+                    byte[] arr = buf.toByteArray();
+                    int len = arr.length;
+                    if (len > 0 && arr[len - 1] == '\r') len--;
+                    return new String(arr, 0, len, StandardCharsets.US_ASCII);
+                }
+                buf.write(b);
+            }
+        }
+
+        private static void readFully(InputStream in, byte[] dst, int len) throws IOException {
+            int off = 0;
+            while (off < len) {
+                int n = in.read(dst, off, len - off);
+                if (n < 0) throw new EOFException();
+                off += n;
+            }
+        }
     }
 
     private static final class ImeBridgeView extends View {

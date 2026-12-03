@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IFC 3Dビュー</title>
+  <link rel="stylesheet" href="./ifc-tab.css">
+  <script type="importmap">{"imports":{"three":"./vendor/build/three.module.js"}}</script>
+  <script type="module" src="./ifc-tab.js"></script>
+</head>
+<body>
+  <header>
+    <span id="status" role="status">IFC を読み込み中…</span>
+    <button id="reset" type="button" disabled>視点を戻す</button>
+  </header>
+  <main id="viewport" aria-label="IFC 3Dモデル"></main>
+  <aside id="properties" aria-label="選択した部材の属性" hidden></aside>
+</body>
+</html>
