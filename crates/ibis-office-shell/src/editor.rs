@@ -5450,6 +5450,12 @@ impl SlideEditor {
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !narrow_phone && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
             self.ensure_start_ai_assistant(window, cx);
+            self.sync_soft_keyboard();
+            let start_kb_height = if self.is_touch_device() && self.soft_keyboard.height > 0.0 {
+                self.soft_keyboard.height
+            } else {
+                0.0
+            };
             let d = d
                 .when(show_start_title, |d| d.child(self.render_title_row(window, cx)))
                 .when(show_start_menu && !at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
@@ -5457,13 +5463,16 @@ impl SlideEditor {
             if !narrow_phone && embedded.is_none_or(|p| p.show_left_pane)
                 && let Some(pane) = self.render_folder_pane(cx).or_else(|| self.render_git_workspace(cx))
             {
-                return d.child(div().flex().flex_1().min_h_0().child(pane).child(
-                    div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, cx)),
-                ));
+                return d
+                    .child(div().flex().flex_1().min_h_0().child(pane).child(
+                        div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, cx)),
+                    ))
+                    .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
             }
             return d
                 .child(self.render_start_view(narrow_phone, cx))
-                .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
+                .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)))
+                .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
         }
         if let Some(view) = self.structured_code_view.clone() {
             return d
@@ -5478,6 +5487,8 @@ impl SlideEditor {
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
                 .child(div().flex_1().min_h_0().w_full().child(view));
         }
+        #[cfg(target_os = "android")]
+        self.poll_android_live_voice_events(cx);
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         self.update_phone_view(narrow_phone, window, cx);
         let mobile_viewer = self.phone_view_only();
@@ -5601,6 +5612,7 @@ impl SlideEditor {
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(bottom_row)
             .when(keyboard_bar, |d| d.child(self.render_keyboard_toolbar(window, cx)).child(div().w_full().h(px(keyboard_height)).flex_none()))
+            .when(!keyboard_bar && self.is_touch_device() && self.soft_keyboard.height > 0.0, |d| d.child(div().w_full().h(px(self.soft_keyboard.height)).flex_none()))
     }
 
     /// Apply a font size (in points) chosen or typed in the toolbar font size pulldown (#120).

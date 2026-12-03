@@ -962,8 +962,14 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             }
             return Ok(());
         }
+        let is_geopackage = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpkg"))
+            || ibis_formats::geopackage::is_geopackage(&raw_data);
         if format == "svg" {
-            let svg = if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
+            let svg = if is_geopackage {
+                ibis_formats::geopackage::to_svg(&raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("GeoPackage has no drawable vector layer"))
+                })
+            } else if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
                 if ibis_formats::gis::is_shp(&raw_data) {
                     if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
                         ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
@@ -1029,6 +1035,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if matches!(format, "md" | "markdown")
             && (is_oasys
                 || is_wpd
+                || ibis_formats::hdf5::is_hdf5(&raw_data)
+                || is_geopackage
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
                 || ibis_formats::etax::is_etax(&raw_data)
@@ -1059,13 +1067,17 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::archive::is_lzh(&raw_data)
                 || ibis_formats::archive::is_7z(&raw_data))
         {
-            let md = if is_oasys {
+            let md = if is_geopackage {
+                ibis_formats::geopackage::to_markdown(&raw_data)
+            } else if is_oasys {
                 ibis_formats::oasys::open(&raw_data, "OASYS text preview")
                     .map_err(ibis_formats::Error::new)
                     .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
             } else if is_wpd {
                 ibis_formats::wpd::open(&raw_data)
                     .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
+            } else if ibis_formats::hdf5::is_hdf5(&raw_data) {
+                ibis_formats::hdf5::to_markdown(&raw_data)
             } else if ibis_formats::dicom::is_dicom(&raw_data) {
                 ibis_formats::dicom::input_to_markdown(&raw_data)
                     .map(|opt| opt.unwrap_or_default())
@@ -2193,6 +2205,13 @@ mod web {
     #[wasm_bindgen]
     pub fn host_snapshot_name() -> String {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
+    }
+
+    /// Check decrypted bytes locally, before a delivery client opens or acknowledges them.
+    #[wasm_bindgen]
+    pub fn inspect_delivery_document(bytes: &[u8], name: &str, mime: &str) -> Result<String, JsValue> {
+        ibis_formats::delivery_preflight::inspect_json(bytes, name, mime)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     /// Start the editor in the page. Icons are fetched from

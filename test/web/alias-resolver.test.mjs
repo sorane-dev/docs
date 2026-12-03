@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { inspectDeliveryFixture } from './delivery-inspector-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
@@ -532,6 +533,7 @@ test('AliasVaultStore TOFU cache resolves offline after initial Relay/reconcile 
 
   const vault1 = createAliasVaultStore(mockStorage);
   const bridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
     deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
     fetchImpl: flakyFetch,
     aliasVault: vault1,
@@ -914,6 +916,7 @@ test('DeliveryBridge.bindCitizenVcAlias binds My Number Card SD-JWT with strippe
     },
   };
   const bridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
     deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
     fetchImpl: (url, init) => dispatchDeliveryRelay(new Request(url, init), store, relayOptions),
   });
@@ -967,6 +970,7 @@ test('DeliveryBridge.sendVaultDocument and receiveToVault round-trip encrypted b
   });
 
   const bridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
     deliveryBaseUrl: 'https://relay.example/api/delivery/v1',
     fetchImpl: relayFetch,
   });
@@ -987,6 +991,24 @@ test('DeliveryBridge.sendVaultDocument and receiveToVault round-trip encrypted b
   });
   assert.equal(sendRes.succeeded.length, 1);
   assert.ok(sendRes.blobRef?.blob_id);
+
+  const guardedBridge = createDeliveryBridge({
+    inspectDocument: inspectDeliveryFixture,
+    requireMalwareScan: true,
+    scanDocument: async ({ filename }) => filename === 'evidence.pdf' ? 'blocked' : 'passed',
+    deliveryBaseUrl: RELAY_BASE,
+    fetchImpl: relayFetch,
+  });
+  const held = await guardedBridge.receiveToVault({
+    relays: recipManifest.relays,
+    rootPrivateJwk: recip.privateJwk,
+    rootPublicJwk: recip.publicJwk,
+    encPrivateJwk: recipEnc.privateJwk,
+    recipientDid: recip.did,
+  });
+  assert.equal(held.received.length, 0);
+  assert.equal(held.acked.removed, 0);
+  assert.ok(held.errors.some(({ error }) => error.includes('マルウェア検査ポリシー')));
 
   const recvRes = await bridge.receiveToVault({
     relays: recipManifest.relays,

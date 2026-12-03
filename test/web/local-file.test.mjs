@@ -61,6 +61,21 @@ test('CAD and GIS files are selectable in both Web file pickers', async () => {
   }
 });
 
+test('HDF5 containers are selectable in both Web file pickers', async () => {
+  let pickerOptions;
+  await pickLocalFile({ remember: false }, {
+    showOpenFilePicker: async (options) => {
+      pickerOptions = options;
+      return [{ getFile: async () => ({ name: 'scene.h5', arrayBuffer: async () => new ArrayBuffer(0) }) }];
+    },
+  });
+  const offered = pickerOptions.types.flatMap((group) => Object.values(group.accept).flat());
+  for (const extension of ['.h5', '.hdf5', '.he5']) {
+    assert.ok(acceptAttribute().split(',').includes(extension), extension);
+    assert.ok(offered.includes(extension), extension);
+  }
+});
+
 test('OASYS documents are selectable in both Web file pickers', () => {
   for (const [extension, mime] of [
     ['oas', 'application/vnd.fujitsu.oasys'],

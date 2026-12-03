@@ -440,7 +440,7 @@ export function openGeminiLiveModal({
   panel.id = 'sorane-gemini-live-panel';
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Gemini Live 音声アシスタント');
-  panel.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2100;width:min(440px,calc(100vw - 32px));max-height:min(620px,calc(100vh - 32px));background:#fff;border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 20px 50px rgba(15,23,42,.24);padding:14px 16px;display:flex;flex-direction:column;gap:10px;font:13px/1.5 system-ui,-apple-system,sans-serif;color:#0f172a';
+  panel.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:2100;width:auto;max-width:440px;margin-left:auto;max-height:min(75dvh,620px);background:#fff;border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 20px 50px rgba(15,23,42,.24);padding:14px 16px;display:flex;flex-direction:column;gap:10px;font:13px/1.5 system-ui,-apple-system,sans-serif;color:#0f172a';
 
   const header = document.createElement('div');
   header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px';
@@ -680,7 +680,13 @@ export function openGeminiLiveModal({
       await audioCtx.resume();
       nextPlayTime = audioCtx.currentTime;
 
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${wsProto}//${location.host}/api/google/gemini/live`);
 

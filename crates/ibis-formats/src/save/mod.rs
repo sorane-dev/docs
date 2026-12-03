@@ -315,6 +315,13 @@ pub fn open_progressive_with_options(
             return Ok((opened, None));
         }
 
+        if crate::hdf5::is_hdf5(&data) {
+            let markdown = crate::hdf5::to_markdown(&data)?;
+            let opened = crate::markdown::open_markdown(markdown.into_bytes())?;
+            crate::progress::fraction(1.0);
+            return Ok((opened, None));
+        }
+
         if crate::gsi_dem::is_dem(&data) {
             let opened = crate::gsi_dem::open(&data)?;
             crate::progress::fraction(1.0);

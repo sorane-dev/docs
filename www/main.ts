@@ -24,6 +24,7 @@ import init, {
   set_web_vault_tree,
   hydrate_web_vault_file,
   focus_student_record_field,
+  inspect_delivery_document,
   live_read_active_source,
   live_replace_active_source,
 } from './pkg/ibis_office_app.js';
@@ -103,6 +104,7 @@ interface EmbedOptions {
 
 declare global {
   interface Window {
+    ibisOfficeInspectDeliveryDocument?: typeof inspect_delivery_document;
     /** Called from Rust for ファイル → 開く. */
     ibisOfficePickFile: () => Promise<PickedFile | null>;
     /** Called from Rust to open a same-origin URL from the Web start view without reloading WASM. */
@@ -1273,6 +1275,7 @@ if (!('gpu' in navigator)) {
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
+    window.ibisOfficeInspectDeliveryDocument = inspect_delivery_document;
     // Icons load from <base>/assets/icons/*.svg, next to this page (the site
     // may live under a path, as on GitHub Pages). The base must be absolute:
     // the icon loader fetches with reqwest, which rejects relative URLs.

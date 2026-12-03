@@ -22,6 +22,7 @@ for (const file of files) {
   await mkdir(new URL('./', output), { recursive: true });
   await copyFile(new URL(file, source), output);
 }
+
 const ifcSource = new URL('../node_modules/web-ifc/', import.meta.url);
 const ifcTarget = new URL('ifc/', target);
 await mkdir(ifcTarget, { recursive: true });
