@@ -35,6 +35,8 @@ mod tools_binding;
 mod tools_prefill;
 mod tools_pdf;
 mod tools_sanitize;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod tools_sanitization_copy;
 mod tools_mail_merge;
 mod tools_consolidate;
 mod tools_archive;
