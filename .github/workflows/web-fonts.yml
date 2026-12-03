@@ -42,6 +42,8 @@ jobs:
       - run: cargo test --locked -p ibis-emf
       - run: 'cargo test --locked -p ibis-jtd --lib'
       - run: cargo test --locked -p ibis-formats --test html_export
+      - name: Reopen exported Spot roster workbooks
+        run: cargo test --locked -p ibis-formats --test spot_roster -- --ignored
       - run: cargo test --locked -p ibis-formats --lib markdown::tests
       - run: cargo test --locked -p ibis-formats --lib hdf5
       - run: cargo test --locked -p ibis-formats --lib landxml
