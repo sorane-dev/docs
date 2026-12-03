@@ -641,6 +641,8 @@ pub struct SoraneWorkspace {
     next_tab_id: usize,
     seq: u64,
     closed_tabs: Vec<ClosedTabRecord>,
+    #[cfg(target_family = "wasm")]
+    ifc_tabs: std::collections::HashMap<TabId, crate::web_ifc::IfcTab>,
     #[cfg(not(target_family = "wasm"))]
     pending_auto_name_tabs: std::collections::HashMap<TabId, (u64, bool)>,
 
@@ -759,6 +761,8 @@ impl SoraneWorkspace {
             next_tab_id: 1,
             seq: 1,
             closed_tabs: Vec::new(),
+            #[cfg(target_family = "wasm")]
+            ifc_tabs: std::collections::HashMap::new(),
             #[cfg(not(target_family = "wasm"))]
             pending_auto_name_tabs: std::collections::HashMap::new(),
             // Single-file startup keeps left sidebar collapsed (per approved design decision).
@@ -1867,9 +1871,15 @@ impl SoraneWorkspace {
         {
             return;
         }
-        let reuse_active = self
-            .active_editor(cx)
-            .is_some_and(|ed| !ed.read(cx).has_document);
+        let ifc = crate::web_ifc::IfcTab::for_file(&name, &data);
+        let active_is_ifc = self
+            .pane(self.active_pane)
+            .and_then(|pane| pane.active())
+            .is_some_and(|tab| self.ifc_tabs.contains_key(&tab.id));
+        let reuse_active = !active_is_ifc
+            && self
+                .active_editor(cx)
+                .is_some_and(|ed| !ed.read(cx).has_document);
         let editor = if reuse_active {
             let Some(ed) = self.active_editor(cx) else {
                 return;
@@ -1915,6 +1925,12 @@ impl SoraneWorkspace {
             tab.title = title;
             tab.kind = resolved_kind;
             tab.is_law = is_law;
+            let id = tab.id;
+            if let Some(ifc) = ifc {
+                self.ifc_tabs.insert(id, ifc);
+            } else {
+                self.ifc_tabs.remove(&id);
+            }
         }
         self.enforce_tab_budget(cx);
         self.focus_active_editor(window, cx);
@@ -5964,6 +5980,8 @@ impl SoraneWorkspace {
                 .resident()
                 .is_some_and(|e| e.read(cx).is_dirty());
             let badge = tab.display_badge();
+            #[cfg(target_family = "wasm")]
+            let badge = if self.ifc_tabs.contains_key(&tab.id) { "IFC" } else { badge };
             let title = if dirty {
                 format!("{} ●", tab.title)
             } else {
@@ -6073,6 +6091,15 @@ impl SoraneWorkspace {
                 .text_color(theme.muted_foreground)
                 .child("読み込み中…")
                 .into_any_element(),
+        };
+
+        #[cfg(target_family = "wasm")]
+        let editor_view = if self.quick_switcher.is_none()
+            && let Some(ifc) = pane.active().and_then(|tab| self.ifc_tabs.get(&tab.id))
+        {
+            ifc.viewport()
+        } else {
+            editor_view
         };
 
         let hide_tabs = self.is_chat_launch_mode(cx);
@@ -7310,6 +7337,18 @@ impl SoraneWorkspace {
 impl Render for SoraneWorkspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_tab_metadata_and_chrome(window, cx);
+        #[cfg(target_family = "wasm")]
+        self.ifc_tabs.retain(|id, viewer| {
+            for pane in &self.panes {
+                if pane.tabs.iter().any(|tab| tab.id == *id) {
+                    if self.quick_switcher.is_some() || pane.active().is_none_or(|tab| tab.id != *id) {
+                        viewer.hide();
+                    }
+                    return true;
+                }
+            }
+            false
+        });
         let theme = cx.theme().clone();
 
         let chat_launch_mode = self.is_chat_launch_mode(cx);

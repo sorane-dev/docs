@@ -37,8 +37,15 @@ unsafe extern "C" {
 pub enum ImeBridgeEvent {
     Commit(String),
     Composing(String),
+    FinishComposing,
     Backspace,
     Enter,
+    Key {
+        key: String,
+        key_char: Option<String>,
+        modifiers: u32,
+        is_down: bool,
+    },
 }
 
 /// The kind of the soft keyboard on the screen (K0064): the OS tells it with its frame.
@@ -280,6 +287,46 @@ pub extern "C" fn ibis_ios_ime_backspace() {
 #[unsafe(no_mangle)]
 pub extern "C" fn ibis_ios_ime_enter() {
     state().ime_queue.lock().push_back(ImeBridgeEvent::Enter);
+    wake_main();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ibis_ios_ime_finish_composing() {
+    state()
+        .ime_queue
+        .lock()
+        .push_back(ImeBridgeEvent::FinishComposing);
+    wake_main();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ibis_ios_key_event(
+    key: *const c_char,
+    key_char: *const c_char,
+    modifiers: u32,
+    is_down: bool,
+) {
+    if key.is_null() {
+        return;
+    }
+    let key = unsafe { CStr::from_ptr(key) }.to_string_lossy().into_owned();
+    if key.is_empty() {
+        return;
+    }
+    let key_char = if key_char.is_null() {
+        None
+    } else {
+        let s = unsafe { CStr::from_ptr(key_char) }
+            .to_string_lossy()
+            .into_owned();
+        (!s.is_empty()).then_some(s)
+    };
+    state().ime_queue.lock().push_back(ImeBridgeEvent::Key {
+        key,
+        key_char,
+        modifiers,
+        is_down,
+    });
     wake_main();
 }
 

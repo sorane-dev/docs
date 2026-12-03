@@ -24,6 +24,7 @@ import {
   keyHashFromDid,
   openDeliveryEnvelope,
   sealDeliveryEnvelope,
+  verifySignedManifest,
   type DeliveryDocumentPayload,
   type DeliveryEncryptionAlg,
   type DeliveryPrivateJwk,
@@ -41,10 +42,10 @@ import {
   stripSdJwtDisclosures,
 } from './alias-vault.js';
 import { downloadBlob } from './export.js';
+import { checkedDocumentMime, documentRecipientQueries, inspectDeliveryDocument, pinnedRecipientAlias, withVerifiedRecipient } from './delivery-document.js';
 import {
   corporateAliasKey,
   derivePersonBlindAlias,
-  type TrustLevel,
 } from './alias-resolver.js';
 
 interface DeliveryIdentityState {
@@ -129,6 +130,7 @@ export function initDeliveryPanel(): void {
   const idStatus = byId<HTMLElement>('delivery-id-status');
   const docInput = byId<HTMLTextAreaElement>('delivery-doc-text');
   const recipientInput = byId<HTMLInputElement>('delivery-recipient-lookup');
+  const attachmentInput = byId<HTMLInputElement>('delivery-attachment-file');
   const sendModeSelect = byId<HTMLSelectElement>('delivery-send-mode');
   const sendStatus = byId<HTMLElement>('delivery-send-status');
   const inboxOutput = byId<HTMLElement>('delivery-inbox-list');
@@ -507,8 +509,13 @@ export function initDeliveryPanel(): void {
       useBtn.textContent = '選択';
       useBtn.addEventListener('click', () => {
         recipientInput.value = entry.aliasKey;
+        try {
+          docInput.value = withVerifiedRecipient(docInput.value, entry.manifest.subject_did);
+        } catch (error) {
+          sendStatus.textContent = String(error);
+          return;
+        }
         resolvedRecipientManifest = entry.manifest;
-        docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${entry.manifest.subject_did}"\n---\nここに文書本文を入力します。`;
         sendStatus.textContent = `ローカルVaultキャッシュから ${entry.verifiedName} [${formatTrustBadgeLabel(entry.trustLevel)}] を選択しました。`;
       });
       const refreshBtn = document.createElement('button');
@@ -540,58 +547,79 @@ export function initDeliveryPanel(): void {
   };
   renderVaultList();
 
+  async function resolveDeliveryRecipient(query: string) {
+    const relayUrls = httpRelayBases(parseRelaysInput(relaysInput.value));
+    if (query.startsWith('did:jwk:')) {
+      const keyHash = await keyHashFromDid(query);
+      for (const url of relayUrls) {
+        try {
+          const response = await fetch(`${url}/manifests/${keyHash}`);
+          if (response.ok) {
+            const manifest = await verifySignedManifest(await response.json());
+            if (manifest.subject_did === query) return { manifest };
+          }
+        } catch {
+          // Try the next configured directory mirror.
+        }
+      }
+      return null;
+    }
+    return resolveAliasWithVaultCache(query, { vault: aliasVault, relayUrls });
+  }
+
+  byId<HTMLButtonElement>('btn-delivery-read-recipient').addEventListener('click', async () => {
+    const currentText = docInput.value;
+    const file = attachmentInput.files?.[0];
+    sendStatus.textContent = '文書の宛先を確認中…';
+    try {
+      const checks = [];
+      if (currentText) {
+        checks.push(await inspectDeliveryDocument(new TextEncoder().encode(currentText), 'document.md', 'text/markdown'));
+      }
+      if (file) {
+        checks.push(await inspectDeliveryDocument(new Uint8Array(await file.arrayBuffer()), file.name, file.type));
+      }
+      for (const check of checks) checkedDocumentMime(check);
+      const { queries, names } = documentRecipientQueries(...checks.map((check) => check.recipients));
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
+      if (!queries.length) {
+        sendStatus.textContent = names.length ? `文書の宛先名: ${names[0]}。照合用の法人番号、エイリアス、DID を指定してください。` : '文書に宛先候補が見つかりません。';
+        return;
+      }
+      const matches = await Promise.all(queries.map(resolveDeliveryRecipient));
+      const match = matches[0];
+      if (!match || matches.some((other) => other?.manifest.subject_did !== match.manifest.subject_did)) {
+        throw new Error('文書中の宛先を同じディレクトリ登録に照合できません。');
+      }
+      if (docInput.value !== currentText || attachmentInput.files?.[0] !== file) {
+        throw new Error('文書が変わりました。もう一度宛先を読み取ってください。');
+      }
+      recipientInput.value = queries[0];
+      const name = 'verifiedName' in match ? match.verifiedName ?? match.manifest.subject_did : match.manifest.subject_did;
+      sendStatus.textContent = `文書の宛先候補${names[0] ? ` (${names[0]})` : ''}: ${name}。表示を確認して「宛先解決」を押してください。`;
+    } catch (error) {
+      sendStatus.textContent = `宛先読取エラー: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  });
+
   byId<HTMLButtonElement>('btn-delivery-resolve-recipient').addEventListener('click', async () => {
     const query = recipientInput.value.trim();
     if (!query) return;
-    const relays = parseRelaysInput(relaysInput.value);
-    const relayUrls = relays
-      .filter((r) => r.provider !== 'github-drop' && r.provider !== 'gitlab-drop')
-      .map((r) => r.url);
-
+    resolvedRecipientManifest = null;
     try {
-      let manifest: EndpointManifest | null = null;
-      let orgDomain: string | undefined;
-      let trustLevel: TrustLevel | undefined;
-      let verifiedName: string | undefined;
-      let fromCache = false;
-      if (query.startsWith('did:jwk:')) {
-        const keyHash = await keyHashFromDid(query);
-        for (const relay of relays) {
-          try {
-            const res = await fetch(`${relay.url.replace(/\/+$/g, '')}/manifests/${keyHash}`);
-            if (res.ok) {
-              manifest = (await res.json()) as EndpointManifest;
-              break;
-            }
-          } catch {
-            // Try next mirror relay
-          }
-        }
-      } else {
-        const resolved = await resolveAliasWithVaultCache(query, {
-          vault: aliasVault,
-          relayUrls: relayUrls.length > 0 ? relayUrls : ['/api/delivery/v1'],
-        });
-        if (resolved) {
-          manifest = resolved.manifest;
-          orgDomain = resolved.orgDomain;
-          trustLevel = resolved.trustLevel;
-          verifiedName = resolved.verifiedName;
-          fromCache = resolved.fromCache;
-        }
-      }
-
-      if (!manifest) {
+      const resolved = await resolveDeliveryRecipient(query);
+      if (!resolved) {
         sendStatus.textContent = `宛先が見つかりません: ${query}`;
         return;
       }
-      resolvedRecipientManifest = manifest;
-      docInput.value = `---\ntitle: 配布文書\nrecipient_did: "${manifest.subject_did}"\n---\nここに文書本文を入力します。`;
-      const trustBadge = trustLevel ? ` [${formatTrustBadgeLabel(trustLevel)}]` : '';
-      const nameBadge = verifiedName ? ` ${verifiedName}` : '';
-      const orgBadge = orgDomain ? ` / 組織ドメイン: ${orgDomain}` : '';
-      const cacheBadge = fromCache ? ' (ローカルVaultキャッシュ)' : '';
-      sendStatus.textContent = `宛先解決完了${trustBadge}${nameBadge} (${manifest.relays.length} リレー${orgBadge})${cacheBadge}。文書の recipient_did に反映しました。`;
+      if (recipientInput.value.trim() !== query) return;
+      docInput.value = withVerifiedRecipient(docInput.value, resolved.manifest.subject_did);
+      resolvedRecipientManifest = resolved.manifest;
+      const trust = 'trustLevel' in resolved ? ` [${formatTrustBadgeLabel(resolved.trustLevel)}] ${resolved.verifiedName}` : '';
+      sendStatus.textContent = `宛先解決完了${trust} (${resolved.manifest.relays.length} リレー)。文書の recipient_did に反映しました。`;
       renderVaultList();
     } catch (err) {
       sendStatus.textContent = `解決エラー: ${err instanceof Error ? err.message : String(err)}`;
@@ -633,16 +661,32 @@ export function initDeliveryPanel(): void {
     try {
       assertRecipientMatches(extractedDid, targetManifest.subject_did);
       const mode = sendModeSelect.value === 'fanout' ? 'fanout' : 'fallback';
-      const fileInput = document.getElementById('delivery-attachment-file') as HTMLInputElement | null;
-      const attachedFile = fileInput?.files?.[0] ?? null;
+      const attachedFile = attachmentInput.files?.[0];
+      const documentCheck = await inspectDeliveryDocument(new TextEncoder().encode(text), 'document.md', 'text/markdown');
+      checkedDocumentMime(documentCheck);
       const payload: DeliveryDocumentPayload = { markdown: text };
+      const plainBytes = attachedFile ? new Uint8Array(await attachedFile.arrayBuffer()) : undefined;
+      const attachmentCheck = attachedFile && plainBytes
+        ? await inspectDeliveryDocument(plainBytes, attachedFile.name, attachedFile.type) : undefined;
+      const mimeType = attachmentCheck ? checkedDocumentMime(attachmentCheck) : undefined;
+      const { queries, names } = documentRecipientQueries(documentCheck.recipients, ...(attachmentCheck ? [attachmentCheck.recipients] : []));
+      if (names[0]) {
+        const alias = pinnedRecipientAlias(names[0], aliasVault.list());
+        if (alias && !queries.includes(alias)) queries.push(alias);
+      }
+      for (const query of queries) {
+        if (query === targetManifest.subject_did) continue;
+        const resolved = await resolveDeliveryRecipient(query);
+        if (resolved?.manifest.subject_did !== targetManifest.subject_did) {
+          throw new Error('文書または添付の宛先と送信先が一致しません。');
+        }
+      }
+      if (docInput.value !== text || attachmentInput.files?.[0] !== attachedFile) {
+        throw new Error('送信前の確認中に文書が変更されました。');
+      }
 
-      if (attachedFile) {
-        const plainBytes = new Uint8Array(await attachedFile.arrayBuffer());
-        const encrypted = await encryptBlobBytes(plainBytes, {
-          filename: attachedFile.name,
-          mimeType: attachedFile.type || 'application/octet-stream',
-        });
+      if (attachedFile && plainBytes && mimeType) {
+        const encrypted = await encryptBlobBytes(plainBytes, { filename: attachedFile.name, mimeType });
         await uploadEncryptedBlobToRelays(targetManifest.relays, encrypted.ref.blob_id, encrypted.encryptedBytes, {
           mode,
           auth: { rootPrivateJwk: identity.rootPrivateJwk, rootPublicJwk: identity.rootPublicJwk },
@@ -729,6 +773,10 @@ export function initDeliveryPanel(): void {
           recipientPrivateJwk: item.encPrivateJwk,
           recipientDid: item.did,
         });
+        if (opened.payload.markdown !== undefined) {
+          if (typeof opened.payload.markdown !== 'string') throw new Error('Markdown 本文の形式が不正です。');
+          checkedDocumentMime(await inspectDeliveryDocument(new TextEncoder().encode(opened.payload.markdown), 'document.md', opened.contentType));
+        }
         const pinnedSender = pinnedEntries.find((e) => e.did === opened.senderDid);
         const quarantine = !pinnedSender || pinnedSender.trustLevel === 'self_asserted';
         const senderTrustLabel = pinnedSender
@@ -750,7 +798,7 @@ export function initDeliveryPanel(): void {
         }
         const pwNote = item.pairwisePeerKey ? ` [Pairwise: ${item.pairwisePeerKey}]` : '';
         lines.push(
-          `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${senderTrustLabel} (${opened.senderDid.slice(0, 24)}...)${pwNote} (取得元: ${item.sources.length} ノード)\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
+          `[${new Date(opened.issuedAt * 1000).toISOString()}] 送信元: ${senderTrustLabel} (${opened.senderDid.slice(0, 24)}...)${pwNote} (取得元: ${item.sources.length} ノード) / マルウェア未検査\n${opened.payload.markdown ?? JSON.stringify(opened.payload)}`,
         );
 
         if (actionsEl) {
@@ -792,21 +840,30 @@ export function initDeliveryPanel(): void {
               ? `⚠ 未確認送信元の添付を復号保存 (${ref.filename})`
               : `添付を復号保存 (${ref.filename})`;
             dlBlobBtn.addEventListener('click', async () => {
-              const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
-              const plainBytes = await decryptBlobBytes(encBytes, ref);
-              triggerDownload(ref.filename, plainBytes, ref.mime_type);
-              const acked = await ackInboxEnvelopes(
-                relays,
-                identity!.rootPrivateJwk,
-                identity!.rootPublicJwk,
-                [item.envelope_id],
-                { blobIds: [ref.blob_id], dropAuth, processedStore },
-              );
-              dlBlobBtn.textContent = acked.removed > 0
-                ? `保存・リレー削除済み (${ref.filename})`
-                : `保存済み (${ref.filename})`;
+              dlBlobBtn.disabled = true;
+              try {
+                const encBytes = await downloadEncryptedBlobFromRelays(relays, ref.blob_id);
+                const plainBytes = await decryptBlobBytes(encBytes, ref);
+                const mime = checkedDocumentMime(await inspectDeliveryDocument(plainBytes, ref.filename, ref.mime_type));
+                triggerDownload(ref.filename, plainBytes, mime);
+                const acked = await ackInboxEnvelopes(
+                  relays,
+                  identity!.rootPrivateJwk,
+                  identity!.rootPublicJwk,
+                  [item.envelope_id],
+                  { blobIds: [ref.blob_id], dropAuth, processedStore },
+                );
+                dlBlobBtn.textContent = acked.removed > 0
+                  ? `保存・リレー削除済み (${ref.filename})`
+                  : `保存済み (${ref.filename})`;
+              } catch (error) {
+                dlBlobBtn.textContent = `添付を保留: ${error instanceof Error ? error.message : String(error)}`;
+                dlBlobBtn.disabled = false;
+              }
             });
-            row.append(dlBlobBtn);
+            const scanStatus = document.createElement('span');
+            scanStatus.textContent = 'マルウェア未検査';
+            row.append(dlBlobBtn, scanStatus);
           }
           const auditBtn = document.createElement('button');
           auditBtn.type = 'button';

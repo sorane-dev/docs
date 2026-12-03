@@ -530,6 +530,10 @@ pub struct SlideEditor {
     /// パスワード (the dialog that asks for or sets a password: `shell/password_window.rs`).
     #[cfg(not(target_family = "wasm"))]
     pub password_dialog: Option<crate::password_window::PasswordState>,
+    #[cfg(target_os = "macos")]
+    pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
+    #[cfg(target_os = "macos")]
+    pub(crate) card_scan_running: bool,
     /// ツール > 設定 (the modal dialog of the app's settings: `shell/settings_dialog.rs`).
     pub settings: Option<crate::settings_dialog::SettingsDialog>,
     /// Recently opened files, most recent first, for ファイル > 履歴.
@@ -990,6 +994,10 @@ impl SlideEditor {
             host: Default::default(),
             #[cfg(not(target_family = "wasm"))]
             password_dialog: None,
+            #[cfg(target_os = "macos")]
+            card_scan: None,
+            #[cfg(target_os = "macos")]
+            card_scan_running: false,
             settings: None,
             #[cfg(not(target_family = "wasm"))]
             recent_files: crate::recent_files::load(),
@@ -2464,6 +2472,18 @@ impl SlideEditor {
                 };
                 (result, sequence)
             }).await;
+            #[cfg(target_os = "macos")]
+            if result.as_ref().is_err_and(|error| error == crate::read_file::NEEDS_CARD_PASSKEY) {
+                let still_opening = this.update(cx, |this, _| {
+                    this.closed == closed && this.watch.opening_path.as_deref() == Some(path.as_path())
+                }).unwrap_or(false);
+                if !still_opening {
+                    return;
+                }
+                result = crate::card_scan_dialog::unlock_card_evidence(
+                    path.clone(), stamp_before_read.clone(), cx,
+                ).await;
+            }
             if result.as_ref().is_err_and(|error| error == DPX_NEEDS_COLOR) {
                 let Ok(Some(receiver)) = this.update_in(cx, |this, window, cx| {
                     (this.closed == closed && this.watch.opening_path.as_deref() == Some(path.as_path()))
@@ -2550,7 +2570,10 @@ impl SlideEditor {
                 Ok(loaded) => {
                     if let Some(evidence) = loaded.card_evidence {
                         match crate::structured_code_view::StructuredCodeView::for_card(
-                            name.clone(), evidence, window, cx,
+                            name.clone(), evidence,
+                            #[cfg(target_os = "macos")]
+                            path.clone(),
+                            window, cx,
                         ) {
                             Ok(view) => {
                                 this.load(loaded.presentation, name, window, cx);
@@ -5213,6 +5236,14 @@ impl Render for SlideEditor {
             .on_action(cx.listener(Self::delete_selection))
             .on_action(cx.listener(Self::cancel_tool))
             .on_action(cx.listener(Self::open_file))
+            .when(cfg!(target_os = "macos"), |root| {
+                root.on_action(cx.listener(|editor, _: &crate::actions::ReadIdentityCard, window, cx| {
+                    #[cfg(target_os = "macos")]
+                    editor.open_card_scan(window, cx);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = (editor, window, cx);
+                }))
+            })
             .on_action(cx.listener(|editor, _: &crate::actions::OpenFolder, window, cx| {
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 editor.pick_folder(window, cx);
@@ -5388,6 +5419,10 @@ impl SlideEditor {
         let narrow_phone = Self::narrow_phone_editor(window);
         self.compact_viewport = Self::is_compact_viewport(window);
         let embedded = self.embedded_chrome;
+        #[cfg(target_os = "macos")]
+        let card_scan_open = self.card_scan.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let card_scan_open = false;
         if !self.has_document {
             // A host that has no start window (`ui.startWindow` off: ibisWorks) gets a blank window until its document comes (no flash of the start view; K0037).
             if crate::host::is_connected() && !crate::host::options().start_window {
@@ -5406,7 +5441,7 @@ impl SlideEditor {
             let password_dialog_open = self.password_dialog.is_some();
             #[cfg(target_family = "wasm")]
             let password_dialog_open = false;
-            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open {
+            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
@@ -5415,6 +5450,12 @@ impl SlideEditor {
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !narrow_phone && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
             self.ensure_start_ai_assistant(window, cx);
+            self.sync_soft_keyboard();
+            let start_kb_height = if self.is_touch_device() && self.soft_keyboard.height > 0.0 {
+                self.soft_keyboard.height
+            } else {
+                0.0
+            };
             let d = d
                 .when(show_start_title, |d| d.child(self.render_title_row(window, cx)))
                 .when(show_start_menu && !at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
@@ -5422,13 +5463,16 @@ impl SlideEditor {
             if !narrow_phone && embedded.is_none_or(|p| p.show_left_pane)
                 && let Some(pane) = self.render_folder_pane(cx).or_else(|| self.render_git_workspace(cx))
             {
-                return d.child(div().flex().flex_1().min_h_0().child(pane).child(
-                    div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, cx)),
-                ));
+                return d
+                    .child(div().flex().flex_1().min_h_0().child(pane).child(
+                        div().flex_1().min_w_0().min_h_0().child(self.render_start_view(narrow_phone, cx)),
+                    ))
+                    .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
             }
             return d
                 .child(self.render_start_view(narrow_phone, cx))
-                .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)));
+                .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)))
+                .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
         }
         if let Some(view) = self.structured_code_view.clone() {
             return d
@@ -5443,6 +5487,8 @@ impl SlideEditor {
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
                 .child(div().flex_1().min_h_0().w_full().child(view));
         }
+        #[cfg(target_os = "android")]
+        self.poll_android_live_voice_events(cx);
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         self.update_phone_view(narrow_phone, window, cx);
         let mobile_viewer = self.phone_view_only();
@@ -5480,7 +5526,9 @@ impl SlideEditor {
         let mobile_menu = (mobile_viewer && !focus && !self.mobile_hud_hidden)
             .then(|| self.render_mobile_viewer_menu(narrow_phone, cx))
             .flatten();
-        let sidebar = if focus || self.grid_only || (self.phone_view_only() && !self.mobile_viewer_sidebar_open()) || !show_right_sidebar {
+        let sidebar = if !card_scan_open
+            && (focus || self.grid_only || (self.phone_view_only() && !self.mobile_viewer_sidebar_open()) || !show_right_sidebar)
+        {
             self.right_pane = Default::default();
             None
         } else {
@@ -5564,6 +5612,7 @@ impl SlideEditor {
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(bottom_row)
             .when(keyboard_bar, |d| d.child(self.render_keyboard_toolbar(window, cx)).child(div().w_full().h(px(keyboard_height)).flex_none()))
+            .when(!keyboard_bar && self.is_touch_device() && self.soft_keyboard.height > 0.0, |d| d.child(div().w_full().h(px(self.soft_keyboard.height)).flex_none()))
     }
 
     /// Apply a font size (in points) chosen or typed in the toolbar font size pulldown (#120).
@@ -6032,6 +6081,10 @@ impl SlideEditor {
                 host: _,
                 #[cfg(not(target_family = "wasm"))]
                 password_dialog: _,
+                #[cfg(target_os = "macos")]
+                card_scan: _,
+                #[cfg(target_os = "macos")]
+                card_scan_running: _,
                 settings: _,
                 #[cfg(not(target_family = "wasm"))]
                 recent_files: _,

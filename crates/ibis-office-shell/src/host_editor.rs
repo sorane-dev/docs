@@ -16,6 +16,7 @@ use gpui_kit::component::Root;
 use gpui_kit::*;
 
 use crate::editor::SlideEditor;
+use crate::format::with_format;
 use crate::host::{self, DocumentSource, HostEvent, HostFailure, HostReason, SaveAsRequest, SaveKind, SaveTrigger, SavedAs};
 use crate::i18n::{format, text};
 

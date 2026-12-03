@@ -86,7 +86,7 @@ try {
 
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
-  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.reload({ waitUntil: 'load', timeout: 60_000 });
   const title = await page.title();
   assert.match(title, /soraneDocs/, `offline reload should keep the app shell, got ${title}`);
   const offlineText = await page.locator('#status-text, h1').first().textContent();
