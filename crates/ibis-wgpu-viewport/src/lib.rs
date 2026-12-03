@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-#![cfg(target_arch = "wasm32")]
-
 use bytemuck::{Pod, Zeroable};
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 use wgpu::util::DeviceExt;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24Plus;
+#[cfg(target_arch = "wasm32")]
 const MAX_TRIANGLES: usize = 300_000;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
-    position: [f32; 3],
-    normal: [f32; 3],
-    color: [f32; 3],
-    express_id: u32,
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub color: [f32; 3],
+    pub express_id: u32,
 }
 
 #[repr(C)]
@@ -26,12 +26,17 @@ struct View {
     selection: [u32; 4],
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 pub struct MeshViewport {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     color_format: wgpu::TextureFormat,
     depth: Option<wgpu::TextureView>,
+    renderer: Renderer,
+}
+
+struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -41,6 +46,7 @@ pub struct MeshViewport {
     view_bindings: wgpu::BindGroup,
 }
 
+#[cfg(target_arch = "wasm32")]
 #[wasm_bindgen]
 impl MeshViewport {
     pub async fn create(
@@ -91,6 +97,76 @@ impl MeshViewport {
         if color_format != config.format {
             config.view_formats.push(color_format);
         }
+        let renderer = Renderer::new(&adapter, color_format, &vertices).await?;
+        Ok(Self {
+            surface,
+            config,
+            color_format,
+            depth: None,
+            renderer,
+        })
+    }
+
+    pub fn draw(
+        &mut self,
+        width: u32,
+        height: u32,
+        matrix: &[f32],
+        selected: u32,
+    ) -> Result<(), String> {
+        let view_proj: [f32; 16] = matrix.try_into().map_err(|_| "Invalid view matrix")?;
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let limit = self.renderer.device.limits().max_texture_dimension_2d;
+        let (width, height) = (width.min(limit), height.min(limit));
+        if self.depth.is_none() || self.config.width != width || self.config.height != height {
+            self.config.width = width;
+            self.config.height = height;
+            self.surface.configure(&self.renderer.device, &self.config);
+            self.depth = Some(self.renderer.depth_texture(width, height));
+        }
+        use wgpu::CurrentSurfaceTexture::*;
+        let (frame, reconfigure) = match self.surface.get_current_texture() {
+            Success(frame) => (frame, false),
+            Suboptimal(frame) => (frame, true),
+            Outdated => {
+                self.depth = None;
+                return Ok(());
+            }
+            Timeout | Occluded => return Ok(()),
+            Lost | Validation => return Err("WebGPU surface is unavailable".into()),
+        };
+        let color_view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.color_format),
+            ..Default::default()
+        });
+        let mut encoder = self
+            .renderer
+            .device
+            .create_command_encoder(&Default::default());
+        self.renderer.paint(
+            &mut encoder,
+            &color_view,
+            self.depth.as_ref().expect("viewport depth"),
+            view_proj,
+            selected,
+        );
+        self.renderer.queue.submit([encoder.finish()]);
+        frame.present();
+        if reconfigure {
+            self.depth = None;
+        }
+        Ok(())
+    }
+}
+
+impl Renderer {
+    async fn new(
+        adapter: &wgpu::Adapter,
+        color_format: wgpu::TextureFormat,
+        vertices: &[Vertex],
+    ) -> Result<Self, String> {
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 required_limits: wgpu::Limits::downlevel_webgl2_defaults()
@@ -101,7 +177,7 @@ impl MeshViewport {
             .map_err(|err| err.to_string())?;
         let geometry = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Mesh vertices"),
-            contents: bytemuck::cast_slice(&vertices),
+            contents: bytemuck::cast_slice(vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let view_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -151,10 +227,6 @@ impl MeshViewport {
             }],
         });
         Ok(Self {
-            surface,
-            config,
-            color_format,
-            depth: None,
             device,
             queue,
             pipeline,
@@ -165,40 +237,14 @@ impl MeshViewport {
         })
     }
 
-    pub fn draw(
-        &mut self,
-        width: u32,
-        height: u32,
-        matrix: &[f32],
+    fn paint(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        view_proj: [f32; 16],
         selected: u32,
-    ) -> Result<(), String> {
-        let view_proj: [f32; 16] = matrix.try_into().map_err(|_| "Invalid view matrix")?;
-        if width == 0 || height == 0 {
-            return Ok(());
-        }
-        let limit = self.device.limits().max_texture_dimension_2d;
-        let (width, height) = (width.min(limit), height.min(limit));
-        if self.depth.is_none() || self.config.width != width || self.config.height != height {
-            self.config.width = width;
-            self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
-            self.depth = Some(self.depth_texture(width, height));
-        }
-        use wgpu::CurrentSurfaceTexture::*;
-        let (frame, reconfigure) = match self.surface.get_current_texture() {
-            Success(frame) => (frame, false),
-            Suboptimal(frame) => (frame, true),
-            Outdated => {
-                self.depth = None;
-                return Ok(());
-            }
-            Timeout | Occluded => return Ok(()),
-            Lost | Validation => return Err("WebGPU surface is unavailable".into()),
-        };
-        let color_view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.color_format),
-            ..Default::default()
-        });
+    ) {
         self.queue.write_buffer(
             &self.view_buffer,
             0,
@@ -208,11 +254,10 @@ impl MeshViewport {
                 selection: [selected, 0, 0, 0],
             }),
         );
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
+                    view: color_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -226,7 +271,7 @@ impl MeshViewport {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: self.depth.as_ref().expect("viewport depth"),
+                    view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Discard,
@@ -240,16 +285,8 @@ impl MeshViewport {
             pass.set_vertex_buffer(0, self.geometry.slice(..));
             pass.draw(0..self.vertex_count, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
-        frame.present();
-        if reconfigure {
-            self.depth = None;
-        }
-        Ok(())
     }
-}
 
-impl MeshViewport {
     fn depth_texture(&self, width: u32, height: u32) -> wgpu::TextureView {
         self.device
             .create_texture(&wgpu::TextureDescriptor {
@@ -269,3 +306,8 @@ impl MeshViewport {
             .create_view(&Default::default())
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod offscreen;
+#[cfg(not(target_arch = "wasm32"))]
+pub use offscreen::Offscreen;
