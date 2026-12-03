@@ -1653,7 +1653,7 @@ async fn stream_chat_completion_once(
             use std::time::Duration;
 
             let client = crate::mobile_google::http_client(Duration::from_secs(180))?;
-            let is_google_oauth = url == format!("{}/completions", crate::mobile_google::CHAT_BASE);
+            let is_google_oauth = url == crate::mobile_google::CHAT_COMPLETIONS_URL;
             let token = if is_google_oauth {
                 crate::mobile_google::token(&api_key)
                     .ok_or_else(|| "アシスタントの AI 設定から Google にログインしてください。".to_string())?
@@ -1707,7 +1707,7 @@ async fn stream_chat_completion_once(
             let _ = tx.unbounded_send(result.map(|()| None));
             return;
         }
-        if url == format!("{}/completions", crate::mobile_google::CHAT_BASE) {
+        if url == crate::mobile_google::CHAT_COMPLETIONS_URL {
             let result = (|| -> Result<(), String> {
                 use reqwest::header::{ACCEPT, CONTENT_TYPE};
                 use std::time::Duration;
@@ -2759,6 +2759,24 @@ mod tests {
         assert_eq!(BrowserProvider::GoogleGeminiOAuth.as_str(), "google-gemini-oauth");
         assert!(explain_ai_error("google_login_required").contains("Google"));
         assert!(explain_ai_error("gemini_scope_required").contains("Gemini"));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn google_oauth_chat_base_resolves_to_worker_completions_url() {
+        let config = AiConfig {
+            base_url: crate::mobile_google::CHAT_BASE.into(),
+            model: "gemini-3.5-flash-lite".into(),
+            api_key: "session-id".into(),
+        };
+        assert_eq!(
+            config.completions_url(),
+            crate::mobile_google::CHAT_COMPLETIONS_URL
+        );
+        assert_eq!(
+            config.completions_url(),
+            "https://docs.sorane.dev/api/google/mobile/chat/completions"
+        );
     }
 
     #[cfg(not(target_family = "wasm"))]

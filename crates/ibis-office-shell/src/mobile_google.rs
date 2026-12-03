@@ -12,7 +12,8 @@ use url::Url;
 
 const API: &str = "https://docs.sorane.dev/api/google/mobile";
 const DRIVE_API: &str = "https://docs.sorane.dev/api/google/drive";
-pub(crate) const CHAT_BASE: &str = "https://docs.sorane.dev/api/google/mobile/chat";
+pub(crate) const CHAT_BASE: &str = API;
+pub(crate) const CHAT_COMPLETIONS_URL: &str = "https://docs.sorane.dev/api/google/mobile/chat/completions";
 const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite";
 
 pub(crate) struct Login {
