@@ -99,6 +99,15 @@ try {
     assert.equal(page.context().pages().length, 1);
     assert.deepEqual(errors, []);
     console.log(`PASS: ${backend} IFC tab, source properties, and document tab switching`);
+
+    if (fallback) {
+      await page.goto(`${root}/www/?open=../test/fixtures/mesh-preview/preview-wall.ifc`, { waitUntil: 'domcontentloaded' });
+      await waitForTitle(page, 'preview-wall.ifc');
+      await canvas.waitFor({ timeout: 30_000 });
+      await child.locator('#status').getByText('IFC4 · 1 部材').waitFor();
+      assert.deepEqual(errors, []);
+      console.log('PASS: startup URL opens the IFC workspace tab');
+    }
     await page.close();
   }
 } finally {

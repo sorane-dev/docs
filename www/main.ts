@@ -18,11 +18,13 @@ import init, {
   host_snapshot,
   host_snapshot_name,
   host_editor_ready,
+  local_file_ready,
   open_local_file,
   open_workspace_ifc,
   set_web_vault_tree,
   hydrate_web_vault_file,
   focus_student_record_field,
+  inspect_delivery_document,
   live_read_active_source,
   live_replace_active_source,
 } from './pkg/ibis_office_app.js';
@@ -102,6 +104,7 @@ interface EmbedOptions {
 
 declare global {
   interface Window {
+    ibisOfficeInspectDeliveryDocument?: typeof inspect_delivery_document;
     /** Called from Rust for ファイル → 開く. */
     ibisOfficePickFile: () => Promise<PickedFile | null>;
     /** Called from Rust to open a same-origin URL from the Web start view without reloading WASM. */
@@ -1272,6 +1275,7 @@ if (!('gpu' in navigator)) {
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
+    window.ibisOfficeInspectDeliveryDocument = inspect_delivery_document;
     // Icons load from <base>/assets/icons/*.svg, next to this page (the site
     // may live under a path, as on GitHub Pages). The base must be absolute:
     // the icon loader fetches with reqwest, which rejects relative URLs.
@@ -1432,7 +1436,9 @@ if (!('gpu' in navigator)) {
       }
     }
     if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {
+      // Start in the workspace and wait for GPUI to create its window before opening the tab.
       await run(base);
+      await waitForEditor(local_file_ready, ja ? 'エディターの準備が間に合いませんでした' : 'The editor did not become ready in time');
       open_local_file(file.name, file.bytes);
     } else {
       await run(base, file?.name, file?.bytes);

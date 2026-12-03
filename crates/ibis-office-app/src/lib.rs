@@ -1035,6 +1035,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         if matches!(format, "md" | "markdown")
             && (is_oasys
                 || is_wpd
+                || ibis_formats::hdf5::is_hdf5(&raw_data)
                 || is_geopackage
                 || ibis_formats::dicom::is_dicom(&raw_data)
                 || ibis_formats::email::is_email(&raw_data)
@@ -1075,6 +1076,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             } else if is_wpd {
                 ibis_formats::wpd::open(&raw_data)
                     .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
+            } else if ibis_formats::hdf5::is_hdf5(&raw_data) {
+                ibis_formats::hdf5::to_markdown(&raw_data)
             } else if ibis_formats::dicom::is_dicom(&raw_data) {
                 ibis_formats::dicom::input_to_markdown(&raw_data)
                     .map(|opt| opt.unwrap_or_default())
@@ -2101,6 +2104,16 @@ mod web {
         }
     }
 
+    /// Whether the workspace or standalone editor can accept local files.
+    #[wasm_bindgen]
+    pub fn local_file_ready() -> bool {
+        with_app(|cx| {
+            with_workspace(cx, |_, _, _| ()).is_some()
+                || crate::shell::host_editor::with_editor(cx, |_, _, _| ()).is_some()
+        })
+        .unwrap_or(false)
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
@@ -2192,6 +2205,13 @@ mod web {
     #[wasm_bindgen]
     pub fn host_snapshot_name() -> String {
         with_app(|cx| crate::shell::host_editor::with_editor(cx, |editor, _, _| editor.file_name.as_ref().map(|n| n.to_string()).unwrap_or_default())).flatten().unwrap_or_default()
+    }
+
+    /// Check decrypted bytes locally, before a delivery client opens or acknowledges them.
+    #[wasm_bindgen]
+    pub fn inspect_delivery_document(bytes: &[u8], name: &str, mime: &str) -> Result<String, JsValue> {
+        ibis_formats::delivery_preflight::inspect_json(bytes, name, mime)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
     }
 
     /// Start the editor in the page. Icons are fetched from

@@ -28,6 +28,7 @@ export const OPEN_EXTENSIONS = [
   'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
   'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
+  'h5', 'hdf5', 'he5',
   'mdb', 'accdb', 'mde', 'accde',
   'jsonld', 'jsonl', 'ndjson', 'yaml', 'yml', 'toml', 'ipynb', 'rdf', 'owl', 'ttl', 'nt', 'nq', 'trig', 'parquet', 'arrow', 'ipc', 'feather', 'sql',
 ] as const;
@@ -118,6 +119,10 @@ const OPEN_FILE_GROUPS = [
       'application/vnd.google-earth.kmz': ['.kmz'],
       'application/zip': ['.zip'],
     },
+  },
+  {
+    description: 'HDF5 scientific data',
+    accept: { 'application/x-hdf5': ['.h5', '.hdf5', '.he5'] },
   },
   {
     description: 'Structured Data, Medical & Production Images',
