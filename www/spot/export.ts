@@ -102,6 +102,15 @@ function columnLetters(zeroBasedIndex: number): string {
   return out;
 }
 
+// A plain `=...` cell is scalar on Markdown workbook import. A one-cell
+// spill marker declares a dynamic formula with no cached spill values yet.
+function spillFormula(formula: string, anchor: string): string {
+  const encoded = JSON.stringify({ formula, spill: anchor })
+    .replace(/[|<>]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
+    .replace(/--/g, '-\\u002d');
+  return `<!-- xlsx-formula:${encoded} -->`;
+}
+
 /**
  * Build a ready-to-open `.sheet.md` workbook (`Raw` + `一覧` + `突合・抽出` + `集計`)
  * populated with decrypted Spot records for soraneDocs.
@@ -126,14 +135,19 @@ export function formatSpotRosterSheetMd(
     'submitted_at',
   ];
   const lastCol = columnLetters(listHeaders.length - 1);
+  // Raw has one header row; the list also has a row with JSON paths.
+  const rosterRows = Math.max(records.length, 1);
+  const rawIds = `Raw!A2:A${rosterRows + 1}`;
+  const rawJson = `Raw!C2:C${rosterRows + 1}`;
+  const listRange = (column: string) => `一覧!${column}3:${column}${rosterRows + 2}`;
   const formulaRow = [
-    '=FILTER(Raw!A2:A1000,Raw!A2:A1000<>"")',
-    `=SORANE.JSONTABLE(FILTER(Raw!C2:C1000,Raw!C2:C1000<>""),B2:${lastCol}2)`,
+    spillFormula(`=FILTER(${rawIds},${rawIds}<>"","")`, 'A3'),
+    spillFormula(`=SORANE.JSONTABLE(FILTER(${rawJson},${rawJson}<>"",""),B2:${lastCol}2)`, 'B3'),
     ...Array.from({ length: Math.max(0, listHeaders.length - 2) }, () => ''),
   ];
 
   const nameIdx = activeFields.findIndex((f) => f.id === 'name');
-  const nameCol = columnLetters(nameIdx >= 0 ? nameIdx + 1 : 1);
+  const names = listRange(columnLetters(nameIdx >= 0 ? nameIdx + 1 : 1));
   const shelterIdx = activeFields.findIndex((f) => f.id === 'shelter');
   const trustCol = columnLetters(activeFields.length + 1);
 
@@ -165,11 +179,17 @@ export function formatSpotRosterSheetMd(
     '',
     '| 対象氏名 | 基準氏名 | 判定 |',
     '| --- | --- | ---: |',
-    `| =FILTER(一覧!${nameCol}3:${nameCol}1000,一覧!${nameCol}3:${nameCol}1000<>"") | 高橋 一郎 | =SORANE.FIELDMATCH(A2:A100,B2,"name") |`,
+    `| ${[
+      spillFormula(`=FILTER(${names},${names}<>"","")`, 'A2'),
+      '高橋 一郎',
+      spillFormula('=IF(A2="","",SORANE.FIELDMATCH(A2#,B2,"name"))', 'C2'),
+    ].join(' | ')} |`,
   ];
 
   if (shelterIdx >= 0) {
-    const shelterCol = columnLetters(shelterIdx + 1);
+    const shelters = listRange(columnLetters(shelterIdx + 1));
+    const trust = listRange(trustCol);
+    // COUNTIF(S) takes a scalar criterion in Sorane. Map it over the site list.
     lines.push(
       '',
       '<!-- ibis-sheet: 集計 -->',
@@ -178,7 +198,11 @@ export function formatSpotRosterSheetMd(
       '',
       '| 拠点 | 人数 | 本人確認済 |',
       '| --- | ---: | ---: |',
-      `| =UNIQUE(FILTER(一覧!${shelterCol}3:${shelterCol}1000,一覧!${shelterCol}3:${shelterCol}1000<>"")) | =COUNTIF(一覧!${shelterCol}3:${shelterCol}1000,A2#) | =COUNTIFS(一覧!${shelterCol}3:${shelterCol}1000,A2#,一覧!${trustCol}3:${trustCol}1000,"verified") |`,
+      `| ${[
+        spillFormula(`=UNIQUE(FILTER(${shelters},${shelters}<>"",""))`, 'A2'),
+        spillFormula(`=MAP(A2#,LAMBDA(site,IF(site="","",COUNTIF(${shelters},site))))`, 'B2'),
+        spillFormula(`=MAP(A2#,LAMBDA(site,IF(site="","",COUNTIFS(${shelters},site,${trust},"verified"))))`, 'C2'),
+      ].join(' | ')} |`,
     );
   }
 

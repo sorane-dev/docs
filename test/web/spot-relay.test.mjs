@@ -273,7 +273,11 @@ test('Spot roster .sheet.md export builds Raw, 一覧 (SORANE.JSONTABLE), and �
   assert.ok(md.includes('<!-- ibis-sheet: 一覧 -->'));
   assert.ok(md.includes('<!-- ibis-sheet: 集計 -->'));
   assert.ok(md.includes('| 記録ID | 氏名 | 生年月日 | 携帯電話番号 | 拠点 | 要配慮事項 | 本人確認 | 提出時刻 |'));
-  assert.ok(md.includes('=SORANE.JSONTABLE(FILTER(Raw!C2:C1000,Raw!C2:C1000<>""),B2:H2)'));
+  const formulas = Array.from(md.matchAll(/<!-- xlsx-formula:(.+?) -->/g), (match) => JSON.parse(match[1]));
+  assert.deepEqual(formulas.find((formula) => formula.spill === 'B3'), {
+    formula: '=SORANE.JSONTABLE(FILTER(Raw!C2:C2,Raw!C2:C2<>"",""),B2:H2)',
+    spill: 'B3',
+  });
   assert.ok(md.includes('090-1234-5678'));
   // Pipe inside JSON is escaped as \u007c so Markdown table rows stay intact.
   assert.ok(md.includes('メモ\\u007c区切り'));

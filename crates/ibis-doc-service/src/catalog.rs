@@ -73,6 +73,8 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(crate::tools_binding::tools());
         all.extend(crate::tools_pdf::tools());
         all.extend(crate::tools_sanitize::tools());
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        all.push(crate::tools_sanitization_copy::tool());
         all.extend(crate::tools_mail_merge::tools());
         all.extend(crate::tools_consolidate::tools());
         all.extend(crate::tools_archive::tools());

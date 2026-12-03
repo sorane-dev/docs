@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use ibis_calc::{CellValue, eval::Book};
+use ibis_doc_model::sheet_calc::BookView;
+use ibis_formats::markdown::open_markdown_workbook;
+use std::{path::Path, process::Command};
+
+fn generate_roster(count: u32) -> Vec<u8> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/generate-spot-roster-fixture.mjs");
+    let output = Command::new("node")
+        .arg("--experimental-strip-types")
+        .arg(script)
+        .arg(count.to_string())
+        .output()
+        .expect("Node 22+ is needed for the Spot export regression");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+#[ignore = "requires Node 22+ to invoke the actual Spot exporter; run by Web CI"]
+fn spot_roster_export_reopens_without_dropping_tail_records() {
+    let opened = open_markdown_workbook(generate_roster(1000)).unwrap();
+    let book = BookView::new(&opened.presentation);
+
+    assert_eq!(book.value(0, 1000, 0), CellValue::Text("env-1000".into()));
+    for number in [100, 999, 1000] {
+        assert_eq!(
+            book.value(1, number + 1, 0),
+            CellValue::Text(format!("env-{number}").into()),
+            "一覧 record {number}"
+        );
+        assert_eq!(
+            book.value(2, number, 2),
+            CellValue::Number(2.0),
+            "突合・抽出 record {number}"
+        );
+    }
+    assert_eq!(book.value(3, 1, 0), CellValue::Text("第一小".into()));
+    assert_eq!(book.value(3, 1, 1), CellValue::Number(999.0));
+    assert_eq!(book.value(3, 1, 2), CellValue::Number(0.0));
+    assert_eq!(book.value(3, 2, 0), CellValue::Text("第二中".into()));
+    assert_eq!(book.value(3, 2, 1), CellValue::Number(1.0));
+    assert_eq!(book.value(3, 2, 2), CellValue::Number(1.0));
+}
+
+#[test]
+#[ignore = "requires Node 22+ to invoke the actual Spot exporter; run by Web CI"]
+fn spot_roster_export_handles_empty_and_single_record() {
+    let opened = open_markdown_workbook(generate_roster(0)).unwrap();
+    let book = BookView::new(&opened.presentation);
+    for (sheet, row, col) in [
+        (1, 2, 0),
+        (1, 2, 1),
+        (2, 1, 0),
+        (2, 1, 2),
+        (3, 1, 0),
+        (3, 1, 1),
+        (3, 1, 2),
+    ] {
+        let value = book.value(sheet, row, col);
+        assert!(
+            value.is_empty() || value == CellValue::Text("".into()),
+            "unexpected value in empty roster at ({sheet}, {row}, {col}): {value:?}"
+        );
+    }
+
+    let opened = open_markdown_workbook(generate_roster(1)).unwrap();
+    let book = BookView::new(&opened.presentation);
+    assert_eq!(book.value(1, 2, 0), CellValue::Text("env-1".into()));
+    assert_eq!(book.value(1, 2, 1), CellValue::Text("山田 太郎".into()));
+    assert_eq!(book.value(2, 1, 2), CellValue::Number(0.0));
+    assert_eq!(book.value(3, 1, 0), CellValue::Text("第一小".into()));
+    assert_eq!(book.value(3, 1, 1), CellValue::Number(1.0));
+    assert_eq!(book.value(3, 1, 2), CellValue::Number(0.0));
+}
