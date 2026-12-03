@@ -736,6 +736,7 @@ mod mobile_ui {
             cx.notify();
 
             let closed = self.closed;
+            let card_kind = input.card;
             cx.spawn_in(window, async move |this, cx| {
                 let outcome = cx
                     .background_executor()
@@ -802,7 +803,7 @@ mod mobile_ui {
                                     .as_ref()
                                     .and_then(|p| p.file_name())
                                     .map(|n| n.to_string_lossy().into_owned().into())
-                                    .unwrap_or_else(|| text(input.card.title_key()));
+                                    .unwrap_or_else(|| text(card_kind.title_key()));
                                 if let Some(evidence) = loaded.card_evidence {
                                     match StructuredCodeView::for_card(
                                         title.clone(),
