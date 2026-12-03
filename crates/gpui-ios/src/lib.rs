@@ -10,8 +10,8 @@ mod platform;
 mod window;
 
 pub use bridge::{
-    KeyboardInfo, KeyboardKind, hide_keyboard, keyboard, make_non_null_view, nfc_close,
-    load_google_session, store_google_session,
-    nfc_is_available, nfc_transceive, nfc_wait_for_tag, sync_saved_file,
+    KeyboardInfo, KeyboardKind, hide_keyboard, hw_ec_public_key, hw_ec_sign, hw_storage_key,
+    keyboard, load_google_session, make_non_null_view, nfc_close, nfc_is_available,
+    nfc_transceive, nfc_wait_for_tag, store_google_session, sync_saved_file,
 };
 pub use platform::IosPlatform;

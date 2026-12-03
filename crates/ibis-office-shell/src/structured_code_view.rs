@@ -49,9 +49,8 @@ struct CardView {
     show_tree_tools: bool,
     portrait: Option<Result<Arc<Image>, ()>>,
     portrait_loading: bool,
-    #[cfg(target_os = "macos")]
-    path: std::path::PathBuf,
-    #[cfg(target_os = "macos")]
+    path: Option<std::path::PathBuf>,
+    #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
     exporting_vp: bool,
 }
 
@@ -131,7 +130,7 @@ impl StructuredCodeView {
     pub(crate) fn for_card<T: 'static>(
         title: SharedString,
         mut evidence: crate::card_evidence::CardEvidencePreview,
-        #[cfg(target_os = "macos")] path: std::path::PathBuf,
+        path: Option<std::path::PathBuf>,
         window: &mut Window,
         cx: &mut Context<T>,
     ) -> Result<Entity<Self>, String> {
@@ -157,9 +156,8 @@ impl StructuredCodeView {
                 show_tree_tools: false,
                 portrait: None,
                 portrait_loading: false,
-                #[cfg(target_os = "macos")]
                 path,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
                 exporting_vp: false,
             });
             view
@@ -169,6 +167,11 @@ impl StructuredCodeView {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn is_card_evidence(&self) -> bool {
         self.card.is_some()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn is_ephemeral_card_evidence(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.evidence.ephemeral)
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -247,12 +250,57 @@ impl StructuredCodeView {
             );
         let mut actions = h_flex().gap_2().flex_wrap().items_center();
         #[cfg(target_os = "macos")]
-        if let Some(digest) = card
-            .evidence
-            .passkey_digest
-            .filter(|_| !card.evidence.expired)
+        if !card.evidence.expired
+            && let Some(path) = card.path.clone()
         {
-            let path = card.path.clone();
+            if let Some(digest) = card.evidence.passkey_digest {
+                actions = actions.child(
+                    Button::new("card-present")
+                        .xsmall()
+                        .primary()
+                        .label(text("card-presentation.action"))
+                        .disabled(card.exporting_vp)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp)
+                            {
+                                card.exporting_vp = true;
+                                crate::card_presentation_dialog::export(
+                                    path.clone(),
+                                    digest,
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+            } else if card.evidence.cose_mdoc {
+                actions = actions.child(
+                    Button::new("card-present")
+                        .xsmall()
+                        .primary()
+                        .label(text("card-presentation.action"))
+                        .disabled(card.exporting_vp)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp)
+                            {
+                                card.exporting_vp = true;
+                                crate::card_presentation_dialog::export_cose_mdoc(
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if card.evidence.cose_mdoc
+            && !card.evidence.expired
+            && let Some(path) = card.path.clone()
+        {
             actions = actions.child(
                 Button::new("card-present")
                     .xsmall()
@@ -262,9 +310,8 @@ impl StructuredCodeView {
                     .on_click(cx.listener(move |view, _, window, cx| {
                         if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp) {
                             card.exporting_vp = true;
-                            crate::card_presentation_dialog::export(
+                            crate::mobile_card_scan::present_mobile_cose_mdoc(
                                 path.clone(),
-                                digest,
                                 window,
                                 cx,
                             );
@@ -355,7 +402,7 @@ impl StructuredCodeView {
         Some(header)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]
     pub(crate) fn finish_card_presentation(&mut self, cx: &mut Context<Self>) {
         if let Some(card) = self.card.as_mut() {
             card.exporting_vp = false;

@@ -340,6 +340,8 @@ impl SlideEditor {
             "dicom_dialog" => { self.dicom_dialog = None; return; }
             #[cfg(target_os = "macos")]
             "card_scan_dialog" => { self.card_scan = None; return; }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            "mobile_card_scan_dialog" => { self.mobile_card_scan = None; return; }
             #[cfg(not(target_family = "wasm"))]
             "password_dialog" => { self.password_dialog = None; return; }
             "host_file_dialog" => { self.host_fd_discard(); return; }

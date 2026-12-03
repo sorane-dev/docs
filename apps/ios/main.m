@@ -1073,6 +1073,176 @@ void ibis_ios_nfc_close(const char *error_msg) {
     g_nfcDelegate.session = nil;
 }
 
+// ---------------------------------------------------------------------------
+// Secure Enclave EC P-256 Device Key & Keychain Storage Key Bridge
+// ---------------------------------------------------------------------------
+
+static NSData *IbisHwKeyTag(const char *alias) {
+    NSString *full = [@"dev.sorane.docs.hw-ec." stringByAppendingString:[NSString stringWithUTF8String:alias]];
+    return [full dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static SecKeyRef IbisCopyOrCreateHwEcKey(const char *alias) {
+    if (!alias || alias[0] == '\0') return NULL;
+    NSData *tag = IbisHwKeyTag(alias);
+    NSDictionary *query = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassKey,
+        (__bridge id)kSecAttrApplicationTag: tag,
+        (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+        (__bridge id)kSecAttrKeyClass: (__bridge id)kSecAttrKeyClassPrivate,
+        (__bridge id)kSecReturnRef: @YES,
+    };
+    CFTypeRef existing = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)query, &existing) == errSecSuccess && existing != NULL) {
+        return (SecKeyRef)existing;
+    }
+
+    CFErrorRef err = NULL;
+    SecAccessControlRef access = SecAccessControlCreateWithFlags(
+        kCFAllocatorDefault,
+        kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        kSecAccessControlPrivateKeyUsage,
+        &err
+    );
+    if (err) {
+        CFRelease(err);
+        err = NULL;
+    }
+    if (access) {
+        NSDictionary *seAttrs = @{
+            (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+            (__bridge id)kSecAttrKeySizeInBits: @256,
+            (__bridge id)kSecAttrTokenID: (__bridge id)kSecAttrTokenIDSecureEnclave,
+            (__bridge id)kSecPrivateKeyAttrs: @{
+                (__bridge id)kSecAttrIsPermanent: @YES,
+                (__bridge id)kSecAttrApplicationTag: tag,
+                (__bridge id)kSecAttrAccessControl: (__bridge id)access,
+            },
+        };
+        SecKeyRef seKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)seAttrs, &err);
+        CFRelease(access);
+        if (seKey) {
+            return seKey;
+        }
+        if (err) {
+            CFRelease(err);
+            err = NULL;
+        }
+    }
+
+    // Fallback to non-extractable Keychain EC P-256 key when Secure Enclave is unavailable (e.g. Simulator).
+    NSDictionary *kcAttrs = @{
+        (__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+        (__bridge id)kSecAttrKeySizeInBits: @256,
+        (__bridge id)kSecPrivateKeyAttrs: @{
+            (__bridge id)kSecAttrIsPermanent: @YES,
+            (__bridge id)kSecAttrApplicationTag: tag,
+            (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        },
+    };
+    SecKeyRef kcKey = SecKeyCreateRandomKey((__bridge CFDictionaryRef)kcAttrs, &err);
+    if (err) CFRelease(err);
+    return kcKey;
+}
+
+int32_t ibis_ios_hw_ec_public_key(const char *alias, uint8_t *out_buf, uint32_t out_cap) {
+    if (!alias || !out_buf || out_cap < 65) return -1;
+    SecKeyRef privKey = IbisCopyOrCreateHwEcKey(alias);
+    if (!privKey) return -1;
+    SecKeyRef pubKey = SecKeyCopyPublicKey(privKey);
+    CFRelease(privKey);
+    if (!pubKey) return -1;
+    CFErrorRef err = NULL;
+    CFDataRef raw = SecKeyCopyExternalRepresentation(pubKey, &err);
+    CFRelease(pubKey);
+    if (err) CFRelease(err);
+    if (!raw) return -1;
+    CFIndex len = CFDataGetLength(raw);
+    const uint8_t *bytes = CFDataGetBytePtr(raw);
+    if (len != 65 || !bytes || bytes[0] != 0x04) {
+        CFRelease(raw);
+        return -1;
+    }
+    memcpy(out_buf, bytes, 65);
+    CFRelease(raw);
+    return 65;
+}
+
+int32_t ibis_ios_hw_ec_sign(
+    const char *alias,
+    const uint8_t *data,
+    uint32_t data_len,
+    uint8_t *out_buf,
+    uint32_t out_cap
+) {
+    if (!alias || !data || !out_buf || out_cap < 72) return -1;
+    SecKeyRef privKey = IbisCopyOrCreateHwEcKey(alias);
+    if (!privKey) return -1;
+    CFDataRef msg = CFDataCreate(kCFAllocatorDefault, data, (CFIndex)data_len);
+    if (!msg) {
+        CFRelease(privKey);
+        return -1;
+    }
+    CFErrorRef err = NULL;
+    CFDataRef sig = SecKeyCreateSignature(
+        privKey,
+        kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+        msg,
+        &err
+    );
+    CFRelease(msg);
+    CFRelease(privKey);
+    if (err) CFRelease(err);
+    if (!sig) return -1;
+    CFIndex len = CFDataGetLength(sig);
+    if (len <= 0 || (uint32_t)len > out_cap) {
+        CFRelease(sig);
+        return -1;
+    }
+    memcpy(out_buf, CFDataGetBytePtr(sig), (size_t)len);
+    CFRelease(sig);
+    return (int32_t)len;
+}
+
+bool ibis_ios_hw_storage_key(const char *alias, uint8_t *out_key_32) {
+    if (!alias || alias[0] == '\0' || !out_key_32) return false;
+    NSString *account = [NSString stringWithUTF8String:alias];
+    NSDictionary *baseQuery = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"dev.sorane.docs.mdoc-store",
+        (__bridge id)kSecAttrAccount: account,
+    };
+    NSMutableDictionary *readQuery = [baseQuery mutableCopy];
+    readQuery[(__bridge id)kSecReturnData] = @YES;
+    CFTypeRef result = NULL;
+    if (SecItemCopyMatching((__bridge CFDictionaryRef)readQuery, &result) == errSecSuccess && result != NULL) {
+        NSData *data = CFBridgingRelease(result);
+        if (data.length == 32) {
+            memcpy(out_key_32, data.bytes, 32);
+            return true;
+        }
+    }
+    uint8_t raw[32];
+    if (SecRandomCopyBytes(kSecRandomDefault, 32, raw) != errSecSuccess) {
+        return false;
+    }
+    NSData *keyData = [NSData dataWithBytes:raw length:32];
+    NSMutableDictionary *entry = [baseQuery mutableCopy];
+    entry[(__bridge id)kSecValueData] = keyData;
+    entry[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleWhenUnlockedThisDeviceOnly;
+    OSStatus status = SecItemAdd((__bridge CFDictionaryRef)entry, NULL);
+    if (status == errSecDuplicateItem) {
+        status = SecItemUpdate((__bridge CFDictionaryRef)baseQuery, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData: keyData});
+    }
+    if (status != errSecSuccess) {
+        memset(raw, 0, sizeof(raw));
+        return false;
+    }
+    memcpy(out_key_32, raw, 32);
+    memset(raw, 0, sizeof(raw));
+    return true;
+}
+
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         return UIApplicationMain(argc, argv, nil, NSStringFromClass([IbisAppDelegate class]));

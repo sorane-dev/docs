@@ -680,6 +680,19 @@ fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encod
         }
         return load_card_preview(preview(&bytes, password.ok_or(NEEDS_PASSWORD)?)?);
     }
+    #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cose")) {
+        let bytes = read_card_evidence_bytes(path)?;
+        if ibis_doc_model::sd_jwt_mdoc::is_cose_encrypt0(&bytes) {
+            let storage_key = crate::cose_mdoc_store::load_hardware_storage_key(
+                crate::cose_mdoc_store::DEFAULT_STORAGE_KEY_ALIAS,
+            )?;
+            return load_card_preview(crate::card_evidence::preview_from_cose_mdoc(
+                &bytes,
+                &storage_key,
+            )?);
+        }
+    }
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     read_file_data(path, password, csv_encoding, data, read_t0)
 }

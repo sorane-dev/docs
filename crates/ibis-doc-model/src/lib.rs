@@ -140,14 +140,14 @@ pub use civ_dc::{
     rsa_public_jwk, sha256_digest_info, summarize_vc_claim_value, verify_rsa_pkcs1v15_sha256,
 };
 pub use sd_jwt::{
-    Es256KeyPair, ExistingSdJwtPresentation, KeyBindingJwtOutput, Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID, SdJwtDisclosure,
-    SdJwtOptions, SdJwtOutput, assemble_kb_jwt_from_raw_sig, base64url_decode, base64url_encode,
-    build_kb_jwt_signing_input, hmac_sha256, issue_kb_jwt, issue_sd_jwt, issue_sheet_sd_jwt,
-    p256_base_mul_uncompressed, p256_point_add_uncompressed, p256_point_mul_uncompressed,
-    PreparedExternalSdJwtPresentation, list_sd_jwt_disclosure_paths,
+    DcqlCredentialQuery, DcqlCredentialSet, Es256KeyPair, ExistingSdJwtPresentation,
+    KeyBindingJwtOutput, Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID, SdJwtDisclosure,
+    SdJwtOptions, SdJwtOutput, SplitWalletPartition, assemble_kb_jwt_from_raw_sig,
+    base64url_decode, base64url_encode, build_kb_jwt_signing_input, hmac_sha256, issue_kb_jwt,
+    issue_sd_jwt, issue_sheet_sd_jwt, p256_base_mul_uncompressed, p256_point_add_uncompressed,
+    p256_point_mul_uncompressed, PreparedExternalSdJwtPresentation, list_sd_jwt_disclosure_paths,
     percent_encode_form_component, prepare_existing_sd_jwt_for_external_signer,
-    present_existing_sd_jwt, sha256,
-    verify_es256,
+    present_existing_sd_jwt, sha256, verify_es256,
 };
 pub use sd_jwt_binding::{
     BindingSource, BoundClaim, ClaimValue, DiscloseBinding, SdJwtTemplateKind, SheetClaimBindings,

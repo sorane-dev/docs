@@ -282,6 +282,20 @@ impl SlideEditor {
                                     this.open_file(&Open, window, cx);
                                 })),
                         )
+                        .when(cfg!(any(target_os = "android", target_os = "ios")), |menu| {
+                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                            {
+                                menu.child(
+                                    row("mobile-menu-card-scan", "badge", crate::i18n::text("card-scan.title"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.mobile_viewer_menu_open = false;
+                                            this.open_mobile_card_scan(window, cx);
+                                        })),
+                                )
+                            }
+                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                            { menu }
+                        })
                         .when(can_export_pdf, |menu| {
                             menu.child(
                                 row("mobile-menu-export-pdf", "download", crate::i18n::text("file.export.pdf"))

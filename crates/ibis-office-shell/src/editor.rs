@@ -534,6 +534,10 @@ pub struct SlideEditor {
     pub(crate) card_scan: Option<crate::card_scan_dialog::CardScanDialog>,
     #[cfg(target_os = "macos")]
     pub(crate) card_scan_running: bool,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) mobile_card_scan: Option<crate::mobile_card_scan::MobileCardScanDialog>,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(crate) mobile_card_scan_running: bool,
     /// ツール > 設定 (the modal dialog of the app's settings: `shell/settings_dialog.rs`).
     pub settings: Option<crate::settings_dialog::SettingsDialog>,
     /// Recently opened files, most recent first, for ファイル > 履歴.
@@ -1000,6 +1004,10 @@ impl SlideEditor {
             card_scan: None,
             #[cfg(target_os = "macos")]
             card_scan_running: false,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_card_scan: None,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            mobile_card_scan_running: false,
             settings: None,
             #[cfg(not(target_family = "wasm"))]
             recent_files: crate::recent_files::load(),
@@ -1750,7 +1758,11 @@ impl SlideEditor {
         {
             let extensions = ibis_formats::Kind::OPENABLE_EXTENSIONS.iter().copied();
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-            let extensions = extensions.chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied()).chain(["sorid"]);
+            let extensions = extensions
+                .chain(Self::ANALYSIS_LOG_EXTENSIONS.iter().copied())
+                .chain(["sorid", "cose"]);
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let extensions = extensions.chain(["cose"]);
             let picked = cx.prompt_for_paths(PathPromptOptions {
                 files: true,
                 directories: false,
@@ -2579,10 +2591,7 @@ impl SlideEditor {
                 Ok(loaded) => {
                     if let Some(evidence) = loaded.card_evidence {
                         match crate::structured_code_view::StructuredCodeView::for_card(
-                            name.clone(), evidence,
-                            #[cfg(target_os = "macos")]
-                            path.clone(),
-                            window, cx,
+                            name.clone(), evidence, Some(path.clone()), window, cx,
                         ) {
                             Ok(view) => {
                                 this.load(loaded.presentation, name, window, cx);
@@ -5434,7 +5443,9 @@ impl SlideEditor {
         let embedded = self.embedded_chrome;
         #[cfg(target_os = "macos")]
         let card_scan_open = self.card_scan.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let card_scan_open = self.mobile_card_scan.is_some();
+        #[cfg(not(any(target_os = "macos", target_os = "android", target_os = "ios")))]
         let card_scan_open = false;
         if !self.has_document {
             // A host that has no start window (`ui.startWindow` off: ibisWorks) gets a blank window until its document comes (no flash of the start view; K0037).
@@ -6098,6 +6109,10 @@ impl SlideEditor {
                 card_scan: _,
                 #[cfg(target_os = "macos")]
                 card_scan_running: _,
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                mobile_card_scan: _,
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                mobile_card_scan_running: _,
                 settings: _,
                 #[cfg(not(target_family = "wasm"))]
                 recent_files: _,

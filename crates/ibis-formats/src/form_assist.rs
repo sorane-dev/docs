@@ -2104,6 +2104,8 @@ impl PresentationRequestNote {
                 .or_else(|| Some("direct_post".to_string())),
             state: self.state.clone(),
             dcql_credential_id: self.dcql_credential_id.clone(),
+            dcql_credentials: Vec::new(),
+            dcql_credential_sets: Vec::new(),
             requested_claims: self.requested_claims.clone(),
         }
     }

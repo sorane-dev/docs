@@ -43,13 +43,22 @@ fn sd_jwt_path(segments: impl IntoIterator<Item = impl AsRef<str>>) -> String {
         .join(".")
 }
 
-pub(crate) fn single_credential(query: &Value) -> Result<(&Value, &str), ToolError> {
-    object(query, &["credentials"])?;
-    let credentials = query["credentials"]
-        .as_array()
-        .filter(|list| list.len() == 1)
-        .ok_or_else(|| ToolError::invalid("DCQL requires one credential query"))?;
-    let credential = &credentials[0];
+pub(crate) struct ParsedCredentialSet {
+    pub options: Vec<Vec<String>>,
+    pub required: bool,
+}
+
+pub(crate) struct ParsedDcqlQuery<'a> {
+    pub credentials: Vec<(&'a Value, &'a str)>,
+    pub credential_sets: Vec<ParsedCredentialSet>,
+}
+
+pub(crate) struct CredentialSetsEvaluation {
+    pub satisfied: bool,
+    pub missing_required_ids: Vec<String>,
+}
+
+fn validate_credential_entry(credential: &Value) -> Result<&str, ToolError> {
     object(
         credential,
         &[
@@ -68,13 +77,141 @@ pub(crate) fn single_credential(query: &Value) -> Result<(&Value, &str), ToolErr
             "DCQL holder binding requirement must be a boolean",
         ));
     }
-    let id = nonempty(&credential["id"])
+    nonempty(&credential["id"])
         .filter(|id| {
             id.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
         })
-        .ok_or_else(|| ToolError::invalid("invalid DCQL credential id"))?;
-    Ok((credential, id))
+        .ok_or_else(|| ToolError::invalid("invalid DCQL credential id"))
+}
+
+pub(crate) fn parse_query(query: &Value) -> Result<ParsedDcqlQuery<'_>, ToolError> {
+    object(query, &["credentials", "credential_sets"])?;
+    let list = query["credentials"]
+        .as_array()
+        .filter(|list| !list.is_empty())
+        .ok_or_else(|| ToolError::invalid("DCQL requires at least one credential query"))?;
+    let mut credentials = Vec::with_capacity(list.len());
+    let mut seen_ids = BTreeSet::new();
+    for credential in list {
+        let id = validate_credential_entry(credential)?;
+        if !seen_ids.insert(id) {
+            return Err(ToolError::invalid("duplicate DCQL credential id"));
+        }
+        credentials.push((credential, id));
+    }
+    let mut credential_sets = Vec::new();
+    if let Some(sets) = query.get("credential_sets") {
+        let sets = sets
+            .as_array()
+            .filter(|xs| !xs.is_empty())
+            .ok_or_else(|| ToolError::invalid("DCQL credential_sets must be a nonempty array"))?;
+        for set in sets {
+            object(set, &["options", "required"])?;
+            let required = match set.get("required") {
+                None => true,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| ToolError::invalid("DCQL credential_set required must be a boolean"))?,
+            };
+            let raw_options = set["options"]
+                .as_array()
+                .filter(|xs| !xs.is_empty())
+                .ok_or_else(|| ToolError::invalid("DCQL credential_set requires nonempty options"))?;
+            let mut options = Vec::with_capacity(raw_options.len());
+            for opt in raw_options {
+                let ids = opt
+                    .as_array()
+                    .filter(|xs| !xs.is_empty())
+                    .ok_or_else(|| ToolError::invalid("DCQL credential_set option must be a nonempty array"))?;
+                let mut parsed_ids = Vec::with_capacity(ids.len());
+                for id_val in ids {
+                    let id = nonempty(id_val)
+                        .ok_or_else(|| ToolError::invalid("invalid credential id in DCQL credential_set"))?;
+                    if !seen_ids.contains(id) {
+                        return Err(ToolError::invalid(
+                            "DCQL credential_set references an unknown credential id",
+                        ));
+                    }
+                    parsed_ids.push(id.to_string());
+                }
+                options.push(parsed_ids);
+            }
+            credential_sets.push(ParsedCredentialSet { options, required });
+        }
+    }
+    Ok(ParsedDcqlQuery {
+        credentials,
+        credential_sets,
+    })
+}
+
+pub(crate) fn credential_format(credential: &Value) -> Result<&'static str, ToolError> {
+    match credential["format"].as_str() {
+        Some("mso_mdoc") => Ok("mdoc"),
+        Some("dc+sd-jwt") => Ok("sd-jwt"),
+        _ => Err(ToolError::invalid("unsupported DCQL credential format")),
+    }
+}
+
+pub(crate) fn is_official_mobile_mynumber_query(credential: &Value) -> bool {
+    credential["format"].as_str() == Some("mso_mdoc")
+        && credential
+            .get("meta")
+            .and_then(|m| m.get("doctype_value"))
+            .and_then(Value::as_str)
+            == Some(ibis_doc_model::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE)
+}
+
+pub(crate) fn evaluate_credential_sets(
+    parsed: &ParsedDcqlQuery<'_>,
+    presented_ids: &BTreeSet<String>,
+) -> CredentialSetsEvaluation {
+    if parsed.credential_sets.is_empty() {
+        let missing: Vec<String> = parsed
+            .credentials
+            .iter()
+            .filter(|(_, id)| !presented_ids.contains(*id))
+            .map(|(_, id)| (*id).to_string())
+            .collect();
+        return CredentialSetsEvaluation {
+            satisfied: missing.is_empty(),
+            missing_required_ids: missing,
+        };
+    }
+    let mut satisfied = true;
+    let mut missing = BTreeSet::new();
+    for set in &parsed.credential_sets {
+        if !set.required {
+            continue;
+        }
+        let any_option_ok = set
+            .options
+            .iter()
+            .any(|opt| opt.iter().all(|id| presented_ids.contains(id)));
+        if !any_option_ok {
+            satisfied = false;
+            if let Some(first_opt) = set.options.first() {
+                for id in first_opt {
+                    if !presented_ids.contains(id) {
+                        missing.insert(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    CredentialSetsEvaluation {
+        satisfied,
+        missing_required_ids: missing.into_iter().collect(),
+    }
+}
+
+pub(crate) fn single_credential(query: &Value) -> Result<(&Value, &str), ToolError> {
+    let parsed = parse_query(query)?;
+    if parsed.credentials.len() != 1 || !parsed.credential_sets.is_empty() {
+        return Err(ToolError::invalid("DCQL requires one credential query"));
+    }
+    Ok(parsed.credentials[0])
 }
 
 pub(crate) fn compare(
@@ -84,6 +221,15 @@ pub(crate) fn compare(
     claims: &[ParsedClaim],
 ) -> Result<Comparison, ToolError> {
     let (credential, _) = single_credential(query)?;
+    compare_credential(credential, format, credential_type, claims)
+}
+
+pub(crate) fn compare_credential(
+    credential: &Value,
+    format: &str,
+    credential_type: Option<&str>,
+    claims: &[ParsedClaim],
+) -> Result<Comparison, ToolError> {
     let mdoc = format == "mdoc";
     if credential["format"] != if mdoc { "mso_mdoc" } else { "dc+sd-jwt" } {
         return Err(ToolError::invalid(

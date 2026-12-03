@@ -2194,3 +2194,18 @@ card-scan.working	処理中…
 card-scan.configure-wallet-folder	Wallet フォルダーを設定…（任意）
 card-scan.reset-wallet-folder	Wallet フォルダーの設定を解除
 card-scan.wallet-folder-encoding	このフォルダー名は設定に記録できません。
+card-evidence.ephemeral-issuer	未発行（一時表示・保存なし）
+card-evidence.ephemeral-expires	この画面を閉じると破棄
+card-scan.mobile-subtitle	マイナンバーカード・運転免許証・パスポート（NFC）
+card-scan.mobile-nfc-unavailable	この端末では NFC を利用できません。設定で NFC を有効にしてください。
+card-scan.mobile-card-type	カードの種類
+card-scan.mobile-hold-prompt	「NFC で読み取る」を押してから、カードを端末にかざしてください。
+card-scan.mobile-scan-action	NFC で読み取る
+card-scan.mobile-save-cose	暗号化 mdoc（COSE + ハードウェア鍵）として端末に保存する
+card-scan.mobile-import-issuer	発行者バンドル JSON を取り込む…
+card-scan.mobile-issuer-ready	発行者バンドル設定済み
+card-scan.mobile-issuer-missing	保存するには発行者バンドル JSON を取り込んでください（未設定でも一時表示は利用できます）。
+card-scan.mobile-wrong-card	選択した種類と異なる IC カードが検出されました。暗証番号は送信していません。
+card-scan.mobile-saved-cose	暗号化 mdoc を端末に保存しました。
+card-presentation.mobile-copied	選択的開示 VP（vp_token JSON）をクリップボードにコピーしました。
+card-scan.use-cose-mdoc	標準 mdoc（COSE + Secure Enclave）として保存する（推奨）
