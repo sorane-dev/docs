@@ -8158,7 +8158,7 @@ impl SlideEditor {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(theme.accent)
+                        .text_color(cx.theme().accent)
                         .child(format!("🎙 {}", panel.android_live_voice.status)),
                 )
                 .child(footer)
