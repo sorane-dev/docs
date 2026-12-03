@@ -384,7 +384,6 @@ fn compare(args: &Value) -> Result<Value, ToolError> {
             .and_then(Value::as_array)
             .is_some_and(|xs| xs.len() > 1)
             || query.get("credential_sets").is_some()
-            || vp_token.as_object().is_some_and(|m| m.len() > 1)
             || args.opt_str("format")? == Some("bundled");
         if is_multi_dcql {
             return compare_bundled(args, vp_token, query, state_matches);

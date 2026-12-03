@@ -173,6 +173,63 @@ pub(crate) fn load_installed_issuer_bundle() -> Result<Option<Issuer>, String> {
     Issuer::from_bundle_json(&json).map(Some)
 }
 
+fn write_atomic_private(dest: &Path, bytes: &[u8], overwrite: bool) -> Result<(), String> {
+    use std::io::Write as _;
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    if !overwrite && dest.exists() {
+        return Err(format!("Destination already exists: {}", dest.display()));
+    }
+    let mut rnd = [0u8; 8];
+    getrandom::fill(&mut rnd).map_err(|_| "OS random generator unavailable".to_string())?;
+    let mut suffix = String::with_capacity(16);
+    for b in rnd {
+        suffix.push_str(&format!("{b:02x}"));
+    }
+    let tmp_path = parent.join(format!(".tmp-sorane-{suffix}"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let write_res = (|| -> Result<(), String> {
+        let mut file = opts.open(&tmp_path).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if !overwrite {
+        // Prefer hard_link + remove_file on Unix to avoid clobbering concurrent files.
+        match std::fs::hard_link(&tmp_path, dest) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Ok(());
+            }
+            Err(_) if dest.exists() => {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("Destination already exists: {}", dest.display()));
+            }
+            Err(_) => {
+                // Filesystems without hard_link support (e.g. some Android FUSE dirs): fall back to rename.
+            }
+        }
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
 pub(crate) fn install_issuer_bundle_from_file(source: &Path) -> Result<Issuer, String> {
     let json = Zeroizing::new(
         std::fs::read_to_string(source)
@@ -180,15 +237,7 @@ pub(crate) fn install_issuer_bundle_from_file(source: &Path) -> Result<Issuer, S
     );
     let issuer = Issuer::from_bundle_json(&json)?;
     let dest = issuer_bundle_path()?;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut tmp = tempfile::NamedTempFile::new_in(dest.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| e.to_string())?;
-    use std::io::Write as _;
-    tmp.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(&dest).map_err(|e| e.error.to_string())?;
+    write_atomic_private(&dest, json.as_bytes(), true)?;
     Ok(issuer)
 }
 
@@ -729,15 +778,7 @@ mod mobile_ui {
                                 DEFAULT_STORAGE_KEY_ALIAS.as_bytes(),
                             )?;
                             let path = new_cose_mdoc_path(input.card)?;
-                            let mut tmp = tempfile::NamedTempFile::new_in(
-                                path.parent().unwrap_or(Path::new(".")),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            use std::io::Write as _;
-                            tmp.write_all(&cose_bytes).map_err(|e| e.to_string())?;
-                            tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-                            tmp.persist_noclobber(&path)
-                                .map_err(|e| e.error.to_string())?;
+                            write_atomic_private(&path, &cose_bytes, false)?;
                             let loaded = crate::read_file::load_card_preview(preview)?;
                             Ok::<_, String>((Some(path), loaded))
                         } else {
