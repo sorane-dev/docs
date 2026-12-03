@@ -2104,6 +2104,16 @@ mod web {
         }
     }
 
+    /// Whether the workspace or standalone editor can accept local files.
+    #[wasm_bindgen]
+    pub fn local_file_ready() -> bool {
+        with_app(|cx| {
+            with_workspace(cx, |_, _, _| ()).is_some()
+                || crate::shell::host_editor::with_editor(cx, |_, _, _| ()).is_some()
+        })
+        .unwrap_or(false)
+    }
+
     /// Open a local file in the running editor (a second launch, a drop, or
     /// File System Access after startup).
     #[wasm_bindgen]
@@ -2128,6 +2138,21 @@ mod web {
             })
         });
         if opened.flatten().is_some() { Ok(()) } else { Err(JsValue::from_str("the editor is not running")) }
+    }
+
+    /// Route the browser's local IFC picker into the workspace, when one is open.
+    #[wasm_bindgen]
+    pub fn open_workspace_ifc(name: String, bytes: Vec<u8>) -> bool {
+        if !ibis_formats::ifc::is_ifc(&bytes) {
+            return false;
+        }
+        with_app(|cx| {
+            with_workspace(cx, |ws, window, cx| {
+                ws.open_web_bytes_tab(name, bytes, window, cx);
+            })
+        })
+        .flatten()
+        .is_some()
     }
 
     /// The host gives a document (`IbisOfficeHandle.load`): shown as the page's document, tied to the host's file when `bound`.

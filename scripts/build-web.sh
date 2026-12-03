@@ -140,6 +140,10 @@ fi
 
 # Versioned service worker: hashed wasm/fonts plus the app shell, one cache per build.
 node scripts/build-mesh-preview.mjs
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR=target/dist cargo build --locked -p ibis-wgpu-viewport --lib \
+  --target wasm32-unknown-unknown --release
+wasm-bindgen target/dist/wasm32-unknown-unknown/release/ibis_wgpu_viewport.wasm \
+  --out-dir www/pkg/mesh-viewport --target web
 node scripts/build-pwa-sw.mjs
 
 python3 scripts/check-web-assets.py www

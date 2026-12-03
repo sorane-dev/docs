@@ -187,6 +187,7 @@ jobs:
           npm run test:office-html-browser
           node scripts/test-citygml-mesh-browser.mjs
           node scripts/test-ifc-mesh-browser.mjs
+          IBIS_IFC_TEST_ROOT=http://127.0.0.1:8795 IBIS_IFC_SOFTWARE_GPU=1 node scripts/test-ifc-workspace-browser.mjs
           npm run test:pwa-offline
           npm run test:mdbx-browser
           npm run test:delivery-browser

@@ -15,6 +15,7 @@
       html, body { width: 100vw; height: 100vh; overflow: hidden; background: #fff; }
       /* gpui_web draws the whole window into one canvas appended to <body>. */
       body > canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+      .ifc-workspace-frame { position: fixed; z-index: 1; border: 0; }
       /* gpui_web places its hidden IME textarea over the caret; keep it from intercepting canvas clicks. */
       body > textarea { pointer-events: none; }
       #status { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -46,7 +47,7 @@
       .pwa-banner-offline { background: #334155; }
     </style>
   </head>
-  <body data-phone-editor>
+  <body data-phone-editor data-ifc-workspace>
     <div id="status">
       <div id="status-brand">
         <img src="./favicon.svg" alt="" />

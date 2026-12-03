@@ -1,0 +1,16 @@
+[package]
+name = "ibis-wgpu-viewport"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wgpu = { version = "29.0.4", default-features = false, features = ["std", "webgpu", "wgsl"] }

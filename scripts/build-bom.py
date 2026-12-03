@@ -25,7 +25,7 @@ PLATFORMS = {
     "windows-x64": ("Windows", "x86_64-pc-windows-msvc", ("ibis-office-app", "ibis-office-updater"), False),
     "android-arm64": ("Android", "aarch64-linux-android", ("ibis-office-app",), True),
     "ios-arm64": ("iOS", "aarch64-apple-ios", ("ibis-office-app",), True),
-    "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app", "ibis-heic-web"), False),
+    "wasm": ("wasm", "wasm32-unknown-unknown", ("ibis-office-app", "ibis-heic-web", "ibis-wgpu-viewport"), False),
 }
 PACKAGE = re.compile(r"(\d+)\s*(\S+) v(\S+)(?: \((.*)\))?")
 

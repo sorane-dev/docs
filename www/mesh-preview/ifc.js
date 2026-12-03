@@ -76,6 +76,7 @@ export function openIfc(input, maxTriangles, signal) {
       const mesh = new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true, side: DoubleSide }));
       mesh.userData.ifc = {
         schema: data.schema,
+        elementIds: data.elementIds,
         elements: data.elements,
         limited: data.limited,
         select(face) {
