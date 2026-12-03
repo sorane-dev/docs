@@ -1,5 +1,7 @@
 # Assistant (OpenAI互換API連携) 設計メモ
 
+> soraneDocs としての自己認識・内蔵ヘルプ／サンプル索引・組み込み Agent Skills・MCP `resources` / `prompts` を統合した 4 層ハーネス設計は [soraneDocs AI アシスタント・ハーネス設計](design/ai-assistant-harness.md) を参照。
+
 ## MCP と共通の文書ツール
 
 デスクトップ版の内蔵アシスタントは、DOCX・XLSX・PPTX で共通の操作を `ibis-doc-service` のカタログから取得する。MCP と内蔵アシスタントは同じスキーマ・入力検証・編集処理を使う。内蔵側は `document_id` を差し込む接続処理を持ち、XLSX ではアクティブシートを既定値として使う。ファイルを開く・保存する・書き出す操作は MCP セッションに属する。

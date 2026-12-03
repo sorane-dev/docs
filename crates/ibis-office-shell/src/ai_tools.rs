@@ -1064,6 +1064,18 @@ pub struct StartElectronicFilingArgs {
     pub query: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SearchSoraneHelpArgs {
+    pub query: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReadSoraneHelpArgs {
+    pub path: String,
+}
+
 pub fn is_launcher_tool(name: &str) -> bool {
     matches!(
         name,
@@ -1072,6 +1084,9 @@ pub fn is_launcher_tool(name: &str) -> bool {
             | "open_document"
             | "create_note"
             | "start_electronic_filing"
+            | "search_sorane_help"
+            | "read_sorane_help"
+            | "list_sorane_skills"
     )
 }
 
@@ -1081,7 +1096,7 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "list_vault_and_samples",
-                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in sample documents.",
+                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in soraneDocs sample documents (including Ichitaro .jtd on Web and built-in help/samples/*).",
                 parameters: json!({
                     "type": "object",
                     "properties": {}
@@ -1107,13 +1122,13 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "open_document",
-                description: "Open a document from the user's Vault or a built-in sample in the editor.",
+                description: "Open a document from the user's Vault, a built-in sample (e.g. /samples/mynumber-law-2023-comparison.jtd or help/samples/mynumber-act-ch1.lawtext), or a built-in help guide (help/...) directly in soraneDocs.",
                 parameters: json!({
                     "type": "object",
                     "properties": {
-                        "path": { "type": "string", "description": "Relative path or filename in the Vault." },
+                        "path": { "type": "string", "description": "Relative path or filename in the Vault, or a built-in help/sample path like 'help/samples/mynumber-act-ch1.lawtext' or 'help/electronic-filing.md'." },
                         "url": { "type": "string", "description": "Same-origin URL from list_vault_and_samples (e.g. /samples/... or /api/google/drive/file?...)." },
-                        "name": { "type": "string", "description": "Display filename when opening by URL." }
+                        "name": { "type": "string", "description": "Display filename when opening by URL or matching a sample by name." }
                     }
                 }),
             },
@@ -1137,12 +1152,52 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "start_electronic_filing",
-                description: "Launch the electronic filing / form-assist / document delivery workflow.",
+                description: "Launch the soraneDocs electronic filing / Form Assist (Binding IR) / document delivery workflow.",
                 parameters: json!({
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Optional procedure, form, or recipient description." }
                     }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "search_sorane_help",
+                description: "Search built-in soraneDocs help guides, supported formats (including Ichitaro .jtd, Lawtext, electronic filing, MCP/ACP), samples, and built-in skills by keyword.",
+                parameters: json!({
+                    "type": "object",
+                    "required": ["query"],
+                    "properties": {
+                        "query": { "type": "string", "description": "Keyword(s) such as '一太郎', '電子申請', 'Marp', 'Lawtext', 'MCP', or 'VC'." },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Maximum number of hits to return (default 8)." }
+                    }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "read_sorane_help",
+                description: "Read a built-in soraneDocs help guide (e.g. 'help/electronic-filing.md', 'help/office-and-lawtext.md', 'help/ai-assistant-and-mcp.md') or built-in Agent Skill (e.g. 'skill:japanese-documents', 'skill:electronic-filing').",
+                parameters: json!({
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": {
+                        "path": { "type": "string", "description": "Guide path ('help/...') or built-in skill selector ('skill:<name>')." }
+                    }
+                }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "list_sorane_skills",
+                description: "List available built-in and workspace Agent Skills in soraneDocs with their descriptions.",
+                parameters: json!({
+                    "type": "object",
+                    "properties": {}
                 }),
             },
         },
@@ -1169,7 +1224,7 @@ A --> C
     #[test]
     fn launcher_tools_cover_vault_open_create_and_filing() {
         let defs = launcher_tool_definitions();
-        assert_eq!(defs.len(), 5);
+        assert_eq!(defs.len(), 8);
         for def in &defs {
             assert!(is_launcher_tool(def.function.name));
         }

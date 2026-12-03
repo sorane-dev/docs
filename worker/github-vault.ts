@@ -787,9 +787,10 @@ async function dispatchAuthenticatedGitHubRoutes(
     const body = (await readJsonObject(request, MAX_CHAT_JSON_BYTES)) as {
       model?: unknown;
       messages?: unknown;
+      tools?: unknown;
       purpose?: unknown;
     } | null;
-    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 24) {
+    if (!body || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 36) {
       return json({ error: 'invalid_message' }, 400);
     }
 
@@ -825,6 +826,35 @@ async function dispatchAuthenticatedGitHubRoutes(
       return json({ error: 'too_long' }, 413);
     }
 
+    const sanitizedTools: Array<{
+      type: 'function';
+      function: { name: string; description: string; parameters?: unknown };
+    }> = [];
+    if (Array.isArray(body.tools)) {
+      for (const tool of body.tools.slice(0, 32)) {
+        if (!tool || typeof tool !== 'object') continue;
+        const fn = (tool as { function?: { name?: unknown; description?: unknown; parameters?: unknown } }).function;
+        if (!fn || typeof fn.name !== 'string' || !fn.name.trim()) continue;
+        sanitizedTools.push({
+          type: 'function',
+          function: {
+            name: fn.name.trim(),
+            description: typeof fn.description === 'string' ? fn.description : '',
+            ...(fn.parameters && typeof fn.parameters === 'object' ? { parameters: fn.parameters } : {}),
+          },
+        });
+      }
+    }
+
+    const upstreamPayload: Record<string, unknown> = {
+      model: allowedModel.key,
+      messages: body.messages,
+      stream: true,
+    };
+    if (sanitizedTools.length > 0 && !preferFast) {
+      upstreamPayload.tools = sanitizedTools;
+    }
+
     let upstream: Response;
     try {
       upstream = await fetch(`${resolved.copilot.apiBase}/chat/completions`, {
@@ -834,11 +864,7 @@ async function dispatchAuthenticatedGitHubRoutes(
           'Content-Type': 'application/json',
           'Openai-Intent': 'conversation-panel',
         }),
-        body: JSON.stringify({
-          model: allowedModel.key,
-          messages: body.messages,
-          stream: true,
-        }),
+        body: JSON.stringify(upstreamPayload),
       });
     } catch (err) {
       return json(
@@ -1016,6 +1042,8 @@ async function dispatchAuthenticatedGitHubRoutes(
         '- [[help/mermaid-diagrams|Mermaid Diagrams Guide]]',
         '- [[help/okf-and-vault|OKF & Vault Workflow]]',
         '- [[help/office-and-lawtext|Office Documents, Lawtext & Structured Data]]',
+        '- [[help/electronic-filing|Electronic Filing, Form Assist, Delivery & VC]]',
+        '- [[help/ai-assistant-and-mcp|AI Assistant, Agent Skills & MCP / ACP]]',
         '',
         '## 1. Quick Start',
         '',
@@ -1072,6 +1100,8 @@ async function dispatchAuthenticatedGitHubRoutes(
       '- [[help/mermaid-diagrams|Mermaid 図表ガイド]]',
       '- [[help/okf-and-vault|OKF と Vault 活用]]',
       '- [[help/office-and-lawtext|Office 文書・Lawtext・構造化データ]]',
+      '- [[help/electronic-filing|電子申請・Form Assist・文書配送・資格情報（VC）]]',
+      '- [[help/ai-assistant-and-mcp|AI アシスタント・Agent Skills・MCP / ACP 連携]]',
       '',
       '## 1. 基本的な使い方',
       '',

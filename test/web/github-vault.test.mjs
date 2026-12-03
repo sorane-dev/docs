@@ -505,6 +505,7 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
 
   const origFetch = globalThis.fetch;
   const seenChatModels = [];
+  const seenPayloads = [];
   globalThis.fetch = async (input, init) => {
     const url = String(input);
     if (url === 'https://api.github.com/copilot_internal/v2/token') {
@@ -566,6 +567,7 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
       assert.equal(init.headers['Openai-Intent'], 'conversation-panel');
       const payload = JSON.parse(String(init.body));
       seenChatModels.push(payload.model);
+      seenPayloads.push(payload);
       return new Response('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: [DONE]\n\n', {
         status: 200,
         headers: { 'Content-Type': 'text/event-stream' },
@@ -606,7 +608,7 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
     );
     assert.equal(badCsrf.status, 403);
 
-    // Explicitly requested available model
+    // Explicitly requested available model with system harness and tools
     const chatRes = await dispatchGitHubVault(
       new Request('https://docs.sorane.dev/api/ai/chat', {
         method: 'POST',
@@ -615,7 +617,23 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
           'Content-Type': 'application/json',
           'X-Sorane-CSRF': catalog.csrf,
         },
-        body: JSON.stringify({ model: 'gpt-4.1', messages: [{ role: 'user', content: 'hi' }] }),
+        body: JSON.stringify({
+          model: 'gpt-4.1',
+          messages: [
+            { role: 'system', content: 'You are soraneDocs AI Assistant.' },
+            { role: 'user', content: '一太郎のサンプルを見たい' },
+          ],
+          tools: [
+            {
+              type: 'function',
+              function: {
+                name: 'list_vault_and_samples',
+                description: 'List available documents and samples.',
+                parameters: { type: 'object', properties: {} },
+              },
+            },
+          ],
+        }),
       }),
       TEST_ENV,
     );
@@ -624,7 +642,7 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
     const sseText = await chatRes.text();
     assert.match(sseText, /"content":"hello"/);
 
-    // Stale/unlisted model for completion falls back to dynamically discovered fast completionModel
+    // Stale/unlisted model for completion falls back to dynamically discovered fast completionModel and omits tools
     const completionRes = await dispatchGitHubVault(
       new Request('https://docs.sorane.dev/api/ai/chat', {
         method: 'POST',
@@ -637,6 +655,7 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
           model: 'openai/gpt-4.1-mini',
           purpose: 'completion',
           messages: [{ role: 'user', content: 'complete this' }],
+          tools: [{ type: 'function', function: { name: 'list_vault_and_samples', description: 'List' } }],
         }),
       }),
       TEST_ENV,
@@ -644,6 +663,10 @@ test('GET /api/ai/models and POST /api/ai/chat dynamically discover and proxy Gi
     assert.equal(completionRes.status, 200);
     assert.equal(completionRes.headers.get('X-Sorane-Model'), 'gpt-5-mini');
     assert.deepEqual(seenChatModels, ['gpt-4.1', 'gpt-5-mini']);
+    assert.equal(seenPayloads[0].messages[0].role, 'system');
+    assert.equal(seenPayloads[0].tools.length, 1);
+    assert.equal(seenPayloads[0].tools[0].function.name, 'list_vault_and_samples');
+    assert.equal(seenPayloads[1].tools, undefined);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -846,12 +869,14 @@ test('POST /api/github/sync-help commits localized help files under rootPath', a
     const body = await res.json();
     assert.equal(body.ok, true);
     assert.equal(body.locale, 'en');
-    assert.equal(body.count, 20);
+    assert.equal(body.count, 22);
     assert.equal(body.commitSha, 'commit_2');
     assert.ok(capturedTree);
     assert.equal(capturedTree.base_tree, 'tree_1');
-    assert.equal(capturedTree.tree.length, 20);
+    assert.equal(capturedTree.tree.length, 22);
     assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/index.md' && item.content.includes('Help Index')));
+    assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/electronic-filing.md'));
+    assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/ai-assistant-and-mcp.md'));
     assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/samples/index.md'));
     assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/samples/mynumber-act-ch1.xml'));
     assert.ok(capturedTree.tree.some((item) => item.path === 'docs/help/shortcuts.md'));

@@ -916,15 +916,72 @@ if (!params.has('host')) {
         for (const msg of parsed.messages || []) {
           if (msg.role === 'system' && msg.content) {
             systemParts.push(msg.content);
-          } else if ((msg.role === 'user' || msg.role === 'assistant') && msg.content) {
-            turns.push({ role: msg.role, content: msg.content });
+          } else if (msg.role === 'assistant') {
+            const blocks = [];
+            if (msg.content) {
+              blocks.push({ type: 'text', text: msg.content });
+            }
+            if (Array.isArray(msg.tool_calls)) {
+              for (const tc of msg.tool_calls) {
+                const fn = tc?.function;
+                if (!fn?.name) continue;
+                let inputObj = {};
+                if (typeof fn.arguments === 'string' && fn.arguments.trim()) {
+                  try {
+                    const parsedArgs = JSON.parse(fn.arguments);
+                    if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+                      inputObj = parsedArgs;
+                    }
+                  } catch {
+                    // Keep empty object on malformed arguments
+                  }
+                }
+                blocks.push({
+                  type: 'tool_use',
+                  id: tc.id || `tool_${blocks.length}`,
+                  name: fn.name,
+                  input: inputObj,
+                });
+              }
+            }
+            if (blocks.length > 0) {
+              turns.push({ role: 'assistant', content: blocks });
+            }
+          } else if (msg.role === 'tool') {
+            const toolBlock = {
+              type: 'tool_result',
+              tool_use_id: msg.tool_call_id || '',
+              content: typeof msg.content === 'string' ? msg.content : '',
+            };
+            const prev = turns[turns.length - 1];
+            if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+              prev.content.push(toolBlock);
+            } else {
+              turns.push({ role: 'user', content: [toolBlock] });
+            }
+          } else if (msg.role === 'user' && msg.content) {
+            turns.push({ role: 'user', content: msg.content });
           }
         }
+        const anthropicTools = Array.isArray(parsed.tools)
+          ? parsed.tools
+              .map((tool) => tool?.function)
+              .filter((fn) => fn && typeof fn.name === 'string' && fn.name.trim())
+              .map((fn) => ({
+                name: fn.name.trim(),
+                description: typeof fn.description === 'string' ? fn.description : '',
+                input_schema:
+                  fn.parameters && typeof fn.parameters === 'object'
+                    ? fn.parameters
+                    : { type: 'object', properties: {} },
+              }))
+          : [];
         payload = JSON.stringify({
           model: parsed.model,
           max_tokens: 4096,
           stream: true,
           ...(systemParts.length ? { system: systemParts.join('\n\n') } : {}),
+          ...(anthropicTools.length ? { tools: anthropicTools } : {}),
           messages: turns,
         });
       } else {
@@ -934,11 +991,15 @@ if (!params.has('host')) {
           Accept: 'text/event-stream',
           ...(key ? { Authorization: `Bearer ${key}` } : {}),
         };
-        payload = JSON.stringify({
+        const directPayload = {
           model: parsed.model,
           messages: parsed.messages,
           stream: true,
-        });
+        };
+        if (Array.isArray(parsed.tools) && parsed.tools.length > 0) {
+          directPayload.tools = parsed.tools;
+        }
+        payload = JSON.stringify(directPayload);
       }
 
       let res;
@@ -964,6 +1025,8 @@ if (!params.has('host')) {
         throw new Error('ai_failed');
       }
       if (kind === 'anthropic') {
+        const blockToToolIdx = new Map();
+        let nextToolIdx = 0;
         await readSseLines(res.body, (line) => {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) return;
@@ -975,8 +1038,57 @@ if (!params.has('host')) {
           } catch {
             return;
           }
-          if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
+          if (ev.type === 'content_block_start' && ev.content_block?.type === 'tool_use') {
+            const toolIdx = nextToolIdx++;
+            if (typeof ev.index === 'number') {
+              blockToToolIdx.set(ev.index, toolIdx);
+            }
+            onLine(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: toolIdx,
+                          id: ev.content_block.id || `call_${toolIdx}`,
+                          type: 'function',
+                          function: {
+                            name: ev.content_block.name || '',
+                            arguments: '',
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}`,
+            );
+          } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && typeof ev.delta.text === 'string') {
             onLine(`data: ${JSON.stringify({ choices: [{ delta: { content: ev.delta.text } }] })}`);
+          } else if (ev.type === 'content_block_delta' && ev.delta?.type === 'input_json_delta' && typeof ev.delta.partial_json === 'string') {
+            const toolIdx = typeof ev.index === 'number' && blockToToolIdx.has(ev.index)
+              ? blockToToolIdx.get(ev.index)
+              : Math.max(0, nextToolIdx - 1);
+            onLine(
+              `data: ${JSON.stringify({
+                choices: [
+                  {
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: toolIdx,
+                          function: { arguments: ev.delta.partial_json },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              })}`,
+            );
+          } else if (ev.type === 'message_delta' && ev.delta?.stop_reason) {
+            const finishReason = ev.delta.stop_reason === 'tool_use' ? 'tool_calls' : 'stop';
+            onLine(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finishReason }] })}`);
           } else if (ev.type === 'message_stop') {
             onLine('data: [DONE]');
           } else if (ev.type === 'error') {

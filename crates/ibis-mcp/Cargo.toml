@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 ibis-doc-service.workspace = true
 ibis-formats.workspace = true
+sorane-github.workspace = true
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 url = "2.5"
 serde_json = "1"

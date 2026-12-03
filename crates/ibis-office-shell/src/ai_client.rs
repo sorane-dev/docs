@@ -2044,6 +2044,29 @@ fn browser_message_units(messages: &[ChatMessage]) -> usize {
     messages.iter().map(|message| utf16_units(message.content.as_deref().unwrap_or(""))).sum()
 }
 
+/// Filter outbound browser messages while ALWAYS preserving `system` instructions.
+/// When `use_tools` is false (e.g. inline completion or selection rewrite), only tool-call
+/// and tool-result messages are omitted.
+#[cfg_attr(not(any(target_family = "wasm", test)), allow(dead_code))]
+pub(crate) fn filter_browser_outbound_messages(
+    messages: &[ChatMessage],
+    use_tools: bool,
+) -> Vec<ChatMessage> {
+    if use_tools {
+        messages.to_vec()
+    } else {
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.role.as_str(), "system" | "user" | "assistant")
+                    && message.tool_calls.is_none()
+                    && message.tool_call_id.is_none()
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(target_family = "wasm")]
 pub async fn load_browser_catalog_for(
     provider: BrowserProvider,
@@ -2167,20 +2190,8 @@ async fn stream_browser_chat_completion(
             on_line: &js_sys::Function,
         ) -> Result<js_sys::Promise, JsValue>;
     }
-    let use_tools = !tools.is_empty() && provider != BrowserProvider::GitHubCopilot;
-    let outbound: Vec<ChatMessage> = if use_tools {
-        messages.to_vec()
-    } else {
-        messages
-            .iter()
-            .filter(|message| {
-                matches!(message.role.as_str(), "user" | "assistant")
-                    && message.tool_calls.is_none()
-                    && message.tool_call_id.is_none()
-            })
-            .cloned()
-            .collect()
-    };
+    let use_tools = !tools.is_empty();
+    let outbound = filter_browser_outbound_messages(messages, use_tools);
     let mut payload = serde_json::json!({
         "model": config.model,
         "messages": outbound,
@@ -3158,6 +3169,34 @@ mod tests {
         assert_eq!(fitted.last().and_then(|message| message.content.as_deref()), Some("latest"));
         assert!(fitted.iter().all(|message| message.role != "system" && message.role != "tool"));
         assert!(fit_browser_messages(&[], "あ".repeat(9), 8).is_err());
+    }
+
+    #[test]
+    fn browser_outbound_filter_always_preserves_system_prompt() {
+        let msgs = vec![
+            ChatMessage::system("You are soraneDocs AI Assistant."),
+            ChatMessage::user("一太郎のサンプルを見たい"),
+            ChatMessage::assistant(
+                None,
+                vec![ToolCall {
+                    id: "call_1".into(),
+                    kind: "function".into(),
+                    function: ToolCallFunction {
+                        name: "list_vault_and_samples".into(),
+                        arguments: "{}".into(),
+                    },
+                }],
+            ),
+            ChatMessage::tool_result("call_1", r#"{"samples":[]}"#),
+        ];
+        let with_tools = filter_browser_outbound_messages(&msgs, true);
+        assert_eq!(with_tools.len(), 4);
+        assert_eq!(with_tools[0].role, "system");
+
+        let without_tools = filter_browser_outbound_messages(&msgs, false);
+        assert_eq!(without_tools.len(), 2);
+        assert_eq!(without_tools[0].role, "system");
+        assert_eq!(without_tools[1].role, "user");
     }
 
     #[test]

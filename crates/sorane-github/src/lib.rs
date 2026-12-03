@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+pub mod assistant_harness;
+
 pub const GITHUB_APP_CLIENT_ID: &str = "Iv23lifyEQqiR8HPnQCc";
 pub const GITHUB_APP_SLUG: &str = "soranedocs";
 pub const GITHUB_APP_INSTALL_URL: &str =
@@ -154,6 +156,14 @@ const JA_HELP_FILES: &[HelpFile] = &[
         content: include_str!("../../../assets/help/ja/office-and-lawtext.md"),
     },
     HelpFile {
+        path: "help/electronic-filing.md",
+        content: include_str!("../../../assets/help/ja/electronic-filing.md"),
+    },
+    HelpFile {
+        path: "help/ai-assistant-and-mcp.md",
+        content: include_str!("../../../assets/help/ja/ai-assistant-and-mcp.md"),
+    },
+    HelpFile {
         path: "help/samples/index.md",
         content: include_str!("../../../assets/help/ja/samples/index.md"),
     },
@@ -195,6 +205,14 @@ const EN_HELP_FILES: &[HelpFile] = &[
     HelpFile {
         path: "help/office-and-lawtext.md",
         content: include_str!("../../../assets/help/en/office-and-lawtext.md"),
+    },
+    HelpFile {
+        path: "help/electronic-filing.md",
+        content: include_str!("../../../assets/help/en/electronic-filing.md"),
+    },
+    HelpFile {
+        path: "help/ai-assistant-and-mcp.md",
+        content: include_str!("../../../assets/help/en/ai-assistant-and-mcp.md"),
     },
     HelpFile {
         path: "help/samples/index.md",
@@ -259,6 +277,8 @@ pub fn build_initial_help_index_markdown_for_locale(repo: &str, locale: HelpLoca
             "- [[help/mermaid-diagrams|Mermaid 図表ガイド]]",
             "- [[help/okf-and-vault|OKF と Vault 活用]]",
             "- [[help/office-and-lawtext|Office 文書・Lawtext・構造化データ]]",
+            "- [[help/electronic-filing|電子申請・Form Assist・文書配送・資格情報（VC）]]",
+            "- [[help/ai-assistant-and-mcp|AI アシスタント・Agent Skills・MCP / ACP 連携]]",
             "",
             "## 1. 基本的な使い方",
             "",
@@ -333,6 +353,8 @@ pub fn build_initial_help_index_markdown_for_locale(repo: &str, locale: HelpLoca
             "- [[help/mermaid-diagrams|Mermaid Diagrams Guide]]",
             "- [[help/okf-and-vault|OKF & Vault Workflow]]",
             "- [[help/office-and-lawtext|Office Documents, Lawtext & Structured Data]]",
+            "- [[help/electronic-filing|Electronic Filing, Form Assist, Delivery & VC]]",
+            "- [[help/ai-assistant-and-mcp|AI Assistant, Agent Skills & MCP / ACP]]",
             "",
             "## 1. Quick Start",
             "",
@@ -950,7 +972,7 @@ mod tests {
     fn builtin_help_files_exist_for_ja_and_en() {
         for locale in [HelpLocale::Ja, HelpLocale::En] {
             let files = help_files(locale);
-            assert_eq!(files.len(), 20);
+            assert_eq!(files.len(), 22);
             assert!(help_file(locale, "help/index.md").is_some());
             assert!(help_file(locale, "help/shortcuts.md").is_some());
             assert!(help_file(locale, "help/markdown-basics.md").is_some());
@@ -959,6 +981,8 @@ mod tests {
             assert!(help_file(locale, "help/mermaid-diagrams.md").is_some());
             assert!(help_file(locale, "help/okf-and-vault.md").is_some());
             assert!(help_file(locale, "help/office-and-lawtext.md").is_some());
+            assert!(help_file(locale, "help/electronic-filing.md").is_some());
+            assert!(help_file(locale, "help/ai-assistant-and-mcp.md").is_some());
             assert!(help_file(locale, "help/getting-started.md").is_some());
             assert!(help_file(locale, "help/samples/index.md").is_some());
             assert!(help_file(locale, "help/samples/mynumber-act-ch1.xml").is_some());
@@ -968,7 +992,7 @@ mod tests {
             assert!(help_file(locale, "help/samples/stations.xml").is_some());
             assert!(help_file(locale, "help/samples/field-match-candidates.csv").is_some());
             let initial = build_initial_vault_files("soraneDocs", locale);
-            assert_eq!(initial.len(), 21);
+            assert_eq!(initial.len(), 23);
             assert_eq!(initial[0].0, "index.md");
         }
     }

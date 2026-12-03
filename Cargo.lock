@@ -9536,6 +9536,7 @@ dependencies = [
  "ibis-test-support",
  "libc",
  "serde_json",
+ "sorane-github",
  "tempfile",
  "tiny_http",
  "ureq",

@@ -21,6 +21,8 @@ const filesOrder = [
   'mermaid-diagrams.md',
   'okf-and-vault.md',
   'office-and-lawtext.md',
+  'electronic-filing.md',
+  'ai-assistant-and-mcp.md',
   'samples/index.md',
 ];
 

@@ -25,9 +25,11 @@ You can always open the latest help from the **Help** menu, and you can also kee
 - [[help/workbook-markdown|Workbook Markdown Syntax]] — Building multi-sheet spreadsheets with formulas using `type: workbook`
 - [[help/mermaid-diagrams|Mermaid Diagrams Guide]] — Examples of flowcharts, sequence diagrams, pie charts, XY charts, and more
 
-### 3. Knowledge Management & Office Formats
+### 3. Knowledge Management, Office Formats, Filing & AI
 - [[help/okf-and-vault|OKF & Vault Workflow]] — YAML frontmatter, `#tag`, `[[wikilink]]`, Backlinks, Local Graph, and search
-- [[help/office-and-lawtext|Office Documents, Lawtext & Structured Data]] — Working with DOCX / XLSX / PPTX / Ichitaro (JTD) / Lawtext / JSONL / SBOM
+- [[help/office-and-lawtext|Office Documents, Lawtext & Structured Data]] — Working with DOCX / XLSX / PPTX / Ichitaro (JTD) / OASYS / DocuWorks / Visio / Lawtext / JSONL / SBOM
+- [[help/electronic-filing|Electronic Filing, Form Assist, Delivery & VC]] — Binding IR, building confirmation (ICBA XML), Spot, Delivery, and SD-JWT / mDOC / OID4VP
+- [[help/ai-assistant-and-mcp|AI Assistant, Agent Skills & MCP / ACP]] — Built-in assistant, built-in and workspace skills, external ACP agents, and MCP server
 
 ### 4. Real-Data Samples & Walkthrough
 - [[help/samples/index|Samples & Rendering Walkthrough]] — Hands-on tour of Japan's My Number Act (e-Gov XML / Lawtext), Marp, Workbook, CBOM, JSONL, StationXML, and CSV
