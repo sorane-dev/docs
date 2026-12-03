@@ -151,6 +151,11 @@ asr = ["ibis-asr/engine"]
 [dev-dependencies]
 ibis-office-base = { workspace = true, features = ["test-user-data"] }
 
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
+glam = "0.30"
+ibis-wgpu-viewport = { path = "../ibis-wgpu-viewport" }
+pollster = "0.4"
+
 # The `objc` crate's msg_send!/class! macros test `cfg(feature = "cargo-clippy")`, which is not a feature of this crate.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cargo-clippy"))'] }

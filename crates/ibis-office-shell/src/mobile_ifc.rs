@@ -6,13 +6,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use glam::{Mat4, Vec3};
 use gpui_kit::component::{ActiveTheme as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ibis_wgpu_viewport::{Offscreen, Vertex};
+use ibis_wgpu_viewport::Offscreen;
 
 use crate::editor::BaseEditor;
+use crate::mobile_ifc_scene::{Camera, open_scene};
 
 pub(crate) struct MobileIfc {
     path: PathBuf,
@@ -25,37 +25,6 @@ pub(crate) struct MobileIfc {
     requested: Option<(u32, u32, Camera)>,
     pending: bool,
     summary_allowed: bool,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Camera {
-    yaw: f32,
-    pitch: f32,
-    distance: f32,
-}
-
-impl Default for Camera {
-    fn default() -> Self {
-        Self {
-            yaw: 0.63,
-            pitch: 0.32,
-            distance: 5.1,
-        }
-    }
-}
-
-impl Camera {
-    fn matrix(self, aspect: f32) -> [f32; 16] {
-        let eye = Vec3::new(
-            self.yaw.sin() * self.pitch.cos(),
-            self.pitch.sin(),
-            self.yaw.cos() * self.pitch.cos(),
-        ) * self.distance;
-        let fov = 2.0 * ((42_f32.to_radians() * 0.5).tan() / aspect.min(1.0)).atan();
-        (Mat4::perspective_rh(fov, aspect, 0.01, 100.0)
-            * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y))
-        .to_cols_array()
-    }
 }
 
 impl BaseEditor {
@@ -101,24 +70,7 @@ impl MobileIfc {
             std::fs::File::open(source)
                 .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_end(&mut bytes))
                 .map_err(|err| err.to_string())?;
-            let scene =
-                ibis_formats::ifc::read_native_ifc_mesh(&bytes).map_err(|err| err.to_string())?;
-            let vertices: Vec<_> = scene
-                .triangles
-                .iter()
-                .flat_map(|triangle| {
-                    let [a, b, c] = triangle.map(Vec3::from_array);
-                    let normal = (b - a).cross(c - a).normalize_or_zero().to_array();
-                    triangle.map(|position| Vertex {
-                        position,
-                        normal,
-                        color: [0.45, 0.65, 0.85],
-                        express_id: 0,
-                    })
-                })
-                .collect();
-            let renderer = pollster::block_on(Offscreen::new(&vertices))?;
-            Ok::<_, String>((renderer, scene.parts, scene.omitted_parts))
+            open_scene(&bytes)
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
@@ -238,9 +190,7 @@ impl MobileIfc {
     fn move_camera(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(previous) = self.drag.replace(position) {
             let delta = position - previous;
-            self.camera.yaw =
-                (self.camera.yaw - f32::from(delta.x) * 0.008).rem_euclid(std::f32::consts::TAU);
-            self.camera.pitch = (self.camera.pitch + f32::from(delta.y) * 0.008).clamp(-1.45, 1.45);
+            self.camera.orbit(f32::from(delta.x), f32::from(delta.y));
             cx.notify();
         }
     }
@@ -326,7 +276,7 @@ impl Render for MobileIfc {
                         Button::new("ifc-reset")
                             .label("視点を戻す")
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.camera = Camera::default();
+                                view.camera.reset();
                                 cx.notify();
                             })),
                     ),
