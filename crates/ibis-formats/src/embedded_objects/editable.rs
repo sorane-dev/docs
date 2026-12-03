@@ -5,7 +5,7 @@ use super::{
     Finding, REL_NS, REL_STRICT_NS, WORD_NS, WORD_STRICT_NS, inspect, rels_owner, strip_word,
 };
 use ibis_ooxml::{
-    package::Package,
+    package::{Package, Relationship},
     xml::{Document, NodeId},
     zip::{EntryMeta, Writer},
 };
@@ -28,13 +28,7 @@ pub fn editable_word_copy(data: &[u8]) -> Result<(Vec<u8>, EditableChanges), Str
     let (stripped, removed_embeddings) = strip_word(data)?;
     let mut package = Package::open(stripped).map_err(error)?;
     let disabled_external_links = validate(&mut package, true)?;
-    // Recreate all ZIP records, while keeping the bytes of untouched parts.
-    let mut zip = Writer::new();
-    for name in package.names() {
-        zip.add(name, EntryMeta::new(), &package.read(name).map_err(error)?)
-            .map_err(error)?;
-    }
-    let output = zip.finish().map_err(error)?;
+    let output = write_copy(&package)?;
     if !inspect(&output)?.is_empty() {
         return Err("The editable copy still contains a flagged object".into());
     }
@@ -48,51 +42,24 @@ pub fn editable_word_copy(data: &[u8]) -> Result<(Vec<u8>, EditableChanges), Str
     ))
 }
 
+pub(super) fn write_copy(package: &Package) -> Result<Vec<u8>, String> {
+    // Recreate all ZIP records, while keeping the bytes of untouched parts.
+    let mut zip = Writer::new();
+    for name in package.names() {
+        zip.add(name, EntryMeta::new(), &package.read(name).map_err(error)?)
+            .map_err(error)?;
+    }
+    zip.finish().map_err(error)
+}
+
 fn error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
 fn validate(package: &mut Package, rewrite: bool) -> Result<usize, String> {
     let names: Vec<_> = package.names().map(str::to_owned).collect();
-    if names.len() > 1024 {
-        return Err("The package has too many parts for the editable copy policy".into());
-    }
-    let manifest = checked_xml(package, "[Content_Types].xml")?;
-    let root = root(&manifest, TYPES_NS, "Types")?;
-    let mut overrides = BTreeMap::new();
-    let mut defaults = BTreeMap::new();
-    for node in manifest
-        .descendants(root)
-        .into_iter()
-        .skip(1)
-        .filter(|node| !manifest.name(*node).is_empty())
-    {
-        let (key, seen) = match manifest.local_name(node) {
-            "Override" => ("PartName", &mut overrides),
-            "Default" => ("Extension", &mut defaults),
-            _ => return Err("Unsupported content type record".into()),
-        };
-        let value = manifest.attr(node, key).ok_or("Missing content type key")?;
-        let mime = manifest
-            .attr(node, "ContentType")
-            .ok_or("Missing content type")?;
-        if manifest.parent(node) != Some(root)
-            || manifest.namespace(node) != Some(TYPES_NS)
-            || seen.insert(value.to_ascii_lowercase(), mime).is_some()
-        {
-            return Err("Malformed or ambiguous content type record".into());
-        }
-    }
-    let content_type = |name: &str| {
-        overrides
-            .get(&format!("/{}", name.to_ascii_lowercase()))
-            .or_else(|| {
-                let (_, extension) = name.rsplit_once('.')?;
-                defaults.get(&extension.to_ascii_lowercase())
-            })
-            .copied()
-    };
-    if content_type(MAIN) != Some(DOCX) {
+    let content_type = content_types(package)?;
+    if content_type.get(MAIN) != Some(DOCX) {
         return Err("The editable profile requires a standard macro-free DOCX main part".into());
     }
 
@@ -105,7 +72,7 @@ fn validate(package: &mut Package, rewrite: bool) -> Result<usize, String> {
         if name == "[Content_Types].xml" {
             continue;
         }
-        let mime = content_type(name).ok_or("Part has no content type")?;
+        let mime = content_type.get(name).ok_or("Part has no content type")?;
         if name.ends_with(".rels") {
             if mime != "application/vnd.openxmlformats-package.relationships+xml" {
                 return Err("Unexpected relationship part content type".into());
@@ -117,38 +84,9 @@ fn validate(package: &mut Package, rewrite: bool) -> Result<usize, String> {
     let mut links = 0;
     let mut main_relationships = 0;
     for name in names.iter().filter(|name| name.ends_with(".rels")) {
-        let owner = rels_owner(name).ok_or("Invalid relationship part path")?;
-        if !owner.is_empty() && !package.contains(&owner) {
-            return Err("Package has a relationship part without an owner".into());
-        }
-        let doc = checked_xml(package, name)?;
-        let root = self::root(&doc, PACKAGE_REL_NS, "Relationships")?;
-        let mut ids = BTreeSet::new();
-        let relationships = package.relationships(&owner).map_err(error)?;
-        let children: Vec<_> = doc
-            .descendants(root)
-            .into_iter()
-            .skip(1)
-            .filter(|node| !doc.name(*node).is_empty())
-            .collect();
-        if children.len() != relationships.len()
-            || children.iter().any(|&node| {
-                doc.parent(node) != Some(root)
-                    || doc.namespace(node) != Some(PACKAGE_REL_NS)
-                    || doc.local_name(node) != "Relationship"
-                    || !matches!(
-                        doc.attr(node, "TargetMode"),
-                        None | Some("Internal" | "External")
-                    )
-            })
-        {
-            return Err("Malformed relationship records".into());
-        }
+        let (owner, relationships) = relationships_for(package, name)?;
         let mut external_links = BTreeSet::new();
         for rel in relationships {
-            if !ids.insert(rel.id.clone()) || rel.id.is_empty() {
-                return Err("Ambiguous relationship identifier".into());
-            }
             let kind = rel
                 .kind
                 .strip_prefix(REL_NS)
@@ -199,6 +137,99 @@ fn validate(package: &mut Package, rewrite: bool) -> Result<usize, String> {
         return Err("A unique relationship to the DOCX main part is required".into());
     }
     Ok(links)
+}
+
+pub(super) struct ContentTypes {
+    overrides: BTreeMap<String, String>,
+    defaults: BTreeMap<String, String>,
+}
+impl ContentTypes {
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
+        self.overrides
+            .get(&format!("/{}", name.to_ascii_lowercase()))
+            .or_else(|| {
+                let (_, extension) = name.rsplit_once('.')?;
+                self.defaults.get(&extension.to_ascii_lowercase())
+            })
+            .map(String::as_str)
+    }
+}
+pub(super) fn content_types(package: &Package) -> Result<ContentTypes, String> {
+    if package.names().count() > 1024 {
+        return Err("The package has too many parts for the document copy policy".into());
+    }
+    let manifest = checked_xml(package, "[Content_Types].xml")?;
+    let root = root(&manifest, TYPES_NS, "Types")?;
+    let mut overrides = BTreeMap::new();
+    let mut defaults = BTreeMap::new();
+    for node in manifest
+        .descendants(root)
+        .into_iter()
+        .skip(1)
+        .filter(|node| !manifest.name(*node).is_empty())
+    {
+        let (key, seen) = match manifest.local_name(node) {
+            "Override" => ("PartName", &mut overrides),
+            "Default" => ("Extension", &mut defaults),
+            _ => return Err("Unsupported content type record".into()),
+        };
+        let value = manifest.attr(node, key).ok_or("Missing content type key")?;
+        let mime = manifest
+            .attr(node, "ContentType")
+            .ok_or("Missing content type")?;
+        if manifest.parent(node) != Some(root)
+            || manifest.namespace(node) != Some(TYPES_NS)
+            || seen
+                .insert(value.to_ascii_lowercase(), mime.to_owned())
+                .is_some()
+        {
+            return Err("Malformed or ambiguous content type record".into());
+        }
+    }
+    Ok(ContentTypes {
+        overrides,
+        defaults,
+    })
+}
+
+pub(super) fn relationships_for(
+    package: &Package,
+    name: &str,
+) -> Result<(String, Vec<Relationship>), String> {
+    let owner = rels_owner(name).ok_or("Invalid relationship part path")?;
+    if !owner.is_empty() && !package.contains(&owner) {
+        return Err("Package has a relationship part without an owner".into());
+    }
+    let doc = checked_xml(package, name)?;
+    let root = root(&doc, PACKAGE_REL_NS, "Relationships")?;
+    let relationships = package.relationships(&owner).map_err(error)?;
+    let children: Vec<_> = doc
+        .descendants(root)
+        .into_iter()
+        .skip(1)
+        .filter(|node| !doc.name(*node).is_empty())
+        .collect();
+    if children.len() != relationships.len()
+        || children.iter().any(|&node| {
+            doc.parent(node) != Some(root)
+                || doc.namespace(node) != Some(PACKAGE_REL_NS)
+                || doc.local_name(node) != "Relationship"
+                || !matches!(
+                    doc.attr(node, "TargetMode"),
+                    None | Some("Internal" | "External")
+                )
+        })
+    {
+        return Err("Malformed relationship records".into());
+    }
+    let mut ids = BTreeSet::new();
+    if relationships
+        .iter()
+        .any(|rel| rel.id.is_empty() || !ids.insert(&rel.id))
+    {
+        return Err("Ambiguous relationship identifier".into());
+    }
+    Ok((owner, relationships))
 }
 
 fn allowed_relationship(owner: &str, kind: Option<&str>, uri: &str, target: &str) -> bool {
@@ -345,7 +376,7 @@ fn validate_part(package: &Package, name: &str, content_type: &str) -> Result<()
     Ok(())
 }
 
-fn checked_xml(package: &Package, name: &str) -> Result<Document, String> {
+pub(super) fn checked_xml(package: &Package, name: &str) -> Result<Document, String> {
     let bytes = package.read(name).map_err(error)?;
     let xml = std::str::from_utf8(&bytes).map_err(error)?;
     let body = xml.trim_start_matches('\u{feff}').trim_start();

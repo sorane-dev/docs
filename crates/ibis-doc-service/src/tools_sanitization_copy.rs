@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
-use ibis_formats::embedded_objects::editable_word_copy;
+use ibis_formats::embedded_objects::{editable_word_copy, workbook_values_copy};
 use ibis_formats::form_assist::sha256_hex;
 use ibis_formats::sanitization_text::{
     MAX_INPUT_BYTES, MAX_TEXT_BYTES, SanitizationLevel, markdown_to_text, ooxml_to_text, plain_text,
@@ -20,12 +20,13 @@ const TEXT_INPUTS: &[&str] = &[
     "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "pdf", "md", "markdown", "txt",
 ];
 const EDITABLE_POLICY_VERSION: &str = "sorane-docs-editable-docx-v1";
+const VALUES_POLICY_VERSION: &str = "sorane-docs-values-xlsx-v1";
 const TEXT_POLICY_VERSION: &str = "sorane-docs-text-v1";
 
 pub(crate) fn tool() -> Tool {
     Tool {
         name: "doc_sanitize_copy",
-        description: "Create a new document copy at the requested sanitization level. Level 1 writes an editable DOCX for supported inputs. Level 4 writes UTF-8 plain text.",
+        description: "Create a new document copy at the requested sanitization level. Level 1 writes an editable DOCX for supported inputs. Level 2 freezes saved XLSX cell values. Level 4 writes UTF-8 plain text.",
         access: Access::File,
         returns_content: false,
         schema: &|| {
@@ -35,7 +36,7 @@ pub(crate) fn tool() -> Tool {
                     (
                         "output_path",
                         string(
-                            "New .docx path for level 1 or .txt path for level 4, under an allowed folder.",
+                            "New .docx path for level 1, .xlsx for level 2, or .txt for level 4, under an allowed folder.",
                         ),
                     ),
                     (
@@ -43,7 +44,7 @@ pub(crate) fn tool() -> Tool {
                         json!({
                             "type": "integer",
                             "enum": [1, 2, 3, 4],
-                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Currently available: 1 (DOCX) and 4."
+                            "description": "1 keeps editing, 2 keeps values and appearance, 3 is viewing only, 4 is plain text. Currently available: 1 (DOCX), 2 (XLSX), and 4."
                         }),
                     ),
                 ],
@@ -106,11 +107,12 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
     let level = SanitizationLevel::try_from(number).map_err(ToolError::invalid)?;
     let (input_extensions, output_extension): (&[&str], _) = match level {
         SanitizationLevel::Editable => (&["docx"], "docx"),
+        SanitizationLevel::ValuesAndAppearance => (&["xlsx"], "xlsx"),
         SanitizationLevel::TextOnly => (TEXT_INPUTS, "txt"),
         _ => {
             return Err(ToolError::new(
                 "unsupported_profile",
-                "This copy tool currently implements levels 1 (DOCX) and 4",
+                "This copy tool currently implements levels 1 (DOCX), 2 (XLSX), and 4",
             ));
         }
     };
@@ -147,27 +149,40 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
             "Document exceeds the copy profile's file size limit",
         ));
     }
-    let (copy, policy_version, content_type, changes) = if level == SanitizationLevel::Editable {
-        if ibis_formats::is_encrypted(&bytes) {
-            return Err(ToolError::new(
-                "needs_password",
-                "Unlock the Word document locally first",
-            ));
+    if level != SanitizationLevel::TextOnly && ibis_formats::is_encrypted(&bytes) {
+        return Err(ToolError::new(
+            "needs_password",
+            "Unlock the Office document locally first",
+        ));
+    }
+    let (copy, policy_version, content_type, changes) = match level {
+        SanitizationLevel::Editable => {
+            let (copy, changes) = editable_word_copy(&bytes).map_err(extract_error)?;
+            (
+                copy,
+                EDITABLE_POLICY_VERSION,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                Some(json!(changes)),
+            )
         }
-        let (copy, changes) = editable_word_copy(&bytes).map_err(extract_error)?;
-        (
-            copy,
-            EDITABLE_POLICY_VERSION,
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            Some(changes),
-        )
-    } else {
-        (
+        SanitizationLevel::ValuesAndAppearance => {
+            let (copy, changes) = workbook_values_copy(&bytes).map_err(extract_error)?;
+            (
+                copy,
+                VALUES_POLICY_VERSION,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Some(json!(changes)),
+            )
+        }
+        SanitizationLevel::TextOnly => (
             extract_text(&source, &bytes)?.into_bytes(),
             TEXT_POLICY_VERSION,
             "text/plain; charset=utf-8",
             None,
-        )
+        ),
+        SanitizationLevel::ViewOnly => {
+            unreachable!("unsupported profiles return before file access")
+        }
     };
 
     let parent = destination
@@ -187,7 +202,7 @@ fn sanitize_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError
         "output_sha256": sha256_hex(&copy),
     });
     if let Some(changes) = changes {
-        report["changes"] = json!(changes);
+        report["changes"] = changes;
     }
     Ok(report)
 }
@@ -321,6 +336,131 @@ mod tests {
         assert!(!output.exists());
     }
 
+    fn values_workbook(cells: &str) -> (Vec<u8>, String) {
+        use ibis_ooxml::package::{Package, SaveOptions};
+        let bytes = ibis_formats::markdown::import_markdown_to_xlsx_bytes(
+            b"| Header | Amount |\n| --- | --- |\n| Item | 42 |\n",
+        )
+        .unwrap();
+        let mut package = Package::open(bytes).unwrap();
+        let sheet = package
+            .names()
+            .find(|name| name.starts_with("xl/worksheets/") && name.ends_with(".xml"))
+            .unwrap()
+            .to_owned();
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="1" max="1" width="28" customWidth="1"/></cols><sheetData><row r="1">{cells}</row></sheetData><mergeCells count="1"><mergeCell ref="G1:H1"/></mergeCells></worksheet>"#
+        );
+        package.set_bytes(&sheet, xml.into_bytes());
+        package.set_bytes("xl/calcChain.xml", br#"<calcChain xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><c r="A1" i="1"/></calcChain>"#.to_vec());
+        package
+            .set_override(
+                "xl/calcChain.xml",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.calcChain+xml",
+            )
+            .unwrap();
+        package
+            .add_relationship(
+                "xl/workbook.xml",
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/calcChain",
+                "calcChain.xml",
+                false,
+            )
+            .unwrap();
+        (package.save(SaveOptions::default()).unwrap(), sheet)
+    }
+
+    #[test]
+    fn values_copy_freezes_saved_numbers_strings_and_booleans_and_preserves_layout() {
+        use ibis_ooxml::package::Package;
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("original.xlsx");
+        let output = directory.path().join("copy.xlsx");
+        let cells = r#"<c r="A1" s="0"><f>10+20</f><v>42</v></c><c r="B1" t="str"><f>"cached"</f><v>=文字列</v></c><c r="C1" t="b"><f>FALSE()</f><v>1</v></c><c r="D1" t="e"><f>2/0</f><v>#DIV/0!</v></c><c r="E1"><f t="shared" ref="E1:F1" si="0">1</f><v>17</v></c><c r="F1"><f t="shared" si="0"/><v>29</v></c>"#;
+        let (original, sheet) = values_workbook(cells);
+        std::fs::write(&source, &original).unwrap();
+        let mut service = Service::new(
+            &[directory.path().to_path_buf()],
+            false,
+            crate::Limits::default(),
+        );
+        let args = json!({ "path": source, "output_path": output, "level": 2 });
+        let report = service.call("doc_sanitize_copy", &args).unwrap();
+        let bytes = std::fs::read(&output).unwrap();
+        assert_eq!(report["changes"]["frozen_cells"], 6);
+        assert_eq!(report["changes"]["removed_calculation_chain"], true);
+        assert_eq!(report["output_sha256"], sha256_hex(&bytes));
+        let package = Package::open(bytes.clone()).unwrap();
+        assert!(!package.contains("xl/calcChain.xml"));
+        assert!(
+            !package
+                .relationships("xl/workbook.xml")
+                .unwrap()
+                .iter()
+                .any(|rel| rel.kind.ends_with("/calcChain"))
+        );
+        let doc = package.xml(&sheet).unwrap();
+        let root = doc.root_element().unwrap();
+        let row = doc.path(root, &["sheetData", "row"]).unwrap();
+        assert_eq!(doc.children_named(row, "c").count(), 6);
+        let [a, b, c, d, e, f]: [_; 6] = doc
+            .children_named(row, "c")
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        for (cell, saved) in [(a, "42"), (c, "1"), (d, "#DIV/0!"), (e, "17"), (f, "29")] {
+            assert_eq!(doc.text(doc.child(cell, "v").unwrap()), saved);
+        }
+        assert_eq!(doc.attr(a, "s"), Some("0"));
+        assert_eq!(doc.attr(b, "t"), Some("inlineStr"));
+        assert_eq!(doc.text(doc.path(b, &["is", "t"]).unwrap()), "=文字列");
+        assert_eq!(
+            doc.attr(doc.path(root, &["cols", "col"]).unwrap(), "width"),
+            Some("28")
+        );
+        assert_eq!(
+            doc.attr(doc.path(root, &["mergeCells", "mergeCell"]).unwrap(), "ref"),
+            Some("G1:H1")
+        );
+        assert!(doc.children_named(a, "f").next().is_none());
+        assert_eq!(
+            Package::open(original.clone())
+                .unwrap()
+                .read("xl/styles.xml")
+                .unwrap(),
+            package.read("xl/styles.xml").unwrap()
+        );
+        assert!(ibis_formats::open(bytes).is_ok());
+        assert!(service.call("doc_sanitize_copy", &args).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
+    fn values_copy_refuses_missing_caches_and_array_formulas_without_output() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("original.xlsx");
+        let output = directory.path().join("copy.xlsx");
+        let mut service = Service::new(
+            &[directory.path().to_path_buf()],
+            false,
+            crate::Limits::default(),
+        );
+        let args = json!({ "path": source, "output_path": output, "level": 2 });
+        for (cells, message) in [
+            (r#"<c r="A1"><f>1</f></c>"#, "Formula has no saved value"),
+            (
+                r#"<c r="A1"><f t="array" ref="A1:B1">1</f><v>1</v></c>"#,
+                "Unsupported cell formula",
+            ),
+        ] {
+            let (original, _) = values_workbook(cells);
+            std::fs::write(&source, original).unwrap();
+            let error = service.call("doc_sanitize_copy", &args).unwrap_err();
+            assert!(error.message.contains(message), "{error}");
+            assert!(!output.exists());
+        }
+    }
+
     #[test]
     fn unavailable_level_produces_no_file() {
         let directory = tempfile::tempdir().unwrap();
@@ -332,11 +472,9 @@ mod tests {
             false,
             crate::Limits::default(),
         );
-        for level in [2, 3] {
-            let args = json!({ "path": source, "output_path": output, "level": level });
-            assert!(service.call("doc_sanitize_copy", &args).is_err());
-            assert!(!output.exists());
-        }
+        let args = json!({ "path": source, "output_path": output, "level": 3 });
+        assert!(service.call("doc_sanitize_copy", &args).is_err());
+        assert!(!output.exists());
     }
 
     #[test]
