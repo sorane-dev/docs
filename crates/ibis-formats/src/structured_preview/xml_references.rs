@@ -82,7 +82,7 @@ pub fn package_uri(member: &str) -> Result<Url, Error> {
     Ok(uri)
 }
 
-fn package_path(uri: &Url) -> Result<String, Error> {
+pub fn package_path(uri: &Url) -> Result<String, Error> {
     if uri.scheme() != PACKAGE_SCHEME || uri.host().is_some() || uri.query().is_some() {
         return Err(Error::new(format!(
             "XML resource is outside the package: {uri}"
@@ -241,7 +241,29 @@ impl<'a> XmlPackage<'a> {
     /// Open an archive with an optional caller-selected OASIS catalog member.
     /// Catalog support covers `uri`, `rewriteURI`, and `group`.
     pub fn new(bytes: &'a [u8], catalog_member: Option<&str>) -> Result<Self, Error> {
+        Self::from_archive(Archive::new(bytes)?, catalog_member)
+    }
+
+    /// Discover the standard catalog at the archive root or in its top-level package directory.
+    pub fn with_embedded_catalog(bytes: &'a [u8]) -> Result<Self, Error> {
         let archive = Archive::new(bytes)?;
+        let members = archive.names();
+        let mut catalogs = members.iter().filter(|name| {
+            name.as_str() == "META-INF/catalog.xml"
+                || name
+                    .split_once('/')
+                    .is_some_and(|(_, child)| child == "META-INF/catalog.xml")
+        });
+        let catalog = catalogs.next().map(String::as_str);
+        if catalogs.next().is_some() {
+            return Err(Error::new(
+                "Multiple XML catalogs found. Select a catalog explicitly.",
+            ));
+        }
+        Self::from_archive(archive, catalog)
+    }
+
+    fn from_archive(archive: Archive<'a>, catalog_member: Option<&str>) -> Result<Self, Error> {
         let catalog = match catalog_member {
             Some(member) => {
                 let location = package_uri(member)?;
@@ -253,6 +275,13 @@ impl<'a> XmlPackage<'a> {
             None => Catalog::default(),
         };
         Ok(Self { archive, catalog })
+    }
+
+    /// Return a package location for a direct member or a catalog mapping.
+    /// External URIs that have no local mapping remain available to other sources.
+    pub fn locate(&self, reference: &Url) -> Result<Option<Url>, Error> {
+        let location = self.catalog.locate(reference)?;
+        Ok((location.scheme() == PACKAGE_SCHEME).then_some(location))
     }
 
     /// Read the resource and return its package URI, retaining any fragment.
@@ -267,3 +296,5 @@ impl<'a> XmlPackage<'a> {
             .map(|data| (location, data)))
     }
 }
+
+pub mod discovery;
