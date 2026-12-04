@@ -1,7 +1,7 @@
 # 統一 Binding IR 設計書（実務電子申請からの逆算設計）
 
 > **ステータス**: Phase 1〜3 完了（コア IR + XLSX/XML/PDF/DOCX + MCP + Vault & Form Assist UI 統合済み、2026-11-30）  
-> **関連ドキュメント**: [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [就労証明書の XLSX 受け渡しと項目対応](../employment-certificate-xlsx-ja.md) / [構造化データのプレビュー](../structured-data-preview.md) / [フォームテンプレートの書式と作り方](../form-template-ja.md) / [Excel フォームからの SD-JWT 生成計画](../xlsx-sd-jwt-plan.md)
+> **関連ドキュメント**: [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) / [就労証明書の XLSX 受け渡しと項目対応](../employment-certificate-xlsx-ja.md) / [構造化データのプレビュー](../structured-data-preview.md) / [フォームテンプレートの書式と作り方](../form-template-ja.md) / [Excel フォームからの SD-JWT 生成計画](../xlsx-sd-jwt-plan.md) / [soraneForm で申請を準備して提出する](soraneform-applicant.md)
 
 ---
 

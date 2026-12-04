@@ -1,0 +1,75 @@
+{
+  "format": "sorane-form/0.1",
+  "publication": {"kind": "local_draft", "notice": "架空施設の入構申請。ローカル試用専用。"},
+  "document": {"name": "site-entry-form.xlsx", "sha256": "75e2c732f0114315d2928bd4551c75d44e2849185fadcdc9cfa4bcda98e5fd88"},
+  "binding": {
+    "id": "example.site-entry",
+    "version": "1",
+    "title": "入構申請（サンプル）",
+    "format": "xlsx",
+    "capability": "read_write",
+    "matcher": {"sheet": "入構申請"},
+    "nodes": [
+      {
+        "kind": "field",
+        "path": "applicant_name",
+        "label": "申請者氏名",
+        "anchors": [{"type": "xlsx_cell", "value": "B4"}],
+        "codec": {"kind": "text"},
+        "constraints": {"required": true}
+      },
+      {
+        "kind": "field",
+        "path": "training_name",
+        "label": "受講した研修",
+        "anchors": [{"type": "xlsx_cell", "value": "B5"}],
+        "codec": {"kind": "text"},
+        "constraints": {"required": true}
+      },
+      {
+        "kind": "field",
+        "path": "completion_date",
+        "label": "修了年月日",
+        "anchors": [{"type": "xlsx_cell", "value": "B6"}],
+        "codec": {"kind": "date_iso"},
+        "constraints": {"required": true}
+      },
+      {
+        "kind": "field",
+        "path": "record_number",
+        "label": "研修記録の管理番号",
+        "anchors": [{"type": "xlsx_cell", "value": "B7"}],
+        "codec": {"kind": "text", "preserve_leading_zeros": true},
+        "constraints": {"required": false}
+      }
+    ]
+  },
+  "acquisition": {
+    "applicant_name": {
+      "candidates": [
+        {"source": "vault_profile", "selector": "/氏名"}
+      ],
+      "assurance": "applicant_confirmed"
+    },
+    "training_name": {
+      "candidates": [
+        {"source": "wallet_presentation", "selector": "研修名"}
+      ],
+      "assurance": "applicant_confirmed"
+    },
+    "completion_date": {
+      "candidates": [
+        {"source": "wallet_presentation", "selector": "修了日"}
+      ],
+      "assurance": "applicant_confirmed"
+    },
+    "record_number": {
+      "candidates": [
+        {"source": "wallet_presentation", "selector": "管理番号"},
+        {"source": "training_record", "selector": "/管理番号"}
+      ],
+      "assurance": "applicant_confirmed"
+    }
+  },
+  "submission": {"channel": "sorane-send", "destination": "local-demo", "output": "xlsx"}
+}
