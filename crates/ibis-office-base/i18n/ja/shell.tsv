@@ -1539,7 +1539,16 @@ shell.infobar.signature.message-viewer	このファイルには電子署名が�
 shell.signature.report.pdf-signer	　署名者（署名欄に書かれた名前）：{name}
 shell.signature.report.pdf-reason	　理由：{reason}
 shell.signature.report.pdf-format	　署名の形式：{name}
-shell.signature.report.pdf-notice	確認したのは構造だけです。署名が対象にするバイト範囲がファイルに合っているか、署名の後でファイルに追記されていないかを比べました。署名値（証明書による署名）、証明書の信頼・失効、タイムスタンプは確認していないため、署名が有効であるという判定ではありません。
+shell.signature.report.pdf-notice	署名対象の改訂を調べ、対応形式では埋め込み公開鍵で署名値を照合しました。証明書の信頼・失効、タイムスタンプ、署名後の変更の許可は未検証です。
+shell.signature.pdf.cms.unsupported	未対応の署名形式またはアルゴリズム
+shell.signature.pdf.cms.range	バイト範囲が署名の Contents だけを除外していません
+shell.signature.pdf.cms.malformed	CMS データの形式が不正
+shell.signature.pdf.cms.match	埋め込み公開鍵と一致
+shell.signature.pdf.cms.digest-mismatch	署名対象のダイジェストが不一致
+shell.signature.pdf.cms.signature-mismatch	署名値が不一致
+shell.signature.pdf.cms.certificate	対応する埋め込み証明書が見つからないか複数あります
+shell.signature.pdf.cms.signer	　CMS 署名者 {n}（署名 {signature}、ハッシュ {digest}）：{result}
+shell.signature.pdf.cms.summary	　CMS：{result}
 shell.signature.report.xps-count	このファイルには電子署名が {count} 件あります。署名値とダイジェストは比べていません。
 shell.signature.result.pdf-whole	署名の対象範囲がファイル全体に及んでいます
 shell.signature.result.pdf-later	署名の後でファイルに追記されています（版 {revision}、変更されたオブジェクト {count} 件）

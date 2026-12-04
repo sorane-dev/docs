@@ -7,7 +7,9 @@
 use sha2::{Digest, Sha256};
 
 use crate::container::PdfContainer;
-use crate::cos::{CosDict, CosObj, ObjectId};
+use crate::cos::{CosDict, CosObj, ObjectId, parse_signature_object};
+pub use crate::signature_cms::{CmsInspection, CmsSigner, CmsSignerStatus};
+use crate::xref::XrefEntry;
 use crate::{Error, Result};
 
 /// PDF `/SubFilter` values for digital signatures.
@@ -58,6 +60,7 @@ pub struct SignatureRecord {
     pub sub_filter: Option<SubFilter>,
     pub cms_bytes: Vec<u8>,
     pub status: ByteRangeStatus,
+    pub cms: CmsInspection,
 }
 
 /// Collect all signature records reachable from `/Root -> /AcroForm -> /Fields`.
@@ -135,10 +138,10 @@ fn parse_sig_dict(
         return None;
     }
     let byte_range = [
-        br_arr[0].as_int()?.max(0) as usize,
-        br_arr[1].as_int()?.max(0) as usize,
-        br_arr[2].as_int()?.max(0) as usize,
-        br_arr[3].as_int()?.max(0) as usize,
+        usize::try_from(br_arr[0].as_int()?).unwrap_or(usize::MAX),
+        usize::try_from(br_arr[1].as_int()?).unwrap_or(usize::MAX),
+        usize::try_from(br_arr[2].as_int()?).unwrap_or(usize::MAX),
+        usize::try_from(br_arr[3].as_int()?).unwrap_or(usize::MAX),
     ];
     let cms_bytes = match sig_dict.get(b"Contents") {
         Some(CosObj::Str(s)) => s.as_bytes().to_vec(),
@@ -155,6 +158,14 @@ fn parse_sig_dict(
     };
 
     let status = evaluate_byte_range(container, byte_range);
+    let cms = match (&sub_filter, &status) {
+        (Some(SubFilter::AdbePkcs7Detached | SubFilter::EtsiCadesDetached), _) => {
+            inspect_detached_cms(
+                container, sig_obj, sig_dict, byte_range, &cms_bytes, &status,
+            )
+        }
+        _ => CmsInspection::Unsupported,
+    };
 
     Some(SignatureRecord {
         field_obj,
@@ -166,7 +177,46 @@ fn parse_sig_dict(
         sub_filter,
         cms_bytes,
         status,
+        cms,
     })
+}
+
+fn inspect_detached_cms(
+    container: &PdfContainer,
+    sig_id: ObjectId,
+    sig_dict: &CosDict,
+    [_, len1, off2, len2]: [usize; 4],
+    cms_bytes: &[u8],
+    status: &ByteRangeStatus,
+) -> CmsInspection {
+    if container.is_encrypted() {
+        return CmsInspection::Unsupported;
+    }
+    let revision = match status {
+        ByteRangeStatus::CoversWholeFile => container.latest_revision_index(),
+        ByteRangeStatus::CoversRevisionWithSubsequentUpdates { revision, .. } => *revision,
+        ByteRangeStatus::InvalidOrUnaligned => return CmsInspection::InvalidByteRange,
+    };
+    let entry = container.revisions()[..=revision]
+        .iter()
+        .rev()
+        .find_map(|revision| revision.entries.get(&sig_id.num));
+    let Some(XrefEntry::InUse { offset, generation }) = entry else {
+        return CmsInspection::InvalidByteRange;
+    };
+    let raw = container.raw_bytes();
+    let end = off2 + len2; // validated by evaluate_byte_range
+    let Ok((id, object, Some(span))) = parse_signature_object(&raw[..end], *offset) else {
+        return CmsInspection::InvalidByteRange;
+    };
+    if *generation != sig_id.generation
+        || id != sig_id
+        || object.as_dict() != Some(sig_dict)
+        || span != (len1..off2)
+    {
+        return CmsInspection::InvalidByteRange;
+    }
+    crate::signature_cms::inspect(cms_bytes, [&raw[..len1], &raw[off2..end]])
 }
 
 fn evaluate_byte_range(container: &PdfContainer, br: [usize; 4]) -> ByteRangeStatus {
@@ -186,13 +236,15 @@ fn evaluate_byte_range(container: &PdfContainer, br: [usize; 4]) -> ByteRangeSta
     let Some(rev_idx) = revs.iter().position(|r| r.eof_offset == end2) else {
         return ByteRangeStatus::InvalidOrUnaligned;
     };
-    if rev_idx + 1 == revs.len() {
+    if rev_idx + 1 == revs.len() && end2 == raw_len {
         ByteRangeStatus::CoversWholeFile
-    } else {
+    } else if rev_idx + 1 < revs.len() {
         ByteRangeStatus::CoversRevisionWithSubsequentUpdates {
             revision: rev_idx,
             changed_objects: container.changed_objects_after(rev_idx),
         }
+    } else {
+        ByteRangeStatus::InvalidOrUnaligned
     }
 }
 

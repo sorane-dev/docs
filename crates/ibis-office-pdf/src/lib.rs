@@ -206,8 +206,7 @@ impl PdfViewerState {
         found
     }
 
-    /// The report of the signatures, in the words and the shape of the document screens' (`shell/signature.rs`): one block to a signature, then what was and was not looked at.
-    /// A PDF's are compared by structure (the byte range against the revisions), an OFD's by SM3 digests and the SM2 value, an XPS's only counted.
+    /// Signature evidence for the PDF, OFD, or XPS viewer.
     pub fn signature_report_text(&self) -> Option<String> {
         use ibis_office_shell::i18n::{format, text};
         let mut lines: Vec<String> = Vec::new();
@@ -237,6 +236,33 @@ impl PdfViewerState {
                             ibis_pdf::signature::SubFilter::Other(other) => other.clone(),
                         };
                         lines.push(format("shell.signature.report.pdf-format", &[("name", &name)]));
+                    }
+                    use ibis_pdf::signature::{CmsInspection, CmsSignerStatus};
+                    let cms_result = match &record.cms {
+                        CmsInspection::Unsupported => Some("shell.signature.pdf.cms.unsupported"),
+                        CmsInspection::InvalidByteRange => Some("shell.signature.pdf.cms.range"),
+                        CmsInspection::Malformed => Some("shell.signature.pdf.cms.malformed"),
+                        CmsInspection::Signers(signers) => {
+                            for (index, signer) in signers.iter().enumerate() {
+                                let key = match signer.status {
+                                    CmsSignerStatus::MatchesEmbeddedKey => "shell.signature.pdf.cms.match",
+                                    CmsSignerStatus::ContentDigestMismatch => "shell.signature.pdf.cms.digest-mismatch",
+                                    CmsSignerStatus::SignatureMismatch => "shell.signature.pdf.cms.signature-mismatch",
+                                    CmsSignerStatus::MissingOrAmbiguousCertificate => "shell.signature.pdf.cms.certificate",
+                                    CmsSignerStatus::Unsupported => "shell.signature.pdf.cms.unsupported",
+                                    CmsSignerStatus::Malformed => "shell.signature.pdf.cms.malformed",
+                                };
+                                lines.push(format("shell.signature.pdf.cms.signer", &[
+                                    ("n", &(index + 1)),
+                                    ("signature", &signer.signature_name.map_or(signer.signature_oid.as_str(), |name| name)),
+                                    ("digest", &signer.digest_name.map_or(signer.digest_oid.as_str(), |name| name)), ("result", &text(key)),
+                                ]));
+                            }
+                            None
+                        }
+                    };
+                    if let Some(key) = cms_result {
+                        lines.push(format("shell.signature.pdf.cms.summary", &[("result", &text(key))]));
                     }
                 }
                 lines.push(String::new());

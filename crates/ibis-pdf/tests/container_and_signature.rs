@@ -5,7 +5,8 @@
 use ibis_pdf::cos::{CosDict, CosObj, ObjectId, StreamData};
 use ibis_pdf::scene::collect_pages;
 use ibis_pdf::signature::{
-    ByteRangeStatus, SubFilter, compute_byte_range_sha256, inspect_signatures,
+    ByteRangeStatus, CmsInspection, CmsSignerStatus, SubFilter, compute_byte_range_sha256,
+    inspect_signatures,
 };
 use ibis_pdf::{PdfContainer, SaveMode};
 use sha2::{Digest, Sha256};
@@ -82,9 +83,7 @@ fn build_signed_pdf() -> (Vec<u8>, [u8; 32]) {
     offsets.push((3, out.len()));
     out.extend_from_slice(b"3 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n");
     offsets.push((4, out.len()));
-    out.extend_from_slice(
-        b"4 0 obj\n<< /FT /Sig /T (Signature1) /V 5 0 R >>\nendobj\n",
-    );
+    out.extend_from_slice(b"4 0 obj\n<< /FT /Sig /T (Signature1) /V 5 0 R >>\nendobj\n");
 
     offsets.push((5, out.len()));
     // Fixed-width placeholder for ByteRange and Contents so we can patch offsets cleanly.
@@ -112,7 +111,12 @@ fn build_signed_pdf() -> (Vec<u8>, [u8; 32]) {
         "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF"
     );
 
-    let br = [0usize, contents_start, contents_end, out.len() - contents_end];
+    let br = [
+        0usize,
+        contents_start,
+        contents_end,
+        out.len() - contents_end,
+    ];
     let br_formatted = format!("[{:010} {:010} {:010} {:010}]", br[0], br[1], br[2], br[3]);
     assert_eq!(br_formatted.len(), br_placeholder.len());
     out[br_pos..br_pos + br_placeholder.len()].copy_from_slice(br_formatted.as_bytes());
@@ -156,8 +160,16 @@ fn incremental_update_preserves_original_bytes_and_revisions() {
     let annot_id = container.alloc_object(CosObj::Dict(annot));
 
     let page_id = ObjectId::new(3, 0);
-    let mut page_dict = container.resolve(page_id).unwrap().as_dict().unwrap().clone();
-    page_dict.set(b"Annots".to_vec(), CosObj::Array(vec![CosObj::Ref(annot_id)]));
+    let mut page_dict = container
+        .resolve(page_id)
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .clone();
+    page_dict.set(
+        b"Annots".to_vec(),
+        CosObj::Array(vec![CosObj::Ref(annot_id)]),
+    );
     container.set_object(page_id, CosObj::Dict(page_dict));
 
     let updated = container.save(SaveMode::Incremental).unwrap();
@@ -220,4 +232,118 @@ fn signature_byte_range_survives_incremental_update() {
         compute_byte_range_sha256(&reloaded, &sigs_after[0]).unwrap(),
         expected_digest
     );
+}
+
+const RSA_SIGNED_PDF: &[u8] = include_bytes!("fixtures/signatures/rsa-sha256.pdf");
+const ECDSA_SIGNED_PDF: &[u8] = include_bytes!("fixtures/signatures/ecdsa-p384-sha384.pdf");
+const ML_DSA_SIGNED_PDF: &[u8] = include_bytes!("fixtures/signatures/ml-dsa-87-sha512.pdf");
+
+fn inspect_one(pdf: &[u8]) -> ibis_pdf::SignatureRecord {
+    let mut container = PdfContainer::from_bytes(pdf.to_vec()).unwrap();
+    let mut signatures = inspect_signatures(&mut container).unwrap();
+    assert_eq!(signatures.len(), 1);
+    signatures.pop().unwrap()
+}
+
+#[test]
+fn checks_openssl_detached_signatures_and_detects_changed_content() {
+    for (pdf, algorithm) in [
+        (RSA_SIGNED_PDF, "1.2.840.113549.1.1.1"),
+        (ECDSA_SIGNED_PDF, "1.2.840.10045.4.3.3"),
+        (ML_DSA_SIGNED_PDF, "2.16.840.1.101.3.4.3.19"),
+    ] {
+        let record = inspect_one(pdf);
+        assert_eq!(record.status, ByteRangeStatus::CoversWholeFile);
+        let CmsInspection::Signers(signers) = record.cms else {
+            panic!("expected CMS result, got {:?}", record.cms);
+        };
+        assert_eq!(signers.len(), 1);
+        assert_eq!(signers[0].signature_oid, algorithm);
+        assert_eq!(signers[0].status, CmsSignerStatus::MatchesEmbeddedKey);
+
+        let mut changed = pdf.to_vec();
+        let position = changed.windows(3).position(|part| part == b"300").unwrap();
+        changed[position] = b'4';
+        let CmsInspection::Signers(signers) = inspect_one(&changed).cms else {
+            panic!("expected CMS result for changed content");
+        };
+        assert_eq!(signers[0].status, CmsSignerStatus::ContentDigestMismatch);
+    }
+}
+
+#[test]
+fn verifies_original_revision_after_incremental_append() {
+    let mut container = PdfContainer::from_bytes(ML_DSA_SIGNED_PDF.to_vec()).unwrap();
+    let added = container.alloc_object(CosObj::Int(42));
+    let record = inspect_one(&container.save(SaveMode::Incremental).unwrap());
+    assert_eq!(
+        record.status,
+        ByteRangeStatus::CoversRevisionWithSubsequentUpdates {
+            revision: 0,
+            changed_objects: vec![added.num],
+        }
+    );
+    let CmsInspection::Signers(signers) = record.cms else {
+        panic!("expected CMS result");
+    };
+    assert_eq!(signers[0].status, CmsSignerStatus::MatchesEmbeddedKey);
+}
+
+#[test]
+fn rejects_byte_range_that_excludes_anything_beyond_contents() {
+    let record = inspect_one(RSA_SIGNED_PDF);
+    let mut changed = RSA_SIGNED_PDF.to_vec();
+    let offset = changed
+        .windows(b"/ByteRange [".len())
+        .position(|part| part == b"/ByteRange [")
+        .unwrap()
+        + b"/ByteRange [0000000000 ".len();
+    changed[offset..offset + 10]
+        .copy_from_slice(format!("{:010}", record.byte_range[1] - 1).as_bytes());
+    assert_eq!(inspect_one(&changed).cms, CmsInspection::InvalidByteRange);
+
+    let mut appended = RSA_SIGNED_PDF.to_vec();
+    appended.extend_from_slice(
+        b"
+% trailing bytes outside the signed revision
+",
+    );
+    assert_eq!(inspect_one(&appended).cms, CmsInspection::InvalidByteRange);
+}
+
+#[test]
+fn rejects_nonzero_cms_padding() {
+    let record = inspect_one(RSA_SIGNED_PDF);
+    let mut changed = RSA_SIGNED_PDF.to_vec();
+    changed[record.byte_range[2] - 2] = b'1';
+    assert_eq!(inspect_one(&changed).cms, CmsInspection::Malformed);
+}
+
+#[test]
+fn rejects_wrong_signature_value_with_matching_content_digest() {
+    use cms::content_info::ContentInfo;
+    use cms::signed_data::SignedData;
+    use der::{Decode, SliceReader};
+    use std::fmt::Write as _;
+
+    let record = inspect_one(RSA_SIGNED_PDF);
+    let content = ContentInfo::decode(&mut SliceReader::new(&record.cms_bytes).unwrap()).unwrap();
+    let cms: SignedData = content.content.decode_as().unwrap();
+    let sig = cms.signer_infos.0.get(0).unwrap().signature.as_bytes();
+    let mut hex = String::new();
+    for byte in sig {
+        write!(hex, "{byte:02X}").unwrap();
+    }
+
+    let mut changed = RSA_SIGNED_PDF.to_vec();
+    let position = changed
+        .windows(hex.len())
+        .position(|part| part == hex.as_bytes())
+        .unwrap();
+    let last = position + hex.len() - 1;
+    changed[last] = if changed[last] == b'0' { b'1' } else { b'0' };
+    let CmsInspection::Signers(signers) = inspect_one(&changed).cms else {
+        panic!("expected CMS result");
+    };
+    assert_eq!(signers[0].status, CmsSignerStatus::SignatureMismatch);
 }

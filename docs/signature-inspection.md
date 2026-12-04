@@ -254,3 +254,26 @@ The library's `inspect_signature` inspects one relationship-registered
 signature part and rejects unregistered parts; `inspect_signatures` continues
 to inspect every discovered signature. Both expose the same unauthenticated
 reference and inventory observations, not an overall verification verdict.
+
+
+## PDF detached CMS signatures
+
+The PDF viewer and `pdf_get_info` report byte-range coverage separately from
+the CMS result. For unencrypted PDFs with `adbe.pkcs7.detached` or
+`ETSI.CAdES.detached`, the gap must be exactly the signature dictionary's
+`Contents` string in the signed revision. The inspector compares the signed
+content digest and checks the signature value against the matching embedded
+certificate. Supported algorithms are RSA PKCS #1 v1.5 with SHA-256/384/512,
+ECDSA P-256/SHA-256 or P-384/SHA-384, and pure ML-DSA-87 with a SHA-512 CMS
+content digest. A matching signature value establishes a match to the
+embedded key. Signer identity, certificate trust and revocation, timestamps,
+PAdES profile conformance and permissions for later edits remain unchecked.
+
+The migration target for newly issued document signatures is ML-DSA-87.
+The CMS digest for that profile is SHA-512, as specified in the ML-DSA CMS
+interoperability guidance. Older documents continue to be checked using
+their declared algorithms where supported. This profile is a step toward
+alignment with CNSA 2.0 algorithm selection. Deployment conformance involves
+the full protocol, trust chain, cryptographic modules and operational policy.
+[CMS ML-DSA, RFC 9882](https://www.rfc-editor.org/info/rfc9882/) ·
+[NSA CNSA 2.0 FAQ](https://www.nsa.gov/Press-Room/Digital-Media-Center/Document-Gallery/igphoto/2003071836/)

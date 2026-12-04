@@ -365,26 +365,7 @@ impl<'a> Lexer<'a> {
                 self.read_literal_string(),
             )))),
             b'<' if self.data.get(self.pos + 1) == Some(&b'<') => {
-                self.pos += 2;
-                let mut dict = CosDict::new();
-                loop {
-                    match self.next_token()? {
-                        Token::Keyword(k) if k == b">>" => break,
-                        Token::Obj(CosObj::Name(key)) => match self.next_token()? {
-                            Token::Obj(val) => dict.set(key, val),
-                            Token::Keyword(k) if k == b">>" => break,
-                            Token::End => {
-                                return Err(Error::new("unexpected EOF inside PDF dictionary"));
-                            }
-                            _ => {}
-                        },
-                        Token::End => {
-                            return Err(Error::new("unterminated PDF dictionary"));
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(Token::Obj(CosObj::Dict(dict)))
+                self.read_dict(None).map(|dict| Token::Obj(CosObj::Dict(dict)))
             }
             b'<' => Ok(Token::Obj(CosObj::Str(CosString::Hex(
                 self.read_hex_string(),
@@ -434,6 +415,40 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    fn read_dict(&mut self, mut contents: Option<&mut Option<Range<usize>>>) -> Result<CosDict> {
+        self.pos += 2;
+        let mut dict = CosDict::new();
+        loop {
+            match self.next_token()? {
+                Token::Keyword(k) if k == b">>" => break,
+                Token::Obj(CosObj::Name(key)) => {
+                    self.skip_ws();
+                    let start = self.pos;
+                    let value = self.next_token()?;
+                    if let Some(span) = contents.as_deref_mut() {
+                        if dict.get(&key).is_some()
+                            && matches!(key.as_slice(), b"Contents" | b"ByteRange" | b"SubFilter")
+                        {
+                            return Err(Error::new("duplicate signature dictionary key"));
+                        }
+                        if key == b"Contents" && matches!(&value, Token::Obj(CosObj::Str(_))) {
+                            *span = Some(start..self.pos);
+                        }
+                    }
+                    match value {
+                        Token::Obj(val) => dict.set(key, val),
+                        Token::Keyword(k) if k == b">>" => break,
+                        Token::End => return Err(Error::new("unexpected EOF inside PDF dictionary")),
+                        _ => {}
+                    }
+                }
+                Token::End => return Err(Error::new("unterminated PDF dictionary")),
+                _ => {}
+            }
+        }
+        Ok(dict)
+    }
+
     fn try_parse_number_or_ref(&mut self, word: &[u8]) -> Option<CosObj> {
         let s = std::str::from_utf8(word).ok()?;
         if let Ok(int_val) = s.parse::<i64>() {
@@ -479,6 +494,24 @@ pub(crate) fn parse_indirect_object(
     offset: usize,
     base_offset: usize,
 ) -> Result<(ObjectId, CosObj)> {
+    parse_indirect_object_with_span(data, offset, base_offset, None)
+}
+
+pub(crate) fn parse_signature_object(
+    data: &[u8],
+    offset: usize,
+) -> Result<(ObjectId, CosObj, Option<Range<usize>>)> {
+    let mut contents = None;
+    let (id, object) = parse_indirect_object_with_span(data, offset, 0, Some(&mut contents))?;
+    Ok((id, object, contents))
+}
+
+fn parse_indirect_object_with_span(
+    data: &[u8],
+    offset: usize,
+    base_offset: usize,
+    contents: Option<&mut Option<Range<usize>>>,
+) -> Result<(ObjectId, CosObj)> {
     let mut lexer = Lexer::new(data, offset);
     let num = match lexer.next_token()? {
         Token::Obj(CosObj::Int(n)) if n >= 0 => n as u32,
@@ -492,8 +525,14 @@ pub(crate) fn parse_indirect_object(
         Token::Keyword(k) if k == b"obj" => {}
         _ => return Err(Error::new("expected 'obj' keyword")),
     }
-    let Token::Obj(obj) = lexer.next_token()? else {
-        return Err(Error::new("expected object body"));
+    lexer.skip_ws();
+    let obj = if contents.is_some() && data.get(lexer.pos..).is_some_and(|data| data.starts_with(b"<<")) {
+        CosObj::Dict(lexer.read_dict(contents)?)
+    } else {
+        let Token::Obj(obj) = lexer.next_token()? else {
+            return Err(Error::new("expected object body"));
+        };
+        obj
     };
     let obj = match obj {
         CosObj::Dict(dict) => {
