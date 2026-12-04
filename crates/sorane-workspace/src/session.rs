@@ -252,7 +252,11 @@ fn prune_missing_paths(session: &mut WorkspaceSession) {
         session.vault_root = None;
     }
     for pane in &mut session.panes {
-        pane.tabs.retain(|t| t.path.is_file());
+        pane.tabs.retain(|tab| match tab.path.metadata() {
+            Ok(metadata) => metadata.is_file(),
+            // Keep the tab so macOS can offer the file picker if access needs renewal.
+            Err(error) => cfg!(target_os = "macos") && error.kind() == std::io::ErrorKind::PermissionDenied,
+        });
         if pane.tabs.is_empty() {
             pane.active_tab = 0;
         } else if pane.active_tab >= pane.tabs.len() {

@@ -633,6 +633,13 @@ const SEARCH_HIT_LIMIT: usize = 80;
 const TREE_ROW_LIMIT: usize = 200;
 const MAX_CLOSED_TABS: usize = 20;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathOpenSource {
+    User,
+    History,
+    Session,
+}
+
 pub struct SoraneWorkspace {
     #[cfg(target_os = "macos")]
     restored_file_access: Vec<crate::macos_bookmark::Access>,
@@ -1211,6 +1218,9 @@ impl SoraneWorkspace {
         let editor = cx.new(|cx| {
             let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             if let Some(path) = path {
+                #[cfg(not(target_family = "wasm"))]
+                e.open_restored_path(path, None, window, cx);
+                #[cfg(target_family = "wasm")]
                 e.open_path(path, None, window, cx);
             }
             e.attach_vault_folder(vault, window, cx);
@@ -1276,17 +1286,18 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_path_in_pane_inner(pane_id, path, true, window, cx);
+        self.open_path_in_pane_inner(pane_id, path, PathOpenSource::User, window, cx);
     }
 
     fn open_path_in_pane_inner(
         &mut self,
         pane_id: PaneId,
         path: PathBuf,
-        record_history: bool,
+        source: PathOpenSource,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let record_history = source != PathOpenSource::History;
         // Deduplicate: if any tab in this workspace already shows `path`, activate it.
         if self.activate_editor_by_path(&path, window, cx) {
             if record_history && let Some(pane) = self.pane_mut(self.active_pane) {
@@ -1350,6 +1361,15 @@ impl SoraneWorkspace {
             }
         }
 
+        let open = |editor: &mut SlideEditor, path, window: &mut Window, cx: &mut Context<SlideEditor>| {
+            #[cfg(not(target_family = "wasm"))]
+            if source == PathOpenSource::Session {
+                editor.open_restored_path(path, None, window, cx);
+                return;
+            }
+            editor.open_path(path, None, window, cx);
+        };
+
         // Reuse the active tab if it's an empty replaceable start screen.
         let reuse_active = self.pane(pane_id).and_then(|p| {
             let tab = p.active()?;
@@ -1359,7 +1379,7 @@ impl SoraneWorkspace {
         if let Some((tab_idx, editor)) = reuse_active {
             let vault = self.vault.clone();
             editor.update(cx, |e, cx| {
-                e.open_path(path.clone(), None, window, cx);
+                open(e, path.clone(), window, cx);
                 e.attach_vault_folder(vault, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(e, None, None));
             });
@@ -1393,7 +1413,7 @@ impl SoraneWorkspace {
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
             let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
-            e.open_path(path_for_open, None, window, cx);
+            open(&mut e, path_for_open, window, cx);
             e.attach_vault_folder(vault, window, cx);
             e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
             e
@@ -1434,7 +1454,7 @@ impl SoraneWorkspace {
         let Some(target) = self.pane_mut(pane_id).and_then(|p| p.go_back()) else {
             return;
         };
-        self.open_path_in_pane_inner(pane_id, target, false, window, cx);
+        self.open_path_in_pane_inner(pane_id, target, PathOpenSource::History, window, cx);
     }
 
     pub(crate) fn navigate_pane_forward(
@@ -1446,7 +1466,7 @@ impl SoraneWorkspace {
         let Some(target) = self.pane_mut(pane_id).and_then(|p| p.go_forward()) else {
             return;
         };
-        self.open_path_in_pane_inner(pane_id, target, false, window, cx);
+        self.open_path_in_pane_inner(pane_id, target, PathOpenSource::History, window, cx);
     }
 
     pub(crate) fn toggle_pin_tab(
@@ -1681,7 +1701,7 @@ impl SoraneWorkspace {
         let first_pane_id = self.active_pane;
         if let Some(p0) = session.panes.first() {
             for t in &p0.tabs {
-                self.open_path_in_pane(first_pane_id, t.path.clone(), window, cx);
+                self.open_path_in_pane_inner(first_pane_id, t.path.clone(), PathOpenSource::Session, window, cx);
                 if t.pinned
                     && let Some(idx) = self.pane(first_pane_id).map(|p| p.active_tab)
                 {
@@ -1709,7 +1729,7 @@ impl SoraneWorkspace {
                 self.layout.set_ratio(ratio);
             }
             for t in &p1.tabs {
-                self.open_path_in_pane(second_pane_id, t.path.clone(), window, cx);
+                self.open_path_in_pane_inner(second_pane_id, t.path.clone(), PathOpenSource::Session, window, cx);
                 if t.pinned
                     && let Some(idx) = self.pane(second_pane_id).map(|p| p.active_tab)
                 {

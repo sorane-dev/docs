@@ -176,6 +176,9 @@ file.print-exit	プレビューで印刷できませんでした（終了コー�
 file.pick-failed	ファイルを選べませんでした: {error}
 file.opening	{name} を開いています…
 file.open-failed	{name} を開けませんでした: {error}
+file.open-reselect.action	ファイルを選び直す…
+file.open-reselect.detail	macOS が「{name}」へのアクセスを拒否しました。ファイルを選び直すと、アクセスを許可できます。
+file.restore-reselect.detail	このタブを復元するには「{name}」を選び直してください。
 file.read-crashed	このファイルの内容を読み込めませんでした（内部エラー）
 align.left	左揃え
 align.center	中央揃え
