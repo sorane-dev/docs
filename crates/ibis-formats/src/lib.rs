@@ -171,6 +171,7 @@ pub mod landxml;
 pub mod geopackage;
 pub mod point_cloud;
 pub mod gis;
+pub mod mlit_gis;
 pub mod gtfs;
 pub mod just_legacy;
 pub mod etax;

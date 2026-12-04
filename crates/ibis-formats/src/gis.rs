@@ -122,9 +122,15 @@ pub fn is_gis(data: &[u8]) -> bool {
 }
 
 pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
+    geojson_dataset(&geojson_value(data)?)
+}
+
+pub(super) fn geojson_value(data: &[u8]) -> Result<Value, Error> {
     let trimmed = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let val: Value = serde_json::from_slice(trimmed)
-        .map_err(|e| Error::new(format!("invalid GeoJSON: {e}")))?;
+    serde_json::from_slice(trimmed).map_err(|e| Error::new(format!("invalid GeoJSON: {e}")))
+}
+
+pub(super) fn geojson_dataset(val: &Value) -> Result<GisDataset, Error> {
     let mut ds = GisDataset {
         format: "GeoJSON".into(),
         ..Default::default()
@@ -137,10 +143,10 @@ pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
                 }
             }
         }
-        Some("Feature") => push_geojson_feature(&val, &mut ds),
+        Some("Feature") => push_geojson_feature(val, &mut ds),
         Some(_) => {
             let mut feat = GisFeature::default();
-            collect_geojson_geometry(&val, &mut feat.geometries);
+            collect_geojson_geometry(val, &mut feat.geometries);
             ds.features.push(feat);
         }
         None => return Err(Error::new("GeoJSON missing \"type\" field")),
@@ -238,6 +244,13 @@ fn as_rings(v: &Value) -> Option<Vec<Vec<(f64, f64)>>> {
 }
 
 pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
+    parse_shp_selected(data, None)
+}
+
+pub(super) fn parse_shp_selected(
+    data: &[u8],
+    bounds: Option<crate::mlit_gis::Bounds>,
+) -> Result<GisDataset, Error> {
     if !is_shp(data) {
         return Err(Error::new("not an ESRI Shapefile (.shp)"));
     }
@@ -252,13 +265,26 @@ pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
         let content_words = u32::from_be_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
         pos += 8;
         let content_bytes = content_words.saturating_mul(2);
-        if content_bytes < 4 || pos + content_bytes > data.len() {
+        if content_bytes < 4 || content_bytes > data.len() - pos {
             break;
         }
         let rec = &data[pos..pos + content_bytes];
         pos += content_bytes;
         let rec_type = u32::from_le_bytes(rec[0..4].try_into().unwrap());
         let mut feat = GisFeature::default();
+        if bounds.is_some_and(|bounds| {
+            let coord = |i| f64::from_le_bytes(rec[i..i + 8].try_into().unwrap());
+            match rec_type {
+                1 | 11 | 21 if rec.len() >= 20 => !bounds.includes_point(coord(4), coord(12)),
+                3 | 5 | 13 | 15 | 23 | 25 if rec.len() >= 44 => {
+                    !bounds.overlaps_envelope(coord(4), coord(12), coord(20), coord(28))
+                }
+                _ => true,
+            }
+        }) {
+            ds.features.push(feat);
+            continue;
+        }
         match rec_type {
             1 | 11 | 21 if rec.len() >= 20 => {
                 let x = f64::from_le_bytes(rec[4..12].try_into().unwrap());
@@ -309,57 +335,80 @@ pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
 
 pub fn parse_dbf(data: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), Error> {
     let (headers, rows) = parse_dbf_records(data)?;
-    Ok((headers, rows.into_iter().flatten().collect()))
+    Ok((headers.into_iter().map(|field| field.name).collect(), rows.into_iter().flatten().collect()))
 }
 
-type DbfRecords = (Vec<String>, Vec<Option<Vec<String>>>);
+type DbfRecords = (Vec<DbfField>, Vec<Option<Vec<String>>>);
+
+#[derive(Clone, Debug)]
+pub(super) struct DbfField {
+    pub name: String,
+    pub kind: u8,
+    pub(super) length: usize,
+}
 
 fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
+    dbf_records(data, None, |_| true)
+}
+
+pub(super) fn dbf_records(
+    data: &[u8],
+    encoding: Option<&'static encoding_rs::Encoding>,
+    mut select_record: impl FnMut(usize) -> bool,
+) -> Result<DbfRecords, Error> {
     if !is_dbf(data) {
         return Err(Error::new("not a dBase (.dbf) file"));
     }
+    let decode = |bytes: &[u8]| match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.into_owned())
+            .ok_or_else(|| Error::new(format!("DBF contains invalid {} text", encoding.name()))),
+        None => Ok(decode_dbf_str(bytes)),
+    };
     let num_records = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
     let header_len = u16::from_le_bytes(data[8..10].try_into().unwrap()) as usize;
     let record_len = u16::from_le_bytes(data[10..12].try_into().unwrap()) as usize;
 
-    let mut fields: Vec<(String, usize)> = Vec::new();
+    let mut fields = Vec::new();
     let mut off = 32usize;
     while off + 32 <= header_len && data[off] != 0x0D {
         let name_raw = &data[off..off + 11];
         let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(11);
-        let name = decode_dbf_str(&name_raw[..name_end]);
-        let field_len = data[off + 16] as usize;
-        fields.push((name, field_len));
+        fields.push(DbfField {
+            name: decode(&name_raw[..name_end])?,
+            kind: data[off + 11].to_ascii_uppercase(),
+            length: usize::from(data[off + 16]),
+        });
         off += 32;
     }
-    let headers: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
     let mut rows = Vec::new();
     let mut rec_off = header_len;
-    for _ in 0..num_records {
+    for index in 0..num_records {
         if rec_off + record_len > data.len() {
             break;
         }
         let rec = &data[rec_off..rec_off + record_len];
         rec_off += record_len;
-        if rec[0] == b'*' {
+        if rec[0] == b'*' || !select_record(index) {
             rows.push(None);
             continue;
         }
         let mut row = Vec::with_capacity(fields.len());
         let mut f_off = 1usize;
-        for (_, flen) in &fields {
-            if f_off + *flen > rec.len() {
-                row.push(String::new());
-            } else {
-                row.push(decode_dbf_str(&rec[f_off..f_off + *flen])
+        for field in &fields {
+            let end = f_off + field.length;
+            if let Some(bytes) = rec.get(f_off..end) {
+                row.push(decode(bytes)?
                     .trim_matches(|ch: char| ch == '\0' || ch.is_whitespace())
                     .to_string());
+            } else {
+                row.push(String::new());
             }
-            f_off += *flen;
+            f_off = end;
         }
         rows.push(Some(row));
     }
-    Ok((headers, rows))
+    Ok((fields, rows))
 }
 
 fn decode_dbf_str(bytes: &[u8]) -> String {
@@ -596,10 +645,10 @@ pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, 
         && let Ok((headers, rows)) = parse_dbf_records(dbf_bytes)
     {
         ds.format = "ESRI Shapefile (.shp + .dbf)".into();
-        ds.property_keys = headers.clone();
+        ds.property_keys = headers.into_iter().map(|field| field.name).collect();
         for (feat, row) in ds.features.iter_mut().zip(rows.into_iter()) {
             let Some(row) = row else { continue };
-            for (key, value) in headers.iter().zip(row) {
+            for (key, value) in ds.property_keys.iter().zip(row) {
                 if !value.is_empty() {
                     feat.properties.insert(key.clone(), value);
                 }
@@ -693,9 +742,20 @@ fn shapefile_layers_markdown(layers: &[ShapefileLayer]) -> String {
     markdown
 }
 
+fn shapefile_zip_markdown(data: &[u8], layers: &[ShapefileLayer]) -> String {
+    let markdown = shapefile_layers_markdown(layers);
+    let metadata = crate::mlit_gis::preview_metadata(data);
+    if let Some((heading, body)) = markdown.split_once("\n")
+        && !metadata.is_empty()
+    {
+        return format!("{heading}\n{metadata}{body}");
+    }
+    markdown
+}
+
 pub(crate) fn preview_shp_zip(data: &[u8]) -> Result<(String, Option<String>), Error> {
     let layers = shapefile_layers(data)?;
-    let markdown = shapefile_layers_markdown(&layers);
+    let markdown = shapefile_zip_markdown(data, &layers);
     Ok((markdown, dataset_to_svg(&merge_shapefile_layers(layers)).ok()))
 }
 
@@ -713,7 +773,7 @@ fn feature_label(f: &GisFeature) -> Option<&str> {
         .map(String::as_str)
 }
 
-fn escape_svg_text(s: &str) -> String {
+pub(super) fn escape_svg_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -727,6 +787,18 @@ pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
 pub(crate) fn dataset_to_svg_with_line_stroke(
     ds: &GisDataset,
     line_stroke: Option<&str>,
+) -> Result<String, Error> {
+    render_svg(ds, line_stroke, None)
+}
+
+pub(super) fn dataset_to_linked_svg(ds: &GisDataset, area_count: usize) -> Result<String, Error> {
+    render_svg(ds, None, Some(area_count))
+}
+
+fn render_svg(
+    ds: &GisDataset,
+    line_stroke: Option<&str>,
+    row_offset: Option<usize>,
 ) -> Result<String, Error> {
     let line_style = line_stroke.map_or_else(String::new, |color| {
         format!(" stroke=\"{}\"", escape_svg_text(color))
@@ -782,7 +854,11 @@ pub(crate) fn dataset_to_svg_with_line_stroke(
     let mut labels_svg = String::new();
     let mut label_count = 0usize;
 
-    for f in &ds.features {
+    for (index, f) in ds.features.iter().enumerate() {
+        let row = row_offset.and_then(|offset| index.checked_sub(offset));
+        if let Some(row) = row {
+            svg.push_str(&format!("<g data-gis-row=\"{row}\">"));
+        }
         let mut anchor: Option<(f64, f64)> = None;
         for g in &f.geometries {
             match g {
@@ -834,7 +910,10 @@ pub(crate) fn dataset_to_svg_with_line_stroke(
                 _ => {}
             }
         }
-        if label_count < 80 {
+        if row.is_some() {
+            svg.push_str("</g>\n");
+        }
+        if row_offset.is_none() && label_count < 80 {
             if let (Some((ax, ay)), Some(lbl)) = (anchor, feature_label(f)) {
                 label_count += 1;
                 let short: String = lbl.chars().take(20).collect();
@@ -903,7 +982,7 @@ pub fn dataset_to_markdown(ds: &GisDataset) -> String {
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if is_shp_zip(data) {
-        return Ok(shapefile_layers_markdown(&shapefile_layers(data)?));
+        return Ok(shapefile_zip_markdown(data, &shapefile_layers(data)?));
     }
     if is_dbf(data) {
         let (headers, rows) = parse_dbf(data)?;

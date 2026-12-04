@@ -171,6 +171,37 @@ function lodRoots(building) {
   return levels;
 }
 
+function buildingAttributes(node) {
+  const entries = [['種別', node.localName]];
+  const id = gmlId(node);
+  if (id) entries.push(['gml:id', id]);
+  const fields = new Map([
+    ['name', '名称'], ['measuredHeight', '計測高さ'],
+    ['storeysAboveGround', '地上階数'], ['usage', '用途コード'],
+    ['yearOfConstruction', '建築年'],
+  ]);
+  for (const property of node.children) {
+    const name = fields.get(property.localName);
+    if (!name || (!GML.has(property.namespaceURI) && !BUILDING.test(property.namespaceURI))) continue;
+    const value = property.textContent.trim().slice(0, 512);
+    const units = property.getAttribute('uom');
+    if (value) entries.push([name, units ? value + ' ' + units : value]);
+  }
+  return entries;
+}
+
+export function cityGmlAttributesAt(ranges, face) {
+  if (!Number.isInteger(face) || face < 0) return null;
+  let low = 0, high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (ranges[mid].end <= face) low = mid + 1;
+    else high = mid;
+  }
+  const range = ranges[low];
+  return range && range.start <= face ? range.entries : null;
+}
+
 export function readCityGml(text, maxTriangles) {
   if (/<!DOCTYPE/i.test(text)) throw new Error('DOCTYPE を含む CityGML は開けません。');
   const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -198,9 +229,11 @@ export function readCityGml(text, maxTriangles) {
   const positions = [];
   const counts = { 1: 0, 2: 0 };
   const emitted = new Set();
+  const attributeRanges = [];
   let skipped = 0;
   let limited = false;
   for (const building of buildings) {
+    const start = positions.length / 9;
     const roots = lodRoots(building);
     for (const lod of [2, 1]) {
       const lodFaces = polygons(roots[lod], ids);
@@ -223,10 +256,12 @@ export function readCityGml(text, maxTriangles) {
       if (accepted) counts[lod]++;
       if (accepted || limited) break;
     }
+    const end = positions.length / 9;
+    if (end > start) attributeRanges.push({ start, end, entries: buildingAttributes(building) });
     if (limited) break;
   }
   if (!positions.length) {
     throw new Error('EPSG:6697 の LOD1・LOD2 建物の面を読み込めませんでした。');
   }
-  return { positions: new Float32Array(positions), counts, polygons: emitted.size, skipped, limited };
+  return { positions: new Float32Array(positions), counts, polygons: emitted.size, skipped, limited, attributeRanges };
 }

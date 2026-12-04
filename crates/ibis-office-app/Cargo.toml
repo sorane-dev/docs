@@ -90,6 +90,7 @@ same-file = "1"
 getrandom = "0.2"
 # `ibisOffice --mcp`: the MCP server on standard input and output (GitHub issue #159; ibisOffice-mcp is the same for Windows, whose GUI exe has none).
 ibis-mcp.workspace = true
+ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"] }
 # Another app changing an open file (shell/file_watch.rs): the operating system's file watcher (CC0-1.0; FSEvents, inotify,
 # ReadDirectoryChangesW). Already in the tree through gpui-component; futures' channel (MIT OR Apache-2.0) carries its events.
 notify = "7"

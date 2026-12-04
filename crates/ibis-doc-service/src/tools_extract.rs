@@ -12,7 +12,7 @@ use crate::{ToolError, paths};
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
     "jhd", "jhb", "hanako", "jsd", "jst", "sanshiro", "drawio", "dio", "dot", "xbrl",
-    "wpd", "wp6", "hwp", "hwpx", "uot", "epub",
+    "wpd", "wp6", "hwp", "hwpx", "uot", "epub", "zip",
 ];
 
 const OFFICE_OUTPUT_EXTENSIONS: &[&str] = &["docx", "xlsx", "pptx"];
@@ -97,7 +97,7 @@ fn validate_extractable_zip(extension: Option<&str>, data: &[u8]) -> Result<(), 
     {
         return Err(ToolError::new(
             "unsupported_format",
-            "ZIP extraction supports Shapefile, GSI vector and elevation data, and GTFS",
+            "ZIP extraction supports Shapefile, JPGIS, GSI vector and elevation data, GTFS and PLATEAU CityGML",
         ));
     }
     Ok(())
@@ -213,7 +213,9 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let data = std::fs::read(&src_path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
-    let opened = if ibis_formats::ms_project::is_ms_project(&data) {
+    let opened = if src_ext == "zip" {
+        ibis_formats::mlit_gis::open_workbook(&data, None, None)
+    } else if ibis_formats::ms_project::is_ms_project(&data) {
         ibis_formats::ms_project::open_workbook(&data)
     } else if ibis_formats::idml::is_idml(&data) {
         ibis_formats::idml::open_presentation(&data)
@@ -298,6 +300,15 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
     let ext = path.extension().and_then(|e| e.to_str());
     validate_extractable_zip(ext, &data)?;
 
+    if ibis_formats::mlit_gis::is_package(&data) {
+        let layers = ibis_formats::mlit_gis::inspect(&data)
+            .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        return Ok(json!({
+            "format": "mlit-shapefile",
+            "source": ibis_formats::mlit_gis::SOURCE_URL,
+            "layers": layers,
+        }));
+    }
     if ibis_formats::ifc::is_ifc(&data) {
         let s = ibis_formats::ifc::inspect_ifc(&data)
             .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;

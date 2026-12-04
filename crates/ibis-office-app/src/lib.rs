@@ -133,6 +133,9 @@ mod menu_context_table;
 #[path = "tests/shell/pdf_font_descriptor.rs"]
 mod pdf_font_descriptor;
 
+#[cfg(not(target_family = "wasm"))]
+mod mlit_data;
+
 /// The iOS system fonts the app adds to its text system by their file (mapped, not read): the system's fonts are not found on iOS by the font database, so a
 /// character none of them (nor the bundled UI font) has is drawn as a box. Apple Symbols is there for the arrows and signs the others lack: the document's
 /// editing marks (↵ U+21B5, the paragraph's end and the line break) are in none of the others (Hiragino Sans, PingFang and SF have →, ↓ and ¶ but not ↵), where a
@@ -490,6 +493,21 @@ struct Args {
     out_dir: Option<std::path::PathBuf>,
     /// `--export row-heights <file> [out.tsv]`: the second file name.
     out_file: Option<std::path::PathBuf>,
+    gis_layer: Option<String>,
+    gis_where: Option<(String, String)>,
+    gis_bounds: Option<ibis_formats::mlit_gis::Bounds>,
+    gis_areas: Option<std::path::PathBuf>,
+    gis_area_layer: Option<String>,
+    gis_area_key: Option<String>,
+    gis_area_where: Option<(String, String)>,
+    gis_value: Option<String>,
+    gis_keep_unmatched: bool,
+    gtfs_date: Option<String>,
+    gtfs_route: Option<String>,
+    mlit_response: Option<std::path::PathBuf>,
+    plateau_member: Option<String>,
+    plateau_id: Option<String>,
+    river_stations: Option<std::path::PathBuf>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -552,6 +570,12 @@ fn parse_args() -> Result<Args, String> {
 
 /// The arguments `--export` takes, from a list of them (the browser version's PDF is made with the arguments the print settings give
 /// the desktop's `--export` run: `SlideEditor::write_pdf_with`).
+fn gis_condition(condition: &str) -> Result<(String, String), String> {
+    condition.split_once('=').filter(|(field, _)| !field.is_empty())
+        .map(|(field, value)| (field.into(), value.into()))
+        .ok_or_else(|| "GIS selection requires FIELD=VALUE".into())
+}
+
 fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
     let mut iter = arguments.into_iter();
@@ -571,6 +595,21 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--old-scan" => args.sbom_review_inputs[2] = Some(value()?.into()),
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
+            "--gis-layer" => args.gis_layer = Some(value()?),
+            "--gis-where" => args.gis_where = Some(gis_condition(&value()?)?),
+            "--gis-bounds" => args.gis_bounds = Some(value()?.parse::<ibis_formats::mlit_gis::Bounds>().map_err(|e| e.to_string())?),
+            "--gis-areas" => args.gis_areas = Some(value()?.into()),
+            "--gis-area-layer" => args.gis_area_layer = Some(value()?),
+            "--gis-area-key" => args.gis_area_key = Some(value()?),
+            "--gis-area-where" => args.gis_area_where = Some(gis_condition(&value()?)?),
+            "--gis-value" => args.gis_value = Some(value()?),
+            "--gis-keep-unmatched" => args.gis_keep_unmatched = true,
+            "--gtfs-date" => args.gtfs_date = Some(value()?),
+            "--gtfs-route" => args.gtfs_route = Some(value()?),
+            "--mlit-response" => args.mlit_response = Some(value()?.into()),
+            "--plateau-member" => args.plateau_member = Some(value()?),
+            "--plateau-id" => args.plateau_id = Some(value()?),
+            "--river-stations" => args.river_stations = Some(value()?.into()),
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -679,6 +718,65 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("--export sbom-table requires one JSON input and --out-file <report.xlsx>".into());
     }
+    let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
+        || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
+    if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
+        let extension = if args.export.as_deref() == Some("gis-xlsx") { "xlsx" } else { "html" };
+        if input_count != 1 || !args.out_file.as_ref().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+            return Err(format!("GIS export requires one ZIP input and --out-file <report.{extension}>"));
+        }
+        if args.export.as_deref() == Some("gis-html") && args.gis_value.is_some() {
+            return Err("--gis-value requires --export gis-xlsx".into());
+        }
+        if has_area_options && args.gis_areas.is_none() {
+            return Err("Area selection options require --gis-areas <area.zip>".into());
+        }
+        if args.gis_areas.is_some() && args.gis_area_key.is_none() {
+            return Err("--gis-areas requires --gis-area-key <area column>".into());
+        }
+    } else if args.gis_layer.is_some() || args.gis_where.is_some() || args.gis_bounds.is_some()
+        || args.gis_areas.is_some() || has_area_options
+    {
+        return Err("GIS selection options require --export gis-xlsx or gis-html".into());
+    }
+    if matches!(args.export.as_deref(), Some("gtfs-xlsx" | "gtfs-svg")) {
+        let extension = if args.export.as_deref() == Some("gtfs-xlsx") { "xlsx" } else { "svg" };
+        if input_count != 1 || args.gtfs_date.is_none() || !args.out_file.as_ref()
+            .and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            return Err(format!("GTFS export requires one ZIP, --gtfs-date YYYY-MM-DD and --out-file <output.{extension}>"));
+        }
+    } else if args.gtfs_date.is_some() || args.gtfs_route.is_some() {
+        return Err("GTFS date and route options require --export gtfs-xlsx or gtfs-svg".into());
+    }
+    if args.export.as_deref() == Some("mlit-xlsx") {
+        if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
+            return Err("--export mlit-xlsx requires one JSON query and --out-file <report.xlsx>".into());
+        }
+    } else if args.mlit_response.is_some() {
+        return Err("--mlit-response requires --export mlit-xlsx".into());
+    }
+    match args.export.as_deref() {
+        Some("plateau-xlsx") if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) => {
+            return Err("--export plateau-xlsx requires one input and --out-file <features.xlsx>".into());
+        }
+        Some("plateau-gml") if input_count != 1 || args.plateau_member.is_none()
+            || args.plateau_id.is_some() || !args.out_file.as_ref().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("gml")) => {
+            return Err("--export plateau-gml requires one ZIP, --plateau-member and --out-file <mesh.gml>".into());
+        }
+        Some("plateau-xlsx" | "plateau-gml") => {}
+        _ if args.plateau_member.is_some() || args.plateau_id.is_some() => {
+            return Err("PLATEAU options require --export plateau-gml or plateau-xlsx".into());
+        }
+        _ => {}
+    }
+    if args.export.as_deref() == Some("river-xlsx") {
+        if input_count != 1 || args.river_stations.is_none() || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
+            return Err("--export river-xlsx requires one observation CSV, --river-stations <stations.csv> and --out-file <report.xlsx>".into());
+        }
+    } else if args.river_stations.is_some() {
+        return Err("--river-stations requires --export river-xlsx".into());
+    }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
     }
@@ -779,7 +877,7 @@ fn read_sbom_input(path: &std::path::Path) -> Result<(std::borrow::Cow<'_, str>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn write_sbom_export(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), String> {
+fn write_export_bytes(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     if let Some(out) = out {
         let parent = out.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
@@ -792,9 +890,89 @@ fn write_sbom_export(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_INPUT_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("Input exceeds 256 MiB; use a smaller distribution".into());
+    }
+    Ok(bytes)
+}
+
 /// `--export`: write the slides of the file and quit, without a window.
 #[cfg(not(target_family = "wasm"))]
 fn run_export(args: &Args, format: &str) -> Result<(), String> {
+    if matches!(format, "gis-xlsx" | "gis-html") {
+        let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
+        let input = read_archive_input(path)?;
+        use ibis_formats::mlit_gis::{AreaSelection, Selection, selection_html, selection_xlsx};
+        let area_input = args.gis_areas.as_deref().map(read_archive_input).transpose()?;
+        let areas = area_input.as_deref().zip(args.gis_area_key.as_deref()).map(|(data, key)| AreaSelection {
+            data,
+            layer: args.gis_area_layer.as_deref(),
+            key,
+            field_filter: args.gis_area_where.as_ref().map(|pair| (pair.0.as_str(), pair.1.as_str())),
+            value_field: args.gis_value.as_deref(),
+            keep_unmatched: args.gis_keep_unmatched,
+        });
+        let selection = Selection {
+            layer: args.gis_layer.as_deref(),
+            field_filter: args.gis_where.as_ref().map(|pair| (pair.0.as_str(), pair.1.as_str())),
+            bounds: args.gis_bounds,
+            areas,
+        };
+        let report = if format == "gis-html" {
+            selection_html(&input, selection).map(String::into_bytes)
+        } else {
+            selection_xlsx(&input, selection)
+        }.map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if matches!(format, "gtfs-xlsx" | "gtfs-svg") {
+        let path = args.path.as_deref().ok_or("GTFS export requires a ZIP input")?;
+        let input = read_archive_input(path)?;
+        let date = args.gtfs_date.as_deref().ok_or("Missing GTFS service date")?;
+        let date = ibis_formats::gtfs::schedule::service_date(date).map_err(|error| error.to_string())?;
+        let route = args.gtfs_route.as_deref();
+        let output = if format == "gtfs-xlsx" {
+            ibis_formats::gtfs::schedule::xlsx(&input, date, route)
+        } else {
+            ibis_formats::gtfs::schedule::svg(&input, date, route).map(String::into_bytes)
+        }.map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &output);
+    }
+    if format == "mlit-xlsx" {
+        let path = args.path.as_deref().ok_or("MLIT export requires a JSON query")?;
+        let report = mlit_data::export(path, args.mlit_response.as_deref())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if matches!(format, "plateau-xlsx" | "plateau-gml") {
+        use ibis_formats::citygml::plateau;
+        let path = args.path.as_deref().ok_or("Choose a PLATEAU input file")?;
+        let input = read_archive_input(path)?;
+        let output = if format == "plateau-xlsx" {
+            plateau::xlsx(&input, args.plateau_member.as_deref(), args.plateau_id.as_deref())
+        } else {
+            plateau::get_citygml(&input, args.plateau_member.as_deref().ok_or("Select a PLATEAU ZIP member")?)
+        }.map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &output);
+    }
+    if format == "river-xlsx" {
+        let path = args.path.as_deref().ok_or("Choose an observation CSV")?;
+        let stations = args.river_stations.as_deref().ok_or("Choose a station CSV")?;
+        let input = read_archive_input(path)?;
+        let metadata = read_archive_input(stations)?;
+        let observation_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let station_name = stations.file_name().unwrap_or(stations.as_os_str()).to_string_lossy();
+        let report = ibis_formats::mlit_gis::river::xlsx((&observation_name, &input), (&station_name, &metadata))
+            .map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {
             return Err("CBOM comparison requires two JSON inputs".into());
@@ -805,13 +983,13 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             (old_name.as_ref(), &old_bytes),
             (new_name.as_ref(), &new_bytes),
         ])?;
-        return write_sbom_export(args.out_file.as_deref(), &report);
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-table" {
         let path = args.path.as_deref().ok_or("SBOM table requires one JSON input")?;
         let (name, bytes) = read_sbom_input(path)?;
         let report = ibis_formats::sbom_review::table_xlsx((name.as_ref(), &bytes))?;
-        return write_sbom_export(args.out_file.as_deref(), &report);
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
@@ -827,7 +1005,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         } else {
             ibis_formats::sbom_review::markdown(inputs)?.into_bytes()
         };
-        return write_sbom_export(out, &report);
+        return write_export_bytes(out, &report);
     }
     if format == "pdfa-info" {
         let path = args.path.as_deref().ok_or("--export pdfa-info requires a PDF file")?;
@@ -979,6 +1157,10 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
+                ibis_formats::extract::export_svg(Some("zip"), &raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("No GeoJSON geometry to preview"))
+                })
             } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
                 ibis_formats::gsi_dem::to_svg(&raw_data)
             } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
@@ -991,6 +1173,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 })
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_svg(&raw_data)
+            } else if ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data) {
+                ibis_formats::mlit_gis::jpgis::to_svg(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_svg(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
@@ -1044,7 +1228,10 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::point_cloud::is_point_cloud(&raw_data)
                 || ibis_formats::landxml::is_landxml(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
+                || ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data)
+                || ibis_formats::mlit_gis::is_geojson_zip(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
+                || ibis_formats::citygml::plateau::is_package(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
                 || ibis_formats::idml::is_idml(&raw_data)
                 || ibis_formats::ms_project::is_ms_project(&raw_data)
@@ -1093,8 +1280,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::landxml::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_markdown(&raw_data)
+            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
+                ibis_formats::extract::extract_to_markdown(Some("zip"), &raw_data)
+                    .map(|extracted| extracted.markdown)
+            } else if ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data) {
+                ibis_formats::mlit_gis::jpgis::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_markdown(&raw_data)
+            } else if ibis_formats::citygml::plateau::is_package(&raw_data) {
+                ibis_formats::citygml::plateau::catalog(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
                 ibis_formats::ifc::to_markdown(&raw_data)
             } else if ibis_formats::idml::is_idml(&raw_data) {
@@ -1260,6 +1454,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             "xlsx" => {
                 let out_bytes = if ibis_formats::ms_project::is_ms_project(&data) {
                     ibis_formats::ms_project::to_xlsx_bytes(&data)
+                } else if ibis_formats::mlit_gis::is_package(&data) {
+                    ibis_formats::mlit_gis::table_xlsx(&data, None, None)
                 } else {
                     ibis_formats::markdown::import_markdown_to_xlsx_bytes(&data)
                 }

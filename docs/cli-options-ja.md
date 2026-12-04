@@ -210,6 +210,84 @@ ibisOffice --export pdf --notes-pages presentation.pptx
 
 ---
 
+### 国土数値情報の属性表
+
+国土数値情報の配布 ZIP からシェープファイルまたはGeoJSONの属性を XLSX に保存します。文字列型のコードは先頭のゼロを保持し、数値型は数値セルになります。点データには元の座標系の X、Y を付けます。出典、配布メタデータにある日付、CRS、宣言された文字コードは `Source` シートで確認できます。
+
+```bash
+ibisOffice --export gis-xlsx --gis-where 'N03_007=13101' \
+  --out-file chiyoda.xlsx N03-20260101_13_GML.zip
+```
+
+`--gis-where` は任意の完全一致条件です。対象レイヤーが複数ある場合は `--gis-layer` に ZIP 内の `.shp` または `.geojson` のパスを指定します。
+
+元の座標系の `min-x,min-y,max-x,max-y` を `--gis-bounds` に渡すと、点または地物の外接矩形で絞り込みます。点データを同じ座標系の区域データに照合する場合は、区域 ZIP と集計キーを指定します。
+
+```bash
+ibisOffice --export gis-xlsx --gis-areas N03-20260101_13_GML.zip \
+  --gis-area-key N03_007 --gis-area-where 'N03_007=13101' \
+  --gis-value L01_008 --out-file chiyoda-prices.xlsx L01-26_13_GML.zip
+```
+
+`Summary` には区域キー別の地点数と、`--gis-value` を指定した場合の数値件数・平均を出します。この例の `L01_008` は公示価格（円/㎡）です。複数の区域キーに該当する地点は各区域に含まれます。該当区域のない地点も属性表に残すには `--gis-keep-unmatched` を追加します。
+
+`--export gis-html` を指定すると、同じ範囲や区域条件で地図と属性表を備えた単体 HTML を保存できます。地図上の地物をクリックすると該当行に移動し、表の選択ボタンで地図上の地物を強調表示できます。地図の上限は10,000地物です。
+
+
+国土数値情報の JPGIS XML は、行政区域（N03）、地価公示（L01）、土地利用細分メッシュ（L03-b）の Markdown と SVG に対応します。Shapefile が同梱されている ZIP から GML を検査する場合は、対象の XML を指定します。L03-b の SVG は間引いたプレビューで、Markdown のカテゴリ件数は全セルを集計します。
+
+### GTFS の運行日別時刻表と路線図
+
+`calendar.txt` と `calendar_dates.txt` を使って指定日の便を抽出し、停留所順の時刻表または路線図を保存します。路線、運行日、便、停留所の参照切れは該当ファイルとレコード番号で報告します。24時以降の時刻は運行日の表記で保持します。経路形状を持たない便は、停留所を通過順に結んで表示します。
+
+```bash
+ibisOffice --export gtfs-xlsx --gtfs-date 2026-12-04 --gtfs-route 01 \
+  --out-file timetable.xlsx feed.zip
+ibisOffice --export gtfs-svg --gtfs-date 2026-12-04 --out-file routes.svg feed.zip
+```
+
+### 不動産価格と道路交通量の再取得
+
+取得条件を JSON に保存して `--export mlit-xlsx` に渡します。XLSX の `Source` シートに出典と再実行用の条件を記録します。API から取得済みの JSON を変換するには `--mlit-response response.json` を追加します。
+
+不動産情報ライブラリの XIT001 の例です。API 取得時は申請で発行されたキーを環境変数 `REINFOLIB_API_KEY` に設定します。
+
+```json
+{"provider":"reinfolib","year":2025,"quarter":2,"municipality":"13101","price_class":"01"}
+```
+
+国土交通省交通量 API の5分値の例です。API利用規約を確認のうえ、配信範囲内の観測日時を指定します。範囲は西・南・東・北の順です。期間指定には `end_period` を追加し、最長24時間までを指定できます。
+
+```json
+{"provider":"xroad","period":"202612031155","bounds":[139.15,35.141,139.32,35.56],"road_type":3}
+```
+
+```bash
+ibisOffice --export mlit-xlsx --out-file observations.xlsx query.json
+```
+
+### PLATEAU の地区別ファイルと地物属性
+
+PLATEAU の ZIP を開くか Markdown に出力すると、`udx` 内の CityGML ファイルを一覧できます。目的のメッシュを選び、元の CityGML と属性表を保存します。単体 GML から属性表を作成する場合は `--plateau-member` を省略します。
+
+```bash
+ibisOffice --export md citygml.zip
+ibisOffice --export plateau-gml --plateau-member udx/bldg/533935_bldg_6697_op.gml \
+  --out-file district.gml citygml.zip
+ibisOffice --export plateau-xlsx --out-file buildings.xlsx district.gml
+```
+
+Web の3Dプレビューで建物をクリックすると、元の `gml:id` と取得できた属性を表示します。属性表を1地物に絞るには `--plateau-id` にその ID を指定します。
+
+### 河川観測値と観測所の照合
+
+水文水質データベースなどから入手した観測表と観測所一覧を、ヘッダー付きのCSVとして指定します。両方に `観測所記号`、`観測所コード`、または `station_id` が必要です。観測日時は元の文字列を保ち、水位・雨量・流量は数値にできる値を数値セルにします。欠測の記号と照合できない観測行も確認できます。
+
+```bash
+ibisOffice --export river-xlsx --river-stations stations.csv \
+  --out-file levels.xlsx observations.csv
+```
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。
