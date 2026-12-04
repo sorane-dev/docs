@@ -29,6 +29,7 @@ const SANDBOX: &str = r#"
 (allow file-read-metadata sysctl-read)
 (allow file-read-data (literal (param "INPUT")))
 (allow file-write-data (literal (param "OUTPUT")) (literal (param "DIAGNOSTIC")) (literal "/dev/null"))
+(allow file-read-data file-write* (subpath (param "FONT_CACHE")))
 (allow file-read-data file-map-executable
     (literal "/") (literal "/dev/null")
     (subpath "/System/Library") (subpath "/System/Cryptexes/OS")
@@ -127,6 +128,10 @@ fn run(
 ) -> Result<File, ToolError> {
     let output = tempfile::NamedTempFile::new().map_err(io_error)?;
     let diagnostic = tempfile::NamedTempFile::new().map_err(io_error)?;
+    // Fontconfig may have no usable system cache for fallback fonts. Keep its
+    // writes inside a fresh directory owned by this conversion.
+    let font_cache = tempfile::tempdir().map_err(io_error)?;
+    let font_cache_path = font_cache.path().canonicalize().map_err(io_error)?;
     let input_path = input.path().canonicalize().map_err(io_error)?;
     let output_path = output.path().canonicalize().map_err(io_error)?;
     let diagnostic_path = diagnostic.path().canonicalize().map_err(io_error)?;
@@ -136,6 +141,7 @@ fn run(
         ("INPUT", &input_path),
         ("OUTPUT", &output_path),
         ("DIAGNOSTIC", &diagnostic_path),
+        ("FONT_CACHE", &font_cache_path),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
         parameter.push(path);
@@ -149,6 +155,7 @@ fn run(
         .env_clear()
         .env("LC_ALL", "C")
         .env("HOME", "/nonexistent")
+        .env("XDG_CACHE_HOME", &font_cache_path)
         .stdin(Stdio::from(input.reopen().map_err(io_error)?))
         .stdout(Stdio::from(output.reopen().map_err(io_error)?))
         .stderr(Stdio::from(diagnostic.reopen().map_err(io_error)?));
