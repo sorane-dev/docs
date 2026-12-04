@@ -60,13 +60,59 @@ fn mcp_both_versions_are_answered() {
     let tools = answers[1]["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), answers[3]["result"]["tools"].as_array().unwrap().len(), "the same tools in both versions");
     assert!(tools.iter().any(|t| t["name"] == "docx_replace_text" && t["inputSchema"]["type"] == "object"));
+    assert_eq!(answers[1]["result"], json!({ "tools": tools }));
     assert_eq!(answers[2]["result"]["supportedVersions"], json!(["2026-07-28", "2025-11-25"]));
+    for answer in [&answers[2], &answers[3]] {
+        assert_eq!(answer["result"]["resultType"], "complete");
+        assert_eq!(answer["result"]["cacheScope"], "private");
+        assert_eq!(answer["result"]["ttlMs"], 0);
+    }
     assert_eq!(answers[4]["error"]["code"], -32602, "an unsupported version");
     assert_eq!(answers[5]["result"], json!({}));
     assert_eq!(answers[6]["error"]["code"], -32601);
     // An older version asked at the handshake is answered with the one the server has.
     let answers = talk(empty_service(), &[request(1, "initialize", json!({ "protocolVersion": "2024-11-05" }))]);
     assert_eq!(answers[0]["result"]["protocolVersion"], "2025-11-25");
+}
+
+#[test]
+fn modern_mcp_results_follow_the_requested_version() {
+    let modern = |id, method, mut params: Value| {
+        params["_meta"] = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28" });
+        request(id, method, params)
+    };
+    let answers = talk(empty_service(), &[
+        request(1, "server/discover", json!({})),
+        modern(2, "resources/list", json!({})),
+        modern(3, "resources/read", json!({ "uri": "sorane://harness/overview" })),
+        modern(4, "prompts/list", json!({})),
+        modern(5, "prompts/get", json!({ "name": "japanese-documents" })),
+        modern(6, "tools/call", json!({ "name": "app_list_documents" })),
+        modern(7, "tools/call", json!({ "name": "app_open_document" })),
+        modern(8, "tools/call", json!({ "name": "no_such_tool" })),
+        modern(9, "ping", json!({})),
+        request(10, "tools/list", json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } })),
+    ]);
+    for answer in &answers[..4] {
+        assert_eq!(answer["result"]["resultType"], "complete");
+        assert_eq!(answer["result"]["cacheScope"], "private");
+        assert_eq!(answer["result"]["ttlMs"], 0);
+    }
+    assert!(answers[2]["result"]["contents"].is_array());
+    assert!(answers[4]["result"]["messages"].is_array());
+    for answer in [&answers[4], &answers[5], &answers[6], &answers[8]] {
+        let result = answer["result"].as_object().unwrap();
+        assert_eq!(result["resultType"], "complete");
+        assert!(!result.contains_key("cacheScope"));
+        assert!(!result.contains_key("ttlMs"));
+    }
+    assert_eq!(answers[5]["result"]["isError"], false);
+    assert_eq!(answers[6]["result"]["isError"], true);
+    assert_eq!(answers[7]["error"]["code"], -32602);
+    assert!(answers[7].get("result").is_none());
+    let legacy = answers[9]["result"].as_object().unwrap();
+    assert!(legacy["tools"].is_array());
+    assert_eq!(legacy.len(), 1);
 }
 
 #[test]
