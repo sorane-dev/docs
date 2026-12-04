@@ -22,4 +22,4 @@ jobs:
       - run: python3 scripts/test-wallet-presentation.py
       - run: python3 scripts/test-prefill-preview.py
       - run: cargo test --locked -p ibis-formats --test structured_preview
-      - run: cargo test --locked -p ibis-formats --test xml_references
+      - run: cargo test --locked -p ibis-formats --test xml_references --test xml_discovery

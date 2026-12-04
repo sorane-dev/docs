@@ -237,3 +237,23 @@ target/debug/examples/prefill_preview \
 最初はどの欄にもチェックが入っていません。保存先には未使用の名前を選びます。
 元のブックや転記元、対応表が変わっていた場合は、もう一度プレビューします。
 出力は元のブックと別のファイルで、元のシートに変更を適用しません。
+
+## XML・JSON-LDの参照先を調べる
+
+開発用CLIの `ibis-xml-discovery` は、XBRL、名前空間付きXML、XSD、RDF/XML、
+JSON-LDから定義への参照を辿り、依存文書、宣言、ラベル、取得できなかったURIをJSONで出力します。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- report.xbrl
+cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- reports/report.xbrl --zip report.zip
+cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- report.xbrl \
+  --allow-host disclosure.edinet-fsa.go.jp --allow-host www.xbrl.org --cache .xml-cache
+```
+
+参照先は、同じフォルダー内のファイル、ZIPとそのXMLカタログ、ローカルキャッシュ、
+明示した発行元の順で解決します。ZIPの `META-INF/catalog.xml` は自動で探します。
+複数の候補がある場合は `--catalog` でZIP内のファイル名を指定します。
+再実行時に `--cache` のみを指定すると、公開サイトに通信せず取得済みの版を読み直せます。
+
+SKOSの語彙間対応とDCATの配布先は一覧に残り、依存文書の取得時には辿りません。
+現在の出力は宣言と参照の調査用です。XSDの完全な妥当性検証や財務諸表の再構成は別処理になります。

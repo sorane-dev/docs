@@ -38,6 +38,7 @@ hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "
 laz = { version = "0.14.0", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
 exr = { version = "1.74", default-features = false }
 ag-psd = "0.3.0"
