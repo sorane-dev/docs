@@ -428,14 +428,15 @@ export function createLiveDocumentController({
   };
 }
 
+let closeLivePanel;
+
 export function openGeminiLiveModal({
   getOpenedFile,
   readFileText,
   saveFileText,
   onHydrate,
 }) {
-  const existing = document.getElementById('sorane-gemini-live-panel');
-  if (existing) existing.remove();
+  closeLivePanel?.();
 
   // Floating bottom-right panel so the user can watch the editor update live while talking.
   const panel = document.createElement('div');
@@ -548,6 +549,7 @@ export function openGeminiLiveModal({
     logBox.scrollTop = logBox.scrollHeight;
   };
 
+  let session = 0;
   let ws = null;
   let audioCtx = null;
   let micStream = null;
@@ -615,6 +617,7 @@ export function openGeminiLiveModal({
   };
 
   const cleanup = () => {
+    session++;
     clearPlaybackQueue();
     muted = false;
     muteBtn.textContent = 'ミュート';
@@ -647,10 +650,13 @@ export function openGeminiLiveModal({
     statusLine.textContent = '状態: 切断済み';
   };
 
-  closeBtn.onclick = () => {
+  const close = () => {
     cleanup();
     panel.remove();
+    if (closeLivePanel === close) closeLivePanel = undefined;
   };
+  closeLivePanel = close;
+  closeBtn.onclick = close;
   muteBtn.onclick = () => {
     muted = !muted;
     muteBtn.textContent = muted ? 'ミュート解除' : 'ミュート';
@@ -673,26 +679,36 @@ export function openGeminiLiveModal({
 
   connectBtn.onclick = async () => {
     cleanup();
+    const currentSession = session;
+    const isCurrent = () => session === currentSession;
     connectBtn.disabled = true;
     statusLine.textContent = '状態: マイクと WebSocket を初期化中…';
 
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AudioCtx();
-      await audioCtx.resume();
-      nextPlayTime = audioCtx.currentTime;
+      const context = new AudioCtx();
+      audioCtx = context;
+      await context.resume();
+      if (!isCurrent()) return;
+      nextPlayTime = context.currentTime;
 
-      micStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
         },
       });
+      if (!isCurrent()) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      micStream = stream;
       const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${wsProto}//${location.host}/api/google/gemini/live`);
 
       ws.onopen = () => {
+        if (!isCurrent()) return;
         statusLine.textContent = '状態: Live API セッション初期化中…';
         ws.send(JSON.stringify(buildLiveSetupMessage({ model: modelInput.value.trim() || DEFAULT_GEMINI_LIVE_MODEL })));
       };
@@ -704,7 +720,7 @@ export function openGeminiLiveModal({
         } else if (event.data instanceof Blob) {
           rawText = await event.data.text();
         }
-        if (!rawText) return;
+        if (!isCurrent() || !rawText) return;
         let msg;
         try {
           msg = JSON.parse(rawText);
@@ -721,7 +737,8 @@ export function openGeminiLiveModal({
           appendLog('system', 'Live API に接続しました。マイクで話しかけられます。');
 
           const initialCtx = await docController.readInitialContext().catch(() => null);
-          if (initialCtx && ws && ws.readyState === WebSocket.OPEN) {
+          if (!isCurrent()) return;
+          if (initialCtx && ws.readyState === WebSocket.OPEN) {
             const ctxSummary = [
               `現在開いている文書: ${initialCtx.name} (${initialCtx.source}, ${initialCtx.length}文字)`,
               initialCtx.truncated ? '以下は冒頭4000文字のプレビューです:' : '現在の内容:',
@@ -736,7 +753,7 @@ export function openGeminiLiveModal({
           micSource = audioCtx.createMediaStreamSource(micStream);
           micProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
           micProcessor.onaudioprocess = (audioEvent) => {
-            if (!ws || ws.readyState !== WebSocket.OPEN || muted) return;
+            if (!isCurrent() || ws.readyState !== WebSocket.OPEN || muted) return;
             const input = audioEvent.inputBuffer.getChannelData(0);
             let sumSq = 0;
             for (let i = 0; i < input.length; i += 4) sumSq += input[i] * input[i];
@@ -775,6 +792,7 @@ export function openGeminiLiveModal({
           for (const call of calls) {
             appendLog('tool', `🔧 ツール実行: ${call.name}`);
             const result = await docController.executeToolCall(call);
+            if (!isCurrent()) return;
             if (result.error) {
               appendLog('tool', `✗ エラー: ${result.message || result.error}`);
             }
@@ -791,14 +809,17 @@ export function openGeminiLiveModal({
       };
 
       ws.onerror = () => {
+        if (!isCurrent()) return;
         appendLog('system', 'WebSocket エラーが発生しました。');
       };
 
       ws.onclose = (ev) => {
+        if (!isCurrent()) return;
         appendLog('system', `接続終了 (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''})`);
         cleanup();
       };
     } catch (err) {
+      if (!isCurrent()) return;
       appendLog('system', `開始失敗: ${err instanceof Error ? err.message : String(err)}`);
       cleanup();
     }

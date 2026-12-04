@@ -760,6 +760,52 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
   assert.equal(seenBody.contents[1].parts[0].functionCall.name, 'list_vault_and_samples');
   assert.equal(seenBody.contents[2].role, 'user');
   assert.equal(seenBody.contents[2].parts[0].functionResponse.name, 'list_vault_and_samples');
+
+  const parts = [
+    { text: '確認中', thought: true, thoughtSignature: 'thinking-signature' },
+    { functionCall: { id: 'gemini-open-id', name: 'open_document', args: { path: '/samples/mynumber-law-2023-comparison.jtd' } }, thoughtSignature: 'call-signature' },
+    { functionCall: { id: 'gemini-list-id', name: 'list_vault_and_samples', args: {} } },
+  ];
+  const exchange = (messages, fetchImpl) => dispatchGoogleVault(
+    new Request('https://docs.sorane.dev/api/google/gemini/stream', {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ messages }),
+    }),
+    env,
+    { fetchImpl },
+  );
+  const prompt = { role: 'user', content: '一太郎のサンプルを見たい' };
+  const first = await exchange([prompt], async (url) => {
+    assert.match(url, /gemini-3\.5-flash-lite:streamGenerateContent/);
+    return new Response(parts.map((part) =>
+      `data: ${JSON.stringify({ candidates: [{ content: { parts: [part] } }] })}\n\n`
+    ).join(''));
+  });
+  const deltas = (await first.text()).split('\n')
+    .filter((line) => line.startsWith('data: {'))
+    .map((line) => JSON.parse(line.slice(6)).choices[0].delta);
+  assert.ok(deltas.every((delta) => delta.content === undefined));
+  const calls = deltas.flatMap((delta) => delta.tool_calls ?? []);
+  assert.equal(calls.length, 2);
+  const results = ['{"error":"document_not_found"}', '{"samples":[]}'];
+  const next = await exchange([
+    prompt,
+    { role: 'assistant', tool_calls: calls, gemini_parts: deltas.flatMap((delta) => delta.gemini_parts) },
+    ...calls.map(({ id }, i) => ({ role: 'tool', tool_call_id: id, content: results[i] })),
+  ], async (_url, init) => {
+    const { contents } = JSON.parse(init.body);
+    assert.deepEqual(contents[1], { role: 'model', parts });
+    assert.deepEqual(contents[2], {
+      role: 'user',
+      parts: parts.slice(1).map(({ functionCall }, i) => ({
+        functionResponse: { name: functionCall.name, id: functionCall.id, response: JSON.parse(results[i]) },
+      })),
+    });
+    return new Response('data: {"candidates":[{"content":{"parts":[{"text":"結果を確認しました"}]}}]}\n\n');
+  });
+  assert.equal(next.status, 200);
+  assert.match(await next.text(), /"content":"結果を確認しました"/);
 });
 
 function createMockWebSocketPair() {

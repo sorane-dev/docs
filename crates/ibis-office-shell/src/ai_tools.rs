@@ -1122,7 +1122,7 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "open_document",
-                description: "Open a document from the user's Vault, a built-in sample (e.g. /samples/mynumber-law-2023-comparison.jtd or help/samples/mynumber-act-ch1.lawtext), or a built-in help guide (help/...) directly in soraneDocs.",
+                description: "Open a document listed in the sample catalog or Vault. Use url for a Web sample and path for built-in samples, help guides, or local files.",
                 parameters: json!({
                     "type": "object",
                     "properties": {

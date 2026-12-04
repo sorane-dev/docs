@@ -9,12 +9,23 @@ publish.workspace = true
 [dependencies]
 miniz_oxide = "0.8"
 roxmltree = "0.21"
-sha2 = "0.10"
+sha2 = { version = "0.10", features = ["oid"] }
+cms = { version = "0.2.3", features = ["std"] }
+der = { version = "0.7", features = ["derive"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.13.1", default-features = false, features = ["ecdsa"] }
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
 hayro-interpret = { version = "0.7", features = ["embed-fonts", "embed-cmaps"], optional = true }
 kurbo = { version = "0.13", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# RSA's dependency graph includes getrandom even for verification-only builds.
+getrandom = { version = "0.2", features = ["js"] }
 
 [features]
 default = []

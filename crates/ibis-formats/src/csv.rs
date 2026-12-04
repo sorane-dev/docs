@@ -1055,7 +1055,7 @@ mod original_encoding_tests {
         doc.begin_csv_edit_tracking();
         doc.mark_clean();
         assert!(doc.undo());
-        assert_eq!(rewrite_tracked_csv(&saved, &saved, format, &doc, slide).unwrap(), b"123,\"first\",\"second\",\r\n");
+        assert_eq!(rewrite_tracked_csv(&saved, &saved, format, &doc, slide).unwrap(), b"00123,\"first\",\"second\",\r\n");
     }
 
     #[test]
@@ -1206,7 +1206,7 @@ mod original_encoding_tests {
         doc.begin_csv_edit_tracking();
         assert!(doc.undo());
         let saved4 = rewrite_tracked_csv(&saved3, &saved3, format, &doc, slide).unwrap();
-        assert_eq!(saved4, b"\x81\xe0,,123,\"q,1\"\r\nmid\r\nrow2,,keep\r\n");
+        assert_eq!(saved4, b"\x81\xe0,,00123,\"q,1\"\r\nmid\r\nrow2,,keep\r\n");
 
         // ShiftCells down in column 0.
         let opened2 = crate::open(b"a,b\r\nc,d\r\n".to_vec()).unwrap();

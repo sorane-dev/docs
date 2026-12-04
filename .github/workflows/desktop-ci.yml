@@ -113,6 +113,12 @@ jobs:
         env:
           SORANE_UPDATER_PROCESS_TEST: "1"
         run: cargo test --locked -p ibis-office-updater
+      - name: Test PDF viewing copies with the macOS renderer
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          brew install poppler
+          cargo test --locked -p ibis-doc-service --lib tools_sanitization_view
+          cargo test --locked -p ibis-doc-service --lib tools_sanitization_view -- --ignored
       - name: Test Office 2007 encryption
         run: cargo test --locked -p ibis-ooxml --test standard_encryption
       - name: Verify bounded SQLite workbook Save As

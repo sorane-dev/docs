@@ -134,7 +134,7 @@ def add_payload(appdir, components, edges, namespace):
 def add_crypto(platform, components, edges):
     # Capabilities reviewed in source for the selected build.
     # Required direct dependencies detect manifest changes that need review.
-    def record(package, required, source, usage, assets):
+    def record(package, required, source, usage, assets, *, oids=None):
         consumers = [ref for ref, component in components.items() if component["name"] == package]
         if not consumers:
             return
@@ -148,12 +148,14 @@ def add_crypto(platform, components, edges):
             raise ValueError(f"missing crypto evidence source: {source}")
         for name, properties in assets.items():
             ref = f"ibisoffice:crypto:algorithm:{name}"
+            crypto_properties = {"assetType": "algorithm", "algorithmProperties": properties}
+            if oids and name in oids:
+                crypto_properties["oid"] = oids[name]
             asset = components.setdefault(ref, {
                 "type": "cryptographic-asset", "bom-ref": ref, "name": name,
-                "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": properties},
-                "properties": [],
+                "cryptoProperties": crypto_properties, "properties": [],
             })
-            if asset["cryptoProperties"]["algorithmProperties"] != properties:
+            if asset["cryptoProperties"] != crypto_properties:
                 raise ValueError(f"conflicting algorithm properties for {name}")
             asset["properties"].extend([
                 {"name": "ibisOffice:evidence:source", "value": source},
@@ -179,6 +181,17 @@ def add_crypto(platform, components, edges):
                **{name: {"primitive": "hash", "cryptoFunctions": ["digest"]}
                   for name in ("MD5", "SHA-256", "SHA-384", "SHA-512")},
            })
+    record("ibis-pdf", ("cms", "der", "rsa", "p256", "p384", "ml-dsa", "sha2", "x509-cert"),
+           "crates/ibis-pdf/src/signature_cms.rs", "PDF detached CMS signature verification", {
+               **{f"RSA-PKCS1-v1_5-{digest}": {"primitive": "signature", "cryptoFunctions": ["verify"]}
+                  for digest in ("SHA-256", "SHA-384", "SHA-512")},
+               **{f"ECDSA-P-{bits}-SHA-{bits}": {
+                   "primitive": "signature", "curve": f"P-{bits}", "cryptoFunctions": ["verify"],
+               } for bits in (256, 384)},
+               "ML-DSA-87": {
+                   "primitive": "signature", "parameterSetIdentifier": "87", "cryptoFunctions": ["verify"],
+               },
+           }, oids={"ML-DSA-87": "2.16.840.1.101.3.4.3.19"})
     record("ibis-ooxml", ("rsa", "sha1", "sha2", "p256", "p384", "x509-cert"),
            "crates/ibis-ooxml/src/signatures.rs", "OOXML XMLDSig SignedInfo signature value verification",
            {
@@ -286,7 +299,7 @@ def main():
     sbom = inventory(args.platform, args.image, components, edges, scope, app_ref)
     add_crypto(args.platform, components, edges)
     cbom = inventory(args.platform, args.image, components, edges, scope +
-                     " Reviewed OOXML/PDF encryption, OOXML/OFD signatures, and desktop updater crypto when present"
+                     " Reviewed OOXML/PDF encryption, OOXML/PDF/OFD signatures, and desktop updater crypto when present"
                      " in the Cargo graph. Updater evidence describes source capabilities, not release activation.", app_ref)
     args.output.mkdir(parents=True, exist_ok=True)
     build = describe(PLATFORMS[args.platform][0])

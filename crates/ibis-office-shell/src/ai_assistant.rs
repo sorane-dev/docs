@@ -33,6 +33,7 @@ use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_command::SheetCommand;
 use ibis_doc_model::text::{TextBody, TextStyle};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 use crate::with_format;
 
@@ -157,6 +158,7 @@ pub struct ChatAttachment {
 pub struct UiMessage {
     pub kind: UiMessageKind,
     pub text: String,
+    copy_result: Option<bool>,
     pub attachments: Vec<ChatAttachment>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     folder_references: Vec<crate::folder_context::FolderReference>,
@@ -171,6 +173,7 @@ impl UiMessage {
         Self {
             kind,
             text: text.into(),
+            copy_result: None,
             attachments: Vec::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             folder_references: Vec::new(),
@@ -1164,6 +1167,76 @@ impl SlideEditor {
         out
     }
 
+    fn ai_message_copy_button(
+        message: &UiMessage, index: usize, cx: &Context<Self>,
+    ) -> Option<Button> {
+        if message.text.trim().is_empty() {
+            return None;
+        }
+        let label = match message.copy_result {
+            Some(true) => "コピーしました",
+            Some(false) => "コピーできませんでした・再試行",
+            None => "コピー",
+        };
+        Some(Button::new(("ai-message-copy", index))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .on_click(cx.listener(move |editor, _, _, cx| editor.copy_ai_message(index, cx))))
+    }
+
+    fn copy_ai_message(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(message) = self.ai_assistant.as_mut().and_then(|panel| panel.messages.get_mut(index)) else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
+            message.copy_result = Some(true);
+            cx.notify();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let text = message.text.clone();
+            let write = crate::web::copy_text(&text);
+            cx.spawn(async move |editor, cx| {
+                let copied = write.await;
+                let _ = editor.update(cx, |editor, cx| {
+                    if let Some(message) = editor.ai_assistant.as_mut().and_then(|panel| panel.messages.get_mut(index))
+                        && message.text == text
+                    {
+                        message.copy_result = Some(copied);
+                        cx.notify();
+                    }
+                });
+            }).detach();
+        }
+    }
+
+    fn assistant_gallery_samples() -> Vec<sorane_github::assistant_harness::SampleCatalogEntry> {
+        use sorane_github::assistant_harness as harness;
+        let openable_here = cfg!(target_family = "wasm");
+        let mut samples = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(config) = crate::start_view::start_view_config() {
+            for item in config.items {
+                if item.url.starts_with("/samples/") && seen.insert(item.url.clone()) {
+                    samples.push(harness::SampleCatalogEntry {
+                        title: item.title,
+                        name: item.name,
+                        subtitle: item.subtitle,
+                        badge: item.badge.unwrap_or_default(),
+                        location: item.url,
+                        openable_here,
+                    });
+                }
+            }
+        }
+        samples.extend(harness::web_gallery_sample_entries(openable_here)
+            .into_iter().filter(|sample| seen.insert(sample.location.clone())));
+        samples
+    }
+
     fn build_assistant_harness_context(
         &self,
         surface: sorane_github::assistant_harness::SurfaceKind,
@@ -1173,30 +1246,8 @@ impl SlideEditor {
     ) -> sorane_github::assistant_harness::HarnessContext {
         use sorane_github::assistant_harness as harness;
         let locale = Self::current_help_locale();
-        let mut samples = Vec::new();
-        let mut seen_locations = std::collections::BTreeSet::new();
-
-        if let Some(cfg) = crate::start_view::start_view_config() {
-            for item in cfg.items {
-                if item.url.starts_with("/samples/") && seen_locations.insert(item.url.clone()) {
-                    samples.push(harness::SampleCatalogEntry {
-                        title: item.title,
-                        name: item.name,
-                        subtitle: item.subtitle,
-                        badge: item.badge.unwrap_or_default(),
-                        location: item.url,
-                        openable_here: cfg!(target_family = "wasm"),
-                    });
-                }
-            }
-        }
-        if samples.is_empty() {
-            for entry in harness::web_gallery_sample_entries(cfg!(target_family = "wasm")) {
-                if seen_locations.insert(entry.location.clone()) {
-                    samples.push(entry);
-                }
-            }
-        }
+        let mut samples = Self::assistant_gallery_samples();
+        let mut seen_locations: BTreeSet<_> = samples.iter().map(|sample| sample.location.clone()).collect();
         for entry in harness::builtin_help_sample_entries(locale) {
             if seen_locations.insert(entry.location.clone()) {
                 samples.push(entry);
@@ -1735,24 +1786,31 @@ impl SlideEditor {
             "list_vault_and_samples" => {
                 let locale = Self::current_help_locale();
                 let mut vault_files = Vec::new();
+                let gallery = Self::assistant_gallery_samples();
                 let mut samples = Vec::new();
-                let mut seen_sample_keys = std::collections::BTreeSet::new();
+                let mut seen_sample_keys = BTreeSet::new();
                 if let Some(cfg) = crate::start_view::start_view_config() {
-                    for item in cfg.items {
-                        let entry = json!({
+                    vault_files.extend(cfg.items.into_iter().filter(|item| !item.url.starts_with("/samples/")).map(|item| {
+                        json!({
                             "title": item.title,
                             "name": item.name,
                             "subtitle": item.subtitle,
                             "url": item.url,
                             "badge": item.badge,
-                        });
-                        if item.url.starts_with("/samples/") {
-                            seen_sample_keys.insert(item.url.clone());
-                            samples.push(entry);
-                        } else {
-                            vault_files.push(entry);
-                        }
-                    }
+                        })
+                    }));
+                }
+                #[cfg(target_family = "wasm")]
+                for entry in gallery {
+                    seen_sample_keys.insert(entry.location.clone());
+                    samples.push(json!({
+                        "title": entry.title,
+                        "name": entry.name,
+                        "subtitle": entry.subtitle,
+                        "url": entry.location,
+                        "badge": entry.badge,
+                        "openable_here": true,
+                    }));
                 }
                 for builtin in sorane_github::assistant_harness::builtin_help_sample_entries(locale) {
                     if seen_sample_keys.insert(builtin.location.clone()) {
@@ -1773,8 +1831,7 @@ impl SlideEditor {
                     }
                 }
                 #[cfg(not(target_family = "wasm"))]
-                let web_gallery: Vec<_> = sorane_github::assistant_harness::web_gallery_sample_entries(false)
-                    .into_iter()
+                let web_gallery: Vec<_> = gallery.into_iter()
                     .filter(|entry| !seen_sample_keys.contains(&entry.location))
                     .map(|entry| {
                         json!({
@@ -1844,9 +1901,11 @@ impl SlideEditor {
                 let requested = parsed
                     .path
                     .as_deref()
-                    .or(parsed.name.as_deref())
-                    .unwrap_or("")
-                    .trim();
+                    .into_iter()
+                    .chain(parsed.name.as_deref())
+                    .map(str::trim)
+                    .find(|value| !value.is_empty())
+                    .unwrap_or("");
                 if !requested.is_empty() {
                     let normalized_help = sorane_github::assistant_harness::normalize_help_path(requested);
                     if sorane_github::help_file(locale, &normalized_help).is_some() {
@@ -1875,16 +1934,27 @@ impl SlideEditor {
                 }
                 #[cfg(target_family = "wasm")]
                 {
-                    if let Some(url) = parsed.url.as_deref().filter(|u| u.starts_with('/') && !u.starts_with("//")) {
-                        let fallback = parsed.name.clone().unwrap_or_else(|| "document".to_string());
-                        let url_owned = url.to_string();
-                        let name_owned = fallback.clone();
+                    let gallery = Self::assistant_gallery_samples();
+                    let url = parsed.url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+                    let sample = sorane_github::assistant_harness::find_web_gallery_sample(
+                        &gallery, url.unwrap_or(requested),
+                    );
+                    let target = sample.map(|sample| (sample.location.clone(), sample.name.clone()))
+                        .or_else(|| {
+                            let url = url.filter(|url| url.starts_with('/') && !url.starts_with("//"))?;
+                            let name = parsed.name.clone()
+                                .unwrap_or_else(|| url.rsplit('/').next().unwrap_or(url).to_string());
+                            Some((url.to_string(), name))
+                        });
+                    if let Some((url, name)) = target {
+                        let result = json!({ "opened": true, "url": url, "name": name }).to_string();
+                        let label = format!("✓ open_document ({name})");
                         cx.defer(move |cx| {
                             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                                editor.open_web_url(url_owned, name_owned, window, cx);
+                                editor.open_web_url(url, name, window, cx);
                             });
                         });
-                        return (json!({ "opened": true, "url": url, "name": fallback }).to_string(), format!("✓ open_document ({fallback})"));
+                        return (result, label);
                     }
                     let needle = requested.to_lowercase();
                     if !needle.is_empty()
@@ -1919,7 +1989,11 @@ impl SlideEditor {
                             );
                         }
                     }
-                    (json!({ "error": "document_not_found" }).to_string(), "✗ open_document (見つかりません)".to_string())
+                    let target = parsed.url.as_deref().filter(|url| !url.trim().is_empty()).unwrap_or(requested);
+                    (
+                        json!({ "error": "document_not_found", "requested": target, "retry_with": "list_vault_and_samples" }).to_string(),
+                        format!("✗ open_document (見つかりません: {target})"),
+                    )
                 }
                 #[cfg(not(target_family = "wasm"))]
                 {
@@ -2863,11 +2937,7 @@ impl SlideEditor {
                 panel.android_live_voice.status = "音声セッションに接続中…".into();
                 panel.android_live_voice.undo_stack.clear();
             } else {
-                panel.messages.push(UiMessage {
-                    kind: UiMessageKind::Error,
-                    text: "音声セッションを開始できませんでした。".into(),
-                    attachments: Vec::new(),
-                });
+                panel.messages.push(UiMessage::new(UiMessageKind::Error, "音声セッションを開始できませんでした。"));
             }
         }
         cx.notify();
@@ -3003,11 +3073,7 @@ impl SlideEditor {
                             panel.android_live_voice.active = false;
                             panel.android_live_voice.connected = false;
                             panel.android_live_voice.status = String::new();
-                            panel.messages.push(UiMessage {
-                                kind: UiMessageKind::Error,
-                                text: err.to_string(),
-                                attachments: Vec::new(),
-                            });
+                            panel.messages.push(UiMessage::new(UiMessageKind::Error, err.to_string()));
                             changed = true;
                         }
                     }
@@ -3047,22 +3113,14 @@ impl SlideEditor {
                     && !text.trim().is_empty()
                     && let Some(panel) = self.ai_assistant.as_mut()
                 {
-                    panel.messages.push(UiMessage {
-                        kind: UiMessageKind::User,
-                        text: format!("🎤 {text}"),
-                        attachments: Vec::new(),
-                    });
+                    panel.messages.push(UiMessage::new(UiMessageKind::User, format!("🎤 {text}")));
                     changed = true;
                 }
                 if let Some(text) = sc.pointer("/outputTranscription/text").and_then(|v| v.as_str())
                     && !text.trim().is_empty()
                     && let Some(panel) = self.ai_assistant.as_mut()
                 {
-                    panel.messages.push(UiMessage {
-                        kind: UiMessageKind::Assistant,
-                        text: format!("🔊 {text}"),
-                        attachments: Vec::new(),
-                    });
+                    panel.messages.push(UiMessage::new(UiMessageKind::Assistant, format!("🔊 {text}")));
                     changed = true;
                 }
             }
@@ -3073,11 +3131,7 @@ impl SlideEditor {
                     let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let args = call.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
                     if let Some(panel) = self.ai_assistant.as_mut() {
-                        panel.messages.push(UiMessage {
-                            kind: UiMessageKind::Tool,
-                            text: format!("🔧 {name}"),
-                            attachments: Vec::new(),
-                        });
+                        panel.messages.push(UiMessage::new(UiMessageKind::Tool, format!("🔧 {name}")));
                         changed = true;
                     }
                     let result = self.execute_android_live_tool(name, &args, cx);
@@ -5258,14 +5312,14 @@ impl SlideEditor {
                                 Some(reason) => reason == "stop",
                                 None => out.received_done,
                             };
+                            if !rewrite_selection && out.tool_calls.is_empty() {
+                                panel.history.push(out.assistant_message());
+                            }
                             let text = if empty {
                                 "応答に文章がありませんでした。".to_string()
                             } else {
                                 out.content
                             };
-                            if !rewrite_selection {
-                                panel.history.push(ChatMessage::assistant(Some(text.clone()), Vec::new()));
-                            }
                             let mut message = UiMessage::new(UiMessageKind::Assistant, text);
                             message.replacement = replacement.filter(|target| {
                                 complete && !empty && !message.text.trim().is_empty() && target.before != message.text
@@ -8124,8 +8178,6 @@ impl SlideEditor {
                 ),
                 UiMessageKind::Error => (cx.theme().danger.opacity(0.15), cx.theme().danger),
             };
-            let copy_text = msg.text.clone();
-            let show_copy = matches!(msg.kind, UiMessageKind::Error | UiMessageKind::Assistant);
             #[cfg(target_family = "wasm")]
             let replacement_ui = msg.replacement.as_ref().map(|target| {
                 if msg.preview_replacement {
@@ -8181,27 +8233,8 @@ impl SlideEditor {
                     .children(replacement_ui)
                     .children(attachment_links)
                     .children(folder_links)
-                    .when(show_copy, |box_el| {
-                        box_el.child(
-                            h_flex()
-                                .w_full()
-                                .justify_end()
-                                .gap_1()
-                                .when(show_copy, |row| {
-                                    row.child(
-                                        Button::new(("ai-assistant-copy", idx))
-                                            .ghost()
-                                            .xsmall()
-                                            .label("コピー")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    copy_text.clone(),
-                                                ));
-                                            })),
-                                    )
-                                }),
-                        )
-                    }),
+                    .children(Self::ai_message_copy_button(msg, idx, cx)
+                        .map(|button| h_flex().justify_end().child(button))),
             );
         }
         if !streaming_text.is_empty() {
@@ -8800,7 +8833,9 @@ impl SlideEditor {
                 .when(!msg.attachments.is_empty(), |col| {
                     col.child(h_flex().flex_wrap().gap_1().children(attachment_links))
                 })
-                .children(folder_links);
+                .children(folder_links)
+                .children(Self::ai_message_copy_button(msg, idx, cx)
+                    .map(|button| h_flex().justify_end().child(button)));
 
             msg_list = msg_list.child(
                 h_flex()

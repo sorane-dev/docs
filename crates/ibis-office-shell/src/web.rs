@@ -620,8 +620,10 @@ extern "C" {
 }
 
 /// Copies `text` to the clipboard; `false` when the browser refused (the caller tells the user: an unhandled rejection would only reach the console).
-pub(crate) async fn copy_text(text: &str) -> bool {
-    wasm_bindgen_futures::JsFuture::from(copy_text_js(text)).await.ok().and_then(|v| v.as_bool()).unwrap_or(false)
+pub(crate) fn copy_text(text: &str) -> impl std::future::Future<Output = bool> + use<> {
+    // Start the clipboard write while the browser is still handling the click.
+    let write = wasm_bindgen_futures::JsFuture::from(copy_text_js(text));
+    async move { write.await.ok().and_then(|value| value.as_bool()).unwrap_or(false) }
 }
 
 /// The `?new=` query of a new tab for `kind`.
