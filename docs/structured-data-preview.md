@@ -293,3 +293,9 @@ MCPでは `app_export_office_file` の出力先に新しいXLSXを指定でき�
 ```sh
 cargo run --locked -p ibis-formats --bin ibis-edinet-report -- 開示.zip 出力.xlsx タクソノミー.zip
 ```
+
+
+単体のXBRLインスタンスも、概要の「表」から `Facts`、`Contexts`、`Units` を
+含むXLSXへ保存できます。`ibisOffice --export xlsx --out-dir 出力先 開示.xbrl`
+とMCPの `app_export_office_file` も同じ変換を使います。概要の件数制限は
+プレビューに表示され、表への数値ファクトの取り込みには適用されません。

@@ -49,10 +49,7 @@ pub fn open_workbook_with_taxonomy(
     let mut taxonomy = taxonomy.map(taxonomy::Labels::new).transpose()?;
     let mut declared = BTreeSet::new();
     let mut total_bytes = 0usize;
-    let mut index = Vec::new();
-    let mut facts = Vec::new();
-    let mut contexts = Vec::new();
-    let mut units = Vec::new();
+    let mut report = ReportRows::default();
     for listed in public_instances(root) {
         let filename = attr(listed, "preferredFilename");
         if filename.len() <= 5
@@ -76,21 +73,52 @@ pub fn open_workbook_with_taxonomy(
                 &mut total_bytes,
                 taxonomy.as_mut(),
             )?;
-            index.push(row([filename, attr(listed, "id"), &parsed.schema_refs]));
-            facts.extend(parsed.facts);
-            contexts.extend(parsed.contexts);
-            units.extend(parsed.units);
-            check_rows(&facts, &contexts, &units)?;
+            report
+                .index
+                .push(row([filename, attr(listed, "id"), &parsed.schema_refs]));
+            report.facts.extend(parsed.facts);
+            report.contexts.extend(parsed.contexts);
+            report.units.extend(parsed.units);
+            check_rows(&report.facts, &report.contexts, &report.units)?;
             continue;
         };
         budget(&mut total_bytes, entry.size)?;
         let bytes = read_entry(&archive, entry, MAX_INSTANCE_BYTES)?;
-        let document = parse(&bytes)?;
+        report.add_instance(filename, attr(listed, "id"), &bytes, taxonomy.as_mut())?;
+    }
+    report.open("EDINET").map(Some)
+}
+
+/// Open a standalone XBRL instance using the same tables as disclosure ZIPs.
+pub(super) fn open_instance_workbook(filename: &str, data: &[u8]) -> Result<Opened, Error> {
+    let mut report = ReportRows::default();
+    if data.len() > MAX_INSTANCE_BYTES {
+        return Err(Error::new("XBRL instance exceeds the import size limit"));
+    }
+    report.add_instance(filename, "", data, None)?;
+    report.open("XBRL")
+}
+
+#[derive(Default)]
+struct ReportRows {
+    index: Rows,
+    facts: Rows,
+    contexts: Rows,
+    units: Rows,
+}
+
+impl ReportRows {
+    fn add_instance(
+        &mut self,
+        filename: &str,
+        manifest_id: &str,
+        bytes: &[u8],
+        mut taxonomy: Option<&mut taxonomy::Labels>,
+    ) -> Result<(), Error> {
+        let document = parse(bytes)?;
         let root = document.root_element();
         if !root.has_tag_name((INSTANCE_NS, "xbrl")) {
-            return Err(Error::new(format!(
-                "Invalid EDINET XBRL instance: {filename}"
-            )));
+            return Err(Error::new(format!("Invalid XBRL instance: {filename}")));
         }
         let schema_refs = root
             .children()
@@ -98,12 +126,12 @@ pub fn open_workbook_with_taxonomy(
             .filter_map(|node| node.attribute((XLINK_NS, "href")))
             .collect::<Vec<_>>()
             .join("\n");
-        index.push(row([filename, attr(listed, "id"), &schema_refs]));
+        self.index.push(row([filename, manifest_id, &schema_refs]));
         for node in root.children().filter(Node::is_element) {
             if node.has_tag_name((INSTANCE_NS, "context")) {
-                contexts.push(context_row(filename, node));
+                self.contexts.push(context_row(filename, node));
             } else if node.has_tag_name((INSTANCE_NS, "unit")) {
-                units.push(unit_row(filename, node));
+                self.units.push(unit_row(filename, node));
             } else if let Some(context) = node.attribute("contextRef") {
                 let tag = node.tag_name();
                 let namespace = tag.namespace().unwrap_or_default();
@@ -112,11 +140,14 @@ pub fn open_workbook_with_taxonomy(
                     None => "",
                 };
                 let value = if node.children().any(|child| child.is_element()) {
-                    xml_source(node)
+                    xml_source(node).to_owned()
                 } else {
-                    node.text().unwrap_or_default()
+                    node.children()
+                        .filter(Node::is_text)
+                        .filter_map(|part| part.text())
+                        .collect::<String>()
                 };
-                facts.push(row([
+                self.facts.push(row([
                     filename,
                     namespace,
                     tag.name(),
@@ -126,63 +157,74 @@ pub fn open_workbook_with_taxonomy(
                     attr(node, "decimals"),
                     attr(node, "precision"),
                     node.attribute((XSI_NS, "nil")).unwrap_or_default(),
-                    value,
+                    &value,
                     "XBRL",
                     filename,
                 ]));
             }
-            check_rows(&facts, &contexts, &units)?;
+            check_rows(&self.facts, &self.contexts, &self.units)?;
         }
+        Ok(())
     }
-    if facts.is_empty() {
-        return Err(Error::new("No EDINET PublicDoc facts were found"));
+
+    fn open(self, format: &'static str) -> Result<Opened, Error> {
+        let Self {
+            index,
+            facts,
+            contexts,
+            units,
+        } = self;
+        if facts.is_empty() {
+            return Err(Error::new("No XBRL facts were found"));
+        }
+        crate::structured_preview::preview_to_workbook(&Preview {
+            format,
+            fields: Vec::new(),
+            credential: None,
+            summary: PreviewSummary::default(),
+            blocks: vec![
+                table(
+                    format,
+                    ["Instance", "Manifest ID", "Schema reference"],
+                    index,
+                ),
+                table(
+                    "Facts",
+                    [
+                        "Instance",
+                        "Namespace",
+                        "Concept",
+                        "Japanese label",
+                        "Context",
+                        "Unit",
+                        "Decimals",
+                        "Precision",
+                        "Nil",
+                        "Value",
+                        "Representation",
+                        "Source",
+                    ],
+                    facts,
+                ),
+                table(
+                    "Contexts",
+                    [
+                        "Instance",
+                        "Context",
+                        "Entity",
+                        "Start",
+                        "End",
+                        "Instant",
+                        "Dimensions",
+                    ],
+                    contexts,
+                ),
+                table("Units", ["Instance", "Unit", "Measures"], units),
+            ],
+        })
+        .map_err(Error::new)?
+        .ok_or_else(|| Error::new("Cannot open XBRL workbook"))
     }
-    crate::structured_preview::preview_to_workbook(&Preview {
-        format: "EDINET",
-        fields: Vec::new(),
-        credential: None,
-        summary: PreviewSummary::default(),
-        blocks: vec![
-            table(
-                "EDINET",
-                ["Instance", "Manifest ID", "Schema reference"],
-                index,
-            ),
-            table(
-                "Facts",
-                [
-                    "Instance",
-                    "Namespace",
-                    "Concept",
-                    "Japanese label",
-                    "Context",
-                    "Unit",
-                    "Decimals",
-                    "Precision",
-                    "Nil",
-                    "Value",
-                    "Representation",
-                    "Source",
-                ],
-                facts,
-            ),
-            table(
-                "Contexts",
-                [
-                    "Instance",
-                    "Context",
-                    "Entity",
-                    "Start",
-                    "End",
-                    "Instant",
-                    "Dimensions",
-                ],
-                contexts,
-            ),
-            table("Units", ["Instance", "Unit", "Measures"], units),
-        ],
-    })
-    .map_err(Error::new)
 }
 
 fn open_archive(data: &[u8]) -> Option<Archive> {
@@ -542,6 +584,53 @@ mod tests {
         }
         assert!(!xml.contains("<f>"));
         assert_eq!(crate::open(bytes).unwrap().presentation.slides.len(), 4);
+    }
+
+    #[test]
+    fn standalone_and_zip_emit_identical_facts_and_metadata() {
+        use std::fmt::Write;
+
+        let mut extra = String::new();
+        for value in 0..201 {
+            writeln!(extra, "<other:Assets xmlns:other=\"urn:other\" contextRef=\"period\" unitRef=\"yen\">{value}</other:Assets>").unwrap();
+        }
+        let long_text = "開示本文".repeat(100);
+        writeln!(
+            extra,
+            "<filing:Disclosure contextRef=\"period\">{long_text}</filing:Disclosure>"
+        )
+        .unwrap();
+        let instance = INSTANCE
+            .replace("9007199254740993", "9007199254<!-- split text -->740993")
+            .replace("</xbrli:xbrl>", &format!("{extra}</xbrli:xbrl>"));
+        let archive = package(&[(MANIFEST, LIST), ("XBRL/PublicDoc/filing.xbrl", &instance)]);
+        let zip = open_workbook(&archive).unwrap().unwrap();
+        let standalone = open_instance_workbook("filing.xbrl", instance.as_bytes()).unwrap();
+        let reopen = |workbook: Opened| {
+            let bytes = workbook
+                .source
+                .save(&workbook.presentation, Default::default())
+                .unwrap();
+            crate::open(bytes).unwrap().presentation
+        };
+        let (zip, standalone) = (reopen(zip), reopen(standalone));
+        for sheet in 1..4 {
+            let zip_records = crate::structured_preview::sheet_to_json(&zip, sheet).unwrap();
+            let standalone_records =
+                crate::structured_preview::sheet_to_json(&standalone, sheet).unwrap();
+            assert_eq!(zip_records, standalone_records);
+        }
+        let facts = crate::structured_preview::sheet_to_json(&standalone, 1).unwrap();
+        assert_eq!(facts.matches("\"Concept\":").count(), 204);
+        assert!(facts.contains("\"9007199254740993\""));
+        assert!(facts.contains("urn:other") && facts.contains("urn:filing"));
+        assert!(facts.contains(&long_text));
+        let contexts = crate::structured_preview::sheet_to_json(&standalone, 2).unwrap();
+        assert!(contexts.contains("2026-03-31") && contexts.contains("{urn:filing}Consolidated"));
+        let units = crate::structured_preview::sheet_to_json(&standalone, 3).unwrap();
+        assert!(units.contains("{urn:currency}JPY"));
+        let overview = crate::xbrl::to_markdown(instance.as_bytes()).unwrap();
+        assert!(overview.contains("1 件を省略") && overview.contains("この区分では"));
     }
 
     #[test]
