@@ -37,6 +37,7 @@ pub struct Discovery {
 #[derive(Debug, Default, Serialize)]
 pub struct DefinitionDocument {
     pub root: String,
+    pub effective_base: Option<String>,
     pub target_namespace: Option<String>,
     pub definitions: Vec<Definition>,
     pub references: Vec<Reference>,
@@ -65,6 +66,21 @@ pub struct Reference {
     pub dependency: bool,
 }
 
+/// A resource and an optional base supplied by the retrieval transport.
+pub struct Resource {
+    pub bytes: Vec<u8>,
+    pub effective_base: Option<Url>,
+}
+
+impl From<Vec<u8>> for Resource {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            effective_base: None,
+        }
+    }
+}
+
 fn resource_uri(mut uri: Url) -> Url {
     uri.set_fragment(None);
     uri
@@ -75,6 +91,16 @@ fn resource_uri(mut uri: Url) -> Url {
 pub fn discover(
     entry: Url,
     mut load: impl FnMut(&Url, usize) -> Result<Option<Vec<u8>>, Error>,
+) -> Discovery {
+    discover_with_sources(entry, |uri, limit| {
+        load(uri, limit).map(|bytes| bytes.map(Resource::from))
+    })
+}
+
+/// Like `discover`, with an optional effective retrieval URI for relative links.
+pub fn discover_with_sources(
+    entry: Url,
+    mut load: impl FnMut(&Url, usize) -> Result<Option<Resource>, Error>,
 ) -> Discovery {
     let mut graph = Discovery::default();
     let entry = resource_uri(entry);
@@ -89,7 +115,7 @@ pub fn discover(
             break;
         }
         let data = match load(&uri, limit) {
-            Ok(Some(data)) if data.len() <= limit => data,
+            Ok(Some(data)) if data.bytes.len() <= limit => data,
             Ok(Some(_)) => {
                 graph
                     .issues
@@ -107,9 +133,11 @@ pub fn discover(
                 continue;
             }
         };
-        remaining -= data.len();
-        match inspect(&uri, &data, &mut remaining_links) {
-            Ok(document) => {
+        remaining -= data.bytes.len();
+        let base = data.effective_base.as_ref().unwrap_or(&uri);
+        match inspect(base, &data.bytes, &mut remaining_links) {
+            Ok(mut document) => {
+                document.effective_base = data.effective_base.map(Into::into);
                 graph.limit_reached |= document.truncated;
                 for reference in document.references.iter().filter(|link| link.dependency) {
                     let target = resource_uri(Url::parse(&reference.uri).expect("resolved URI"));

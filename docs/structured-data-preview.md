@@ -247,7 +247,8 @@ JSON-LDから定義への参照を辿り、依存文書、宣言、ラベル、�
 cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- report.xbrl
 cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- reports/report.xbrl --zip report.zip
 cargo run --locked -p ibis-formats --bin ibis-xml-discovery -- report.xbrl \
-  --allow-host disclosure.edinet-fsa.go.jp --allow-host www.xbrl.org --cache .xml-cache
+  --allow-host disclosure.edinet-fsa.go.jp --allow-host disclosure2.edinet-fsa.go.jp \
+  --allow-host www.xbrl.org --cache .xml-cache
 ```
 
 参照先は、同じフォルダー内のファイル、ZIPとそのXMLカタログ、ローカルキャッシュ、

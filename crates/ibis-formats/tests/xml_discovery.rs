@@ -136,3 +136,30 @@ fn command_reads_local_files_and_an_embedded_catalog_offline() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(report["issues"]["urn:codes"].is_string());
 }
+
+#[test]
+fn uses_the_effective_document_uri_after_a_redirect() {
+    use ibis_formats::structured_preview::xml_references::discovery::{
+        Resource, discover_with_sources,
+    };
+
+    let entry = Url::parse("https://publisher.example/start.xsd").unwrap();
+    let graph = discover_with_sources(entry.clone(), |uri, _| {
+        if uri == &entry {
+            return Ok(Some(Resource {
+                bytes: br#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                    <xs:include schemaLocation="sibling.xsd"/>
+                    <xs:include schemaLocation="https://["/>
+                </xs:schema>"#
+                    .to_vec(),
+                effective_base: Some(
+                    Url::parse("https://mirror.example/nested/final.xsd").unwrap(),
+                ),
+            }));
+        }
+        assert_eq!(uri.as_str(), "https://mirror.example/nested/sibling.xsd");
+        Ok(Some(b"<defs/>".to_vec().into()))
+    });
+    assert_eq!(graph.documents.len(), 2);
+    assert_eq!(graph.documents[entry.as_str()].warnings.len(), 1);
+}
