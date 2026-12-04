@@ -554,14 +554,24 @@ impl Decomposition {
             counts: [continued, entered, exited], ranked })
     }
 
+    fn ranked_row(&self, before: &Side, after: &Side, key: &str, effect: Effect, contribution: f64) -> RankedRow {
+        RankedRow {
+            key: key.to_owned(),
+            contribution,
+            within_group: effect.within * self.scale,
+            composition: effect.composition * self.scale,
+            before_share: effect.before_share,
+            after_share: effect.after_share,
+            before: before.evidence(key),
+            after: after.evidence(key),
+            reason: None,
+        }
+    }
+
     fn rankings(&self, before: &Side, after: &Side, page: Option<RankingPage>, filter: &RankingFilter) -> RankingResult {
-        let Self { scale, delta, residual, group_residual, tolerance, .. } = *self;
+        let Self { delta, residual, group_residual, tolerance, .. } = *self;
         let mut ranked: Vec<_> = self.ranked.iter().map(|(key, effect, contribution)| (key.as_ref(), *effect, *contribution)).collect();
-        let row = |&(key, ref effect, contribution): &RankedGroup<'_>| RankedRow {
-            key: key.to_owned(), contribution, within_group: effect.within * scale,
-            composition: effect.composition * scale, before_share: effect.before_share, after_share: effect.after_share,
-            before: before.evidence(key), after: after.evidence(key), reason: None,
-        };
+        let row = |&(key, effect, contribution): &RankedGroup<'_>| self.ranked_row(before, after, key, effect, contribution);
         let remainder_offset = match page {
             Some(RankingPage::Remainder(offset)) => Some(offset),
             _ => None,
@@ -645,6 +655,28 @@ impl AnalysisError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RateEffect {
+    WithinGroup,
+    Composition,
+}
+
+impl RateEffect {
+    fn value(self, effect: Effect) -> f64 {
+        match self {
+            Self::WithinGroup => effect.within,
+            Self::Composition => effect.composition,
+        }
+    }
+}
+
+pub(crate) struct RateWaterfall {
+    pub(crate) before: f64,
+    pub(crate) within_group: f64,
+    pub(crate) composition: f64,
+    pub(crate) after: f64,
+}
+
 pub(crate) struct ReportAnalysis {
     before: Side,
     after: Side,
@@ -666,6 +698,34 @@ impl ReportAnalysis {
         let decomposition = Decomposition::prepare(&before, &after, delta);
         let unit = report_comparison_definition(base, table).ok().and_then(|definition| definition["unit"].as_str()).map(str::to_owned);
         Ok(Self { before, after, decomposition, kind, delta, unit })
+    }
+
+    pub(crate) fn rate_waterfall(&self) -> Option<RateWaterfall> {
+        if !matches!(self.kind, Metric::Rate) {
+            return None;
+        }
+        let data = self.decomposition.as_ref().ok()?;
+        let before = self.before.totals.value(Metric::Rate)? * data.scale;
+        let after = self.after.totals.value(Metric::Rate)? * data.scale;
+        let intermediate = before + data.within;
+        [before, intermediate, after].iter().all(|value| value.is_finite()).then_some(RateWaterfall {
+            before,
+            within_group: data.within,
+            composition: data.composition,
+            after,
+        })
+    }
+
+    pub(crate) fn rate_effect_leader(&self, part: RateEffect) -> Option<RankedRow> {
+        let data = self.decomposition.as_ref().ok()?;
+        let (key, effect, contribution) = data.ranked.iter().max_by(|left, right| {
+            part.value(left.1).abs().total_cmp(&part.value(right.1).abs())
+                .then_with(|| right.0.cmp(&left.0))
+        })?;
+        if part.value(*effect) == 0.0 {
+            return None;
+        }
+        Some(data.ranked_row(&self.before, &self.after, key, *effect, *contribution))
     }
 
     pub(crate) fn rankings(&self, page: Option<RankingPage>, filter: &RankingFilter) -> Option<RankingResult> {

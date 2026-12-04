@@ -950,6 +950,12 @@ impl SlideEditor {
                 })
         };
         let mut body = v_flex().gap_2().px(px(18.)).py(px(8.)).p_0();
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        if self.presentation().workbook.as_ref().is_some_and(|book| !book.query_reports.is_empty()) {
+            body = body.child(crate::shell::chrome::action_button("queries-report-refresh")
+                .small().label(crate::shell::i18n::text("query.report-refresh-title"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_query_report_panel(cx))));
+        }
         if queries.is_empty() {
             body = body.child(crate::shell::i18n::text("query.none"));
         }

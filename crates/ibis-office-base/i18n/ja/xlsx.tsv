@@ -3246,6 +3246,14 @@ query.report-cohort-unavailable	比較対象別の寄与を照合できません
 query.report-chart-delta	{chart} · {category}（{series}） {before} → {after}（差 {delta}）
 query.report-chart-changed	変わるグラフ: {chart}
 query.report-chart-unchanged	変わらないグラフ: {chart}
+query.report-rate-waterfall	率の増減
+query.report-rate-before	前回
+query.report-rate-within	グループ内の変化
+query.report-rate-mix	構成比の変化
+query.report-rate-after	今回
+query.report-rate-bar-label	{name}　{value}
+query.report-rate-leader	最大の寄与　{key}（{value} {unit}）
+query.report-rate-no-contribution	この項目への寄与はありません
 query.report-quotient-heading	{table} · {metric} の寄与ランキング
 query.report-quotient-pp	ポイント
 query.report-quotient-unavailable	寄与ランキングを計算できません。

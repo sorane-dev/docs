@@ -3249,6 +3249,14 @@ query.report-cohort-unavailable	The contributions by membership could not be rec
 query.report-chart-delta	{chart} · {category} ({series}) {before} → {after} (change {delta})
 query.report-chart-changed	Chart changes: {chart}
 query.report-chart-unchanged	Chart unchanged: {chart}
+query.report-rate-waterfall	Rate change
+query.report-rate-before	Previous
+query.report-rate-within	Within-group change
+query.report-rate-mix	Composition change
+query.report-rate-after	Current
+query.report-rate-bar-label	{name}  {value}
+query.report-rate-leader	Largest contribution  {key} ({value} {unit})
+query.report-rate-no-contribution	No groups contributed to this change
 query.report-quotient-heading	{table} · {metric} contribution ranking
 query.report-quotient-pp	pp
 query.report-quotient-unavailable	Contribution ranking unavailable.
