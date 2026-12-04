@@ -233,6 +233,16 @@ ibisOffice --export gis-xlsx --gis-areas N03-20260101_13_GML.zip \
 
 国土数値情報の JPGIS XML は、行政区域（N03）、地価公示（L01）、土地利用細分メッシュ（L03-b）の Markdown と SVG に対応します。Shapefile が同梱されている ZIP から GML を検査する場合は、対象の XML を指定します。L03-b の SVG は間引いたプレビューで、Markdown のカテゴリ件数は全セルを集計します。
 
+### GTFS の運行日別時刻表と路線図
+
+`calendar.txt` と `calendar_dates.txt` を使って指定日の便を抽出し、停留所順の時刻表または路線図を保存します。路線、運行日、便、停留所の参照切れは該当ファイルとレコード番号で報告します。24時以降の時刻は運行日の表記で保持します。経路形状を持たない便は、停留所を通過順に結んで表示します。
+
+```bash
+ibisOffice --export gtfs-xlsx --gtfs-date 2026-12-04 --gtfs-route 01 \
+  --out-file timetable.xlsx feed.zip
+ibisOffice --export gtfs-svg --gtfs-date 2026-12-04 --out-file routes.svg feed.zip
+```
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。

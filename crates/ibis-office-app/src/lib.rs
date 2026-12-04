@@ -499,6 +499,8 @@ struct Args {
     gis_area_where: Option<(String, String)>,
     gis_value: Option<String>,
     gis_keep_unmatched: bool,
+    gtfs_date: Option<String>,
+    gtfs_route: Option<String>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -595,6 +597,8 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--gis-area-where" => args.gis_area_where = Some(gis_condition(&value()?)?),
             "--gis-value" => args.gis_value = Some(value()?),
             "--gis-keep-unmatched" => args.gis_keep_unmatched = true,
+            "--gtfs-date" => args.gtfs_date = Some(value()?),
+            "--gtfs-route" => args.gtfs_route = Some(value()?),
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -720,6 +724,16 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("GIS selection options require --export gis-xlsx".into());
     }
+    if matches!(args.export.as_deref(), Some("gtfs-xlsx" | "gtfs-svg")) {
+        let extension = if args.export.as_deref() == Some("gtfs-xlsx") { "xlsx" } else { "svg" };
+        if input_count != 1 || args.gtfs_date.is_none() || !args.out_file.as_ref()
+            .and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
+            return Err(format!("GTFS export requires one ZIP, --gtfs-date YYYY-MM-DD and --out-file <output.{extension}>"));
+        }
+    } else if args.gtfs_date.is_some() || args.gtfs_route.is_some() {
+        return Err("GTFS date and route options require --export gtfs-xlsx or gtfs-svg".into());
+    }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
     }
@@ -834,7 +848,7 @@ fn write_export_bytes(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(),
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn read_gis_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
+fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read;
     const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
     let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -842,7 +856,7 @@ fn read_gis_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
     file.take((MAX_INPUT_BYTES + 1) as u64).read_to_end(&mut bytes)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err("GIS input exceeds 256 MiB; use a regional ZIP".into());
+        return Err("ZIP input exceeds 256 MiB; use a smaller distribution".into());
     }
     Ok(bytes)
 }
@@ -852,9 +866,9 @@ fn read_gis_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
 fn run_export(args: &Args, format: &str) -> Result<(), String> {
     if format == "gis-xlsx" {
         let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
-        let input = read_gis_input(path)?;
+        let input = read_archive_input(path)?;
         use ibis_formats::mlit_gis::{AreaSelection, Selection, selection_xlsx};
-        let area_input = args.gis_areas.as_deref().map(read_gis_input).transpose()?;
+        let area_input = args.gis_areas.as_deref().map(read_archive_input).transpose()?;
         let areas = area_input.as_deref().zip(args.gis_area_key.as_deref()).map(|(data, key)| AreaSelection {
             data,
             layer: args.gis_area_layer.as_deref(),
@@ -870,6 +884,19 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             areas,
         }).map_err(|error| error.to_string())?;
         return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if matches!(format, "gtfs-xlsx" | "gtfs-svg") {
+        let path = args.path.as_deref().ok_or("GTFS export requires a ZIP input")?;
+        let input = read_archive_input(path)?;
+        let date = args.gtfs_date.as_deref().ok_or("Missing GTFS service date")?;
+        let date = ibis_formats::gtfs::schedule::service_date(date).map_err(|error| error.to_string())?;
+        let route = args.gtfs_route.as_deref();
+        let output = if format == "gtfs-xlsx" {
+            ibis_formats::gtfs::schedule::xlsx(&input, date, route)
+        } else {
+            ibis_formats::gtfs::schedule::svg(&input, date, route).map(String::into_bytes)
+        }.map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &output);
     }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {

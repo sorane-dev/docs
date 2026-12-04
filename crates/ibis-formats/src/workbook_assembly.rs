@@ -3,10 +3,10 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use crate::{Error, Kind, Opened};
-use ibis_doc_model::sheet::Sheet;
+use ibis_doc_model::sheet::{CellKind, Sheet, SheetCell};
 use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_ops::{StructureEdit, apply_structure};
-use ibis_doc_model::{Presentation, ShapeKind};
+use ibis_doc_model::{AutoFilter, CellRange, CellValue, Presentation, ShapeKind};
 use std::sync::Arc;
 
 /// Assemble a new workbook using prepared worksheets in display order.
@@ -73,4 +73,65 @@ fn record_structure(book: &mut Presentation, edit: StructureEdit) -> Result<(), 
     .structure
     .push(edit);
     Ok(())
+}
+
+pub(crate) fn table_sheet(
+    template: &Sheet,
+    records: impl IntoIterator<Item = Vec<CellValue>>,
+) -> Result<Sheet, Error> {
+    let mut sheet = template.clone();
+    let mut widths = Vec::new();
+    let mut cells = Vec::new();
+    let mut row_count = 0;
+    for (row, values) in records.into_iter().enumerate() {
+        if row >= 1_048_576 || values.len() > 16_384 {
+            return Err(Error::new(
+                "Result exceeds the XLSX worksheet dimensions; narrow the selection",
+            ));
+        }
+        row_count += 1;
+        widths.resize(widths.len().max(values.len()), 12);
+        for (column, value) in values.into_iter().enumerate() {
+            let text = match &value {
+                CellValue::Text(text) if text.is_empty() => continue,
+                CellValue::Text(text) => text.clone(),
+                CellValue::Number(value) => value.to_string(),
+                _ => continue,
+            };
+            if text.encode_utf16().count() > 32_767 {
+                return Err(Error::new(format!(
+                    "Row {} contains a value exceeding the XLSX cell text limit",
+                    row + 1
+                )));
+            }
+            widths[column] = widths[column].max((text.chars().count() + 2).min(50));
+            cells.push(SheetCell {
+                row: row as u32,
+                column: column as u32,
+                kind: CellKind::of(&value),
+                value,
+                text,
+                style: 0,
+                formula: None,
+                phonetic: None,
+                runs: None,
+            });
+        }
+    }
+    sheet.cells = cells.into();
+    sheet.columns = widths.iter().map(|width| *width as i64 * 76_200).collect();
+    sheet.custom_columns = (0..widths.len() as u32).collect();
+    sheet.frozen = Some((0, 1));
+    if row_count > 1 && widths.len() > 1 {
+        sheet.auto_filter = Some(AutoFilter {
+            range: CellRange {
+                first_row: 0,
+                first_column: 0,
+                last_row: row_count as u32 - 1,
+                last_column: widths.len() as u32 - 1,
+            },
+            columns: Vec::new(),
+        });
+    }
+    Ok(sheet)
 }

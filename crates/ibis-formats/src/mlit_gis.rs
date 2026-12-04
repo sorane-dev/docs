@@ -10,11 +10,9 @@ pub use spatial::Bounds;
 
 use std::collections::BTreeMap;
 
+use crate::workbook_assembly::table_sheet;
 use encoding_rs::{Encoding, SHIFT_JIS, UTF_8};
-use ibis_doc_model::{
-    AutoFilter, CellRange, CellValue,
-    sheet::{CellKind, Sheet, SheetCell},
-};
+use ibis_doc_model::CellValue;
 
 use crate::{Error, SaveOptions, gis, zip::Archive};
 
@@ -316,67 +314,6 @@ fn read_attributes(
     })
 }
 
-fn worksheet(
-    template: &Sheet,
-    records: impl IntoIterator<Item = Vec<CellValue>>,
-) -> Result<Sheet, Error> {
-    let mut sheet = template.clone();
-    let mut widths = Vec::new();
-    let mut cells = Vec::new();
-    let mut row_count = 0;
-    for (row, values) in records.into_iter().enumerate() {
-        if row >= 1_048_576 || values.len() > 16_384 {
-            return Err(Error::new(
-                "Result exceeds the XLSX worksheet dimensions; narrow the selection",
-            ));
-        }
-        row_count += 1;
-        widths.resize(widths.len().max(values.len()), 12);
-        for (column, value) in values.into_iter().enumerate() {
-            let text = match &value {
-                CellValue::Text(text) if text.is_empty() => continue,
-                CellValue::Text(text) => text.clone(),
-                CellValue::Number(value) => value.to_string(),
-                _ => continue,
-            };
-            if text.encode_utf16().count() > 32_767 {
-                return Err(Error::new(format!(
-                    "Row {} contains a value exceeding the XLSX cell text limit",
-                    row + 1
-                )));
-            }
-            widths[column] = widths[column].max((text.chars().count() + 2).min(50));
-            cells.push(SheetCell {
-                row: row as u32,
-                column: column as u32,
-                kind: CellKind::of(&value),
-                value,
-                text,
-                style: 0,
-                formula: None,
-                phonetic: None,
-                runs: None,
-            });
-        }
-    }
-    sheet.cells = cells.into();
-    sheet.columns = widths.iter().map(|width| *width as i64 * 76_200).collect();
-    sheet.custom_columns = (0..widths.len() as u32).collect();
-    sheet.frozen = Some((0, 1));
-    if row_count > 1 && widths.len() > 1 {
-        sheet.auto_filter = Some(AutoFilter {
-            range: CellRange {
-                first_row: 0,
-                first_column: 0,
-                last_row: row_count as u32 - 1,
-                last_column: widths.len() as u32 - 1,
-            },
-            columns: Vec::new(),
-        });
-    }
-    Ok(sheet)
-}
-
 #[derive(Default)]
 pub struct Selection<'a> {
     pub layer: Option<&'a str>,
@@ -601,11 +538,11 @@ fn selection_workbook(data: &[u8], selection: Selection<'_>) -> Result<crate::Op
         let mut sheets = vec![
             (
                 "Attributes".into(),
-                worksheet(template, std::iter::once(header).chain(records))?,
+                table_sheet(template, std::iter::once(header).chain(records))?,
             ),
             (
                 "Source".into(),
-                worksheet(template, source_rows(&input.info))?,
+                table_sheet(template, source_rows(&input.info))?,
             ),
         ];
         if let Some(areas) = areas.as_ref() {
@@ -624,11 +561,11 @@ fn selection_workbook(data: &[u8], selection: Selection<'_>) -> Result<crate::Op
             let header = strings(["Area", "Point count", "Numeric observations", "Mean"]);
             sheets.push((
                 "Summary".into(),
-                worksheet(template, std::iter::once(header).chain(summary))?,
+                table_sheet(template, std::iter::once(header).chain(summary))?,
             ));
             sheets.push((
                 "Area source".into(),
-                worksheet(template, source_rows(&areas.info))?,
+                table_sheet(template, source_rows(&areas.info))?,
             ));
         }
         Ok(sheets)

@@ -1,5 +1,7 @@
 //! GTFS / GTFS-JP (標準的なバス情報フォーマット) ZIP パッケージの検査と Markdown サマリ出力。
 
+pub mod schedule;
+
 use std::collections::{BTreeMap, HashMap};
 
 use crate::Error;
