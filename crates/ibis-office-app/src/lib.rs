@@ -1258,7 +1258,11 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                     .map_err(|e| format!("{}: {e}", out_path.display()))?;
             }
             "xlsx" => {
-                let out_bytes = if ibis_formats::ms_project::is_ms_project(&data) {
+                let edinet = ibis_formats::xbrl::edinet::open_workbook(&data)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                let out_bytes = if let Some(workbook) = edinet {
+                    workbook.source.save(&workbook.presentation, Default::default())
+                } else if ibis_formats::ms_project::is_ms_project(&data) {
                     ibis_formats::ms_project::to_xlsx_bytes(&data)
                 } else {
                     ibis_formats::markdown::import_markdown_to_xlsx_bytes(&data)
