@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Type-specific views. Parsing a claim does not establish its authenticity.
 
+mod cades;
 mod timestamp;
 
 use cms::{
@@ -36,8 +37,6 @@ use super::{Kind, MAX_ROWS, Object, hex, oid_label, short};
 const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 const BASIC_OCSP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
 const OCSP_REVOCATION_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.16.2");
-const SIGNATURE_TIMESTAMP: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.14");
 const NONCE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.2");
 
 pub(super) fn decode(
@@ -600,28 +599,8 @@ fn content_info_at_depth(value: ContentInfo, size: usize, source: &str, depth: u
                 }
             }
         }
-        if depth < 2 && object.embedded.len() < 8 {
-            for value in signer
-                .unsigned_attrs
-                .iter()
-                .flat_map(|attrs| attrs.iter())
-                .filter(|attr| attr.oid == SIGNATURE_TIMESTAMP)
-                .flat_map(|attr| attr.values.iter())
-                .take(1)
-            {
-                if let Ok(token) = value.decode_as::<ContentInfo>()
-                    && token.content_type == SIGNED_DATA
-                {
-                    let size = usize::try_from(value.encoded_len().unwrap_or_default())
-                        .unwrap_or_default();
-                    object.embedded.push(content_info_at_depth(
-                        token,
-                        size,
-                        "CMS signature timestamp",
-                        depth + 1,
-                    ));
-                }
-            }
+        if let Some(attrs) = &signer.unsigned_attrs {
+            cades::append_evidence(&mut object, attrs, depth);
         }
     }
     if let Some(certs) = &signed.certificates {
