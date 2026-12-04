@@ -938,11 +938,16 @@ export async function dispatchGoogleVault(
     const decoder = new TextDecoder();
     let buffer = '';
     let nextToolIndex = 0;
+    let finished = false;
     const emitGeminiData = (raw: string, controller: TransformStreamDefaultController<Uint8Array>) => {
-      if (!raw || raw === '[DONE]') return;
+      if (!raw || finished) return;
+      if (raw === '[DONE]') return;
       try {
         const parsed = JSON.parse(raw) as {
+          promptFeedback?: { blockReason?: string };
+          error?: { message?: string };
           candidates?: Array<{
+            finishReason?: string;
             content?: {
               parts?: Array<{
                 text?: string;
@@ -952,7 +957,13 @@ export async function dispatchGoogleVault(
             };
           }>;
         };
-        const parts = parsed.candidates?.[0]?.content?.parts ?? [];
+        if (parsed.error) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: { message: parsed.error.message || 'ai_failed' } })}\n\n`));
+          finished = true;
+          return;
+        }
+        const candidate = parsed.candidates?.[0];
+        const parts = candidate?.content?.parts ?? [];
         for (const part of parts) {
           const delta: Record<string, unknown> = { gemini_parts: [part] };
           if (typeof part.text === 'string' && part.text && !part.thought) {
@@ -969,8 +980,19 @@ export async function dispatchGoogleVault(
           }
           controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`));
         }
+        const reason = candidate?.finishReason ?? parsed.promptFeedback?.blockReason;
+        if (reason && reason !== 'FINISH_REASON_UNSPECIFIED' && reason !== 'BLOCK_REASON_UNSPECIFIED') {
+          const finishReason = reason === 'STOP' ? (nextToolIndex > 0 ? 'tool_calls' : 'stop')
+            : reason === 'MAX_TOKENS' ? 'length'
+            : ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY'].includes(reason)
+              ? 'content_filter'
+              : reason.toLowerCase();
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finishReason }] })}\n\n`));
+          finished = true;
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        }
       } catch {
-        // Ignore malformed partial SSE JSON
+        // Ignore malformed SSE JSON. A missing terminal event remains an incomplete stream.
       }
     };
 
@@ -988,10 +1010,10 @@ export async function dispatchGoogleVault(
         }
       },
       flush(controller) {
+        buffer += decoder.decode();
         if (buffer.trim().startsWith('data:')) {
           emitGeminiData(buffer.trim().slice(5).trim(), controller);
         }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
       },
     });
 

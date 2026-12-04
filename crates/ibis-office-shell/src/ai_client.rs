@@ -204,6 +204,8 @@ pub struct ChatMessage {
     responses_output: Vec<Value>,
     #[serde(skip)]
     gemini_parts: Vec<Value>,
+    #[serde(skip)]
+    gemini_signatures: BTreeMap<String, String>,
 }
 
 impl ChatMessage {
@@ -221,6 +223,7 @@ impl ChatMessage {
             tool_call_id: None,
             responses_output: Vec::new(),
             gemini_parts: Vec::new(),
+            gemini_signatures: BTreeMap::new(),
         }
     }
 
@@ -232,6 +235,7 @@ impl ChatMessage {
             tool_call_id: None,
             responses_output: Vec::new(),
             gemini_parts: Vec::new(),
+            gemini_signatures: BTreeMap::new(),
         }
     }
 
@@ -247,6 +251,7 @@ impl ChatMessage {
             tool_call_id: None,
             responses_output: Vec::new(),
             gemini_parts: Vec::new(),
+            gemini_signatures: BTreeMap::new(),
         }
     }
 
@@ -258,6 +263,7 @@ impl ChatMessage {
             tool_call_id: Some(tool_call_id.into()),
             responses_output: Vec::new(),
             gemini_parts: Vec::new(),
+            gemini_signatures: BTreeMap::new(),
         }
     }
 }
@@ -269,6 +275,22 @@ fn gemini_chat_messages(messages: &[ChatMessage]) -> Vec<Value> {
         let mut json = serde_json::json!(message);
         if !message.gemini_parts.is_empty() {
             json["gemini_parts"] = serde_json::json!(message.gemini_parts);
+        }
+        json
+    }).collect()
+}
+
+fn gemini_compatible_messages(messages: &[ChatMessage]) -> Vec<Value> {
+    messages.iter().map(|message| {
+        let mut json = serde_json::json!(message);
+        if !message.gemini_signatures.is_empty()
+            && let Some(calls) = json.get_mut("tool_calls").and_then(Value::as_array_mut)
+        {
+            for call in calls {
+                if let Some(signature) = call["id"].as_str().and_then(|id| message.gemini_signatures.get(id)) {
+                    call["extra_content"] = serde_json::json!({ "google": { "thought_signature": signature } });
+                }
+            }
         }
         json
     }).collect()
@@ -296,6 +318,7 @@ pub struct CompletionOutcome {
     pub received_done: bool,
     responses_output: Vec<Value>,
     gemini_parts: Vec<Value>,
+    gemini_signatures: BTreeMap<String, String>,
 }
 
 impl CompletionOutcome {
@@ -304,6 +327,7 @@ impl CompletionOutcome {
         let mut message = ChatMessage::assistant(content, self.tool_calls.clone());
         message.responses_output = self.responses_output.clone();
         message.gemini_parts = self.gemini_parts.clone();
+        message.gemini_signatures = self.gemini_signatures.clone();
         message
     }
 }
@@ -313,6 +337,7 @@ struct PartialToolCall {
     id: String,
     name: String,
     arguments: String,
+    gemini_signature: Option<String>,
 }
 
 /// Incremental parser for OpenAI-compatible SSE `data: ...` lines.
@@ -355,6 +380,7 @@ struct StreamToolCallDelta {
     index: Option<usize>,
     id: Option<String>,
     function: Option<StreamToolFunctionDelta>,
+    extra_content: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -414,6 +440,12 @@ impl SseStreamParser {
                     if let Some(id) = delta.id {
                         entry.id.push_str(&id);
                     }
+                    if let Some(signature) = delta.extra_content.as_ref()
+                        .and_then(|extra| extra.pointer("/google/thought_signature"))
+                        .and_then(Value::as_str)
+                    {
+                        entry.gemini_signature = Some(signature.to_string());
+                    }
                     if let Some(func) = delta.function {
                         if let Some(name) = func.name {
                             entry.name.push_str(&name);
@@ -433,26 +465,25 @@ impl SseStreamParser {
     }
 
     pub fn into_outcome(self) -> CompletionOutcome {
+        let mut gemini_signatures = BTreeMap::new();
         let tool_calls = self
             .tool_calls
             .into_values()
             .filter(|tc| !tc.name.is_empty())
             .enumerate()
-            .map(|(i, tc)| ToolCall {
-                id: if tc.id.is_empty() {
-                    format!("call_{i}")
-                } else {
-                    tc.id
-                },
-                kind: "function".to_string(),
-                function: ToolCallFunction {
-                    name: tc.name,
-                    arguments: if tc.arguments.is_empty() {
-                        "{}".to_string()
-                    } else {
-                        tc.arguments
+            .map(|(i, tc)| {
+                let id = if tc.id.is_empty() { format!("call_{i}") } else { tc.id };
+                if let Some(signature) = tc.gemini_signature {
+                    gemini_signatures.insert(id.clone(), signature);
+                }
+                ToolCall {
+                    id,
+                    kind: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: tc.name,
+                        arguments: if tc.arguments.is_empty() { "{}".to_string() } else { tc.arguments },
                     },
-                },
+                }
             })
             .collect();
         CompletionOutcome {
@@ -462,6 +493,7 @@ impl SseStreamParser {
             received_done: self.received_done,
             responses_output: Vec::new(),
             gemini_parts: self.gemini_parts,
+            gemini_signatures,
         }
     }
 }
@@ -1338,6 +1370,7 @@ impl SseStreamParser {
                         id: block["id"].as_str().unwrap_or_default().into(),
                         name: block["name"].as_str().unwrap_or_default().into(),
                         arguments: String::new(),
+                        gemini_signature: None,
                     },
                 );
                 None
@@ -1652,15 +1685,23 @@ async fn stream_chat_completion_once(
             stream: true,
         };
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        let request = if url == crate::mobile_google::CHAT_COMPLETIONS_URL {
+        let oauth = url == crate::mobile_google::CHAT_COMPLETIONS_URL;
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let oauth = false;
+        let compatible = url.strip_prefix(GEMINI_BASE_URL) == Some("/chat/completions");
+        let payload = if oauth || compatible {
             let mut json = serde_json::json!(request);
-            json["messages"] = serde_json::json!(gemini_chat_messages(messages));
-            json
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            if oauth {
+                json["messages"] = serde_json::json!(gemini_chat_messages(messages));
+            }
+            if compatible {
+                json["messages"] = serde_json::json!(gemini_compatible_messages(messages));
+            }
+            serde_json::to_vec(&json)
         } else {
-            serde_json::json!(request)
-        };
-        let payload = serde_json::to_vec(&request)
-            .map_err(|e| format!("failed to serialize request: {e}"))?;
+            serde_json::to_vec(&request)
+        }.map_err(|e| format!("failed to serialize request: {e}"))?;
         (url, payload)
     } else {
         (
@@ -2233,6 +2274,8 @@ async fn stream_browser_chat_completion(
     });
     if provider == BrowserProvider::GoogleGeminiOAuth {
         payload["messages"] = serde_json::json!(gemini_chat_messages(&outbound));
+    } else if provider == BrowserProvider::Gemini {
+        payload["messages"] = serde_json::json!(gemini_compatible_messages(&outbound));
     }
     if use_tools {
         payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
@@ -3168,6 +3211,18 @@ mod tests {
         assert_eq!(value["messages"][2]["role"], "user");
         assert_eq!(value["messages"][2]["content"].as_array().unwrap().len(), 2);
         assert_eq!(value["messages"][2]["content"][1]["tool_use_id"], "toolu_2");
+    }
+
+    #[test]
+    fn gemini_compatible_tool_call_replays_the_signature_only_for_gemini() {
+        let mut parser = SseStreamParser::default();
+        parser.feed_line(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"open_document","arguments":"{}"},"extra_content":{"google":{"thought_signature":"opaque-signature"}}}]},"finish_reason":"stop"}]}"#).unwrap();
+        let outcome = parser.into_outcome();
+        let message = outcome.assistant_message();
+        let direct = gemini_compatible_messages(std::slice::from_ref(&message));
+        assert_eq!(direct[0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"], "opaque-signature");
+        let generic = serde_json::to_value(message).unwrap();
+        assert!(generic["tool_calls"][0].get("extra_content").is_none());
     }
 
     #[test]
