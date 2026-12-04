@@ -432,6 +432,16 @@ pub fn populate_surface_claims(claims: &mut MyNumberCardClaims, ef0002: &[u8]) {
     }
 }
 
+/// Read the JPKI signature certificate and its issuer certificate without verifying a PIN.
+pub(crate) fn read_jpki_sign_certificates(
+    transport: &mut dyn CardTransport,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
+    select_df(transport, &AID_JPKI_AP)?;
+    let sign_cert = read_tlv_ef(transport, [0x00, 0x01], 8192)?;
+    let sign_ca = read_tlv_ef(transport, [0x00, 0x02], 8192).ok();
+    Ok((sign_cert, sign_ca))
+}
+
 /// Signs `digest_info` (51-byte SHA-256 DigestInfo) using JPKI-AP's Signature Private Key
 /// (`EF 001B` Sign PIN -> `EF 0017` Sign Key -> `80 2A 00 80`), also returning `EF 0001`
 /// (Signature Certificate DER) and `EF 0002` (Sign CA Certificate DER).

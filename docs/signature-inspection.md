@@ -278,7 +278,6 @@ the full protocol, trust chain, cryptographic modules and operational policy.
 [CMS ML-DSA, RFC 9882](https://www.rfc-editor.org/info/rfc9882/) ·
 [NSA CNSA 2.0 FAQ](https://www.nsa.gov/Press-Room/Digital-Media-Center/Document-Gallery/igphoto/2003071836/)
 
-
 ## PDF offline certificate and timestamp evidence
 
 Call `pdf_get_info` with `trust_anchor_paths` to verify certificate paths and
@@ -315,3 +314,31 @@ for later edits, and evidence renewal are outside the current checks.
 [RFC 5816](https://www.rfc-editor.org/rfc/rfc5816.html) ·
 [RFC 6960](https://www.rfc-editor.org/rfc/rfc6960.html) ·
 [ETSI EN 319 142-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
+
+## JPKI PDF approval signature pilot
+
+Use the desktop `sorane-card` command with a compatible PC/SC reader and
+the signer's physical My Number card. Review the exact PDF before running
+the command.
+
+```sh
+cargo run --locked -p ibis-office-shell --bin sorane-card -- readers
+cargo run --locked -p ibis-office-shell --bin sorane-card -- \
+  sign-pdf mandate.pdf mandate-signed.pdf
+```
+
+Specify a reader name as the final argument when needed. The app displays the
+source PDF path, its SHA-256 and the certificate name before requesting explicit
+confirmation and then the signature PIN in the terminal. The PIN is used for
+one card signing operation. The app writes a separate PDF and refuses to
+overwrite an existing file. The original bytes remain in the signed output as
+the preceding PDF revision.
+
+This pilot adds one invisible `adbe.pkcs7.detached` approval signature to an
+unencrypted PDF without an existing form or document permissions. It checks
+the CMS signature against the embedded key, and checks the certificate's
+validity dates before signing. The pilot needs separate qualification for
+certificate trust, revocation, representative authority, and acceptance by the
+destination system. The PDF includes the signer's JPKI signing certificate.
+Follow the official procedure for routing the finished document to the notary.
+[Japan Federation of Notaries guidance](https://www.koshonin.gr.jp/news/nikkoren/expansion_method.html)

@@ -39,6 +39,67 @@ const P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7
 const P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
 const ML_DSA_87: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
 
+/// Create detached CMS for a SHA-256 PDF digest using a provider that accepts
+/// a SHA-256 digest of the DER signed attributes and returns an RSA signature.
+pub fn create_rsa_sha256(
+    document_digest: [u8; 32],
+    certificate_der: &[u8],
+    issuer_der: Option<&[u8]>,
+    sign: impl FnOnce([u8; 32]) -> crate::Result<Vec<u8>>,
+) -> crate::Result<Vec<u8>> {
+    use cms::cert::IssuerAndSerialNumber;
+    use cms::signed_data::{CertificateSet, EncapsulatedContentInfo};
+    use x509_cert::attr::Attribute;
+    use x509_cert::der::asn1::{Null, SetOfVec};
+    use x509_cert::Certificate;
+
+    let malformed = |error: der::Error| crate::Error::new(format!("Invalid CMS or certificate DER: {error}"));
+    let certificate = Certificate::from_der(certificate_der).map_err(malformed)?;
+    let issuer = issuer_der.map(Certificate::from_der).transpose().map_err(malformed)?;
+    let digest_algorithm = AlgorithmIdentifierOwned { oid: SHA256, parameters: Some(Any::from(Null)) };
+    let signature_algorithm = AlgorithmIdentifierOwned { oid: RSA, parameters: Some(Any::from(Null)) };
+    let content_type = Attribute {
+        oid: CONTENT_TYPE,
+        values: SetOfVec::try_from(vec![Any::encode_from(&DATA).map_err(malformed)?]).map_err(malformed)?,
+    };
+    let digest_value = OctetString::new(document_digest.to_vec()).map_err(malformed)?;
+    let message_digest = Attribute {
+        oid: MESSAGE_DIGEST,
+        values: SetOfVec::try_from(vec![Any::encode_from(&digest_value).map_err(malformed)?]).map_err(malformed)?,
+    };
+    let signed_attrs = SetOfVec::try_from(vec![content_type, message_digest]).map_err(malformed)?;
+    let signed_digest = Sha256::digest(signed_attrs.to_der().map_err(malformed)?);
+    let signature = OctetString::new(sign(signed_digest.into())?).map_err(malformed)?;
+    let signer = SignerInfo {
+        version: CmsVersion::V1,
+        sid: SignerIdentifier::IssuerAndSerialNumber(IssuerAndSerialNumber {
+            issuer: certificate.tbs_certificate.issuer.clone(),
+            serial_number: certificate.tbs_certificate.serial_number.clone(),
+        }),
+        digest_alg: digest_algorithm.clone(),
+        signed_attrs: Some(signed_attrs),
+        signature_algorithm,
+        signature,
+        unsigned_attrs: None,
+    };
+    let certificates: Vec<_> = std::iter::once(certificate)
+        .chain(issuer)
+        .map(CertificateChoices::Certificate)
+        .collect();
+    let data = SignedData {
+        version: CmsVersion::V1,
+        digest_algorithms: SetOfVec::try_from(vec![digest_algorithm]).map_err(malformed)?,
+        encap_content_info: EncapsulatedContentInfo { econtent_type: DATA, econtent: None },
+        certificates: Some(CertificateSet::try_from(certificates).map_err(malformed)?),
+        crls: None,
+        signer_infos: vec![signer].try_into().map_err(malformed)?,
+    };
+    ContentInfo {
+        content_type: SIGNED_DATA,
+        content: Any::encode_from(&data).map_err(malformed)?,
+    }.to_der().map_err(malformed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CmsInspection {
     Unsupported,

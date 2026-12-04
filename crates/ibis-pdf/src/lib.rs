@@ -24,6 +24,7 @@ pub mod signature;
 mod signature_cms;
 mod signature_evidence;
 mod signature_timestamp;
+pub mod signing;
 pub mod xref;
 
 pub use container::{PdfContainer, SaveMode};

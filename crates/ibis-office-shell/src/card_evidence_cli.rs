@@ -17,6 +17,7 @@ const HELP: &str = "sorane-card readers
 sorane-card scan SCAN.json EVIDENCE.sorid
 sorane-card claims EVIDENCE.sorid
 sorane-card present EVIDENCE.sorid REQUEST.json VP.json
+sorane-card sign-pdf INPUT.pdf SIGNED.pdf [READER]
 
 Card PINs, passport MRZ fields and evidence passphrases are prompted privately.
 The presentation command writes a vp_token JSON value for the named verifier.
@@ -330,6 +331,154 @@ fn present(evidence_path: &Path, request_path: &Path, output: &Path) -> Result<(
     write_new(output, token.as_bytes())
 }
 
+const MAX_SIGNING_PDF_BYTES: usize = 64 * 1024 * 1024;
+const SHA256_DIGEST_INFO: &[u8] = &[
+    0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05,
+    0x00, 0x04, 0x20,
+];
+
+fn signer_name(certificate: &x509_cert::Certificate) -> Result<String, String> {
+    use x509_cert::der::asn1::{BmpString, ObjectIdentifier};
+    use x509_cert::der::{Tag, Tagged};
+
+    use x509_cert::der::asn1::Any;
+    use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
+
+    const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
+    let subject = &certificate.tbs_certificate;
+    let alternate = subject.get::<SubjectAltName>().map_err(|error| {
+        format!("Could not read alternative names from the signature certificate ({error})")
+    })?;
+    let mut alternate_names = Vec::new();
+    if let Some((_, names)) = &alternate {
+        for name in &names.0 {
+            match name {
+                GeneralName::DirectoryName(directory) => {
+                    alternate_names.extend(
+                        directory
+                            .0
+                            .iter()
+                            .flat_map(|rdn| rdn.0.iter())
+                            .filter(|attribute| attribute.oid == COMMON_NAME)
+                            .map(|attribute| &attribute.value),
+                    );
+                }
+                GeneralName::OtherName(other) if other.type_id == COMMON_NAME => {
+                    alternate_names.push(&other.value);
+                }
+                _ => {}
+            }
+        }
+    }
+    let candidates: Vec<&Any> = if alternate_names.is_empty() {
+        subject
+            .subject
+            .0
+            .iter()
+            .flat_map(|rdn| rdn.0.iter())
+            .filter(|attribute| attribute.oid == COMMON_NAME)
+            .map(|attribute| &attribute.value)
+            .collect()
+    } else {
+        alternate_names
+    };
+    let [name] = candidates.as_slice() else {
+        return Err("The signature certificate must identify one signer name".into());
+    };
+    let name = match name.tag() {
+        Tag::Utf8String | Tag::PrintableString => std::str::from_utf8(name.value())
+            .map(str::to_owned)
+            .map_err(|error| error.to_string())?,
+        Tag::BmpString => name
+            .decode_as::<BmpString>()
+            .map_err(|error| error.to_string())?
+            .chars()
+            .collect(),
+        _ => return Err("Unsupported name encoding in signature certificate".into()),
+    };
+    if name.trim().is_empty() || name.chars().any(char::is_control) {
+        return Err("Invalid common name in signature certificate".into());
+    }
+    Ok(name)
+}
+
+fn sign_pdf(input: &Path, output: &Path, reader: Option<&str>) -> Result<(), String> {
+    use crate::jpki_card::{read_jpki_sign_certificates, sign_with_jpki_sign_key};
+    use sha2::{Digest, Sha256};
+    use x509_cert::der::Decode;
+
+    let pdf = read(input, MAX_SIGNING_PDF_BYTES)?;
+    if output.symlink_metadata().is_ok() {
+        return Err("The signature output already exists".into());
+    }
+    let mut card = PcscCardTransport::connect(reader)?;
+    let (sign_cert, issuer) = read_jpki_sign_certificates(&mut card)?;
+    let certificate = x509_cert::Certificate::from_der(&sign_cert)
+        .map_err(|error| format!("Could not read the signature certificate ({error})"))?;
+    let signer = signer_name(&certificate)?;
+    let now = time::OffsetDateTime::now_utc();
+    let seconds = now.unix_timestamp();
+    let validity = &certificate.tbs_certificate.validity;
+    if seconds < validity.not_before.to_unix_duration().as_secs() as i64
+        || seconds > validity.not_after.to_unix_duration().as_secs() as i64
+    {
+        return Err("The signature certificate is outside its validity period".into());
+    }
+    let pdf_date = format!(
+        "D:{:04}{:02}{:02}{:02}{:02}{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second(),
+    );
+    let hash = format!("{:x}", Sha256::digest(&pdf));
+    let signed = ibis_pdf::signing::sign_detached(pdf, &signer, &pdf_date, |document_digest| {
+        eprintln!(
+            "Sign the reviewed PDF {:?} as {signer:?}. Source SHA-256 {hash}",
+            input
+        );
+        if secret("Type YES to confirm this PDF and signer: ")
+            .map_err(ibis_pdf::Error::new)?
+            .as_str()
+            != "YES"
+        {
+            return Err(ibis_pdf::Error::new("Signing was cancelled"));
+        }
+        let pin = secret("JPKI signature PIN: ").map_err(ibis_pdf::Error::new)?;
+        if !(6..=16).contains(&pin.len())
+            || !pin
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
+            return Err(ibis_pdf::Error::new(
+                "JPKI signature PIN must be 6-16 uppercase letters or digits",
+            ));
+        }
+        ibis_pdf::signing::create_rsa_sha256(
+            document_digest,
+            &sign_cert,
+            issuer.as_deref(),
+            |digest| {
+                let mut digest_info = SHA256_DIGEST_INFO.to_vec();
+                digest_info.extend_from_slice(&digest);
+                let (signature, actual_cert, _) =
+                    sign_with_jpki_sign_key(&mut card, &pin, &digest_info)
+                        .map_err(ibis_pdf::Error::new)?;
+                if actual_cert != sign_cert {
+                    return Err(ibis_pdf::Error::new(
+                        "The card certificate changed before signing",
+                    ));
+                }
+                Ok(signature)
+            },
+        )
+    })
+    .map_err(|error| error.to_string())?;
+    write_new(output, &signed)
+}
+
 pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), String> {
     let args: Vec<_> = args.into_iter().collect();
     let command = args.first().and_then(|s| s.to_str());
@@ -350,6 +499,11 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
         (Some("present"), [evidence, request, output]) => {
             present(Path::new(evidence), Path::new(request), Path::new(output))?
         }
+        (Some("sign-pdf"), [input, output]) => sign_pdf(Path::new(input), Path::new(output), None)?,
+        (Some("sign-pdf"), [input, output, reader]) => {
+            let reader = reader.to_str().ok_or("Reader name must be UTF-8")?;
+            sign_pdf(Path::new(input), Path::new(output), Some(reader))?;
+        }
         _ => return Err(HELP.into()),
     }
     Ok(())
@@ -358,6 +512,30 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_uses_the_jpki_alternative_name_before_the_subject_identifier() {
+        use x509_cert::der::Decode;
+        use x509_cert::ext::AsExtension;
+        use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
+        use x509_cert::name::Name;
+
+        let mut cert = x509_cert::Certificate::from_der(include_bytes!(
+            "../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der"
+        ))
+        .unwrap();
+        assert_eq!(signer_name(&cert).unwrap(), "Synthetic Test Signer");
+        let alternate: Name = "CN=試験署名者".parse().unwrap();
+        let san = SubjectAltName(vec![GeneralName::DirectoryName(alternate)]);
+        let extension = san
+            .to_extension(&cert.tbs_certificate.subject, &[])
+            .unwrap();
+        cert.tbs_certificate
+            .extensions
+            .get_or_insert_with(Vec::new)
+            .push(extension);
+        assert_eq!(signer_name(&cert).unwrap(), "試験署名者");
+    }
 
     #[test]
     fn card_number_verifier_requires_the_configured_id_and_exact_endpoint() {
