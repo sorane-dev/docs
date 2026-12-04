@@ -11,6 +11,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.core.content.ContextCompat;
+
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -226,6 +228,6 @@ final class LocalAssistantDialog {
                     failure.run();
                 }
             }
-        }, context.getMainExecutor());
+        }, ContextCompat.getMainExecutor(context));
     }
 }
