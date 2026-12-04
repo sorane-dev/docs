@@ -46,6 +46,7 @@ pub fn native_quit_allowed(cx: &mut App) -> bool {
         quit_asking_to_save(cx);
         false
     } else {
+        crate::window_editors::save_workspace_before_quit(cx);
         true
     }
 }
@@ -64,6 +65,7 @@ pub fn quit_asking_to_save(cx: &mut App) {
 }
 
 fn quit_asking_to_save_now(cx: &mut App) {
+    crate::window_editors::save_workspace_before_quit(cx);
     let mut asking = false;
     for handle in cx.windows() {
         let Ok(editors) = crate::window_editors::all_in_window(handle, cx) else {

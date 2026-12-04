@@ -15,6 +15,8 @@ pub mod compare;
 pub mod form_assist;
 pub mod github;
 pub mod local_graph;
+#[cfg(target_os = "macos")]
+mod macos_bookmark;
 pub mod model;
 pub mod outline;
 pub mod proofread;

@@ -23,6 +23,9 @@ const MAX_VAULT_SESSIONS: usize = 16;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedTab {
     pub path: PathBuf,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bookmark: Option<String>,
     #[serde(default)]
     pub pinned: bool,
 }
@@ -37,6 +40,9 @@ pub struct PersistedPane {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSession {
     pub vault_root: Option<PathBuf>,
+    #[cfg(target_os = "macos")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_bookmark: Option<String>,
     #[serde(default)]
     pub left_sidebar_open: bool,
     #[serde(default)]
@@ -142,8 +148,14 @@ pub(crate) fn save_session_to(store_file: &Path, session: &WorkspaceSession) {
     write_store(store_file, &store);
 }
 
-/// Load the most recent saved workspace session, filtering out paths that no longer exist.
-pub fn load_last_session() -> Option<WorkspaceSession> {
+pub(crate) struct LoadedSession {
+    pub session: WorkspaceSession,
+    #[cfg(target_os = "macos")]
+    pub access: Vec<crate::macos_bookmark::Access>,
+}
+
+/// Load the most recent session and activate access before checking saved paths.
+pub(crate) fn load_last_session() -> Option<LoadedSession> {
     #[cfg(not(target_family = "wasm"))]
     {
         let path = store_path()?;
@@ -156,19 +168,56 @@ pub fn load_last_session() -> Option<WorkspaceSession> {
         if session.vault_root.is_none() && session.panes.iter().all(|p| p.tabs.is_empty()) {
             return None;
         }
-        Some(session)
+        Some(LoadedSession { session })
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn load_last_session_from(store_file: &Path) -> Option<WorkspaceSession> {
+pub(crate) fn load_last_session_from(store_file: &Path) -> Option<LoadedSession> {
     let store = load_store(store_file);
     let mut session = store.last_session?;
+    #[cfg(target_os = "macos")]
+    let access = restore_bookmarks(&mut session);
     prune_missing_paths(&mut session);
     if session.vault_root.is_none() && session.panes.iter().all(|p| p.tabs.is_empty()) {
         return None;
     }
-    Some(session)
+    Some(LoadedSession {
+        session,
+        #[cfg(target_os = "macos")]
+        access,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn restore_bookmarks(session: &mut WorkspaceSession) -> Vec<crate::macos_bookmark::Access> {
+    use crate::macos_bookmark::Access;
+
+    let mut access = Vec::new();
+    let mut moved_vault = None;
+    if let Some(root) = session.vault_root.as_mut()
+        && let Some((path, scope)) = session.vault_bookmark.as_deref().and_then(Access::resolve)
+        && path.is_dir()
+    {
+        if *root != path {
+            moved_vault = Some((root.clone(), path.clone()));
+            *root = path;
+        }
+        access.push(scope);
+    }
+    for tab in session.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+        if let Some((path, scope)) = tab.bookmark.as_deref().and_then(Access::resolve)
+            && path.is_file()
+        {
+            tab.path = path;
+            access.push(scope);
+        } else if let Some((old_root, new_root)) = &moved_vault
+            && let Ok(relative) = tab.path.strip_prefix(old_root)
+        {
+            tab.path = new_root.join(relative);
+        }
+    }
+    access
 }
 
 /// Load a previously saved session for a specific Vault root (used when switching Vaults).
@@ -542,6 +591,8 @@ mod tests {
 
         let session = WorkspaceSession {
             vault_root: Some(vault.clone()),
+            #[cfg(target_os = "macos")]
+            vault_bookmark: None,
             left_sidebar_open: true,
             left_panel: LeftPanelKind::Vault,
             left_sidebar_width: 280.0,
@@ -555,10 +606,14 @@ mod tests {
                     tabs: vec![
                         PersistedTab {
                             path: existing.clone(),
+                            #[cfg(target_os = "macos")]
+                            bookmark: Some("invalid bookmark".into()),
                             pinned: true,
                         },
                         PersistedTab {
                             path: missing,
+                            #[cfg(target_os = "macos")]
+                            bookmark: None,
                             pinned: false,
                         },
                     ],
@@ -568,7 +623,7 @@ mod tests {
         };
 
         save_session_to(&store_file, &session);
-        let loaded = load_last_session_from(&store_file).expect("load session");
+        let loaded = load_last_session_from(&store_file).expect("load session").session;
         assert_eq!(loaded.vault_root.as_deref(), Some(vault.as_path()));
         assert_eq!(loaded.panes.len(), 1);
         assert_eq!(loaded.panes[0].tabs.len(), 1);

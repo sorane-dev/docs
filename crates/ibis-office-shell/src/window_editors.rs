@@ -97,6 +97,11 @@ pub trait WorkspaceEditorHost: Sized + 'static {
     /// Every resident [`SlideEditor`] hosted in this window (across all panes and tabs).
     fn all_editors(&self, cx: &App) -> Vec<Entity<SlideEditor>>;
 
+    /// Persist the workspace that should be restored on the next app launch.
+    fn save_session_before_quit(&self, _cx: &App) -> bool {
+        false
+    }
+
     /// Activate the tab / pane showing `path` if hosted in this window.
     fn activate_editor_by_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) -> bool;
 }
@@ -106,6 +111,7 @@ struct HostResolver {
     type_id: TypeId,
     active: fn(&AnyView, &App) -> Option<Entity<SlideEditor>>,
     all: fn(&AnyView, &App) -> Vec<Entity<SlideEditor>>,
+    save_session: fn(&AnyView, &App) -> bool,
     activate_path: fn(&AnyView, &Path, &mut Window, &mut App) -> bool,
 }
 
@@ -143,6 +149,12 @@ pub fn register_host<H: WorkspaceEditorHost>(cx: &mut App) {
                     .ok()
                     .map(|host| host.read(cx).all_editors(cx))
                     .unwrap_or_default()
+            },
+            save_session: |view, cx| {
+                view.clone()
+                    .downcast::<H>()
+                    .ok()
+                    .is_some_and(|host| host.read(cx).save_session_before_quit(cx))
             },
             activate_path: |view, path, window, cx| {
                 view.clone()
@@ -206,6 +218,27 @@ pub fn all_in_window(handle: AnyWindowHandle, cx: &mut App) -> Result<Vec<Entity
         return Ok(Vec::new());
     };
     root.update(cx, |root, _, cx| all_in_root(root, cx)).map_err(|_| ())
+}
+
+pub(crate) fn save_workspace_before_quit(cx: &mut App) {
+    let active = cx.active_window();
+    let other_windows = cx.windows().into_iter().filter(|h| Some(*h) != active);
+    for handle in active.into_iter().chain(other_windows) {
+        let Some(root) = handle.downcast::<Root>() else {
+            continue;
+        };
+        let saved = root.update(cx, |root, _, cx| {
+            cx.try_global::<WindowEditorHostRegistry>().is_some_and(|registry| {
+                registry
+                    .resolvers
+                    .iter()
+                    .any(|resolver| (resolver.save_session)(root.view(), cx))
+            })
+        });
+        if saved.unwrap_or(false) {
+            break;
+        }
+    }
 }
 
 /// If `handle` hosts a tab/editor showing `path`, activate that tab inside the host.

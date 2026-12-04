@@ -634,6 +634,8 @@ const TREE_ROW_LIMIT: usize = 200;
 const MAX_CLOSED_TABS: usize = 20;
 
 pub struct SoraneWorkspace {
+    #[cfg(target_os = "macos")]
+    restored_file_access: Vec<crate::macos_bookmark::Access>,
     pub(crate) panes: Vec<PaneGroup<Entity<SlideEditor>>>,
     pub(crate) layout: SplitLayout,
     pub(crate) active_pane: PaneId,
@@ -754,6 +756,8 @@ impl SoraneWorkspace {
         let saved_github_session = github::load_session();
 
         let mut ws = Self {
+            #[cfg(target_os = "macos")]
+            restored_file_access: Vec::new(),
             panes: vec![initial_pane],
             layout: SplitLayout::Single(PaneId(0)),
             active_pane: PaneId(0),
@@ -811,8 +815,12 @@ impl SoraneWorkspace {
             cx.windows().len(),
             &INITIAL_SESSION_RESTORE_DONE,
         ) {
-            if let Some(session) = load_last_session() {
-                ws.restore_session(session, window, cx);
+            if let Some(loaded) = load_last_session() {
+                #[cfg(target_os = "macos")]
+                {
+                    ws.restored_file_access = loaded.access;
+                }
+                ws.restore_session(loaded.session, window, cx);
             } else {
                 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
                 if let Ok(default_vault) = github::ensure_default_local_vault(current_help_locale())
@@ -990,7 +998,7 @@ impl SoraneWorkspace {
         }
         if renamed_any {
             self.refresh_vault_folder(window, cx);
-            self.save_workspace_session();
+            self.save_workspace_session(cx);
         }
     }
 
@@ -1449,7 +1457,7 @@ impl SoraneWorkspace {
     ) {
         if let Some(pane) = self.pane_mut(pane_id) {
             let _ = pane.toggle_pin(tab_idx);
-            self.save_workspace_session();
+            self.save_workspace_session(cx);
             cx.notify();
         }
     }
@@ -1513,7 +1521,7 @@ impl SoraneWorkspace {
         }
         self.active_pane = dst_id;
         self.focus_active_editor(window, cx);
-        self.save_workspace_session();
+        self.save_workspace_session(cx);
         cx.notify();
     }
 
@@ -1578,7 +1586,7 @@ impl SoraneWorkspace {
         self.create_and_open_vault_note(full_path, &today, false, window, cx);
     }
 
-    pub(crate) fn snapshot_session(&self) -> WorkspaceSession {
+    fn snapshot_session(&self, cx: &App) -> WorkspaceSession {
         let split_ratio = match self.layout {
             SplitLayout::Single(_) => None,
             SplitLayout::Split { ratio, .. } => Some(ratio),
@@ -1589,12 +1597,19 @@ impl SoraneWorkspace {
             let mut tabs = Vec::new();
             let mut mapped_active = 0usize;
             for (idx, tab) in pane.tabs.iter().enumerate() {
-                if let Some(path) = &tab.path {
+                let path = tab
+                    .state
+                    .resident()
+                    .and_then(|editor| editor.read(cx).file_path())
+                    .or_else(|| tab.path.clone());
+                if let Some(path) = path {
                     if idx == pane.active_tab {
                         mapped_active = tabs.len();
                     }
                     tabs.push(PersistedTab {
-                        path: path.clone(),
+                        #[cfg(target_os = "macos")]
+                        bookmark: crate::macos_bookmark::create(&path, false),
+                        path,
                         pinned: tab.pinned,
                     });
                 }
@@ -1611,6 +1626,11 @@ impl SoraneWorkspace {
         }
         WorkspaceSession {
             vault_root: self.vault.as_ref().map(|v| v.root().to_path_buf()),
+            #[cfg(target_os = "macos")]
+            vault_bookmark: self
+                .vault
+                .as_ref()
+                .and_then(|vault| crate::macos_bookmark::create(vault.root(), true)),
             left_sidebar_open: self.left_sidebar_open,
             left_panel: self.left_panel,
             left_sidebar_width: self.left_sidebar_width,
@@ -1623,11 +1643,13 @@ impl SoraneWorkspace {
         }
     }
 
-    pub(crate) fn save_workspace_session(&self) {
-        let snap = self.snapshot_session();
-        if snap.vault_root.is_some() || !snap.panes.is_empty() {
-            save_session(&snap);
+    pub(crate) fn save_workspace_session(&self, cx: &App) -> bool {
+        let snap = self.snapshot_session(cx);
+        if snap.vault_root.is_none() && snap.panes.is_empty() {
+            return false;
         }
+        save_session(&snap);
+        true
     }
 
     fn restore_session(
@@ -1825,7 +1847,7 @@ impl SoraneWorkspace {
         self.cached_search_query.clear();
         self.left_sidebar_open = true;
         self.left_panel = LeftPanelKind::Vault;
-        self.save_workspace_session();
+        self.save_workspace_session(cx);
         cx.notify();
     }
 
@@ -1934,7 +1956,7 @@ impl SoraneWorkspace {
         }
         self.enforce_tab_budget(cx);
         self.focus_active_editor(window, cx);
-        self.save_workspace_session();
+        self.save_workspace_session(cx);
         cx.notify();
     }
 
@@ -2033,7 +2055,7 @@ impl SoraneWorkspace {
                 self.active_pane = other;
             } else {
                 // Closing the last tab in the sole pane closes the window cleanly.
-                self.save_workspace_session();
+                self.save_workspace_session(cx);
                 window.remove_window();
                 return;
             }
@@ -2126,7 +2148,7 @@ impl SoraneWorkspace {
                 .await;
             let _ = this.update_in(cx, |ws, window, cx| match scanned {
                 Ok(folder) => {
-                    ws.save_workspace_session();
+                    ws.save_workspace_session(cx);
                     let new_root = folder.root().to_path_buf();
                     ws.vault = Some(Arc::new(folder));
                     ws.collapsed_dirs.clear();
@@ -2152,7 +2174,7 @@ impl SoraneWorkspace {
                     {
                         ws.open_path_in_active_pane(index_path, window, cx);
                     }
-                    ws.save_workspace_session();
+                    ws.save_workspace_session(cx);
                     cx.notify();
                 }
                 Err(err) => {
@@ -2918,6 +2940,8 @@ impl SoraneWorkspace {
 
     /// Window close guard: verify every resident editor across all tabs/panes.
     pub fn window_should_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        // A save or discard confirmation can remove the window directly.
+        self.save_workspace_session(cx);
         let mut to_check: Vec<(PaneId, usize, Entity<SlideEditor>)> = Vec::new();
         for pane in &self.panes {
             for (idx, tab) in pane.tabs.iter().enumerate() {
@@ -2938,7 +2962,6 @@ impl SoraneWorkspace {
                 return false;
             }
         }
-        self.save_workspace_session();
         true
     }
 
@@ -6314,6 +6337,10 @@ impl SoraneWorkspace {
 }
 
 impl WorkspaceEditorHost for SoraneWorkspace {
+    fn save_session_before_quit(&self, cx: &App) -> bool {
+        self.save_workspace_session(cx)
+    }
+
     fn active_editor(&self, _cx: &App) -> Option<Entity<SlideEditor>> {
         self.pane(self.active_pane)
             .and_then(|p| p.active())
