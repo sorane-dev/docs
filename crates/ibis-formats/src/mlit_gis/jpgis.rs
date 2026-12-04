@@ -12,7 +12,7 @@ use roxmltree::{Document, Node};
 use super::{SOURCE_URL, decode_metadata, entry, sibling_stem};
 use crate::{
     Error,
-    gis::{GisDataset, GisFeature, GisGeometry},
+    gis::{self, GisDataset, GisFeature, GisGeometry},
     zip::Archive,
 };
 
