@@ -36,3 +36,21 @@
 | [児童手当認定請求 XLSX](https://www.city.chiba.jp/kodomomirai/kodomomirai/kateishien/documents/youshiki2_ninteiseikyuusyo.xlsx) | `0dda27a8acd2d68d7aca7a25bd77cd2db2f8efe7881b8314b8b587dcc89f17c4` |
 | [医療費助成受給券再交付 XLSX](https://www.city.chiba.jp/kodomomirai/kodomomirai/kateishien/documents/excel4.xlsx) | `20fd7f09a7c04bed4f1b08947c534a369eeb2ad2ee85a341d2887264711ddec9` |
 | [道路占用許可申請 XLSX](https://www.pref.fukuoka.lg.jp/uploaded/life/819273_62902861_misc.xlsx) | `c9560423cbb9438e8d311827fb35d7fac3d08b3b1077318c3f75276a84632a7a` |
+
+## 墨田区様式での申請者ウォークスルー
+
+同じ公開原本を使う[申請者画面の試作](../../scripts/walkthrough-childcare-soraneform.mjs)を追加した。公開原本の XLSX を `childcare.xlsx`、標準就労証明書を `employment.xlsx` として作業用ディレクトリに置く。スクリプトは表に父・母・児童、裏に同居親族の氏名を提案し、表裏を別々の BindingSpec で適用する。裏の `C33` に記入した後、表の `C33` が元の値のままであることを再読込して確認する。
+
+両保護者を外勤とした合成シナリオを選んだ。勤務先が作成した原本の代わりに、標準様式に架空の発行事業所、氏名と生年月日を記入した2件を試用開始時に作成する。添付選択では、証明書の氏名と生年月日を選択先の保護者と照合する。添付不足や取り違えがある状態では確認画面へ進めない。試験提出では、申請書と証明書2件を一つの ZIP にまとめて暗号化し、ZIP と各 XLSX のハッシュを受取側で照合する。
+
+```sh
+npm ci
+./node_modules/.bin/tsc --target es2022 --module esnext --moduleResolution bundler \
+  --lib es2022,dom,dom.iterable --strict --skipLibCheck \
+  www/spot/delivery-envelope.ts www/spot/delivery-client.ts worker/delivery-relay.ts
+node scripts/walkthrough-childcare-soraneform.mjs /path/to/public-blanks /path/to/ibisOffice
+```
+
+表示されたループバック URL で操作できる。自動検証には `npx playwright-core install chromium` で Chromium を用意し、上のコマンドに `--test` を付ける。試験用の ZIP は最終確認画面からダウンロードできる。元の XLSX や試験用の個別ファイルはコミットしない。
+
+ブラウザ試作の項目対応は事前指定で、Wallet は合成プロフィールを使う。証明書の照合は対象者の取り違えを検出する試験で、勤務先による発行や本人性を検証するものではない。Excel の外勤チェックは記入せず、デモの確認画面に未記入箇所を示す。実際の申請時は別紙の同意書等も公式案内で確認する。実 Wallet、soraneDocs の Assistant 画面での変換、墨田区への正式提出は未実施。

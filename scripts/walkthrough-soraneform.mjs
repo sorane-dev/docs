@@ -1,26 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run the applicant walkthrough with synthetic inputs and an in-memory soraneSend relay.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { copyFile, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { join } from 'node:path';
 import { createInterface as createPrompt } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
-import {
-  assertRecipientMatches, createSignedManifest, decryptBlobBytes, encryptBlobBytes,
-  extractRecipientDidFromDocument, generateEncryptionKeyPair, generateSigningKeyPair,
-  openDeliveryEnvelope, sealDeliveryEnvelope, verifySignedManifest,
-} from '../www/spot/delivery-envelope.js';
-import {
-  collectInboxFromRelays, deliverEnvelopeToRelays, downloadEncryptedBlobFromRelays,
-  uploadEncryptedBlobToRelays,
-} from '../www/spot/delivery-client.js';
-import {
-  createMemoryBlobStore, createMemoryDeliveryRelayStore, dispatchDeliveryRelay,
-} from '../worker/delivery-relay.js';
+import { createLocalRecipient, openMcp, sha256 } from './soraneform-walkthrough-support.mjs';
 
 const [binary = 'target/debug/ibisOffice', flag] = process.argv.slice(2);
 assert(flag === undefined || flag === '--yes', 'Usage: node scripts/walkthrough-soraneform.mjs [ibisOffice] [--yes]');
@@ -31,38 +18,12 @@ const fixture = await readFile(join(demo, 'site-entry.soraneform.json'));
 const form = JSON.parse(fixture);
 const { binding: spec } = form;
 const sheet = spec.matcher.sheet;
-const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const workbook = join(inputs, form.document.name);
 assert.equal(sha256(await readFile(workbook)), form.document.sha256, '様式のハッシュが一致しません');
 assert.equal(form.submission.destination, 'local-demo');
 
 const folder = await realpath(await mkdtemp(join(tmpdir(), 'soraneform-')));
-const server = spawn(resolve(binary), ['--mcp', '--allow-dir', folder], {
-  stdio: ['pipe', 'pipe', 'inherit'],
-});
-const lines = createInterface({ input: server.stdout });
-const replies = lines[Symbol.asyncIterator]();
-const exited = new Promise((done) => server.once('close', done));
-server.on('error', (error) => {
-  console.error(error.message);
-  lines.close();
-});
-server.stdin.on('error', () => lines.close());
-let requestId = 0;
-
-async function call(name, args, expectError = false) {
-  const id = ++requestId;
-  server.stdin.write(JSON.stringify({
-    jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
-  }) + '\n');
-  const { value } = await replies.next();
-  assert(value, `MCP stopped during ${name}`);
-  const reply = JSON.parse(value);
-  assert.equal(reply.id, id);
-  const failed = Boolean(reply.error || reply.result?.isError);
-  assert.equal(failed, expectError, `${name}: ${JSON.stringify(reply.error ?? reply.result)}`);
-  return reply.result?.structuredContent;
-}
+const { call, close } = openMcp(binary, folder);
 
 async function confirm(question) {
   if (flag === '--yes') return true;
@@ -147,68 +108,28 @@ async function walkthrough() {
   assert.equal(sha256(await readFile(workbook)), form.document.sha256);
   const bytes = new Uint8Array(await readFile(path));
 
-  const sender = await generateSigningKeyPair();
-  const recipient = await generateSigningKeyPair();
-  const key = await generateEncryptionKeyPair('#recipient');
-  const manifest = await createSignedManifest({
-    rootPrivateJwk: recipient.privateJwk, rootPublicJwk: recipient.publicJwk, seq: 1,
-    encryptionKeys: [{ id: key.id, alg: key.alg, publicKeyJwk: key.publicJwk }],
-    relays: [{ priority: 1, url: 'https://soraneform.example/api/delivery/v1', provider: 'cloudflare' }],
-  });
-  const verified = await verifySignedManifest(manifest);
-  const markdown = `---\nrecipient_did: "${recipient.did}"\n---\n入構申請（サンプル）\n`;
-  assertRecipientMatches(extractRecipientDidFromDocument(markdown, 'markdown'), verified.subject_did);
-  const id = randomUUID();
+  const recipient = await createLocalRecipient('入構申請（サンプル）');
   const metadata = {
-    version: 'sorane-application/0.1', submission_id: id,
+    version: 'sorane-application/0.1', submission_id: randomUUID(),
     form_id: spec.id, form_version: spec.version, template_sha256: sha256(fixture),
     document_sha256: sha256(bytes),
   };
-  console.log('提出先: 架空施設（ローカル試用）', verified.subject_did);
+  console.log('提出先: 架空施設（ローカル試用）', recipient.did);
   console.log('提出物: filled.xlsx と様式・提出 ID・ファイル照合用のメタデータ');
   if (!await confirm('この宛先と内容で提出しますか？')) return;
 
-  const relay = createMemoryDeliveryRelayStore();
-  const blobStore = createMemoryBlobStore();
-  const fetchImpl = (url, init) => {
-    assert.equal(new URL(url).origin, 'https://soraneform.example');
-    return dispatchDeliveryRelay(new Request(url, init), relay, { blobStore });
-  };
-  const { encryptedBytes, ref } = await encryptBlobBytes(bytes, {
-    filename: 'filled.xlsx',
+  const { receipt } = await recipient.send({
+    bytes, filename: 'filled.xlsx',
     mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    metadata,
   });
-  const upload = await uploadEncryptedBlobToRelays(manifest.relays, ref.blob_id, encryptedBytes, {
-    fetchImpl, auth: { rootPrivateJwk: sender.privateJwk, rootPublicJwk: sender.publicJwk },
-  });
-  assert.equal(upload.succeeded.length, 1);
-  const sealed = await sealDeliveryEnvelope({
-    senderPrivateJwk: sender.privateJwk, senderPublicJwk: sender.publicJwk,
-    recipientManifest: manifest, docId: id, contentType: 'text/markdown',
-    payload: { markdown, blob_ref: ref, application: metadata },
-  });
-  const result = await deliverEnvelopeToRelays(manifest, sealed, { fetchImpl });
-  console.log('リレー受領', { submission_id: id, envelope_id: result.envelopeId, status: result.succeeded[0].status });
-
-  const inbox = await collectInboxFromRelays(manifest.relays, recipient.privateJwk, recipient.publicJwk, { fetchImpl });
-  assert.equal(inbox.items.length, 1);
-  const received = await openDeliveryEnvelope(inbox.items[0].envelope, {
-    recipientPrivateJwk: key.privateJwk, recipientDid: recipient.did, expectedSenderDid: sender.did,
-  });
-  assert.equal(received.docId, id);
-  assert.deepEqual(received.payload.application, metadata);
-  const encrypted = await downloadEncryptedBlobFromRelays(manifest.relays, received.payload.blob_ref.blob_id, { fetchImpl });
-  const restored = await decryptBlobBytes(encrypted, received.payload.blob_ref);
-  assert.equal(sha256(restored), received.payload.application.document_sha256);
-  assert.deepEqual(restored, bytes);
+  console.log('リレー受領', receipt);
   console.log('試験用受取クライアントで署名・復号・提出メタデータ・XLSX の一致を確認しました。');
 }
 
 try {
   await walkthrough();
 } finally {
-  server.stdin.end();
-  lines.close();
-  await exited;
+  await close();
   await rm(folder, { recursive: true, force: true });
 }
