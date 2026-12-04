@@ -5695,10 +5695,12 @@ impl SlideEditor {
             .when(!mobile_viewer && !at_bottom && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(self.render_structured_mode_bar(cx));
         #[cfg(target_family = "wasm")]
-        let d = d.when(!focus, |d| d.children(self.device_file_banner(cx)));
-        d.children(format_banner)
-            .child(main_area)
-            .when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom, cx)))
+        let d = d.when(!focus && !narrow_phone, |d| d.children(self.device_file_banner(cx)));
+        let d = d.children(format_banner).child(main_area);
+        #[cfg(target_family = "wasm")]
+        // A wrapped notice above the phone canvas shifts document touch targets.
+        let d = d.when(!focus && narrow_phone, |d| d.children(self.device_file_banner(cx)));
+        d.when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(bottom_row)
