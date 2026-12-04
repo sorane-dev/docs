@@ -355,10 +355,20 @@ pub(crate) struct WebEditorState {
     /// XML Spreadsheet imports must save to a new XLSX, away from their source handle.
     pub(crate) xmlss_import: bool,
     pub(crate) open_generation: u64,
+    /// Opened through the device file picker, rather than a URL or a vault.
+    device_file: bool,
     /// Exact input for comparison while this law has no edits.
     pub(crate) law_source: Option<std::sync::Arc<Vec<u8>>>,
     /// In-window structured tree view for complex linkage CSVs in the Web build.
     pub(crate) structured_view: Option<Entity<crate::structured_view::View>>,
+}
+
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WebDocumentOrigin {
+    Startup,
+    DevicePicker,
+    Other,
 }
 
 /// JTD read-only preview, image-gallery, and thumbnail state grouped out of [`SlideEditor`].
@@ -1546,7 +1556,11 @@ impl SlideEditor {
         #[cfg(not(target_family = "wasm"))]
         { self.bom_source = None; }
         #[cfg(target_family = "wasm")]
-        { self.web.law_source = None; self.web.xmlss_import = false; }
+        {
+            self.web.law_source = None;
+            self.web.xmlss_import = false;
+            self.web.device_file = false;
+        }
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
         {
             self.phone_editing = false;
@@ -1792,7 +1806,7 @@ impl SlideEditor {
                     return;
                 }
             };
-            this.update_in(cx, |this, window, cx| this.open_web_bytes(name, data, false, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.open_web_document(name, data, WebDocumentOrigin::DevicePicker, window, cx)).ok();
         })
         .detach();
     }
@@ -1838,6 +1852,14 @@ impl SlideEditor {
     /// document. Initial links and the file picker use the same safe path.
     #[cfg(target_family = "wasm")]
     pub fn open_web_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let origin = if initial { WebDocumentOrigin::Startup } else { WebDocumentOrigin::Other };
+        self.open_web_document(name, data, origin, window, cx);
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_web_document(&mut self, name: String, data: Vec<u8>, origin: WebDocumentOrigin, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = origin == WebDocumentOrigin::Startup;
+        let device_file = origin == WebDocumentOrigin::DevicePicker;
         self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
@@ -1880,6 +1902,7 @@ impl SlideEditor {
                                 this.has_document = true;
                                 this.file_name = Some(name.clone());
                                 this.web.structured_view = Some(view);
+                                this.web.device_file = device_file;
                                 this.status = None;
                                 window.set_window_title(&format!("{name} — Docs"));
                                 cx.notify();
@@ -1899,7 +1922,10 @@ impl SlideEditor {
                 this.update_in(cx, |this, window, cx| {
                     if this.closed != closed || this.web.open_generation != generation { return; }
                     match result {
-                        Ok(opened) => this.load(opened.presentation, name, window, cx),
+                        Ok(opened) => {
+                            this.load(opened.presentation, name, window, cx);
+                            this.web.device_file = device_file;
+                        }
                         Err(err) => fail_open(this, &name, &err, cx),
                     }
                 }).ok();
@@ -1912,7 +1938,10 @@ impl SlideEditor {
                 this.update_in(cx, |this, window, cx| {
                     if this.closed != closed || this.web.open_generation != generation { return; }
                     match result {
-                        Ok(presentation) => this.load(presentation, name, window, cx),
+                        Ok(presentation) => {
+                            this.load(presentation, name, window, cx);
+                            this.web.device_file = device_file;
+                        }
                         Err(err) => fail_open(this, &name, &err, cx),
                     }
                 }).ok();
@@ -1923,7 +1952,10 @@ impl SlideEditor {
                 this.update_in(cx, |this, window, cx| {
                     if this.closed != closed || this.web.open_generation != generation { return; }
                     match result {
-                        Ok((presentation, gallery)) => this.load_jtd(presentation, name, data, gallery, window, cx),
+                        Ok((presentation, gallery)) => {
+                            this.load_jtd(presentation, name, data, gallery, window, cx);
+                            this.web.device_file = device_file;
+                        }
                         Err(err) => fail_open(this, &name, &err, cx),
                     }
                 }).ok();
@@ -2016,7 +2048,10 @@ impl SlideEditor {
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
-                Ok(None) if initial && !production_image && !crate::embed::show_download() => {
+                // Editable XLSX links need the original package for Save As. Keep the
+                // existing startup path for the viewer and other linked formats.
+                Ok(None) if initial && !production_image && !crate::embed::show_download()
+                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))) => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
                     this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation { return; }
@@ -2073,6 +2108,7 @@ impl SlideEditor {
                         name
                     };
                     this.load(opened.presentation, doc_name, window, cx);
+                    this.web.device_file = device_file;
                     if read_only_preview {
                         this.structured_preview = true;
                         this.document.set_read_only(true);
@@ -2099,6 +2135,34 @@ impl SlideEditor {
             .ok();
         })
         .detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn device_file_banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        if !self.web.device_file || self.loading || crate::host::is_connected() || crate::embed::is_view_only() {
+            return None;
+        }
+        let can_save = !self.is_read_only()
+            && !self.is_jtd_read_only()
+            && !self.structured_preview
+            && self.web.structured_view.is_none()
+            && (self.source.is_some() || self.host_text_format(self.file_name.as_deref()).is_some())
+            && with_format!(self, save_refused(self)).is_none();
+        let save_message = if can_save { "file.device-save-as" } else { "file.device-save-as-unavailable" };
+        let theme = cx.theme();
+        Some(h_flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.55))
+            .text_color(theme.foreground)
+            .child(crate::i18n::text("file.device-browser-processing"))
+            .child(crate::i18n::text(save_message)))
     }
 
     pub(crate) fn available_structured_modes(
@@ -5559,6 +5623,7 @@ impl SlideEditor {
             return d
                 .child(self.render_title_row(window, cx))
                 .when(!narrow_phone && self.show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
+                .children(self.device_file_banner(cx))
                 .child(div().flex_1().min_h_0().w_full().child(view));
         }
         #[cfg(target_os = "android")]
@@ -5674,14 +5739,18 @@ impl SlideEditor {
             && !self.structured_preview)
             .then(|| crate::format::driver(self.format.kind()).top_banner(self, cx))
             .flatten();
-        d.children(mobile_bar)
+        let d = d.children(mobile_bar)
             .when(!narrow_phone && !compact && !focus && show_title_row, |d| d.child(self.render_title_row(window, cx)))
             .when(!mobile_viewer && !at_bottom && !compact && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
             .when(!mobile_viewer && !at_bottom && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
-            .children(self.render_structured_mode_bar(cx))
-            .children(format_banner)
-            .child(main_area)
-            .when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom, cx)))
+            .children(self.render_structured_mode_bar(cx));
+        #[cfg(target_family = "wasm")]
+        let d = d.when(!focus && !narrow_phone, |d| d.children(self.device_file_banner(cx)));
+        let d = d.children(format_banner).child(main_area);
+        #[cfg(target_family = "wasm")]
+        // A wrapped notice above the phone canvas shifts document touch targets.
+        let d = d.when(!focus && narrow_phone, |d| d.children(self.device_file_banner(cx)));
+        d.when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(bottom_row)

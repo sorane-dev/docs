@@ -693,6 +693,10 @@ file.xltx-done	Exported to Excel template: {path}
 file.new-from-template-done	Created new document from template
 file.print-failed	Couldn't print: {error}
 file.print-exit	Couldn't print with Preview (exit code {status})
+file.open-device	Open a file from this device
+file.device-browser-processing	This file is processed in your browser.
+file.device-save-as	You can save a copy to this device.
+file.device-save-as-unavailable	Save As is unavailable in this view.
 file.pick-failed	Couldn't choose a file: {error}
 file.opening	Opening {name}…
 file.open-failed	Couldn't open {name}: {error}

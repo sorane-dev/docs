@@ -2,6 +2,7 @@
 // Run against a local repository-root server. See docs/browser-html-export.md.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { chromium } from 'playwright-core';
 import { wasmVersion } from './browser-test-version.mjs';
 
@@ -18,6 +19,8 @@ for (const ext of ['xlsx', 'pptx']) {
       localStorage.setItem('ibisoffice-lang', 'ja');
       localStorage.setItem('ibisOffice.app.last-started-version', version);
       localStorage.setItem('ibisOffice.font-setup.checked-version', version);
+      delete window.showSaveFilePicker;
+      delete Window.prototype.showSaveFilePicker;
     }, wasmVersion);
     await page.goto(`${root}/www/editor.html?open=../test/web/fixtures/html-export.${ext}`);
     await page.waitForFunction(() => !document.querySelector('#status'), null, { timeout: 180_000 });
@@ -65,6 +68,19 @@ for (const ext of ['xlsx', 'pptx']) {
       assert(html.includes('Slide編集') && html.includes('Third slide'));
       assert(html.includes('data:image/png;base64,') && html.includes('Cell A') && html.includes('Cell B'));
       assert(!html.includes('hidden slide secret'));
+    }
+    if (ext === 'xlsx') {
+      // An editable ?open= link must retain the workbook package for Save As.
+      const saved = page.waitForEvent('download', { timeout: 15_000 });
+      await page.keyboard.press('ControlOrMeta+Shift+s');
+      const workbook = await saved;
+      assert.equal(workbook.suggestedFilename(), 'html-export.xlsx');
+      assert.equal(await workbook.failure(), null);
+      const parts = unzipSync(await readFile(await workbook.path()));
+      assert.ok(parts['xl/workbook.xml'] && parts['xl/worksheets/sheet2.xml']);
+      const cellXml = ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']
+        .map(name => new TextDecoder().decode(parts[name])).join('');
+      assert.ok(cellXml.includes('ExcelEdit'), 'the XLSX copy contains the edit made through the link');
     }
     assert.deepEqual(errors, []);
     await page.close();

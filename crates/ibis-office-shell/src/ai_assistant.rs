@@ -8525,6 +8525,19 @@ impl SlideEditor {
         ];
 
         let mut chips_row = h_flex().flex_wrap().justify_center().gap_1p5();
+        #[cfg(target_family = "wasm")]
+        if !crate::host::is_connected() && !crate::embed::is_view_only() {
+            chips_row = chips_row.child(
+                Button::new("start-open-device-file")
+                    .primary()
+                    .xsmall()
+                    .disabled(streaming)
+                    .label(crate::i18n::text("file.open-device"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_file(&crate::actions::Open, window, cx);
+                    })),
+            );
+        }
         for (id, label, prompt_text) in quick_chips {
             let prompt_owned = prompt_text.to_string();
             chips_row = chips_row.child(
