@@ -2043,7 +2043,10 @@ impl SlideEditor {
                     Ok((opened, None))
                 }
                 Err(err) => Err(err),
-                Ok(None) if initial && !production_image && crate::embed::is_view_only() && !crate::embed::show_download() => {
+                // Editable XLSX links need the original package for Save As. Keep the
+                // existing startup path for the viewer and other linked formats.
+                Ok(None) if initial && !production_image && !crate::embed::show_download()
+                    && (crate::embed::is_view_only() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))) => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
                     this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation { return; }
