@@ -4,6 +4,7 @@
 
 //! Import Shapefile layers and their provenance from National Land Numerical Information ZIPs.
 
+mod geojson_zip;
 mod html;
 pub mod jpgis;
 pub mod open_api;
@@ -49,7 +50,7 @@ impl LayerInfo {
                 ("Data start", self.data_start.as_deref()),
                 ("Data end", self.data_end.as_deref()),
                 ("Use limitation", self.use_limitation.as_deref()),
-                ("Coordinate reference system (WKT)", self.crs.as_deref()),
+                ("Coordinate reference system", self.crs.as_deref()),
                 ("Declared DBF encoding", self.encoding.as_deref()),
             ]
             .into_iter()
@@ -82,7 +83,28 @@ fn sibling_stem(path: &str) -> (&str, &str) {
 
 fn matching_metadata<'a>(names: &'a [String], shape: &str) -> Option<&'a str> {
     let (folder, stem) = sibling_stem(shape);
-    entry(names, &format!("{folder}KS-META-{stem}.xml"))
+    let stem = stem.rsplit(['/', '\\']).next().unwrap_or(stem);
+    let alternatives = [
+        Some(stem),
+        ["Polygon", "Point", "Line"]
+            .iter()
+            .find_map(|suffix| stem.strip_suffix(suffix)),
+    ];
+    for stem in alternatives.into_iter().flatten() {
+        let expected = format!("KS-META-{stem}.xml");
+        if let Some(metadata) = entry(names, &format!("{folder}{expected}")) {
+            return Some(metadata);
+        }
+        let mut matches = names.iter().filter(|name| {
+            name.rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&expected))
+        });
+        if let Some(metadata) = matches.next().filter(|_| matches.next().is_none()) {
+            return Some(metadata);
+        }
+    }
+    None
 }
 
 fn read_sidecar(
@@ -204,16 +226,47 @@ pub fn is_package(data: &[u8]) -> bool {
     let Ok(archive) = Archive::new(data) else {
         return false;
     };
-    shape_layers(&archive.names()).next().is_some()
+    let names = archive.names();
+    shape_layers(&names).next().is_some() || geojson_zip::layers(&names).next().is_some()
 }
 
 pub fn inspect(data: &[u8]) -> Result<Vec<LayerInfo>, Error> {
     let archive = Archive::new(data)?;
     let mut names = archive.names();
     names.sort_unstable();
-    shape_layers(&names)
+    let shapes = shape_layers(&names)
         .map(|(shape, metadata)| read_layer_info(&archive, &names, shape, metadata))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !shapes.is_empty() {
+        return Ok(shapes);
+    }
+    geojson_zip::layers(&names)
+        .map(|(name, metadata)| {
+            geojson_zip::read(&archive, &names, name, metadata, None).map(|layer| layer.info)
+        })
         .collect()
+}
+
+pub fn is_geojson_zip(data: &[u8]) -> bool {
+    geojson_zip::is_package(data)
+}
+
+pub(crate) fn geojson_zip_markdown(data: &[u8]) -> Result<String, Error> {
+    geojson_zip::report(data, false).map(|(markdown, _)| markdown)
+}
+
+pub(crate) fn geojson_zip_svg(data: &[u8]) -> Result<String, Error> {
+    geojson_zip::report(data, true)?
+        .1
+        .ok_or_else(|| Error::new("No GeoJSON geometry to preview"))
+}
+
+pub(crate) fn geojson_zip_preview(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    if is_geojson_zip(data) {
+        geojson_zip::report(data, true).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 pub(super) fn preview_metadata(data: &[u8]) -> String {
@@ -279,9 +332,19 @@ fn read_attributes(
     let names = archive.names();
     let mut layers =
         shape_layers(&names).filter(|(name, _)| layer.is_none_or(|selected| *name == selected));
-    let (shape, metadata) = layers.next().ok_or_else(|| {
-        Error::new("No matching National Land Numerical Information Shapefile layer")
-    })?;
+    let Some((shape, metadata)) = layers.next() else {
+        let mut layers = geojson_zip::layers(&names)
+            .filter(|(name, _)| layer.is_none_or(|selected| selected == *name));
+        let (name, metadata) = layers
+            .next()
+            .ok_or_else(|| Error::new("No matching National Land Numerical Information layer"))?;
+        if layers.next().is_some() {
+            return Err(Error::new(
+                "This ZIP has multiple GeoJSON layers. Select one by its full entry name.",
+            ));
+        }
+        return geojson_zip::read(&archive, &names, name, metadata, bounds);
+    };
     if layers.next().is_some() {
         return Err(Error::new(
             "This ZIP has multiple layers. Select one by its full .shp entry name.",

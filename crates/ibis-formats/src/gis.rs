@@ -122,9 +122,15 @@ pub fn is_gis(data: &[u8]) -> bool {
 }
 
 pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
+    geojson_dataset(&geojson_value(data)?)
+}
+
+pub(super) fn geojson_value(data: &[u8]) -> Result<Value, Error> {
     let trimmed = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let val: Value = serde_json::from_slice(trimmed)
-        .map_err(|e| Error::new(format!("invalid GeoJSON: {e}")))?;
+    serde_json::from_slice(trimmed).map_err(|e| Error::new(format!("invalid GeoJSON: {e}")))
+}
+
+pub(super) fn geojson_dataset(val: &Value) -> Result<GisDataset, Error> {
     let mut ds = GisDataset {
         format: "GeoJSON".into(),
         ..Default::default()
@@ -137,10 +143,10 @@ pub fn parse_geojson(data: &[u8]) -> Result<GisDataset, Error> {
                 }
             }
         }
-        Some("Feature") => push_geojson_feature(&val, &mut ds),
+        Some("Feature") => push_geojson_feature(val, &mut ds),
         Some(_) => {
             let mut feat = GisFeature::default();
-            collect_geojson_geometry(&val, &mut feat.geometries);
+            collect_geojson_geometry(val, &mut feat.geometries);
             ds.features.push(feat);
         }
         None => return Err(Error::new("GeoJSON missing \"type\" field")),
@@ -338,7 +344,7 @@ type DbfRecords = (Vec<DbfField>, Vec<Option<Vec<String>>>);
 pub(super) struct DbfField {
     pub name: String,
     pub kind: u8,
-    length: usize,
+    pub(super) length: usize,
 }
 
 fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {

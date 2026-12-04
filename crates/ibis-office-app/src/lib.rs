@@ -1157,6 +1157,10 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
+            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
+                ibis_formats::extract::export_svg(Some("zip"), &raw_data).and_then(|svg| {
+                    svg.ok_or_else(|| ibis_formats::Error::new("No GeoJSON geometry to preview"))
+                })
             } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
                 ibis_formats::gsi_dem::to_svg(&raw_data)
             } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
@@ -1225,6 +1229,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::landxml::is_landxml(&raw_data)
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data)
+                || ibis_formats::mlit_gis::is_geojson_zip(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
                 || ibis_formats::citygml::plateau::is_package(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
@@ -1275,6 +1280,9 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::landxml::to_markdown(&raw_data)
             } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
                 ibis_formats::fgd::to_markdown(&raw_data)
+            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
+                ibis_formats::extract::extract_to_markdown(Some("zip"), &raw_data)
+                    .map(|extracted| extracted.markdown)
             } else if ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data) {
                 ibis_formats::mlit_gis::jpgis::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {

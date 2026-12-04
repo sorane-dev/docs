@@ -92,6 +92,10 @@ impl<'a> Archive<'a> {
         self.entries.contains_key(name)
     }
 
+    pub(crate) fn declared_size(&self, name: &str) -> Option<usize> {
+        self.entries.get(name).map(|entry| entry.size)
+    }
+
     /// The uncompressed contents of `name`, or `None` if there is no such entry.
     pub fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         self.read_bounded(name, usize::MAX)

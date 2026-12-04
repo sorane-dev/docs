@@ -42,7 +42,7 @@ impl Bounds {
         self.min_x <= x && x <= self.max_x && self.min_y <= y && y <= self.max_y
     }
 
-    fn overlaps(self, other: Self) -> bool {
+    pub(super) fn overlaps(self, other: Self) -> bool {
         self.max_x >= other.min_x
             && self.min_x <= other.max_x
             && self.max_y >= other.min_y
@@ -91,7 +91,12 @@ impl FromStr for Bounds {
 pub(super) fn require_shared_crs(first: Option<&str>, second: Option<&str>) -> Result<(), Error> {
     fn is_jgd2011_geographic(wkt: &str) -> bool {
         let wkt = wkt.trim();
-        wkt.starts_with(
+        matches!(
+            wkt,
+            "EPSG:6668"
+                | "urn:ogc:def:crs:EPSG::6668"
+                | "http://www.opengis.net/def/crs/EPSG/0/6668"
+        ) || wkt.starts_with(
             "GEOGCS[\"GCS_JGD_2011\",DATUM[\"D_JGD_2011\",SPHEROID[\"GRS_1980\",6378137,",
         ) && wkt.contains("PRIMEM[\"Greenwich\",0")
             && wkt.contains("UNIT[\"Degree\",0.017453292519943")
