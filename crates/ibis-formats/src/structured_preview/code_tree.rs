@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-const MAX_CODE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_CODE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TREE_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +21,8 @@ impl CodeFormat {
         match extension.to_ascii_lowercase().as_str() {
             "json" | "jsonld" => Some(Self::Json),
             "jsonl" | "ndjson" => Some(Self::Jsonl),
-            "xml" | "rdf" | "owl" => Some(Self::Xml),
+            "xml" | "xbrl" | "mspdi" | "etax" | "xtx" | "gml" | "citygml" | "kml" | "gpx"
+            | "rdf" | "owl" => Some(Self::Xml),
             "yaml" | "yml" => Some(Self::Yaml),
             "toml" => Some(Self::Toml),
             "md" | "markdown" => Some(Self::Markdown),

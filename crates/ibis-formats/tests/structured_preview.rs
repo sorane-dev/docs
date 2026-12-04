@@ -370,6 +370,18 @@ fn reads_jupyter_notebook_toml_json_schema_and_openapi() {
 }
 
 #[test]
+fn unrelated_xml_with_an_rdf_local_name_keeps_its_generic_preview() {
+    let preview = ibis_formats::structured_preview::read(
+        "xml",
+        br#"<other:RDF xmlns:other="urn:not-rdf"><other:item>value</other:item></other:RDF>"#,
+    )
+    .unwrap();
+    assert_eq!(preview.format, "XML");
+    assert_ne!(preview.summary.detected_schema.as_deref(), Some("RDF/XML"));
+    assert!(preview.fields.iter().any(|field| field.value == "value"));
+}
+
+#[test]
 fn reads_ontology_jsonld_rdf_owl_and_turtle() {
     use structured_preview::PreviewBlock;
 

@@ -646,8 +646,8 @@ const DIAGRAM: FormatDesc = FormatDesc {
 const XBRL: FormatDesc = FormatDesc {
     id: "xbrl",
     extensions: &["xbrl"],
-    mime_by_ext: &[],
-    web_open: false,
+    mime_by_ext: &[("xbrl", "application/xbrl+xml")],
+    web_open: true,
     sniff: Some(crate::xbrl::is_xbrl),
     extract: Some(ExtractHow::ExtOrSniff(crate::xbrl::to_markdown)),
     svg: Some(SvgHow::ExtOrSniff(crate::xbrl::to_svg)),
@@ -873,6 +873,17 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
     for fmt in SVG_ORDER {
         if let Some(svg) = fmt.try_export_svg(ext, data)? {
             return Ok(Some(svg));
+        }
+    }
+    Ok(None)
+}
+
+/// XML profiles offered by the shared document opener. Prefer schema-specific
+/// reports and drawings before falling back to the generic XML tree.
+pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
+    for format in [&LANDXML, &FGD, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &DIAGRAM] {
+        if let Some(preview) = format.try_preview(data)? {
+            return Ok(Some(preview));
         }
     }
     Ok(None)

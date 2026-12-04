@@ -1989,10 +1989,20 @@ impl SlideEditor {
                             name: name.clone(),
                             extension: ext.to_string(),
                             bytes: std::sync::Arc::new(data),
+                            document_preview: None,
                             available_modes: modes,
                             active_mode,
                         });
                     }
+                    Ok((opened, None))
+                }
+                Ok(Some(CommonOpen::XmlDocumentPreview(opened))) => {
+                    if let Some(ext) = extension {
+                        structured_source = Self::xml_document_source(
+                            name.clone(), ext, std::sync::Arc::new(data), &opened.presentation,
+                        );
+                    }
+                    read_only_preview = true;
                     Ok((opened, None))
                 }
                 Ok(Some(CommonOpen::StructuredPreview(opened))) => {
@@ -2003,6 +2013,7 @@ impl SlideEditor {
                                 name: name.clone(),
                                 extension: ext.to_string(),
                                 bytes: std::sync::Arc::new(data),
+                                document_preview: None,
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Table,
                             };
@@ -2020,6 +2031,7 @@ impl SlideEditor {
                                 name: name.clone(),
                                 extension: ext.to_string(),
                                 bytes: std::sync::Arc::new(data),
+                                document_preview: None,
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Code,
                             };
@@ -2039,6 +2051,7 @@ impl SlideEditor {
                                 name: name.clone(),
                                 extension: ext.to_string(),
                                 bytes: std::sync::Arc::new(data),
+                                document_preview: None,
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Document,
                             });
@@ -2197,6 +2210,33 @@ impl SlideEditor {
         modes
     }
 
+    fn xml_document_source(
+        name: SharedString,
+        extension: &str,
+        bytes: std::sync::Arc<Vec<u8>>,
+        presentation: &ibis_doc_model::Presentation,
+    ) -> Option<crate::structured_code_view::StructuredSource> {
+        use crate::structured_code_view::{StructuredSource, StructuredViewMode};
+        use ibis_formats::structured_preview::code_tree::{CodeFormat, MAX_CODE_BYTES};
+        let mut available_modes = vec![StructuredViewMode::Document];
+        if bytes.len() <= MAX_CODE_BYTES && std::str::from_utf8(&bytes).is_ok()
+            && CodeFormat::from_extension(extension) == Some(CodeFormat::Xml)
+        {
+            available_modes.push(StructuredViewMode::Code);
+        }
+        if ibis_formats::xbrl::is_xbrl(&bytes) {
+            available_modes.push(StructuredViewMode::Table);
+        }
+        (available_modes.len() > 1).then(|| StructuredSource {
+            name,
+            extension: extension.to_string(),
+            bytes,
+            available_modes,
+            active_mode: StructuredViewMode::Document,
+            document_preview: Some(std::sync::Arc::new(presentation.clone())),
+        })
+    }
+
     pub(crate) fn open_structured_code_view(
         &mut self,
         mut source: crate::structured_code_view::StructuredSource,
@@ -2204,8 +2244,12 @@ impl SlideEditor {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         use crate::structured_code_view::{StructuredCodeView, StructuredViewMode};
+        let document = ibis_formats::structured_preview::code_tree::CodeDocument::parse(
+            &source.extension,
+            &source.bytes,
+        )?;
         source.active_mode = StructuredViewMode::Code;
-        self.structured_preview = false;
+        self.structured_preview = source.document_preview.is_some();
         let weak = cx.weak_entity();
         let on_switch = Box::new(move |mode: StructuredViewMode, window: &mut Window, app: &mut App| {
             let _ = weak.update(app, |editor, cx| {
@@ -2213,12 +2257,9 @@ impl SlideEditor {
             });
         });
         let name = source.name.clone();
-        let ext = source.extension.clone();
-        let bytes = source.bytes.clone();
         let modes = source.available_modes.clone();
         let view = cx.new(|cx| {
-            StructuredCodeView::new(name.clone(), &ext, &bytes, modes, Some(on_switch), window, cx)
-                .expect("structured code view should parse valid structured bytes")
+            StructuredCodeView::with_document(name.clone(), document, modes, Some(on_switch), window, cx)
         });
         self.loading = false;
         self.has_document = true;
@@ -2246,15 +2287,36 @@ impl SlideEditor {
         if source.active_mode == mode {
             return;
         }
+        if source.document_preview.is_some() && source.active_mode == StructuredViewMode::Table {
+            self.commit_edit(window, cx);
+            if self.is_dirty() {
+                self.set_status(crate::i18n::text("structured-preview.save-before-switch").to_string(), cx);
+                return;
+            }
+        }
         source.active_mode = mode;
         match mode {
             StructuredViewMode::Code => {
-                let _ = self.open_structured_code_view(source, window, cx);
+                if let Err(error) = self.open_structured_code_view(source, window, cx) {
+                    self.set_status(error, cx);
+                    cx.notify();
+                }
             }
             StructuredViewMode::Table => {
                 self.open_structured_table_source(source, window, cx);
             }
             StructuredViewMode::Document => {
+                if let Some(preview) = source.document_preview.as_ref() {
+                    self.structured_code_view = None;
+                    self.load(preview.as_ref().clone(), source.name.clone(), window, cx);
+                    self.structured_preview = true;
+                    self.document.set_read_only(true);
+                    self.sidebar_open = false;
+                    self.structured_source = Some(source);
+                    self.set_status(crate::i18n::text("structured-preview.read-only").to_string(), cx);
+                    cx.notify();
+                    return;
+                }
                 let is_md = source.extension.eq_ignore_ascii_case("md")
                     || source.extension.eq_ignore_ascii_case("markdown");
                 if is_md {
@@ -2306,20 +2368,26 @@ impl SlideEditor {
         ));
         let resolved = match sbom_opened {
             Ok(Some((opened, _))) => Ok(Some((opened, source.name.clone()))),
-            Ok(None) => ibis_formats::structured_preview::open_as_workbook(
-                &source.extension,
-                &source.bytes,
-            )
-            .map(|opt| {
-                opt.map(|opened| {
-                    let stem = std::path::Path::new(source.name.as_ref())
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| source.name.to_string());
-                    (opened, SharedString::from(format!("{stem}.xlsx")))
+            Ok(None) => {
+                let workbook = if source.document_preview.is_some()
+                    && ibis_formats::xbrl::is_xbrl(&source.bytes)
+                {
+                    ibis_formats::xbrl::open_workbook(&source.bytes).map(Some)
+                        .map_err(|error| error.to_string())
+                } else {
+                    ibis_formats::structured_preview::open_as_workbook(&source.extension, &source.bytes)
+                };
+                workbook.map(|opt| {
+                    opt.map(|opened| {
+                        let stem = std::path::Path::new(source.name.as_ref())
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| source.name.to_string());
+                        (opened, SharedString::from(format!("{stem}.xlsx")))
+                    })
                 })
-            }),
+            }
             Err(err) => Err(err),
         };
         match resolved {
@@ -2718,13 +2786,23 @@ impl SlideEditor {
                         this.watch.known = stamp_before_read;
                     } else if loaded.structured_preview {
                         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
-                        if let Some(bytes) = loaded.structured_bytes.clone() {
+                        let xml_source = if loaded.xml_document_preview {
+                            loaded.structured_bytes.as_ref().and_then(|bytes| {
+                                Self::xml_document_source(name.clone(), ext, bytes.clone(), &loaded.presentation)
+                            })
+                        } else {
+                            None
+                        };
+                        if !loaded.xml_document_preview
+                            && let Some(bytes) = loaded.structured_bytes.clone()
+                        {
                             let modes = Self::available_structured_modes(ext, &bytes);
                             if modes.contains(&crate::structured_code_view::StructuredViewMode::Table) {
                                 let source = crate::structured_code_view::StructuredSource {
                                     name: name.clone(),
                                     extension: ext.to_string(),
                                     bytes,
+                                    document_preview: None,
                                     available_modes: modes,
                                     active_mode: crate::structured_code_view::StructuredViewMode::Table,
                                 };
@@ -2737,6 +2815,7 @@ impl SlideEditor {
                                     name: name.clone(),
                                     extension: ext.to_string(),
                                     bytes,
+                                    document_preview: None,
                                     available_modes: modes,
                                     active_mode: crate::structured_code_view::StructuredViewMode::Code,
                                 };
@@ -2750,12 +2829,16 @@ impl SlideEditor {
                                     name: name.clone(),
                                     extension: ext.to_string(),
                                     bytes,
+                                    document_preview: None,
                                     available_modes: modes,
                                     active_mode: crate::structured_code_view::StructuredViewMode::Document,
                                 });
                             }
                         }
                         this.load(loaded.presentation, name, window, cx);
+                        if let Some(source) = xml_source {
+                            this.structured_source = Some(source);
+                        }
                         this.structured_preview = true;
                         this.document.set_read_only(true);
                         this.sidebar_open = false;
@@ -2798,6 +2881,7 @@ impl SlideEditor {
                                 name: structured_name,
                                 extension: ext.to_string(),
                                 bytes,
+                                document_preview: None,
                                 available_modes: modes,
                                 active_mode,
                             });
@@ -2826,6 +2910,7 @@ impl SlideEditor {
                                 name: structured_name,
                                 extension: ext.to_string(),
                                 bytes,
+                                document_preview: None,
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Document,
                             });

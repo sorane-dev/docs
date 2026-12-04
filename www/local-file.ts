@@ -25,7 +25,7 @@ export const OPEN_EXTENSIONS = [
   'tif', 'tiff', 'cin', 'dpx', 'exr', 'psd', 'tga', 'jp2', 'j2k', 'j2c', 'heic', 'heif',
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
-  'json', 'xml', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
+  'json', 'xml', 'xbrl', 'mspdi', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
   'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',
   'h5', 'hdf5', 'he5',
@@ -64,9 +64,13 @@ export const FILE_HANDLER_GROUPS: { description: string; accept: Record<string, 
   },
   {
     description: 'Lawtext',
+    accept: { 'text/plain': ['.lawtext', '.txt'] },
+  },
+  {
+    description: 'XML, XBRL and Project XML',
     accept: {
-      'text/plain': ['.lawtext', '.txt'],
-      'application/xml': ['.xml'],
+      'application/xml': ['.xml', '.mspdi'],
+      'application/xbrl+xml': ['.xbrl'],
     },
   },
   {
@@ -158,6 +162,8 @@ const MIME_BY_EXT: Record<string, string> = {
   lawtext: 'text/plain; charset=utf-8',
   txt: 'text/plain; charset=utf-8',
   xml: 'application/xml; charset=utf-8',
+  xbrl: 'application/xbrl+xml',
+  mspdi: 'application/xml; charset=utf-8',
   vsdx: 'application/vnd.ms-visio.drawing.main+xml',
   pdf: 'application/pdf',
   tif: 'image/tiff',
