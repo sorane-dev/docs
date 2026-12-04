@@ -104,8 +104,15 @@ fn http_the_handshake_the_tools_and_a_notification() {
     let list = tools["result"]["tools"].as_array().unwrap();
     assert!(list.iter().any(|t| t["name"] == "docx_replace_text" && t["inputSchema"]["type"] == "object"));
     assert!(list.iter().any(|t| t["name"] == "app_save_document"), "the writing tools are offered over HTTP too");
-    let discover = rpc(port, 3, "server/discover", json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }));
+    let modern = json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } });
+    let discover = rpc(port, 3, "server/discover", modern.clone());
     assert_eq!(discover["result"]["supportedVersions"], json!(["2026-07-28", "2025-11-25"]));
+    let modern_tools = rpc(port, 6, "tools/list", modern);
+    assert_eq!(modern_tools["result"]["tools"], tools["result"]["tools"]);
+    assert_eq!(modern_tools["result"]["resultType"], "complete");
+    assert_eq!(modern_tools["result"]["cacheScope"], "private");
+    assert_eq!(modern_tools["result"]["ttlMs"], 0);
+    assert!(tools["result"].get("resultType").is_none());
     // An older version at the handshake is an error (not answered with the server's own).
     let old = rpc(port, 4, "initialize", json!({ "protocolVersion": "2024-11-05" }));
     assert_eq!(old["error"]["code"], -32602);
