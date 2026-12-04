@@ -23,13 +23,13 @@ const fixture = [
   '<c:CityModel xmlns:c="http://www.opengis.net/citygml/2.0" xmlns:b="http://www.opengis.net/citygml/building/2.0"',
   'xmlns:g="http://www.opengis.net/gml" xmlns:x="http://www.w3.org/1999/xlink">',
   '<g:boundedBy><g:Envelope srsName="http://www.opengis.net/def/crs/EPSG/0/6697" srsDimension="3"/></g:boundedBy>',
-  '<c:cityObjectMember><b:Building>',
+  '<c:cityObjectMember><b:Building g:id="first"><b:measuredHeight uom="m">12</b:measuredHeight>',
   solid(1, member(lower)),
   solid(2, '<g:surfaceMember x:href="#roof"/>' + member(wall)),
   '<b:boundedBy><b:RoofSurface><b:lod2MultiSurface><g:MultiSurface>' + member(roof),
   '</g:MultiSurface></b:lod2MultiSurface></b:RoofSurface></b:boundedBy>',
   '</b:Building></c:cityObjectMember>',
-  '<c:cityObjectMember><b:Building>',
+  '<c:cityObjectMember><b:Building g:id="second-building">',
   solid(2, '<g:surfaceMember x:href="https://example.invalid/test.gml#face"/>'),
   solid(1, member(lower.replace('g:id="lod1"', 'g:id="second"'))),
   '</b:Building></c:cityObjectMember></c:CityModel>',
@@ -43,7 +43,7 @@ try {
   const page = await browser.newPage();
   await page.goto(url);
   const summary = await page.evaluate(async (xml) => {
-    const { readCityGml } = await import('./citygml.js');
+    const { cityGmlAttributesAt, readCityGml } = await import('./citygml.js');
     const { positions, ...summary } = readCityGml(xml, 20);
     const limited = readCityGml(xml, 10);
     const roofTriangles = positions.slice(0, 8 * 9);
@@ -56,7 +56,10 @@ try {
     const depth = -Math.min(...positions.filter((_, i) => i % 3 === 2));
     return { ...summary, triangles: positions.length / 9, ratio: roofArea / (width * depth),
       height: Math.min(...positions.filter((_, i) => i % 3 === 1)),
-      limit: [limited.limited, limited.positions.length / 9] };
+      limit: [limited.limited, limited.positions.length / 9],
+      first: cityGmlAttributesAt(summary.attributeRanges, 0),
+      last: cityGmlAttributesAt(summary.attributeRanges, 11),
+      beyond: cityGmlAttributesAt(summary.attributeRanges, 12) };
   }, fixture);
   assert.deepEqual(summary.counts, { 1: 1, 2: 1 });
   assert.equal(summary.skipped, 1);
@@ -65,12 +68,22 @@ try {
   assert.ok(Math.abs(summary.ratio - 0.75) < 0.001, 'the roof hole must remain open');
   assert.equal(summary.height, -12, 'relative elevation must remain in metres');
   assert.deepEqual(summary.limit, [true, 10]);
+  assert.deepEqual(summary.first, [['種別', 'Building'], ['gml:id', 'first'], ['計測高さ', '12 m']]);
+  assert.deepEqual(summary.last, [['種別', 'Building'], ['gml:id', 'second-building']]);
+  assert.equal(summary.beyond, null);
   await page.locator('#file').setInputFiles({
     name: 'buildings.gml', mimeType: 'application/xml', buffer: Buffer.from(fixture),
   });
   await page.locator('#status').getByText(/12 三角形 · LOD2 1／LOD1 1/).waitFor();
   assert.ok(await page.locator('#reset').isEnabled());
-  console.log('PASS: CityGML LOD selection, local XLink, roof hole, vertical units and viewer');
+  const box = await page.locator('#viewport canvas').boundingBox();
+  assert.ok(box);
+  for (const [x, y] of [[0.5, 0.5], [0.47, 0.5], [0.53, 0.5], [0.5, 0.46], [0.5, 0.54], [0.44, 0.5], [0.56, 0.5]]) {
+    await page.mouse.click(box.x + box.width * x, box.y + box.height * y);
+    if (await page.locator('#inspector').isVisible()) break;
+  }
+  assert.match(await page.locator('#inspector #attributes').innerText(), /gml:id\s+(first|second-building)/);
+  console.log('PASS: CityGML LOD, XLink, geometry and building attribute selection');
 } finally {
   await browser.close();
 }

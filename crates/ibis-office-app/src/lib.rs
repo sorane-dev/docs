@@ -505,6 +505,8 @@ struct Args {
     gtfs_date: Option<String>,
     gtfs_route: Option<String>,
     mlit_response: Option<std::path::PathBuf>,
+    plateau_member: Option<String>,
+    plateau_id: Option<String>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -604,6 +606,8 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--gtfs-date" => args.gtfs_date = Some(value()?),
             "--gtfs-route" => args.gtfs_route = Some(value()?),
             "--mlit-response" => args.mlit_response = Some(value()?.into()),
+            "--plateau-member" => args.plateau_member = Some(value()?),
+            "--plateau-id" => args.plateau_id = Some(value()?),
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -745,6 +749,20 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         }
     } else if args.mlit_response.is_some() {
         return Err("--mlit-response requires --export mlit-xlsx".into());
+    }
+    match args.export.as_deref() {
+        Some("plateau-xlsx") if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) => {
+            return Err("--export plateau-xlsx requires one input and --out-file <features.xlsx>".into());
+        }
+        Some("plateau-gml") if input_count != 1 || args.plateau_member.is_none()
+            || args.plateau_id.is_some() || !args.out_file.as_ref().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("gml")) => {
+            return Err("--export plateau-gml requires one ZIP, --plateau-member and --out-file <mesh.gml>".into());
+        }
+        Some("plateau-xlsx" | "plateau-gml") => {}
+        _ if args.plateau_member.is_some() || args.plateau_id.is_some() => {
+            return Err("PLATEAU options require --export plateau-gml or plateau-xlsx".into());
+        }
+        _ => {}
     }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
@@ -914,6 +932,17 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let path = args.path.as_deref().ok_or("MLIT export requires a JSON query")?;
         let report = mlit_data::export(path, args.mlit_response.as_deref())?;
         return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if matches!(format, "plateau-xlsx" | "plateau-gml") {
+        use ibis_formats::citygml::plateau;
+        let path = args.path.as_deref().ok_or("Choose a PLATEAU input file")?;
+        let input = read_archive_input(path)?;
+        let output = if format == "plateau-xlsx" {
+            plateau::xlsx(&input, args.plateau_member.as_deref(), args.plateau_id.as_deref())
+        } else {
+            plateau::get_citygml(&input, args.plateau_member.as_deref().ok_or("Select a PLATEAU ZIP member")?)
+        }.map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &output);
     }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {
@@ -1168,6 +1197,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 || ibis_formats::fgd::is_gsi_vector(&raw_data)
                 || ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data)
                 || ibis_formats::citygml::is_citygml(&raw_data)
+                || ibis_formats::citygml::plateau::is_package(&raw_data)
                 || ibis_formats::ifc::is_ifc(&raw_data)
                 || ibis_formats::idml::is_idml(&raw_data)
                 || ibis_formats::ms_project::is_ms_project(&raw_data)
@@ -1220,6 +1250,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
                 ibis_formats::mlit_gis::jpgis::to_markdown(&raw_data)
             } else if ibis_formats::citygml::is_citygml(&raw_data) {
                 ibis_formats::citygml::to_markdown(&raw_data)
+            } else if ibis_formats::citygml::plateau::is_package(&raw_data) {
+                ibis_formats::citygml::plateau::catalog(&raw_data)
             } else if ibis_formats::ifc::is_ifc(&raw_data) {
                 ibis_formats::ifc::to_markdown(&raw_data)
             } else if ibis_formats::idml::is_idml(&raw_data) {

@@ -9,7 +9,7 @@ import { GLTFLoader } from './vendor/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from './vendor/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from './vendor/examples/jsm/loaders/STLLoader.js';
 import { localAxes, unpackTile } from './plateau.js';
-import { readCityGml } from './citygml.js';
+import { cityGmlAttributesAt, readCityGml } from './citygml.js';
 import { openIfc } from './ifc.js';
 
 const SAMPLE = 'https://assets.cms.plateau.reearth.io/assets/3f/e07412-5455-40c0-9f64-2ac43086a209/13101_chiyoda-ku_pref_2025_citygml_1_op_bldg_3dtiles_13101_chiyoda-ku_lod1/data/data11.b3dm';
@@ -76,7 +76,8 @@ function renderer(onPick) {
   canvas.addEventListener('pointerup', (event) => {
     const start = press;
     press = undefined;
-    if (!start || start.pointerId !== event.pointerId || !current?.userData.ifc ||
+    if (!start || start.pointerId !== event.pointerId ||
+        (!current?.userData.ifc && !current?.userData.cityGml) ||
         Math.hypot(start.clientX - event.clientX, start.clientY - event.clientY) > 4) return;
     const rect = canvas.getBoundingClientRect();
     ray.setFromCamera(new Vector2(
@@ -84,7 +85,7 @@ function renderer(onPick) {
       1 - (event.clientY - rect.top) / rect.height * 2,
     ), camera);
     const face = ray.intersectObject(current, false)[0]?.faceIndex;
-    onPick(current.userData.ifc, face);
+    onPick(current.userData, face);
     draw();
   });
 
@@ -223,10 +224,16 @@ async function setup() {
     }
     inspector.hidden = false;
   }
-  const view = renderer((ifc, face) => {
+  const view = renderer(({ ifc, cityGml }, face) => {
     const id = ++selection;
-    const expressId = ifc.select(face);
     hideCaption();
+    if (cityGml) {
+      const entries = cityGmlAttributesAt(cityGml.attributeRanges, face);
+      if (entries) showAttributes(entries);
+      else inspector.hidden = true;
+      return;
+    }
+    const expressId = ifc.select(face);
     selectedIfc = expressId === undefined ? undefined : ifc;
     if (!selectedIfc) {
       inspector.hidden = true;
@@ -286,9 +293,11 @@ async function setup() {
       currentName = name;
       reset.disabled = false;
       save.disabled = false;
-      document.querySelector('#controls-hint').textContent = ifc
-        ? 'クリックで部材属性・ドラッグで回転・スクロールでズーム'
-        : 'ドラッグで回転・スクロールで拡大縮小';
+      document.querySelector('#controls-hint').textContent = city
+        ? 'クリックで建物属性・ドラッグで回転・スクロールでズーム'
+        : ifc
+          ? 'クリックで部材属性・ドラッグで回転・スクロールでズーム'
+          : 'ドラッグで回転・スクロールで拡大縮小';
       status.textContent = name + ' · ' + count.toLocaleString('ja-JP') + ' 三角形';
       if (ifc) {
         status.textContent += ` · ${ifc.schema} · ${ifc.elements} 部材`;

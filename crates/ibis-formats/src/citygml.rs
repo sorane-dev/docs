@@ -1,5 +1,7 @@
 //! CityGML / PLATEAU (`.gml`) 3D 都市モデルの解析・カテゴリ色分け SVG 出力・Markdown サマリ出力。
 
+pub mod plateau;
+
 use std::collections::BTreeMap;
 
 use roxmltree::{Document, Node};
@@ -116,15 +118,23 @@ fn parse_pos_list(text: &str) -> Vec<(f64, f64)> {
 
 /// CityGML / PLATEAU GML を解析する。
 pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
+    inspect_with_selection(data, 100, None, true)
+}
+
+fn inspect_with_selection(
+    data: &[u8],
+    limit: usize,
+    selected_id: Option<&str>,
+    include_footprints: bool,
+) -> Result<CityGmlReport, Error> {
     let text = std::str::from_utf8(data)
         .map_err(|_| Error::new("CityGML ファイルが有効な UTF-8 ではありません"))?
         .trim_start_matches('\u{FEFF}');
     let doc = Document::parse(text).map_err(|e| Error::xml("CityGML", e))?;
     let root = doc.root_element();
 
-    let is_plateau = text[..text.len().min(8192)].contains("chisou")
-        || text[..text.len().min(8192)].contains("uro")
-        || text[..text.len().min(8192)].contains("plateau");
+    let header = String::from_utf8_lossy(&text.as_bytes()[..text.len().min(8192)]);
+    let is_plateau = header.contains("chisou") || header.contains("uro") || header.contains("plateau");
 
     let model_name = root
         .children()
@@ -157,12 +167,11 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
             let height = find_descendant_text(feat, "measuredHeight")
                 .and_then(|s| s.parse::<f64>().ok());
 
-            if features.len() < 100 {
-                let id = feat
-                    .attribute(("http://www.opengis.net/gml", "id"))
-                    .or_else(|| feat.attribute("id"))
-                    .unwrap_or("")
-                    .to_string();
+            let id = feat.attribute(("http://www.opengis.net/gml", "id"))
+                .or_else(|| feat.attribute(("http://www.opengis.net/gml/3.2", "id")))
+                .or_else(|| feat.attribute("id"))
+                .unwrap_or("");
+            if features.len() < limit && selected_id.is_none_or(|expected| id == expected) {
                 let storeys = find_descendant_text(feat, "storeysAboveGround");
                 let usage = find_descendant_text(feat, "usage");
                 let structure_type = find_descendant_text(feat, "buildingStructureType");
@@ -174,7 +183,7 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
 
                 features.push(CityFeatureSummary {
                     kind: kind.clone(),
-                    id,
+                    id: id.to_owned(),
                     name: name.clone(),
                     height,
                     storeys,
@@ -186,7 +195,7 @@ pub fn inspect_citygml(data: &[u8]) -> Result<CityGmlReport, Error> {
                 });
             }
 
-            if footprints.len() < 2000 {
+            if include_footprints && footprints.len() < 2000 {
                 if let Some(pos_node) = feat
                     .descendants()
                     .find(|n| n.is_element() && n.tag_name().name() == "posList")

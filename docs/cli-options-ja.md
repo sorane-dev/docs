@@ -263,6 +263,19 @@ ibisOffice --export gtfs-svg --gtfs-date 2026-12-04 --out-file routes.svg feed.z
 ibisOffice --export mlit-xlsx --out-file observations.xlsx query.json
 ```
 
+### PLATEAU の地区別ファイルと地物属性
+
+PLATEAU の ZIP を開くか Markdown に出力すると、`udx` 内の CityGML ファイルを一覧できます。目的のメッシュを選び、元の CityGML と属性表を保存します。単体 GML から属性表を作成する場合は `--plateau-member` を省略します。
+
+```bash
+ibisOffice --export md citygml.zip
+ibisOffice --export plateau-gml --plateau-member udx/bldg/533935_bldg_6697_op.gml \
+  --out-file district.gml citygml.zip
+ibisOffice --export plateau-xlsx --out-file buildings.xlsx district.gml
+```
+
+Web の3Dプレビューで建物をクリックすると、元の `gml:id` と取得できた属性を表示します。属性表を1地物に絞るには `--plateau-id` にその ID を指定します。
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。
