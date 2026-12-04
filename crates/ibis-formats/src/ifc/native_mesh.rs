@@ -8,6 +8,20 @@ use std::collections::{HashMap, HashSet};
 type Entities = HashMap<u64, (String, String)>;
 const MAX_TRIANGLES: usize = 20_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Total representations and Body items examined across all products. Shared shapes are
+/// re-tessellated per product, so without a file-wide budget a small shape referenced by
+/// hundreds of thousands of products costs minutes of CPU even though few triangles are kept.
+const MAX_BODY_ITEMS: usize = 8_192;
+
+/// Deducts `n` work units, exhausting the budget when it cannot cover them.
+fn spend(budget: &mut usize, n: usize) -> Option<()> {
+    if n > *budget {
+        *budget = 0;
+        return None;
+    }
+    *budget -= n;
+    Some(())
+}
 
 pub struct NativeIfcMesh {
     /// Centered scene in renderer coordinates (Y up), largest extent 2.
@@ -205,6 +219,7 @@ pub fn read_native_ifc_mesh(data: &[u8]) -> Result<NativeIfcMesh, Error> {
     let mut triangles = Vec::new();
     let mut parts = 0;
     let mut omitted_parts = 0;
+    let mut budget = MAX_BODY_ITEMS;
     let mut products: Vec<_> = entities.iter().collect();
     products.sort_unstable_by_key(|(id, _)| **id);
     for (id, (kind, values)) in products {
@@ -223,8 +238,12 @@ pub fn read_native_ifc_mesh(data: &[u8]) -> Result<NativeIfcMesh, Error> {
         ) {
             continue;
         }
+        if budget == 0 {
+            omitted_parts += 1;
+            continue;
+        }
         let old = triangles.len();
-        let read = || -> Option<Vec<u64>> {
+        let mut read = || -> Option<Vec<u64>> {
             if cut.contains(id) {
                 return None;
             }
@@ -234,16 +253,19 @@ pub fn read_native_ifc_mesh(data: &[u8]) -> Result<NativeIfcMesh, Error> {
                 parse_ref(product.get(6)?)?,
                 "IFCPRODUCTDEFINITIONSHAPE",
             )?;
-            let bodies: Vec<_> = parse_ref_list(shape.get(2)?)
-                .into_iter()
-                .filter_map(|id| {
+            let mut bodies = Vec::new();
+            for id in parse_ref_list(shape.get(2)?) {
+                spend(&mut budget, 1)?;
+                let items = (|| {
                     let rep = args(entities, id, "IFCSHAPEREPRESENTATION")?;
                     parse_step_string(rep.get(1)?)
                         .filter(|name| name.eq_ignore_ascii_case("Body"))?;
                     Some(parse_ref_list(rep.get(3)?))
-                })
-                .flatten()
-                .collect();
+                })()
+                .unwrap_or_default();
+                spend(&mut budget, items.len())?;
+                bodies.extend(items);
+            }
             (!bodies.is_empty()).then_some(bodies)
         };
         let transform = split_top_level_args(values)
@@ -325,5 +347,37 @@ mod tests {
 #31=IFCPROPERTYSINGLEVALUE",
         );
         assert!(read_native_ifc_mesh(source.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn native_ifc_bounds_work_for_products_sharing_a_failing_body() {
+        // Each extra product reuses one Body whose last item is missing, so every product would
+        // tessellate the earlier items and then discard them. The file-wide budget stops this
+        // (about 13 s in a debug build without the budget, well under 1 s with it).
+        let items = vec!["#21"; 39].join(",");
+        let walls: String = (1000..21_000)
+            .map(|id| format!("#{id}=IFCWALL('g',$,$,$,$,#28,#51,$,$);\n"))
+            .collect();
+        let source = WALL.replace(
+            "ENDSEC;\nEND-ISO",
+            &format!(
+                "#50=IFCSHAPEREPRESENTATION(#11,'Body','SweptSolid',({items},#999));\n\
+                 #51=IFCPRODUCTDEFINITIONSHAPE($,$,(#50));\n{walls}ENDSEC;\nEND-ISO"
+            ),
+        );
+        let started = std::time::Instant::now();
+        let mesh = read_native_ifc_mesh(source.as_bytes()).unwrap();
+        assert_eq!((mesh.parts, mesh.omitted_parts), (1, 20_000));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn native_ifc_keeps_parts_within_the_budget() {
+        let walls: String = (1000..1100)
+            .map(|id| format!("#{id}=IFCWALL('g',$,$,$,$,#28,#23,$,$);\n"))
+            .collect();
+        let source = WALL.replace("ENDSEC;\nEND-ISO", &format!("{walls}ENDSEC;\nEND-ISO"));
+        let mesh = read_native_ifc_mesh(source.as_bytes()).unwrap();
+        assert_eq!((mesh.parts, mesh.omitted_parts), (101, 0));
     }
 }
