@@ -492,6 +492,13 @@ struct Args {
     out_file: Option<std::path::PathBuf>,
     gis_layer: Option<String>,
     gis_where: Option<(String, String)>,
+    gis_bounds: Option<ibis_formats::mlit_gis::Bounds>,
+    gis_areas: Option<std::path::PathBuf>,
+    gis_area_layer: Option<String>,
+    gis_area_key: Option<String>,
+    gis_area_where: Option<(String, String)>,
+    gis_value: Option<String>,
+    gis_keep_unmatched: bool,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -554,6 +561,12 @@ fn parse_args() -> Result<Args, String> {
 
 /// The arguments `--export` takes, from a list of them (the browser version's PDF is made with the arguments the print settings give
 /// the desktop's `--export` run: `SlideEditor::write_pdf_with`).
+fn gis_condition(condition: &str) -> Result<(String, String), String> {
+    condition.split_once('=').filter(|(field, _)| !field.is_empty())
+        .map(|(field, value)| (field.into(), value.into()))
+        .ok_or_else(|| "GIS selection requires FIELD=VALUE".into())
+}
+
 fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut args = Args::default();
     let mut iter = arguments.into_iter();
@@ -574,13 +587,14 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
             "--gis-layer" => args.gis_layer = Some(value()?),
-            "--gis-where" => {
-                let condition = value()?;
-                let (field, expected) = condition.split_once('=')
-                    .filter(|(field, _)| !field.is_empty())
-                    .ok_or("--gis-where requires FIELD=VALUE")?;
-                args.gis_where = Some((field.into(), expected.into()));
-            }
+            "--gis-where" => args.gis_where = Some(gis_condition(&value()?)?),
+            "--gis-bounds" => args.gis_bounds = Some(value()?.parse::<ibis_formats::mlit_gis::Bounds>().map_err(|e| e.to_string())?),
+            "--gis-areas" => args.gis_areas = Some(value()?.into()),
+            "--gis-area-layer" => args.gis_area_layer = Some(value()?),
+            "--gis-area-key" => args.gis_area_key = Some(value()?),
+            "--gis-area-where" => args.gis_area_where = Some(gis_condition(&value()?)?),
+            "--gis-value" => args.gis_value = Some(value()?),
+            "--gis-keep-unmatched" => args.gis_keep_unmatched = true,
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -689,12 +703,22 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("--export sbom-table requires one JSON input and --out-file <report.xlsx>".into());
     }
+    let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
+        || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if args.export.as_deref() == Some("gis-xlsx") {
         if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
             return Err("--export gis-xlsx requires one ZIP input and --out-file <report.xlsx>".into());
         }
-    } else if args.gis_layer.is_some() || args.gis_where.is_some() {
-        return Err("--gis-layer and --gis-where require --export gis-xlsx".into());
+        if has_area_options && args.gis_areas.is_none() {
+            return Err("Area selection options require --gis-areas <area.zip>".into());
+        }
+        if args.gis_areas.is_some() && args.gis_area_key.is_none() {
+            return Err("--gis-areas requires --gis-area-key <area column>".into());
+        }
+    } else if args.gis_layer.is_some() || args.gis_where.is_some() || args.gis_bounds.is_some()
+        || args.gis_areas.is_some() || has_area_options
+    {
+        return Err("GIS selection options require --export gis-xlsx".into());
     }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
@@ -829,9 +853,22 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
     if format == "gis-xlsx" {
         let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
         let input = read_gis_input(path)?;
-        let filter = args.gis_where.as_ref().map(|(field, value)| (field.as_str(), value.as_str()));
-        let report = ibis_formats::mlit_gis::table_xlsx(&input, args.gis_layer.as_deref(), filter)
-            .map_err(|error| error.to_string())?;
+        use ibis_formats::mlit_gis::{AreaSelection, Selection, selection_xlsx};
+        let area_input = args.gis_areas.as_deref().map(read_gis_input).transpose()?;
+        let areas = area_input.as_deref().zip(args.gis_area_key.as_deref()).map(|(data, key)| AreaSelection {
+            data,
+            layer: args.gis_area_layer.as_deref(),
+            key,
+            field_filter: args.gis_area_where.as_ref().map(|pair| (pair.0.as_str(), pair.1.as_str())),
+            value_field: args.gis_value.as_deref(),
+            keep_unmatched: args.gis_keep_unmatched,
+        });
+        let report = selection_xlsx(&input, Selection {
+            layer: args.gis_layer.as_deref(),
+            field_filter: args.gis_where.as_ref().map(|pair| (pair.0.as_str(), pair.1.as_str())),
+            bounds: args.gis_bounds,
+            areas,
+        }).map_err(|error| error.to_string())?;
         return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "cbom-compare" {

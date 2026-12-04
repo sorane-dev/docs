@@ -244,6 +244,13 @@ fn as_rings(v: &Value) -> Option<Vec<Vec<(f64, f64)>>> {
 }
 
 pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
+    parse_shp_selected(data, None)
+}
+
+pub(super) fn parse_shp_selected(
+    data: &[u8],
+    bounds: Option<crate::mlit_gis::Bounds>,
+) -> Result<GisDataset, Error> {
     if !is_shp(data) {
         return Err(Error::new("not an ESRI Shapefile (.shp)"));
     }
@@ -258,13 +265,26 @@ pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
         let content_words = u32::from_be_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
         pos += 8;
         let content_bytes = content_words.saturating_mul(2);
-        if content_bytes < 4 || pos + content_bytes > data.len() {
+        if content_bytes < 4 || content_bytes > data.len() - pos {
             break;
         }
         let rec = &data[pos..pos + content_bytes];
         pos += content_bytes;
         let rec_type = u32::from_le_bytes(rec[0..4].try_into().unwrap());
         let mut feat = GisFeature::default();
+        if bounds.is_some_and(|bounds| {
+            let coord = |i| f64::from_le_bytes(rec[i..i + 8].try_into().unwrap());
+            match rec_type {
+                1 | 11 | 21 if rec.len() >= 20 => !bounds.includes_point(coord(4), coord(12)),
+                3 | 5 | 13 | 15 | 23 | 25 if rec.len() >= 44 => {
+                    !bounds.overlaps_envelope(coord(4), coord(12), coord(20), coord(28))
+                }
+                _ => true,
+            }
+        }) {
+            ds.features.push(feat);
+            continue;
+        }
         match rec_type {
             1 | 11 | 21 if rec.len() >= 20 => {
                 let x = f64::from_le_bytes(rec[4..12].try_into().unwrap());
@@ -328,12 +348,13 @@ pub(super) struct DbfField {
 }
 
 fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
-    dbf_records(data, None)
+    dbf_records(data, None, |_| true)
 }
 
 pub(super) fn dbf_records(
     data: &[u8],
     encoding: Option<&'static encoding_rs::Encoding>,
+    mut select_record: impl FnMut(usize) -> bool,
 ) -> Result<DbfRecords, Error> {
     if !is_dbf(data) {
         return Err(Error::new("not a dBase (.dbf) file"));
@@ -362,13 +383,13 @@ pub(super) fn dbf_records(
     }
     let mut rows = Vec::new();
     let mut rec_off = header_len;
-    for _ in 0..num_records {
+    for index in 0..num_records {
         if rec_off + record_len > data.len() {
             break;
         }
         let rec = &data[rec_off..rec_off + record_len];
         rec_off += record_len;
-        if rec[0] == b'*' {
+        if rec[0] == b'*' || !select_record(index) {
             rows.push(None);
             continue;
         }

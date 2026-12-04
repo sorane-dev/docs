@@ -221,6 +221,16 @@ ibisOffice --export gis-xlsx --gis-where 'N03_007=13101' \
 
 `--gis-where` は任意の完全一致条件です。対象レイヤーが複数ある場合は `--gis-layer` に ZIP 内の `.shp` のパスを指定します。
 
+元の座標系の `min-x,min-y,max-x,max-y` を `--gis-bounds` に渡すと、点または地物の外接矩形で絞り込みます。点データを同じ座標系の区域データに照合する場合は、区域 ZIP と集計キーを指定します。
+
+```bash
+ibisOffice --export gis-xlsx --gis-areas N03-20260101_13_GML.zip \
+  --gis-area-key N03_007 --gis-area-where 'N03_007=13101' \
+  --gis-value L01_007 --out-file chiyoda-prices.xlsx L01-26_13_GML.zip
+```
+
+`Summary` には区域キー別の地点数と、`--gis-value` を指定した場合の数値件数・平均を出します。複数の区域キーに該当する地点は各区域に含まれます。該当区域のない地点も属性表に残すには `--gis-keep-unmatched` を追加します。
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。

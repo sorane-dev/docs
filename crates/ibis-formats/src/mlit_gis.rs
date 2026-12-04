@@ -4,6 +4,11 @@
 
 //! Import Shapefile layers and their provenance from National Land Numerical Information ZIPs.
 
+mod spatial;
+pub use spatial::Bounds;
+
+use std::collections::BTreeMap;
+
 use encoding_rs::{Encoding, SHIFT_JIS, UTF_8};
 use ibis_doc_model::{
     AutoFilter, CellRange, CellValue,
@@ -262,7 +267,11 @@ struct AttributeLayer {
     features: Vec<gis::GisFeature>,
 }
 
-fn read_attributes(data: &[u8], layer: Option<&str>) -> Result<AttributeLayer, Error> {
+fn read_attributes(
+    data: &[u8],
+    layer: Option<&str>,
+    bounds: Option<Bounds>,
+) -> Result<AttributeLayer, Error> {
     let archive = Archive::new(data)?;
     let names = archive.names();
     let mut layers =
@@ -288,8 +297,13 @@ fn read_attributes(data: &[u8], layer: Option<&str>) -> Result<AttributeLayer, E
         MAX_DATA_BYTES.saturating_sub(shp.len()),
     )?
     .ok_or_else(|| Error::new("Missing companion .dbf entry"))?;
-    let (fields, rows) = gis::dbf_records(&dbf, encoding)?;
-    let features = gis::parse_shp(&shp)?.features;
+    let features = gis::parse_shp_selected(&shp, bounds)?.features;
+    let (fields, rows) = gis::dbf_records(&dbf, encoding, |i| {
+        bounds.is_none()
+            || features
+                .get(i)
+                .is_some_and(|feature| !feature.geometries.is_empty())
+    })?;
     if rows.len() != features.len() {
         return Err(Error::new("Shapefile and DBF have different record counts"));
     }
@@ -362,13 +376,71 @@ fn worksheet(
     Ok(sheet)
 }
 
-/// Export the typed attributes of one layer, optionally selected by an exact field value.
+#[derive(Default)]
+pub struct Selection<'a> {
+    pub layer: Option<&'a str>,
+    pub field_filter: Option<(&'a str, &'a str)>,
+    pub bounds: Option<Bounds>,
+    pub areas: Option<AreaSelection<'a>>,
+}
+
+pub struct AreaSelection<'a> {
+    pub data: &'a [u8],
+    pub layer: Option<&'a str>,
+    pub key: &'a str,
+    pub field_filter: Option<(&'a str, &'a str)>,
+    pub value_field: Option<&'a str>,
+    pub keep_unmatched: bool,
+}
+
+impl AttributeLayer {
+    fn column(&self, name: &str) -> Result<usize, Error> {
+        self.fields
+            .iter()
+            .position(|field| field.name == name)
+            .ok_or_else(|| Error::new(format!("No DBF field named {name} in {}", self.info.name)))
+    }
+
+    fn filter<'a>(
+        &self,
+        filter: Option<(&str, &'a str)>,
+    ) -> Result<Option<(usize, &'a str)>, Error> {
+        filter
+            .map(|(field, value)| self.column(field).map(|index| (index, value)))
+            .transpose()
+    }
+}
+
+fn source_rows(info: &LayerInfo) -> impl Iterator<Item = Vec<CellValue>> {
+    let items = info.entries();
+    std::iter::once(strings(["Property", "Value"]))
+        .chain(items.into_iter().map(|(key, value)| strings([key, value])))
+}
+
+fn strings<const N: usize>(values: [&str; N]) -> Vec<CellValue> {
+    values
+        .into_iter()
+        .map(|value| CellValue::Text(value.into()))
+        .collect()
+}
+
 pub fn table_xlsx(
     data: &[u8],
     layer: Option<&str>,
     field_filter: Option<(&str, &str)>,
 ) -> Result<Vec<u8>, Error> {
-    let book = open_workbook(data, layer, field_filter)?;
+    selection_xlsx(
+        data,
+        Selection {
+            layer,
+            field_filter,
+            ..Selection::default()
+        },
+    )
+}
+
+pub fn selection_xlsx(data: &[u8], selection: Selection<'_>) -> Result<Vec<u8>, Error> {
+    let book = selection_workbook(data, selection)?;
     book.source.save(&book.presentation, SaveOptions::default())
 }
 
@@ -377,67 +449,188 @@ pub fn open_workbook(
     layer: Option<&str>,
     field_filter: Option<(&str, &str)>,
 ) -> Result<crate::Opened, Error> {
-    let AttributeLayer {
-        info,
-        fields,
-        rows,
-        features,
-    } = read_attributes(data, layer)?;
-    let filter = field_filter
-        .map(|(field, value)| {
-            fields
-                .iter()
-                .position(|item| item.name == field)
-                .map(|index| (index, value))
-                .ok_or_else(|| Error::new(format!("No DBF field named {field}")))
+    selection_workbook(
+        data,
+        Selection {
+            layer,
+            field_filter,
+            ..Selection::default()
+        },
+    )
+}
+
+#[derive(Default)]
+struct Summary {
+    point_count: u64,
+    value_count: u64,
+    mean: f64,
+}
+
+impl Summary {
+    fn add(&mut self, value: Option<f64>) {
+        self.point_count += 1;
+        if let Some(value) = value {
+            self.value_count += 1;
+            self.mean += (value - self.mean) / self.value_count as f64;
+        }
+    }
+}
+
+fn area_index<'a>(
+    layer: &'a AttributeLayer,
+    selection: &AreaSelection<'_>,
+) -> Result<spatial::PolygonIndex<'a>, Error> {
+    let area_key = layer.column(selection.key)?;
+    let filter = layer.filter(selection.field_filter)?;
+    let mut index = spatial::PolygonIndex::default();
+    for (area, row) in layer.features.iter().zip(&layer.rows) {
+        if let Some(row) = row
+            && filter.is_none_or(|(col, expected)| row[col] == expected)
+            && !row[area_key].is_empty()
+        {
+            index.add(area, &row[area_key]);
+        }
+    }
+    index.prepare()?;
+    Ok(index)
+}
+
+fn selection_workbook(data: &[u8], selection: Selection<'_>) -> Result<crate::Opened, Error> {
+    let input = read_attributes(data, selection.layer, selection.bounds)?;
+    let filter = input.filter(selection.field_filter)?;
+    let areas = selection
+        .areas
+        .as_ref()
+        .map(|area| read_attributes(area.data, area.layer, selection.bounds))
+        .transpose()?;
+    let index = areas
+        .as_ref()
+        .zip(selection.areas.as_ref())
+        .map(|(layer, area)| {
+            spatial::require_shared_crs(input.info.crs.as_deref(), layer.info.crs.as_deref())?;
+            if input.features.iter().any(|feature| {
+                !feature.geometries.is_empty()
+                    && !matches!(
+                        feature.geometries.as_slice(),
+                        [gis::GisGeometry::Point(_, _)]
+                    )
+            }) {
+                return Err(Error::new("An area lookup requires a point input layer"));
+            }
+            area_index(layer, area)
         })
         .transpose()?;
-    let header = fields
+    let value_column = selection
+        .areas
+        .as_ref()
+        .and_then(|area| area.value_field)
+        .map(|field| input.column(field))
+        .transpose()?;
+    if value_column.is_some_and(|column| !matches!(input.fields[column].kind, b'N' | b'F')) {
+        return Err(Error::new(
+            "The area summary value field must be a numeric DBF field",
+        ));
+    }
+
+    let mut header: Vec<_> = input
+        .fields
         .iter()
         .map(|field| CellValue::Text(field.name.clone()))
-        .chain(["X", "Y"].map(|name| CellValue::Text(name.into())))
+        .chain(strings(["X", "Y"]))
         .collect();
-    let points = features.into_iter().map(|f| {
-        if let [gis::GisGeometry::Point(x, y)] = f.geometries.as_slice() {
-            [CellValue::Number(*x), CellValue::Number(*y)]
-        } else {
-            [
-                CellValue::Text(String::new()),
-                CellValue::Text(String::new()),
-            ]
-        }
-    });
-    let records = rows.into_iter().zip(points).filter_map(|(row, point)| {
-        let row = row?;
-        if filter.is_some_and(|(column, value)| row[column] != value) {
-            return None;
-        }
-        Some(
-            fields
-                .iter()
-                .zip(row)
-                .map(|(field, value)| dbf_cell(field, value))
-                .chain(point)
-                .collect(),
-        )
-    });
-    let mut source = vec![vec![
-        CellValue::Text("Property".into()),
-        CellValue::Text("Value".into()),
-    ]];
-    source.extend(
-        info.entries()
-            .into_iter()
-            .map(|(key, value)| vec![CellValue::Text(key.into()), CellValue::Text(value.into())]),
-    );
+    if let Some(area) = selection.areas.as_ref() {
+        header.push(CellValue::Text(format!("Area {}", area.key)));
+    }
     crate::workbook_assembly::assemble(|template| {
-        Ok(vec![
+        let mut summary = BTreeMap::<String, Summary>::new();
+        let records = input
+            .rows
+            .into_iter()
+            .zip(input.features)
+            .filter_map(|(row, feature)| {
+                let row = row?;
+                if filter.is_some_and(|(column, expected)| row[column] != expected) {
+                    return None;
+                }
+                let point = match feature.geometries.as_slice() {
+                    [gis::GisGeometry::Point(x, y)] if x.is_finite() && y.is_finite() => {
+                        Some((*x, *y))
+                    }
+                    _ => None,
+                };
+                let coordinates = match point {
+                    Some((x, y)) => vec![CellValue::Number(x), CellValue::Number(y)],
+                    None => strings(["", ""]),
+                };
+                let label = if let Some(index) = &index {
+                    let labels = point
+                        .map(|(x, y)| index.labels_at(x, y))
+                        .unwrap_or_default();
+                    if labels.is_empty()
+                        && selection
+                            .areas
+                            .as_ref()
+                            .is_some_and(|area| !area.keep_unmatched)
+                    {
+                        return None;
+                    }
+                    let value = value_column
+                        .and_then(|column| row[column].parse::<f64>().ok())
+                        .filter(|n| n.is_finite());
+                    for label in &labels {
+                        summary.entry((*label).into()).or_default().add(value);
+                    }
+                    Some(CellValue::Text(
+                        labels.into_iter().collect::<Vec<_>>().join(", "),
+                    ))
+                } else {
+                    None
+                };
+                Some(
+                    input
+                        .fields
+                        .iter()
+                        .zip(row)
+                        .map(|(field, value)| dbf_cell(field, value))
+                        .chain(coordinates)
+                        .chain(label)
+                        .collect(),
+                )
+            });
+        let mut sheets = vec![
             (
                 "Attributes".into(),
                 worksheet(template, std::iter::once(header).chain(records))?,
             ),
-            ("Source".into(), worksheet(template, source)?),
-        ])
+            (
+                "Source".into(),
+                worksheet(template, source_rows(&input.info))?,
+            ),
+        ];
+        if let Some(areas) = areas.as_ref() {
+            let summary = summary.into_iter().map(|(name, stats)| {
+                vec![
+                    CellValue::Text(name),
+                    CellValue::Number(stats.point_count as f64),
+                    CellValue::Number(stats.value_count as f64),
+                    if stats.value_count == 0 {
+                        CellValue::Text(String::new())
+                    } else {
+                        CellValue::Number(stats.mean)
+                    },
+                ]
+            });
+            let header = strings(["Area", "Point count", "Numeric observations", "Mean"]);
+            sheets.push((
+                "Summary".into(),
+                worksheet(template, std::iter::once(header).chain(summary))?,
+            ));
+            sheets.push((
+                "Area source".into(),
+                worksheet(template, source_rows(&areas.info))?,
+            ));
+        }
+        Ok(sheets)
     })
 }
 
@@ -519,5 +712,16 @@ mod tests {
         let source = sheet_of_slide(&book.presentation.slides[1]).unwrap();
         assert!(source.cells.iter().any(|cell| cell.text == SOURCE_URL));
         assert!(table_xlsx(&input, None, Some(("NEW", "00123"))).is_err());
+        let clipped = selection_xlsx(
+            &input,
+            Selection {
+                bounds: Some("140,35,141,36".parse().unwrap()),
+                ..Selection::default()
+            },
+        )
+        .unwrap();
+        let book = crate::open(clipped).unwrap();
+        let sheet = sheet_of_slide(&book.presentation.slides[0]).unwrap();
+        assert!(sheet.cells.iter().all(|cell| cell.row == 0));
     }
 }
