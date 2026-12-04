@@ -2243,7 +2243,7 @@ impl SlideEditor {
         {
             available_modes.push(StructuredViewMode::Code);
         }
-        if ibis_formats::xbrl::is_xbrl(&bytes) {
+        if extension.eq_ignore_ascii_case("zip") || ibis_formats::xbrl::is_xbrl(&bytes) {
             available_modes.push(StructuredViewMode::Table);
         }
         (available_modes.len() > 1).then(|| StructuredSource {
@@ -2388,7 +2388,9 @@ impl SlideEditor {
         let resolved = match sbom_opened {
             Ok(Some((opened, _))) => Ok(Some((opened, source.name.clone()))),
             Ok(None) => {
-                let workbook = if source.document_preview.is_some()
+                let workbook = if source.document_preview.is_some() && source.extension.eq_ignore_ascii_case("zip") {
+                    ibis_formats::xbrl::edinet::open_workbook(&source.bytes).map_err(|error| error.to_string())
+                } else if source.document_preview.is_some()
                     && ibis_formats::xbrl::is_xbrl(&source.bytes)
                 {
                     ibis_formats::xbrl::open_workbook(&source.bytes).map(Some)
