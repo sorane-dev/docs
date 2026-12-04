@@ -192,6 +192,13 @@ def add_crypto(platform, components, edges):
                    "primitive": "signature", "parameterSetIdentifier": "87", "cryptoFunctions": ["verify"],
                },
            }, oids={"ML-DSA-87": "2.16.840.1.101.3.4.3.19"})
+    record("ibis-pdf", ("sha1", "x509-cert", "x509-ocsp", "rustls-webpki"),
+           "crates/ibis-pdf/src/signature_evidence.rs",
+           "Offline PDF PKIX, CRL and OCSP verification and RFC 3161 certificate binding", {
+               "SHA-1": {"primitive": "hash", "cryptoFunctions": ["digest"]},
+               **{name: {"primitive": "hash", "cryptoFunctions": ["digest"]}
+                  for name in ("SHA-256", "SHA-384", "SHA-512")},
+           })
     record("ibis-ooxml", ("rsa", "sha1", "sha2", "p256", "p384", "x509-cert"),
            "crates/ibis-ooxml/src/signatures.rs", "OOXML XMLDSig SignedInfo signature value verification",
            {

@@ -12,13 +12,46 @@ use ibis_pdf::page_ops::{
     redact_text_queries, transform_pages,
 };
 use ibis_pdf::scene::{PdfRect, collect_pages};
-use ibis_pdf::signature::{ByteRangeStatus, CmsInspection, CmsSignerStatus, inspect_signatures};
+use ibis_pdf::signature::{
+    ByteRangeStatus, CmsInspection, CmsSignerStatus, TimestampEvidence, inspect_signature_evidence,
+    trust_anchor_der,
+};
 use serde_json::{Value, json};
 
-use crate::catalog::{Access, Tool, boolean, object, string};
+use crate::catalog::{Access, Tool, boolean, integer, object, string};
 use crate::paths;
 use crate::service::Args;
 use crate::{Service, ToolError};
+
+fn pdf_trust_anchors(service: &Service, args: &Value) -> Result<Vec<Vec<u8>>, ToolError> {
+    use std::io::Read;
+    const MAX_CERTIFICATE_BYTES: usize = 128 * 1024;
+    let Some(anchors) = args.get("trust_anchor_paths") else { return Ok(Vec::new()) };
+    let paths = anchors.as_array().filter(|paths| paths.len() <= 32)
+        .ok_or_else(|| ToolError::invalid("trust_anchor_paths must contain at most 32 certificate paths"))?;
+    paths.iter().map(|anchor| {
+        let name = anchor.as_str().ok_or_else(|| ToolError::invalid("expected a certificate path"))?;
+        let path = paths::resolve(&service.allow_dirs, name, &["der", "cer", "crt", "pem"], true)?;
+        let mut bytes = Vec::new();
+        fs::File::open(&path)
+            .and_then(|file| file.take((MAX_CERTIFICATE_BYTES + 1) as u64).read_to_end(&mut bytes))
+            .map_err(|err| ToolError::invalid(format!("{}: {err}", path.display())))?;
+        if bytes.len() > MAX_CERTIFICATE_BYTES {
+            return Err(ToolError::invalid("trust anchor exceeds the certificate size limit"));
+        }
+        trust_anchor_der(&bytes).map_err(|err| ToolError::invalid(format!("{}: {err}", path.display())))
+    }).collect()
+}
+
+fn timestamp_json(timestamp: &TimestampEvidence) -> Value {
+    json!({
+        "status": timestamp.status.as_str(),
+        "generation_time": timestamp.generation_time,
+        "certificate_trust": timestamp.certificate.trust.as_str(),
+        "revocation": timestamp.certificate.revocation.as_str(),
+        "trusted_reference_unix_seconds": timestamp.trusted_time(),
+    })
+}
 
 fn get_info(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
@@ -27,7 +60,14 @@ fn get_info(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let mut container =
         PdfContainer::from_bytes(bytes).map_err(|e| ToolError::invalid(e.to_string()))?;
     let pages = collect_pages(&mut container).map_err(|e| ToolError::invalid(e.to_string()))?;
-    let sigs = inspect_signatures(&mut container).unwrap_or_default();
+    let roots = pdf_trust_anchors(service, args)?;
+    let reference = match args.get("reference_unix_seconds") {
+        Some(value) => value.as_u64().ok_or_else(|| ToolError::invalid("expected a nonnegative Unix time"))?,
+        None => u64::try_from(crate::clock::unix_seconds()).unwrap_or_default(),
+    };
+    let inspection = inspect_signature_evidence(&mut container, &roots, Some(reference))
+        .map_err(|err| ToolError::invalid(err.to_string()))?;
+    let sigs = inspection.signatures;
 
     let page_list: Vec<Value> = pages
         .iter()
@@ -66,14 +106,33 @@ fn get_info(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
                         "status": status,
                         "signature_oid": signer.signature_oid, "signature_algorithm": signer.signature_name,
                         "digest_oid": signer.digest_oid, "digest_algorithm": signer.digest_name,
+                        "certificate_trust": signer.evidence.trust.as_str(),
+                        "revocation": signer.evidence.revocation.as_str(),
+                        "validation_unix_seconds": signer.evidence.reference_unix_seconds,
+                        "timestamp": signer.timestamp.as_ref().map(timestamp_json),
                     })
                 }).collect();
                 json!({"status": "signers_inspected", "signers": observations})
             }
         };
+        let document_timestamp = record.document_timestamp.as_ref();
+        let document_evidence = document_timestamp.map(|timestamp| timestamp.certificate);
+        let (trust, revocation, timestamp) = match &record.cms {
+            CmsInspection::Signers(signers) if signers.len() == 1 => {
+                let signer = &signers[0];
+                (signer.evidence.trust.as_str(), signer.evidence.revocation.as_str(), signer.timestamp.as_ref())
+            }
+            CmsInspection::Signers(_) => ("see_signers", "see_signers", None),
+            _ => {
+                let evidence = document_evidence.unwrap_or_default();
+                (evidence.trust.as_str(), evidence.revocation.as_str(), document_timestamp)
+            }
+        };
         json!({
             "field": record.field_name, "coverage": coverage, "cms": cms,
-            "certificate_trust": "not_checked", "revocation": "not_checked", "timestamp": "not_checked",
+            "certificate_trust": trust, "revocation": revocation,
+            "timestamp": timestamp.map_or("not_checked", |timestamp| timestamp.status.as_str()),
+            "document_timestamp": document_timestamp.map(timestamp_json),
         })
     }).collect();
 
@@ -84,6 +143,14 @@ fn get_info(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         "revisions": container.revisions().len(),
         "signature_count": sigs.len(),
         "signatures": signatures,
+        "dss": {
+            "present": inspection.dss.present,
+            "certificates": inspection.dss.certificates,
+            "crls": inspection.dss.crls,
+            "ocsp_responses": inspection.dss.ocsp_responses,
+            "unreadable": inspection.dss.unreadable,
+            "covering_trusted_timestamp_index": inspection.dss_timestamp,
+        },
         "pages": page_list,
     }))
 }
@@ -333,10 +400,18 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "pdf_get_info",
-            description: "Inspect a PDF file's page count, page dimensions/rotations, encryption, revision count, and signature count.",
+            description: "Inspect PDF pages, revisions, signatures, timestamps, and offline validation evidence. Supply explicit trust anchors to evaluate certificate chains and embedded revocation data.",
             access: Access::Read,
             returns_content: false,
-            schema: &|| object(&[("path", string("Path to a readable PDF file."))], &["path"]),
+            schema: &|| object(&[
+                ("path", string("Path to a readable PDF file.")),
+                ("trust_anchor_paths", json!({
+                    "type": "array", "maxItems": 32,
+                    "items": {"type": "string"},
+                    "description": "Paths to explicitly trusted DER or PEM CA certificates (one certificate per file).",
+                })),
+                ("reference_unix_seconds", integer("Optional offline evaluation time in Unix seconds. Defaults to the current time.")),
+            ], &["path"]),
             run: get_info,
         },
         Tool {
@@ -518,6 +593,30 @@ mod tests {
         assert_eq!(sig["cms"]["signers"][0]["signature_oid"], "2.16.840.1.101.3.4.3.19");
         assert_eq!(sig["certificate_trust"], "not_checked");
         assert_eq!(sig["timestamp"], "not_checked");
+    }
+
+    #[test]
+    fn pdf_get_info_uses_caller_selected_trust_and_embedded_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.pdf");
+        let root = dir.path().join("fixture-root.pem");
+        let pdf = include_bytes!("../../ibis-pdf/tests/fixtures/evidence/archive.pdf");
+        fs::write(&path, pdf).unwrap();
+        fs::write(&root, include_bytes!("../../ibis-pdf/tests/fixtures/evidence/root.pem")).unwrap();
+        let mut container = PdfContainer::from_bytes(pdf.to_vec()).unwrap();
+        let observed = inspect_signature_evidence(&mut container, &[], None).unwrap();
+        let reference = observed.signatures[1].document_timestamp.as_ref().unwrap()
+            .certificate.reference_unix_seconds.unwrap() + 30;
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let info = get_info(&mut svc, &json!({
+            "path": path.to_str().unwrap(), "trust_anchor_paths": [root.to_str().unwrap()],
+            "reference_unix_seconds": reference,
+        })).unwrap();
+        assert_eq!(info["dss"]["covering_trusted_timestamp_index"], 1);
+        assert_eq!(info["signatures"][0]["certificate_trust"], "trusted");
+        assert_eq!(info["signatures"][0]["revocation"], "good");
+        assert_eq!(info["signatures"][1]["document_timestamp"]["status"], "matches");
     }
 
     #[test]
