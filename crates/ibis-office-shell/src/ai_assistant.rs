@@ -8506,6 +8506,10 @@ impl SlideEditor {
             );
         }
 
+        #[cfg(target_os = "android")]
+        let title = "クラウド AI チャット";
+        #[cfg(not(target_os = "android"))]
+        let title = "AI チャット";
         let top_bar = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -8518,7 +8522,7 @@ impl SlideEditor {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child("AI チャット"),
+                    .child(title),
             )
             .child(
                 h_flex()
@@ -8664,13 +8668,59 @@ impl SlideEditor {
         }
 
         let logo_height = if compact { 56.0 } else { 84.0 };
+        #[cfg(target_os = "android")]
+        let start_actions = h_flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_2()
+            .child(
+                Button::new("start-open-local-document")
+                    .outline()
+                    .small()
+                    .label("文書を開く")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_file(&crate::actions::Open, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("start-local-assistant")
+                    .primary()
+                    .small()
+                    .label("端末内 AI を試す")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !gpui_android::show_local_assistant()
+                            && let Some(panel) = this.ai_assistant.as_mut()
+                        {
+                            panel.connection_error = Some("端末内 AI の画面を開けませんでした。".into());
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(crate::mobile_google::account().is_none(), |row| {
+                row.child(
+                    Button::new("start-connect-gemini")
+                        .outline()
+                        .small()
+                        .disabled(panel.connecting || panel.streaming || panel.assistant_review.is_some())
+                        .label("Gemini に接続")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(panel) = this.ai_assistant.as_mut() {
+                                panel.show_settings = true;
+                            }
+                            this.connect_mobile_google(cx);
+                        })),
+                )
+            });
         let hero = v_flex()
             .w_full()
             .items_center()
             .pt(px(if compact { 12. } else { 28. }))
             .pb(px(if compact { 12. } else { 20. }))
             .gap_3()
-            .child(crate::chrome::brand_logo("start-app-logo", logo_height, false))
+            .child(crate::chrome::brand_logo("start-app-logo", logo_height, false));
+
+        #[cfg(not(target_os = "android"))]
+        let hero = hero
             .child(
                 div()
                     .text_xs()
@@ -8680,6 +8730,16 @@ impl SlideEditor {
                     .child("ファイル操作を意識せず、サンプル・Vault 検索・新規メモ・電子申請・添付文書の分析をチャットから始められます。"),
             )
             .child(chips_row);
+
+        #[cfg(target_os = "android")]
+        let hero = hero
+            .child(start_actions)
+            .when(panel.connection.is_some(), |hero| hero.child(chips_row))
+            .when(!show_settings, |hero| {
+                hero.children(panel.connection_error.as_ref().map(|error| {
+                    div().text_xs().text_color(theme.danger).child(error.clone())
+                }))
+            });
 
         let mut msg_list = v_flex()
             .id("start-chat-messages")

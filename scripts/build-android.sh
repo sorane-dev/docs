@@ -46,6 +46,12 @@ if [[ -z "${ANDROID_HOME:-}" ]]; then
 fi
 export ANDROID_HOME
 
+GRADLE_BIN="${GRADLE_BIN:-gradle}"
+if ! command -v "$GRADLE_BIN" >/dev/null 2>&1; then
+  echo "Gradle 9.9.3 is required (install Gradle or set GRADLE_BIN)." >&2
+  exit 1
+fi
+
 BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
 ANDROID_COMPILE_SDK="${ANDROID_COMPILE_SDK:-36}"
 if [[ -d "$ANDROID_HOME/platforms/android-${ANDROID_COMPILE_SDK}" ]]; then
@@ -53,7 +59,7 @@ if [[ -d "$ANDROID_HOME/platforms/android-${ANDROID_COMPILE_SDK}" ]]; then
 else
   PLATFORM_DIR=$(ls -d "$ANDROID_HOME/platforms/android-"* | sort -V | tail -n 1)
 fi
-PLATFORM_JAR="$PLATFORM_DIR/android.jar"
+ANDROID_COMPILE_SDK="${PLATFORM_DIR##*-}"
 NDK_DIR=$(ls -d "$ANDROID_HOME/ndk/"* | sort -V | tail -n 1)
 STRIP=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -name llvm-strip | head -n 1)
 READELF=$(find "$NDK_DIR/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)
@@ -94,15 +100,9 @@ cargo ndk -t arm64-v8a build --locked -p ibis-office-app --no-default-features -
 SO_PATH="target/aarch64-linux-android/$TARGET_PROFILE/libibis_office_app.so"
 OUT_DIR="target/android-apk"
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/lib/arm64-v8a" "$OUT_DIR/classes" "$OUT_DIR/dex" "$OUT_DIR/res_flat"
+mkdir -p "$OUT_DIR/lib/arm64-v8a"
 
-echo "2. Compiling Java activity -> classes.dex..."
-javac --release 11 -cp "$PLATFORM_JAR" -d "$OUT_DIR/classes" \
-  apps/android/src/dev/sorane/docs/IbisActivity.java
-"$BUILD_TOOLS/d8" --min-api 26 --lib "$PLATFORM_JAR" --output "$OUT_DIR/dex" \
-  "$OUT_DIR/classes/dev/sorane/docs/"*.class
-
-echo "3. Stripping shared library and checking 16 KB ELF alignment..."
+echo "2. Stripping shared library and checking 16 KB ELF alignment..."
 "$STRIP" --strip-unneeded -o "$OUT_DIR/lib/arm64-v8a/libibis_office_app.so" "$SO_PATH"
 if [[ -n "${READELF:-}" && -x "$READELF" ]]; then
   python3 - "$READELF" "$OUT_DIR/lib/arm64-v8a/libibis_office_app.so" <<'PY'
@@ -148,24 +148,21 @@ else
   fi
 fi
 
-echo "4. Packaging APK with aapt2..."
-"$BUILD_TOOLS/aapt2" compile --dir apps/android/res -o "$OUT_DIR/res_flat"
-"$BUILD_TOOLS/aapt2" link \
-  --manifest apps/android/AndroidManifest.xml \
-  --version-code "$ANDROID_VERSION_CODE" \
-  --version-name "$ANDROID_VERSION_NAME" \
-  --replace-version \
-  -I "$PLATFORM_JAR" \
-  "$OUT_DIR/res_flat"/*.flat \
-  -o "$OUT_DIR/unaligned.apk"
-
-cp "$OUT_DIR/dex/classes.dex" "$OUT_DIR/classes.dex"
+echo "3. Packaging Android app with Gradle..."
 mkdir -p "$OUT_DIR/assets/licenses"
 cp "$IBIS_THIRD_PARTY_NOTICES" "$OUT_DIR/assets/licenses/third-party-licenses.md"
 cp crates/ibis-office-app/fonts/OFL.txt "$OUT_DIR/assets/licenses/IBM-Plex-OFL.txt"
-(cd "$OUT_DIR" && zip -q -r unaligned.apk lib classes.dex assets/licenses)
-
-"$BUILD_TOOLS/zipalign" -f -P 16 4 "$OUT_DIR/unaligned.apk" "$OUT_DIR/aligned.apk"
+GRADLE_TASKS=(assembleRelease)
+if [[ "$BUILD_AAB" == "1" ]]; then
+  GRADLE_TASKS+=(bundleRelease)
+fi
+"$GRADLE_BIN" -p apps/android --no-daemon \
+  -PcompileSdk="$ANDROID_COMPILE_SDK" \
+  -PappVersionCode="$ANDROID_VERSION_CODE" \
+  -PappVersionName="$ANDROID_VERSION_NAME" \
+  "${GRADLE_TASKS[@]}"
+UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-unsigned.apk"
+"$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
 
 APK_NAME="ibis-office-debug.apk"
 if [[ "$TARGET_PROFILE" == "release" ]]; then
@@ -178,7 +175,7 @@ fi
   --ks-pass "pass:$KEYSTORE_PASS" \
   --key-pass "pass:$KEY_PASS" \
   --out "$OUT_DIR/$APK_NAME" \
-  "$OUT_DIR/aligned.apk"
+  "$UNSIGNED_APK"
 
 "$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
 
@@ -186,7 +183,7 @@ ls -lh "$OUT_DIR/$APK_NAME"
 echo "Built: $OUT_DIR/$APK_NAME"
 
 if [[ "$BUILD_AAB" == "1" ]]; then
-  echo "5. Packaging Android App Bundle (AAB)..."
+  echo "4. Signing and verifying Android App Bundle (AAB)..."
   BUNDLETOOL_CMD=()
   if command -v bundletool >/dev/null 2>&1; then
     BUNDLETOOL_CMD=(bundletool)
@@ -197,41 +194,11 @@ if [[ "$BUILD_AAB" == "1" ]]; then
     exit 1
   fi
 
-  "$BUILD_TOOLS/aapt2" link \
-    --proto-format \
-    --manifest apps/android/AndroidManifest.xml \
-    --version-code "$ANDROID_VERSION_CODE" \
-    --version-name "$ANDROID_VERSION_NAME" \
-    --replace-version \
-    -I "$PLATFORM_JAR" \
-    "$OUT_DIR/res_flat"/*.flat \
-    -o "$OUT_DIR/base_proto.apk"
-
-  BASE_DIR="$OUT_DIR/aab_base"
-  rm -rf "$BASE_DIR" "$OUT_DIR/base.zip"
-  mkdir -p "$BASE_DIR/manifest" "$BASE_DIR/dex" "$BASE_DIR/lib/arm64-v8a" "$BASE_DIR/assets/licenses"
-
-  unzip -q -o "$OUT_DIR/base_proto.apk" -d "$OUT_DIR/base_proto_unzipped"
-  cp "$OUT_DIR/base_proto_unzipped/AndroidManifest.xml" "$BASE_DIR/manifest/AndroidManifest.xml"
-  cp "$OUT_DIR/base_proto_unzipped/resources.pb" "$BASE_DIR/resources.pb"
-  if [[ -d "$OUT_DIR/base_proto_unzipped/res" ]]; then
-    cp -R "$OUT_DIR/base_proto_unzipped/res" "$BASE_DIR/res"
-  fi
-  cp "$OUT_DIR/dex/classes.dex" "$BASE_DIR/dex/classes.dex"
-  cp "$OUT_DIR/lib/arm64-v8a/libibis_office_app.so" "$BASE_DIR/lib/arm64-v8a/libibis_office_app.so"
-  cp "$IBIS_THIRD_PARTY_NOTICES" "$BASE_DIR/assets/licenses/third-party-licenses.md"
-  cp crates/ibis-office-app/fonts/OFL.txt "$BASE_DIR/assets/licenses/IBM-Plex-OFL.txt"
-
-  (cd "$BASE_DIR" && zip -q -r ../base.zip .)
-
   AAB_NAME="ibis-office-debug.aab"
   if [[ "$TARGET_PROFILE" == "release" ]]; then
     AAB_NAME="ibis-office-android-arm64.aab"
   fi
-
-  "${BUNDLETOOL_CMD[@]}" build-bundle \
-    --modules="$OUT_DIR/base.zip" \
-    --output="$OUT_DIR/$AAB_NAME"
+  cp "$OUT_DIR/gradle/outputs/bundle/release/sorane-docs-android-release.aab" "$OUT_DIR/$AAB_NAME"
 
   jarsigner -digestalg SHA-256 \
     -keystore "$KEYSTORE" \

@@ -640,6 +640,14 @@ extern "system" fn native_on_keyboard_changed(_env: JNIEnv<'_>, _class: JClass<'
     }
 }
 
+pub fn show_local_assistant() -> bool {
+    with_env(|env, activity| {
+        env.call_method(activity, "showLocalAssistant", "()V", &[])?;
+        Ok(())
+    })
+    .is_some()
+}
+
 pub fn start_gemini_live(host: &str, port: i32, path: &str, bearer_token: &str, setup_json: &str) -> bool {
     with_env(|env, activity| {
         let j_host = env.new_string(host)?;
