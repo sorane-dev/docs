@@ -50,6 +50,7 @@ jobs:
       - run: cargo test --locked -p ibis-formats --lib delivery_preflight
       - run: cargo test --locked -p ibis-formats --lib point_cloud
       - run: cargo test --locked -p ibis-formats --lib format_registry
+      - run: cargo test --locked -p ibis-formats --lib cals_xml::tests
       - run: cargo test --locked -p ibis-doc-service --lib tools_extract
       - run: cargo test --locked -p ibis-jtd --example jtd_embedded
       - run: cargo test --locked -p ibis-formats --lib geopackage
