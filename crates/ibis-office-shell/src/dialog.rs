@@ -156,12 +156,14 @@ impl SlideEditor {
     pub fn show_alert(&mut self, title: SharedString, message: SharedString, cx: &mut Context<Self>) {
         self.alert = Some((title, message));
         self.alert_xml_conflict_path = None;
+        self.alert_can_reselect_file = false;
         self.dialog.drag = None;
         cx.notify();
     }
     pub fn dismiss_alert(&mut self, cx: &mut Context<Self>) {
         self.alert = None;
         self.alert_xml_conflict_path = None;
+        self.alert_can_reselect_file = false;
         cx.notify();
     }
     /// The message box of `show_alert`: OK or Escape closes it.
@@ -170,10 +172,27 @@ impl SlideEditor {
         let (title, message) = self.alert.clone().unwrap_or_default();
         let retry_xml = cfg!(any(target_os = "macos", target_os = "windows", target_os = "linux"))
             && self.alert_xml_conflict_path.is_some();
-        let ok_kind = if retry_xml { ActionButtonKind::Normal } else { ActionButtonKind::Primary };
+        let ok_kind = if retry_xml || self.alert_can_reselect_file {
+            ActionButtonKind::Normal
+        } else {
+            ActionButtonKind::Primary
+        };
         let ok = ActionDefinition::new("alert-ok", super::i18n::text("shell.action.ok"), ok_kind)
             .on_click(cx.listener(|this, _, _, cx| this.dismiss_alert(cx)));
         let actions = action_bar();
+        #[cfg(target_os = "macos")]
+        let actions = if self.alert_can_reselect_file {
+            actions.action(ActionDefinition::new(
+                "alert-reselect-file",
+                super::i18n::text("file.open-reselect.action"),
+                ActionButtonKind::Primary,
+            ).on_click(cx.listener(|this, _, window, cx| {
+                this.dismiss_alert(cx);
+                this.open_file_local(window, cx);
+            })))
+        } else {
+            actions
+        };
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         let actions = if retry_xml {
             actions.action(ActionDefinition::new(

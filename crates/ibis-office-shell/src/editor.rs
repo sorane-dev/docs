@@ -680,6 +680,7 @@ pub struct SlideEditor {
     /// dialog that could not open (shell/dialog.rs `show_alert`).
     pub alert: Option<(SharedString, SharedString)>,
     pub(crate) alert_xml_conflict_path: Option<std::path::PathBuf>,
+    pub(crate) alert_can_reselect_file: bool,
     /// A question with OK and キャンセル (title, message, what OK does), over the window (shell/dialog.rs `ask`).
     pub ask: Option<crate::dialog::PendingAsk>,
     /// The About dialog inside the window, while it is open (shell/about.rs `render_modal`, on every platform).
@@ -1088,6 +1089,7 @@ impl SlideEditor {
             panel_message: None,
             alert: None,
             alert_xml_conflict_path: None,
+            alert_can_reselect_file: false,
             ask: None,
             about_open: false,
             about_third_party: false,
@@ -2912,10 +2914,22 @@ impl SlideEditor {
                     if this.assistant_output.is_some() {
                         this.emit_assistant_event(serde_json::json!({"event":"document_error","path":path,"message":error}));
                     }
-                    let message = crate::i18n::format("file.open-failed", &[("name", &name), ("error", &error)]);
+                    #[cfg(target_os = "macos")]
+                    let reselect_file = conflict.is_none()
+                        && [libc::EPERM, libc::EACCES]
+                            .iter()
+                            .any(|&code| error == std::io::Error::from_raw_os_error(code).to_string());
+                    #[cfg(not(target_os = "macos"))]
+                    let reselect_file = false;
+                    let message = if reselect_file {
+                        crate::i18n::format("file.open-reselect.detail", &[("name", &name)])
+                    } else {
+                        crate::i18n::format("file.open-failed", &[("name", &name), ("error", &error)])
+                    };
                     // A file that cannot be opened is reported in a message box.
                     this.show_alert(crate::i18n::text("shell.open-failed.title"), message.clone().into(), cx);
                     this.alert_xml_conflict_path = conflict.map(|_| path.clone());
+                    this.alert_can_reselect_file = reselect_file;
                     this.fail_loading(message, cx)
                 }
             }})
@@ -6185,6 +6199,7 @@ impl SlideEditor {
                 panel_message: _,
                 alert: _,
                 alert_xml_conflict_path: _,
+                alert_can_reselect_file: _,
                 ask: _,
                 about_open: _,
                 about_third_party: _,
