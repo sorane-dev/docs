@@ -7,6 +7,11 @@
 use crate::{Error, Opened};
 
 pub fn is_cals_xml(data: &[u8]) -> bool {
+    let xml = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let declaration = xml.iter().position(|byte| !byte.is_ascii_whitespace());
+    if !declaration.is_some_and(|start| xml[start..].starts_with(b"<?xml")) {
+        return false;
+    }
     let text = decode_xml_bytes(data);
     let head: String = text.chars().take(2048).collect();
     if !head.contains('<') {
@@ -204,6 +209,16 @@ pub fn open(data: &[u8]) -> Result<Opened, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xml_sniff_requires_a_declaration_at_the_start() {
+        let declaration = br#"<?xml version="1.0"?><INDEX_D/>"#;
+        assert!(is_cals_xml(declaration));
+        let bom = [b"\xef\xbb\xbf".as_slice(), declaration].concat();
+        assert!(is_cals_xml(&bom));
+        let zip = [b"PK\x03\x04".as_slice(), declaration].concat();
+        assert!(!is_cals_xml(&zip));
+    }
 
     #[test]
     fn parses_shift_jis_cals_index_xml_with_dtd() {
