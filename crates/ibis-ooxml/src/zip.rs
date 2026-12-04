@@ -150,6 +150,10 @@ impl Archive {
                 12
             };
             let central_len = 46 + name_len + extra_len + comment_len;
+            // Writer::copy slices the whole record, so its extra field and comment must fit.
+            if at.checked_add(central_len).is_none_or(|central_end| central_end > d.len()) {
+                return Err(bad());
+            }
             entries.push(Entry {
                 name,
                 method,
