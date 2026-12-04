@@ -2,6 +2,8 @@
 
 最初の対象は、申請者が配布された Excel 様式を開き、Wallet や手元の資料から候補を集め、記入済みの Excel を soraneSend で提出する操作。既存の[入構申請書の合成サンプル](../structured-data-preview.md#excel-への事前入力を確認する)で、提出までの流れを確認する。受付後の案件管理や判定は後続とし、今回の提出物で審査側が様式とファイルを機械的に照合できるようにする。
 
+公開原本5件での確認結果は[公開 Excel 様式への適合性](soraneform-public-form-assessment.md)を参照。
+
 ## 申請者がたどる画面
 
 | 画面 | 申請者の操作 | soraneForm / Assistant の動作 |
