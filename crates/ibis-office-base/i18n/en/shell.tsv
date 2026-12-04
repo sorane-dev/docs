@@ -698,6 +698,7 @@ file.opening	Opening {name}…
 file.open-failed	Couldn't open {name}: {error}
 file.open-reselect.action	Choose File Again…
 file.open-reselect.detail	macOS denied access to “{name}”. Choose the file again to grant access.
+file.restore-reselect.detail	Choose “{name}” again to restore this tab.
 file.read-crashed	This file's contents could not be read (internal error)
 align.left	Align Left
 align.center	Align Center

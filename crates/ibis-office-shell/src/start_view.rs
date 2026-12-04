@@ -448,10 +448,22 @@ impl SlideEditor {
     pub(crate) fn render_start_view(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
         set_mobile_new_sheet_open(false);
         let muted = cx.theme().muted_foreground;
+        #[cfg(target_os = "macos")]
+        let restore_notice = self.restore_access_notice.clone().map(|notice| {
+            use gpui_kit::component::button::{Button, ButtonVariants as _};
+            use gpui_kit::component::Sizable as _;
+            div().flex().flex_wrap().items_center().gap_3().px_6().pb_3().text_sm().text_color(muted)
+                .child(notice)
+                .child(Button::new("restore-reselect-file")
+                    .small()
+                    .outline()
+                    .label(crate::i18n::text("file.open-reselect.action"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_file_local(window, cx))))
+        });
         if self.is_start_history_mode() {
             return self.render_start_history_view(narrow, cx);
         }
-        div()
+        let view = div()
             .id("start-view")
             .key_context(crate::editor::WORKSPACE_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -465,9 +477,11 @@ impl SlideEditor {
             .children(self.render_crash_report_banner(cx))
             .child(self.render_start_chat_card(narrow, cx))
             .when_some(self.status.clone(), |d, status| {
-                d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status))
-            })
-            .into_any_element()
+                d.when(!status.is_empty(), |d| d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status)))
+            });
+        #[cfg(target_os = "macos")]
+        let view = view.children(restore_notice);
+        view.into_any_element()
     }
 
     fn render_start_history_view(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {

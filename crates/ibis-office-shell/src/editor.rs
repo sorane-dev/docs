@@ -681,6 +681,7 @@ pub struct SlideEditor {
     pub alert: Option<(SharedString, SharedString)>,
     pub(crate) alert_xml_conflict_path: Option<std::path::PathBuf>,
     pub(crate) alert_can_reselect_file: bool,
+    pub(crate) restore_access_notice: Option<SharedString>,
     /// A question with OK and キャンセル (title, message, what OK does), over the window (shell/dialog.rs `ask`).
     pub ask: Option<crate::dialog::PendingAsk>,
     /// The About dialog inside the window, while it is open (shell/about.rs `render_modal`, on every platform).
@@ -1090,6 +1091,7 @@ impl SlideEditor {
             alert: None,
             alert_xml_conflict_path: None,
             alert_can_reselect_file: false,
+            restore_access_notice: None,
             ask: None,
             about_open: false,
             about_third_party: false,
@@ -1532,6 +1534,7 @@ impl SlideEditor {
 
     /// Replace the open presentation, dropping undo history and selection.
     pub fn load(&mut self, mut presentation: Presentation, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_access_notice = None;
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         { self.git_preview = None; }
         self.standard_read_only = false;
@@ -2427,6 +2430,16 @@ impl SlideEditor {
     /// loads (`begin_loading`).
     #[cfg(not(target_family = "wasm"))]
     pub fn open_path(&mut self, path: std::path::PathBuf, slide: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path_with_origin(path, slide, false, window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open_restored_path(&mut self, path: std::path::PathBuf, slide: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_path_with_origin(path, slide, true, window, cx);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_path_with_origin(&mut self, path: std::path::PathBuf, slide: Option<usize>, restoring: bool, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
             if self.open_mobile_ifc(&path, window, cx) { return; }
@@ -2442,7 +2455,7 @@ impl SlideEditor {
             self.force_close_file(window, cx);
         }
         let read_path = path.clone();
-        self.open_read(path, move || crate::read_file::read_file(&read_path), slide, window, cx);
+        self.open_read_with_origin(path, move || crate::read_file::read_file(&read_path), slide, restoring, window, cx, |_, _| {});
     }
 
     /// Open `path` as `open_path` does, with `read` reading it (on a
@@ -2469,6 +2482,21 @@ impl SlideEditor {
         cx: &mut Context<Self>,
         opened: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        self.open_read_with_origin(path, read, slide, false, window, cx, opened);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_read_with_origin(
+        &mut self,
+        path: std::path::PathBuf,
+        read: impl FnOnce() -> Result<crate::read_file::Loaded, String> + Send + 'static,
+        slide: Option<usize>,
+        restoring: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        opened: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        self.restore_access_notice = None;
         self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
         self.commit_edit(window, cx);
         let name: SharedString = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
@@ -2921,6 +2949,12 @@ impl SlideEditor {
                             .any(|&code| error == std::io::Error::from_raw_os_error(code).to_string());
                     #[cfg(not(target_os = "macos"))]
                     let reselect_file = false;
+                    if restoring && reselect_file {
+                        let message = crate::i18n::format("file.restore-reselect.detail", &[("name", &name)]);
+                        this.restore_access_notice = Some(message.into());
+                        this.fail_loading(String::new(), cx);
+                        return;
+                    }
                     let message = if reselect_file {
                         crate::i18n::format("file.open-reselect.detail", &[("name", &name)])
                     } else {
@@ -3134,6 +3168,7 @@ impl SlideEditor {
     }
 
     pub fn force_close_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_access_notice = None;
         if self.side_by_side {
             if let Some((_, peer_entity)) = self.side_by_side_peer.take() {
                 let _ = peer_entity.update(cx, |peer, cx| {
@@ -6200,6 +6235,7 @@ impl SlideEditor {
                 alert: _,
                 alert_xml_conflict_path: _,
                 alert_can_reselect_file: _,
+                restore_access_notice: _,
                 ask: _,
                 about_open: _,
                 about_third_party: _,
