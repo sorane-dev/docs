@@ -9335,6 +9335,32 @@ pub(crate) fn export_slide_to_png() {
     let _ = std::fs::remove_dir_all(&out_dir);
 }
 
+pub(crate) fn export_png_uses_custom_slide_size() {
+    use ibis_doc_model::EmuSize;
+
+    let mut s = Scenario::open("test/web/fixtures/html-export.pptx");
+    let out_dir = std::env::temp_dir().join(format!("ibisoffice-test-png-size-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let single = out_dir.join("portrait.png");
+    let all = out_dir.join("landscape.png");
+
+    s.update(|e, w, cx| e.set_slide_size(EmuSize::new(11_250_000, 16_650_000), w, cx));
+    let job = s.with(|e, _| e.write_png(single.clone(), Some(2))).unwrap();
+    job().unwrap();
+    assert_eq!(image::image_dimensions(&single).unwrap(), (1181, 1748));
+
+    s.update(|e, w, cx| e.set_slide_size(EmuSize::new(36_000_000, 18_000_000), w, cx));
+    let job = s.with(|e, _| e.write_png(all, None)).unwrap();
+    job().unwrap();
+    // The fixture's second slide is hidden and omitted by the all-slides export.
+    for number in 1..=2 {
+        let path = out_dir.join(format!("landscape-{number:02}.png"));
+        assert_eq!(image::image_dimensions(path).unwrap(), (3780, 1890));
+    }
+    assert!(!out_dir.join("landscape-03.png").exists());
+    std::fs::remove_dir_all(&out_dir).unwrap();
+}
+
 /// PPTX-RECORD-014: U:アニメーションGIF出力（Export Presentation to Animated GIF）
 pub(crate) fn export_presentation_to_animated_gif() {
     let mut s = Scenario::open("test/editing/pptx-plan.pptx");
@@ -16512,6 +16538,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("pptx::group_copy_paste_and_duplicate", group_copy_paste_and_duplicate),
         ("pptx::picture_fill_and_background_picture", picture_fill_and_background_picture),
         ("pptx::export_slide_to_png", export_slide_to_png),
+        ("pptx::export_png_uses_custom_slide_size", export_png_uses_custom_slide_size),
         ("pptx::export_presentation_to_animated_gif", export_presentation_to_animated_gif),
         ("pptx::change_case_and_caps", change_case_and_caps),
         ("pptx::table_cell_vertical_anchor_and_text_direction", table_cell_vertical_anchor_and_text_direction),

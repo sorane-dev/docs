@@ -929,6 +929,7 @@ impl SlideEditor {
         let (stem, mut ext) = self.name_parts();
         if self.is_jtd_read_only() { ext = "docx".into(); }
         let own_args = with_format!(self, export_args(self));
+        let use_slide_size = self.kind() == ibis_formats::Kind::Presentation;
         Ok(Box::new(move || {
             let dir = std::env::temp_dir().join(format!("ibisoffice-export-png-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -939,6 +940,9 @@ impl SlideEditor {
             let program = export_program()?;
             let mut cmd = std::process::Command::new(program);
             cmd.args(["--export", "png", "--out-dir"]).arg(&out);
+            if use_slide_size {
+                cmd.arg("--png-slide-size");
+            }
             if let Some(num) = slide {
                 cmd.args(["--range", &num.to_string()]);
             }
@@ -1435,8 +1439,20 @@ pub fn open_pdf_in_default_app(pdf: &std::path::Path, cx: &mut App) -> Result<()
     }
 }
 
+#[cfg(all(feature = "scenarios", not(target_family = "wasm")))]
+static SCENARIO_EXPORTER: std::sync::OnceLock<&'static std::path::Path> = std::sync::OnceLock::new();
+
+#[cfg(all(feature = "scenarios", not(target_family = "wasm")))]
+pub fn set_scenario_exporter(exporter: &'static std::path::Path) {
+    let _ = SCENARIO_EXPORTER.set(exporter);
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub fn export_program() -> Result<std::path::PathBuf, String> {
+    #[cfg(feature = "scenarios")]
+    if let Some(exporter) = SCENARIO_EXPORTER.get() {
+        return Ok(exporter.to_path_buf());
+    }
     let current = std::env::current_exe().map_err(|e| e.to_string())?;
     let file_name = current.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if file_name.starts_with("ibisOffice") && !file_name.contains("test") {
