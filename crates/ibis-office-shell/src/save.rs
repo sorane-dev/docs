@@ -267,7 +267,7 @@ impl SlideEditor {
                 return;
             }
         };
-        let save_as = save_as || self.web.xmlss_import
+        let save_as = save_as || self.web.requires_new_xlsx
             || self.structured_source.as_ref().is_some_and(|source|
                 source.document_preview.is_some()
                     && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);

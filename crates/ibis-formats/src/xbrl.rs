@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! EDINET / XBRL (`.xbrl`) financial instance parser, KPI SVG chart, Markdown summary, and multi-sheet Workbook opener.
 
+pub mod edinet;
 mod schema_refs;
 pub use schema_refs::schema_references;
 
@@ -35,6 +36,7 @@ pub struct XbrlSummary {
     pub entity_name: String,
     pub contexts: Vec<XbrlContext>,
     pub facts: Vec<XbrlFact>,
+    pub omitted_facts: usize,
 }
 
 pub fn is_xbrl(data: &[u8]) -> bool {
@@ -83,6 +85,7 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
 
     let mut contexts = Vec::new();
     let mut facts = Vec::new();
+    let mut omitted_facts = 0;
     let mut entity_name = String::new();
 
     for node in doc.descendants().filter(|n| n.is_element()) {
@@ -137,6 +140,7 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
         if let Some(ctx_ref) = xml::attr_exact(node, "contextRef".into()) {
             let raw_val = node.text().unwrap_or("").trim();
             if raw_val.is_empty() || raw_val.len() > 240 {
+                omitted_facts += 1;
                 continue;
             }
             let (ja, cat) = edinet_ja_label(local);
@@ -175,6 +179,7 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
         entity_name,
         contexts,
         facts,
+        omitted_facts,
     })
 }
 
@@ -241,12 +246,17 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     let mut out = format!("# {} — EDINET / XBRL 財務インスタンス\n\n", s.entity_name);
     out.push_str(&format!("- **コンテキスト数:** {}\n- **抽出ファクト数:** {}\n\n", s.contexts.len(), s.facts.len()));
 
+    if s.omitted_facts > 0 {
+        out.push_str(&format!("プレビューでは空値や長い値を含む {} 件を省略しています。表ビューで元の値を確認できます。\n\n", s.omitted_facts));
+    }
+
     let mut by_cat: BTreeMap<&'static str, Vec<&XbrlFact>> = BTreeMap::new();
     for f in &s.facts {
         by_cat.entry(f.category).or_default().push(f);
     }
     for (cat, items) in by_cat {
         out.push_str(&format!("## {cat}\n\n| 勘定科目 | タグ | コンテキスト | 値 | 単位 |\n| --- | --- | --- | ---: | --- |\n"));
+        let omitted = items.len().saturating_sub(60);
         for f in items.into_iter().take(60) {
             out.push_str(&format!(
                 "| {} | `{}` | `{}` | {} | {} |\n",
@@ -258,49 +268,24 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
             ));
         }
         out.push('\n');
+        if omitted > 0 {
+            out.push_str(&format!("この区分では {omitted} 件を省略しています。\n\n"));
+        }
     }
     Ok(out)
 }
 
 pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
-    let s = inspect_xbrl(data)?;
-    let mut wb = String::new();
-
-    wb.push_str("<!-- xlsx-sheet {\"name\":\"主要財務指標\"} -->\n\n");
-    wb.push_str("| 区分 | 勘定科目 | コンテキスト | 数値 | 単位 |\n| --- | --- | --- | ---: | --- |\n");
-    let mut num_rows = 0usize;
-    for f in s.facts.iter().filter(|f| f.numeric.is_some()).take(200) {
-        num_rows += 1;
-        wb.push_str(&format!(
-            "| {} | {} | {} | {} | {} |\n",
-            f.category,
-            f.ja_label.replace('|', "\\|"),
-            f.context_ref.replace('|', "\\|"),
-            f.numeric.unwrap_or(0.0),
-            f.unit_ref
-        ));
-    }
-    if num_rows == 0 {
-        wb.push_str("| DEI | (数値ファクトなし) | | 0 | |\n");
-    }
-    wb.push('\n');
-
-    wb.push_str("<!-- xlsx-sheet {\"name\":\"コンテキスト\"} -->\n\n");
-    wb.push_str("| コンテキストID | エンティティ | 期間 |\n| --- | --- | --- |\n");
-    if s.contexts.is_empty() {
-        wb.push_str("| (なし) | | |\n");
-    } else {
-        for c in &s.contexts {
-            wb.push_str(&format!("| {} | {} | {} |\n", c.id, c.entity, c.period));
-        }
-    }
-    wb.push('\n');
-    Ok(wb)
+    let workbook = open_workbook(data)?;
+    crate::markdown::export_workbook_markdown(&workbook.presentation)
 }
 
 pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
-    let wb_md = to_workbook_markdown(data)?;
-    crate::markdown::open_markdown_workbook(wb_md.into_bytes())
+    open_named_workbook("instance.xbrl", data)
+}
+
+pub fn open_named_workbook(filename: &str, data: &[u8]) -> Result<Opened, Error> {
+    edinet::open_instance_workbook(filename, data)
 }
 
 #[cfg(test)]
@@ -323,7 +308,7 @@ mod tests {
         assert!(svg.contains("売上高") && svg.contains("営業利益"));
         assert!(!svg.contains("総資産"));
         let workbook = to_workbook_markdown(data).unwrap();
-        assert!(workbook.contains("総資産") && workbook.contains("売上高"));
+        assert!(workbook.contains("Assets") && workbook.contains("NetSales"));
         assert!(!workbook.contains("SUM("));
     }
 

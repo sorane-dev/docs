@@ -262,3 +262,40 @@ target/debug/examples/prefill_preview \
 最初はどの欄にもチェックが入っていません。保存先には未使用の名前を選びます。
 元のブックや転記元、対応表が変わっていた場合は、もう一度プレビューします。
 出力は元のブックと別のファイルで、元のシートに変更を適用しません。
+
+## EDINETの開示ZIPから数値とコンテキストを取り込む
+
+開示ZIPを開くと、`XBRL/PublicDoc/manifest_PublicDoc.xml` が指定したInline XBRLの
+本文と表を章順に表示します。「表」に切り替えると、同じ開示のファクトを編集可能な
+ワークブックで表示し、別のXLSXへ保存できます。本文を収録していないZIPは
+ワークブックから開きます。
+
+- `EDINET` に選択したインスタンス名とスキーマ参照を表示します。
+- `Facts` に名前空間、タグ名、コンテキスト、単位、精度情報、値を記録します。
+- `Contexts` と `Units` に期間、ディメンション、単位を記録します。
+  同じ参照IDが複数のインスタンスに現れる場合はインスタンス名で区別できます。
+- 値は桁数や先頭のゼロを保つため文字列で保存します。XLSXのセル上限を超える
+  長い開示本文には元のインスタンスを参照するメッセージを表示します。
+
+通常のXBRLインスタンスがなければ、同じマニフェストに列挙されたInline XBRLの
+章を読みます。対応する数値変換では符号とスケールを反映します。その他の変換を
+含む項目には、値の表現が表示テキストであることと元の章ファイル名を記録します。
+原文本文の表示では文字と表を取り込みます。原本のCSS・画像と、表示リンクベースに基づく財務諸表の再構成、監査文書の抽出は今後の範囲です。
+参照先スキーマのURLは記録し、読み込み中に外部サイトへ通信しません。
+
+開発用のコマンドラインでは `ibisOffice --export xlsx --out-dir 出力先 開示.zip`、
+MCPでは `app_export_office_file` の出力先に新しいXLSXを指定できます。
+[金融庁の提出書類ファイル仕様書](https://disclosure2dl.edinet-fsa.go.jp/guide/static/submit/download/ESE140104.pdf)
+
+開示で使われた版の[金融庁の公式タクソノミーZIP](https://www.fsa.go.jp/search/EDINET_Taxonomy_All.html)を
+用意すると、開発用CLIで日本語の標準ラベルを付けて保存できます。名前空間が一致する定義だけを使用します。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-edinet-report -- 開示.zip 出力.xlsx タクソノミー.zip
+```
+
+
+単体のXBRLインスタンスも、概要の「表」から `Facts`、`Contexts`、`Units` を
+含むXLSXへ保存できます。`ibisOffice --export xlsx --out-dir 出力先 開示.xbrl`
+とMCPの `app_export_office_file` も同じ変換を使います。概要の件数制限は
+プレビューに表示され、表への数値ファクトの取り込みには適用されません。

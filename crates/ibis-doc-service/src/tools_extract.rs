@@ -12,7 +12,7 @@ use crate::{ToolError, paths};
 const CONVERTIBLE_INPUT_EXTENSIONS: &[&str] = &[
     "mpp", "mpx", "mspdi", "xml", "idml", "pub", "vsd", "pages", "numbers", "key",
     "jhd", "jhb", "hanako", "jsd", "jst", "sanshiro", "drawio", "dio", "dot", "xbrl",
-    "wpd", "wp6", "hwp", "hwpx", "uot", "epub",
+    "wpd", "wp6", "hwp", "hwpx", "uot", "epub", "zip",
 ];
 
 const OFFICE_OUTPUT_EXTENSIONS: &[&str] = &["docx", "xlsx", "pptx"];
@@ -49,7 +49,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "app_export_office_file",
-        description: "Convert an extended format (.mpp/.mpx/MSPDI .xml -> .xlsx, .idml/.pub/.vsd/.key -> .pptx, .numbers -> .xlsx, .pages -> .docx, etc.) into a native OOXML file.",
+        description: "Convert an extended format (EDINET ZIP or .mpp/.mpx/MSPDI .xml -> .xlsx, .idml/.pub/.vsd/.key -> .pptx, .numbers -> .xlsx, .pages -> .docx, etc.) into a native OOXML file.",
         access: Access::File,
         returns_content: false,
         schema: &|| {
@@ -213,7 +213,15 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let data = std::fs::read(&src_path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
-    let opened = if ibis_formats::ms_project::is_ms_project(&data) {
+    let edinet = if src_ext == "zip" {
+        ibis_formats::xbrl::edinet::open_workbook(&data)
+            .map_err(|e| ToolError::new("convert_error", e.to_string()))?
+    } else {
+        None
+    };
+    let opened = if let Some(workbook) = edinet {
+        Ok(workbook)
+    } else if ibis_formats::ms_project::is_ms_project(&data) {
         ibis_formats::ms_project::open_workbook(&data)
     } else if ibis_formats::idml::is_idml(&data) {
         ibis_formats::idml::open_presentation(&data)
@@ -224,7 +232,10 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
     } else if ibis_formats::diagram::is_diagram(&data) {
         ibis_formats::diagram::open_presentation(&data)
     } else if ibis_formats::xbrl::is_xbrl(&data) {
-        ibis_formats::xbrl::open_workbook(&data)
+        ibis_formats::xbrl::open_named_workbook(
+            src_path.file_name().and_then(|name| name.to_str()).unwrap_or("instance.xbrl"),
+            &data,
+        )
     } else if ibis_formats::iwork::is_iwork(&data) {
         ibis_formats::iwork::open_iwork(&data)
     } else if src_ext == "hwp" {
