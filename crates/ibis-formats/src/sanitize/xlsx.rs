@@ -231,9 +231,8 @@ fn prune_shared_strings(
     let entries: Vec<_> = strings.children_named(root, "si").collect();
     let mut used = vec![false; entries.len()];
     for name in worksheets {
-        for (_, index) in
-            shared_string_values(package.xml(name).map_err(|error| error.to_string())?)?
-        {
+        let sheet = package.xml(name).map_err(|error| error.to_string())?;
+        for (_, index) in shared_string_values(&sheet)? {
             *used
                 .get_mut(index)
                 .ok_or("Shared string index is outside the table")? = true;
