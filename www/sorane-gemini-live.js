@@ -3,6 +3,20 @@
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
 
+export function selectPreferredLiveModel(liveModels, defaultLiveModel) {
+  const list = Array.isArray(liveModels) ? liveModels.filter((m) => m && typeof m.key === 'string' && m.key) : [];
+  if (typeof defaultLiveModel === 'string' && list.some((m) => m.key === defaultLiveModel)) {
+    return defaultLiveModel;
+  }
+  return (
+    list.find((m) => m.key === 'gemini-3.8-live')?.key
+    ?? list.find((m) => m.key.includes('live') && !m.key.includes('extended-thinking'))?.key
+    ?? list.find((m) => m.key.includes('native-audio'))?.key
+    ?? list[0]?.key
+    ?? DEFAULT_GEMINI_LIVE_MODEL
+  );
+}
+
 export function bytesToBase64(bytes) {
   let binary = '';
   const chunkSize = 0x8000;
@@ -432,6 +446,7 @@ let closeLivePanel;
 
 export function openGeminiLiveModal({
   getOpenedFile,
+  getLiveModels,
   readFileText,
   saveFileText,
   onHydrate,
@@ -468,11 +483,46 @@ export function openGeminiLiveModal({
 
   const controls = document.createElement('div');
   controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;align-items:center';
+  const CUSTOM_MODEL_VALUE = '__custom__';
+  const modelSelect = document.createElement('select');
+  modelSelect.setAttribute('aria-label', 'Live モデル名');
+  modelSelect.style.cssText = 'flex:1;min-width:170px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font:11px monospace;background:#fff';
   const modelInput = document.createElement('input');
   modelInput.type = 'text';
   modelInput.value = DEFAULT_GEMINI_LIVE_MODEL;
-  modelInput.setAttribute('aria-label', 'Live モデル名');
-  modelInput.style.cssText = 'flex:1;min-width:170px;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font:11px monospace';
+  modelInput.placeholder = 'カスタムモデル名を入力';
+  modelInput.setAttribute('aria-label', 'カスタム Live モデル名');
+  modelInput.style.cssText = 'display:none;width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font:11px monospace';
+
+  const setModelOptions = (models, preferredKey) => {
+    modelSelect.textContent = '';
+    const list = Array.isArray(models) && models.length > 0
+      ? models
+      : [{ key: DEFAULT_GEMINI_LIVE_MODEL, label: DEFAULT_GEMINI_LIVE_MODEL }];
+    for (const item of list) {
+      if (!item?.key) continue;
+      const opt = document.createElement('option');
+      opt.value = item.key;
+      opt.textContent = item.label && item.label !== item.key ? `${item.label} (${item.key})` : item.key;
+      modelSelect.append(opt);
+    }
+    const customOpt = document.createElement('option');
+    customOpt.value = CUSTOM_MODEL_VALUE;
+    customOpt.textContent = 'カスタム入力…';
+    modelSelect.append(customOpt);
+    const chosen = selectPreferredLiveModel(list, preferredKey);
+    modelSelect.value = chosen;
+    modelInput.style.display = 'none';
+  };
+  setModelOptions([{ key: DEFAULT_GEMINI_LIVE_MODEL, label: '既定モデル（読込中…）' }], DEFAULT_GEMINI_LIVE_MODEL);
+  modelSelect.onchange = () => {
+    modelInput.style.display = modelSelect.value === CUSTOM_MODEL_VALUE ? 'block' : 'none';
+  };
+  const getSelectedModel = () => (
+    modelSelect.value === CUSTOM_MODEL_VALUE
+      ? (modelInput.value.trim() || DEFAULT_GEMINI_LIVE_MODEL)
+      : (modelSelect.value || DEFAULT_GEMINI_LIVE_MODEL)
+  );
 
   const connectBtn = document.createElement('button');
   connectBtn.type = 'button';
@@ -491,7 +541,7 @@ export function openGeminiLiveModal({
   stopBtn.disabled = true;
   stopBtn.style.cssText = 'border:1px solid #fecaca;background:#fff5f5;color:#b91c1c;border-radius:8px;padding:6px 10px;cursor:pointer;font:inherit';
 
-  controls.append(modelInput, connectBtn, muteBtn, stopBtn);
+  controls.append(modelSelect, connectBtn, muteBtn, stopBtn, modelInput);
   panel.append(controls);
 
   const meterRow = document.createElement('div');
@@ -548,6 +598,25 @@ export function openGeminiLiveModal({
     logBox.append(row);
     logBox.scrollTop = logBox.scrollHeight;
   };
+
+  if (typeof getLiveModels === 'function') {
+    void Promise.resolve()
+      .then(() => getLiveModels())
+      .then((catalog) => {
+        if (!panel.isConnected) return;
+        const liveList = Array.isArray(catalog?.live_models) ? catalog.live_models : [];
+        if (liveList.length > 0) {
+          setModelOptions(liveList, catalog?.default_live_model);
+          appendLog('system', `利用可能な Live モデルを ${liveList.length} 件取得しました（選択中: ${getSelectedModel()}）`);
+        } else {
+          setModelOptions([], DEFAULT_GEMINI_LIVE_MODEL);
+        }
+      })
+      .catch(() => {
+        if (!panel.isConnected) return;
+        setModelOptions([], DEFAULT_GEMINI_LIVE_MODEL);
+      });
+  }
 
   let session = 0;
   let ws = null;
@@ -710,7 +779,7 @@ export function openGeminiLiveModal({
       ws.onopen = () => {
         if (!isCurrent()) return;
         statusLine.textContent = '状態: Live API セッション初期化中…';
-        ws.send(JSON.stringify(buildLiveSetupMessage({ model: modelInput.value.trim() || DEFAULT_GEMINI_LIVE_MODEL })));
+        ws.send(JSON.stringify(buildLiveSetupMessage({ model: getSelectedModel() })));
       };
 
       ws.onmessage = async (event) => {

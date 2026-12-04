@@ -8,6 +8,7 @@ import {
   createLiveDocumentController,
   downsampleFloat32ToPcm16Base64,
   pcm16Base64ToFloat32,
+  selectPreferredLiveModel,
 } from '../../www/sorane-gemini-live.js';
 import { base64UrlEncode } from '../../www/spot/cose-envelope.js';
 
@@ -580,6 +581,8 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
           { name: 'models/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash Lite', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/gemini-2.5-flash-preview-tts', displayName: 'Gemini TTS', supportedGenerationMethods: ['generateContent'] },
           { name: 'models/gemini-3.1-flash-image-preview', displayName: 'Gemini Image', supportedGenerationMethods: ['generateContent'] },
+          { name: 'models/gemini-2.5-flash-native-audio-preview-12-2025', displayName: 'Gemini 2.5 Flash Native Audio', supportedGenerationMethods: ['bidiGenerateContent'] },
+          { name: 'models/gemini-3.8-live', displayName: 'Gemini 3.8 Live', supportedGenerationMethods: ['bidiGenerateContent'] },
           { name: 'models/embedding-001', displayName: 'Embedding', supportedGenerationMethods: ['embedContent'] },
         ],
       }), { status: 200 });
@@ -610,6 +613,11 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   assert.equal(modelsJson.default_model, 'gemini-3.5-flash-lite');
   assert.equal(modelsJson.completion_model, modelsJson.default_model);
   assert.deepEqual(modelsJson.models.map(({ key }) => key), ['gemini-3.8-flash', modelsJson.default_model]);
+  assert.equal(modelsJson.default_live_model, 'gemini-3.8-live');
+  assert.deepEqual(
+    modelsJson.live_models.map(({ key }) => key),
+    ['gemini-2.5-flash-native-audio-preview-12-2025', 'gemini-3.8-live'],
+  );
 
   const fallbackRes = await dispatchGoogleVault(
     new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
@@ -1053,6 +1061,21 @@ test('sorane-gemini-live.js builds Live setup, converts PCM16 audio, and edits a
     args: { expected: '存在しない文字列', replacement: 'x' },
   });
   assert.equal(missingRes.error, 'expected_not_found');
+
+  assert.equal(
+    selectPreferredLiveModel(
+      [{ key: 'gemini-2.5-flash-native-audio-preview-12-2025' }, { key: 'gemini-3.8-live' }],
+      undefined,
+    ),
+    'gemini-3.8-live',
+  );
+  assert.equal(
+    selectPreferredLiveModel(
+      [{ key: 'gemini-2.5-flash-native-audio-preview-12-2025' }, { key: 'gemini-3.8-live' }],
+      'gemini-2.5-flash-native-audio-preview-12-2025',
+    ),
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  );
 });
 
 

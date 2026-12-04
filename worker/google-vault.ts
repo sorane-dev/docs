@@ -61,6 +61,11 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3';
 const GEMINI_API = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_LIVE_WS_URL = 'https://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const DEFAULT_GEMINI_MODEL = { key: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite', fast: true };
+const DEFAULT_GEMINI_LIVE_MODEL = {
+  key: 'gemini-2.5-flash-native-audio-preview-12-2025',
+  label: 'Gemini 2.5 Flash Native Audio',
+  fast: true,
+};
 const LEGACY_GEMINI_CHAT_MODEL = /^gemini-(?:2\.0-|2\.5-(?:flash|pro)$)/;
 const NON_TEXT_GEMINI_MODEL = /-(?:tts|image|native-audio)(?:-|$)/;
 const SAFE_MODEL_RE = /^[a-zA-Z0-9._-]{1,80}$/;
@@ -655,17 +660,38 @@ export async function dispatchGoogleVault(
       return json({ error: 'gemini_scope_required' }, 403);
     }
     try {
-      const modelsRes = await fetchImpl(`${GEMINI_API}/models`, {
-        headers: { authorization: `Bearer ${activeSession.accessToken}` },
-      });
-      if (modelsRes.status === 401 || modelsRes.status === 403) {
-        return json({ error: 'gemini_scope_required' }, 403);
-      }
-      if (modelsRes.ok) {
+      type RawGeminiModel = { name?: string; displayName?: string; supportedGenerationMethods?: string[] };
+      const allModels: RawGeminiModel[] = [];
+      let pageToken = '';
+      let firstOk = false;
+      for (let page = 0; page < 3; page++) {
+        const modelsUrl = pageToken
+          ? `${GEMINI_API}/models?pageToken=${encodeURIComponent(pageToken)}`
+          : `${GEMINI_API}/models`;
+        const modelsRes = await fetchImpl(modelsUrl, {
+          headers: { authorization: `Bearer ${activeSession.accessToken}` },
+        });
+        if (modelsRes.status === 401 || modelsRes.status === 403) {
+          return json({ error: 'gemini_scope_required' }, 403);
+        }
+        if (!modelsRes.ok) break;
+        firstOk = true;
         const data = (await modelsRes.json()) as {
-          models?: Array<{ name?: string; displayName?: string; supportedGenerationMethods?: string[] }>;
+          models?: RawGeminiModel[];
+          nextPageToken?: string;
         };
-        const listed = (data.models ?? [])
+        if (Array.isArray(data.models)) {
+          allModels.push(...data.models);
+        }
+        if (typeof data.nextPageToken === 'string' && data.nextPageToken) {
+          pageToken = data.nextPageToken;
+        } else {
+          break;
+        }
+      }
+
+      if (firstOk) {
+        const listed = allModels
           .filter((m) =>
             typeof m.name === 'string'
             && m.name.startsWith('models/gemini-')
@@ -682,6 +708,29 @@ export async function dispatchGoogleVault(
           })
           // Google can still list retired models and models that generate non-text output.
           .filter(({ key }) => !LEGACY_GEMINI_CHAT_MODEL.test(key) && !NON_TEXT_GEMINI_MODEL.test(key));
+
+        const liveListed = allModels
+          .filter((m) =>
+            typeof m.name === 'string'
+            && m.name.startsWith('models/gemini-')
+            && Array.isArray(m.supportedGenerationMethods)
+            && m.supportedGenerationMethods.some((method) => method.toLowerCase() === 'bidigeneratecontent'),
+          )
+          .map((m) => {
+            const key = m.name!.slice('models/'.length);
+            return {
+              key,
+              label: typeof m.displayName === 'string' && m.displayName ? m.displayName : key,
+              fast: key.includes('flash') || key.includes('live'),
+            };
+          });
+
+        const liveModelsOut = liveListed.length > 0 ? liveListed : [DEFAULT_GEMINI_LIVE_MODEL];
+        const defaultLiveModel = liveModelsOut.find((m) => m.key === 'gemini-3.8-live')
+          ?? liveModelsOut.find((m) => m.key.includes('live') && !m.key.includes('extended-thinking'))
+          ?? liveModelsOut.find((m) => m.key.includes('native-audio'))
+          ?? liveModelsOut[0];
+
         if (listed.length > 0) {
           const defaultModel = listed.find((m) => m.key === DEFAULT_GEMINI_MODEL.key)
             ?? listed.find((m) => m.fast)
@@ -690,6 +739,8 @@ export async function dispatchGoogleVault(
             models: listed,
             default_model: defaultModel.key,
             completion_model: defaultModel.key,
+            live_models: liveModelsOut,
+            default_live_model: defaultLiveModel.key,
             csrf: '',
           });
         }
@@ -701,6 +752,8 @@ export async function dispatchGoogleVault(
       models: [DEFAULT_GEMINI_MODEL],
       default_model: DEFAULT_GEMINI_MODEL.key,
       completion_model: DEFAULT_GEMINI_MODEL.key,
+      live_models: [DEFAULT_GEMINI_LIVE_MODEL],
+      default_live_model: DEFAULT_GEMINI_LIVE_MODEL.key,
       csrf: '',
     });
   }

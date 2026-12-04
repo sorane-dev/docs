@@ -459,6 +459,7 @@ async function initBrowserGoogleVault() {
   window.soraneOpenGeminiLiveModal = () => {
     openGeminiLiveModal({
       getOpenedFile: () => openedGoogleFile,
+      getLiveModels: async () => JSON.parse(await client.getGeminiModels()),
       readFileText: (fileId) => client.readFileText(fileId),
       saveFileText: async ({ id, name, content }) => {
         const bytes = new TextEncoder().encode(content);
