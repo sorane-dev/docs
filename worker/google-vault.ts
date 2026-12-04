@@ -744,7 +744,8 @@ export async function dispatchGoogleVault(
     const rawMessages = Array.isArray(body.messages) ? body.messages : [];
     const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
     const systemTexts: string[] = [];
-    const toolCallIdToName = new Map<string, string>();
+    const toolCalls = new Map<string, { name: string; id?: string }>();
+    let toolResponses: Array<Record<string, unknown>> | undefined;
 
     for (const item of rawMessages) {
       if (!item || typeof item !== 'object') continue;
@@ -754,22 +755,34 @@ export async function dispatchGoogleVault(
         tool_calls?: unknown;
         tool_call_id?: unknown;
         name?: unknown;
+        gemini_parts?: unknown;
       };
+      if (msg.role !== 'tool') toolResponses = undefined;
       const text = typeof msg.content === 'string' ? msg.content : '';
       if (msg.role === 'system') {
         if (text) systemTexts.push(text);
       } else if (msg.role === 'assistant') {
-        const parts: Array<Record<string, unknown>> = [];
-        if (text) parts.push({ text });
+        const nativeParts = Array.isArray(msg.gemini_parts)
+          ? msg.gemini_parts.filter((part) => part && typeof part === 'object' && !Array.isArray(part))
+          : [];
+        const nativeCalls = nativeParts.flatMap((part) => part.functionCall?.name ? [part.functionCall] : []);
+        const parts: Array<Record<string, unknown>> = [...nativeParts];
+        if (parts.length === 0 && text) parts.push({ text });
+        toolCalls.clear();
         if (Array.isArray(msg.tool_calls)) {
           for (const tc of msg.tool_calls) {
             if (!tc || typeof tc !== 'object') continue;
             const call = tc as { id?: unknown; function?: { name?: unknown; arguments?: unknown } };
             const fnName = typeof call.function?.name === 'string' ? call.function.name : '';
             if (!fnName) continue;
+            const nativeCall = nativeCalls.shift();
             if (typeof call.id === 'string' && call.id) {
-              toolCallIdToName.set(call.id, fnName);
+              toolCalls.set(call.id, {
+                name: fnName,
+                id: typeof nativeCall?.id === 'string' ? nativeCall.id : undefined,
+              });
             }
+            if (nativeParts.length > 0) continue;
             let argsObj: Record<string, unknown> = {};
             if (typeof call.function?.arguments === 'string' && call.function.arguments.trim()) {
               try {
@@ -789,9 +802,8 @@ export async function dispatchGoogleVault(
         }
       } else if (msg.role === 'tool') {
         const callId = typeof msg.tool_call_id === 'string' ? msg.tool_call_id : '';
-        const fnName = (callId ? toolCallIdToName.get(callId) : undefined)
-          ?? (typeof msg.name === 'string' ? msg.name : '')
-          ?? 'tool';
+        const call = toolCalls.get(callId);
+        const fnName = call?.name ?? (typeof msg.name === 'string' ? msg.name : 'tool');
         let responseObj: Record<string, unknown> = { result: text };
         if (text.trim().startsWith('{')) {
           try {
@@ -803,9 +815,12 @@ export async function dispatchGoogleVault(
             // Keep string wrapper
           }
         }
-        contents.push({
-          role: 'user',
-          parts: [{ functionResponse: { name: fnName, response: responseObj } }],
+        if (!toolResponses) {
+          toolResponses = [];
+          contents.push({ role: 'user', parts: toolResponses });
+        }
+        toolResponses.push({
+          functionResponse: { name: fnName, response: responseObj, ...(call?.id && { id: call.id }) },
         });
       } else if (msg.role === 'user') {
         if (text) {
@@ -878,6 +893,7 @@ export async function dispatchGoogleVault(
             content?: {
               parts?: Array<{
                 text?: string;
+                thought?: boolean;
                 functionCall?: { name?: string; args?: unknown };
               }>;
             };
@@ -885,35 +901,20 @@ export async function dispatchGoogleVault(
         };
         const parts = parsed.candidates?.[0]?.content?.parts ?? [];
         for (const part of parts) {
-          if (typeof part.text === 'string' && part.text) {
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: part.text } }] })}\n\n`),
-            );
+          const delta: Record<string, unknown> = { gemini_parts: [part] };
+          if (typeof part.text === 'string' && part.text && !part.thought) {
+            delta.content = part.text;
           }
-          if (part.functionCall && typeof part.functionCall.name === 'string' && part.functionCall.name) {
-            const idx = nextToolIndex++;
-            const id = `call_${idx}_${part.functionCall.name}`;
-            const argsJson = JSON.stringify(part.functionCall.args ?? {});
-            controller.enqueue(
-              encoder.encode(
-                `data: ${JSON.stringify({
-                  choices: [
-                    {
-                      delta: {
-                        tool_calls: [
-                          {
-                            index: idx,
-                            id,
-                            function: { name: part.functionCall.name, arguments: argsJson },
-                          },
-                        ],
-                      },
-                    },
-                  ],
-                })}\n\n`,
-              ),
-            );
+          const call = part.functionCall;
+          if (typeof call?.name === 'string' && call.name) {
+            const index = nextToolIndex++;
+            delta.tool_calls = [{
+              index,
+              id: `call_${index}_${call.name}`,
+              function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) },
+            }];
           }
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`));
         }
       } catch {
         // Ignore malformed partial SSE JSON

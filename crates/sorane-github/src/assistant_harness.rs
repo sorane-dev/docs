@@ -449,6 +449,26 @@ pub fn builtin_help_sample_entries(locale: HelpLocale) -> Vec<SampleCatalogEntry
         .collect()
 }
 
+/// Resolve a catalog identifier, filename, title or format badge.
+pub fn find_web_gallery_sample<'a>(samples: &'a [SampleCatalogEntry], query: &str) -> Option<&'a SampleCatalogEntry> {
+    let query = query.trim();
+    if query.is_empty() {
+        return None;
+    }
+    let path = query.strip_prefix("https://docs.sorane.dev/")
+        .or_else(|| query.strip_prefix("https://ibis.sorane.dev/"))
+        .unwrap_or(query)
+        .trim_start_matches('/');
+    samples.iter().find(|sample| {
+        sample.openable_here && (
+            sample.location.trim_start_matches('/').eq_ignore_ascii_case(path)
+                || sample.name.eq_ignore_ascii_case(query)
+                || sample.title.eq_ignore_ascii_case(query)
+                || sample.badge.eq_ignore_ascii_case(query)
+        )
+    })
+}
+
 /// Public gallery samples hosted on soraneDocs Web (`/samples/...`), including Ichitaro `.jtd`.
 pub fn web_gallery_sample_entries(openable_here: bool) -> Vec<SampleCatalogEntry> {
     let items: &[(&str, &str, &str, &str, &str)] = &[
@@ -536,7 +556,7 @@ pub fn core_identity_prompt() -> &'static str {
         "   - **Legislative Drafting, Analytics & Quality**: e-Gov Law API search/fetch, Lawtext 5-set (要綱・法律案・理由・新旧対照表・参照条文) & aratame verification, SQLite/Turso & Power Query M analytics, Digital Agency machine-readability check (機械可読性チェック), pre-submission risk inspection/sanitization, and 2-file comparison.\n",
         "   - **AI, ACP & MCP**: Built-in Assistant, external ACP agents (OpenCode, Claude Code, Gemini CLI, Codex), and MCP server (CLI file service & live GUI bridge).\n",
         "3. **Tool & Resource Routing:**\n",
-        "   - When the user asks for a **sample** (e.g. 「一太郎のサンプルを見たい」), check the Sample Catalog below and use `list_vault_and_samples` / `open_document` (if available) to open it directly. If a sample is only on the Web gallery (`https://docs.sorane.dev` / `https://ibis.sorane.dev`) while on Desktop, state that clearly and also tell the user they can open any local `.jtd` file directly via File → Open or drag-and-drop without installing Ichitaro.\n",
+        "   - When the user asks for a **sample** (e.g. 「一太郎のサンプルを見たい」), check the Sample Catalog below and use the exact catalog location with `open_document` (Web URL in `url`, built-in path in `path`). If opening fails, consult `list_vault_and_samples` to resolve the correct location or explain how to open it from the Start screen. If a sample is only on the Web gallery (`https://docs.sorane.dev` / `https://ibis.sorane.dev`) while on Desktop, state that clearly and also tell the user they can open any local `.jtd` file directly via File → Open or drag-and-drop without installing Ichitaro.\n",
         "   - When the user asks **how to use soraneDocs, supported formats, Markdown/Marp/Workbook syntax, electronic filing, or MCP/ACP**, consult `search_sorane_help` / `read_sorane_help` (or `list_sorane_skills`) instead of guessing.\n",
         "   - When the user asks to **start electronic filing / form filling**, use `start_electronic_filing` when available and guide them using `help/electronic-filing.md`.\n",
         "   - When the user asks to create a new Markdown note, use `create_note` directly without asking for a filename.\n",
@@ -702,6 +722,25 @@ pub fn voice_system_instruction(locale: HelpLocale) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_public_ichitaro_sample_by_catalog_identifiers() {
+        let samples = web_gallery_sample_entries(true);
+        let path = "/samples/mynumber-law-2023-comparison.jtd";
+        for query in [
+            path,
+            "samples/mynumber-law-2023-comparison.jtd",
+            "mynumber-law-2023-comparison.jtd",
+            "https://docs.sorane.dev/samples/mynumber-law-2023-comparison.jtd",
+            "https://ibis.sorane.dev/samples/mynumber-law-2023-comparison.jtd",
+            "一太郎",
+        ] {
+            assert_eq!(find_web_gallery_sample(&samples, query).unwrap().location, path);
+        }
+        assert!(find_web_gallery_sample(&samples, "").is_none());
+        assert!(find_web_gallery_sample(&samples, "https://other.invalid/samples/mynumber-law-2023-comparison.jtd").is_none());
+        assert!(find_web_gallery_sample(&web_gallery_sample_entries(false), path).is_none());
+    }
 
     #[test]
     fn builtin_skills_parse_cleanly_and_cover_core_domains() {
