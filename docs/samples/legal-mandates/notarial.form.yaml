@@ -1,0 +1,17 @@
+form:
+  id: notarial-mandate
+  version: 1
+markdownTemplateSha256: "385cfebf9a70cd9c1d4622a3376ca863cc14882552acaea54804a480fc6d9928"
+fields:
+  issued:
+    type: date-ja
+  office:
+    type: text
+  founder:
+    type: text
+  agent:
+    type: text
+  company:
+    type: text
+  authority:
+    type: text

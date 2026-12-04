@@ -1,0 +1,19 @@
+form:
+  id: litigation-mandate
+  version: 1
+markdownTemplateSha256: "d25160b6954d919ecc95a67361906420b1728b61196ec1f63f23dd39046c496e"
+fields:
+  issued:
+    type: date-ja
+  court:
+    type: text
+  principal:
+    type: text
+  agent:
+    type: text
+  case:
+    type: text
+  authority:
+    type: text
+  specialAuthority:
+    type: text

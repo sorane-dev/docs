@@ -1,0 +1,11 @@
+form:
+  id: litigation-mandate
+  version: 1
+data:
+  issued: "2026-12-04"
+  court: 架空地方裁判所
+  principal: 架空市みどり町一丁目一番一号　架空商事株式会社　代表取締役 確認花子
+  agent: 架空市青葉町二丁目二番二号　弁護士 代理太郎
+  case: 架空商事株式会社を原告、見本産業株式会社を被告とする売買代金請求事件（提起予定）
+  authority: 上記事件の訴えの提起および第一審における訴訟行為
+  specialAuthority: なし
