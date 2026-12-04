@@ -767,7 +767,7 @@ fn feature_label(f: &GisFeature) -> Option<&str> {
         .map(String::as_str)
 }
 
-fn escape_svg_text(s: &str) -> String {
+pub(super) fn escape_svg_text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -781,6 +781,18 @@ pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {
 pub(crate) fn dataset_to_svg_with_line_stroke(
     ds: &GisDataset,
     line_stroke: Option<&str>,
+) -> Result<String, Error> {
+    render_svg(ds, line_stroke, None)
+}
+
+pub(super) fn dataset_to_linked_svg(ds: &GisDataset, area_count: usize) -> Result<String, Error> {
+    render_svg(ds, None, Some(area_count))
+}
+
+fn render_svg(
+    ds: &GisDataset,
+    line_stroke: Option<&str>,
+    row_offset: Option<usize>,
 ) -> Result<String, Error> {
     let line_style = line_stroke.map_or_else(String::new, |color| {
         format!(" stroke=\"{}\"", escape_svg_text(color))
@@ -836,7 +848,11 @@ pub(crate) fn dataset_to_svg_with_line_stroke(
     let mut labels_svg = String::new();
     let mut label_count = 0usize;
 
-    for f in &ds.features {
+    for (index, f) in ds.features.iter().enumerate() {
+        let row = row_offset.and_then(|offset| index.checked_sub(offset));
+        if let Some(row) = row {
+            svg.push_str(&format!("<g data-gis-row=\"{row}\">"));
+        }
         let mut anchor: Option<(f64, f64)> = None;
         for g in &f.geometries {
             match g {
@@ -888,7 +904,10 @@ pub(crate) fn dataset_to_svg_with_line_stroke(
                 _ => {}
             }
         }
-        if label_count < 80 {
+        if row.is_some() {
+            svg.push_str("</g>\n");
+        }
+        if row_offset.is_none() && label_count < 80 {
             if let (Some((ax, ay)), Some(lbl)) = (anchor, feature_label(f)) {
                 label_count += 1;
                 let short: String = lbl.chars().take(20).collect();

@@ -4,10 +4,12 @@
 
 //! Import Shapefile layers and their provenance from National Land Numerical Information ZIPs.
 
+mod html;
 pub mod jpgis;
 pub mod open_api;
 pub mod river;
 mod spatial;
+pub use html::selection_html;
 pub use spatial::Bounds;
 
 use std::collections::BTreeMap;
@@ -547,7 +549,7 @@ fn selection_workbook(data: &[u8], selection: Selection<'_>) -> Result<crate::Op
                 table_sheet(template, source_rows(&input.info))?,
             ),
         ];
-        if let Some(areas) = areas.as_ref() {
+        if let Some((areas, options)) = areas.as_ref().zip(selection.areas.as_ref()) {
             let summary = summary.into_iter().map(|(name, stats)| {
                 vec![
                     CellValue::Text(name),
@@ -567,7 +569,24 @@ fn selection_workbook(data: &[u8], selection: Selection<'_>) -> Result<crate::Op
             ));
             sheets.push((
                 "Area source".into(),
-                table_sheet(template, source_rows(&areas.info))?,
+                table_sheet(
+                    template,
+                    source_rows(&areas.info).chain(
+                        [
+                            ["Area key", options.key],
+                            ["Value field", options.value_field.unwrap_or_default()],
+                            [
+                                "Area filter field",
+                                options.field_filter.map_or("", |(field, _)| field),
+                            ],
+                            [
+                                "Area filter value",
+                                options.field_filter.map_or("", |(_, value)| value),
+                            ],
+                        ]
+                        .map(strings),
+                    ),
+                )?,
             ));
         }
         Ok(sheets)
@@ -652,6 +671,10 @@ mod tests {
         let source = sheet_of_slide(&book.presentation.slides[1]).unwrap();
         assert!(source.cells.iter().any(|cell| cell.text == SOURCE_URL));
         assert!(table_xlsx(&input, None, Some(("NEW", "00123"))).is_err());
+        let html = selection_html(&input, Selection::default()).unwrap();
+        assert!(html.contains("<g data-gis-row=\"0\">"));
+        assert!(html.contains("<tr data-gis-row=\"0\">"));
+        assert!(html.contains("00123"));
         let clipped = selection_xlsx(
             &input,
             Selection {

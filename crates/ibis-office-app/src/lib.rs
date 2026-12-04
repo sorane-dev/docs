@@ -720,9 +720,13 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
-    if args.export.as_deref() == Some("gis-xlsx") {
-        if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
-            return Err("--export gis-xlsx requires one ZIP input and --out-file <report.xlsx>".into());
+    if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
+        let extension = if args.export.as_deref() == Some("gis-xlsx") { "xlsx" } else { "html" };
+        if input_count != 1 || !args.out_file.as_ref().and_then(|path| path.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+            return Err(format!("GIS export requires one ZIP input and --out-file <report.{extension}>"));
+        }
+        if args.export.as_deref() == Some("gis-html") && args.gis_value.is_some() {
+            return Err("--gis-value requires --export gis-xlsx".into());
         }
         if has_area_options && args.gis_areas.is_none() {
             return Err("Area selection options require --gis-areas <area.zip>".into());
@@ -733,7 +737,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     } else if args.gis_layer.is_some() || args.gis_where.is_some() || args.gis_bounds.is_some()
         || args.gis_areas.is_some() || has_area_options
     {
-        return Err("GIS selection options require --export gis-xlsx".into());
+        return Err("GIS selection options require --export gis-xlsx or gis-html".into());
     }
     if matches!(args.export.as_deref(), Some("gtfs-xlsx" | "gtfs-svg")) {
         let extension = if args.export.as_deref() == Some("gtfs-xlsx") { "xlsx" } else { "svg" };
@@ -903,10 +907,10 @@ fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
 /// `--export`: write the slides of the file and quit, without a window.
 #[cfg(not(target_family = "wasm"))]
 fn run_export(args: &Args, format: &str) -> Result<(), String> {
-    if format == "gis-xlsx" {
+    if matches!(format, "gis-xlsx" | "gis-html") {
         let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
         let input = read_archive_input(path)?;
-        use ibis_formats::mlit_gis::{AreaSelection, Selection, selection_xlsx};
+        use ibis_formats::mlit_gis::{AreaSelection, Selection, selection_html, selection_xlsx};
         let area_input = args.gis_areas.as_deref().map(read_archive_input).transpose()?;
         let areas = area_input.as_deref().zip(args.gis_area_key.as_deref()).map(|(data, key)| AreaSelection {
             data,
@@ -916,12 +920,17 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             value_field: args.gis_value.as_deref(),
             keep_unmatched: args.gis_keep_unmatched,
         });
-        let report = selection_xlsx(&input, Selection {
+        let selection = Selection {
             layer: args.gis_layer.as_deref(),
             field_filter: args.gis_where.as_ref().map(|pair| (pair.0.as_str(), pair.1.as_str())),
             bounds: args.gis_bounds,
             areas,
-        }).map_err(|error| error.to_string())?;
+        };
+        let report = if format == "gis-html" {
+            selection_html(&input, selection).map(String::into_bytes)
+        } else {
+            selection_xlsx(&input, selection)
+        }.map_err(|error| error.to_string())?;
         return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if matches!(format, "gtfs-xlsx" | "gtfs-svg") {

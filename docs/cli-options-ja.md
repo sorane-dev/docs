@@ -226,10 +226,13 @@ ibisOffice --export gis-xlsx --gis-where 'N03_007=13101' \
 ```bash
 ibisOffice --export gis-xlsx --gis-areas N03-20260101_13_GML.zip \
   --gis-area-key N03_007 --gis-area-where 'N03_007=13101' \
-  --gis-value L01_007 --out-file chiyoda-prices.xlsx L01-26_13_GML.zip
+  --gis-value L01_008 --out-file chiyoda-prices.xlsx L01-26_13_GML.zip
 ```
 
-`Summary` には区域キー別の地点数と、`--gis-value` を指定した場合の数値件数・平均を出します。複数の区域キーに該当する地点は各区域に含まれます。該当区域のない地点も属性表に残すには `--gis-keep-unmatched` を追加します。
+`Summary` には区域キー別の地点数と、`--gis-value` を指定した場合の数値件数・平均を出します。この例の `L01_008` は公示価格（円/㎡）です。複数の区域キーに該当する地点は各区域に含まれます。該当区域のない地点も属性表に残すには `--gis-keep-unmatched` を追加します。
+
+`--export gis-html` を指定すると、同じ範囲や区域条件で地図と属性表を備えた単体 HTML を保存できます。地図上の地物をクリックすると該当行に移動し、表の選択ボタンで地図上の地物を強調表示できます。地図の上限は10,000地物です。
+
 
 国土数値情報の JPGIS XML は、行政区域（N03）、地価公示（L01）、土地利用細分メッシュ（L03-b）の Markdown と SVG に対応します。Shapefile が同梱されている ZIP から GML を検査する場合は、対象の XML を指定します。L03-b の SVG は間引いたプレビューで、Markdown のカテゴリ件数は全セルを集計します。
 
