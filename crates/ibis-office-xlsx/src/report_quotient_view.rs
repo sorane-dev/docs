@@ -5,11 +5,11 @@
 use gpui_kit::*;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::{QueryReportPanelExtPrivate as _, QuotientFilterView, QuotientPreview, saved_check_text};
 use crate::ext::*;
-use crate::report_quotient::{CheckState, ExclusionReason, Metric, RankPage, RankingDirection, RankingPage, Subtotal};
+use crate::report_quotient::{CheckState, ExclusionReason, Metric, RankPage, RankedRow, RankingDirection, RankingPage, RateEffect, RateWaterfall, Subtotal};
 use crate::shell::chrome::action_button;
 use crate::shell::editor::SlideEditor;
 use crate::shell::i18n::{format, text};
@@ -22,6 +22,75 @@ pub(super) fn signed_contribution(value: Option<f64>) -> String {
             format!("{number:+.6}").trim_end_matches('0').trim_end_matches('.').to_owned()
         }
     })
+}
+
+fn rate_waterfall(
+    waterfall: RateWaterfall, selected: Option<&(RateEffect, Option<RankedRow>)>,
+    index: usize, generation: u64, cx: &mut Context<SlideEditor>,
+) -> impl IntoElement {
+    let RateWaterfall { before, within_group, composition, after } = waterfall;
+    let intermediate = before + within_group;
+    let low = 0.0_f64.min(before).min(intermediate).min(after);
+    let high = 0.0_f64.max(before).max(intermediate).max(after);
+    // Normalize before finding the span so even extreme signed rates fit the shared scale.
+    let magnitude = high.max(-low).max(f64::MIN_POSITIVE);
+    let left = low / magnitude;
+    let span = (high / magnitude - left).max(f64::MIN_POSITIVE);
+    let offset = |value: f64| ((value / magnitude - left) / span) as f32;
+    let unit = text("query.report-quotient-pp");
+    let percent = |value| format!("{}%", signed_contribution(Some(value)).trim_start_matches('+'));
+    let effect = |value| format!("{} {unit}", signed_contribution(Some(value)));
+    let (primary, muted, danger, success) = {
+        let theme = cx.theme();
+        (theme.primary, theme.muted, theme.danger, theme.success)
+    };
+    let color = |change: f64| if change < 0.0 { danger } else { success };
+    let mut chart = v_flex().gap_1().pb_2().child(
+        div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text("query.report-rate-waterfall")),
+    );
+    for (label, value, start, end, fill, detail) in [
+        ("query.report-rate-before", percent(before), 0.0, before, primary, None),
+        ("query.report-rate-within", effect(within_group), before, intermediate, color(within_group), Some(("within", RateEffect::WithinGroup))),
+        ("query.report-rate-mix", effect(composition), intermediate, after, color(composition), Some(("mix", RateEffect::Composition))),
+        ("query.report-rate-after", percent(after), 0.0, after, primary, None),
+    ] {
+        let label = format("query.report-rate-bar-label", &[("name", &text(label)), ("value", &value)]);
+        let left = offset(start.min(end));
+        let right = offset(start.max(end));
+        let track = div().relative().w_full().h(px(7.)).bg(muted).rounded_sm()
+            .child(div().absolute().left(relative(left)).top_0().h_full()
+                .w(relative((right - left).max(0.0))).bg(fill).rounded_sm());
+        if let Some((id, effect)) = detail {
+            let expanded = selected.is_some_and(|(selected, _)| *selected == effect);
+            let button = action_button(SharedString::from(format!("query-report-rate-{id}-{index}")))
+                .small().toggled(expanded)
+                .label(format!("{} {label}", if expanded { "▾" } else { "▸" }))
+                .on_click(cx.listener(move |editor, _, _, cx| editor.select_rate_effect(index, generation, effect, cx)));
+            let track_id = || SharedString::from(format!("query-report-rate-bar-{id}-{index}"));
+            let track = track.id(track_id()).cursor_pointer()
+                .on_click(cx.listener(move |editor, _, _, cx| editor.select_rate_effect(index, generation, effect, cx)));
+            #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
+            let track = crate::shell::scenario::button_probe::observe_control(track, track_id().into());
+            chart = chart.child(button).child(track);
+        } else {
+            chart = chart.child(div().text_sm().child(saved_check_text(label))).child(track);
+        }
+    }
+    if let Some((effect, leader)) = selected {
+        if let Some(leader) = leader {
+            let value = match effect {
+                RateEffect::WithinGroup => leader.within_group,
+                RateEffect::Composition => leader.composition,
+            };
+            chart = chart.child(div().text_sm().child(saved_check_text(format("query.report-rate-leader", &[
+                ("key", &leader.key), ("value", &signed_contribution(Some(value))), ("unit", &unit),
+            ]))))
+            .child(quotient_evidence(leader, Metric::Rate, &format!("rate-{index}"), cx));
+        } else {
+            chart = chart.child(div().text_sm().child(text("query.report-rate-no-contribution")));
+        }
+    }
+    chart
 }
 
 pub(super) fn quotient_preview(
@@ -39,6 +108,9 @@ pub(super) fn quotient_preview(
     }
     if rankings.state == CheckState::Mismatch {
         section = section.child(div().text_sm().child(text("query.report-quotient-mismatch")));
+    }
+    if rankings.state == CheckState::Ready && let Some(waterfall) = analysis.rate_waterfall() {
+        section = section.child(rate_waterfall(waterfall, comparison.selected_rate_effect.as_ref(), index, generation, cx));
     }
     let unit = if matches!(analysis.kind, Metric::Rate) { text("query.report-quotient-pp").to_string() }
         else { analysis.unit.clone().unwrap_or_default() };
@@ -186,36 +258,7 @@ pub(super) fn quotient_preview(
             section = section.child(div().text_sm().child(saved_check_text(text(reason).to_string())));
         }
         if selected == Some(row) {
-            let (_, _, left, right) = analysis.kind.fields();
-            for (before, evidence, side_label) in [
-                (true, &group.before, "query.report-quotient-before"), (false, &group.after, "query.report-quotient-after"),
-            ] {
-                section = section.child(div().text_sm().font_weight(FontWeight::BOLD).child(text(side_label)));
-                let Some((sheet, evidence)) = evidence.as_ref().and_then(|evidence| Some((evidence.sheet.as_deref()?, evidence))) else {
-                    section = section.child(div().text_sm().child(text("query.report-quotient-absent")));
-                    continue;
-                };
-                for (field, input) in [left, right].into_iter().zip(&evidence.cells) {
-                    let cell = &input.address;
-                    let name = format!("query.report-quotient-{field}");
-                    let value = input.value.map_or_else(|| "—".to_owned(), |value| format!("{value:?}"));
-                    let line = format("query.report-quotient-evidence", &[
-                        ("field", &text(&name)), ("sheet", &sheet), ("cell", &cell), ("value", &value),
-                    ]);
-                    if before {
-                        let reference = format!("'{}'!{cell}", sheet.replace('\'', "''"));
-                        let button = action_button(SharedString::from(format!("query-report-quotient-cell-{index}-{field}")))
-                            .small().label(line.clone()).on_click(cx.listener(move |editor, _, window, cx| {
-                                editor.go_to_reference(&reference, window, cx);
-                            }));
-                        #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
-                        let button = crate::shell::scenario::button_probe::observe_control(div().id(SharedString::from(format!("quotient-evidence-probe-{index}-{field}"))).child(button), SharedString::from(format!("query-report-quotient-evidence:{line}")).into());
-                        section = section.child(button);
-                    } else {
-                        section = section.child(div().text_sm().child(saved_check_text(line)));
-                    }
-                }
-            }
+            section = section.child(quotient_evidence(group, analysis.kind, &index.to_string(), cx));
         }
     }
     if groups.is_empty() && let Some(page) = excluded_page {
@@ -227,6 +270,41 @@ pub(super) fn quotient_preview(
     }
     if let Some(page) = page {
         section = section.child(quotient_page_navigation(page, false, index, generation, cx));
+    }
+    section
+}
+
+fn quotient_evidence(group: &RankedRow, metric: Metric, id: &str, cx: &mut Context<SlideEditor>) -> impl IntoElement {
+    let mut section = v_flex().gap_1();
+    let (_, _, left, right) = metric.fields();
+    for (before, evidence, side_label) in [
+        (true, &group.before, "query.report-quotient-before"), (false, &group.after, "query.report-quotient-after"),
+    ] {
+        section = section.child(div().text_sm().font_weight(FontWeight::BOLD).child(text(side_label)));
+        let Some((sheet, evidence)) = evidence.as_ref().and_then(|evidence| Some((evidence.sheet.as_deref()?, evidence))) else {
+            section = section.child(div().text_sm().child(text("query.report-quotient-absent")));
+            continue;
+        };
+        for (field, input) in [left, right].into_iter().zip(&evidence.cells) {
+            let cell = &input.address;
+            let name = format!("query.report-quotient-{field}");
+            let value = input.value.map_or_else(|| "—".to_owned(), |value| format!("{value:?}"));
+            let line = format("query.report-quotient-evidence", &[
+                ("field", &text(&name)), ("sheet", &sheet), ("cell", &cell), ("value", &value),
+            ]);
+            if before {
+                let reference = format!("'{}'!{cell}", sheet.replace('\'', "''"));
+                let button = action_button(SharedString::from(format!("query-report-quotient-cell-{id}-{field}")))
+                    .small().label(line.clone()).on_click(cx.listener(move |editor, _, window, cx| {
+                        editor.go_to_reference(&reference, window, cx);
+                    }));
+                #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
+                let button = crate::shell::scenario::button_probe::observe_control(div().id(SharedString::from(format!("quotient-evidence-probe-{id}-{field}"))).child(button), SharedString::from(format!("query-report-quotient-evidence:{line}")).into());
+                section = section.child(button);
+            } else {
+                section = section.child(div().text_sm().child(saved_check_text(line)));
+            }
+        }
     }
     section
 }

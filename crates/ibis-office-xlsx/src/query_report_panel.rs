@@ -15,7 +15,7 @@ use ibis_doc_service::{ReportParameterControl, ReportParameterKind, report_param
 use serde_json::{Value, json};
 
 use crate::ext::*;
-use crate::report_quotient::{ExclusionReason, RankingDirection, RankingFilter, RankingPage, ReportAnalysis, AnalysisError, FilteredRanking, RankPage, RankingResult};
+use crate::report_quotient::{ExclusionReason, RankingDirection, RankingFilter, RankingPage, ReportAnalysis, AnalysisError, FilteredRanking, RankPage, RankedRow, RankingResult, RateEffect};
 use crate::shell::chrome::{Dropdown, DropdownItem, SidebarPanel, action_button, panel_message};
 use crate::shell::editor::SlideEditor;
 use crate::shell::i18n::{format, text};
@@ -88,13 +88,14 @@ struct QuotientPreview {
     metric: String,
     summary: Option<RankingResult>,
     analysis: Result<ReportAnalysis, AnalysisError>,
+    selected_rate_effect: Option<(RateEffect, Option<RankedRow>)>,
 }
 
 impl QuotientPreview {
     fn prepare(base: &Presentation, candidate: &Presentation, table: &str, metric: &str) -> Self {
         let analysis = ReportAnalysis::prepare(base, candidate, table, metric);
         let summary = analysis.as_ref().ok().and_then(|analysis| analysis.rankings(None, &RankingFilter::default()));
-        Self { table: table.to_owned(), metric: metric.to_owned(), summary, analysis }
+        Self { table: table.to_owned(), metric: metric.to_owned(), summary, analysis, selected_rate_effect: None }
     }
 
     fn response(&self, table: &str, metric: &str, key: Option<&str>, page: Option<RankingPage>, filter: &RankingFilter) -> Value {
@@ -359,6 +360,18 @@ impl SlideEditor {
         result["source"] = json!("preview");
         result["parameter_values"] = review.preview_parameters.clone();
         Some(result)
+    }
+
+    fn select_rate_effect(&mut self, index: usize, generation: u64, effect: RateEffect, cx: &mut Context<Self>) {
+        let Some(review) = self.query_reports_mut().filter(|panel| panel.preview.generation == generation)
+            .and_then(|panel| panel.preview.review_mut()) else { return };
+        let Some(preview) = review.quotient_previews.get_mut(index) else { return };
+        if preview.selected_rate_effect.as_ref().is_some_and(|(selected, _)| *selected == effect) {
+            preview.selected_rate_effect = None;
+        } else if let Ok(analysis) = &preview.analysis {
+            preview.selected_rate_effect = Some((effect, analysis.rate_effect_leader(effect)));
+        }
+        cx.notify();
     }
 
     fn open_quotient_group_search(&mut self, index: usize, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -2133,29 +2146,29 @@ pub(crate) fn report_rate_scenario() {
     let new = dir.path().join("next.csv");
     let blank = dir.path().join("blank.xlsx");
     let workbook = dir.path().join("traffic.xlsx");
-    std::fs::write(&old, "sku,orders,visits\nA,1,4\nB,9,10\nM,,3\nZ,7,0\nX,2,-1\n").unwrap();
-    std::fs::write(&new, "sku,orders,visits\nA,2,4\nB,10,20\nM,3,\nZ,9,0\nX,2,-1\n").unwrap();
+    std::fs::write(&old, "channel,orders,visits\nSearch,200,5000\nSocial,100,5000\nM,,3\nZ,7,0\nX,2,-1\n").unwrap();
+    std::fs::write(&new, "channel,orders,visits\nSearch,114,3000\nSocial,126,7000\nM,3,\nZ,9,0\nX,2,-1\n").unwrap();
     std::fs::write(&blank, ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap()).unwrap();
     let mut service = ibis_doc_service::Service::new(&[dir.path().to_owned()], false, ibis_doc_service::Limits::default());
     let id = service.call("app_open_document", &json!({"path":blank})).unwrap()["document_id"].clone();
     let sheet = service.call("xlsx_list_sheets", &json!({"document_id":id})).unwrap()["sheets"][0]["name"].clone();
-    let sql = "SELECT sku, CAST(NULLIF(orders,'') AS INTEGER) AS orders, CAST(NULLIF(visits,'') AS INTEGER) AS visits FROM src";
-    for (anchor, query) in [("C4", format!("{sql} ORDER BY sku")), ("I4", format!("{sql} WHERE sku IN ('M','Z') ORDER BY sku"))] {
+    let sql = "SELECT channel, CAST(NULLIF(orders,'') AS INTEGER) AS orders, CAST(NULLIF(visits,'') AS INTEGER) AS visits FROM src";
+    for (anchor, query) in [("C4", format!("{sql} ORDER BY channel")), ("I4", format!("{sql} WHERE channel IN ('M','Z') ORDER BY channel"))] {
         let result = service.call("xlsx_insert_sqlite_query_table", &json!({
             "document_id":id,"destination_sheet":sheet,"anchor":anchor,"sql":query,
             "datasets":[{"source":old,"alias":"src"}],
         })).unwrap();
         service.call("xlsx_set_query_report_comparison", &json!({
             "document_id":id,"table":result["table"],
-            "comparison":{"kind":"rate","key_column":"sku","metric":"conversion","numerator_column":"orders","denominator_column":"visits"},
+            "comparison":{"kind":"rate","key_column":"channel","metric":"conversion","numerator_column":"orders","denominator_column":"visits"},
         })).unwrap();
     }
     service.call("app_save_document", &json!({"document_id":id,"path":workbook})).unwrap();
     let mut scene = Scenario::open(workbook.to_str().unwrap());
     let _probe = button_probe::Probe::new();
+    scene.update(|editor, _, cx| editor.open_queries_panel(cx));
+    button_probe::click(&mut scene, "queries-report-refresh");
     scene.update(|editor, _, cx| {
-        editor.open_queries_panel(cx);
-        editor.open_query_report_panel(cx);
         editor.query_reports_mut().unwrap().files.insert("traffic.csv".into(), new.clone());
         cx.notify();
     });
@@ -2163,7 +2176,7 @@ pub(crate) fn report_rate_scenario() {
     let args = |table, key| json!({"table":table,"metric":"conversion","contributor_key":key});
     let mut summary = Value::Null;
     for _ in 0..250 {
-        summary = scene.with(|editor, _| editor.live_report_preview_diff(&args("QueryResult1", "A")));
+        summary = scene.with(|editor, _| editor.live_report_preview_diff(&args("QueryResult1", "Search")));
         if summary["state"] == "review" { break; }
         assert_eq!(summary["state"], "previewing");
         std::thread::sleep(Duration::from_millis(20));
@@ -2173,29 +2186,46 @@ pub(crate) fn report_rate_scenario() {
     let missing = scene.with(|editor, _| editor.live_report_preview_diff(&args("QueryResult1", "M")));
     let none = scene.with(|editor, _| editor.live_report_preview_diff(&args("QueryResult2", "Z")));
     assert_rate_evidence(&summary, &zero, &missing, &none);
+    scene.size(1280., 1400.);
+    scene.wait(100);
+    for (key, value) in [("before", "3%"), ("after", "2.4%")] {
+        let label = format("query.report-rate-bar-label", &[("name", &text(&format!("query.report-rate-{key}"))), ("value", &value)]);
+        assert!(button_probe::bounds(&format!("query-report-check-text:{label}")).is_some(), "{label}");
+    }
+    for (part, channel, contribution) in [("within", "Social", "-0.12"), ("mix", "Search", "-0.78")] {
+        button_probe::click(&mut scene, &format!("query-report-rate-bar-{part}-0"));
+        let label = format("query.report-rate-leader", &[
+            ("key", &channel), ("value", &contribution), ("unit", &text("query.report-quotient-pp")),
+        ]);
+        assert!(button_probe::bounds(&format!("query-report-check-text:{label}")).is_some(), "{label}");
+    }
+    scene.screenshot("weekly-cvr-waterfall");
+    button_probe::click(&mut scene, "query-report-quotient-cell-rate-0-numerator");
+    assert_eq!(scene.with(|editor, _| editor.current_cell()), Some((3, 5)));
+    button_probe::click(&mut scene, "query-report-rate-mix-0");
     assert_quotient_preview_ui(&mut scene, &summary, "conversion");
 }
 
 #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
 fn assert_rate_evidence(summary: &Value, zero: &Value, missing: &Value, none: &Value) {
     assert_eq!(summary["state"], "review");
-    for (side, numerator, denominator) in [("before", 10., 14.), ("after", 12., 24.)] {
+    for (side, numerator, denominator) in [("before", 300., 10_000.), ("after", 240., 10_000.)] {
         assert_eq!(summary[side]["numerator"], numerator);
         assert_eq!(summary[side]["denominator"], denominator);
         assert!((summary[side]["rate"].as_f64().unwrap() - numerator / denominator).abs() < 1e-12);
         assert_eq!(summary[side]["counts"], json!({"included":2,"missing":1,"zero_denominator":1,"invalid":1}));
     }
     let pp = summary["percentage_point_delta"].as_f64().unwrap();
-    assert!((pp - (0.5 - 10. / 14.) * 100.).abs() < 1e-12);
-    assert_quotient_effects(summary, "percentage_point_delta", [-2125. / 84., 325. / 84.], [475. / 84., -125. / 28., 2. / 7., 1. / 6.]);
+    assert!((pp + 0.6).abs() < 1e-12);
+    assert_quotient_effects(summary, "percentage_point_delta", ["Search", "Social"], [-0.2, -0.4], [-0.08, -0.78, 0.5, 0.3]);
     assert_eq!(none["decomposition"]["state"], "unavailable");
     let a = &summary["contributor"];
-    assert_eq!(a["before"]["rate"], 0.25);
-    assert_eq!(a["after"]["rate"], 0.5);
-    assert_eq!(a["percentage_point_delta"], 25.);
-    assert_eq!(a["after"]["key_cell"], "C5");
-    assert_eq!(a["after"]["numerator"], json!({"cell":"D5","value":2.}));
-    assert_eq!(a["after"]["denominator"], json!({"cell":"E5","value":4.}));
+    assert_eq!(a["before"]["rate"], 0.04);
+    assert_eq!(a["after"]["rate"], 0.038);
+    assert!((a["percentage_point_delta"].as_f64().unwrap() + 0.2).abs() < 1e-12);
+    assert_eq!(a["after"]["key_cell"], "C6");
+    assert_eq!(a["after"]["numerator"], json!({"cell":"D6","value":114.}));
+    assert_eq!(a["after"]["denominator"], json!({"cell":"E6","value":3000.}));
     assert_eq!(zero["contributor"]["after"]["state"], "zero_denominator");
     assert_eq!(zero["contributor"]["after"]["denominator"]["value"], 0.);
     assert!(zero["contributor"]["after"]["rate"].is_null());
@@ -2274,7 +2304,7 @@ fn assert_average_evidence(summary: &Value, zero: &Value, missing: &Value, inval
         assert_eq!(summary[side]["counts"], json!({"included":2,"missing":1,"zero_count":1,"invalid":1}));
     }
     assert!((summary["delta"].as_f64().unwrap() - (140. / 11. - 20.)).abs() < 1e-12);
-    assert_quotient_effects(summary, "delta", [-491. / 55., 91. / 55.], [259. / 110., -119. / 110., 2. / 5., 3. / 11.]);
+    assert_quotient_effects(summary, "delta", ["B", "A"], [-491. / 55., 91. / 55.], [259. / 110., -119. / 110., 2. / 5., 3. / 11.]);
     assert_eq!(none["decomposition"]["state"], "unavailable");
     let a = &summary["contributor"];
     assert_eq!(a["before"]["average"], 5.);
@@ -2300,7 +2330,7 @@ fn assert_average_evidence(summary: &Value, zero: &Value, missing: &Value, inval
 
 
 #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
-fn assert_quotient_effects(summary: &Value, delta_key: &str, effects: [f64; 2], contributor: [f64; 4]) {
+fn assert_quotient_effects(summary: &Value, delta_key: &str, expected_order: [&str; 2], effects: [f64; 2], contributor: [f64; 4]) {
     let breakdown = &summary["decomposition"];
     assert_eq!(breakdown["state"], "ready");
     assert_eq!(breakdown["counts"], json!({"continued":2,"entered":0,"exited":0}));
@@ -2308,8 +2338,9 @@ fn assert_quotient_effects(summary: &Value, delta_key: &str, effects: [f64; 2], 
     let groups = ranking["groups"].as_array().unwrap();
     assert_eq!(ranking["group_count"], 2);
     assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0]["key"], "B");
-    assert_eq!(groups[1]["key"], "A");
+    for (group, key) in groups.iter().zip(expected_order) {
+        assert_eq!(group["key"], key);
+    }
     let sum: f64 = groups.iter().map(|row| row["contribution"].as_f64().unwrap()).sum();
     let tolerance = breakdown["tolerance"].as_f64().unwrap();
     assert!((sum - ranking["total_contribution"].as_f64().unwrap()).abs() <= tolerance);
