@@ -1541,7 +1541,18 @@ shell.infobar.signature.message-viewer	This file has digital signatures. It is s
 shell.signature.report.pdf-signer	  Signer (name written in the signature field): {name}
 shell.signature.report.pdf-reason	  Reason: {reason}
 shell.signature.report.pdf-format	  Signature format: {name}
-shell.signature.report.pdf-notice	This report checks the signed revision and, where supported, the signature value against an embedded key. Certificate trust, revocation, timestamps and permitted later changes remain unchecked.
+shell.signature.report.pdf-notice	The viewer checks embedded signature and timestamp values. Certificate trust and revocation can be evaluated with explicit trust anchors using pdf_get_info. Permission for later changes remains unchecked.
+shell.signature.pdf.timestamp-time	Timestamp {time}: {result}
+shell.signature.pdf.timestamp	Timestamp: {result}
+shell.signature.pdf.timestamp-match	imprint and token signature match
+shell.signature.pdf.timestamp-imprint	imprint differs
+shell.signature.pdf.timestamp-signature	token signature differs
+shell.signature.pdf.timestamp-signer	signer certificate does not meet timestamp requirements
+shell.signature.pdf.timestamp-malformed	malformed token
+shell.signature.pdf.timestamp-unsupported	unsupported token or algorithm
+shell.signature.pdf.timestamp-future	generation time is in the future
+shell.signature.pdf.dss	Document Security Store: {certificates} certificates, {crls} CRLs, {ocsp} OCSP responses
+shell.signature.pdf.dss-unreadable	Some DSS entries could not be read.
 shell.signature.pdf.cms.unsupported	unsupported signature format or algorithm
 shell.signature.pdf.cms.range	the byte range does not exclude exactly the signature Contents
 shell.signature.pdf.cms.malformed	malformed CMS data

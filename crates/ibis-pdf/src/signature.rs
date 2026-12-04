@@ -6,6 +6,10 @@
 
 use sha2::{Digest, Sha256};
 
+pub use crate::signature_evidence::{CertificateTrust, DssSummary, Evidence, RevocationStatus};
+use crate::signature_evidence::{ValidationPolicy, read_dss};
+pub use crate::signature_timestamp::{TimestampEvidence, TimestampStatus};
+
 use crate::container::PdfContainer;
 use crate::cos::{CosDict, CosObj, ObjectId, parse_signature_object};
 pub use crate::signature_cms::{CmsInspection, CmsSigner, CmsSignerStatus};
@@ -61,10 +65,148 @@ pub struct SignatureRecord {
     pub cms_bytes: Vec<u8>,
     pub status: ByteRangeStatus,
     pub cms: CmsInspection,
+    pub document_timestamp: Option<TimestampEvidence>,
+}
+
+/// Signature and portable long-term validation evidence found in the PDF.
+#[derive(Debug)]
+pub struct SignatureInspection {
+    pub signatures: Vec<SignatureRecord>,
+    pub dss: DssSummary,
+    /// Index of a trusted document timestamp covering the current DSS data.
+    pub dss_timestamp: Option<usize>,
 }
 
 /// Collect all signature records reachable from `/Root -> /AcroForm -> /Fields`.
 pub fn inspect_signatures(container: &mut PdfContainer) -> Result<Vec<SignatureRecord>> {
+    Ok(inspect_signature_evidence(container, &[], None)?.signatures)
+}
+
+/// Read one caller-selected certificate in DER or PEM format.
+pub fn trust_anchor_der(bytes: &[u8]) -> Result<Vec<u8>> {
+    use x509_cert::der::{Decode, DecodePem, Encode};
+    let trimmed = bytes.trim_ascii();
+    let certificate = if trimmed.starts_with(b"-----BEGIN CERTIFICATE-----") {
+        // Each input is a single explicit trust decision. Do not silently ignore other certificates.
+        const END: &[u8] = b"-----END CERTIFICATE-----";
+        if !trimmed.ends_with(END)
+            || trimmed
+                .windows(END.len())
+                .filter(|window| *window == END)
+                .count()
+                != 1
+        {
+            return Err(Error::new("expected a single PEM certificate"));
+        }
+        x509_cert::Certificate::from_pem(trimmed)
+    } else {
+        x509_cert::Certificate::from_der(bytes)
+    };
+    certificate
+        .and_then(|cert| cert.to_der())
+        .map_err(|err| Error::new(err.to_string()))
+}
+
+/// Evaluate offline evidence at the supplied time with caller-selected DER trust anchors.
+pub fn inspect_signature_evidence(
+    container: &mut PdfContainer,
+    trust_anchors: &[Vec<u8>],
+    reference: Option<u64>,
+) -> Result<SignatureInspection> {
+    let dss = read_dss(container);
+    let policy = ValidationPolicy {
+        roots: trust_anchors,
+        reference,
+        dss: &dss,
+    };
+    let mut signatures = collect_signatures(container, &policy)?;
+    if !trust_anchors.is_empty() {
+        apply_document_timestamps(container, &policy, &mut signatures);
+    }
+    let dss_timestamp = if dss.summary.present && !dss.summary.unreadable {
+        signatures
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, record)| {
+                let timestamp = record.document_timestamp.as_ref()?;
+                timestamp.trusted_time()?;
+                let end = record.byte_range[2].checked_add(record.byte_range[3])?;
+                let prefix = container.raw_bytes().get(..end)?;
+                let mut signed_revision = PdfContainer::from_bytes(prefix.to_vec()).ok()?;
+                (read_dss(&mut signed_revision) == dss).then_some(index)
+            })
+    } else {
+        None
+    };
+    Ok(SignatureInspection {
+        signatures,
+        dss: dss.summary,
+        dss_timestamp,
+    })
+}
+
+fn apply_document_timestamps(
+    container: &PdfContainer,
+    policy: &ValidationPolicy<'_>,
+    signatures: &mut [SignatureRecord],
+) {
+    let stamps: Vec<_> = signatures
+        .iter()
+        .filter_map(|record| {
+            let time = record.document_timestamp.as_ref()?.trusted_time()?;
+            Some((
+                record.byte_range[2].checked_add(record.byte_range[3])?,
+                time,
+            ))
+        })
+        .collect();
+    if stamps.is_empty() {
+        return;
+    }
+    let raw = container.raw_bytes();
+    for record in signatures {
+        let CmsInspection::Signers(signers) = &record.cms else {
+            continue;
+        };
+        if !signers
+            .iter()
+            .any(|signer| signer.status == CmsSignerStatus::MatchesEmbeddedKey)
+        {
+            continue;
+        }
+        // The first pass already checked that both ranges are in bounds and mapped
+        // to this signature dictionary in its signed revision.
+        let [_, first, start, length] = record.byte_range;
+        let end = start + length;
+        let time = stamps
+            .iter()
+            .filter(|(covered, _)| *covered > end)
+            .map(|(_, time)| *time)
+            .min();
+        let Some(time) = time else { continue };
+        if signers.iter().all(|signer| {
+            signer
+                .timestamp
+                .as_ref()
+                .and_then(TimestampEvidence::trusted_time)
+                .is_some_and(|signed_time| signed_time <= time)
+        }) {
+            continue;
+        }
+        record.cms = crate::signature_cms::inspect(
+            &record.cms_bytes,
+            [&raw[..first], &raw[start..end]],
+            policy,
+            Some(time),
+        );
+    }
+}
+
+fn collect_signatures(
+    container: &mut PdfContainer,
+    policy: &ValidationPolicy<'_>,
+) -> Result<Vec<SignatureRecord>> {
     let (_, catalog) = container.catalog()?;
     let Some(acro_obj) = catalog.get(b"AcroForm").cloned() else {
         return Ok(Vec::new());
@@ -78,9 +220,10 @@ pub fn inspect_signatures(container: &mut PdfContainer) -> Result<Vec<SignatureR
     };
 
     let mut out = Vec::new();
+    let mut visited = std::collections::HashSet::new();
     for field_ref in fields {
         if let Some(field_id) = field_ref.as_ref() {
-            collect_field_signatures(container, field_id, "", &mut out)?;
+            collect_field_signatures(container, field_id, "", &mut out, policy, &mut visited, 0)?;
         }
     }
     Ok(out)
@@ -91,7 +234,13 @@ fn collect_field_signatures(
     field_id: ObjectId,
     parent_name: &str,
     out: &mut Vec<SignatureRecord>,
+    policy: &ValidationPolicy<'_>,
+    visited: &mut std::collections::HashSet<ObjectId>,
+    depth: usize,
 ) -> Result<()> {
+    if depth > 64 || !visited.insert(field_id) {
+        return Ok(());
+    }
     let field_obj = container.resolve(field_id)?;
     let Some(dict) = field_obj.as_dict().cloned() else {
         return Ok(());
@@ -111,7 +260,7 @@ fn collect_field_signatures(
         && let Some(sig_id) = dict.get_ref(b"V")
         && let Ok(sig_val) = container.resolve(sig_id)
         && let Some(sig_dict) = sig_val.as_dict()
-        && let Some(rec) = parse_sig_dict(container, field_id, sig_id, &full_name, sig_dict)
+        && let Some(rec) = parse_sig_dict(container, field_id, sig_id, &full_name, sig_dict, policy)
     {
         out.push(rec);
     }
@@ -119,7 +268,15 @@ fn collect_field_signatures(
     if let Some(kids) = dict.get_array(b"Kids").map(|k| k.to_vec()) {
         for kid in kids {
             if let Some(kid_id) = kid.as_ref() {
-                collect_field_signatures(container, kid_id, &full_name, out)?;
+                collect_field_signatures(
+                    container,
+                    kid_id,
+                    &full_name,
+                    out,
+                    policy,
+                    visited,
+                    depth + 1,
+                )?;
             }
         }
     }
@@ -132,6 +289,7 @@ fn parse_sig_dict(
     sig_obj: ObjectId,
     field_name: &str,
     sig_dict: &CosDict,
+    policy: &ValidationPolicy<'_>,
 ) -> Option<SignatureRecord> {
     let br_arr = sig_dict.get_array(b"ByteRange")?;
     if br_arr.len() != 4 {
@@ -158,14 +316,28 @@ fn parse_sig_dict(
     };
 
     let status = evaluate_byte_range(container, byte_range);
-    let cms = match (&sub_filter, &status) {
-        (Some(SubFilter::AdbePkcs7Detached | SubFilter::EtsiCadesDetached), _) => {
-            inspect_detached_cms(
-                container, sig_obj, sig_dict, byte_range, &cms_bytes, &status,
-            )
+    let mut cms = CmsInspection::Unsupported;
+    let mut document_timestamp = None;
+    if let Some(
+        filter @ (SubFilter::AdbePkcs7Detached
+        | SubFilter::EtsiCadesDetached
+        | SubFilter::EtsiRfc3161),
+    ) = &sub_filter
+    {
+        match signed_slices(container, sig_obj, sig_dict, byte_range, &status) {
+            Err(status) => cms = status,
+            Ok(content) if *filter == SubFilter::EtsiRfc3161 => {
+                if sig_dict.get_name(b"Type") == Some(b"DocTimeStamp") {
+                    document_timestamp = Some(crate::signature_timestamp::inspect(
+                        &cms_bytes, content, true, policy,
+                    ));
+                } else {
+                    cms = CmsInspection::Malformed;
+                }
+            }
+            Ok(content) => cms = crate::signature_cms::inspect(&cms_bytes, content, policy, None),
         }
-        _ => CmsInspection::Unsupported,
-    };
+    }
 
     Some(SignatureRecord {
         field_obj,
@@ -178,45 +350,45 @@ fn parse_sig_dict(
         cms_bytes,
         status,
         cms,
+        document_timestamp,
     })
 }
 
-fn inspect_detached_cms(
-    container: &PdfContainer,
+fn signed_slices<'a>(
+    container: &'a PdfContainer,
     sig_id: ObjectId,
     sig_dict: &CosDict,
     [_, len1, off2, len2]: [usize; 4],
-    cms_bytes: &[u8],
     status: &ByteRangeStatus,
-) -> CmsInspection {
+) -> std::result::Result<[&'a [u8]; 2], CmsInspection> {
     if container.is_encrypted() {
-        return CmsInspection::Unsupported;
+        return Err(CmsInspection::Unsupported);
     }
     let revision = match status {
         ByteRangeStatus::CoversWholeFile => container.latest_revision_index(),
         ByteRangeStatus::CoversRevisionWithSubsequentUpdates { revision, .. } => *revision,
-        ByteRangeStatus::InvalidOrUnaligned => return CmsInspection::InvalidByteRange,
+        ByteRangeStatus::InvalidOrUnaligned => return Err(CmsInspection::InvalidByteRange),
     };
     let entry = container.revisions()[..=revision]
         .iter()
         .rev()
         .find_map(|revision| revision.entries.get(&sig_id.num));
     let Some(XrefEntry::InUse { offset, generation }) = entry else {
-        return CmsInspection::InvalidByteRange;
+        return Err(CmsInspection::InvalidByteRange);
     };
     let raw = container.raw_bytes();
     let end = off2 + len2; // validated by evaluate_byte_range
     let Ok((id, object, Some(span))) = parse_signature_object(&raw[..end], *offset) else {
-        return CmsInspection::InvalidByteRange;
+        return Err(CmsInspection::InvalidByteRange);
     };
     if *generation != sig_id.generation
         || id != sig_id
         || object.as_dict() != Some(sig_dict)
         || span != (len1..off2)
     {
-        return CmsInspection::InvalidByteRange;
+        return Err(CmsInspection::InvalidByteRange);
     }
-    crate::signature_cms::inspect(cms_bytes, [&raw[..len1], &raw[off2..end]])
+    Ok([&raw[..len1], &raw[off2..end]])
 }
 
 fn evaluate_byte_range(container: &PdfContainer, br: [usize; 4]) -> ByteRangeStatus {

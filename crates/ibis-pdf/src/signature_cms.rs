@@ -10,7 +10,11 @@ use cms::cert::CertificateChoices;
 use cms::content_info::{CmsVersion, ContentInfo};
 use cms::signed_data::{SignedAttributes, SignedData, SignerIdentifier, SignerInfo};
 use sha2::{Digest, Sha256, Sha384, Sha512};
+use x509_cert::Certificate;
 use x509_cert::der::asn1::{Any, ObjectIdentifier, OctetString};
+
+use crate::signature_evidence::{Evidence, ValidationPolicy};
+use crate::signature_timestamp::{self, TimestampEvidence};
 use x509_cert::der::{Decode, Encode, Reader, Sequence, SliceReader, Tag, Tagged};
 use x509_cert::ext::pkix::SubjectKeyIdentifier;
 use x509_cert::spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
@@ -21,9 +25,9 @@ const CONTENT_TYPE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113
 const MESSAGE_DIGEST: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.4");
 const ALGORITHM_PROTECTION: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.52");
-const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
-const SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
-const SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+pub(crate) const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+pub(crate) const SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+pub(crate) const SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
 const RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const RSA_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 const RSA_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
@@ -50,6 +54,8 @@ pub struct CmsSigner {
     pub signature_name: Option<&'static str>,
     pub digest_name: Option<&'static str>,
     pub status: CmsSignerStatus,
+    pub evidence: Evidence,
+    pub timestamp: Option<TimestampEvidence>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,31 +68,33 @@ pub enum CmsSignerStatus {
     Malformed,
 }
 
-pub(crate) fn inspect(cms: &[u8], content: [&[u8]; 2]) -> CmsInspection {
+pub(crate) fn decode_signed_data(
+    cms: &[u8],
+    allow_padding: bool,
+) -> Result<SignedData, CmsInspection> {
     // PDF producers reserve space in the Contents string and pad the DER with zeros.
     // Keep the DER length authoritative, including any zero bytes inside the value.
     const MAX_CONTENTS_LEN: usize = 1024 * 1024;
-    const MAX_SIGNERS: usize = 16;
     let Ok(mut reader) = SliceReader::new(cms) else {
-        return CmsInspection::Malformed;
+        return Err(CmsInspection::Malformed);
     };
     if cms.len() > MAX_CONTENTS_LEN {
-        return CmsInspection::Unsupported;
+        return Err(CmsInspection::Unsupported);
     }
     let Ok(info) = ContentInfo::decode(&mut reader) else {
-        return CmsInspection::Malformed;
+        return Err(CmsInspection::Malformed);
     };
     let Ok(padding) = reader.read_slice(reader.remaining_len()) else {
-        return CmsInspection::Malformed;
+        return Err(CmsInspection::Malformed);
     };
-    if padding.iter().any(|&byte| byte != 0) {
-        return CmsInspection::Malformed;
+    if (!allow_padding && !padding.is_empty()) || padding.iter().any(|&byte| byte != 0) {
+        return Err(CmsInspection::Malformed);
     }
     if info.content_type != SIGNED_DATA {
-        return CmsInspection::Unsupported;
+        return Err(CmsInspection::Unsupported);
     }
     let Ok(data) = info.content.decode_as::<SignedData>() else {
-        return CmsInspection::Malformed;
+        return Err(CmsInspection::Malformed);
     };
     // The decoder may normalize SET OF order. Do not silently verify a
     // different DER encoding of signed attributes.
@@ -96,53 +104,115 @@ pub(crate) fn inspect(cms: &[u8], content: [&[u8]; 2]) -> CmsInspection {
         .zip(info.content.to_der().ok())
         .is_none_or(|(decoded, original)| decoded != original)
     {
-        return CmsInspection::Malformed;
+        return Err(CmsInspection::Malformed);
     }
+    Ok(data)
+}
+
+pub(crate) fn inspect(
+    cms: &[u8],
+    content: [&[u8]; 2],
+    policy: &ValidationPolicy<'_>,
+    document_time: Option<u64>,
+) -> CmsInspection {
+    let data = match decode_signed_data(cms, true) {
+        Ok(data) => data,
+        Err(status) => return status,
+    };
     if data.encap_content_info.econtent_type != DATA || data.encap_content_info.econtent.is_some() {
         return CmsInspection::Unsupported;
     }
     if data.signer_infos.0.is_empty() {
         return CmsInspection::Malformed;
     }
-    if data.signer_infos.0.len() > MAX_SIGNERS {
+    if data.signer_infos.0.len() > 16 {
         return CmsInspection::Unsupported;
     }
-    let digests = ContentDigests {
-        content,
-        sha256: OnceCell::new(),
-        sha384: OnceCell::new(),
-        sha512: OnceCell::new(),
-    };
+    let digests = ContentDigests::new(content);
     CmsInspection::Signers(
         data.signer_infos
             .0
             .iter()
-            .map(|signer| CmsSigner {
-                signature_oid: signer.signature_algorithm.oid.to_string(),
-                digest_oid: signer.digest_alg.oid.to_string(),
-                signature_name: match signer.signature_algorithm.oid {
-                    RSA | RSA_SHA256 | RSA_SHA384 | RSA_SHA512 => Some("RSA PKCS #1 v1.5"),
-                    ECDSA_SHA256 | ECDSA_SHA384 => Some("ECDSA"),
-                    ML_DSA_87 => Some("ML-DSA-87"),
-                    _ => None,
-                },
-                digest_name: match signer.digest_alg.oid {
-                    SHA256 => Some("SHA-256"),
-                    SHA384 => Some("SHA-384"),
-                    SHA512 => Some("SHA-512"),
-                    _ => None,
-                },
-                status: inspect_signer(&data, signer, &digests),
+            .map(|signer| {
+                let verified = inspect_signer(&data, signer, &digests, DATA);
+                let (evidence, timestamp) = match verified {
+                    Ok(cert) => {
+                        let timestamp = signature_timestamp::signature_timestamp(signer, policy);
+                        let time = timestamp
+                            .as_ref()
+                            .and_then(TimestampEvidence::trusted_time)
+                            .into_iter()
+                            .chain(document_time)
+                            .min();
+                        let evidence = match signature_timestamp::certificate_binding(signer, cert)
+                        {
+                            Ok(None | Some(true)) => policy.evaluate(&data, cert, time, false),
+                            _ => Evidence {
+                                trust: crate::signature_evidence::CertificateTrust::Invalid,
+                                ..Evidence::default()
+                            },
+                        };
+                        (evidence, timestamp)
+                    }
+                    Err(_) => (Evidence::default(), None),
+                };
+                CmsSigner {
+                    signature_oid: signer.signature_algorithm.oid.to_string(),
+                    digest_oid: signer.digest_alg.oid.to_string(),
+                    signature_name: match signer.signature_algorithm.oid {
+                        RSA | RSA_SHA256 | RSA_SHA384 | RSA_SHA512 => Some("RSA PKCS #1 v1.5"),
+                        ECDSA_SHA256 | ECDSA_SHA384 => Some("ECDSA"),
+                        ML_DSA_87 => Some("ML-DSA-87"),
+                        _ => None,
+                    },
+                    digest_name: match signer.digest_alg.oid {
+                        SHA256 => Some("SHA-256"),
+                        SHA384 => Some("SHA-384"),
+                        SHA512 => Some("SHA-512"),
+                        _ => None,
+                    },
+                    status: verified
+                        .err()
+                        .unwrap_or(CmsSignerStatus::MatchesEmbeddedKey),
+                    evidence,
+                    timestamp,
+                }
             })
             .collect(),
     )
 }
 
-struct ContentDigests<'a> {
+pub(crate) struct ContentDigests<'a> {
     content: [&'a [u8]; 2],
     sha256: OnceCell<[u8; 32]>,
     sha384: OnceCell<[u8; 48]>,
     sha512: OnceCell<[u8; 64]>,
+}
+
+impl<'a> ContentDigests<'a> {
+    pub(crate) fn new(content: [&'a [u8]; 2]) -> Self {
+        Self {
+            content,
+            sha256: OnceCell::new(),
+            sha384: OnceCell::new(),
+            sha512: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn get(&self, oid: ObjectIdentifier) -> Option<&[u8]> {
+        Some(match oid {
+            SHA256 => self
+                .sha256
+                .get_or_init(|| digest::<Sha256>(self.content).into()),
+            SHA384 => self
+                .sha384
+                .get_or_init(|| digest::<Sha384>(self.content).into()),
+            SHA512 => self
+                .sha512
+                .get_or_init(|| digest::<Sha512>(self.content).into()),
+            _ => return None,
+        })
+    }
 }
 
 fn digest<D: Digest>(content: [&[u8]; 2]) -> sha2::digest::Output<D> {
@@ -159,7 +229,7 @@ struct AlgorithmProtection {
     signature_algorithm: AlgorithmIdentifierOwned,
 }
 
-fn attribute(
+pub(crate) fn attribute(
     attrs: &SignedAttributes,
     oid: ObjectIdentifier,
 ) -> Result<Option<&Any>, CmsSignerStatus> {
@@ -171,7 +241,7 @@ fn attribute(
     }
 }
 
-fn null_or_absent(algorithm: &AlgorithmIdentifierOwned) -> bool {
+pub(crate) fn null_or_absent(algorithm: &AlgorithmIdentifierOwned) -> bool {
     algorithm
         .parameters
         .as_ref()
@@ -182,19 +252,12 @@ fn same_digest(left: &AlgorithmIdentifierOwned, right: &AlgorithmIdentifierOwned
     left.oid == right.oid && null_or_absent(left) && null_or_absent(right)
 }
 
-fn inspect_signer(
-    data: &SignedData,
+pub(crate) fn inspect_signer<'a>(
+    data: &'a SignedData,
     signer: &SignerInfo,
     digests: &ContentDigests<'_>,
-) -> CmsSignerStatus {
-    inspect_signer_inner(data, signer, digests).unwrap_or_else(|status| status)
-}
-
-fn inspect_signer_inner(
-    data: &SignedData,
-    signer: &SignerInfo,
-    digests: &ContentDigests<'_>,
-) -> Result<CmsSignerStatus, CmsSignerStatus> {
+    content_type: ObjectIdentifier,
+) -> Result<&'a Certificate, CmsSignerStatus> {
     use CmsSignerStatus::*;
     let version = match signer.sid {
         SignerIdentifier::IssuerAndSerialNumber(_) => CmsVersion::V1,
@@ -213,22 +276,10 @@ fn inspect_signer_inner(
     {
         return Err(Malformed);
     }
-    let digest_oid = signer.digest_alg.oid;
-    let content_digest: &[u8] = match digest_oid {
-        SHA256 => digests
-            .sha256
-            .get_or_init(|| digest::<Sha256>(digests.content).into()),
-        SHA384 => digests
-            .sha384
-            .get_or_init(|| digest::<Sha384>(digests.content).into()),
-        SHA512 => digests
-            .sha512
-            .get_or_init(|| digest::<Sha512>(digests.content).into()),
-        _ => return Err(Unsupported),
-    };
+    let content_digest = digests.get(signer.digest_alg.oid).ok_or(Unsupported)?;
     let attrs = signer.signed_attrs.as_ref().ok_or(Unsupported)?;
     if attribute(attrs, CONTENT_TYPE)?.and_then(|value| value.decode_as::<ObjectIdentifier>().ok())
-        != Some(DATA)
+        != Some(content_type)
     {
         return Err(Malformed);
     }
@@ -264,27 +315,48 @@ fn inspect_signer_inner(
                     .get::<SubjectKeyIdentifier>()
                     .is_ok_and(|extension| extension.is_some_and(|(_, ski)| &ski == id)),
             };
-            matches.then_some(&tbs.subject_public_key_info)
+            matches.then_some(cert)
         });
-    let key = candidates.next().ok_or(MissingOrAmbiguousCertificate)?;
+    let cert = candidates.next().ok_or(MissingOrAmbiguousCertificate)?;
     if candidates.next().is_some() {
         return Err(MissingOrAmbiguousCertificate);
     }
     let attrs_der = attrs.to_der().map_err(|_| Malformed)?;
-    verify(signer, key, &attrs_der)
+    let status = verify(
+        &signer.signature_algorithm,
+        signer.digest_alg.oid,
+        &cert.tbs_certificate.subject_public_key_info,
+        &attrs_der,
+        signer.signature.as_bytes(),
+    )?;
+    if signer.signature_algorithm.oid == ML_DSA_87 && signer.digest_alg.parameters.is_some() {
+        return Err(Malformed);
+    }
+    if status != MatchesEmbeddedKey {
+        return Err(status);
+    }
+    Ok(cert)
 }
 
-fn verify(
-    signer: &SignerInfo,
+pub(crate) fn signature_digest(algorithm: ObjectIdentifier) -> Option<ObjectIdentifier> {
+    Some(match algorithm {
+        RSA_SHA256 | ECDSA_SHA256 => SHA256,
+        RSA_SHA384 | ECDSA_SHA384 => SHA384,
+        RSA_SHA512 | ML_DSA_87 => SHA512,
+        _ => return None,
+    })
+}
+
+pub(crate) fn verify(
+    alg: &AlgorithmIdentifierOwned,
+    digest: ObjectIdentifier,
     key: &SubjectPublicKeyInfoOwned,
     message: &[u8],
+    signature: &[u8],
 ) -> Result<CmsSignerStatus, CmsSignerStatus> {
     use CmsSignerStatus::*;
     use p256::ecdsa::signature::Verifier;
-    let signature = signer.signature.as_bytes();
     let key_bytes = key.subject_public_key.as_bytes().ok_or(Malformed)?;
-    let alg = &signer.signature_algorithm;
-    let digest = signer.digest_alg.oid;
     let verified = match alg.oid {
         RSA | RSA_SHA256 | RSA_SHA384 | RSA_SHA512 => {
             if key.algorithm.oid != RSA
@@ -353,9 +425,6 @@ fn verify(
             }
             if digest != SHA512 {
                 return Err(Unsupported);
-            }
-            if signer.digest_alg.parameters.is_some() {
-                return Err(Malformed);
             }
             let encoded = key_bytes.try_into().map_err(|_| Malformed)?;
             let key = ml_dsa::VerifyingKey::<ml_dsa::MlDsa87>::decode(&encoded);

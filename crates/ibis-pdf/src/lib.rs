@@ -22,6 +22,8 @@ pub mod scene;
 pub mod text_layout;
 pub mod signature;
 mod signature_cms;
+mod signature_evidence;
+mod signature_timestamp;
 pub mod xref;
 
 pub use container::{PdfContainer, SaveMode};
