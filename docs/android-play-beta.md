@@ -71,3 +71,12 @@ ANDROID_KEY_ALIAS=sorane-upload \
 ANDROID_KEYSTORE_PASS='...' \
 scripts/build-android.sh --release --aab --require-release-keystore
 ```
+
+
+## ローカルで起動を確認する
+
+`scripts/build-android.sh` は最適化した Rust ライブラリを使い、既定では検証用の
+`target/android-apk/ibis-office-debug.apk` を作ります。Android エミュレーターの
+ソフトウェア Vulkan では、未最適化の Rust ビルドで最初の描画パイプラインの生成が
+長時間止まり、黒画面になることがあります。Rust のデバッグが必要な場合は
+`scripts/build-android.sh --debug-rust` で未最適化ビルドを選択できます。

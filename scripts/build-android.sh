@@ -4,16 +4,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PROFILE_FLAG=()
-TARGET_PROFILE=debug
+BUILD_MODE=preview
 BUILD_AAB=0
 REQUIRE_RELEASE_KEYSTORE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release)
-      PROFILE_FLAG=(--release)
-      TARGET_PROFILE=release
+      BUILD_MODE=release
+      shift
+      ;;
+    --debug-rust)
+      BUILD_MODE=debug
       shift
       ;;
     --aab)
@@ -26,7 +28,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--release] [--aab] [--require-release-keystore]" >&2
+      echo "Usage: $0 [--release | --debug-rust] [--aab] [--require-release-keystore]" >&2
       exit 2
       ;;
   esac
@@ -75,6 +77,14 @@ ANDROID_VERSION_CODE="${ANDROID_VERSION_CODE:-$(python3 -c 'import sys; sys.path
 if ! [[ "$ANDROID_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
   echo "ANDROID_VERSION_CODE must be a positive integer (got: $ANDROID_VERSION_CODE)" >&2
   exit 1
+fi
+
+PROFILE_FLAG=()
+TARGET_PROFILE=debug
+if [[ "$BUILD_MODE" != "debug" ]]; then
+  # Use the same optimized renderer for local smoke tests and release builds.
+  PROFILE_FLAG=(--release)
+  TARGET_PROFILE=release
 fi
 
 echo "Building Android arm64 ($TARGET_PROFILE) versionName=$ANDROID_VERSION_NAME versionCode=$ANDROID_VERSION_CODE"
@@ -165,7 +175,7 @@ UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-un
 "$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
 
 APK_NAME="ibis-office-debug.apk"
-if [[ "$TARGET_PROFILE" == "release" ]]; then
+if [[ "$BUILD_MODE" == "release" ]]; then
   APK_NAME="ibis-office-android-arm64.apk"
 fi
 
@@ -195,7 +205,7 @@ if [[ "$BUILD_AAB" == "1" ]]; then
   fi
 
   AAB_NAME="ibis-office-debug.aab"
-  if [[ "$TARGET_PROFILE" == "release" ]]; then
+  if [[ "$BUILD_MODE" == "release" ]]; then
     AAB_NAME="ibis-office-android-arm64.aab"
   fi
   cp "$OUT_DIR/gradle/outputs/bundle/release/sorane-docs-android-release.aab" "$OUT_DIR/$AAB_NAME"
