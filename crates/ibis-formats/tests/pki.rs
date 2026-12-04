@@ -207,3 +207,153 @@ fn crl_page_offsets_and_serial_search_share_the_same_entries() {
     assert_eq!(table.total, 1);
     assert_eq!(table.rows[0][0], "65");
 }
+
+#[test]
+fn trust_list_search_pages_all_entries_and_links_a_shared_certificate() {
+    use ibis_formats::pki::inspect_trust_list;
+    let cert = STANDARD.encode(CERT);
+    let mut xml = String::from(
+        r#"<TrustServiceStatusList xmlns="http://uri.etsi.org/02231/v2#">
+        <SchemeInformation><SchemeTerritory>JP</SchemeTerritory></SchemeInformation>
+        <TrustServiceProviderList><TrustServiceProvider>
+        <TSPInformation><TSPName><Name>例示認証局</Name></TSPName></TSPInformation><TSPServices>"#,
+    );
+    use std::fmt::Write;
+    for service in 1..=52 {
+        write!(xml, "<TSPService><ServiceInformation><ServiceName><Name>Service {service:02}</Name></ServiceName><ServiceDigitalIdentity><DigitalId><X509Certificate>{cert}</X509Certificate></DigitalId></ServiceDigitalIdentity></ServiceInformation></TSPService>").unwrap();
+    }
+    xml.push_str(
+        "</TSPServices></TrustServiceProvider></TrustServiceProviderList></TrustServiceStatusList>",
+    );
+    let report = inspect_trust_list(xml.as_bytes(), None, "例示認証局", 2)
+        .unwrap()
+        .unwrap();
+    let list = &report.objects[0];
+    assert_eq!((list.tables[0].start, list.tables[0].total), (50, 52));
+    assert_eq!(
+        list.trust_paths[0].steps,
+        ["JP", "例示認証局", "Service 51"]
+    );
+    assert_eq!(
+        list.trust_paths[0].certificates[0].embedded,
+        list.trust_paths[1].certificates[0].embedded
+    );
+    assert_eq!(list.embedded.len(), 1);
+    let graph = ibis_formats::pki::trust_graph(list).unwrap();
+    let subject_prefix: String = list.trust_paths[0].certificates[0]
+        .subject
+        .chars()
+        .take(24)
+        .collect();
+    assert_eq!(graph.matches(&subject_prefix).count(), 1);
+    assert!(matches!(
+        ibis_formats::mermaid::render_mermaid(&graph),
+        Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
+    ));
+    let hash = &list.trust_paths[0].certificates[0].sha256;
+    let report = inspect_trust_list(xml.as_bytes(), None, hash, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects[0].tables[0].total, 52);
+    let report = inspect_trust_list(xml.as_bytes(), None, "service 52", 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects[0].tables[0].rows[0][1], "Service 52");
+}
+
+#[test]
+fn adobe_identity_can_be_found_past_the_first_page() {
+    use ibis_pdf::cos::{CosDict, CosObj, CosString, StreamData};
+    use ibis_pdf::{PdfContainer, SaveMode};
+
+    let cert = STANDARD.encode(CERT);
+    let mut xml = String::from("<SecuritySettings><TrustedIdentities>");
+    xml.push_str(&"<Identity><Trust><Root>0</Root></Trust></Identity>".repeat(55));
+    xml.push_str(&format!("<Identity><Certificate>{cert}</Certificate><Trust><Root>1</Root></Trust></Identity></TrustedIdentities></SecuritySettings>"));
+    let report = ibis_formats::pki::inspect_trust_list(xml.as_bytes(), None, "", 2)
+        .unwrap()
+        .unwrap();
+    let list = &report.objects[0];
+    assert_eq!(list.tables[0].total, 56);
+    let hash = &list.trust_paths[5].certificates[0].sha256;
+    let report = ibis_formats::pki::inspect_trust_list(xml.as_bytes(), None, hash, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects[0].tables[0].total, 1);
+
+    let mut pdf = PdfContainer::from_bytes(
+        include_bytes!("../../ibis-pdf/tests/fixtures/signatures/rsa-sha256.pdf").as_slice(),
+    )
+    .unwrap();
+    let (id, mut catalog) = pdf.catalog().unwrap();
+    let xml = pdf.alloc_object(CosObj::Stream {
+        dict: CosDict::new(),
+        data: StreamData::Owned {
+            bytes: xml.into_bytes(),
+            encoded: false,
+        },
+    });
+    let mut files = CosDict::new();
+    files.set(b"F", CosObj::Ref(xml));
+    let mut attachment = CosDict::new();
+    attachment.set(
+        b"F",
+        CosObj::Str(CosString::Literal(b"trust-list.xml".to_vec())),
+    );
+    attachment.set(b"EF", CosObj::Dict(files));
+    catalog.set(b"AF", CosObj::Array(vec![CosObj::Dict(attachment)]));
+    pdf.set_object(id, CosObj::Dict(catalog));
+    let package = pdf.save(SaveMode::Incremental).unwrap();
+    let report = ibis_formats::pki::inspect_trust_list(
+        &package,
+        Some("list.acrobatsecuritysettings"),
+        hash,
+        1,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.objects[0].tables[0].total, 1);
+    assert_eq!(report.objects[0].source, "PDF attachment 1");
+}
+
+#[test]
+fn etsi_pointer_links_a_territory_to_its_published_certificate() {
+    let cert = STANDARD.encode(CERT);
+    let xml = format!(
+        r#"<TrustServiceStatusList xmlns="http://uri.etsi.org/02231/v2#">
+        <SchemeInformation><SchemeTerritory>EU</SchemeTerritory><PointersToOtherTSL>
+          <OtherTSLPointer><ServiceDigitalIdentities><ServiceDigitalIdentity><DigitalId>
+            <X509Certificate>{cert}</X509Certificate>
+          </DigitalId></ServiceDigitalIdentity></ServiceDigitalIdentities>
+          <TSLLocation>https://example.invalid/tsl.xml</TSLLocation>
+          <AdditionalInformation><OtherInformation><SchemeTerritory>AT</SchemeTerritory></OtherInformation></AdditionalInformation>
+          </OtherTSLPointer>
+        </PointersToOtherTSL></SchemeInformation></TrustServiceStatusList>"#
+    );
+    let report = ibis_formats::pki::inspect_trust_list(xml.as_bytes(), None, "tsl.xml", 1)
+        .unwrap()
+        .unwrap();
+    let list = &report.objects[0];
+    assert_eq!(list.trust_paths[0].steps, ["EU", "AT"]);
+    assert_eq!(list.trust_paths[0].certificates.len(), 1);
+    assert_eq!(list.embedded[0].kind, Kind::Certificate);
+}
+
+#[test]
+fn public_source_checks_expected_format_and_limits_before_opening() {
+    use ibis_formats::pki::{inspect_public_source, public_sources};
+    let source = public_sources()
+        .iter()
+        .find(|source| source.id == "gpki-bridge")
+        .unwrap();
+    let report = inspect_public_source(source, CERT, 0).unwrap();
+    assert_eq!(report.objects[0].kind, Kind::Certificate);
+    assert!(
+        report.objects[0]
+            .fields
+            .iter()
+            .any(|(label, value)| label == "Official source" && value == &source.url)
+    );
+    assert!(inspect_public_source(source, CRL, 0).is_err());
+    assert!(inspect_public_source(source, &vec![0; source.limit + 1], 0).is_err());
+}

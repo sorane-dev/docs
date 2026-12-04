@@ -20,6 +20,7 @@ pub(super) const DOC: &[MenuSpec] = &[
         ] },
         LayoutItem::Cmd("file.open"),
         LayoutItem::Cmd("file.open-folder"),
+        LayoutItem::Cmd("file.open-public-pki"),
         LayoutItem::Sub { id: Some("file.recent"), label_key: "file.recent", items: &[
             LayoutItem::Planned { key: "menu.planned.doc.file.1" },
         ] },
@@ -642,6 +643,7 @@ pub(super) const SHEET: &[MenuSpec] = &[
         ] },
         LayoutItem::Cmd("file.open"),
         LayoutItem::Cmd("file.open-folder"),
+        LayoutItem::Cmd("file.open-public-pki"),
         LayoutItem::Cmd("xlsx.cbom-compare"),
         LayoutItem::Cmd("xlsx.sbom-refresh"),
         LayoutItem::Cmd("xlsx.sbom-actions"),
@@ -1282,6 +1284,7 @@ pub(super) const SLIDE: &[MenuSpec] = &[
         ] },
         LayoutItem::Cmd("file.open"),
         LayoutItem::Cmd("file.open-folder"),
+        LayoutItem::Cmd("file.open-public-pki"),
         LayoutItem::Sub { id: Some("file.recent"), label_key: "file.recent", items: &[
             LayoutItem::Planned { key: "menu.planned.slide.file.1" },
         ] },

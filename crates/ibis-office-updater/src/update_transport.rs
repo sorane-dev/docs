@@ -65,6 +65,13 @@ pub fn fetch_to(url: &str, limit: u64, seconds: u32, output: impl Write) -> Resu
     execute(command(url, limit, seconds), limit, output)
 }
 
+/// Fetch a registered public resource over HTTPS without following redirects.
+pub fn fetch_direct(url: &str, limit: u64, seconds: u32, output: impl Write) -> Result<(), String> {
+    let mut cmd = command(url, limit, seconds);
+    cmd.args(["--max-redirs", "0"]);
+    execute(cmd, limit, output)
+}
+
 /// Download to an exclusively-created temporary file, verify the signed
 /// size and digest, and only then move it to the final staging name.
 /// Callers must obtain the artifact from successfully verified metadata and

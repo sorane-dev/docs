@@ -1,0 +1,9 @@
+[
+  {"id":"eu-lotl","label":"EU List of Trusted Lists","url":"https://ec.europa.eu/tools/lotl/eu-lotl.xml","name":"eu-lotl.xml","kind":"trusted_list","limit":8388608,"web":true},
+  {"id":"at-trust-list","label":"AT · Trusted List","url":"https://www.signatur.rtr.at/vertrauensliste.xml","name":"at-trust-list.xml","kind":"trusted_list","limit":8388608,"web":true},
+  {"id":"adobe-aatl","label":"Adobe Approved Trust List","url":"https://trustlist.adobe.com/tl12.acrobatsecuritysettings","name":"tl12.acrobatsecuritysettings","kind":"adobe_trust_list","limit":8388608,"web":false},
+  {"id":"gpki-bridge","label":"GPKI · Bridge CA (DER)","url":"https://www.gpki.go.jp/bca/BCAself.der","name":"BCAself.der","kind":"certificate","limit":262144,"web":true},
+  {"id":"gpki-official","label":"GPKI · Official Position CA (P7B)","url":"https://www.gpki.go.jp/osca/OSCAroot.p7b","name":"OSCAroot.p7b","kind":"cms","limit":1048576,"web":true},
+  {"id":"fpki-fcpca","label":"FPKI · Federal Common Policy CA (P7C)","url":"https://repo.fpki.gov/fcpca/caCertsIssuedTofcpcag2.p7c","name":"fcpca.p7c","kind":"cms","limit":1048576,"web":true},
+  {"id":"isrg-x1-crl","label":"ISRG Root X1 · CRL","url":"https://x1.c.lencr.org/","name":"isrg-root-x1.crl","kind":"crl","limit":8388608,"web":true}
+]

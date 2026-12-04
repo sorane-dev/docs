@@ -42,6 +42,9 @@ jobs:
       - run: cargo test --locked -p ibis-emf
       - run: 'cargo test --locked -p ibis-jtd --lib'
       - run: cargo test --locked -p ibis-formats --test html_export
+      - name: Inspect PKI fixtures and PDF signature evidence
+        run: cargo test --locked -p ibis-formats --test pki -p ibis-pdf --test container_and_signature
+      - run: cargo test --locked -p ibis-formats --lib pki::
       - name: Reopen exported Spot roster workbooks
         run: cargo test --locked -p ibis-formats --test spot_roster -- --ignored
       - run: cargo test --locked -p ibis-formats --lib markdown::tests

@@ -183,3 +183,9 @@ actions!(
 pub struct OpenRecent {
     pub path: std::path::PathBuf,
 }
+
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = ibis_office, no_json)]
+pub struct OpenPublicPki {
+    pub id: String,
+}

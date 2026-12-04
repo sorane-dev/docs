@@ -26,7 +26,7 @@ export const OPEN_EXTENSIONS = [
   'vsdx', 'epub', 'pdf', 'jtd', 'jtt', 'jttc', 'oas', 'oa2',
   'hwp', 'hwpx', 'uot', 'wpd', 'wp6',
   'cer', 'crt', 'der', 'pem', 'crl', 'ocsp', 'orq', 'ors', 'p7b', 'p7c', 'p7s',
-  'p7m', 'cms', 'tsq', 'tsr', 'tst', 'csr', 'req', 'asn1',
+  'p7m', 'cms', 'tsq', 'tsr', 'tst', 'csr', 'req', 'asn1', 'acrobatsecuritysettings',
   'json', 'xml', 'xbrl', 'mspdi', 'sd-jwt', 'mdoc', 'ofd', 'xps', 'oxps', 'xdw', 'xbd',
   'dxf', 'sfc', 'p21', 'p2z', 'sfz', 'jww', 'ifc', 'gml', 'citygml',
   'geojson', 'las', 'laz', 'shp', 'dbf', 'kml', 'kmz', 'gpx', 'zip',

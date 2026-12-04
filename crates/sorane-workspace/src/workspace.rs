@@ -5139,6 +5139,47 @@ impl SoraneWorkspace {
 
                             if let Some(report) = &view.pki {
                                 for object in &report.objects {
+                                    if matches!(object.kind, ibis_formats::pki::Kind::TrustedList | ibis_formats::pki::Kind::AdobeTrustList) {
+                                        content = content.child(div().text_size(px(10.)).child(
+                                            ibis_office_shell::i18n::text("structured-preview.trust-search"),
+                                        ));
+                                        for table in &object.tables {
+                                            content = content.child(div().text_size(px(10.)).child(format!(
+                                                "{} · {}–{} / {}", table.title,
+                                                if table.rows.is_empty() { 0 } else { table.start + 1 },
+                                                table.start + table.rows.len(), table.total,
+                                            )));
+                                        }
+                                        for (path_index, path) in object.trust_paths.iter().enumerate() {
+                                            let mut branch = v_flex().border_l_1().border_color(theme.border).pl(px(6.));
+                                            branch = branch.child(div().text_size(px(10.)).child(path.steps.join(" → ")));
+                                            for (index, cert) in path.certificates.iter().enumerate() {
+                                                let report = ibis_formats::pki::Inspection {
+                                                    byte_size: object.embedded[cert.embedded].byte_size,
+                                                    file_offsets: false,
+                                                    warnings: Vec::new(),
+                                                    objects: vec![object.embedded[cert.embedded].clone()],
+                                                };
+                                                let label = cert.subject.clone();
+                                                branch = branch.child(div()
+                                                    .id(SharedString::from(format!("trust-cert-{path_index}-{index}")))
+                                                    .cursor_pointer().text_size(px(10.)).text_color(theme.primary)
+                                                    .child(format!("↳ {label}"))
+                                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                                        if let Err(error) = ibis_office_shell::structured_preview::show_pki(
+                                                            &report, label.clone().into(), cx,
+                                                        ) {
+                                                            log::warn!("Cannot open trust-list certificate: {error}");
+                                                        }
+                                                    })));
+                                            }
+                                            content = content.child(branch);
+                                        }
+                                        if let Some(error) = &view.pki_search_error {
+                                            content = content.child(div().text_size(px(10.)).child(error.clone()));
+                                        }
+                                        continue;
+                                    }
                                     if object.kind != ibis_formats::pki::Kind::Crl {
                                         continue;
                                     }

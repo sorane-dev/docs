@@ -1685,6 +1685,8 @@ structured-preview.pki-artifacts	署名資料を表示
 structured-preview.pki-artifacts-incomplete	埋め込まれた署名資料の一部は読み取れないか、表示上限を超えています。
 structured-preview.pki-asn1	ASN.1 構造
 structured-preview.pki-size	PKI 資料は 32 MiB まで開けます。
+structured-preview.trust-graph	リストの記載関係（表示ページから抜粋）
+structured-preview.trust-search	信頼リストを検索（trust:語句、trust:2 語句、page:2）
 structured-preview.pki-serial	CRL のシリアル番号検索
 structured-preview.read-only	読み取り専用のプレビューです
 structured-preview.save-before-switch	ビューを切り替える前に、編集した表を保存してください。
@@ -2232,3 +2234,5 @@ card-scan.mobile-wrong-card	選択した種類と異なる IC カードが検出
 card-scan.mobile-saved-cose	暗号化 mdoc を端末に保存しました。
 card-presentation.mobile-copied	選択的開示 VP（vp_token JSON）をクリップボードにコピーしました。
 card-scan.use-cose-mdoc	標準 mdoc（COSE + Secure Enclave）として保存する（推奨）
+
+file.open-public-pki	公開 PKI 資料から開く
