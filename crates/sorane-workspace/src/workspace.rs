@@ -4477,13 +4477,13 @@ impl SoraneWorkspace {
                     let search_opt = (!raw_search.is_empty()
                         && !raw_search.starts_with("0x")
                         && !raw_search.starts_with("0X"))
-                    .then_some(raw_search);
+                    .then_some(raw_search.as_str());
                     match inspect_file_for_panel(
                         &path,
                         self.binary_entry_path.as_deref(),
                         self.binary_offset,
                         self.binary_encoding,
-                        search_opt.as_deref(),
+                        search_opt,
                     ) {
                         Err(err) => {
                             if self.binary_entry_path.is_some() {
