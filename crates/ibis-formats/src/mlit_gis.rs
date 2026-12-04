@@ -5,6 +5,7 @@
 //! Import Shapefile layers and their provenance from National Land Numerical Information ZIPs.
 
 pub mod jpgis;
+pub mod open_api;
 mod spatial;
 pub use spatial::Bounds;
 

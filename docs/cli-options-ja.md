@@ -243,6 +243,26 @@ ibisOffice --export gtfs-xlsx --gtfs-date 2026-12-04 --gtfs-route 01 \
 ibisOffice --export gtfs-svg --gtfs-date 2026-12-04 --out-file routes.svg feed.zip
 ```
 
+### 不動産価格と道路交通量の再取得
+
+取得条件を JSON に保存して `--export mlit-xlsx` に渡します。XLSX の `Source` シートに出典と再実行用の条件を記録します。API から取得済みの JSON を変換するには `--mlit-response response.json` を追加します。
+
+不動産情報ライブラリの XIT001 の例です。API 取得時は申請で発行されたキーを環境変数 `REINFOLIB_API_KEY` に設定します。
+
+```json
+{"provider":"reinfolib","year":2025,"quarter":2,"municipality":"13101","price_class":"01"}
+```
+
+国土交通省交通量 API の5分値の例です。API利用規約を確認のうえ、配信範囲内の観測日時を指定します。範囲は西・南・東・北の順です。期間指定には `end_period` を追加し、最長24時間までを指定できます。
+
+```json
+{"provider":"xroad","period":"202612031155","bounds":[139.15,35.141,139.32,35.56],"road_type":3}
+```
+
+```bash
+ibisOffice --export mlit-xlsx --out-file observations.xlsx query.json
+```
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。

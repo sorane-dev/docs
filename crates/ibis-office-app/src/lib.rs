@@ -133,6 +133,9 @@ mod menu_context_table;
 #[path = "tests/shell/pdf_font_descriptor.rs"]
 mod pdf_font_descriptor;
 
+#[cfg(not(target_family = "wasm"))]
+mod mlit_data;
+
 /// The iOS system fonts the app adds to its text system by their file (mapped, not read): the system's fonts are not found on iOS by the font database, so a
 /// character none of them (nor the bundled UI font) has is drawn as a box. Apple Symbols is there for the arrows and signs the others lack: the document's
 /// editing marks (↵ U+21B5, the paragraph's end and the line break) are in none of the others (Hiragino Sans, PingFang and SF have →, ↓ and ¶ but not ↵), where a
@@ -501,6 +504,7 @@ struct Args {
     gis_keep_unmatched: bool,
     gtfs_date: Option<String>,
     gtfs_route: Option<String>,
+    mlit_response: Option<std::path::PathBuf>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -599,6 +603,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--gis-keep-unmatched" => args.gis_keep_unmatched = true,
             "--gtfs-date" => args.gtfs_date = Some(value()?),
             "--gtfs-route" => args.gtfs_route = Some(value()?),
+            "--mlit-response" => args.mlit_response = Some(value()?.into()),
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -733,6 +738,13 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         }
     } else if args.gtfs_date.is_some() || args.gtfs_route.is_some() {
         return Err("GTFS date and route options require --export gtfs-xlsx or gtfs-svg".into());
+    }
+    if args.export.as_deref() == Some("mlit-xlsx") {
+        if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
+            return Err("--export mlit-xlsx requires one JSON query and --out-file <report.xlsx>".into());
+        }
+    } else if args.mlit_response.is_some() {
+        return Err("--mlit-response requires --export mlit-xlsx".into());
     }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
@@ -897,6 +909,11 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             ibis_formats::gtfs::schedule::svg(&input, date, route).map(String::into_bytes)
         }.map_err(|error| error.to_string())?;
         return write_export_bytes(args.out_file.as_deref(), &output);
+    }
+    if format == "mlit-xlsx" {
+        let path = args.path.as_deref().ok_or("MLIT export requires a JSON query")?;
+        let report = mlit_data::export(path, args.mlit_response.as_deref())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {
