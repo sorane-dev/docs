@@ -10,7 +10,8 @@
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    std::process::exit(ibis_office_app::run_scenarios(&args));
+    let exporter = std::path::Path::new(env!("CARGO_BIN_EXE_ibisOffice"));
+    std::process::exit(ibis_office_app::run_scenarios(&args, exporter));
 }
 
 // Elsewhere (Windows) there is no driver: the test target is empty (it has no harness, so

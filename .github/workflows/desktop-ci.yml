@@ -127,6 +127,9 @@ jobs:
           cargo test --locked -p ibis-formats --test import_db_workbook
           cargo test --locked -p ibis-formats --lib mdbx_design_json_restores_sheets_and_save_as_sqlite
           cargo test --locked -p ibis-office-app --test scenarios -- shell::sqlite_bounded_workbook_save_as
+      - name: Verify slide PNG export dimensions
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p ibis-office-app --test scenarios -- pptx::export_png_uses_custom_slide_size
       - name: Verify registered ABR address ambiguity
         if: matrix.platform == 'macos-arm64'
         shell: bash

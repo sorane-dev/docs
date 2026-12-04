@@ -34,7 +34,7 @@ async fn make_now(job: PdfJob, file_name: String, extra_args: Vec<&'static str>)
     let args = crate::parse_args_from(arguments)?;
     let name = std::path::Path::new(&file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "document".into());
     let options = crate::export_options(&args, Format::Pdf, ".".into(), name, Some(file_name), &job.bytes)?;
-    let mut writer = render(presentation, &options)?.writer.ok_or("the PDF was not made")?;
+    let mut writer = render(presentation, &options, false)?.writer.ok_or("the PDF was not made")?;
     crate::web_pdf_fonts::give_fonts(&mut writer).await;
     let finished = finish_pdf(writer)?;
     for warning in &finished.warnings {

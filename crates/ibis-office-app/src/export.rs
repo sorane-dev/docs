@@ -1311,7 +1311,15 @@ pub fn row_heights(mut presentation: Presentation, out: Option<&Path>) -> Result
 
 /// Export `presentation` as `options` say. Prints each file written.
 pub fn export(presentation: Presentation, options: &Options) -> Result<(), String> {
-    let made = render(presentation, options)?;
+    export_with_slide_size(presentation, options, false)
+}
+
+pub(crate) fn export_with_slide_size(
+    presentation: Presentation,
+    options: &Options,
+    png_slide_size: bool,
+) -> Result<(), String> {
+    let made = render(presentation, options, png_slide_size)?;
     if let Some(writer) = made.writer {
         let path = options.out_dir.join(format!("{}.pdf", options.name));
         let finished = finish_pdf(writer)?;
@@ -1584,7 +1592,11 @@ fn notes_texts(presentation: &Presentation, numbers: &[usize], options: &Options
 
 /// The pages as `options` say: PNG pictures and the picture PDF are written to `options.out_dir` (not in the browser); the vector
 /// PDF is returned, for the caller to write (the file, or the browser's download or the host's storage).
-pub(crate) fn render(mut presentation: Presentation, options: &Options) -> Result<Rendered, String> {
+pub(crate) fn render(
+    mut presentation: Presentation,
+    options: &Options,
+    png_slide_size: bool,
+) -> Result<Rendered, String> {
     let mut pdf_writer = None;
     // Pictures are drawn as a PDF rasterizer draws them (the coverage
     // tests' references): glyphs without macOS' font smoothing, which
@@ -1771,10 +1783,26 @@ pub(crate) fn render(mut presentation: Presentation, options: &Options) -> Resul
             sheet_pages_before += sheet_page_counts.get(position).copied().unwrap_or(0);
             continue;
         }
-        // The renderer's textures reach 16 384 pixels; a longer sheet comes
-        // out narrower.
-        let scale = (width / area.width as f32).min(16_000.0 / density / area.height as f32);
-        let window_size = gpui_kit::size(px((area.width as f32 * scale).round()), px((area.height as f32 * scale).round()));
+        // Leave some space below the renderer's 16 384-pixel texture limit.
+        const MAX_RASTER_EDGE: f32 = 16_000.0;
+        let (scale, window_size, png_size) = if png_slide_size {
+            let (slide_width, slide_height) = (area.width.max(1) as f32, area.height.max(1) as f32);
+            let pixels_per_emu = (96.0 / ibis_doc_model::EMU_PER_INCH as f32)
+                .min(MAX_RASTER_EDGE / slide_width.max(slide_height));
+            let pixel_width = (slide_width * pixels_per_emu).round().max(1.0);
+            let pixel_height = (slide_height * pixels_per_emu).round().max(1.0);
+            // A HiDPI capture can contain one extra pixel when the requested
+            // size needs a fractional logical pixel. Trim it after capture.
+            let viewport = gpui_kit::size(
+                px((pixel_width / density).ceil()),
+                px((pixel_height / density).ceil()),
+            );
+            (pixels_per_emu / density, viewport, Some((pixel_width as u32, pixel_height as u32)))
+        } else {
+            let scale = (width / area.width as f32).min(MAX_RASTER_EDGE / density / area.height as f32);
+            let viewport = gpui_kit::size(px((area.width as f32 * scale).round()), px((area.height as f32 * scale).round()));
+            (scale, viewport, None)
+        };
         let origin = (area.x as f32 * scale, area.y as f32 * scale);
         let hairline = if options.color == crate::export_print::PrintColor::BlackWhite { hairline_frames(&slide, scale, origin) } else { Vec::new() };
         let charts = chart_frames(&slide, scale, origin);
@@ -1891,6 +1919,14 @@ pub(crate) fn render(mut presentation: Presentation, options: &Options) -> Resul
             image = Some(cx.capture_screenshot(window.into()).map_err(|e| format!("Cannot draw slide {number}: {e}"))?);
         }
         let mut image = image.expect("at least one capture");
+        if let Some((pixel_width, pixel_height)) = png_size {
+            if image.width() < pixel_width || image.height() < pixel_height {
+                return Err(format!("Rendered PNG for slide {number} is smaller than {pixel_width} × {pixel_height} pixels"));
+            }
+            if image.dimensions() != (pixel_width, pixel_height) {
+                image = image::imageops::crop_imm(&image, 0, 0, pixel_width, pixel_height).to_image();
+            }
+        }
         crate::export_print::recolor(&mut image, options.color);
         if options.frame && options.handout.is_none() && !options.notes_pages && !options.outline_pages {
             crate::export_print::frame(&mut image);

@@ -155,8 +155,9 @@ pub const IOS_SYSTEM_FONTS: [&std::ffi::CStr; 8] = [
 
 /// Run the scenario tests (`tests/scenarios.rs`; see `shell/scenario.rs`).
 #[cfg(all(any(target_os = "macos", target_os = "linux", windows), feature = "scenarios"))]
-pub fn run_scenarios(filter: &[String]) -> i32 {
+pub fn run_scenarios(filter: &[String], exporter: &'static std::path::Path) -> i32 {
     register_hooks();
+    shell::file_actions::set_scenario_exporter(exporter);
     shell::scenario::run(filter, scenario_list::all, scenario_list::ignored)
 }
 use shell::editor;
@@ -461,6 +462,7 @@ pub fn init(cx: &mut App) {
 /// ibisOffice --export pdfa-info <file.pdf>
 /// ibisOffice --export pdfa-validate --pdfa-profile 2b [--verapdf <program>] <file.pdf>
 /// ibisOffice --export png|tif|tiff|pdf|pdfa-2b|pdfa-3b|pdf-image [--out-dir <dir>] [--width <px>] [--range 1,3-5] [--include-layout] <file.pptx|file.xlsx|file.docx>
+/// ibisOffice --export png --png-slide-size [--out-dir <dir>] [--range 1,3-5] <file.pptx>
 /// ibisOffice --export ui [--out-dir <dir>] [--steps start,pagedown,end] [<file.pptx|file.xlsx|file.docx>]
 /// ibisOffice [--timing] [--quit-after-first-frame] [<file>]
 /// ```
@@ -491,6 +493,7 @@ struct Args {
     pdfa_profile: Option<String>,
     verapdf: Option<std::path::PathBuf>,
     out_dir: Option<std::path::PathBuf>,
+    png_slide_size: bool,
     /// `--export row-heights <file> [out.tsv]`: the second file name.
     out_file: Option<std::path::PathBuf>,
     gis_layer: Option<String>,
@@ -629,6 +632,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--out-dir" => args.out_dir = Some(value()?.into()),
             "--encoding" => args.encoding = Some(value()?),
             "--width" => args.width = Some(value()?.parse().map_err(|_| "--width needs a width in pixels".to_string())?),
+            "--png-slide-size" => args.png_slide_size = true,
             "--range" => args.slides = Some(value()?),
             // K0038: the old names still work, with a warning (`--slides` is pages for a document, and a singular `--slide` opens at one slide).
             "--slides" => {
@@ -907,6 +911,9 @@ fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
 /// `--export`: write the slides of the file and quit, without a window.
 #[cfg(not(target_family = "wasm"))]
 fn run_export(args: &Args, format: &str) -> Result<(), String> {
+    if args.png_slide_size && (format != "png" || args.width.is_some()) {
+        return Err("--png-slide-size requires --export png and cannot be combined with --width".into());
+    }
     if matches!(format, "gis-xlsx" | "gis-html") {
         let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
         let input = read_archive_input(path)?;
@@ -1677,7 +1684,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let presentation = read_file(path)?.presentation;
         let file_name = path.file_name().map(|s| s.to_string_lossy().into_owned());
         let options = export_options(args, format, out_dir, name, file_name, &data)?;
-        export::export(presentation, &options)
+        export::export_with_slide_size(presentation, &options, args.png_slide_size)
     }
     #[cfg(not(headless_export))]
     {
