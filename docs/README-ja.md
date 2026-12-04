@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://docs.sorane.dev">Web 版を試す (docs.sorane.dev)</a> ·
   <a href="developer-guide-ja.md">開発者ガイド</a> ·
+  <a href="mcp-ja.md">MCP 接続</a> ·
   <a href="fork-feature-differences.md">upstream との機能差分</a> ·
   <a href="fork-workflow.md">フォーク運用</a>
 </p>
@@ -31,7 +32,7 @@
 - **upstream への貢献（採用済み・提案中）**：`ibisjp/ibis-office` はコラボレーター以外の Pull Request を受け付けていないため、本フォークで検証可能な PoC コミットとして実装し、GitHub Issue を通じて提案しています。多くがすでに **本家へ採用・統合** されており、残る拡張も **提案中（Open）** として共有しています。
 - **拡張ワークスペースとプラットフォーム展開**：iOS / Android へのネイティブ移植、軽量 Slint 版 Pocket エディション、Obsidian 風 Markdown／図表ワークスペースと統一 Binding IR、各種レガシー・CAD/GIS・行政/医療・図面フォーマット、BI/外部データ取り込み、AI アシスタント、耐量子（PQC）対応のゼロ知識文書配信、PWA・Vault 連携などを `docs.sorane.dev` およびデスクトップ/モバイル向けに統合しています。
 
-ibisOffice 本来のベンチマーク、基本機能一覧、商用ライセンスについては [upstream リポジトリ](https://github.com/ibisjp/ibis-office) をご覧ください。
+ibisOffice 本来のベンチマーク、基本機能一覧、商用ライセンスについては [upstream リポジトリ](https://github.com/ibisjp/ibis-office) をご覧ください。[本家 ibisOffice 0.8.10 のリリース](https://github.com/ibisjp/ibis-office/releases/tag/v0.8.10) には Windows ARM64 ビルドもあります。
 
 ## 主な寄与と開発領域
 

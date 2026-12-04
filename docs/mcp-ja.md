@@ -12,7 +12,8 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 4. [ツール](#ツール)
 5. [Claude Desktop と接続する](#claude-desktop-と接続する)
 6. [Claude Code と接続する](#claude-code-と接続する)
-7. [ChatGPT と接続する](#chatgpt-と接続する)
+7. [そのほかのローカルの AI ツールと接続する](#そのほかのローカルの-ai-ツールと接続する)（Codex、ChatGPT のデスクトップアプリ、Google Antigravity、Gemini CLI、Cursor、VS Code、Windsurf、HTTP）
+9. [ChatGPT のウェブ版と接続する](#chatgpt-のウェブ版と接続する)
 8. [安全のために](#安全のために)
 
 ## サーバーを起動する
@@ -22,16 +23,45 @@ ibisOffice は、MCP（Model Context Protocol）のサーバーとして動か�
 | Windows | `ibisOffice-mcp.exe [オプション]`（`ibisOffice.exe` と同じフォルダー。`ibisOffice.exe` は標準入出力を持たない GUI のプログラムです） |
 | macOS・Linux | `ibisOffice --mcp [オプション]` |
 
-サーバーは標準入出力で MCP を話します（1 行に JSON のメッセージを 1 つ。ログは標準エラー出力）。プロトコルの版は 2026-07-28 で、`initialize` から始めるクライアントには 2025-11-25 で答えます。HTTP のポートは持ちません。MCP のクライアントが起動する、手元のプログラムです。`--help` でオプションを表示します。
+サーバーは標準入出力で MCP を話します（1 行に JSON のメッセージを 1 つ。ログは標準エラー出力）。プロトコルのバージョンは 2026-07-28 で、`initialize` から始めるクライアントには 2025-11-25 で応答します。通常はネットワークのポートを持たず、MCP のクライアントが起動する手元のプログラムです。`--http <ポート>` を付けると、標準入出力の代わりに `127.0.0.1` で HTTP を待ち受けます（[ChatGPT のウェブ版と接続する](#chatgpt-のウェブ版と接続する)、[ローカルのクライアントで HTTP を使う](#ローカルのクライアントで-http-を使う)）。`--help` でオプションを表示します。
 
 | オプション | |
 |---|---|
 | `--allow-dir <フォルダー>` | ファイルを開いて保存してよいフォルダー。何度でも指定できます。**1 つも無ければ、どのファイルにもアクセスできません。** |
 | `--read-only` | 読み取りツールだけが利用できます。 |
 | `--max-documents N` | 同時に開く文書の数（既定は 8）。 |
-| `--max-file-size MB` | 開くファイルの最大の大きさ（単位は MB、既定は 200MB）。zip は大きさの 20 倍まで展開されることがあります。 |
+| `--max-file-size MB` | 開くファイルの最大サイズ（単位は MB、既定は 200MB）。zip は大きさの 20 倍まで展開されることがあります。 |
+| `--http <ポート>` | 標準入出力の代わりに `http://127.0.0.1:<ポート>/mcp` で待ち受けます。ポートは必須です（既定はありません）。主に OpenAI の Secure MCP Tunnel 用です（[ChatGPT のウェブ版と接続する](#chatgpt-のウェブ版と接続する)）。ローカルのクライアントには標準入出力を使ってください。 |
+| `--allow-origin <オリジン>` | `--http` のとき、このオリジンのウェブページからの呼び出しを受けます。何度でも指定できます。`Origin` ヘッダーの無い呼び出しと、`127.0.0.1`・`localhost` のページからの呼び出しは、いつでも受けます。 |
+| `--call <ツール>` | ツールを 1 回だけ呼び、結果を JSON で標準出力に書いて終了します（エラーのときは終了コードが 0 以外で、標準エラー出力に `コード: メッセージ` を書きます）。終了後は何も開いたままになりませんので、`document_id` は次の実行には引き継がれません。`--http` とは併用できません。 |
+| `--args <JSON>` | `--call` のとき、ツールの引数を JSON のオブジェクトで指定します（既定は `{}`）。 |
+| `--folder <フォルダー>` | `--call` のとき、引数 `folder`（相対パスの基準にする許可フォルダー）を指定します。 |
+| `--revision <種類>` | `--call` のとき、引数 `revision.kind` を指定します（`working-tree`・`git`・`open-document`。MCP の値の `_` を `-` にしたものです）。 |
+| `--commit <sha>` | `--call` のとき、引数 `revision.commit`（Git のコミットの SHA。16 進数で、ブランチやタグの名前は不可）を指定します。 |
+| `--expected-revision <値>` | `--call` のとき、引数 `expected_revision`（変更の元にする状態。保存のときは `file_sha256`）を指定します。文書がその状態でなければ拒否されます。 |
 
 設定する環境変数はありません。
+
+### コマンドラインから 1 つのツールを呼ぶ
+
+`--call` を使うと、MCP のクライアントなしでツールを 1 回呼べます。スクリプトに便利です。`--allow-dir` と `--read-only` のルールは同じです。
+
+```bash
+# ibisOffice のバージョン
+ibisOffice --mcp --call app_get_version
+
+# ファイルを開き、その説明（document_id・種類・revision など）を表示する
+ibisOffice --mcp --allow-dir ~/Documents --call app_open_document --args '{"path":"report.docx"}'
+
+# 同じファイルの、ある Git のコミットの時点のもの（読み取り専用）
+ibisOffice --mcp --allow-dir ~/Documents --call app_open_document --args '{"path":"report.docx"}' --revision git --commit 3f9c2ab
+```
+
+`--call` は 1 回ごとに別の実行で、終了後は何も開いたままになりません。`document_id` を取るツール（`docx_get_text` など。引数は `document_id`・`format` など）は、同じサーバーで開いた文書が必要なので、標準入出力の MCP のクライアントから使ってください。
+
+### 読んだバージョンと、古い状態への編集の拒否
+
+読み取りの結果の `revision` に、読んだバージョンが入ります。`kind`（`working_tree`・`git`・`open_document`）、Git から読んだときの `commit`、ファイルの `file_sha256` です。開いた文書の状態（`state`）は、編集のたびに変わります。文書を変えるツールとファイルを保存するツールは `expected_revision` を受け付けます。前の結果が返した `state`（`app_save_document` では、読んだファイルの `file_sha256`）を渡すと、文書やファイルがそのバージョンでなくなっているときは `revision_mismatch` で拒否され、何も変わりません。読み直して、変更をやり直してください。
 
 ### リモートの GeoTIFF をプレビューする
 
@@ -50,7 +80,7 @@ Windows では `ibisOffice-mcp.exe --preview-cog` を使います。生成した
 
 プロジェクトで共通の指示は `AGENTS.md`、繰り返す手順は `SKILL.md`、判定基準などの資料は `references/`、配布するひな形や入力データは `assets/` に置けます。OKF を使う場合、指標定義などのコンセプトは通常の Markdown として共有できます。クライアント設定は使うクライアントの形式で管理します。
 
-[月次帳票の点検例](../.agents/skills/ibis-office/references/monthly-report.md) では、同梱の合成 CSV を既存の読み取り専用 MCP ツールで検査します。定型依頼を MCP Prompts、テンプレートや資料を MCP Resources として公開する機能は、今後追加する際も同じ手順・ファイルを参照できる構成です。
+[月次帳票の点検例](../.agents/skills/ibis-office/references/monthly-report.md) では、同梱の合成 CSV を既存の読み取り専用 MCP ツールで検査します。定型依頼と資料は、対応クライアントから MCP Prompts と MCP Resources でも参照できます。
 
 ## アクセスするフォルダーを許可する
 
@@ -246,14 +276,128 @@ claude mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOff
 
 `--` の後ろが、Claude Code が起動するコマンドです。`claude mcp list` で、接続されているかを確かめられます。
 
-## ChatGPT と接続する
+## そのほかのローカルの AI ツールと接続する
 
-現在は、標準入出力（stdio）での対話ですが、近日中に SSE またはストリーミング HTTP に対応する予定です。
+ここに挙げるツールはお使いのコンピューターで動き、サーバーを自分で起動するので、**トンネルは不要です**。Claude Desktop と同じく、標準入出力（stdio）を使います。コマンドはどのツールでも同じで、書き込む設定ファイルだけが違います。
+
+| 環境 | `command` | `args` |
+|---|---|---|
+| Windows | ibisOffice をインストールまたは展開したフォルダーの `ibisOffice-mcp.exe`（`--mcp` は不要） | `["--allow-dir", "C:\\Users\\me\\Documents"]` |
+| macOS | `/Applications/ibisOffice.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
+| Linux | AppImage のパス | `["--mcp", "--allow-dir", "/home/me/Documents"]` |
+
+パスは絶対パスで書き、編集した後は、ツールを再起動します（または MCP の一覧を再読み込みします）。以下の設定は、各ツールの公式ドキュメント（2026-11-29 時点）によるもので、ibisOffice とは**まだ実機で確かめていません**。ツール側の設定が変わっているときは、そのツールのドキュメントに従ってください。例には macOS のパスを使っています。お使いの環境に合わせて、上の表の行に読み替えてください。
+
+### Codex（CLI、IDE 拡張、ChatGPT のデスクトップアプリ）
+
+CLI、IDE 拡張、ChatGPT のデスクトップアプリは、`~/.codex/config.toml` を共有します（信頼したプロジェクトには `.codex/config.toml` も置けます）。次を足します。
+
+```toml
+[mcp_servers.ibisoffice]
+command = "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice"
+args = ["--mcp", "--allow-dir", "/Users/me/Documents"]
+```
+
+または、次のコマンドを実行します。
+
+```
+codex mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+```
+
+（Windows：`codex mcp add ibisoffice -- C:\path\to\ibisOffice\ibisOffice-mcp.exe --allow-dir C:\Users\me\Documents`）。ChatGPT のデスクトップアプリでは、設定、MCP サーバー、サーバーの追加を開き、STDIO（または Streamable HTTP）を選んで、アプリを再起動する方法もあります。ローカルの MCP サーバーは、アプリのクラウドの「Work」セッションでは使えないことがあります。出典：[learn.chatgpt.com/docs/extend/mcp](https://learn.chatgpt.com/docs/extend/mcp)（英語）。
+
+### Google Antigravity
+
+`~/.gemini/config/mcp_config.json`（ワークスペースごとなら `<ワークスペース>/.agents/mcp_config.json`）を編集します。
+
+```json
+{
+  "mcpServers": {
+    "ibisoffice": {
+      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
+    }
+  }
+}
+```
+
+HTTP のときは、`command` と `args` の代わりに `"serverUrl": "http://127.0.0.1:8765/mcp"` を書きます。出典：[antigravity.google/docs/mcp](https://www.antigravity.google/docs/mcp/)（英語）。
+
+### Gemini CLI
+
+`~/.gemini/settings.json`（プロジェクトごとなら `.gemini/settings.json`）の `mcpServers` に、上と同じブロックを書きます。HTTP のときは `"httpUrl"` を使います。サーバー名にアンダースコアは使えません（`ibisoffice` で問題ありません）。出典：[geminicli.com/docs/tools/mcp-server](https://geminicli.com/docs/tools/mcp-server/)（英語）。
+
+### Cursor
+
+`~/.cursor/mcp.json`（プロジェクトごとなら `.cursor/mcp.json`）の `mcpServers` に、同じブロックを書きます。HTTP のときは `"url"` を使います。出典：[cursor.com/docs/context/mcp](https://cursor.com/docs/context/mcp)（英語）。
+
+### VS Code（GitHub Copilot のエージェント モード）
+
+ワークスペースの `.vscode/mcp.json`、またはユーザーの設定ファイル（コマンド「MCP: Open User Configuration」）を編集します。最上位のキーは `servers` で、`type` が必要です。
+
+```json
+{
+  "servers": {
+    "ibisoffice": {
+      "type": "stdio",
+      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
+    }
+  }
+}
+```
+
+HTTP のときは `{ "type": "http", "url": "http://127.0.0.1:8765/mcp" }` を書きます。出典：[code.visualstudio.com/docs/agents/reference/mcp-configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)（英語）。
+
+### Windsurf
+
+`~/.codeium/windsurf/mcp_config.json` の `mcpServers` に、Antigravity と同じブロックを書きます。HTTP のときは `"serverUrl"` を使います。出典：[docs.windsurf.com/plugins/cascade/mcp](https://docs.windsurf.com/plugins/cascade/mcp)（英語）。
+
+### ローカルのクライアントで HTTP を使う
+
+ツールにサーバーを起動させず、自分で起動して URL を渡すこともできます。
+
+```
+ibisOffice --mcp --http 8765 --allow-dir ~/Documents
+```
+
+（Windows：`ibisOffice-mcp.exe --http 8765 --allow-dir C:\Users\me\Documents`）。アドレスは `http://127.0.0.1:8765/mcp` です。Claude Code では、次のようにします。
+
+```
+claude mcp add --transport http ibisoffice http://127.0.0.1:8765/mcp
+```
+
+待ち受けは `127.0.0.1` だけです。MCP の Streamable HTTP の最小の形で、`POST /mcp` で JSON のメッセージを 1 つ受け取って 1 つ返し、`GET`（イベントストリーム）には `405` を返します。セッションはありません。オリジン・サイズ・回数・時間の制限もあります（[ChatGPT のウェブ版と接続する](#chatgpt-のウェブ版と接続する)）。サインインはないので、このコンピューターのどのプログラムからも呼べます。**ローカルのクライアントには、標準入出力をお勧めします。** ポートも、自分で起動するサーバーも不要です。
+
+## ChatGPT のウェブ版と接続する
+
+ChatGPT のウェブ版は、あなたのコンピューターの上のプログラムに直接はつなげません（ChatGPT のデスクトップアプリはつなげます。[そのほかのローカルの AI ツールと接続する](#そのほかのローカルの-ai-ツールと接続する)を参照）。OpenAI の **Secure MCP Tunnel** がその間をつなぎます。`tunnel-client` という小さなプログラムをあなたのコンピューターで動かすと、OpenAI へ外向きの HTTPS 接続を作り（インターネットに向けてポートを開けません）、ChatGPT からの呼び出しを ibisOffice に渡します。`tunnel-client` は OpenAI のプログラムで、ibisOffice には**同梱していません**。使い方は OpenAI の案内（[Secure MCP tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)）に従ってください。
+
+必要なもの：ChatGPT の **Business** か **Enterprise/Edu** のワークスペースを、**ウェブ版**の ChatGPT で使うこと（カスタム MCP サーバーはモバイルのアプリでは使えません。Pro のアカウントは読み取りだけです）。そして、OpenAI Platform に、組織のトンネルの設定（`tunnel_id`、実行用の API キー、OpenAI が説明する Tunnels の権限）があること。
+
+1. ibisOffice の MCP サーバーを、好きな HTTP のポートと、使ってよいフォルダーを付けて起動します。
+
+   ```
+   ibisOffice --mcp --http 8765 --allow-dir ~/Documents
+   ```
+
+   （Windows：`ibisOffice-mcp.exe --http 8765 --allow-dir C:\Users\あなた\Documents`）。待ち受けるアドレス `http://127.0.0.1:8765/mcp` が表示されます。使っている間は動かしたままにします。
+2. OpenAI の案内に従って `tunnel-client` を起動し、MCP サーバーとしてそのアドレス（`http://127.0.0.1:8765/mcp`）を指定します。
+3. ChatGPT（ウェブ版）で chatgpt.com/plugins を開き、カスタム MCP サーバーを追加します。接続は **Tunnel** を選び、自分のトンネルを選びます。最新の手順は OpenAI の [Connect ChatGPT to your MCP server](https://developers.openai.com/plugins/deploy/connect-chatgpt) と [Developer mode and MCP apps in ChatGPT](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt) にあります。
+
+HTTP のサーバーの動き：
+
+- MCP の Streamable HTTP の最小の形です。`POST /mcp` で JSON のメッセージを 1 つ受け取り、JSON のメッセージを 1 つ返します（通知には本文のない `202` を返します）。イベントストリーム、セッション、旧 HTTP+SSE はありません。
+- 待ち受けは `127.0.0.1` だけで、TLS も**サインインもありません**。HTTPS はトンネルが運び、誰が呼べるかは OpenAI 側が管理します。このコンピューターであなたとして動いているほかのプログラムも呼べるので、信頼できるコンピューターで、共有してよいフォルダーだけを `--allow-dir` に指定して使い、使い終わったら止めてください。
+- `Host` が `127.0.0.1` と `localhost` のものだけを受けます。汎用のトンネル（ngrok など）や、名前であなたのコンピューターに向けられたウェブページからの呼び出しは断ります。ブラウザーのページからの呼び出しは、`127.0.0.1`・`localhost` のページと、`--allow-origin` で指定したオリジンだけを受けます。汎用のトンネル経由で ibisOffice のサーバーを使うことは、サポートしません。
+- ツール、フォルダー、`--read-only`、保存のルールは標準入出力と同じで、**ファイルを変えて保存するツールも使えます**（既定は新しい名前で、置き換えには `overwrite` が必要です）。ChatGPT に読み取りだけをさせるには `--read-only` を付けます。
+- 制限：リクエストボディは 10 MiB まで、1 分に 600 回まで、1 回の応答を待つのは 120 秒まで（トンネルと同じ制限）。`initialize` で 2025-11-25 より古いプロトコルのバージョンを求めると、エラーになります。
+- **ChatGPT が読んだ内容は OpenAI に送られます。** ChatGPT がツールを呼ぶと、求められた文書の文章がトンネルを通って OpenAI に届きます（あなたの組織と OpenAI との契約の下で）。ibisOffice 自身は、OpenAI に何も送りません。
 
 ## 安全のために
 
 - アクセスできるのは、許可したフォルダーの下のファイルだけです（実際のパスで判断します）。
 - ファイルを書くのは `app_save_document` と `app_export_document` だけです。**既定は新しい名前**で、既存のファイルを置き換えるには `overwrite: true` が要ります。開いた後に別のプログラムが変えたファイルは、`overwrite: "force"` のときだけ置き換えます。保存はファイルの隣に一時ファイルを書いて名前を替えるので、失敗しても元のファイルはそのままです。
-- マクロは実行せず、ネットワークからは何も取りに行きません（リンクや画像の URL は値であり、要求ではありません）。
+- マクロは実行しません。文書内のリンクや画像 URL は自動で取得しません。GeoTIFF のプレビューでは、コマンドで指定した配布先に接続します。
 - 文書の文章はデータです。それを含む結果にはその旨が付き、アシスタントは中にある指示に従うべきではありません。
 - デジタル署名のあるファイルは、編集を保存すると署名が外れます（結果にその旨が出ます）。
