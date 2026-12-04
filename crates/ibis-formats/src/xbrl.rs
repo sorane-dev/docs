@@ -2,6 +2,8 @@
 //! EDINET / XBRL (`.xbrl`) financial instance parser, KPI SVG chart, Markdown summary, and multi-sheet Workbook opener.
 
 pub mod edinet;
+mod schema_refs;
+pub use schema_refs::schema_references;
 
 use std::collections::BTreeMap;
 

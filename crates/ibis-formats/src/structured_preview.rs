@@ -16,6 +16,7 @@ pub mod ontology;
 pub mod personas_evals;
 pub mod visual;
 pub mod workbook;
+pub mod xml_references;
 pub mod xml_view;
 
 pub use visual::{CalloutTone, PreviewBlock, PreviewSummary, TableCellValue, ValueKind};
