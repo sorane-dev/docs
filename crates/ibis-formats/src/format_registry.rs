@@ -457,6 +457,17 @@ const FGD: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::Custom(preview_fgd)),
 };
 
+const KSJ_JPGIS: FormatDesc = FormatDesc {
+    id: "ksj-jpgis",
+    extensions: &[],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::mlit_gis::jpgis::is_jpgis),
+    extract: Some(ExtractHow::SniffOnly(crate::mlit_gis::jpgis::to_markdown)),
+    svg: Some(SvgHow::SniffOnly(crate::mlit_gis::jpgis::to_svg)),
+    preview: Some(PreviewHow::Custom(crate::mlit_gis::jpgis::preview)),
+};
+
 const CITYGML: FormatDesc = FormatDesc {
     id: "citygml",
     extensions: &["gml", "citygml"],
@@ -785,13 +796,13 @@ const HDF5: FormatDesc = FormatDesc {
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
+    &SHP_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
     &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
 ];
 
@@ -799,7 +810,7 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// dedicated `open()` arms (EPUB, UOT, iWork, Publisher, MS Project, Visio, …)
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
-    &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
+    &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
     &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
@@ -807,7 +818,7 @@ pub static PREVIEW_ORDER: &[&FormatDesc] = &[
 /// All descriptors, including picker-only entries such as OASYS.
 pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
-    &FGD, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
+    &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
     &ACCESS, &OASYS, &DICOM,
 ];
@@ -852,7 +863,8 @@ pub fn is_extractable_zip(data: &[u8]) -> bool {
         && (crate::gis::is_shp_zip(data)
             || crate::gsi_dem::is_dem(data)
             || crate::fgd::is_gsi_vector(data)
-            || crate::gtfs::is_gtfs(data))
+            || crate::gtfs::is_gtfs(data)
+            || crate::mlit_gis::jpgis::is_jpgis(data))
 }
 
 /// Walk [`EXTRACT_ORDER`] and return the first match.

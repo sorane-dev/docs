@@ -231,6 +231,8 @@ ibisOffice --export gis-xlsx --gis-areas N03-20260101_13_GML.zip \
 
 `Summary` には区域キー別の地点数と、`--gis-value` を指定した場合の数値件数・平均を出します。複数の区域キーに該当する地点は各区域に含まれます。該当区域のない地点も属性表に残すには `--gis-keep-unmatched` を追加します。
 
+国土数値情報の JPGIS XML は、行政区域（N03）、地価公示（L01）、土地利用細分メッシュ（L03-b）の Markdown と SVG に対応します。Shapefile が同梱されている ZIP から GML を検査する場合は、対象の XML を指定します。L03-b の SVG は間引いたプレビューで、Markdown のカテゴリ件数は全セルを集計します。
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。
