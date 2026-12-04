@@ -154,7 +154,7 @@ try {
       if (interrupted) {
         // This is the only left-side message. A terminal failure must show a copyable error.
         await page.waitForTimeout(500);
-        await assertBubbleCopies(page, interruptedText, [630, 610, 620, 640, 650, 600, 660, 590, 670, 580, 680, 570, 690, 700, 710], 307);
+        await assertBubbleCopies(page, interruptedText, [630, 610, 620, 640, 650, 600, 660, 590, 670, 580, 680, 570, 690, 700, 710], 378);
         assert.equal(fetches, 0, 'an incomplete tool call must never open a document');
         assert.equal(requests, 1);
       } else {
