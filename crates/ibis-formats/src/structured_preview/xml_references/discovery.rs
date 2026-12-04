@@ -24,7 +24,7 @@ const MAX_DOCUMENTS: usize = 128;
 pub const MAX_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BYTES: usize = 48 * 1024 * 1024;
 const MAX_LINKS: usize = 8_000;
-const MAX_DEFINITIONS: usize = 2_000;
+const MAX_DEFINITIONS: usize = 20_000;
 const MAX_LABEL_BYTES: usize = 512;
 
 #[derive(Debug, Default, Serialize)]
@@ -108,6 +108,7 @@ pub fn discover_with_sources(
     let mut seen = BTreeSet::from([entry]);
     let mut remaining = MAX_BYTES;
     let mut remaining_links = MAX_LINKS;
+    let mut remaining_definitions = MAX_DEFINITIONS;
     while let Some(uri) = pending.pop_front() {
         let limit = remaining.min(MAX_DOCUMENT_BYTES);
         if limit == 0 {
@@ -135,7 +136,12 @@ pub fn discover_with_sources(
         };
         remaining -= data.bytes.len();
         let base = data.effective_base.as_ref().unwrap_or(&uri);
-        match inspect(base, &data.bytes, &mut remaining_links) {
+        match inspect(
+            base,
+            &data.bytes,
+            &mut remaining_links,
+            &mut remaining_definitions,
+        ) {
             Ok(mut document) => {
                 document.effective_base = data.effective_base.map(Into::into);
                 graph.limit_reached |= document.truncated;
@@ -165,6 +171,7 @@ fn inspect(
     uri: &Url,
     data: &[u8],
     remaining_links: &mut usize,
+    remaining_definitions: &mut usize,
 ) -> Result<DefinitionDocument, Error> {
     let text =
         std::str::from_utf8(data).map_err(|_| Error::new("Definition document requires UTF-8"))?;
@@ -254,10 +261,13 @@ fn inspect(
                 dependency,
             );
         }
-        if summary.definitions.len() >= MAX_DEFINITIONS {
-            summary.truncated = true;
-        } else if let Some(definition) = describe(node, root) {
-            summary.definitions.push(definition);
+        if let Some(definition) = describe(node, root) {
+            if *remaining_definitions == 0 {
+                summary.truncated = true;
+            } else {
+                *remaining_definitions -= 1;
+                summary.definitions.push(definition);
+            }
         }
     }
     Ok(summary)
