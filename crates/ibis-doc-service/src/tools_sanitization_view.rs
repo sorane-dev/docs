@@ -28,6 +28,7 @@ const SANDBOX: &str = r#"
 (allow process-exec (literal (param "PROGRAM")))
 (allow file-read-metadata sysctl-read)
 (allow file-read-data (literal (param "INPUT")))
+(allow file-read-data file-write* (subpath (param "FONT_CACHE")))
 (allow file-write-data (literal (param "OUTPUT")) (literal (param "DIAGNOSTIC")) (literal "/dev/null"))
 (allow file-read-data file-write* (subpath (param "FONT_CACHE")))
 (allow file-read-data file-map-executable
@@ -135,12 +136,17 @@ fn run(
     let input_path = input.path().canonicalize().map_err(io_error)?;
     let output_path = output.path().canonicalize().map_err(io_error)?;
     let diagnostic_path = diagnostic.path().canonicalize().map_err(io_error)?;
+    // Fresh runners may have no system font cache. Keep any cache writes in
+    // this invocation's private directory and continue treating stderr as an error.
+    let font_cache = tempfile::tempdir().map_err(io_error)?;
+    let font_cache_path = font_cache.path().canonicalize().map_err(io_error)?;
     let mut command = Command::new("/usr/bin/sandbox-exec");
     for (key, path) in [
         ("PROGRAM", program),
         ("INPUT", &input_path),
         ("OUTPUT", &output_path),
         ("DIAGNOSTIC", &diagnostic_path),
+        ("FONT_CACHE", &font_cache_path),
         ("FONT_CACHE", &font_cache_path),
     ] {
         let mut parameter = std::ffi::OsString::from(format!("{key}="));
@@ -155,6 +161,7 @@ fn run(
         .env_clear()
         .env("LC_ALL", "C")
         .env("HOME", "/nonexistent")
+        .env("XDG_CACHE_HOME", &font_cache_path)
         .env("XDG_CACHE_HOME", &font_cache_path)
         .stdin(Stdio::from(input.reopen().map_err(io_error)?))
         .stdout(Stdio::from(output.reopen().map_err(io_error)?))
