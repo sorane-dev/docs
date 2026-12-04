@@ -249,7 +249,7 @@ macOS：
 {
   "mcpServers": {
     "ibisoffice": {
-      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
@@ -271,7 +271,7 @@ claude mcp add ibisoffice -- "C:\Program Files\ibisOffice\ibisOffice-mcp.exe" --
 macOS：
 
 ```
-claude mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+claude mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
 ```
 
 `--` の後ろが、Claude Code が起動するコマンドです。`claude mcp list` で、接続されているかを確かめられます。
@@ -283,7 +283,7 @@ claude mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOff
 | 環境 | `command` | `args` |
 |---|---|---|
 | Windows | ibisOffice をインストールまたは展開したフォルダーの `ibisOffice-mcp.exe`（`--mcp` は不要） | `["--allow-dir", "C:\\Users\\me\\Documents"]` |
-| macOS | `/Applications/ibisOffice.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
+| macOS | `/Applications/Docs.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
 | Linux | AppImage のパス | `["--mcp", "--allow-dir", "/home/me/Documents"]` |
 
 パスは絶対パスで書き、編集した後は、ツールを再起動します（または MCP の一覧を再読み込みします）。以下の設定は、各ツールの公式ドキュメント（2026-11-29 時点）によるもので、ibisOffice とは**まだ実機で確かめていません**。ツール側の設定が変わっているときは、そのツールのドキュメントに従ってください。例には macOS のパスを使っています。お使いの環境に合わせて、上の表の行に読み替えてください。
@@ -294,14 +294,14 @@ CLI、IDE 拡張、ChatGPT のデスクトップアプリは、`~/.codex/config.
 
 ```toml
 [mcp_servers.ibisoffice]
-command = "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice"
+command = "/Applications/Docs.app/Contents/MacOS/ibisOffice"
 args = ["--mcp", "--allow-dir", "/Users/me/Documents"]
 ```
 
 または、次のコマンドを実行します。
 
 ```
-codex mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+codex mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
 ```
 
 （Windows：`codex mcp add ibisoffice -- C:\path\to\ibisOffice\ibisOffice-mcp.exe --allow-dir C:\Users\me\Documents`）。ChatGPT のデスクトップアプリでは、設定、MCP サーバー、サーバーの追加を開き、STDIO（または Streamable HTTP）を選んで、アプリを再起動する方法もあります。ローカルの MCP サーバーは、アプリのクラウドの「Work」セッションでは使えないことがあります。出典：[learn.chatgpt.com/docs/extend/mcp](https://learn.chatgpt.com/docs/extend/mcp)（英語）。
@@ -314,7 +314,7 @@ codex mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOffi
 {
   "mcpServers": {
     "ibisoffice": {
-      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
@@ -340,7 +340,7 @@ HTTP のときは、`command` と `args` の代わりに `"serverUrl": "http://1
   "servers": {
     "ibisoffice": {
       "type": "stdio",
-      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
