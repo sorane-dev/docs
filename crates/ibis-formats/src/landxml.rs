@@ -18,7 +18,7 @@ const MAX_PREVIEW_FACES: usize = 20_000;
 
 pub fn is_landxml(data: &[u8]) -> bool {
     crate::format_util::matches_xml_root(data, |name, namespace| {
-        name == b"LandXML" && namespace == NS.as_bytes()
+        name == "LandXML" && namespace == NS
     })
 }
 

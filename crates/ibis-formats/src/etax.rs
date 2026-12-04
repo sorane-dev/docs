@@ -57,12 +57,11 @@ fn decode_xml_bytes(data: &[u8]) -> String {
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
 pub fn is_etax(data: &[u8]) -> bool {
     crate::format_util::matches_xml_root(data, |_, namespace| {
-        [b"http://xml.e-tax.nta.go.jp/".as_slice(), b"http://www.eltax.jp/", b"http://eltax.jp/"]
-            .iter().any(|base| {
-                namespace.starts_with(base)
-                    || namespace.strip_prefix(b"https://")
-                        .is_some_and(|rest| rest.starts_with(&base[b"http://".len()..]))
-            })
+        let host_and_path = namespace.strip_prefix("http://").or_else(|| namespace.strip_prefix("https://"));
+        host_and_path.is_some_and(|value| {
+            ["xml.e-tax.nta.go.jp/", "www.eltax.jp/", "eltax.jp/"]
+                .iter().any(|prefix| value.starts_with(prefix))
+        })
     })
 }
 

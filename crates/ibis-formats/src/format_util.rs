@@ -9,7 +9,7 @@ use crate::{Error, Opened};
 /// the rest of a text file (or trying to interpret an unrelated binary file).
 pub(crate) fn matches_xml_root(
     data: &[u8],
-    matches: impl FnOnce(&[u8], &[u8]) -> bool,
+    matches: impl FnOnce(&str, &str) -> bool,
 ) -> bool {
     use quick_xml::{NsReader, events::Event, name::ResolveResult};
 
@@ -21,11 +21,11 @@ pub(crate) fn matches_xml_root(
     loop {
         match reader.read_resolved_event() {
             Ok((ResolveResult::Bound(namespace), Event::Start(root) | Event::Empty(root))) => {
-                return matches(root.local_name().as_ref(), namespace.as_ref());
+                return matches(root.local_name().into_inner(), namespace.into_inner());
             }
             Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_))) => {}
             Ok((_, Event::Text(text)))
-                if text.as_ref().iter().all(u8::is_ascii_whitespace) => {}
+                if text.as_ref().as_bytes().iter().all(u8::is_ascii_whitespace) => {}
             _ => return false,
         }
     }

@@ -35,7 +35,7 @@ pub struct XbrlSummary {
 
 pub fn is_xbrl(data: &[u8]) -> bool {
     crate::format_util::matches_xml_root(data, |name, namespace| {
-        name == b"xbrl" && namespace == b"http://www.xbrl.org/2003/instance"
+        name == "xbrl" && namespace == "http://www.xbrl.org/2003/instance"
     })
 }
 
