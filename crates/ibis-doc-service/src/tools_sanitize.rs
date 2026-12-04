@@ -4,7 +4,7 @@
 //! MCP / doc-service tools for pre-publication risk inspection and sanitization
 //! of OOXML (`.docx`, `.xlsx`, `.pptx`) and PDF files.
 
-use std::fs;
+use std::{fs, io::Write as _, path::Path};
 
 use ibis_formats::embedded_objects;
 use ibis_formats::sanitize::{SanitizeOptions, inspect_ooxml_risks, sanitize_ooxml};
@@ -77,14 +77,35 @@ fn sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let bytes =
         fs::read(&path).map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
     let (out_bytes, res) = sanitize_ooxml(&bytes, opts).map_err(ToolError::invalid)?;
-    fs::write(&out_path, &out_bytes)
-        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_path.display())))?;
+    write_new_copy(&out_path, &out_bytes)?;
 
     Ok(json!({
         "written": out_path.display().to_string(),
         "bytes": out_bytes.len(),
         "result": res,
     }))
+}
+
+fn write_new_copy(output: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    let io_error = |error| ToolError::new("internal", format!("{}: {error}", output.display()));
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let parent = output.parent().ok_or_else(|| ToolError::invalid("Invalid output path"))?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+        staged.write_all(bytes).map_err(io_error)?;
+        staged.persist_noclobber(output)
+            .map_err(|error| ToolError::invalid(format!("{}: {}", output.display(), error.error)))?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let mut file = fs::File::create_new(output).map_err(io_error)?;
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(output);
+            return Err(io_error(error));
+        }
+    }
+    Ok(())
 }
 
 fn read_embedded_source(path: &std::path::Path) -> Result<Vec<u8>, ToolError> {
@@ -108,17 +129,11 @@ fn inspect_embedded_objects(service: &mut Service, args: &Value) -> Result<Value
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn strip_embedded_objects(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
-    use std::io::Write as _;
     let source = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["docx"], true)?;
     let output = paths::resolve(&service.allow_dirs, args.str_arg("output_path")?, &["docx"], false)?;
     let bytes = read_embedded_source(&source)?;
     let (copy, removed) = embedded_objects::strip_word(&bytes).map_err(ToolError::invalid)?;
-    let parent = output.parent().ok_or_else(|| ToolError::invalid("Invalid output path"))?;
-    let mut staged = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| ToolError::new("internal", error.to_string()))?;
-    staged.write_all(&copy).map_err(|error| ToolError::new("internal", error.to_string()))?;
-    staged.persist_noclobber(&output)
-        .map_err(|error| ToolError::invalid(format!("{}: {}", output.display(), error.error)))?;
+    write_new_copy(&output, &copy)?;
     Ok(json!({ "written": output.display().to_string(), "bytes": copy.len(), "removed": removed }))
 }
 
@@ -161,11 +176,11 @@ pub(crate) fn tools() -> Vec<Tool> {
                 object(
                     &[
                         ("path", string("Source .xlsx, .docx, or .pptx file path.")),
-                        ("output_path", string("Destination file path (same extension).")),
+                        ("output_path", string("New destination file path (same extension). The file must not exist.")),
                         ("strip_metadata", boolean("Clear creator, lastModifiedBy, company, manager, and custom props (default true).")),
                         ("remove_comments", boolean("Remove comments and threaded comments (default true).")),
-                        ("remove_hidden_sheets", boolean("Remove hidden and veryHidden worksheets in XLSX (default true).")),
-                        ("remove_hidden_rows_cols", boolean("Remove hidden rows and columns in XLSX (default false).")),
+                        ("remove_hidden_sheets", boolean("Remove hidden and veryHidden worksheets in XLSX (default true). Reject affected sheets that still contain linked parts.")),
+                        ("remove_hidden_rows_cols", boolean("Remove hidden rows and columns in XLSX (default false). Reject affected sheets that still contain linked parts.")),
                         ("accept_tracked_changes", boolean("Accept insertions and remove deletions in DOCX (default true).")),
                         ("remove_speaker_notes", boolean("Remove speaker notes in PPTX (default false).")),
                     ],
@@ -183,29 +198,105 @@ mod tests {
     use crate::Limits;
     use ibis_ooxml::zip::{EntryMeta, Writer};
 
+    fn workbook_with_hidden_data() -> Vec<u8> {
+        let mut w = Writer::new();
+        w.add("[Content_Types].xml", EntryMeta::new(), br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/worksheets/private.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#).unwrap();
+        w.add("docProps/core.xml", EntryMeta::new(), br#"<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Clerk</dc:creator></cp:coreProperties>"#).unwrap();
+        w.add("xl/workbook.xml", EntryMeta::new(), br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:o="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="A" sheetId="1" o:id="rId1"/><sheet name="B" sheetId="2" state="hidden" o:id="rId2"/></sheets></workbook>"#).unwrap();
+        w.add("xl/_rels/workbook.xml.rels", EntryMeta::new(), br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/public.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/private.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="strings.xml"/></Relationships>"#).unwrap();
+        w.add("xl/worksheets/public.xml", EntryMeta::new(), br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cols><col min="2" max="3" hidden="true"/></cols><sheetData><row r="1"><c r="A1" t="s"><v>2</v></c><c r="B1" t="inlineStr"><is><t>private column</t></is></c><c r="C1" t="s"><v>1</v></c><c r="D1"><v>42</v></c></row><row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>private row</t></is></c></row></sheetData></worksheet>"#).unwrap();
+        w.add("xl/worksheets/private.xml", EntryMeta::new(), br#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData></worksheet>"#).unwrap();
+        w.add("xl/strings.xml", EntryMeta::new(), br#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3"><si><t>private sheet</t></si><si><t>private shared cell</t></si><si><r><t>public string</t></r></si></sst>"#).unwrap();
+        w.finish().unwrap()
+    }
+
     #[test]
-    fn tools_sanitize_inspect_and_clean() {
+    fn tools_sanitize_removes_hidden_payloads() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("in.xlsx");
         let dst = dir.path().join("out.xlsx");
-
-        let mut w = Writer::new();
-        w.add("[Content_Types].xml", EntryMeta::new(), br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
-        w.add("docProps/core.xml", EntryMeta::new(), br#"<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Clerk</dc:creator></cp:coreProperties>"#).unwrap();
-        w.add("xl/workbook.xml", EntryMeta::new(), br#"<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets><sheet name="A" sheetId="1"/><sheet name="B" sheetId="2" state="hidden"/></sheets></workbook>"#).unwrap();
-        fs::write(&src, w.finish().unwrap()).unwrap();
+        let original = workbook_with_hidden_data();
+        fs::write(&src, &original).unwrap();
 
         let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
         let r1 = inspect_risks(&mut svc, &json!({"path": src.to_str().unwrap()})).unwrap();
         assert_eq!(r1["hidden_sheets"], json!(["B"]));
         assert_eq!(r1["metadata"]["creator"], "Clerk");
 
-        let s1 = sanitize(&mut svc, &json!({"path": src.to_str().unwrap(), "output_path": dst.to_str().unwrap()})).unwrap();
+        let s1 = svc.call("doc_sanitize", &json!({
+            "path": src, "output_path": dst, "remove_hidden_rows_cols": true
+        })).unwrap();
         assert_eq!(s1["result"]["removed_hidden_sheets"], 1);
+        assert_eq!(s1["result"]["removed_hidden_cols"], 1);
+        assert_eq!(s1["result"]["removed_hidden_rows"], 1);
 
-        let r2 = inspect_risks(&mut svc, &json!({"path": dst.to_str().unwrap()})).unwrap();
+        let copy = fs::read(&dst).unwrap();
+        let package = ibis_ooxml::package::Package::open(copy.as_slice()).unwrap();
+        assert!(!package.contains("xl/worksheets/private.xml"));
+        let content_types = String::from_utf8(package.read("[Content_Types].xml").unwrap()).unwrap();
+        assert!(!content_types.contains("/xl/worksheets/private.xml"));
+        let links = package.relationships("xl/workbook.xml").unwrap();
+        assert!(!links.iter().any(|link| link.id == "rId2"));
+        let sheet = package.xml("xl/worksheets/public.xml").unwrap();
+        let worksheet = sheet.root_element().unwrap();
+        assert!(sheet.child(worksheet, "cols").is_none());
+        let data = sheet.child(worksheet, "sheetData").unwrap();
+        let rows: Vec<_> = sheet.children_named(data, "row").collect();
+        assert_eq!(rows.len(), 1);
+        let cells: Vec<_> = sheet.children_named(rows[0], "c").map(|cell| {
+            (sheet.attr(cell, "r").unwrap(), sheet.text(sheet.child(cell, "v").unwrap()))
+        }).collect();
+        assert_eq!(cells, [("A1", "0".into()), ("D1", "42".into())]);
+
+        let strings = package.xml("xl/strings.xml").unwrap();
+        let table = strings.root_element().unwrap();
+        let entries: Vec<_> = strings.children_named(table, "si").collect();
+        assert_eq!(entries.len(), 1);
+        assert!(strings.child(entries[0], "r").is_some());
+        assert_eq!(strings.text(entries[0]), "public string");
+        for name in package.names() {
+            let part = package.read(name).unwrap();
+            assert!(!String::from_utf8_lossy(&part).contains("private "), "{name}");
+        }
+
+        let r2 = svc.call("doc_inspect_risks", &json!({"path": dst})).unwrap();
         assert_eq!(r2["hidden_sheets"], json!([]));
         assert!(r2["metadata"]["creator"].is_null());
+
+        assert_eq!(fs::read(&src).unwrap(), original);
+    }
+
+    #[test]
+    fn tools_sanitize_preserves_existing_files_and_rejects_linked_hidden_sheets() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.xlsx");
+        let existing = dir.path().join("existing.xlsx");
+        let original = workbook_with_hidden_data();
+        fs::write(&src, &original).unwrap();
+        fs::write(&existing, b"existing content").unwrap();
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        for destination in [&src, &existing] {
+            assert!(service.call("doc_sanitize", &json!({
+                "path": src, "output_path": destination
+            })).is_err());
+        }
+        assert_eq!(fs::read(&src).unwrap(), original);
+        assert_eq!(fs::read(&existing).unwrap(), b"existing content");
+
+        let mut package = ibis_ooxml::package::Package::open(original.as_slice()).unwrap();
+        package.add_relationship(
+            "xl/worksheets/private.xml",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
+            "../drawings/drawing.xml",
+            false,
+        ).unwrap();
+        fs::write(&src, package.save(Default::default()).unwrap()).unwrap();
+        let rejected = dir.path().join("rejected.xlsx");
+        let error = service.call("doc_sanitize", &json!({
+            "path": src, "output_path": rejected
+        })).unwrap_err();
+        assert!(error.message.contains("with linked parts"));
+        assert!(!rejected.exists());
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

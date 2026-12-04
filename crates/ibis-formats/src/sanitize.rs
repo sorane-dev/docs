@@ -9,6 +9,8 @@ use ibis_ooxml::package::{Package, SaveOptions};
 use ibis_ooxml::xml::{Document, NodeId};
 use serde::{Deserialize, Serialize};
 
+mod xlsx;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MetadataRisk {
     pub creator: Option<String>,
@@ -290,75 +292,9 @@ pub fn sanitize_ooxml(bytes: &[u8], opts: SanitizeOptions) -> Result<(Vec<u8>, S
         }
     }
 
-    // 3. Hidden sheets (XLSX)
-    if opts.remove_hidden_sheets && pkg.contains("xl/workbook.xml") {
-        let mut hidden_rids = Vec::new();
-        {
-            let wb = pkg.xml_mut("xl/workbook.xml").map_err(|e| e.to_string())?;
-            let sheets_el = wb
-                .root_element()
-                .and_then(|root| wb.children_named(root, "sheets").next());
-            if let Some(sheets_el) = sheets_el {
-                let hidden_nodes: Vec<NodeId> = wb
-                    .children_named(sheets_el, "sheet")
-                    .filter(|&s| matches!(wb.attr(s, "state"), Some("hidden" | "veryHidden")))
-                    .collect();
-                for s in hidden_nodes {
-                    if let Some(rid) = wb.attr(s, "id") {
-                        hidden_rids.push(rid.to_string());
-                    }
-                    wb.detach(s);
-                    res.removed_hidden_sheets += 1;
-                }
-            }
-        }
-        if !hidden_rids.is_empty() {
-            if let Ok(rels) = pkg.relationships("xl/workbook.xml") {
-                for r in rels {
-                    if hidden_rids.contains(&r.id) {
-                        if let Some(target) = r.target_part("xl/workbook.xml") {
-                            pkg.remove(&target);
-                            let _ = pkg.remove_override(&target);
-                        }
-                        let _ = pkg.remove_relationship("xl/workbook.xml", &r.id);
-                    }
-                }
-            }
-        }
-    }
-
-    // 4. Hidden rows/cols (XLSX)
-    if opts.remove_hidden_rows_cols {
-        for name in &part_names {
-            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") && pkg.contains(name)
-                && let Ok(ws) = pkg.xml_mut(name)
-            {
-                let hidden_rows: Vec<NodeId> = ws
-                    .descendants(Document::ROOT)
-                    .into_iter()
-                    .filter(|&id| {
-                        ws.local_name(id) == "row"
-                            && matches!(ws.attr(id, "hidden"), Some("1" | "true"))
-                    })
-                    .collect();
-                for r in hidden_rows {
-                    ws.detach(r);
-                    res.removed_hidden_rows += 1;
-                }
-                let hidden_cols: Vec<NodeId> = ws
-                    .descendants(Document::ROOT)
-                    .into_iter()
-                    .filter(|&id| {
-                        ws.local_name(id) == "col"
-                            && matches!(ws.attr(id, "hidden"), Some("1" | "true"))
-                    })
-                    .collect();
-                for c in hidden_cols {
-                    ws.detach(c);
-                    res.removed_hidden_cols += 1;
-                }
-            }
-        }
+    // 3–4. Hidden sheets, rows and columns (XLSX)
+    if (opts.remove_hidden_sheets || opts.remove_hidden_rows_cols) && pkg.contains("xl/workbook.xml") {
+        xlsx::remove_hidden_data(&mut pkg, &opts, &mut res)?;
     }
 
     // 5. Accept tracked changes (DOCX): unwrap <w:ins>, delete <w:del>
