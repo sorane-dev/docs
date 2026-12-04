@@ -105,7 +105,7 @@ fn render_preview_with_graph(preview: Preview, graph: Option<&str>) -> Result<Op
             ibis_formats::mermaid::render_mermaid(graph)? else { return None };
         let raw_w = f64::from(width_px.max(1));
         let raw_h = f64::from(height_px.max(1));
-        let scale = (600.0 / raw_w).min(400.0 / raw_h).min(1.0) * 9525.0;
+        let scale = (600.0 / raw_w).min(640.0 / raw_h).min(1.0) * 9525.0;
         let media = opened.presentation.add_media(MediaFormat::Svg, bytes);
         let mut look = PictureLook::default();
         look.alt_text.title = crate::i18n::text("structured-preview.trust-graph").to_string();
