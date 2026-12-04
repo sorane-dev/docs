@@ -48,6 +48,7 @@ pub enum DetectedFormat {
     Csv,
     Tsv,
     PlainText,
+    Pki(crate::pki::Kind),
     UnknownBinary,
 }
 
@@ -91,6 +92,7 @@ impl DetectedFormat {
             Self::Csv => "CSV (.csv)",
             Self::Tsv => "TSV (.tsv)",
             Self::PlainText => "Plain Text / Markdown",
+            Self::Pki(kind) => kind.label(),
             Self::UnknownBinary => "Unknown Binary",
         }
     }
@@ -134,6 +136,7 @@ impl DetectedFormat {
             Self::Csv => &["csv"],
             Self::Tsv => &["tsv"],
             Self::PlainText => &["txt", "md", "markdown", "log", "yaml", "yml", "toml"],
+            Self::Pki(kind) => kind.extensions(),
             Self::UnknownBinary => &[],
         }
     }
@@ -319,6 +322,11 @@ fn classify_text(text: &str) -> DetectedFormat {
 
 /// Sniff the actual file format from raw bytes and compare against an optional filename extension.
 pub fn sniff_format(data: &[u8], filename_hint: Option<&str>) -> SniffResult {
+    let pki = crate::pki::inspect(data, filename_hint, None).ok().flatten();
+    sniff_format_with_pki(data, filename_hint, pki.as_ref())
+}
+
+pub fn sniff_format_with_pki(data: &[u8], filename_hint: Option<&str>, pki: Option<&crate::pki::Inspection>) -> SniffResult {
     let mut notes = Vec::new();
     let mut encoding_guess = None;
 
@@ -350,6 +358,8 @@ pub fn sniff_format(data: &[u8], filename_hint: Option<&str>) -> SniffResult {
         DetectedFormat::Wpd
     } else if data.starts_with(b"{\\rtf") {
         DetectedFormat::Rtf
+    } else if let Some(object) = pki.and_then(|report| report.objects.first()) {
+        DetectedFormat::Pki(object.kind)
     } else if let Some((enc, decoded)) = detect_text_encoding(data) {
         encoding_guess = Some(enc);
         classify_text(&decoded)
@@ -797,6 +807,7 @@ impl DetectedFormat {
             Self::Json | Self::Xml | Self::Html | Self::Csv | Self::Tsv | Self::PlainText => {
                 "Text"
             }
+            Self::Pki(_) => "PKI",
             Self::UnknownBinary => "Binary",
         }
     }

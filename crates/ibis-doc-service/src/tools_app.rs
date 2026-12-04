@@ -35,6 +35,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                 ("length", crate::catalog::integer("Number of bytes to hexdump (default 256, max 1024).")),
                 ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
                 ("extract_strings", boolean("Also extract printable ASCII and UTF-16LE strings (default false).")),
+                ("crl_serial", string("Optional hexadecimal certificate serial number to search in a CRL.")),
                 ("search", string("Optional search query: plain UTF-8/UTF-16LE text or `hex:DE AD BE EF`.")),
                 ("schema", json!({
                     "type": "array",
@@ -593,7 +594,7 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         SchemaFieldSpec, TextEncodingView, builtin_schema_for_format, compute_binary_stats,
         decode_structured_records, evaluate_schema_overlay, extract_container_entry,
         extract_strings, format_hexdump, format_inspect_markdown, inspect_container,
-        inspect_scalars, search_binary, sniff_format, suggest_rescue_actions,
+        inspect_scalars, search_binary, sniff_format_with_pki, suggest_rescue_actions,
     };
 
     let located = paths::locate(
@@ -603,9 +604,12 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         &[],
         true,
     )?;
-    let raw_bytes = std::fs::read(&located.real)
-        .map_err(|e| ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real))))?;
+    use std::io::Read;
     let max_bytes = service.limits.max_file_size;
+    let mut raw_bytes = Vec::new();
+    std::fs::File::open(&located.real)
+        .and_then(|file| file.take(max_bytes.saturating_add(1)).read_to_end(&mut raw_bytes))
+        .map_err(|e| ToolError::new("not_found", format!("{}: {e}", paths::shown(&located.real))))?;
     if (raw_bytes.len() as u64) > max_bytes {
         return Err(ToolError::new(
             "too_large",
@@ -643,7 +647,13 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         .as_deref()
         .and_then(|p| p.rsplit('/').next())
         .or_else(|| located.real.file_name().and_then(|n| n.to_str()));
-    let sniff = sniff_format(&target_bytes, filename);
+    let crl_serial = args.opt_str("crl_serial")?;
+    let (pki, pki_error) = match ibis_formats::pki::inspect(&target_bytes, filename, crl_serial) {
+        Ok(pki) => (pki, None),
+        Err(error) if crl_serial.is_some() => return Err(ToolError::invalid(error)),
+        Err(error) => (None, Some(error)),
+    };
+    let sniff = sniff_format_with_pki(&target_bytes, filename, pki.as_ref());
     let container = inspect_container(&target_bytes);
     let stats = compute_binary_stats(&target_bytes, &sniff, container.as_ref());
     let records = decode_structured_records(&target_bytes, sniff.format);
@@ -682,6 +692,8 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         "stats": stats,
         "container": container,
         "records": records,
+        "pki": pki,
+        "pki_error": pki_error,
         "rescue_actions": rescue_actions,
         "overlay": overlay,
         "search_hits": search_hits,

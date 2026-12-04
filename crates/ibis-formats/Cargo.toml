@@ -10,6 +10,8 @@ publish.workspace = true
 glam = "0.30"
 base64 = "0.22"
 chrono = "0.4"
+cms = { version = "0.2.3", features = ["std"] }
+der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
 ibis-doc-model.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
@@ -30,6 +32,8 @@ sha2 = "0.10"
 lewton = "0.10"
 serde-saphyr = { version = "1.3", default-features = false, features = ["deserialize"] }
 unicode-segmentation = "1.13.3"
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+x509-ocsp = { version = "0.2.1", default-features = false }
 pulldown-cmark = { version = "0.13", default-features = false }
 ovba = "0.7"
 ibis-pdf.workspace = true

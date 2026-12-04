@@ -5137,6 +5137,30 @@ impl SoraneWorkspace {
                                     ),
                             );
 
+                            if let Some(report) = &view.pki {
+                                for object in &report.objects {
+                                    if object.kind != ibis_formats::pki::Kind::Crl {
+                                        continue;
+                                    }
+                                    content = content.child(div().text_size(px(10.)).child(
+                                        ibis_office_shell::i18n::text("structured-preview.pki-serial"),
+                                    ));
+                                    content = content.child(div().text_size(px(10.)).child("serial:01AB"));
+                                    if let Some(error) = &view.pki_search_error {
+                                        content = content.child(div().text_size(px(10.)).child(error.clone()));
+                                    } else if raw_search.starts_with("serial:")
+                                        && let Some(table) = object.tables.iter().find(|table| table.title == "Revocation entries")
+                                    {
+                                        content = content.child(div().text_size(px(10.)).child(
+                                            format!("{} / {}", table.rows.len(), table.total),
+                                        ));
+                                        for row in &table.rows {
+                                            content = content.child(div().text_size(px(10.)).child(row.join(" · ")));
+                                        }
+                                    }
+                                }
+                            }
+
                             if !view.records.is_empty() {
                                 let mut recbox = v_flex()
                                     .gap(px(2.))
@@ -5152,7 +5176,7 @@ impl SoraneWorkspace {
                                                 view.records.len()
                                             )),
                                     );
-                                for (idx, rec) in view.records.iter().take(24).enumerate() {
+                                for (idx, rec) in view.records.iter().take(if view.pki.is_some() { 256 } else { 24 }).enumerate() {
                                     let rec_off = rec.offset;
                                     recbox = recbox.child(
                                         h_flex()
