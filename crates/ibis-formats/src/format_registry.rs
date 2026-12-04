@@ -813,7 +813,7 @@ pub static EXTRACT_ORDER: &[&FormatDesc] = &[
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
-    &SHP_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
+    &SHP_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
     &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
 ];
 
@@ -905,7 +905,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }

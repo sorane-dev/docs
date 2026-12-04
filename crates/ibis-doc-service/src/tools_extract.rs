@@ -97,7 +97,7 @@ fn validate_extractable_zip(extension: Option<&str>, data: &[u8]) -> Result<(), 
     {
         return Err(ToolError::new(
             "unsupported_format",
-            "ZIP extraction supports Shapefile, GSI vector and elevation data, and GTFS",
+            "ZIP extraction supports Shapefile, JPGIS, GSI vector and elevation data, GTFS and PLATEAU CityGML",
         ));
     }
     Ok(())

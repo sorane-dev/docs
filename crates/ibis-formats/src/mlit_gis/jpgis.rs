@@ -591,6 +591,8 @@ mod tests {
         let (md, svg) = read(xml, true).unwrap();
         assert!(md.contains("01301") && md.contains("resolved 1"));
         assert!(svg.unwrap().contains("139.000000 -35.000000"));
+        let (opened, _) = crate::format_registry::preview_xml(xml).unwrap().unwrap();
+        assert!(opened.contains("01301"));
     }
 
     #[test]
