@@ -2,6 +2,8 @@
 //! Import the normalized PublicDoc instances named by an EDINET disclosure manifest.
 
 mod inline;
+mod statement;
+pub use statement::open_statement_workbook;
 mod taxonomy;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -548,7 +550,7 @@ mod tests {
       <filing:Note contextRef="period">=SUM(A1)</filing:Note>
     </xbrli:xbrl>"#;
 
-    fn package(members: &[(&str, &str)]) -> Vec<u8> {
+    pub(super) fn package(members: &[(&str, &str)]) -> Vec<u8> {
         let mut zip = Writer::new();
         for (name, contents) in members {
             zip.add(name, EntryMeta::new(), contents.as_bytes())
