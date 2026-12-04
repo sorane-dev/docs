@@ -340,6 +340,7 @@ pub(super) const DOC: &[MenuSpec] = &[
         LayoutItem::CmdAs { id: "docx.inspect-document", label_key: "menu.as.doc.docx.inspect-document" },
         LayoutItem::Cmd("docx.student-record.review"),
         LayoutItem::Cmd("review.pii-check"),
+        LayoutItem::Cmd("submission-copy.title"),
         LayoutItem::Sep,
         LayoutItem::Sub { id: Some("file.language"), label_key: "file.language", items: &[
             LayoutItem::CmdOrPlanned { id: "docx.language.set-default", key: "menu.planned.doc.review.3" },
@@ -985,6 +986,7 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Cmd("xlsx.machine-readability-check"),
         LayoutItem::Cmd("xlsx.data-cleanse.title"),
         LayoutItem::Cmd("review.pii-check"),
+        LayoutItem::Cmd("submission-copy.title"),
         LayoutItem::Cmd("review.compatibility-check"),
         LayoutItem::Sep,
         LayoutItem::CmdOrPlanned { id: "xlsx.new-note", key: "menu.planned.sheet.review.3" },

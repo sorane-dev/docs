@@ -29,14 +29,24 @@ fn has_item(entries: &[MenuEntry], id: &str) -> bool {
 
 /// Every screen's menus have the line (it is placed by the menu table), and choosing it opens the message box.
 fn is_in_every_review_menu() {
-    for file in ["test/editing/docx-report.docx", "test/editing/xlsx-compatibility-v1.xlsx", "test/benchmark/earnings-presentation.pptx"] {
-        let mut s = Scenario::open(file);
+    use ibis_formats::Kind;
+    let directory = tempfile::tempdir().unwrap();
+    for (file, kind) in [
+        ("document.docx", Kind::Document),
+        ("workbook.xlsx", Kind::Workbook),
+        ("presentation.pptx", Kind::Presentation),
+    ] {
+        let path = directory.path().join(file);
+        std::fs::write(&path, ibis_formats::blank_file(kind).unwrap()).unwrap();
+        let mut s = Scenario::open(path.to_str().unwrap());
         let found = s.with(|e, _| e.menu_bar_menus().menus.iter().any(|(_, entries)| has_item(entries, "review.pii-check")));
         assert!(found, "{file}: 校閲 has the PII check");
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {
             let submission_copy = s.with(|e, _| {
-                e.menu_bar_menus().menus.iter().any(|(_, entries)| has_item(entries, "submission-copy.title"))
+                e.menu_bar_menus().menus.iter().any(|(menu, entries)| {
+                    *menu == crate::shell::chrome::MenuId::Review && has_item(entries, "submission-copy.title")
+                })
             });
             assert_eq!(submission_copy, !file.ends_with(".pptx"), "{file}: submission copy menu");
         }
