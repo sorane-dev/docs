@@ -19,6 +19,20 @@
       badge: 'CSV',
     },
     {
+      title: '財務データを読む（XBRL）',
+      subtitle: '公開用の合成データで、財務の概要・XML原文・集計用の表を切り替える',
+      name: 'financial-report-sample.xbrl',
+      url: '/samples/financial-report-sample.xbrl',
+      badge: 'XBRL',
+    },
+    {
+      title: '工程表を確認する（Project XML）',
+      subtitle: '拡張子が .xml の工程表を開き、日程と進捗をガント図で確認する',
+      name: 'project-plan-sample.xml',
+      url: '/samples/project-plan-sample.xml',
+      badge: '工程表',
+    },
+    {
       title: 'まちなかの居心地の良さを測る分析ツール',
       subtitle: '複数シートの数式とグラフを含む Excel ブックをブラウザ上でそのまま表示・再計算',
       name: 'urban-comfort-analysis.xlsx',
@@ -97,8 +111,8 @@
       ],
       features: [
         {
-          title: '文字化け・桁落ちしない CSV・JSON・XML の編集',
-          description: 'Shift-JIS / UTF-8 の文字コード判別や先頭ゼロの保持に対応。開くのが難しい JSON や XML も、そのまま見慣れた「表」として編集し、Excel・CSV・JSON・XML で書き出せます。',
+          title: 'CSV・JSON・XMLを用途に合わせて表示',
+          description: 'CSVの文字コードを判別し、先頭ゼロを保持します。XMLは内容に応じて財務の概要や工程表などを開き、表にできるデータはExcelで保存できます。',
         },
         {
           title: '公開・集計用の自動整形と公開前チェック',

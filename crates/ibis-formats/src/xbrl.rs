@@ -34,11 +34,9 @@ pub struct XbrlSummary {
 }
 
 pub fn is_xbrl(data: &[u8]) -> bool {
-    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.contains("<xbrl")
-        || head.contains("<xbrli:xbrl")
-        || head.contains("http://www.xbrl.org/2003/instance")
-        || head.contains("disclosure.edinet-fsa.go.jp")
+    crate::format_util::matches_xml_root(data, |name, namespace| {
+        name == b"xbrl" && namespace == b"http://www.xbrl.org/2003/instance"
+    })
 }
 
 fn edinet_ja_label(local: &str) -> (&'static str, &'static str) {
@@ -138,7 +136,8 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
             if (local == "CompanyName" || local == "FilerNameInJapaneseDEI") && entity_name.is_empty() {
                 entity_name = raw_val.to_string();
             }
-            let numeric = raw_val.replace(',', "").parse::<f64>().ok();
+            let numeric = raw_val.replace(',', "").parse::<f64>().ok()
+                .filter(|value| value.is_finite());
             let unit_ref = node.attribute("unitRef").unwrap_or("").to_string();
             facts.push(XbrlFact {
                 concept: local.to_string(),
@@ -169,15 +168,21 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
 
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let s = inspect_xbrl(data)?;
-    let mut kpis: Vec<(&XbrlFact, f64)> = s
-        .facts
-        .iter()
-        .filter_map(|f| f.numeric.filter(|v| v.is_finite() && *v != 0.0).map(|v| (f, v)))
-        .take(10)
-        .collect();
-    if kpis.is_empty() {
-        return Ok(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string());
+    // A financial chart has one period/entity context and one unit. The
+    // workbook still retains the facts from all contexts for review.
+    let mut groups: BTreeMap<(&str, &str), Vec<(&XbrlFact, f64)>> = BTreeMap::new();
+    for fact in &s.facts {
+        if fact.category != "DEI" && !fact.unit_ref.is_empty()
+            && let Some(value) = fact.numeric.filter(|value| *value != 0.0)
+        {
+            groups.entry((&fact.context_ref, &fact.unit_ref)).or_default().push((fact, value));
+        }
     }
+    let Some(((context, unit), mut kpis)) = groups.into_iter().max_by_key(|(_, facts)| facts.len()) else {
+        return Ok(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string());
+    };
+    let period = s.contexts.iter().find(|item| item.id == context)
+        .filter(|item| !item.period.is_empty()).map_or(context, |item| &item.period);
     kpis.truncate(10);
     let max_abs = kpis.iter().map(|(_, v)| v.abs()).fold(1.0f64, f64::max);
 
@@ -191,9 +196,10 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
          <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
          <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"38\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[EDINET XBRL] {} ({} ファクト)</text>\n",
+         <text x=\"14\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[XBRL] {} / {} / {}</text>\n",
         escape_xml(&s.entity_name),
-        s.facts.len()
+        escape_xml(period),
+        escape_xml(unit)
     );
 
     for (i, (f, val)) in kpis.iter().enumerate() {
@@ -264,9 +270,6 @@ pub fn to_workbook_markdown(data: &[u8]) -> Result<String, Error> {
     }
     if num_rows == 0 {
         wb.push_str("| DEI | (数値ファクトなし) | | 0 | |\n");
-    } else {
-        let last = num_rows + 1;
-        wb.push_str(&format!("| 集計 | ファクト件数 / 合計 | | =SUM(D2:D{last}) | =COUNTA(B2:B{last}) |\n"));
     }
     wb.push('\n');
 
@@ -291,6 +294,26 @@ pub fn open_workbook(data: &[u8]) -> Result<Opened, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_an_instance_root_under_any_prefix() {
+        assert!(is_xbrl(br#"<instance:xbrl xmlns:instance="http://www.xbrl.org/2003/instance"/>"#));
+        assert!(!is_xbrl(br#"<html xmlns:xbrli="http://www.xbrl.org/2003/instance"/>"#));
+        assert!(!is_xbrl(br#"<xbrl xmlns="urn:other"/>"#));
+        assert!(!is_xbrl(b"<document>https://disclosure.edinet-fsa.go.jp/</document>"));
+    }
+
+    #[test]
+    fn financial_chart_keeps_periods_and_units_separate() {
+        let data = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
+        let svg = to_svg(data).unwrap();
+        assert!(svg.contains("2025-04-01 .. 2026-03-31") && svg.contains("JPY"));
+        assert!(svg.contains("売上高") && svg.contains("営業利益"));
+        assert!(!svg.contains("総資産"));
+        let workbook = to_workbook_markdown(data).unwrap();
+        assert!(workbook.contains("総資産") && workbook.contains("売上高"));
+        assert!(!workbook.contains("SUM("));
+    }
 
     #[test]
     fn parses_edinet_xbrl_to_svg_markdown_and_xlsx() {

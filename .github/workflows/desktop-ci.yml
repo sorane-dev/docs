@@ -164,7 +164,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for suite in structured_view::csv::tests structured_view::hed::tests read_file::stack_tests::linkage_csv; do
+          for suite in structured_view::csv::tests structured_view::hed::tests read_file::stack_tests::linkage_csv read_file::stack_tests::xml_open; do
             cargo test --locked -p ibis-office-shell --lib --no-default-features "$suite" -- --list | grep ': test$' >/dev/null
             cargo test --locked -p ibis-office-shell --lib --no-default-features "$suite"
           done

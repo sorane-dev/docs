@@ -1674,6 +1674,7 @@ structured-preview.xml-definition-conflict	共有XML表示定義が競合して�
 structured-preview.title	構造化データのプレビュー
 oasys.text-preview	OASYS 本文プレビュー。元の書式や図は省略し、未対応の文字は「�」で表示しています。
 structured-preview.read-only	読み取り専用のプレビューです
+structured-preview.save-before-switch	ビューを切り替える前に、編集した表を保存してください。
 structured-preview.credential-type	資格情報の種類
 structured-preview.issuer	ファイルに記載された発行元
 structured-preview.received-only	このファイルに含まれる項目を表示しています。元の資格情報には別の項目がある場合があります。
