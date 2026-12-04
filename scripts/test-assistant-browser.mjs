@@ -18,6 +18,17 @@ const interruptedText = '応答が途中で終了しました。もう一度お�
 const sse = (delta, finishReason, done = true) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\n${done ? 'data: [DONE]\n\n' : ''}`;
 
+async function assertBubbleCopies(page, text, xPositions, y) {
+  await page.evaluate(() => navigator.clipboard.writeText('clipboard before clicking copy'));
+  // Canvas controls have no DOM locator. Button width and x-position depend
+  // on the font that rendered the bubble.
+  for (const x of xPositions) {
+    await page.mouse.click(x, y);
+    if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text)) return;
+  }
+  assert.fail(`Copy button did not yield: ${text}`);
+}
+
 const browser = await chromium.launch({
   ...(process.env.IBIS_CHROME_PATH ? { executablePath: process.env.IBIS_CHROME_PATH } : { channel: 'chrome' }),
   args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
@@ -143,13 +154,7 @@ try {
       if (interrupted) {
         // This is the only left-side message. A terminal failure must show a copyable error.
         await page.waitForTimeout(500);
-        // Canvas chat messages do not expose DOM buttons. The right-aligned copy
-        // control can move a few pixels across font implementations.
-        for (let x = 570; x <= 710; x += 10) {
-          await page.mouse.click(x, 307);
-          if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, interruptedText)) break;
-        }
-        await page.waitForFunction(async expected => await navigator.clipboard.readText() === expected, interruptedText, { timeout: 5_000 });
+        await assertBubbleCopies(page, interruptedText, [630, 610, 620, 640, 650, 600, 660, 590, 670, 580, 680, 570, 690, 700, 710], 307);
         assert.equal(fetches, 0, 'an incomplete tool call must never open a document');
         assert.equal(requests, 1);
       } else {
@@ -166,6 +171,13 @@ try {
         }
         assert.equal(fetches, 1);
         assert.equal(requests, 2);
+        if (scenario === 'success') {
+          // Return to the launcher's chat tab after the JTD opens in its own tab.
+          await page.mouse.click(155, 16);
+          await page.waitForTimeout(700);
+          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', [495, 485, 505, 475, 515, 465, 525, 455, 535], 483);
+        }
+
       }
       assert.deepEqual(failures, []);
       console.log(`Assistant browser: ${scenario} passed`);
