@@ -115,15 +115,20 @@ pub(crate) fn open_document_bytes_with_password(
     }
     let virtual_path = std::path::Path::new(name);
     let extension = virtual_path.extension().and_then(|ext| ext.to_str());
-    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        && let Some(opened) = ibis_formats::xbrl::edinet::open_workbook(data).map_err(|e| e.to_string())?
-    {
-        return Ok(Some(CommonOpen::Standard {
-            opened,
-            editable_import: Some(EditableImport::EdinetReport),
-            bom_format: None,
-            is_law: false,
-        }));
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("zip")) {
+        let preview = ibis_formats::xbrl::edinet::open_inline_document(data);
+        if let Ok(Some(opened)) = preview {
+            return Ok(Some(CommonOpen::XmlDocumentPreview(opened)));
+        }
+        if let Some(opened) = ibis_formats::xbrl::edinet::open_workbook(data).map_err(|e| e.to_string())? {
+            return Ok(Some(CommonOpen::Standard {
+                opened,
+                editable_import: Some(EditableImport::EdinetReport),
+                bom_format: None,
+                is_law: false,
+            }));
+        }
+        preview.map_err(|e| e.to_string())?;
     }
     if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("oas") || ext.eq_ignore_ascii_case("oa2"))
         || (extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))

@@ -35,30 +35,12 @@ pub fn open_workbook_with_taxonomy(
     data: &[u8],
     taxonomy: Option<&[u8]>,
 ) -> Result<Option<Opened>, Error> {
-    if !data.starts_with(b"PK\x03\x04") {
-        return Ok(None);
-    }
-    let Ok(archive) = Archive::new(Arc::from(data)) else {
+    let Some(archive) = open_archive(data) else {
         return Ok(None);
     };
-    let mut members = BTreeMap::new();
-    let mut duplicates = BTreeSet::new();
-    for entry in archive
-        .entries()
-        .iter()
-        .filter(|entry| entry.name.starts_with("XBRL/PublicDoc/"))
-    {
-        if members.insert(entry.name.as_str(), entry).is_some() {
-            duplicates.insert(entry.name.as_str());
-        }
-    }
-    let Some(manifest) = members.get(MANIFEST) else {
+    let Some((members, manifest_bytes)) = public_members(&archive)? else {
         return Ok(None);
     };
-    if !duplicates.is_empty() {
-        return Err(Error::new("Duplicate EDINET PublicDoc ZIP member"));
-    }
-    let manifest_bytes = read_entry(&archive, manifest, 1024 * 1024)?;
     let manifest = parse(&manifest_bytes)?;
     let root = manifest.root_element();
     if !root.has_tag_name((MANIFEST_NS, "manifest")) {
@@ -71,13 +53,7 @@ pub fn open_workbook_with_taxonomy(
     let mut facts = Vec::new();
     let mut contexts = Vec::new();
     let mut units = Vec::new();
-    for listed in root
-        .children()
-        .filter(|node| node.has_tag_name((MANIFEST_NS, "list")))
-        .flat_map(|list| list.children())
-        .filter(|node| node.has_tag_name((MANIFEST_NS, "instance")))
-        .filter(|node| node.attribute("type") == Some("PublicDoc"))
-    {
+    for listed in public_instances(root) {
         let filename = attr(listed, "preferredFilename");
         if filename.len() <= 5
             || !filename.ends_with(".xbrl")
@@ -207,6 +183,153 @@ pub fn open_workbook_with_taxonomy(
         ],
     })
     .map_err(Error::new)
+}
+
+fn open_archive(data: &[u8]) -> Option<Archive> {
+    data.starts_with(b"PK\x03\x04")
+        .then(|| Archive::new(Arc::from(data)).ok())
+        .flatten()
+}
+
+type Members<'a> = BTreeMap<&'a str, &'a Entry>;
+
+fn public_members(archive: &Archive) -> Result<Option<(Members<'_>, Vec<u8>)>, Error> {
+    let mut members = BTreeMap::new();
+    let mut duplicate = false;
+    for entry in archive
+        .entries()
+        .iter()
+        .filter(|entry| entry.name.starts_with("XBRL/PublicDoc/"))
+    {
+        duplicate |= members.insert(entry.name.as_str(), entry).is_some();
+    }
+    let Some(manifest) = members.get(MANIFEST) else {
+        return Ok(None);
+    };
+    if duplicate {
+        return Err(Error::new("Duplicate EDINET PublicDoc ZIP member"));
+    }
+    let bytes = read_entry(archive, manifest, 1024 * 1024)?;
+    Ok(Some((members, bytes)))
+}
+
+fn public_instances<'a, 'b>(root: Node<'a, 'b>) -> impl Iterator<Item = Node<'a, 'b>> {
+    root.children()
+        .filter(|node| node.has_tag_name((MANIFEST_NS, "list")))
+        .flat_map(|list| list.children())
+        .filter(|node| node.has_tag_name((MANIFEST_NS, "instance")))
+        .filter(|node| node.attribute("type") == Some("PublicDoc"))
+}
+
+/// Read the visible report in manifest order. Use the HTML importer's native
+/// text and tables without running or loading anything from the original pages.
+pub fn open_inline_document(data: &[u8]) -> Result<Option<Opened>, Error> {
+    let Some(archive) = open_archive(data) else {
+        return Ok(None);
+    };
+    let Some((members, manifest_bytes)) = public_members(&archive)? else {
+        return Ok(None);
+    };
+    let manifest = parse(&manifest_bytes)?;
+    let root = manifest.root_element();
+    if !root.has_tag_name((MANIFEST_NS, "manifest")) {
+        return Err(Error::new("Invalid EDINET PublicDoc manifest namespace"));
+    }
+    let mut html = String::from("<html><head><title>EDINET</title></head><body>");
+    let mut total = 0;
+    for listed in public_instances(root) {
+        for (_, bytes) in inline::read_pages(&archive, &members, listed, &mut total)? {
+            let page = parse(&bytes)?;
+            let root = page.root_element();
+            let body = root
+                .children()
+                .find(|node| node.has_tag_name(("http://www.w3.org/1999/xhtml", "body")))
+                .ok_or_else(|| Error::new("EDINET Inline XBRL page has no XHTML body"))?;
+            write_visible_html(body, &mut html, 0)?;
+        }
+    }
+    if total == 0 {
+        return Ok(None);
+    }
+    html.push_str("</body></html>");
+    crate::docx_convert::import_html(html.as_bytes()).map(Some)
+}
+
+fn write_visible_html(node: Node<'_, '_>, html: &mut String, depth: usize) -> Result<(), Error> {
+    if depth > 96 || html.len() > MAX_INSTANCE_BYTES {
+        return Err(Error::new(
+            "EDINET document preview exceeds its rendering limit",
+        ));
+    }
+    if node.is_text() {
+        html.push_str(&crate::format_util::escape_xml(
+            node.text().unwrap_or_default(),
+        ));
+        return Ok(());
+    }
+    if !node.is_element() {
+        return Ok(());
+    }
+    let name = node.tag_name().name();
+    if matches!(
+        name,
+        "script" | "style" | "iframe" | "object" | "header" | "hidden"
+    ) || node.attribute("hidden").is_some()
+        || node.attribute("style").is_some_and(|style| {
+            style
+                .split(';')
+                .filter_map(|entry| entry.split_once(':'))
+                .any(|(property, value)| {
+                    property.trim().eq_ignore_ascii_case("display")
+                        && value
+                            .trim()
+                            .trim_end_matches("!important")
+                            .trim()
+                            .eq_ignore_ascii_case("none")
+                })
+        })
+    {
+        return Ok(());
+    }
+    let supported = node.tag_name().namespace() == Some("http://www.w3.org/1999/xhtml")
+        && matches!(
+            name,
+            "h1" | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "p"
+                | "br"
+                | "div"
+                | "table"
+                | "tr"
+                | "th"
+                | "td"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "u"
+                | "s"
+                | "ul"
+                | "ol"
+                | "li"
+        );
+    if supported {
+        html.push('<');
+        html.push_str(name);
+        html.push('>');
+    }
+    for child in node.children() {
+        write_visible_html(child, html, depth + 1)?;
+    }
+    if supported && name != "br" {
+        html.push_str("</");
+        html.push_str(name);
+        html.push('>');
+    }
+    Ok(())
 }
 
 fn budget(total: &mut usize, size: usize) -> Result<(), Error> {
@@ -462,6 +585,39 @@ mod tests {
         let facts =
             ibis_doc_model::sheet_calc::sheet_of_slide(&result.presentation.slides[1]).unwrap();
         assert!(!facts.cells.iter().any(|cell| cell.text == "資産合計"));
+    }
+
+    #[test]
+    fn shows_visible_inline_chapters_in_manifest_order() {
+        let manifest = LIST.replace(
+            "preferredFilename=\"filing.xbrl\"/>",
+            "preferredFilename=\"filing.xbrl\"><ixbrl>b.htm</ixbrl><ixbrl>a.htm</ixbrl></instance>",
+        );
+        let first = r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL">
+             <body><div style="display:none"><ix:header><p>Hidden header</p></ix:header></div>
+             <script>Invisible script</script><h1>First chapter</h1><table><tr><td>100</td></tr></table></body>
+          </html>"#;
+        let second = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Second chapter</h1></body></html>"#;
+        let bytes = package(&[
+            (MANIFEST, &manifest),
+            ("XBRL/PublicDoc/a.htm", second),
+            ("XBRL/PublicDoc/b.htm", first),
+        ]);
+        let doc = open_inline_document(&bytes).unwrap().unwrap();
+        let bytes = doc
+            .source
+            .save(&doc.presentation, Default::default())
+            .unwrap();
+        let zip = Archive::new(bytes.into()).unwrap();
+        let part = zip
+            .entries()
+            .iter()
+            .find(|entry| entry.name == "word/document.xml")
+            .unwrap();
+        let xml = String::from_utf8(zip.read(part).unwrap()).unwrap();
+        assert!(xml.find("First chapter").unwrap() < xml.find("Second chapter").unwrap());
+        assert!(xml.contains("<w:tbl>"));
+        assert!(!xml.contains("Hidden header") && !xml.contains("Invisible script"));
     }
 
     #[test]

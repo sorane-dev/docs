@@ -33,30 +33,7 @@ pub(super) fn read(
     total: &mut usize,
     mut taxonomy: Option<&mut taxonomy::Labels>,
 ) -> Result<InlineRows, Error> {
-    let mut names = BTreeSet::new();
-    let mut pages = Vec::new();
-    for node in listed
-        .children()
-        .filter(|node| node.has_tag_name((MANIFEST_NS, "ixbrl")))
-    {
-        let name = node.text().unwrap_or_default().trim();
-        if !name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-            || !(name.ends_with(".htm") || name.ends_with(".html") || name.ends_with(".xhtml"))
-            || !names.insert(name)
-        {
-            return Err(Error::new(
-                "Invalid or duplicate EDINET Inline XBRL filename",
-            ));
-        }
-        let path = format!("XBRL/PublicDoc/{name}");
-        let entry = members
-            .get(path.as_str())
-            .ok_or_else(|| Error::new(format!("Missing EDINET Inline XBRL member: {name}")))?;
-        budget(total, entry.size)?;
-        pages.push((name, read_entry(archive, entry, MAX_INSTANCE_BYTES)?));
-    }
+    let pages = read_pages(archive, members, listed, total)?;
     if pages.is_empty() {
         return Err(Error::new(format!(
             "EDINET normalized instance is missing: {instance}"
@@ -151,6 +128,39 @@ pub(super) fn read(
     }
     result.schema_refs = schema_refs.into_iter().collect::<Vec<_>>().join("\n");
     Ok(result)
+}
+
+pub(super) fn read_pages<'a>(
+    archive: &Archive,
+    members: &BTreeMap<&str, &Entry>,
+    listed: Node<'a, '_>,
+    total: &mut usize,
+) -> Result<Vec<(&'a str, Vec<u8>)>, Error> {
+    let mut names = BTreeSet::new();
+    let mut pages = Vec::new();
+    for node in listed
+        .children()
+        .filter(|node| node.has_tag_name((MANIFEST_NS, "ixbrl")))
+    {
+        let name = node.text().unwrap_or_default().trim();
+        if !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+            || !(name.ends_with(".htm") || name.ends_with(".html") || name.ends_with(".xhtml"))
+            || !names.insert(name)
+        {
+            return Err(Error::new(
+                "Invalid or duplicate EDINET Inline XBRL filename",
+            ));
+        }
+        let path = format!("XBRL/PublicDoc/{name}");
+        let entry = members
+            .get(path.as_str())
+            .ok_or_else(|| Error::new(format!("Missing EDINET Inline XBRL member: {name}")))?;
+        budget(total, entry.size)?;
+        pages.push((name, read_entry(archive, entry, MAX_INSTANCE_BYTES)?));
+    }
+    Ok(pages)
 }
 
 fn is_ix(node: Node<'_, '_>, name: &str) -> bool {
