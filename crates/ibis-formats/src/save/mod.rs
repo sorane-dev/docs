@@ -266,12 +266,8 @@ pub fn open_progressive_with_options(
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
-    if let Some((mut markdown, svg)) = crate::ms_project::preview(&data)? {
-        if let Some(svg) = svg.filter(|svg| svg.contains("<rect") || svg.contains("<polygon")) {
-            let b64 = crate::markdown::encode_base64(svg.as_bytes());
-            markdown = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{markdown}");
-        }
-        let opened = crate::markdown::open_markdown(markdown.into_bytes())?;
+    if let Some((markdown, svg)) = crate::ms_project::preview(&data)? {
+        let opened = open_format_preview(markdown, svg)?;
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }

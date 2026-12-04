@@ -812,6 +812,13 @@ mod tests {
         let (preview_markdown, preview_svg) = preview(&mpp).unwrap().unwrap();
         assert_eq!(preview_markdown, markdown);
         assert!(preview_svg.is_none());
+        let opened = crate::save::open(mpp.clone()).unwrap();
+        let opened_markdown =
+            crate::markdown::export_document_markdown_with_metafile_previews(&opened.presentation)
+                .unwrap();
+        assert!(opened_markdown.contains("抽出した文字列の候補"));
+        assert!(opened_markdown.contains("基本設計"));
+        assert!(!opened_markdown.contains("ベクタープレビュー"));
         assert!(to_svg(&mpp).is_err());
         assert!(to_xlsx_bytes(&mpp).is_err());
         assert!(open_workbook(&mpp).is_err());
