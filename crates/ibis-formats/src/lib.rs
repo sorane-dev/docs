@@ -187,6 +187,7 @@ pub mod iwork;
 pub mod model3d;
 pub mod pim;
 pub mod diagram;
+pub mod jp_pint;
 pub mod xbrl;
 pub mod techdoc;
 mod format_util;

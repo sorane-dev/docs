@@ -1309,6 +1309,45 @@ impl SlideEditor {
         }
     }
 
+    fn export_jp_pint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_cell_edit(cx);
+        let xml = match ibis_formats::jp_pint::invoice_from_workbook(self.presentation()) {
+            Ok(xml) => xml,
+            Err(error) => {
+                self.status = Some(crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &error)]).into());
+                cx.notify();
+                return;
+            }
+        };
+        let stem = self.name_parts().0;
+        let name = if stem.is_empty() { "invoice-jp-pint.xml".into() } else { format!("{stem}-jp-pint.xml") };
+        #[cfg(target_family = "wasm")]
+        {
+            self.browser_export(name, "application/xml;charset=utf-8", xml.into_bytes(), window, cx);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::io::Write;
+            let directory = self.path.as_deref().and_then(std::path::Path::parent)
+                .unwrap_or_else(|| std::path::Path::new("."));
+            let picked = cx.prompt_for_new_path(directory, Some(&name));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(path))) = picked.await else { return };
+                let _ = this.update(cx, |this, cx| {
+                    let result = this.check_standard_output(&path).and_then(|_| {
+                        std::fs::OpenOptions::new().write(true).create_new(true)
+                            .open(&path)?.write_all(xml.as_bytes())
+                    });
+                    this.status = Some(match result {
+                        Ok(()) => crate::shell::i18n::format("_xlsx.exported-to-path", &[("path", &path.display())]).into(),
+                        Err(error) => crate::shell::i18n::format("_xlsx.couldn-t-export-error", &[("error", &error)]).into(),
+                    });
+                    cx.notify();
+                });
+            }).detach();
+        }
+    }
+
     /// The sheet shown, as XML, to `path`.
     pub fn write_xml(&self, path: &std::path::Path) -> std::io::Result<()> {
         self.check_standard_output(path)?;
@@ -3171,6 +3210,16 @@ fn menus_of_sheet(editor: &SlideEditor, menus: &mut Menus) {
         }
     }
     menus.connect("xlsx.export-xml", |this, window, cx| this.export_xml(window, cx));
+
+    let mut jp_pint: MenuEntry = MenuItem::tr("xlsx.export-jp-pint").icon("description")
+        .on(|this, window, cx| this.export_jp_pint(window, cx)).into();
+    for (_, entries) in menus.menus.iter_mut() {
+        match insert_after(entries, "xlsx.export-xml", jp_pint) {
+            Ok(()) => break,
+            Err(back) => jp_pint = back,
+        }
+    }
+    menus.connect("xlsx.export-jp-pint", |this, window, cx| this.export_jp_pint(window, cx));
 
     // ファイル > 書き出し > Web ページ（.html、現在のシート）
     let mut html: MenuEntry = MenuItem::tr("xlsx.export-html").icon("description").on(|this, window, cx| this.export_html(window, cx)).into();

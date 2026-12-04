@@ -117,6 +117,7 @@ xlsx.export-tsv	テキスト（.tsv、タブ区切り、現在のシート）
 xlsx.export-ods	OpenDocument スプレッドシート（.ods、ブック全体）
 xlsx.export-json	JSON（.json、現在のシート）
 xlsx.export-xml	XML（.xml、現在のシート）
+xlsx.export-jp-pint	JP PINT請求書（.xml）
 xlsx.export-html	Web ページ（.html、現在のシート）
 xlsx.insert-cells-right	セルを挿入（右方向にシフト）
 xlsx.delete-cells-left	セルを削除（左方向にシフト）
