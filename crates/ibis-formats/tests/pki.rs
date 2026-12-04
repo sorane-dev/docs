@@ -170,3 +170,40 @@ fn rfc3161_request_and_rejection_have_typed_previews() {
         .unwrap();
     assert_eq!(report.objects[0].kind, Kind::TimestampResponse);
 }
+
+#[test]
+fn crl_page_offsets_and_serial_search_share_the_same_entries() {
+    use der::{Decode, Encode};
+    use x509_cert::{crl::CertificateList, serial_number::SerialNumber};
+
+    let mut crl = CertificateList::from_der(CRL).unwrap();
+    let regular_entry = crl.tbs_cert_list.revoked_certificates.as_ref().unwrap()[0].clone();
+    crl.tbs_cert_list.revoked_certificates = Some(
+        (1..=101)
+            .map(|serial| {
+                let mut entry = regular_entry.clone();
+                entry.serial_number = SerialNumber::new(&[serial]).unwrap();
+                entry
+            })
+            .collect(),
+    );
+    let data = crl.to_der().unwrap();
+    let page = ibis_formats::pki::inspect_page(&data, None, None, 3)
+        .unwrap()
+        .unwrap();
+    let table = page.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    assert_eq!((table.start, table.total), (100, 101));
+    assert_eq!(table.rows[0][0], "65");
+    let report = inspect(&data, None, Some("65")).unwrap().unwrap();
+    let table = report.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    assert_eq!(table.total, 1);
+    assert_eq!(table.rows[0][0], "65");
+}

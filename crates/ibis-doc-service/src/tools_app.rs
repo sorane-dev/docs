@@ -36,6 +36,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                 ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
                 ("extract_strings", boolean("Also extract printable ASCII and UTF-16LE strings (default false).")),
                 ("crl_serial", string("Optional hexadecimal certificate serial number to search in a CRL.")),
+                ("crl_page", crate::catalog::integer("One-based page of up to 50 CRL entries (default 1).")),
                 ("search", string("Optional search query: plain UTF-8/UTF-16LE text or `hex:DE AD BE EF`.")),
                 ("schema", json!({
                     "type": "array",
@@ -648,9 +649,10 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         .and_then(|p| p.rsplit('/').next())
         .or_else(|| located.real.file_name().and_then(|n| n.to_str()));
     let crl_serial = args.opt_str("crl_serial")?;
-    let (pki, pki_error) = match ibis_formats::pki::inspect(&target_bytes, filename, crl_serial) {
+    let crl_page = args.opt_usize("crl_page")?;
+    let (pki, pki_error) = match ibis_formats::pki::inspect_page(&target_bytes, filename, crl_serial, crl_page.unwrap_or(1)) {
         Ok(pki) => (pki, None),
-        Err(error) if crl_serial.is_some() => return Err(ToolError::invalid(error)),
+        Err(error) if crl_serial.is_some() || crl_page.is_some() => return Err(ToolError::invalid(error)),
         Err(error) => (None, Some(error)),
     };
     let sniff = sniff_format_with_pki(&target_bytes, filename, pki.as_ref());

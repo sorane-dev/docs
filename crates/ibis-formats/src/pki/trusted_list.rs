@@ -3,7 +3,7 @@
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use der::Decode;
-use roxmltree::{Document, Node, ParsingOptions};
+use roxmltree::Node;
 use x509_cert::Certificate;
 
 use super::{Kind, MAX_ROWS, Object, objects, short};
@@ -13,32 +13,28 @@ const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CERTIFICATES: usize = 8;
 
 pub(super) fn candidate(data: &[u8]) -> bool {
-    let head = &data[..data.len().min(8192)];
-    data.first() == Some(&b'<')
-        && [b"TrustServiceStatusList".as_slice(), b"SecuritySettings"]
-            .iter()
-            .any(|needle| head.windows(needle.len()).any(|window| window == *needle))
+    let head = &data[..data.len().min(16 * 1024)];
+    crate::format_util::matches_xml_root(head, |name, namespace| {
+        (name == "TrustServiceStatusList" && namespace == TSL_NS)
+            || (name == "SecuritySettings" && namespace.is_empty())
+    })
 }
 
 pub(super) fn inspect(data: &[u8]) -> Result<Option<Object>, String> {
     if data.len() > MAX_XML_BYTES {
         return Err("Trust-list XML must be 8 MiB or smaller".into());
     }
-    let text = std::str::from_utf8(data).map_err(|_| "Trust-list XML must be UTF-8")?;
-    let doc = Document::parse_with_options(
-        text,
-        ParsingOptions {
-            allow_dtd: false,
-            nodes_limit: 100_000,
-            ..Default::default()
-        },
-    )
-    .map_err(|err| err.to_string())?;
+    let doc = crate::xml::parse(data, 100_000).map_err(|error| match error {
+        crate::xml::ParseError::Encoding => "Trust-list XML must be UTF-8".into(),
+        crate::xml::ParseError::Xml(error) => error.to_string(),
+    })?;
     let root = doc.root_element();
-    if root.has_tag_name((TSL_NS, "TrustServiceStatusList")) {
+    if crate::xml::has_element_name(
+        root,
+        crate::xml::name(Some(TSL_NS), "TrustServiceStatusList"),
+    ) {
         Ok(Some(etsi(root, data.len())))
-    } else if root.has_tag_name("SecuritySettings")
-        && root.tag_name().namespace().is_none()
+    } else if crate::xml::has_element_name(root, crate::xml::name(None, "SecuritySettings"))
         && child(root, "TrustedIdentities").is_some()
     {
         Ok(Some(adobe(root, data.len())))

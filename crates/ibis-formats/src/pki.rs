@@ -124,6 +124,7 @@ impl Object {
             title,
             headers: headers.to_vec(),
             total,
+            start: 0,
             rows: Vec::new(),
         });
         self.tables.last_mut().expect("table was just added")
@@ -135,6 +136,7 @@ pub struct Table {
     pub title: &'static str,
     pub headers: Vec<&'static str>,
     pub total: usize,
+    pub start: usize,
     pub rows: Vec<Vec<String>>,
 }
 
@@ -155,6 +157,20 @@ pub fn inspect(
     filename: Option<&str>,
     serial: Option<&str>,
 ) -> Result<Option<Inspection>, String> {
+    inspect_page(data, filename, serial, 1)
+}
+
+/// Inspect a one-based page of CRL entries while retaining the full match count.
+pub fn inspect_page(
+    data: &[u8],
+    filename: Option<&str>,
+    serial: Option<&str>,
+    page: usize,
+) -> Result<Option<Inspection>, String> {
+    let start = page
+        .checked_sub(1)
+        .and_then(|index| index.checked_mul(MAX_ROWS))
+        .ok_or("Enter a positive CRL page number")?;
     let extension = filename
         .and_then(|name| Path::new(name).extension())
         .and_then(|ext| ext.to_str())
@@ -182,7 +198,7 @@ pub fn inspect(
         };
         vec![object]
     } else if pem {
-        decode_pem(trimmed, serial)?
+        decode_pem(trimmed, serial, start)?
     } else if data.first() == Some(&0x30)
         || (hinted && matches!(extension.to_ascii_lowercase().as_str(), "asn1" | "der"))
     {
@@ -193,7 +209,7 @@ pub fn inspect(
                 .first()
                 .is_some_and(|node| node.end == data.len())
         {
-            objects::decode(data, extension, serial)
+            objects::decode(data, extension, serial, start)
         } else {
             None
         };
@@ -325,7 +341,7 @@ fn pem_label(data: &[u8]) -> Option<&str> {
     .then_some(label)
 }
 
-fn decode_pem(mut data: &[u8], serial: Option<&str>) -> Result<Vec<Object>, String> {
+fn decode_pem(mut data: &[u8], serial: Option<&str>, start: usize) -> Result<Vec<Object>, String> {
     let mut objects = Vec::new();
     while !data.is_empty() {
         if objects.len() == MAX_PEM_BLOCKS {
@@ -361,7 +377,7 @@ fn decode_pem(mut data: &[u8], serial: Option<&str>) -> Result<Vec<Object>, Stri
                 .first()
                 .is_some_and(|node| node.end == decoded.len())
         {
-            objects::decode(&decoded, "", serial)
+            objects::decode(&decoded, "", serial, start)
         } else {
             None
         }

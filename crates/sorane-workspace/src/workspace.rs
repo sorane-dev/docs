@@ -5145,14 +5145,18 @@ impl SoraneWorkspace {
                                     content = content.child(div().text_size(px(10.)).child(
                                         ibis_office_shell::i18n::text("structured-preview.pki-serial"),
                                     ));
-                                    content = content.child(div().text_size(px(10.)).child("serial:01AB"));
+                                    content = content.child(div().text_size(px(10.)).child("serial:01AB · page:2"));
                                     if let Some(error) = &view.pki_search_error {
                                         content = content.child(div().text_size(px(10.)).child(error.clone()));
-                                    } else if raw_search.starts_with("serial:")
+                                    } else if (raw_search.starts_with("serial:") || raw_search.starts_with("page:"))
                                         && let Some(table) = object.tables.iter().find(|table| table.title == "Revocation entries")
                                     {
                                         content = content.child(div().text_size(px(10.)).child(
-                                            format!("{} / {}", table.rows.len(), table.total),
+                                            if table.rows.is_empty() {
+                                                format!("0 / {}", table.total)
+                                            } else {
+                                                format!("{}–{} / {}", table.start + 1, table.start + table.rows.len(), table.total)
+                                            },
                                         ));
                                         for row in &table.rows {
                                             content = content.child(div().text_size(px(10.)).child(row.join(" · ")));

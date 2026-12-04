@@ -417,6 +417,26 @@ mod stack_tests {
     }
 
     #[test]
+    fn pki_opens_through_the_shared_read_only_routes() {
+        let ocsp = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/ocsp-good.der");
+        let result = super::open_document_bytes("response.bin", None, ocsp).unwrap();
+        let Some(super::CommonOpen::PkiPreview(opened)) = result else {
+            panic!("expected OCSP read-only preview");
+        };
+        let text = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
+            &opened.presentation,
+        ).unwrap();
+        assert!(text.contains("OCSP response"));
+        assert!(text.contains("good"));
+
+        let bytes = br#"<t:TrustServiceStatusList xmlns:t="http://uri.etsi.org/02231/v2#">
+            <t:SchemeInformation><t:SchemeTerritory>JP</t:SchemeTerritory></t:SchemeInformation>
+        </t:TrustServiceStatusList>"#;
+        let result = super::open_document_bytes("trust-list.xml", None, bytes).unwrap();
+        assert!(matches!(result, Some(super::CommonOpen::XmlDocumentPreview(_))));
+    }
+
+    #[test]
     fn xml_open_prioritizes_detected_reports_and_keeps_generic_fallback() {
         let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
         let project = include_bytes!("../../../www/samples/project-plan-sample.xml");

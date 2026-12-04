@@ -281,7 +281,8 @@ PEM はブロックごとに表示します。ETSI Trusted List／LOTL と Adobe
 - フォルダーを開いたワークスペースでは、右ドックの「バイナリ解析」で
   DER の構造レコードをクリックして Hex の該当位置へ移動できます。
   CRL の検索欄には `serial:01AB` のように 16 進シリアル番号を入力します。
-  MCP の `app_get_binary_profile` でも `crl_serial` 引数で検索できます。
+  `page:2` で次の 50 件を表示します。MCP の `app_get_binary_profile` でも
+  `crl_serial` と `crl_page` を指定できます。
 - PDF や Office の署名情報ダイアログで「署名資料を表示」を選ぶと、埋め込まれた
   資料を別タブで開きます。PDF の `/Contents`、DSS／VRI の証明書・CRL・OCSP と、
   対応する XML 添付が対象です。Office は署名に含まれる証明書を表示します。

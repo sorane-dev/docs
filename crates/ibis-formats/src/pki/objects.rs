@@ -40,12 +40,17 @@ const SIGNATURE_TIMESTAMP: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.2.14");
 const NONCE: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.2");
 
-pub(super) fn decode(data: &[u8], extension: &str, serial: Option<&str>) -> Option<Object> {
+pub(super) fn decode(
+    data: &[u8],
+    extension: &str,
+    serial: Option<&str>,
+    start: usize,
+) -> Option<Object> {
     if let Ok(value) = Certificate::from_der(data) {
         return Some(certificate(&value, data, "File bytes"));
     }
     if let Ok(value) = CertificateList::from_der(data) {
-        return Some(crl(value, data.len(), serial));
+        return Some(crl(value, data.len(), serial, start));
     }
     if let Ok(value) = OcspResponse::from_der(data) {
         return Some(ocsp_response(value, data.len()));
@@ -136,7 +141,7 @@ pub(super) fn certificate(value: &Certificate, data: &[u8], source: &str) -> Obj
     object
 }
 
-fn crl(value: CertificateList, size: usize, serial: Option<&str>) -> Object {
+fn crl(value: CertificateList, size: usize, serial: Option<&str>, start: usize) -> Object {
     let tbs = value.tbs_cert_list;
     let mut object = Object::new(Kind::Crl, "File bytes", size);
     object.field("Issuer", tbs.issuer);
@@ -164,6 +169,7 @@ fn crl(value: CertificateList, size: usize, serial: Option<&str>) -> Object {
             hex(entry.serial_number.as_bytes()).trim_start_matches('0') == serial
         })
     });
+    table.start = matched.by_ref().take(start).count();
     for entry in matched.by_ref().take(MAX_ROWS) {
         let number = hex(entry.serial_number.as_bytes());
         let details = |oid: &str| {
@@ -183,7 +189,7 @@ fn crl(value: CertificateList, size: usize, serial: Option<&str>) -> Object {
             details("2.5.29.29"),
         ]);
     }
-    table.total = table.rows.len() + matched.count();
+    table.total = table.start + table.rows.len() + matched.count();
     object
 }
 
@@ -636,7 +642,7 @@ fn content_info_at_depth(value: ContentInfo, size: usize, source: &str, depth: u
             match item {
                 RevocationInfoChoice::Crl(value) => {
                     if let Ok(der) = value.to_der() {
-                        let mut evidence = crl(value.clone(), der.len(), None);
+                        let mut evidence = crl(value.clone(), der.len(), None, 0);
                         evidence.source = "CMS CRL · decoded DER offsets".into();
                         evidence.asn1 = Some(super::asn1::parse(&der));
                         object.embedded.push(evidence);

@@ -78,12 +78,17 @@ pub fn inspect_file_for_panel(
     let safe_offset = offset.min(bounded.len());
     let line_start = safe_offset & !0xF;
     let serial = search_query.and_then(|query| query.strip_prefix("serial:"));
+    let page = search_query.and_then(|query| query.strip_prefix("page:"));
+    let pki_query = serial.is_some() || page.is_some();
     let mut pki_search_error = None;
     let pki = if truncated && entry_path.is_none() {
         None
     } else {
-        match ibis_formats::pki::inspect(bounded, Some(&file_name), serial) {
-            Err(error) if serial.is_some() => {
+        let page = page.map_or(Ok(1), |value| value.trim().parse::<usize>());
+        let report = page.map_err(|_| "Enter a positive CRL page number".to_string())
+            .and_then(|page| ibis_formats::pki::inspect_page(bounded, Some(&file_name), serial, page));
+        match report {
+            Err(error) if pki_query => {
                 pki_search_error = Some(error);
                 ibis_formats::pki::inspect(bounded, Some(&file_name), None)?
             }
@@ -110,7 +115,7 @@ pub fn inspect_file_for_panel(
     let hex_lines = format_hexdump_cells(bounded, line_start, 256, encoding);
     let scalars = inspect_scalars(&bounded[safe_offset..]);
     let strings = extract_strings(bounded, 4, 40);
-    let search_hits = match search_query.filter(|_| serial.is_none()).map(str::trim).filter(|q| !q.is_empty()) {
+    let search_hits = match search_query.filter(|_| !pki_query).map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => search_binary(bounded, q, 0, 24).unwrap_or_default(),
         None => Vec::new(),
     };
