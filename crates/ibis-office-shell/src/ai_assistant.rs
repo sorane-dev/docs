@@ -1167,6 +1167,24 @@ impl SlideEditor {
         out
     }
 
+    fn ai_message_copy_button(
+        message: &UiMessage, index: usize, cx: &Context<Self>,
+    ) -> Option<Button> {
+        if message.text.trim().is_empty() {
+            return None;
+        }
+        let label = match message.copy_result {
+            Some(true) => "コピーしました",
+            Some(false) => "コピーできませんでした・再試行",
+            None => "コピー",
+        };
+        Some(Button::new(("ai-message-copy", index))
+            .ghost()
+            .xsmall()
+            .label(label)
+            .on_click(cx.listener(move |editor, _, _, cx| editor.copy_ai_message(index, cx))))
+    }
+
     fn copy_ai_message(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(message) = self.ai_assistant.as_mut().and_then(|panel| panel.messages.get_mut(index)) else {
             return;
@@ -8160,11 +8178,6 @@ impl SlideEditor {
                 ),
                 UiMessageKind::Error => (cx.theme().danger.opacity(0.15), cx.theme().danger),
             };
-            let copy_label = match msg.copy_result {
-                Some(true) => "コピーしました",
-                Some(false) => "コピーできませんでした・再試行",
-                None => "コピー",
-            };
             #[cfg(target_family = "wasm")]
             let replacement_ui = msg.replacement.as_ref().map(|target| {
                 if msg.preview_replacement {
@@ -8220,15 +8233,8 @@ impl SlideEditor {
                     .children(replacement_ui)
                     .children(attachment_links)
                     .children(folder_links)
-                    .when(!msg.text.trim().is_empty(), |bubble| {
-                        bubble.child(h_flex().justify_end().child(
-                            Button::new(("ai-assistant-copy", idx))
-                                .ghost()
-                                .xsmall()
-                                .label(copy_label)
-                                .on_click(cx.listener(move |this, _, _, cx| this.copy_ai_message(idx, cx))),
-                        ))
-                    }),
+                    .children(Self::ai_message_copy_button(msg, idx, cx)
+                        .map(|button| h_flex().justify_end().child(button))),
             );
         }
         if !streaming_text.is_empty() {
@@ -8767,7 +8773,9 @@ impl SlideEditor {
                 .when(!msg.attachments.is_empty(), |col| {
                     col.child(h_flex().flex_wrap().gap_1().children(attachment_links))
                 })
-                .children(folder_links);
+                .children(folder_links)
+                .children(Self::ai_message_copy_button(msg, idx, cx)
+                    .map(|button| h_flex().justify_end().child(button)));
 
             msg_list = msg_list.child(
                 h_flex()

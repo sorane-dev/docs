@@ -1951,9 +1951,9 @@ pub struct BrowserCatalog {
     pub provider: Option<String>,
     #[serde(default)]
     pub models: Vec<BrowserModel>,
-    #[serde(rename = "defaultModel", default)]
+    #[serde(rename = "defaultModel", alias = "default_model", default)]
     pub default_model: Option<String>,
-    #[serde(rename = "completionModel", default)]
+    #[serde(rename = "completionModel", alias = "completion_model", default)]
     pub completion_model: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
@@ -2799,6 +2799,21 @@ mod tests {
         assert_eq!(connection.caption(), ("Google Gemini（環境変数）", "gemini-example".into()));
         assert_eq!(connection.endpoint(), Some("generativelanguage.googleapis.com"));
         assert!(ConnectionChoice::Gemini.resolve(&saved, |_| None).is_err());
+    }
+
+    #[test]
+    fn google_catalog_honors_the_worker_default_model() {
+        let catalog: BrowserCatalog = serde_json::from_value(serde_json::json!({
+            "models": [
+                {"key": "gemini-3.8-flash", "label": "Gemini 3.8 Flash", "fast": true},
+                {"key": "gemini-3.5-flash-lite", "label": "Gemini 3.5 Flash-Lite", "fast": true},
+            ],
+            "default_model": "gemini-3.5-flash-lite",
+            "completion_model": "gemini-3.5-flash-lite",
+        })).unwrap();
+        assert_eq!(catalog.default_model.as_deref(), Some("gemini-3.5-flash-lite"));
+        assert_eq!(catalog.completion_model, catalog.default_model);
+        assert_ne!(catalog.default_model.as_deref(), Some(catalog.models[0].key.as_str()));
     }
 
     #[test]
