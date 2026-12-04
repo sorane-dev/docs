@@ -341,23 +341,55 @@ fn signer_name(certificate: &x509_cert::Certificate) -> Result<String, String> {
     use x509_cert::der::asn1::{BmpString, ObjectIdentifier};
     use x509_cert::der::{Tag, Tagged};
 
+    use x509_cert::der::asn1::Any;
+    use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
+
     const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
-    let mut names = certificate
-        .tbs_certificate
-        .subject
-        .0
-        .iter()
-        .flat_map(|rdn| rdn.0.iter())
-        .filter(|attribute| attribute.oid == COMMON_NAME);
-    let Some(name) = names.next().filter(|_| names.next().is_none()) else {
-        return Err("The signature certificate must contain one common name".into());
+    let subject = &certificate.tbs_certificate;
+    let alternate = subject.get::<SubjectAltName>().map_err(|error| {
+        format!("Could not read alternative names from the signature certificate ({error})")
+    })?;
+    let mut alternate_names = Vec::new();
+    if let Some((_, names)) = &alternate {
+        for name in &names.0 {
+            match name {
+                GeneralName::DirectoryName(directory) => {
+                    alternate_names.extend(
+                        directory
+                            .0
+                            .iter()
+                            .flat_map(|rdn| rdn.0.iter())
+                            .filter(|attribute| attribute.oid == COMMON_NAME)
+                            .map(|attribute| &attribute.value),
+                    );
+                }
+                GeneralName::OtherName(other) if other.type_id == COMMON_NAME => {
+                    alternate_names.push(&other.value);
+                }
+                _ => {}
+            }
+        }
+    }
+    let candidates: Vec<&Any> = if alternate_names.is_empty() {
+        subject
+            .subject
+            .0
+            .iter()
+            .flat_map(|rdn| rdn.0.iter())
+            .filter(|attribute| attribute.oid == COMMON_NAME)
+            .map(|attribute| &attribute.value)
+            .collect()
+    } else {
+        alternate_names
     };
-    let name = match name.value.tag() {
-        Tag::Utf8String | Tag::PrintableString => std::str::from_utf8(name.value.value())
+    let [name] = candidates.as_slice() else {
+        return Err("The signature certificate must identify one signer name".into());
+    };
+    let name = match name.tag() {
+        Tag::Utf8String | Tag::PrintableString => std::str::from_utf8(name.value())
             .map(str::to_owned)
             .map_err(|error| error.to_string())?,
         Tag::BmpString => name
-            .value
             .decode_as::<BmpString>()
             .map_err(|error| error.to_string())?
             .chars()
@@ -480,6 +512,30 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signing_uses_the_jpki_alternative_name_before_the_subject_identifier() {
+        use x509_cert::der::Decode;
+        use x509_cert::ext::AsExtension;
+        use x509_cert::ext::pkix::{SubjectAltName, name::GeneralName};
+        use x509_cert::name::Name;
+
+        let mut cert = x509_cert::Certificate::from_der(include_bytes!(
+            "../../ibis-pdf/tests/fixtures/signatures/synthetic-signing-cert.der"
+        ))
+        .unwrap();
+        assert_eq!(signer_name(&cert).unwrap(), "Synthetic Test Signer");
+        let alternate: Name = "CN=試験署名者".parse().unwrap();
+        let san = SubjectAltName(vec![GeneralName::DirectoryName(alternate)]);
+        let extension = san
+            .to_extension(&cert.tbs_certificate.subject, &[])
+            .unwrap();
+        cert.tbs_certificate
+            .extensions
+            .get_or_insert_with(Vec::new)
+            .push(extension);
+        assert_eq!(signer_name(&cert).unwrap(), "試験署名者");
+    }
 
     #[test]
     fn card_number_verifier_requires_the_configured_id_and_exact_endpoint() {
