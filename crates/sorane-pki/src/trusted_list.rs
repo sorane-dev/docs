@@ -2,7 +2,7 @@
 //! View declarations in a trust list, including bounded pages of its relationships.
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use der::Decode;
+use der::{Decode, asn1::ObjectIdentifier};
 use roxmltree::Node;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
@@ -13,6 +13,7 @@ use super::{
 };
 
 const TSL_NS: &str = "http://uri.etsi.org/02231/v2#";
+const COMMON_NAME: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.4.3");
 const MAX_CERTIFICATES_PER_PATH: usize = 8;
 
 pub(super) fn candidate(data: &[u8]) -> bool {
@@ -183,6 +184,7 @@ fn etsi(root: Node<'_, '_>, size: usize, filter: &Filter) -> Object {
                     ],
                     certs,
                     "ETSI list pointer certificate",
+                    Some(location),
                 );
             }
         }
@@ -259,7 +261,7 @@ fn add_service(
         &certs,
     ) {
         let steps = [root, provider, name, since];
-        add_path(object, &steps, certs, "ETSI service certificate");
+        add_path(object, &steps, certs, "ETSI service certificate", None);
     }
 }
 
@@ -299,6 +301,7 @@ fn adobe(ids: Node<'_, '_>, size: usize, filter: &Filter) -> Object {
                 &["Adobe trust list"],
                 cert.into_iter().collect(),
                 "Adobe listed certificate",
+                None,
             );
         }
     }
@@ -342,13 +345,22 @@ fn certificates(node: Node<'_, '_>) -> Vec<CertificateEntry> {
         .collect()
 }
 
-fn add_path(object: &mut Object, steps: &[&str], certs: Vec<CertificateEntry>, source: &str) {
+fn add_path(
+    object: &mut Object,
+    steps: &[&str],
+    certs: Vec<CertificateEntry>,
+    source: &str,
+    published_location: Option<&str>,
+) {
     let mut path = TrustPath {
         steps: steps
             .iter()
             .filter(|step| !step.is_empty())
             .map(|step| short(step))
             .collect(),
+        published_location: published_location
+            .filter(|location| !location.is_empty() && location.len() <= 8192)
+            .map(str::to_owned),
         certificates: Vec::new(),
     };
     for cert in certs.into_iter().take(MAX_CERTIFICATES_PER_PATH) {
@@ -368,6 +380,19 @@ fn add_path(object: &mut Object, steps: &[&str], certs: Vec<CertificateEntry>, s
             });
         path.certificates.push(TrustCertificate {
             subject: short(&cert.subject),
+            common_name: cert
+                .cert
+                .tbs_certificate
+                .subject
+                .0
+                .iter()
+                .rev()
+                .flat_map(|rdn| rdn.0.iter())
+                .find(|attribute| attribute.oid == COMMON_NAME)
+                .map(|attribute| {
+                    let name = attribute.to_string();
+                    short(name.strip_prefix("CN=").unwrap_or(&name))
+                }),
             sha256: cert.hash,
             embedded,
         });

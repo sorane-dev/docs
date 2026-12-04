@@ -86,6 +86,41 @@ pub fn open_url(url: &str, cx: &App) {
     }
 }
 
+/// Validate an HTTPS distribution link declared by an imported document.
+pub fn https_distribution_url(raw: &str) -> Option<url::Url> {
+    if !crate::host::is_allowed_url(raw) || raw.contains('\\') {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    (parsed.scheme() == "https"
+        && parsed.has_host()
+        && parsed.username().is_empty()
+        && parsed.password().is_none())
+        .then_some(parsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::https_distribution_url;
+
+    #[test]
+    fn imported_distribution_links_require_https_without_credentials() {
+        let link = https_distribution_url("https://example.invalid/list.xml").unwrap();
+        assert_eq!(link.host_str(), Some("example.invalid"));
+        for url in [
+            "http://example.invalid/list.xml",
+            "file:///tmp/list.xml",
+            "javascript:alert(1)",
+            "https://example.invalid@other.invalid/list.xml",
+            "https://user:secret@example.invalid/list.xml",
+            "https://example.invalid/ bad.xml",
+            "https://example.invalid\\list.xml",
+        ] {
+            assert!(https_distribution_url(url).is_none(), "{url}");
+        }
+    }
+}
+
 /// `path` opened by the system's app for it (a folder in Finder or Explorer), through the gate.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn open_with_system(path: &std::path::Path, cx: &App) {

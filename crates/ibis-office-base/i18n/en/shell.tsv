@@ -1731,6 +1731,7 @@ structured-preview.pki-asn1	ASN.1 structure
 structured-preview.pki-size	PKI inspection accepts files up to 32 MiB.
 structured-preview.trust-graph	Declared relationships (sample from the current page)
 structured-preview.trust-search	Search the trust list (trust:term, trust:2 term, page:2)
+structured-preview.trust-open-location	Open distribution site
 structured-preview.pki-serial	CRL serial number search
 structured-preview.read-only	Read-only preview
 structured-preview.save-before-switch	Save your edited workbook before switching views.

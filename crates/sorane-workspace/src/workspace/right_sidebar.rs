@@ -1463,7 +1463,7 @@ impl SoraneWorkspace {
                             );
 
                             if let Some(report) = &view.pki {
-                                for object in &report.objects {
+                                for (object_index, object) in report.objects.iter().enumerate() {
                                     if matches!(object.kind, ibis_formats::pki::Kind::TrustedList | ibis_formats::pki::Kind::AdobeTrustList) {
                                         content = content.child(div().text_size(px(10.)).child(
                                             ibis_office_shell::i18n::text("structured-preview.trust-search"),
@@ -1478,6 +1478,23 @@ impl SoraneWorkspace {
                                         for (path_index, path) in object.trust_paths.iter().enumerate() {
                                             let mut branch = v_flex().border_l_1().border_color(theme.border).pl(px(6.));
                                             branch = branch.child(div().text_size(px(10.)).child(path.steps.join(" → ")));
+                                            if let Some(location) = &path.published_location {
+                                                branch = branch.child(
+                                                    div().min_w_0().truncate().text_size(px(10.))
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(location.clone()),
+                                                );
+                                                if let Some(url) = ibis_office_shell::external::https_distribution_url(location) {
+                                                    branch = branch.child(
+                                                        Button::new(SharedString::from(format!("trust-location-{object_index}-{path_index}")))
+                                                            .xsmall()
+                                                            .label(ibis_office_shell::i18n::text("structured-preview.trust-open-location"))
+                                                            .on_click(move |_, _, cx| {
+                                                                ibis_office_shell::external::open_url(url.as_str(), cx);
+                                                            }),
+                                                    );
+                                                }
+                                            }
                                             for (index, cert) in path.certificates.iter().enumerate() {
                                                 let report = ibis_formats::pki::Inspection {
                                                     byte_size: object.embedded[cert.embedded].byte_size,
@@ -1487,7 +1504,7 @@ impl SoraneWorkspace {
                                                 };
                                                 let label = cert.subject.clone();
                                                 branch = branch.child(div()
-                                                    .id(SharedString::from(format!("trust-cert-{path_index}-{index}")))
+                                                    .id(SharedString::from(format!("trust-cert-{object_index}-{path_index}-{index}")))
                                                     .cursor_pointer().text_size(px(10.)).text_color(theme.primary)
                                                     .child(format!("↳ {label}"))
                                                     .on_click(cx.listener(move |_, _, _, cx| {

@@ -1729,6 +1729,7 @@ structured-preview.pki-asn1	ASN.1 構造
 structured-preview.pki-size	PKI 資料は 32 MiB まで開けます。
 structured-preview.trust-graph	リストの記載関係（表示ページから抜粋）
 structured-preview.trust-search	信頼リストを検索（trust:語句、trust:2 語句、page:2）
+structured-preview.trust-open-location	配布先を開く
 structured-preview.pki-serial	CRL のシリアル番号検索
 structured-preview.read-only	読み取り専用のプレビューです
 structured-preview.save-before-switch	ビューを切り替える前に、編集した表を保存してください。
