@@ -87,6 +87,34 @@ fn blank_employment_presentation() -> (Presentation, SlideId) {
     make_sheet_presentation("標準的な様式", sheet)
 }
 
+#[test]
+fn binding_xlsx_does_not_resolve_a_sheet_qualified_cell_on_the_active_sheet() {
+    let mut sheet = Sheet::default();
+    sheet.cells.push(make_text_cell("Z4", "表面の入力値"));
+    let (presentation, slide) = make_sheet_presentation("標準的な様式", sheet);
+    let mut spec = from_employment_mapping_json(EMPLOYMENT_MAPPING_JSON).unwrap();
+    spec.nodes.retain(
+        |node| matches!(node, BindingNode::Field(field) if field.path == "employer_name"),
+    );
+    let BindingNode::Field(field) = &mut spec.nodes[0] else {
+        unreachable!();
+    };
+    field.anchors = vec![Anchor::XlsxCell("'Another sheet'!Z4".into())];
+    let payload = DocumentPayload {
+        spec_id: spec.id.clone(),
+        data: json!({ "employer_name": "架空事業所" }),
+        provenance: BTreeMap::new(),
+        diagnostics: vec![],
+    };
+
+    let plan = plan_apply_sheet(&presentation, slide, &spec, &payload);
+    assert!(plan.has_blocking_diagnostics());
+    assert_eq!(plan.fields[0].status, FieldPlanStatus::InvalidValue);
+    assert!(
+        extract_sheet(&presentation, slide, "fixture", "", &spec).data["employer_name"].is_null()
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Benchmark A (Case 2): Employment Certificate XLSX Bidirectional Roundtrip
 // ---------------------------------------------------------------------------

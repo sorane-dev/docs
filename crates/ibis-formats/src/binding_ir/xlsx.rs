@@ -91,7 +91,9 @@ fn resolve_anchor_cell(
     anchor: &Anchor,
 ) -> Option<(u32, u32)> {
     match anchor {
-        Anchor::XlsxCell(addr) => parse_a1_cell(addr),
+        // The worksheet is selected by the caller. Never discard a sheet qualifier
+        // and accidentally use the same coordinates on that worksheet.
+        Anchor::XlsxCell(addr) if !addr.contains('!') => parse_a1_cell(addr),
         Anchor::XlsxDefinedName(name) => resolve_defined_name(presentation, slide, name),
         _ => None,
     }
