@@ -20,8 +20,8 @@ import {
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
-export function openMcp(binary, folder) {
-  const server = spawn(resolve(binary), [...(binary.endsWith('ibisOffice-mcp') ? [] : ['--mcp']), '--allow-dir', folder], {
+export function openMcp(binary, folder, extraArgs = []) {
+  const server = spawn(resolve(binary), [...(binary.endsWith('ibisOffice-mcp') ? [] : ['--mcp']), '--allow-dir', folder, ...extraArgs], {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const lines = createInterface({ input: server.stdout });

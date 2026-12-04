@@ -54,3 +54,18 @@ node scripts/walkthrough-childcare-soraneform.mjs /path/to/public-blanks /path/t
 表示されたループバック URL で操作できる。自動検証には `npx playwright-core install chromium` で Chromium を用意し、上のコマンドに `--test` を付ける。試験用の ZIP は最終確認画面からダウンロードできる。元の XLSX や試験用の個別ファイルはコミットしない。
 
 ブラウザ試作の項目対応は事前指定で、Wallet は合成プロフィールを使う。証明書の照合は対象者の取り違えを検出する試験で、勤務先による発行や本人性を検証するものではない。Excel の外勤チェックは記入せず、デモの確認画面に未記入箇所を示す。実際の申請時は別紙の同意書等も公式案内で確認する。実 Wallet、soraneDocs の Assistant 画面での変換、墨田区への正式提出は未実施。
+
+## Assistant の変換案を承認して保存する
+
+[ネイティブ Assistant での試行](../../scripts/capture-childcare-soraneform-proposal.mjs)では、soraneDocs で公開されている未記入の様式を開き、Assistant ソケットから依頼を送る。ローカルの固定応答プロバイダーが Assistant の実際の `xlsx_get_cells` で表の `C9` と裏の `B31` を読み取り、確認用の表と JSON を返す。原本のハッシュを照合し、Assistant の返答から取り出した JSON だけを新しいファイルへ保存する。LLM の推論品質はこの試験の対象外。
+
+```sh
+node scripts/capture-childcare-soraneform-proposal.mjs \
+  /path/to/public-blanks/childcare.xlsx /path/to/new-proposal.json /path/to/ibisOffice
+node scripts/walkthrough-childcare-soraneform.mjs \
+  /path/to/public-blanks /path/to/ibisOffice --proposal /path/to/new-proposal.json
+```
+
+承認画面はローカルのブラウザ試作にあり、実原本の見出しとセル位置を提案と並べる。試験応答は父氏名の位置を意図的に `E11` とし、修正前は保存を拒否、結合範囲の左上 `E10` に直して承認できることを確認する。裏面の項目に表シートを指定した場合も拒否する。申請者が承認できる範囲はこの版で確認済みの4欄。事務・個人番号欄は含めず、外勤チェックは手入力と表示する。
+
+承認すると、新しい soraneForm JSON を作業フォルダーに保存する。画面からダウンロードでき、「開き直して記入候補を確認する」で保存済みファイルと原本の版を照合して、表裏の記入と提出に使用する。提出用メタデータの `template_sha256` は承認・再読込した JSON を指す。自動検証では2番目のコマンドで `--proposal` の前に `--test` を指定すると、位置・シートの修正、保存と再読込、添付、試験提出と受取側の照合を通す。

@@ -9,11 +9,20 @@ import { join, resolve } from 'node:path';
 import { zipSync, unzipSync } from 'fflate';
 import { createLocalRecipient, openMcp, sha256 } from './soraneform-walkthrough-support.mjs';
 
-const [samples, binary = 'target/debug/ibisOffice', flag] = process.argv.slice(2);
-assert(samples && (flag === undefined || flag === '--test'),
-  'Usage: node scripts/walkthrough-childcare-soraneform.mjs SAMPLE_DIR [ibisOffice] [--test]');
-const formBytes = await readFile(new URL('../test/fixtures/soraneform/sumida-childcare.soraneform.json', import.meta.url));
-const form = JSON.parse(formBytes);
+const [samples, binary = 'target/debug/ibisOffice', ...options] = process.argv.slice(2);
+const test = options[0] === '--test';
+if (test) options.shift();
+assert(samples && (options.length === 0 || (options.length === 2 && options[0] === '--proposal')),
+  'Usage: node scripts/walkthrough-childcare-soraneform.mjs SAMPLE_DIR [ibisOffice] [--test] [--proposal PATH]');
+const fixture = (name) => new URL('../test/fixtures/soraneform/' + name, import.meta.url);
+const form = JSON.parse(await readFile(fixture('sumida-childcare.soraneform.json')));
+const proposal = JSON.parse(await readFile(options[1] ?? fixture('sumida-proposal.replay.json')));
+assert.equal(proposal.format, 'sorane-form-proposal/0.1');
+assert.equal(proposal.document_sha256, form.document.sha256, '変換案と原本の版が一致しません');
+assert(proposal.fields.every(({ sheet, cell }) => typeof sheet === 'string' && typeof cell === 'string'));
+const safeFields = form.bindings.flatMap(({ sheet, fields }) => fields.map((field) => ({ ...field, sheet })));
+assert.deepEqual(proposal.fields.map(({ path }) => path).sort(), safeFields.map(({ path }) => path).sort());
+const sourceLabels = { guardian_a: 'C9', guardian_b: 'C14', child: 'C19', sibling: 'B31' };
 assert.equal(form.submission.destination, 'local-demo');
 const folder = await realpath(await mkdtemp(join(tmpdir(), 'soraneform-childcare-')));
 const mcp = openMcp(binary, folder);
@@ -133,6 +142,10 @@ try {
   const recipient = await createLocalRecipient('墨田区保育施設利用申込の合成試験');
   let phase = 'source';
   let preview;
+  let applicantId;
+  let locations = new Map(proposal.fields.map(({ path, sheet, cell }) => [path, { sheet, cell }]));
+  let workbookLabels;
+  let approvedBytes;
   let frontC33;
   let packet;
   let receipt;
@@ -142,8 +155,28 @@ try {
   const formTag = (route, body) => `<form method="post" action="/${route}"><input type="hidden" name="token" value="${token}">${body}</form>`;
   function show(errors = [], selection = new URLSearchParams()) {
     if (phase === 'source') return page('墨田区 保育施設利用申込', `
-<p>令和9年用の公開 XLSX（表・裏）を照合しました。合成プロフィールから氏名だけを取得します。</p>
-${formTag('sources','<button>候補を確認する</button>')}`);
+<p>令和9年用の公開 XLSX（表・裏）を照合しました。</p>
+${formTag('proposal','<button>変換案を確認する</button>')}`);
+    if (phase === 'mapping') {
+      const rows = safeFields.map(({ path, label, sheet, cell }) => {
+        const location = locations.get(path);
+        return `<tr>
+<td>${escapeHtml(label)}</td>
+<td>${escapeHtml(workbookLabels[path])}<br><small>${escapeHtml(sheet)} ${sourceLabels[path]} / 記入先 ${cell}</small></td>
+<td><input aria-label="${escapeHtml(label)}のシート" name="${path}_sheet" value="${escapeHtml(location.sheet)}" size="12"></td>
+<td><input aria-label="${escapeHtml(label)}のセル" name="${path}_cell" value="${escapeHtml(location.cell)}" size="6"></td>
+</tr>`;
+      }).join('');
+      return page('Excel から soraneForm に変換', `
+<p>試作用の Assistant 提案を、公開原本から読み取った見出しと照合してください。</p>
+${errors.length ? `<div role="alert">${list(errors)}</div>` : ''}
+${formTag('approve-mapping', `<table><thead><tr><th>項目</th><th>原本の見出し・位置</th><th>提案シート</th><th>提案セル</th></tr></thead><tbody>${rows}</tbody></table>
+<p>外勤のチェックは手入力です。事務欄と個人番号欄は転記対象から外します。</p>
+<button>soraneForm を承認して保存</button>`)}`);
+    }
+    if (phase === 'saved') return page('soraneForm を保存しました', `
+<p><a href="/template">承認した soraneForm をダウンロード</a></p>
+${formTag('sources','<button>開き直して記入候補を確認する</button>')}`);
     if (phase === 'evidence') {
       const rows = preview.flatMap(({ args, plan }) => plan.fields.map((item) => {
         const source = form.bindings.find(({ sheet }) => sheet === args.sheet).fields.find(({ path }) => path === item.path).source;
@@ -175,6 +208,10 @@ ${formTag('send', '<label><input type="checkbox" name="understood" value="yes"> 
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
     }).end(body);
     if (request.method === 'GET' && request.url === '/') return html(200, show());
+    if (request.method === 'GET' && request.url === '/template' && approvedBytes) {
+      return response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+        'Content-Disposition': 'attachment; filename="approved.soraneform.json"' }).end(approvedBytes);
+    }
     if (request.method === 'GET' && request.url === '/package' && packet) {
       return response.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store',
         'Content-Disposition': 'attachment; filename="childcare-demo.zip"' }).end(packet.bytes);
@@ -192,14 +229,47 @@ ${formTag('send', '<label><input type="checkbox" name="understood" value="yes"> 
       }
       const submitted = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
       if (submitted.get('token') !== token) return html(403, 'Invalid request');
-      if (request.url === '/sources' && phase === 'source') {
-        const document_id = await open(applicant);
-        frontC33 = (await call('xlsx_get_cells', { document_id, sheet: form.bindings[0].sheet, range: 'C33' })).rows;
+      if (request.url === '/proposal' && phase === 'source') {
+        applicantId = await open(applicant);
+        workbookLabels = {};
+        for (const { path, sheet } of safeFields) {
+          const label = await call('xlsx_get_cells', {
+            document_id: applicantId, sheet, range: sourceLabels[path],
+          });
+          workbookLabels[path] = label.rows[0][0];
+          assert.equal(typeof workbookLabels[path], 'string');
+        }
+        phase = 'mapping';
+      } else if (request.url === '/approve-mapping' && phase === 'mapping') {
+        locations = new Map(safeFields.map(({ path }) => [path, {
+          sheet: submitted.get(path + '_sheet')?.trim() ?? '',
+          cell: submitted.get(path + '_cell')?.trim().toUpperCase() ?? '',
+        }]));
+        const errors = safeFields.filter(({ path, sheet, cell }) => {
+          const chosen = locations.get(path);
+          return chosen.sheet !== sheet || chosen.cell !== cell;
+        }).map(({ label, sheet, cell }) => `${label}は ${sheet} の ${cell} を確認してください。今回の試行で確認した入力先以外は承認できません。`);
+        if (errors.length) return html(422, show(errors));
+
+        const approved = { ...form, bindings: form.bindings.map(({ sheet, fields }) => ({
+          sheet, fields: fields.map((entry) => ({ ...entry, cell: locations.get(entry.path).cell })),
+        })) };
+        await writeFile(join(folder, 'approved.soraneform.json'), JSON.stringify(approved, null, 2) + '\n', { flag: 'wx' });
+        approvedBytes = await readFile(join(folder, 'approved.soraneform.json'));
+        phase = 'saved';
+      } else if (request.url === '/sources' && phase === 'saved') {
+        const reopened = await readFile(join(folder, 'approved.soraneform.json'));
+        assert.deepEqual(reopened, approvedBytes);
+        const approved = JSON.parse(reopened);
+        assert.equal(approved.document.sha256, sha256(await readFile(applicant)));
+        frontC33 = (await call('xlsx_get_cells', {
+          document_id: applicantId, sheet: approved.bindings[0].sheet, range: 'C33',
+        })).rows;
         preview = [];
-        for (const { sheet, fields } of form.bindings) {
+        for (const { sheet, fields } of approved.bindings) {
           const spec = binding(sheet, fields.map(({ path, label, cell }) => field(path, label, [cell], 'text')));
           const payload = Object.fromEntries(fields.map(({ path }) => [path, names[path]]));
-          preview.push(await plan(document_id, spec, payload));
+          preview.push(await plan(applicantId, spec, payload));
         }
         phase = 'evidence';
       } else if (request.url === '/review' && phase === 'evidence') {
@@ -221,7 +291,7 @@ ${formTag('send', '<label><input type="checkbox" name="understood" value="yes"> 
         const bytes = zipSync(files);
         const metadata = {
           version: 'sorane-application/0.1', submission_id: submissionId,
-          form_id: form.id, form_version: form.version, template_sha256: sha256(formBytes),
+          form_id: form.id, form_version: form.version, template_sha256: sha256(approvedBytes),
           document_sha256: sha256(bytes), document_kind: 'application_zip',
           attachments: accepted.map(({ subject, filename }) => ({ subject, filename, sha256: sha256(files[filename]) })),
           application_sha256: sha256(files['application.xlsx']),
@@ -255,13 +325,29 @@ ${formTag('send', '<label><input type="checkbox" name="understood" value="yes"> 
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const url = `http://127.0.0.1:${server.address().port}`;
   console.log(`申請者ウォークスルー: ${url}`);
-  if (flag === '--test') {
+  if (test) {
     const { chromium } = await import('playwright-core');
     const browser = await chromium.launch();
     try {
       const tab = await browser.newPage();
       await tab.goto(url);
-      await tab.getByRole('button', { name: '候補を確認する' }).click();
+      await tab.getByRole('button', { name: '変換案を確認する' }).click();
+      await tab.getByText('記入先 E10', { exact: false }).waitFor();
+      assert.equal(await tab.getByLabel('父氏名のセル').inputValue(), 'E11');
+      const beforeApproval = await tab.request.get(url + '/template');
+      assert.equal(beforeApproval.status(), 404);
+      await tab.getByRole('button', { name: 'soraneForm を承認して保存' }).click();
+      await tab.getByRole('alert').getByText(/父氏名は.*E10/).waitFor();
+      await tab.getByLabel('父氏名のセル').fill('E10');
+      await tab.getByLabel('同居親族氏名のシート').fill('申込書（表）');
+      await tab.getByRole('button', { name: 'soraneForm を承認して保存' }).click();
+      await tab.getByRole('alert').getByText(/同居親族氏名は.*申込書（裏）.*C33/).waitFor();
+      await tab.getByLabel('同居親族氏名のシート').fill('申込書（裏）');
+      await tab.getByRole('button', { name: 'soraneForm を承認して保存' }).click();
+      await tab.getByRole('link', { name: '承認した soraneForm をダウンロード' }).waitFor();
+      const saved = await (await tab.request.get(url + '/template')).json();
+      assert.deepEqual(saved.bindings, form.bindings);
+      await tab.getByRole('button', { name: '開き直して記入候補を確認する' }).click();
       await tab.getByText('申込書（裏） C33', { exact: true }).waitFor();
       await tab.getByRole('button', { name: '申請一式を確認する' }).click();
       assert.equal(await tab.getByRole('alert').getByRole('listitem').count(), 2);
@@ -282,7 +368,7 @@ ${formTag('send', '<label><input type="checkbox" name="understood" value="yes"> 
       await tab.getByRole('checkbox').check();
       await tab.getByRole('button', { name: '試験提出する' }).click();
       await tab.getByRole('heading', { name: 'リレー受領（試験）' }).waitFor();
-      console.log('PASS: 表裏の反映・添付不足と取り違えの拒否・送信確認・復号後の3ファイル照合');
+      console.log('PASS: 変換案の修正・テンプレートの保存と再読込・添付確認・復号後の3ファイル照合');
     } finally {
       await browser.close();
     }
