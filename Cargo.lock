@@ -9475,6 +9475,7 @@ dependencies = [
  "tiff",
  "tiny-skia 0.11.4",
  "unicode-segmentation",
+ "url",
  "wait-timeout",
 ]
 
@@ -9933,8 +9934,12 @@ dependencies = [
  "p384 0.13.1",
  "roxmltree 0.21.1",
  "rsa",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "sha1 0.10.7",
  "sha2 0.10.9",
  "x509-cert",
+ "x509-ocsp",
 ]
 
 [[package]]

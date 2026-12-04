@@ -11,7 +11,7 @@ use ibis_ofd::OfdContainer;
 use ibis_xps::XpsContainer;
 use ibis_pdf::interpret::{FontResolver, interpret_page_scene_with_font_resolver};
 use ibis_pdf::scene::{PageInfo, PageScene, collect_pages};
-use ibis_pdf::signature::{SignatureRecord, inspect_signatures};
+use ibis_pdf::signature::{DssSummary, SignatureRecord, TimestampEvidence, inspect_signature_evidence};
 use ibis_pdf::{PdfContainer, Result};
 
 pub mod editor;
@@ -69,6 +69,7 @@ pub struct PdfViewerState {
     source: ViewerSource,
     pub pages: Vec<PageInfo>,
     pub signatures: Vec<SignatureRecord>,
+    dss: DssSummary,
     ofd_signature_status: Option<String>,
     scene_cache: HashMap<usize, Arc<PageScene>>,
     image_cache: HashMap<(usize, usize), Option<Arc<RenderImage>>>,
@@ -89,6 +90,25 @@ pub struct PdfViewerState {
     fonts_generation: u64,
 }
 
+fn timestamp_line(timestamp: &TimestampEvidence) -> String {
+    use ibis_office_shell::i18n::{format, text};
+    use ibis_pdf::signature::TimestampStatus;
+    let key = match timestamp.status {
+        TimestampStatus::Matches => "shell.signature.pdf.timestamp-match",
+        TimestampStatus::ImprintMismatch => "shell.signature.pdf.timestamp-imprint",
+        TimestampStatus::SignatureMismatch => "shell.signature.pdf.timestamp-signature",
+        TimestampStatus::InvalidSigner => "shell.signature.pdf.timestamp-signer",
+        TimestampStatus::Malformed => "shell.signature.pdf.timestamp-malformed",
+        TimestampStatus::Unsupported => "shell.signature.pdf.timestamp-unsupported",
+        TimestampStatus::Future => "shell.signature.pdf.timestamp-future",
+    };
+    let result = text(key);
+    match &timestamp.generation_time {
+        Some(time) => format("shell.signature.pdf.timestamp-time", &[("time", time), ("result", &result)]),
+        None => format("shell.signature.pdf.timestamp", &[("result", &result)]),
+    }
+}
+
 impl PdfViewerState {
     /// Empty viewer state used as a non-panicking placeholder while loading.
     pub fn empty() -> Self {
@@ -96,6 +116,7 @@ impl PdfViewerState {
             source: ViewerSource::Empty,
             pages: Vec::new(),
             signatures: Vec::new(),
+            dss: DssSummary::default(),
             ofd_signature_status: None,
             scene_cache: HashMap::new(),
             image_cache: HashMap::new(),
@@ -164,11 +185,12 @@ impl PdfViewerState {
         }
         let mut container = PdfContainer::from_bytes(raw)?;
         let pages = collect_pages(&mut container)?;
-        let signatures = inspect_signatures(&mut container)?;
+        let inspection = inspect_signature_evidence(&mut container, &[], None)?;
         Ok(Self {
             source: ViewerSource::Pdf(Arc::new(Mutex::new(container))),
             pages,
-            signatures,
+            signatures: inspection.signatures,
+            dss: inspection.dss,
             ..Self::empty()
         })
     }
@@ -238,7 +260,11 @@ impl PdfViewerState {
                         lines.push(format("shell.signature.report.pdf-format", &[("name", &name)]));
                     }
                     use ibis_pdf::signature::{CmsInspection, CmsSignerStatus};
+                    if let Some(timestamp) = &record.document_timestamp {
+                        lines.push(timestamp_line(timestamp));
+                    }
                     let cms_result = match &record.cms {
+                        CmsInspection::Unsupported if record.document_timestamp.is_some() => None,
                         CmsInspection::Unsupported => Some("shell.signature.pdf.cms.unsupported"),
                         CmsInspection::InvalidByteRange => Some("shell.signature.pdf.cms.range"),
                         CmsInspection::Malformed => Some("shell.signature.pdf.cms.malformed"),
@@ -257,12 +283,25 @@ impl PdfViewerState {
                                     ("signature", &signer.signature_name.map_or(signer.signature_oid.as_str(), |name| name)),
                                     ("digest", &signer.digest_name.map_or(signer.digest_oid.as_str(), |name| name)), ("result", &text(key)),
                                 ]));
+                                if let Some(timestamp) = &signer.timestamp {
+                                    lines.push(timestamp_line(timestamp));
+                                }
                             }
                             None
                         }
                     };
                     if let Some(key) = cms_result {
                         lines.push(format("shell.signature.pdf.cms.summary", &[("result", &text(key))]));
+                    }
+                }
+                if self.dss.present {
+                    lines.push(format("shell.signature.pdf.dss", &[
+                        ("certificates", &self.dss.certificates),
+                        ("crls", &self.dss.crls),
+                        ("ocsp", &self.dss.ocsp_responses),
+                    ]));
+                    if self.dss.unreadable {
+                        lines.push(text("shell.signature.pdf.dss-unreadable").to_string());
                     }
                 }
                 lines.push(String::new());
