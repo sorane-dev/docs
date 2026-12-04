@@ -1,10 +1,13 @@
 """Regression checks for evidence numbering and the court statement cell types."""
 
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from xml.etree import ElementTree
+from zipfile import ZipFile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "court-evidence-xlsx.py"
 SPEC = importlib.util.spec_from_file_location("court_evidence_xlsx", SCRIPT)
@@ -62,6 +65,49 @@ class CourtEvidenceStatementTest(unittest.TestCase):
         self.assertEqual(cell.get("t"), "inlineStr")
         self.assertEqual(cell.findtext("is/t"), "=1&2")
         self.assertIsNone(cell.find("f"))
+
+
+    def write_package(self, portal, statement=None):
+        source = self.root / self.exhibit["forFiling"]
+        source.write_bytes(b"%PDF-1.7\ncase exhibit")
+        case_path = self.root / "case.json"
+        self.case["case"] = "架空事件"
+        case_path.write_text(json.dumps(self.case, ensure_ascii=False), encoding="utf-8")
+        output = self.root / f"{portal}.zip"
+        STATEMENT.write_package(case_path, output, portal, statement)
+        return output
+
+    def test_mints_includes_statement_and_only_requested_original(self):
+        (self.root / "review.pdf").write_bytes(b"%PDF-1.7\nreview")
+        (self.root / "original.docx").write_bytes(b"example")
+        self.exhibit["original"] = "original.docx"
+        output = self.write_package("mints", "review.pdf")
+        with ZipFile(output) as archive:
+            report = json.loads(archive.read("manifest.json"))
+            entry = report["exhibits"][0]
+            self.assertNotIn("outsideRecord", entry)
+            self.assertIn("statement/証拠説明書.pdf", archive.namelist())
+            self.assertEqual(entry["evidence"]["sha256"],
+                             hashlib.sha256(archive.read(entry["evidence"]["path"])).hexdigest())
+        output.unlink()
+        self.exhibit["includeOriginalOutside"] = True
+        with ZipFile(self.write_package("mints", "review.pdf")) as archive:
+            self.assertIn("outside-record/甲001-2 original.docx", archive.namelist())
+
+    def test_treees_emits_form_text_and_rejects_outside_record_audio(self):
+        self.exhibit.update(kind="electronic", notes="紙を電子化")
+        output = self.write_package("treees")
+        with ZipFile(output) as archive:
+            self.assertFalse(any(name.startswith("statement/") for name in archive.namelist()))
+            form = archive.read("treees-form.txt").decode()
+            self.assertIn("原本／写し　\n", form)
+            self.assertIn("補足事項　紙を電子化", form)
+        output.unlink()
+        (self.root / "audio.mp3").write_bytes(b"example")
+        self.exhibit.update(original="audio.mp3", includeOriginalOutside=True)
+        with self.assertRaisesRegex(ValueError, "拡張子"):
+            self.write_package("treees")
+        self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

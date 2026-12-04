@@ -40,3 +40,23 @@ python3 scripts/court-evidence-xlsx.py ./case/case.json \
 - 対応する雛形の明細欄は9件です。10件以上の場合は、対象の明細を分けて通し番号を指定し、別ファイルとして生成してください。生成時は既存の出力を上書きしません。
 
 出力をsoraneDocsで開き、記載内容と印刷プレビューを確認します。雛形に含まれる記載例は2枚目のシートにあります。提出用PDFには1枚目の証拠説明書を選びます。
+
+## mints・TreeeSの提出用ファイルを準備する
+
+同じ案件データから、提出前に確認するローカルZIPを作れます。提出先は、事件の案内に従って明示します。
+
+```sh
+python3 scripts/court-evidence-xlsx.py prepare ./case/case.json ./case/mints-review.zip \
+  --portal mints --statement 証拠説明書.pdf
+
+python3 scripts/court-evidence-xlsx.py prepare ./case/case.json ./case/treees-review.zip \
+  --portal treees
+```
+
+mintsでは、事前に内容を確認した証拠説明書PDFを案件フォルダーに置き、`--statement` にフォルダーからの相対パスを指定します。ZIPの `statement/` にPDFが入り、`evidence/` には「証拠」欄に添付する個別ファイルが入ります。 [mintsの証拠提出手引](https://www.courts.go.jp/assets/koshin_071031_f3jyunbi_tebiki.pdf#page=28)
+
+TreeeSでは、`treees-form.txt` の証拠番号・証拠の表示・作成年月日・立証趣旨・原本／写し・作成者・補足事項をフォームへ転記します。電磁的記録では原本／写しを空欄にします。紙を電子化した場合等の補足は、案件データの `notes` に記録します。 [TreeeSの証拠提出手引](https://www.courts.go.jp/assets/treees_tebiki.pdf#page=32)
+
+元データも提出する場合は、対象の明細に `"includeOriginalOutside": true` を指定します。その明細の `original` が `outside-record/` に入ります。ファイル形式は、書証か電磁的記録か、および記録領域か記録外かで確認します。各ファイルのパス、サイズとSHA-256は `manifest.json` に記録されます。
+
+提出時はZIPを展開し、個別ファイルを公式画面の該当欄へ添付します。証拠番号のファイル内表記、標目と内容の一致、秘匿処理、容量の上限は提出画面と事件の指示に沿って確認してください。
