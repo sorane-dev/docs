@@ -71,10 +71,12 @@ try {
   assert.deepEqual(summary.first, [['種別', 'Building'], ['gml:id', 'first'], ['計測高さ', '12 m']]);
   assert.deepEqual(summary.last, [['種別', 'Building'], ['gml:id', 'second-building']]);
   assert.equal(summary.beyond, null);
+  await page.locator('#file:enabled').waitFor({ state: 'attached' });
   await page.locator('#file').setInputFiles({
     name: 'buildings.gml', mimeType: 'application/xml', buffer: Buffer.from(fixture),
   });
-  await page.locator('#status').getByText(/12 三角形 · LOD2 1／LOD1 1/).waitFor();
+  await page.waitForFunction(() => /12 三角形 · LOD2 1／LOD1 1|開けませんでした/.test(document.querySelector('#status').textContent));
+  assert.match(await page.locator('#status').innerText(), /12 三角形 · LOD2 1／LOD1 1/);
   assert.ok(await page.locator('#reset').isEnabled());
   const box = await page.locator('#viewport canvas').boundingBox();
   assert.ok(box);
