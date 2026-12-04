@@ -4,8 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use roxmltree::Node;
+use roxmltree::{ExpandedName, Node};
 use serde::Deserialize;
+
+use crate::xml;
 
 use super::{Field, MAX_BYTES, Preview, SIZE_LIMIT_ERROR, check_depth, push, xml_name};
 
@@ -113,18 +115,6 @@ pub fn select_shared(
         .map_err(SharedError::Invalid)
 }
 
-impl Root {
-    fn matches(&self, root: Node<'_, '_>) -> bool {
-        let tag = root.tag_name();
-        tag.name() == self.name
-            && tag.namespace().unwrap_or_default() == self.namespace
-            && self
-                .attributes
-                .iter()
-                .all(|(key, value)| root.attribute(key.as_str()) == Some(value.as_str()))
-    }
-}
-
 impl Definition {
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() > MAX_DEFINITION_BYTES {
@@ -139,8 +129,14 @@ impl Definition {
     }
 
     fn matches(&self, root: Node<'_, '_>) -> Result<bool, String> {
-        if !self.root.matches(root) {
+        if !xml::has_element_name(root, xml::name(Some(&self.root.namespace), &self.root.name)) {
             return Ok(false);
+        }
+        for (key, value) in &self.root.attributes {
+            let name = self.selector_name(key, None)?;
+            if xml::attr_exact(root, name) != Some(value.as_str()) {
+                return Ok(false);
+            }
         }
         for selector in &self.root.elements {
             let nodes = self.select(root, &selector.path)?;
@@ -180,30 +176,32 @@ impl Definition {
         }
         let mut matches = vec![root];
         for segment in path {
-            let (namespace, local) = match segment.split_once(':') {
-                Some((prefix, local)) => (
-                    self.namespaces
-                        .get(prefix)
-                        .ok_or("Unknown XML view namespace prefix")?
-                        .as_str(),
-                    local,
-                ),
-                None => (self.root.namespace.as_str(), segment.as_str()),
-            };
-            if local.is_empty() || local.contains([':', '/', '*', '[', ']']) {
-                return Err("Invalid XML view element name".into());
-            }
+            let name = self.selector_name(segment, Some(&self.root.namespace))?;
             matches = matches
                 .into_iter()
                 .flat_map(|node| node.children())
-                .filter(|child| {
-                    child.is_element()
-                        && child.tag_name().name() == local
-                        && child.tag_name().namespace().unwrap_or_default() == namespace
-                })
+                .filter(|child| xml::has_element_name(*child, name))
                 .collect();
         }
         Ok(matches)
+    }
+
+    fn selector_name<'a>(
+        &'a self,
+        selector: &'a str,
+        default_namespace: Option<&'a str>,
+    ) -> Result<ExpandedName<'a, 'a>, String> {
+        let (namespace, local) = match selector.split_once(':') {
+            Some((prefix, local)) => (
+                Some(self.namespaces.get(prefix).ok_or("Unknown XML view namespace prefix")?.as_str()),
+                local,
+            ),
+            None => (default_namespace, selector),
+        };
+        if local.is_empty() || local.contains([':', '/', '*', '[', ']']) {
+            return Err("Invalid XML view name".into());
+        }
+        Ok(xml::name(namespace, local))
     }
 
     fn render(
@@ -398,6 +396,29 @@ mod tests {
         assert_eq!(reordered.fields[4].name, "保険料");
         assert_eq!(reordered.fields[4].value, "48,000 円");
         assert_eq!(reordered.fields.len(), preview.fields.len());
+    }
+
+    #[test]
+    fn selectors_distinguish_unqualified_attributes_and_prefixed_elements() {
+        let source = br#"<data xmlns="urn:data" xmlns:m="urn:meta" xmlns:other="urn:other"
+            other:version="9" m:version="2" version="1">
+              <value>plain</value><other:value>ignored</other:value><m:value>named</m:value>
+            </data>"#;
+        let definition = br#"{
+            "version": 1, "title": "Namespaced selectors",
+            "root": {"name": "data", "namespace": "urn:data",
+                     "attributes": {"version": "1", "meta:version": "2"}},
+            "namespaces": {"meta": "urn:meta"},
+            "entries": [
+                {"kind": "field", "label": "Plain", "path": ["value"]},
+                {"kind": "field", "label": "Namespaced", "path": ["meta:value"]}
+            ]
+        }"#;
+        let preview = read(source, definition).unwrap();
+        assert_eq!(preview.fields[1].value, "plain");
+        assert_eq!(preview.fields[2].value, "named");
+        let only_namespaced = std::str::from_utf8(source).unwrap().replace(" version=\"1\"", "");
+        assert!(read(only_namespaced.as_bytes(), definition).is_err());
     }
 
     #[test]

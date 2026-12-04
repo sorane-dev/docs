@@ -390,10 +390,9 @@ fn parse_kml_coords(text: &str) -> Vec<(f64, f64)> {
 }
 
 pub fn parse_kml(data: &[u8]) -> Result<GisDataset, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("KML is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("KML", e))?;
+    let doc = crate::xml::parse_format(data, "KML is not valid UTF-8", |error| {
+        Error::xml("KML", error)
+    })?;
     let mut ds = GisDataset {
         format: "KML (Keyhole Markup Language)".into(),
         ..Default::default()
@@ -521,10 +520,9 @@ pub fn parse_kmz(data: &[u8]) -> Result<GisDataset, Error> {
 }
 
 pub fn parse_gpx(data: &[u8]) -> Result<GisDataset, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("GPX is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("GPX", e))?;
+    let doc = crate::xml::parse_format(data, "GPX is not valid UTF-8", |error| {
+        Error::xml("GPX", error)
+    })?;
     let mut ds = GisDataset {
         format: "GPX (GPS Exchange Format)".into(),
         ..Default::default()

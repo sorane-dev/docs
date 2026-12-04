@@ -3,10 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use roxmltree::Document;
-
 use crate::format_util::escape_xml;
+use crate::xml;
 use crate::{Error, Opened};
+
+const INSTANCE_NS: &str = "http://www.xbrl.org/2003/instance";
 
 #[derive(Debug, Clone)]
 pub struct XbrlContext {
@@ -71,8 +72,13 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
     if !is_xbrl(data) {
         return Err(Error::new("Not an XBRL / EDINET instance document"));
     }
-    let text = std::str::from_utf8(data).map_err(|_| Error::new("XBRL file is not valid UTF-8"))?;
-    let doc = Document::parse(text).map_err(|e| Error::new(format!("Invalid XBRL XML: {e}")))?;
+    let doc = crate::xml::parse_format(data, "XBRL file is not valid UTF-8", |error| {
+        Error::new(format!("Invalid XBRL XML: {error}"))
+    })?;
+
+    if !xml::has_element_name(doc.root_element(), (INSTANCE_NS, "xbrl").into()) {
+        return Err(Error::new("Not an XBRL / EDINET instance document"));
+    }
 
     let mut contexts = Vec::new();
     let mut facts = Vec::new();
@@ -80,13 +86,16 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
 
     for node in doc.descendants().filter(|n| n.is_element()) {
         let local = node.tag_name().name();
-        if local == "context" {
-            let id = node.attribute("id").unwrap_or("").to_string();
+        if xml::has_element_name(node, (INSTANCE_NS, "context").into()) {
+            let id = xml::attr_exact(node, "id".into()).unwrap_or("").to_string();
             let mut entity = String::new();
             let mut instant = String::new();
             let mut start = String::new();
             let mut end = String::new();
-            for ch in node.descendants().filter(|n| n.is_element()) {
+            for ch in node
+                .descendants()
+                .filter(|node| node.is_element() && node.tag_name().namespace() == Some(INSTANCE_NS))
+            {
                 match ch.tag_name().name() {
                     "identifier" => {
                         if let Some(t) = ch.text() {
@@ -124,7 +133,7 @@ pub fn inspect_xbrl(data: &[u8]) -> Result<XbrlSummary, Error> {
             continue;
         }
 
-        if let Some(ctx_ref) = node.attribute("contextRef") {
+        if let Some(ctx_ref) = xml::attr_exact(node, "contextRef".into()) {
             let raw_val = node.text().unwrap_or("").trim();
             if raw_val.is_empty() || raw_val.len() > 240 {
                 continue;
@@ -313,5 +322,25 @@ mod tests {
         let wb = open_workbook(xbrl).unwrap();
         let xlsx = wb.source.save(&wb.presentation, Default::default()).unwrap();
         assert!(xlsx.starts_with(b"PK\x03\x04"));
+    }
+
+    #[test]
+    fn instance_metadata_uses_expanded_names() {
+        let report = br#"<x:xbrl xmlns:x="http://www.xbrl.org/2003/instance"
+            xmlns:external="urn:another-vocabulary">
+          <x:context external:id="wrong" id="actual">
+            <x:entity><x:identifier>actual-entity</x:identifier></x:entity>
+            <x:period><x:instant>2025-01-01</x:instant><external:instant>2099-01-01</external:instant></x:period>
+          </x:context>
+          <external:context id="extra"/>
+          <external:Revenue external:contextRef="ignored" contextRef="actual" unitRef="JPY">100</external:Revenue>
+          <external:Revenue external:contextRef="ignored">999</external:Revenue>
+        </x:xbrl>"#;
+        let summary = inspect_xbrl(report).unwrap();
+        assert_eq!(summary.contexts.len(), 1);
+        assert_eq!(summary.contexts[0].id, "actual");
+        assert_eq!(summary.contexts[0].period, "2025-01-01");
+        assert_eq!(summary.facts.len(), 1);
+        assert_eq!(summary.facts[0].context_ref, "actual");
     }
 }

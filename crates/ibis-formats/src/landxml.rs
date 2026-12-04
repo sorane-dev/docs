@@ -176,9 +176,9 @@ impl Preview {
 }
 
 fn read(data: &[u8], render: bool) -> Result<Preview, Error> {
-    let text = std::str::from_utf8(data).map_err(|_| Error::new("J-LandXML requires UTF-8"))?;
-    let xml = roxmltree::Document::parse(text)
-        .map_err(|err| Error::new(format!("Invalid J-LandXML: {err}")))?;
+    let xml = crate::xml::parse_format(data, "J-LandXML requires UTF-8", |error| {
+        Error::new(format!("Invalid J-LandXML: {error}"))
+    })?;
     let root = xml.root_element();
     if !root.has_tag_name((NS, "LandXML")) {
         return Err(Error::new("Expected a LandXML 1.2 document"));

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 
 use crate::Error;
 
@@ -94,10 +94,9 @@ fn short_date(s: Option<String>) -> Option<String> {
 }
 
 fn parse_mspdi_xml(data: &[u8]) -> Result<ProjectSummary, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("MSPDI XML is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = Document::parse(text).map_err(|e| Error::xml("MSPDI XML", e))?;
+    let doc = crate::xml::parse_format(data, "MSPDI XML is not valid UTF-8", |error| {
+        Error::xml("MSPDI XML", error)
+    })?;
     let root = doc.root_element();
 
     let title = child_text(root, "Title")
