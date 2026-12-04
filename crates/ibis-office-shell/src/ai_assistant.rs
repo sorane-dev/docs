@@ -168,6 +168,51 @@ pub struct UiMessage {
     preview_replacement: bool,
 }
 
+#[cfg(target_family = "wasm")]
+struct PendingWebOpen {
+    url: String,
+    name: String,
+    title: Option<String>,
+    completion: futures::channel::oneshot::Receiver<Result<(), String>>,
+}
+
+#[cfg(target_family = "wasm")]
+impl PendingWebOpen {
+    fn start(url: String, name: String, title: Option<String>, cx: &mut App) -> Self {
+        let (sender, completion) = futures::channel::oneshot::channel();
+        let (open_url, open_name) = (url.clone(), name.clone());
+        cx.defer(move |cx| {
+            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                let task = editor.open_web_url_task(open_url, open_name, window, cx);
+                cx.spawn(async move |_, _| {
+                    let _ = sender.send(task.await);
+                }).detach();
+            });
+        });
+        Self { url, name, title, completion }
+    }
+
+    async fn result(self) -> (String, String) {
+        let label = self.title.as_deref().unwrap_or(&self.name);
+        match self.completion.await.unwrap_or_else(|_| Err("document_open_cancelled".to_string())) {
+            Ok(()) => {
+                let mut result = json!({ "opened": true, "url": self.url, "name": self.name });
+                if let Some(title) = &self.title {
+                    result["title"] = json!(title);
+                }
+                (result.to_string(), format!("✓ open_document ({label})"))
+            }
+            Err(detail) => {
+                let error = if detail == "document_open_cancelled" { "document_open_cancelled" } else { "document_open_failed" };
+                (
+                    json!({ "opened": false, "error": error, "detail": detail, "url": self.url, "name": self.name }).to_string(),
+                    format!("✗ open_document ({label}: {detail})"),
+                )
+            }
+        }
+    }
+}
+
 impl UiMessage {
     fn new(kind: UiMessageKind, text: impl Into<String>) -> Self {
         Self {
@@ -1774,11 +1819,12 @@ impl SlideEditor {
         }
     }
 
-    pub(crate) fn execute_launcher_tool(
+    fn execute_launcher_tool(
         &mut self,
         call: &ToolCall,
         window: &mut Window,
         cx: &mut Context<Self>,
+        #[cfg(target_family = "wasm")] pending_open: &mut Option<PendingWebOpen>,
     ) -> (String, String) {
         let name = call.function.name.as_str();
         let args = call.function.arguments.as_str();
@@ -1947,14 +1993,8 @@ impl SlideEditor {
                             Some((url.to_string(), name))
                         });
                     if let Some((url, name)) = target {
-                        let result = json!({ "opened": true, "url": url, "name": name }).to_string();
-                        let label = format!("✓ open_document ({name})");
-                        cx.defer(move |cx| {
-                            crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                                editor.open_web_url(url, name, window, cx);
-                            });
-                        });
-                        return (result, label);
+                        *pending_open = Some(PendingWebOpen::start(url, name, None, cx));
+                        return (String::new(), String::new());
                     }
                     let needle = requested.to_lowercase();
                     if !needle.is_empty()
@@ -1976,17 +2016,8 @@ impl SlideEditor {
                                 })
                             });
                         if let Some(item) = matched {
-                            let url_owned = item.url.clone();
-                            let name_owned = item.name.clone();
-                            cx.defer(move |cx| {
-                                crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                                    editor.open_web_url(url_owned, name_owned, window, cx);
-                                });
-                            });
-                            return (
-                                json!({ "opened": true, "name": item.name, "title": item.title, "url": item.url }).to_string(),
-                                format!("✓ open_document ({})", item.title),
-                            );
+                            *pending_open = Some(PendingWebOpen::start(item.url.clone(), item.name.clone(), Some(item.title.clone()), cx));
+                            return (String::new(), String::new());
                         }
                     }
                     let target = parsed.url.as_deref().filter(|url| !url.trim().is_empty()).unwrap_or(requested);
@@ -5262,43 +5293,53 @@ impl SlideEditor {
                         if !out.tool_calls.is_empty() && round < MAX_TOOL_ROUNDS {
                             let assistant_msg = out.assistant_message();
                             outbound.push(assistant_msg.clone());
-                            let mut should_continue = false;
-                            let _ = this.update_in(cx, |editor, window, cx| {
-                                let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                            let active = this.update(cx, |editor, cx| {
+                                let Some(panel) = editor.ai_assistant.as_mut() else { return false };
                                 if !panel.streaming || panel.run_id != run_id {
-                                    return;
+                                    return false;
                                 }
                                 panel.streaming_text.clear();
                                 if !out.content.is_empty() {
-                                    panel.messages.push(UiMessage::new(
-                                        UiMessageKind::Assistant,
-                                        out.content.clone(),
-                                    ));
+                                    panel.messages.push(UiMessage::new(UiMessageKind::Assistant, out.content.clone()));
                                 }
                                 if !rewrite_selection {
                                     panel.history.push(assistant_msg.clone());
                                 }
-                                for call in &out.tool_calls {
-                                    let (result_json, label) = editor.execute_launcher_tool(call, window, cx);
-                                    if let Some(panel) = editor.ai_assistant.as_mut() {
-                                        panel.messages.push(UiMessage::new(UiMessageKind::Tool, label));
-                                        let tool_msg = ChatMessage::tool_result(&call.id, result_json);
-                                        if !rewrite_selection {
-                                            panel.history.push(tool_msg.clone());
-                                        }
-                                        outbound.push(tool_msg);
-                                    }
-                                }
-                                if let Some(panel) = editor.ai_assistant.as_mut() {
-                                    panel.scroll_handle.scroll_to_bottom();
-                                }
-                                should_continue = true;
                                 cx.notify();
-                            });
-                            if should_continue {
-                                continue;
+                                true
+                            }).unwrap_or(false);
+                            if !active { return; }
+                            for call in &out.tool_calls {
+                                let Ok(Some((result, pending))) = this.update_in(cx, |editor, window, cx| {
+                                    if !editor.ai_assistant.as_ref().is_some_and(|panel| panel.streaming && panel.run_id == run_id) {
+                                        return None;
+                                    }
+                                    let mut pending = None;
+                                    let result = editor.execute_launcher_tool(call, window, cx, &mut pending);
+                                    Some((result, pending))
+                                }) else { return };
+                                let (result_json, label) = match pending {
+                                    Some(open) => open.result().await,
+                                    None => result,
+                                };
+                                let active = this.update(cx, |editor, cx| {
+                                    let Some(panel) = editor.ai_assistant.as_mut() else { return false };
+                                    if !panel.streaming || panel.run_id != run_id {
+                                        return false;
+                                    }
+                                    panel.messages.push(UiMessage::new(UiMessageKind::Tool, label));
+                                    let tool_msg = ChatMessage::tool_result(&call.id, result_json);
+                                    if !rewrite_selection {
+                                        panel.history.push(tool_msg.clone());
+                                    }
+                                    outbound.push(tool_msg);
+                                    panel.scroll_handle.scroll_to_bottom();
+                                    cx.notify();
+                                    true
+                                }).unwrap_or(false);
+                                if !active { return; }
                             }
-                            return;
+                            continue;
                         }
                         let _ = this.update(cx, |editor, cx| {
                             let Some(panel) = editor.ai_assistant.as_mut() else { return };

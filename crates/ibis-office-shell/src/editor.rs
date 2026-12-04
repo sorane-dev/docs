@@ -1796,43 +1796,52 @@ impl SlideEditor {
     /// running WASM window without reloading the page.
     #[cfg(target_family = "wasm")]
     pub fn open_web_url(&mut self, url: String, fallback_name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_web_url_task(url, fallback_name, window, cx).detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn open_web_url_task(
+        &mut self, url: String, fallback_name: String, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
         let closed = self.closed;
         self.set_status(crate::i18n::format("file.opening", &[("name", &fallback_name)]), cx);
         cx.spawn_in(window, async move |this, cx| {
-            match crate::web::fetch_url(&url).await {
-                Ok((fetched_name, data)) => {
-                    let name = if fetched_name.is_empty() { fallback_name } else { fetched_name };
-                    this.update_in(cx, |this, window, cx| {
-                        if this.closed != closed || this.web.open_generation != generation {
-                            return;
-                        }
-                        this.open_web_bytes(name, data, false, window, cx);
-                    })
-                    .ok();
+            let fetched = crate::web::fetch_url(&url).await;
+            let task = this.update_in(cx, |this, window, cx| {
+                if this.closed != closed || this.web.open_generation != generation {
+                    return Err("document_open_cancelled".to_string());
                 }
-                Err(err) => {
-                    this.update(cx, |this, cx| {
-                        if this.closed != closed || this.web.open_generation != generation {
-                            return;
-                        }
+                match fetched {
+                    Ok((fetched_name, data)) => {
+                        let name = if fetched_name.is_empty() { fallback_name } else { fetched_name };
+                        Ok(this.open_web_bytes_task(name, data, false, window, cx))
+                    }
+                    Err(err) => {
                         this.set_status(
                             crate::i18n::format("file.open-failed", &[("name", &fallback_name), ("error", &err)]),
                             cx,
                         );
-                    })
-                    .ok();
+                        Err(err)
+                    }
                 }
-            }
+            }).map_err(|_| "document_open_cancelled".to_string())??;
+            task.await
         })
-        .detach();
     }
 
     /// Show the loading state before parsing and prefetching the complete
     /// document. Initial links and the file picker use the same safe path.
     #[cfg(target_family = "wasm")]
     pub fn open_web_bytes(&mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_web_bytes_task(name, data, initial, window, cx).detach();
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_web_bytes_task(
+        &mut self, name: String, data: Vec<u8>, initial: bool, window: &mut Window, cx: &mut Context<Self>,
+    ) -> Task<Result<(), String>> {
         self.jtd.gallery_generation = self.jtd.gallery_generation.wrapping_add(1);
         self.web.open_generation = self.web.open_generation.wrapping_add(1);
         let generation = self.web.open_generation;
@@ -1853,21 +1862,23 @@ impl SlideEditor {
                 if initial {
                     crate::web::initial_open_failed(name, error);
                 }
+                error.to_string()
             };
+            let cancelled = || "document_open_cancelled".to_string();
             // Let the empty document show before reading the file, which
             // holds the page while it runs.
             cx.background_executor().timer(std::time::Duration::from_millis(50)).await;
             if !this.update(cx, |this, _| this.closed == closed && this.web.open_generation == generation).unwrap_or(false) {
-                return;
+                return Err(cancelled());
             }
             let extension = name.rsplit_once('.').map(|(_, ext)| ext);
             if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
                 && let Some((text, needs_tree)) = crate::read_file::linkage_csv(&data)
             {
                 if needs_tree {
-                    this.update_in(cx, |this, window, cx| {
+                    return this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation {
-                            return;
+                            return Err(cancelled());
                         }
                         match crate::structured_view::create_csv_view(name.clone(), data, window, cx) {
                             Ok(view) => {
@@ -1878,51 +1889,45 @@ impl SlideEditor {
                                 this.status = None;
                                 window.set_window_title(&format!("{name} — Docs"));
                                 cx.notify();
+                                Ok(())
                             }
-                            Err(err) => {
-                                fail_open(this, &name, &err, cx);
-                            }
+                            Err(err) => Err(fail_open(this, &name, &err, cx)),
                         }
-                    })
-                    .ok();
-                    return;
+                    }).map_err(|_| cancelled())?;
                 }
                 let literal = ibis_formats::csv::workbook_from_literal_fields(text, "Sheet1", None)
                     .and_then(ibis_formats::open)
                     .map_err(|e| e.to_string());
                 let result = literal;
-                this.update_in(cx, |this, window, cx| {
-                    if this.closed != closed || this.web.open_generation != generation { return; }
+                return this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
-                        Ok(opened) => this.load(opened.presentation, name, window, cx),
-                        Err(err) => fail_open(this, &name, &err, cx),
+                        Ok(opened) => { this.load(opened.presentation, name, window, cx); Ok(()) }
+                        Err(err) => Err(fail_open(this, &name, &err, cx)),
                     }
-                }).ok();
-                return;
+                }).map_err(|_| cancelled())?;
             }
             use crate::read_file::{CommonOpen, PreviewImport};
             let preview_import = PreviewImport::detect(extension, &data);
             if let Some(PreviewImport::FixedLayout(format)) = preview_import {
                 let result = format.read(data.into());
-                this.update_in(cx, |this, window, cx| {
-                    if this.closed != closed || this.web.open_generation != generation { return; }
+                return this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
-                        Ok(presentation) => this.load(presentation, name, window, cx),
-                        Err(err) => fail_open(this, &name, &err, cx),
+                        Ok(presentation) => { this.load(presentation, name, window, cx); Ok(()) }
+                        Err(err) => Err(fail_open(this, &name, &err, cx)),
                     }
-                }).ok();
-                return;
+                }).map_err(|_| cancelled())?;
             }
             if preview_import == Some(PreviewImport::Jtd) {
                 let result = crate::jtd_preview::read(&data);
-                this.update_in(cx, |this, window, cx| {
-                    if this.closed != closed || this.web.open_generation != generation { return; }
+                return this.update_in(cx, |this, window, cx| {
+                    if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                     match result {
-                        Ok((presentation, gallery)) => this.load_jtd(presentation, name, data, gallery, window, cx),
-                        Err(err) => fail_open(this, &name, &err, cx),
+                        Ok((presentation, gallery)) => { this.load_jtd(presentation, name, data, gallery, window, cx); Ok(()) }
+                        Err(err) => Err(fail_open(this, &name, &err, cx)),
                     }
-                }).ok();
-                return;
+                }).map_err(|_| cancelled())?;
             }
             // Shared format dispatch (Lawtext, DICOM, FHIR, CycloneDX/OSV JSON, Markdown, Hancom/ODF, DocxConvert).
             let production_image = extension.is_some_and(ibis_formats::production_image::supports_extension);
@@ -1969,14 +1974,12 @@ impl SlideEditor {
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Table,
                             };
-                            this.update_in(cx, |this, window, cx| {
+                            return this.update_in(cx, |this, window, cx| {
                                 if this.closed != closed || this.web.open_generation != generation {
-                                    return;
+                                    return Err(cancelled());
                                 }
-                                this.open_structured_table_source(source, window, cx);
-                            })
-                            .ok();
-                            return;
+                                this.open_structured_table_source(source, window, cx)
+                            }).map_err(|_| cancelled())?;
                         }
                         if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
                             let source = crate::structured_code_view::StructuredSource {
@@ -1986,16 +1989,13 @@ impl SlideEditor {
                                 available_modes: modes,
                                 active_mode: crate::structured_code_view::StructuredViewMode::Code,
                             };
-                            this.update_in(cx, |this, window, cx| {
+                            return this.update_in(cx, |this, window, cx| {
                                 if this.closed != closed || this.web.open_generation != generation {
-                                    return;
+                                    return Err(cancelled());
                                 }
-                                if let Err(err) = this.open_structured_code_view(source, window, cx) {
-                                    fail_open(this, &name, &err, cx);
-                                }
-                            })
-                            .ok();
-                            return;
+                                this.open_structured_code_view(source, window, cx)
+                                    .map_err(|err| fail_open(this, &name, &err, cx))
+                            }).map_err(|_| cancelled())?;
                         }
                         if modes.len() > 1 {
                             structured_source = Some(crate::structured_code_view::StructuredSource {
@@ -2013,14 +2013,13 @@ impl SlideEditor {
                 Err(err) => Err(err),
                 Ok(None) if initial && !production_image && !crate::embed::show_download() => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
-                    this.update_in(cx, |this, window, cx| {
-                        if this.closed != closed || this.web.open_generation != generation { return; }
+                    return this.update_in(cx, |this, window, cx| {
+                        if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                         match result {
-                            Ok(presentation) => this.load(presentation, name, window, cx),
-                            Err(err) => fail_open(this, &name, &err, cx),
+                            Ok(presentation) => { this.load(presentation, name, window, cx); Ok(()) }
+                            Err(err) => Err(fail_open(this, &name, &err, cx)),
                         }
-                    }).ok();
-                    return;
+                    }).map_err(|_| cancelled())?;
                 }
                 Ok(None) if extension.is_some_and(ibis_formats::production_image::is_heic_extension) => {
                     crate::web::open_heic(&data).await.map(|opened| (opened, None))
@@ -2031,14 +2030,14 @@ impl SlideEditor {
                         let Ok(Some(receiver)) = this.update_in(cx, |this, window, cx| {
                             (this.closed == closed && this.web.open_generation == generation)
                                 .then(|| prompt_dpx_color(window, cx))
-                        }) else { return; };
+                        }) else { return Err(cancelled()); };
                         let color = dpx_color_answer(receiver.await.ok());
                         let still_opening = this.update(cx, |this, cx| {
                             if this.closed != closed || this.web.open_generation != generation { return false; }
                             if color.is_none() { this.fail_loading(String::new(), cx); }
                             true
                         }).unwrap_or(false);
-                        let Some(color) = color.filter(|_| still_opening) else { return; };
+                        let Some(color) = color.filter(|_| still_opening) else { return Err(cancelled()); };
                         preview = ibis_formats::production_image::open_with_dpx_color(extension, &data, Some(color));
                     }
                     match preview {
@@ -2055,7 +2054,7 @@ impl SlideEditor {
             };
             this.update_in(cx, |this, window, cx| match result {
                 // Closed (ファイル > 閉じる) while it was read.
-                _ if this.closed != closed || this.web.open_generation != generation => {}
+                _ if this.closed != closed || this.web.open_generation != generation => Err(cancelled()),
                 Ok((opened, exposure)) => {
                     let is_ppsx = name.rsplit_once('.').is_some_and(|(_, e)| ibis_formats::is_slideshow(e));
                     let is_tmpl = name.rsplit_once('.').is_some_and(|(_, e)| ibis_formats::is_template(e));
@@ -2088,12 +2087,11 @@ impl SlideEditor {
                         with_format!(this, show_start(this, window, cx));
                     }
                     this.show_import_warning(opened.import_warning, window, cx);
+                    Ok(())
                 }
-                Err(err) => fail_open(this, &name, &err, cx),
-            })
-            .ok();
+                Err(err) => Err(fail_open(this, &name, &err, cx)),
+            }).map_err(|_| cancelled())?
         })
-        .detach();
     }
 
     pub(crate) fn available_structured_modes(
@@ -2183,7 +2181,7 @@ impl SlideEditor {
                 let _ = self.open_structured_code_view(source, window, cx);
             }
             StructuredViewMode::Table => {
-                self.open_structured_table_source(source, window, cx);
+                let _ = self.open_structured_table_source(source, window, cx);
             }
             StructuredViewMode::Document => {
                 let is_md = source.extension.eq_ignore_ascii_case("md")
@@ -2229,7 +2227,7 @@ impl SlideEditor {
         mut source: crate::structured_code_view::StructuredSource,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), String> {
         source.active_mode = crate::structured_code_view::StructuredViewMode::Table;
         let sbom_opened = ibis_formats::sbom_review::open_table_with_format((
             source.name.as_ref(),
@@ -2268,9 +2266,13 @@ impl SlideEditor {
                 self.structured_source = Some(source);
                 with_format!(self, file_opened(self));
                 cx.notify();
+                Ok(())
             }
-            Ok(None) => self.set_status("表形式ビューはこのファイルに対応していません".to_string(), cx),
-            Err(err) => self.set_status(err, cx),
+            failure => {
+                let error = failure.err().unwrap_or_else(|| "表形式ビューはこのファイルに対応していません".to_string());
+                self.set_status(error.clone(), cx);
+                Err(error)
+            }
         }
     }
 
@@ -2634,7 +2636,7 @@ impl SlideEditor {
                                     available_modes: modes,
                                     active_mode: crate::structured_code_view::StructuredViewMode::Table,
                                 };
-                                this.open_structured_table_source(source, window, cx);
+                                let _ = this.open_structured_table_source(source, window, cx);
                                 this.watch.known = stamp_before_read;
                                 return;
                             }
