@@ -267,7 +267,10 @@ impl SlideEditor {
                 return;
             }
         };
-        let save_as = save_as || self.web.requires_new_xlsx;
+        let save_as = save_as || self.web.requires_new_xlsx
+            || self.structured_source.as_ref().is_some_and(|source|
+                source.document_preview.is_some()
+                    && source.active_mode == crate::structured_code_view::StructuredViewMode::Table);
         cx.spawn_in(window, async move |this, cx| {
             let result = crate::web::save_local(&name, &mime, &bytes, save_as).await;
             this.update_in(cx, |this, window, cx| {

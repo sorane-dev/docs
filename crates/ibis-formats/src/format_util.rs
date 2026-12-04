@@ -5,6 +5,37 @@ use std::collections::HashSet;
 
 use crate::{Error, Opened};
 
+/// Test the expanded name at the document root without decoding or parsing
+/// the rest of a text file (or trying to interpret an unrelated binary file).
+pub(crate) fn matches_xml_root(
+    data: &[u8],
+    matches: impl FnOnce(&str, &str) -> bool,
+) -> bool {
+    use quick_xml::{NsReader, events::Event, name::ResolveResult};
+
+    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    if data.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'<') {
+        return false;
+    }
+    let mut reader = NsReader::from_reader(data);
+    loop {
+        match reader.read_resolved_event() {
+            Ok((namespace, Event::Start(root) | Event::Empty(root))) => {
+                let namespace = match namespace {
+                    ResolveResult::Bound(namespace) => namespace.into_inner(),
+                    ResolveResult::Unbound => "",
+                    ResolveResult::Unknown(_) => return false,
+                };
+                return matches(root.local_name().into_inner(), namespace);
+            }
+            Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_))) => {}
+            Ok((_, Event::Text(text)))
+                if text.as_ref().as_bytes().iter().all(u8::is_ascii_whitespace) => {}
+            _ => return false,
+        }
+    }
+}
+
 pub(crate) fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {

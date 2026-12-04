@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Project xmlns="http://schemas.microsoft.com/project">
+  <!-- Synthetic schedule for trying the viewer. -->
+  <Name>公共施設 現地調査の工程例</Name>
+  <StartDate>2026-04-06T09:00:00</StartDate>
+  <FinishDate>2026-04-10T17:00:00</FinishDate>
+  <Tasks>
+    <Task><UID>1</UID><ID>1</ID><Name>資料の確認</Name><Start>2026-04-06T09:00:00</Start><Finish>2026-04-06T17:00:00</Finish><PercentComplete>100</PercentComplete></Task>
+    <Task><UID>2</UID><ID>2</ID><Name>現地調査</Name><Start>2026-04-07T09:00:00</Start><Finish>2026-04-08T17:00:00</Finish><PercentComplete>50</PercentComplete></Task>
+    <Task><UID>3</UID><ID>3</ID><Name>結果のとりまとめ</Name><Start>2026-04-09T09:00:00</Start><Finish>2026-04-10T17:00:00</Finish><PercentComplete>0</PercentComplete></Task>
+  </Tasks>
+</Project>

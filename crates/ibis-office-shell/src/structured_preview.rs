@@ -44,6 +44,26 @@ pub(crate) fn shared_directory() -> Option<std::path::PathBuf> {
 pub fn open(extension: &str, data: &[u8], definition: Option<&Path>) -> Result<Opened, String> {
     let shared = shared_directory();
     let preview = read_preview(extension, data, definition, shared.as_deref())?;
+    render_preview(preview)
+}
+
+/// A matching user definition takes precedence over automatically detected
+/// reports for XML files. Return None so the caller can show the generic view.
+pub(crate) fn open_xml_document(
+    data: &[u8],
+    definition: Option<&Path>,
+) -> Result<Option<Opened>, String> {
+    if let Some(preview) = read_xml_definition(data, definition, shared_directory().as_deref())? {
+        return render_preview(preview).map(Some);
+    }
+    ibis_formats::save::open_xml_preview(data).map_err(|error| error.to_string())
+}
+
+pub(crate) fn open_generic_xml(data: &[u8]) -> Result<Opened, String> {
+    render_preview(structured_preview::read("xml", data)?)
+}
+
+fn render_preview(preview: Preview) -> Result<Opened, String> {
     let bytes = ibis_formats::blank_file(Kind::Document).map_err(|e| e.to_string())?;
     let mut opened = ibis_formats::open(bytes).map_err(|e| e.to_string())?;
     let flow = opened
@@ -711,59 +731,70 @@ fn read_preview(
     definition: Option<&Path>,
     shared: Option<&Path>,
 ) -> Result<Preview, String> {
-    if extension.eq_ignore_ascii_case("xml") {
-        if let Some(path) = definition {
-            match read_definition(path) {
-                Ok(bytes) => return xml_view::read(data, &bytes),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        if let Some(directory) = shared {
-            match fs::read_dir(directory) {
-                Ok(entries) => {
-                    let definitions = entries.flatten().filter_map(|entry| {
-                        let name = entry.file_name().into_string().ok()?;
-                        if !name.ends_with(".view.json") || !entry.file_type().ok()?.is_file() {
-                            return None;
-                        }
-                        let path = entry.path();
-                        match read_definition(&path) {
-                            Ok(bytes) => Some((name, bytes)),
-                            Err(error) => {
-                                log::warn!("{}: {error}", path.display());
-                                None
-                            }
-                        }
-                    });
-                    let selected =
-                        xml_view::select_shared(data, definitions).map_err(
-                            |error| match error {
-                                xml_view::SharedError::Invalid(message) => message,
-                                xml_view::SharedError::Conflict(names) => {
-                                    let files = names
-                                        .iter()
-                                        .map(|name| literal(name))
-                                        .collect::<Vec<_>>()
-                                        .join(", ");
-                                    let message = crate::i18n::format(
-                                        "structured-preview.xml-definition-conflict",
-                                        &[("files", &files)],
-                                    );
-                                    format!("{XML_VIEW_CONFLICT}{message}")
-                                }
-                            },
-                        )?;
-                    if let Some(preview) = selected {
-                        return Ok(preview);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.to_string()),
-            }
-        }
+    if extension.eq_ignore_ascii_case("xml")
+        && let Some(preview) = read_xml_definition(data, definition, shared)?
+    {
+        return Ok(preview);
     }
     structured_preview::read(extension, data)
+}
+
+fn read_xml_definition(
+    data: &[u8],
+    definition: Option<&Path>,
+    shared: Option<&Path>,
+) -> Result<Option<Preview>, String> {
+    if let Some(path) = definition {
+        match read_definition(path) {
+            Ok(bytes) => return xml_view::read(data, &bytes).map(Some),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    if let Some(directory) = shared {
+        match fs::read_dir(directory) {
+            Ok(entries) => {
+                let definitions = entries.flatten().filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    if !name.ends_with(".view.json") || !entry.file_type().ok()?.is_file() {
+                        return None;
+                    }
+                    let path = entry.path();
+                    match read_definition(&path) {
+                        Ok(bytes) => Some((name, bytes)),
+                        Err(error) => {
+                            log::warn!("{}: {error}", path.display());
+                            None
+                        }
+                    }
+                });
+                let selected =
+                    xml_view::select_shared(data, definitions).map_err(
+                        |error| match error {
+                            xml_view::SharedError::Invalid(message) => message,
+                            xml_view::SharedError::Conflict(names) => {
+                                let files = names
+                                    .iter()
+                                    .map(|name| literal(name))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let message = crate::i18n::format(
+                                    "structured-preview.xml-definition-conflict",
+                                    &[("files", &files)],
+                                );
+                                format!("{XML_VIEW_CONFLICT}{message}")
+                            }
+                        },
+                    )?;
+                if let Some(preview) = selected {
+                    return Ok(Some(preview));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(None)
 }
 
 fn read_definition(path: &Path) -> io::Result<Vec<u8>> {

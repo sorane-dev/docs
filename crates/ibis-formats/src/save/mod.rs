@@ -187,6 +187,33 @@ pub fn open_progressive_with_csv_encoding(
     open_progressive_with_options(data, first_chunk_rows, None, csv_encoding)
 }
 
+/// Open a recognized XML profile using the same report and drawing as the ordinary
+/// format opener. Unknown XML is left to the caller's generic tree view.
+pub fn open_xml_preview(data: &[u8]) -> Result<Option<Opened>, Error> {
+    let xml = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    if xml.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'<') {
+        return Ok(None);
+    }
+    if crate::gsi_dem::is_dem(data) {
+        return crate::gsi_dem::open(data).map(Some);
+    }
+    crate::format_registry::preview_xml(data)?
+        .map(|(markdown, svg)| open_format_preview(markdown, svg))
+        .transpose()
+}
+
+fn open_format_preview(mut markdown: String, svg: Option<String>) -> Result<Opened, Error> {
+    if let Some(svg) = svg
+        && ["<path", "<line", "<polygon", "<polyline", "<circle", "<rect"]
+            .iter()
+            .any(|tag| svg.contains(tag))
+    {
+        let b64 = crate::markdown::encode_base64(svg.as_bytes());
+        markdown = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{markdown}");
+    }
+    crate::markdown::open_markdown(markdown.into_bytes())
+}
+
 /// Load with an optional CSV font and an explicit text encoding.
 pub fn open_progressive_with_options(
     data: impl Into<Arc<[u8]>>,
@@ -329,24 +356,8 @@ pub fn open_progressive_with_options(
         }
 
         // 2D CAD・GIS・GTFS・CALS/EC・メール・アーカイブ・Access を Markdown 文書として開く（SVG 生成対応形式はプレビュー画像を先頭に埋め込む）
-        let (md_opt, svg_opt) = match crate::format_registry::preview_markdown_and_svg(&data)? {
-            Some((markdown, svg)) => (Some(markdown), svg),
-            None => (None, None),
-        };
-        if let Some(mut md) = md_opt {
-            if let Some(svg) = svg_opt {
-                if svg.contains("<path")
-                    || svg.contains("<line")
-                    || svg.contains("<polygon")
-                    || svg.contains("<polyline")
-                    || svg.contains("<circle")
-                    || svg.contains("<rect")
-                {
-                    let b64 = crate::markdown::encode_base64(svg.as_bytes());
-                    md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
-                }
-            }
-            let opened = crate::markdown::open_markdown(md.into_bytes())?;
+        if let Some((markdown, svg)) = crate::format_registry::preview_markdown_and_svg(&data)? {
+            let opened = open_format_preview(markdown, svg)?;
             crate::progress::fraction(1.0);
             return Ok((opened, None));
         }
