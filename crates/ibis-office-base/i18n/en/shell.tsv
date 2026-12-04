@@ -1682,6 +1682,12 @@ structured-preview.xml-retry	Retry
 structured-preview.xml-definition-conflict	Shared XML view definitions conflict ({files}). Remove the extra definitions from the shared folder, then reopen the XML.
 structured-preview.title	Structured data preview
 oasys.text-preview	OASYS text preview. Original formatting and graphics are omitted. Unsupported characters appear as �.
+structured-preview.pki-observations	Values are claims in the source. Signature, trust and revocation have not been verified.
+structured-preview.pki-artifacts	View signature evidence
+structured-preview.pki-artifacts-incomplete	Some embedded signature evidence could not be read or exceeds the preview limit.
+structured-preview.pki-asn1	ASN.1 structure
+structured-preview.pki-size	PKI inspection accepts files up to 32 MiB.
+structured-preview.pki-serial	CRL serial number search
 structured-preview.read-only	Read-only preview
 structured-preview.save-before-switch	Save your edited workbook before switching views.
 structured-preview.credential-type	Credential type

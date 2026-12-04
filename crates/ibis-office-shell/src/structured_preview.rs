@@ -56,11 +56,25 @@ pub(crate) fn open_xml_document(
     if let Some(preview) = read_xml_definition(data, definition, shared_directory().as_deref())? {
         return render_preview(preview).map(Some);
     }
+    if ibis_formats::pki::looks_like_trust_list(data)
+        && let Some(inspection) = ibis_formats::pki::inspect(data, None, None)?
+    {
+        return open_pki(&inspection).map(Some);
+    }
     ibis_formats::save::open_xml_preview(data).map_err(|error| error.to_string())
 }
 
 pub(crate) fn open_generic_xml(data: &[u8]) -> Result<Opened, String> {
     render_preview(structured_preview::read("xml", data)?)
+}
+
+pub(crate) fn open_pki(inspection: &ibis_formats::pki::Inspection) -> Result<Opened, String> {
+    let text = crate::i18n::text;
+    render_preview(ibis_formats::pki::preview(
+        inspection,
+        text("structured-preview.pki-observations").to_string(),
+        text("structured-preview.pki-asn1").to_string(),
+    ))
 }
 
 fn render_preview(preview: Preview) -> Result<Opened, String> {

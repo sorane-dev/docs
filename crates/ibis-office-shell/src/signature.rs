@@ -19,6 +19,8 @@ use crate::editor::SlideEditor;
 use crate::format::with_format;
 use crate::i18n::{format, text};
 
+pub type PkiInspectionJob = Box<dyn FnOnce() -> ibis_formats::pki::Inspection + Send>;
+
 /// What the screen knows of the open file's signatures.
 #[derive(Clone, Debug, Default)]
 pub struct SignatureState {
@@ -123,7 +125,9 @@ impl SlideEditor {
     pub fn show_signature_report(&mut self, cx: &mut Context<Self>) {
         // A viewer of a PDF, XPS or OFD words its own report (its signatures are not an Open Packaging package).
         if let Some(report) = with_format!(self, signature_report(self)) {
+            let job = with_format!(self, signature_artifacts(self));
             self.show_alert(text("shell.signature.report.title"), report.into(), cx);
+            self.alert_pki = job;
             return;
         }
         let Some(source) = self.source.clone() else { return };
@@ -136,7 +140,21 @@ impl SlideEditor {
         };
         let title = text("shell.signature.report.title");
         let pending = vec![None; certificates.len()];
-        self.show_alert(title.clone(), report_text(&inspection, &pending).into(), cx);
+        let pending_report: SharedString = report_text(&inspection, &pending).into();
+        self.show_alert(title.clone(), pending_report.clone(), cx);
+        let artifacts = certificates.iter().take(8).enumerate().flat_map(|(signature, chain)| {
+            chain.iter().take(4).enumerate()
+                .filter(|(_, cert)| cert.len() <= 256 * 1024)
+                .map(move |(index, cert)| ibis_formats::pki::Artifact {
+                    source: format!("OOXML · signature {} · certificate {}", signature + 1, index + 1),
+                    name: "certificate.cer",
+                    bytes: cert.clone(),
+                    zero_padded: false,
+                })
+        }).collect::<Vec<_>>();
+        if !artifacts.is_empty() {
+            self.alert_pki = Some(Box::new(move || ibis_formats::pki::inspect_artifacts(artifacts)));
+        }
         if certificates.is_empty() {
             return;
         }
@@ -144,13 +162,36 @@ impl SlideEditor {
             let trusts = cx.background_executor().spawn(async move { certificates.iter().map(|c| Some(signature_trust::evaluate(c))).collect::<Vec<_>>() }).await;
             this.update(cx, |this, cx| {
                 // Only if this report is still the one on the screen.
-                if this.alert.as_ref().is_some_and(|(t, _)| *t == title) {
-                    this.show_alert(title, report_text(&inspection, &trusts).into(), cx);
+                if this.source.as_ref().is_some_and(|current| std::sync::Arc::ptr_eq(current, &source))
+                    && this.alert.as_ref().is_some_and(|(t, message)| *t == title && *message == pending_report)
+                {
+                    this.alert = Some((title, report_text(&inspection, &trusts).into()));
+                    cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    pub(crate) fn open_signature_artifacts(&mut self, cx: &mut Context<Self>) {
+        let Some(job) = self.alert_pki.take() else { return };
+        self.dismiss_alert(cx);
+        cx.spawn(async move |this, cx| {
+            let report = cx.background_executor().spawn(async move { job() }).await;
+            let opened = crate::structured_preview::open_pki(&report);
+            this.update(cx, |this, cx| match opened {
+                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                    editor.load(opened.presentation, text("structured-preview.pki-artifacts"), window, cx);
+                    editor.source = Some(std::sync::Arc::new(opened.source));
+                    editor.structured_preview = true;
+                    editor.document.set_read_only(true);
+                    editor.sidebar_open = false;
+                    cx.notify();
+                }),
+                Err(error) => this.show_alert(text("shell.open-failed.title"), error.into(), cx),
+            }).ok();
+        }).detach();
     }
 }
 
