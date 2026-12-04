@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="local_assistant_guidance">端末の文書は「文書を開く」からログインなしで使えます。クラウド AI を使う場合は開始画面から Gemini に接続できます。</string>
+</resources>

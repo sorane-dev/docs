@@ -62,9 +62,21 @@ base64 -i sorane-docs-upload.jks | tr -d '\n' | pbcopy
    - `release_status`: アプリ審査完了前は `draft`、公開後は `completed`
 4. ローカルで直接 `.aab` をビルド・検証する場合：
 
+ローカルビルドには JDK 21 と Gradle 9.9.3 が必要です。
+Gradle を別の場所にインストールした場合は `GRADLE_BIN` に実行ファイルのパスを指定できます。
+
 ```sh
 ANDROID_KEYSTORE_PATH=/path/to/sorane-docs-upload.jks \
 ANDROID_KEY_ALIAS=sorane-upload \
 ANDROID_KEYSTORE_PASS='...' \
 scripts/build-android.sh --release --aab --require-release-keystore
 ```
+
+
+## ローカルで起動を確認する
+
+`scripts/build-android.sh` は最適化した Rust ライブラリを使い、既定では検証用の
+`target/android-apk/ibis-office-debug.apk` を作ります。Android エミュレーターの
+ソフトウェア Vulkan では、未最適化の Rust ビルドで最初の描画パイプラインの生成が
+長時間止まり、黒画面になることがあります。Rust のデバッグが必要な場合は
+`scripts/build-android.sh --debug-rust` で未最適化ビルドを選択できます。
