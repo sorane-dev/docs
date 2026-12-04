@@ -33,6 +33,7 @@ use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_command::SheetCommand;
 use ibis_doc_model::text::{TextBody, TextStyle};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 use crate::with_format;
 
@@ -1194,6 +1195,30 @@ impl SlideEditor {
         }
     }
 
+    fn assistant_gallery_samples() -> Vec<sorane_github::assistant_harness::SampleCatalogEntry> {
+        use sorane_github::assistant_harness as harness;
+        let openable_here = cfg!(target_family = "wasm");
+        let mut samples = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(config) = crate::start_view::start_view_config() {
+            for item in config.items {
+                if item.url.starts_with("/samples/") && seen.insert(item.url.clone()) {
+                    samples.push(harness::SampleCatalogEntry {
+                        title: item.title,
+                        name: item.name,
+                        subtitle: item.subtitle,
+                        badge: item.badge.unwrap_or_default(),
+                        location: item.url,
+                        openable_here,
+                    });
+                }
+            }
+        }
+        samples.extend(harness::web_gallery_sample_entries(openable_here)
+            .into_iter().filter(|sample| seen.insert(sample.location.clone())));
+        samples
+    }
+
     fn build_assistant_harness_context(
         &self,
         surface: sorane_github::assistant_harness::SurfaceKind,
@@ -1203,30 +1228,8 @@ impl SlideEditor {
     ) -> sorane_github::assistant_harness::HarnessContext {
         use sorane_github::assistant_harness as harness;
         let locale = Self::current_help_locale();
-        let mut samples = Vec::new();
-        let mut seen_locations = std::collections::BTreeSet::new();
-
-        if let Some(cfg) = crate::start_view::start_view_config() {
-            for item in cfg.items {
-                if item.url.starts_with("/samples/") && seen_locations.insert(item.url.clone()) {
-                    samples.push(harness::SampleCatalogEntry {
-                        title: item.title,
-                        name: item.name,
-                        subtitle: item.subtitle,
-                        badge: item.badge.unwrap_or_default(),
-                        location: item.url,
-                        openable_here: cfg!(target_family = "wasm"),
-                    });
-                }
-            }
-        }
-        if samples.is_empty() {
-            for entry in harness::web_gallery_sample_entries(cfg!(target_family = "wasm")) {
-                if seen_locations.insert(entry.location.clone()) {
-                    samples.push(entry);
-                }
-            }
-        }
+        let mut samples = Self::assistant_gallery_samples();
+        let mut seen_locations: BTreeSet<_> = samples.iter().map(|sample| sample.location.clone()).collect();
         for entry in harness::builtin_help_sample_entries(locale) {
             if seen_locations.insert(entry.location.clone()) {
                 samples.push(entry);
@@ -1765,24 +1768,31 @@ impl SlideEditor {
             "list_vault_and_samples" => {
                 let locale = Self::current_help_locale();
                 let mut vault_files = Vec::new();
+                let gallery = Self::assistant_gallery_samples();
                 let mut samples = Vec::new();
-                let mut seen_sample_keys = std::collections::BTreeSet::new();
+                let mut seen_sample_keys = BTreeSet::new();
                 if let Some(cfg) = crate::start_view::start_view_config() {
-                    for item in cfg.items {
-                        let entry = json!({
+                    vault_files.extend(cfg.items.into_iter().filter(|item| !item.url.starts_with("/samples/")).map(|item| {
+                        json!({
                             "title": item.title,
                             "name": item.name,
                             "subtitle": item.subtitle,
                             "url": item.url,
                             "badge": item.badge,
-                        });
-                        if item.url.starts_with("/samples/") {
-                            seen_sample_keys.insert(item.url.clone());
-                            samples.push(entry);
-                        } else {
-                            vault_files.push(entry);
-                        }
-                    }
+                        })
+                    }));
+                }
+                #[cfg(target_family = "wasm")]
+                for entry in gallery {
+                    seen_sample_keys.insert(entry.location.clone());
+                    samples.push(json!({
+                        "title": entry.title,
+                        "name": entry.name,
+                        "subtitle": entry.subtitle,
+                        "url": entry.location,
+                        "badge": entry.badge,
+                        "openable_here": true,
+                    }));
                 }
                 for builtin in sorane_github::assistant_harness::builtin_help_sample_entries(locale) {
                     if seen_sample_keys.insert(builtin.location.clone()) {
@@ -1803,8 +1813,7 @@ impl SlideEditor {
                     }
                 }
                 #[cfg(not(target_family = "wasm"))]
-                let web_gallery: Vec<_> = sorane_github::assistant_harness::web_gallery_sample_entries(false)
-                    .into_iter()
+                let web_gallery: Vec<_> = gallery.into_iter()
                     .filter(|entry| !seen_sample_keys.contains(&entry.location))
                     .map(|entry| {
                         json!({
@@ -1874,9 +1883,11 @@ impl SlideEditor {
                 let requested = parsed
                     .path
                     .as_deref()
-                    .or(parsed.name.as_deref())
-                    .unwrap_or("")
-                    .trim();
+                    .into_iter()
+                    .chain(parsed.name.as_deref())
+                    .map(str::trim)
+                    .find(|value| !value.is_empty())
+                    .unwrap_or("");
                 if !requested.is_empty() {
                     let normalized_help = sorane_github::assistant_harness::normalize_help_path(requested);
                     if sorane_github::help_file(locale, &normalized_help).is_some() {
@@ -1905,16 +1916,27 @@ impl SlideEditor {
                 }
                 #[cfg(target_family = "wasm")]
                 {
-                    if let Some(url) = parsed.url.as_deref().filter(|u| u.starts_with('/') && !u.starts_with("//")) {
-                        let fallback = parsed.name.clone().unwrap_or_else(|| "document".to_string());
-                        let url_owned = url.to_string();
-                        let name_owned = fallback.clone();
+                    let gallery = Self::assistant_gallery_samples();
+                    let url = parsed.url.as_deref().map(str::trim).filter(|url| !url.is_empty());
+                    let sample = sorane_github::assistant_harness::find_web_gallery_sample(
+                        &gallery, url.unwrap_or(requested),
+                    );
+                    let target = sample.map(|sample| (sample.location.clone(), sample.name.clone()))
+                        .or_else(|| {
+                            let url = url.filter(|url| url.starts_with('/') && !url.starts_with("//"))?;
+                            let name = parsed.name.clone()
+                                .unwrap_or_else(|| url.rsplit('/').next().unwrap_or(url).to_string());
+                            Some((url.to_string(), name))
+                        });
+                    if let Some((url, name)) = target {
+                        let result = json!({ "opened": true, "url": url, "name": name }).to_string();
+                        let label = format!("✓ open_document ({name})");
                         cx.defer(move |cx| {
                             crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
-                                editor.open_web_url(url_owned, name_owned, window, cx);
+                                editor.open_web_url(url, name, window, cx);
                             });
                         });
-                        return (json!({ "opened": true, "url": url, "name": fallback }).to_string(), format!("✓ open_document ({fallback})"));
+                        return (result, label);
                     }
                     let needle = requested.to_lowercase();
                     if !needle.is_empty()
@@ -1949,7 +1971,11 @@ impl SlideEditor {
                             );
                         }
                     }
-                    (json!({ "error": "document_not_found" }).to_string(), "✗ open_document (見つかりません)".to_string())
+                    let target = parsed.url.as_deref().filter(|url| !url.trim().is_empty()).unwrap_or(requested);
+                    (
+                        json!({ "error": "document_not_found", "requested": target, "retry_with": "list_vault_and_samples" }).to_string(),
+                        format!("✗ open_document (見つかりません: {target})"),
+                    )
                 }
                 #[cfg(not(target_family = "wasm"))]
                 {
