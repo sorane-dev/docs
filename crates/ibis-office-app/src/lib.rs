@@ -490,6 +490,8 @@ struct Args {
     out_dir: Option<std::path::PathBuf>,
     /// `--export row-heights <file> [out.tsv]`: the second file name.
     out_file: Option<std::path::PathBuf>,
+    gis_layer: Option<String>,
+    gis_where: Option<(String, String)>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -571,6 +573,14 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--old-scan" => args.sbom_review_inputs[2] = Some(value()?.into()),
             "--new-scan" => args.sbom_review_inputs[3] = Some(value()?.into()),
             "--out-file" => args.out_file = Some(value()?.into()),
+            "--gis-layer" => args.gis_layer = Some(value()?),
+            "--gis-where" => {
+                let condition = value()?;
+                let (field, expected) = condition.split_once('=')
+                    .filter(|(field, _)| !field.is_empty())
+                    .ok_or("--gis-where requires FIELD=VALUE")?;
+                args.gis_where = Some((field.into(), expected.into()));
+            }
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -679,6 +689,13 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("--export sbom-table requires one JSON input and --out-file <report.xlsx>".into());
     }
+    if args.export.as_deref() == Some("gis-xlsx") {
+        if input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
+            return Err("--export gis-xlsx requires one ZIP input and --out-file <report.xlsx>".into());
+        }
+    } else if args.gis_layer.is_some() || args.gis_where.is_some() {
+        return Err("--gis-layer and --gis-where require --export gis-xlsx".into());
+    }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
     }
@@ -779,7 +796,7 @@ fn read_sbom_input(path: &std::path::Path) -> Result<(std::borrow::Cow<'_, str>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn write_sbom_export(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), String> {
+fn write_export_bytes(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     if let Some(out) = out {
         let parent = out.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
@@ -792,9 +809,31 @@ fn write_sbom_export(out: Option<&std::path::Path>, bytes: &[u8]) -> Result<(), 
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn read_gis_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    const MAX_INPUT_BYTES: usize = 256 * 1024 * 1024;
+    let file = std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_INPUT_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("GIS input exceeds 256 MiB; use a regional ZIP".into());
+    }
+    Ok(bytes)
+}
+
 /// `--export`: write the slides of the file and quit, without a window.
 #[cfg(not(target_family = "wasm"))]
 fn run_export(args: &Args, format: &str) -> Result<(), String> {
+    if format == "gis-xlsx" {
+        let path = args.path.as_deref().ok_or("GIS export requires a ZIP input")?;
+        let input = read_gis_input(path)?;
+        let filter = args.gis_where.as_ref().map(|(field, value)| (field.as_str(), value.as_str()));
+        let report = ibis_formats::mlit_gis::table_xlsx(&input, args.gis_layer.as_deref(), filter)
+            .map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {
             return Err("CBOM comparison requires two JSON inputs".into());
@@ -805,13 +844,13 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             (old_name.as_ref(), &old_bytes),
             (new_name.as_ref(), &new_bytes),
         ])?;
-        return write_sbom_export(args.out_file.as_deref(), &report);
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-table" {
         let path = args.path.as_deref().ok_or("SBOM table requires one JSON input")?;
         let (name, bytes) = read_sbom_input(path)?;
         let report = ibis_formats::sbom_review::table_xlsx((name.as_ref(), &bytes))?;
-        return write_sbom_export(args.out_file.as_deref(), &report);
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-review" {
         let inputs = args.sbom_review_inputs.iter().flatten()
@@ -827,7 +866,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         } else {
             ibis_formats::sbom_review::markdown(inputs)?.into_bytes()
         };
-        return write_sbom_export(out, &report);
+        return write_export_bytes(out, &report);
     }
     if format == "pdfa-info" {
         let path = args.path.as_deref().ok_or("--export pdfa-info requires a PDF file")?;
@@ -1260,6 +1299,8 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             "xlsx" => {
                 let out_bytes = if ibis_formats::ms_project::is_ms_project(&data) {
                     ibis_formats::ms_project::to_xlsx_bytes(&data)
+                } else if ibis_formats::mlit_gis::is_package(&data) {
+                    ibis_formats::mlit_gis::table_xlsx(&data, None, None)
                 } else {
                     ibis_formats::markdown::import_markdown_to_xlsx_bytes(&data)
                 }

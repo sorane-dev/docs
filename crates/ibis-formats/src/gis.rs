@@ -315,30 +315,51 @@ pub fn parse_shp(data: &[u8]) -> Result<GisDataset, Error> {
 
 pub fn parse_dbf(data: &[u8]) -> Result<(Vec<String>, Vec<Vec<String>>), Error> {
     let (headers, rows) = parse_dbf_records(data)?;
-    Ok((headers, rows.into_iter().flatten().collect()))
+    Ok((headers.into_iter().map(|field| field.name).collect(), rows.into_iter().flatten().collect()))
 }
 
-type DbfRecords = (Vec<String>, Vec<Option<Vec<String>>>);
+type DbfRecords = (Vec<DbfField>, Vec<Option<Vec<String>>>);
+
+#[derive(Clone, Debug)]
+pub(super) struct DbfField {
+    pub name: String,
+    pub kind: u8,
+    length: usize,
+}
 
 fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
+    dbf_records(data, None)
+}
+
+pub(super) fn dbf_records(
+    data: &[u8],
+    encoding: Option<&'static encoding_rs::Encoding>,
+) -> Result<DbfRecords, Error> {
     if !is_dbf(data) {
         return Err(Error::new("not a dBase (.dbf) file"));
     }
+    let decode = |bytes: &[u8]| match encoding {
+        Some(encoding) => encoding.decode_without_bom_handling_and_without_replacement(bytes)
+            .map(|text| text.into_owned())
+            .ok_or_else(|| Error::new(format!("DBF contains invalid {} text", encoding.name()))),
+        None => Ok(decode_dbf_str(bytes)),
+    };
     let num_records = u32::from_le_bytes(data[4..8].try_into().unwrap()) as usize;
     let header_len = u16::from_le_bytes(data[8..10].try_into().unwrap()) as usize;
     let record_len = u16::from_le_bytes(data[10..12].try_into().unwrap()) as usize;
 
-    let mut fields: Vec<(String, usize)> = Vec::new();
+    let mut fields = Vec::new();
     let mut off = 32usize;
     while off + 32 <= header_len && data[off] != 0x0D {
         let name_raw = &data[off..off + 11];
         let name_end = name_raw.iter().position(|&b| b == 0).unwrap_or(11);
-        let name = decode_dbf_str(&name_raw[..name_end]);
-        let field_len = data[off + 16] as usize;
-        fields.push((name, field_len));
+        fields.push(DbfField {
+            name: decode(&name_raw[..name_end])?,
+            kind: data[off + 11].to_ascii_uppercase(),
+            length: usize::from(data[off + 16]),
+        });
         off += 32;
     }
-    let headers: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
     let mut rows = Vec::new();
     let mut rec_off = header_len;
     for _ in 0..num_records {
@@ -365,7 +386,7 @@ fn parse_dbf_records(data: &[u8]) -> Result<DbfRecords, Error> {
         }
         rows.push(Some(row));
     }
-    Ok((headers, rows))
+    Ok((fields, rows))
 }
 
 fn decode_dbf_str(bytes: &[u8]) -> String {
@@ -604,10 +625,10 @@ pub fn parse_shp_with_dbf(shp: &[u8], dbf: Option<&[u8]>) -> Result<GisDataset, 
         && let Ok((headers, rows)) = parse_dbf_records(dbf_bytes)
     {
         ds.format = "ESRI Shapefile (.shp + .dbf)".into();
-        ds.property_keys = headers.clone();
+        ds.property_keys = headers.into_iter().map(|field| field.name).collect();
         for (feat, row) in ds.features.iter_mut().zip(rows.into_iter()) {
             let Some(row) = row else { continue };
-            for (key, value) in headers.iter().zip(row) {
+            for (key, value) in ds.property_keys.iter().zip(row) {
                 if !value.is_empty() {
                     feat.properties.insert(key.clone(), value);
                 }
@@ -701,9 +722,20 @@ fn shapefile_layers_markdown(layers: &[ShapefileLayer]) -> String {
     markdown
 }
 
+fn shapefile_zip_markdown(data: &[u8], layers: &[ShapefileLayer]) -> String {
+    let markdown = shapefile_layers_markdown(layers);
+    let metadata = crate::mlit_gis::preview_metadata(data);
+    if let Some((heading, body)) = markdown.split_once("\n")
+        && !metadata.is_empty()
+    {
+        return format!("{heading}\n{metadata}{body}");
+    }
+    markdown
+}
+
 pub(crate) fn preview_shp_zip(data: &[u8]) -> Result<(String, Option<String>), Error> {
     let layers = shapefile_layers(data)?;
-    let markdown = shapefile_layers_markdown(&layers);
+    let markdown = shapefile_zip_markdown(data, &layers);
     Ok((markdown, dataset_to_svg(&merge_shapefile_layers(layers)).ok()))
 }
 
@@ -911,7 +943,7 @@ pub fn dataset_to_markdown(ds: &GisDataset) -> String {
 
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if is_shp_zip(data) {
-        return Ok(shapefile_layers_markdown(&shapefile_layers(data)?));
+        return Ok(shapefile_zip_markdown(data, &shapefile_layers(data)?));
     }
     if is_dbf(data) {
         let (headers, rows) = parse_dbf(data)?;

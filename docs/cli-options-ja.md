@@ -210,6 +210,17 @@ ibisOffice --export pdf --notes-pages presentation.pptx
 
 ---
 
+### 国土数値情報の属性表
+
+国土数値情報の配布 ZIP からシェープファイルの属性を XLSX に保存します。文字列型のコードは先頭のゼロを保持し、数値型は数値セルになります。点データには元の座標系の X、Y を付けます。出典、配布メタデータにある日付、CRS、宣言された文字コードは `Source` シートで確認できます。
+
+```bash
+ibisOffice --export gis-xlsx --gis-where 'N03_007=13101' \
+  --out-file chiyoda.xlsx N03-20260101_13_GML.zip
+```
+
+`--gis-where` は任意の完全一致条件です。対象レイヤーが複数ある場合は `--gis-layer` に ZIP 内の `.shp` のパスを指定します。
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。
