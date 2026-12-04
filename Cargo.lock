@@ -16541,12 +16541,15 @@ dependencies = [
 name = "sorane-workspace"
 version = "0.8.0"
 dependencies = [
+ "base64 0.22.1",
  "gpui-kit",
  "ibis-doc-model",
  "ibis-formats",
  "ibis-lawtext",
  "ibis-office-shell",
  "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "sorane-github",

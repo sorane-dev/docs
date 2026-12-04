@@ -514,7 +514,9 @@ impl SoraneWorkspace {
             WorkspaceCommand::ToggleMarkdownSource => {
                 self.toggle_markdown_source_for_active_pane(window, cx)
             }
-            WorkspaceCommand::SaveWorkspaceSession => self.save_workspace_session(),
+            WorkspaceCommand::SaveWorkspaceSession => {
+                self.save_workspace_session(cx);
+            }
             WorkspaceCommand::NewWindow => ibis_office_shell::app::open_new_window(cx),
         }
     }
