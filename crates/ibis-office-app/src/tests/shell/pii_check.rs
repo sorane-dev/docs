@@ -14,6 +14,8 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("shell::pii_check_lists_notes_hidden_slides_and_numbers_of_a_presentation", presentation_findings),
         ("shell::pii_check_says_so_when_a_workbook_is_clean", clean_workbook),
         ("shell::pii_check_takes_out_notes_comments_and_hidden_slides_and_undoes", remove_and_undo),
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        ("shell::submission_copy_reviews_the_prepared_docx", submission_copy_reviews_the_prepared_docx),
     ]
 }
 
@@ -31,6 +33,13 @@ fn is_in_every_review_menu() {
         let mut s = Scenario::open(file);
         let found = s.with(|e, _| e.menu_bar_menus().menus.iter().any(|(_, entries)| has_item(entries, "review.pii-check")));
         assert!(found, "{file}: 校閲 has the PII check");
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            let submission_copy = s.with(|e, _| {
+                e.menu_bar_menus().menus.iter().any(|(_, entries)| has_item(entries, "submission-copy.title"))
+            });
+            assert_eq!(submission_copy, !file.ends_with(".pptx"), "{file}: submission copy menu");
+        }
         s.menu("review.pii-check");
         assert!(s.with(|e, _| e.alert.is_some() || e.ask.is_some()), "{file}: the check shows its answer in a message box");
     }
@@ -75,4 +84,32 @@ fn remove_and_undo() {
     s.update(|e, _, cx| { e.document.undo(); });
     assert!(s.with(|e, _| e.presentation().slides.iter().any(|x| !x.notes.is_empty())), "undo brings the notes back");
     assert_eq!(s.with(|e, _| e.presentation().slides.len()), slides_before);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn submission_copy_reviews_the_prepared_docx() {
+    let directory = tempfile::tempdir().unwrap();
+    let original = directory.path().join("saved.docx");
+    let bytes = ibis_formats::markdown::import_markdown_to_docx_bytes(
+        b"# Submission\n\n[Link label](https://example.invalid/source)\n",
+    ).unwrap();
+    std::fs::write(&original, &bytes).unwrap();
+
+    let mut s = Scenario::open(original.to_str().unwrap());
+    let opened = s.with(|e, _| e.file_path().unwrap());
+    s.menu("submission-copy.title");
+    for _ in 0..200 {
+        if s.with(|e, _| e.ask.is_some() || e.alert.is_some()) { break; }
+        s.wait(20);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.with(|e, _| {
+        let dialog = e.ask.as_ref().expect("prepared copy reviewed before opening the save picker");
+        assert!(dialog.message.contains("saved.docx"));
+        assert!(!e.is_dirty());
+    });
+
+    s.update(|e, _, cx| e.answer_ask(false, cx));
+    assert!(s.with(|e, _| e.ask.is_none() && e.file_path().as_ref() == Some(&opened)));
+    assert_eq!(std::fs::read(&opened).unwrap(), bytes);
 }

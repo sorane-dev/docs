@@ -3174,6 +3174,8 @@ pub(crate) fn menus(_editor: &SlideEditor, menus: &mut Menus) {
         if can_edit_review {
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("docx.inspect-document").icon("find_in_page").on(|this, window, cx| this.open_doc_inspect_panel(window, cx)).into());
             menus.items_mut(MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            menus.items_mut(MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
             #[cfg(not(target_family = "wasm"))]
             menus.items_mut(MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
             menus.items_mut(MenuId::Tools).push(MenuItem::tr("review.compatibility-check").icon("rule").on(|this, window, cx| this.open_doc_compatibility_panel(window, cx)).into());

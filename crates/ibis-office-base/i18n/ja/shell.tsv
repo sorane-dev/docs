@@ -2237,3 +2237,27 @@ card-scan.mobile-wrong-card	選択した種類と異なる IC カードが検出
 card-scan.mobile-saved-cose	暗号化 mdoc を端末に保存しました。
 card-presentation.mobile-copied	選択的開示 VP（vp_token JSON）をクリップボードにコピーしました。
 card-scan.use-cose-mdoc	標準 mdoc（COSE + Secure Enclave）として保存する（推奨）
+submission-copy.title	提出用コピーを作成…
+submission-copy.saved-file	保存済みのローカル DOCX または XLSX ファイルを開いてください。
+submission-copy.dirty	保存済みのファイルからコピーを作成します。先に編集中の変更を保存してください。
+submission-copy.size-limit	この方式で扱える保存済みファイルは 25 MiB までです。
+submission-copy.encrypted	先に暗号化されていないコピーを保存してください。
+submission-copy.extension	拡張子が .{extension} の新しいファイル名を指定してください。
+submission-copy.save-folder	コピーの保存先フォルダーを指定してください。
+submission-copy.exists	同じファイル名がすでに存在します。新しいファイル名を指定してください。
+submission-copy.preparing	保存済みファイルを検査し、コピーを準備しています…
+submission-copy.changed	開いている文書が変わりました。コピーの作成をやり直してください。
+submission-copy.unavailable	提出用コピーを作成できませんでした
+submission-copy.failure	この方式では、保存済みファイルからコピーを作成できませんでした。 {error}
+submission-copy.word-removed	除去した埋め込みオブジェクトは {embeddings} 件、無効にした外部リンクは {links} 件です。
+submission-copy.word-retained	引き続き編集できます。本文・コメント・文書プロパティは残る場合があります。
+submission-copy.xlsx-removed	数式 {cells} 個を保存済みの値に置き換えました。
+submission-copy.xlsx-chain	数式 {cells} 個を保存済みの値に置き換え、計算チェーンを除去しました。
+submission-copy.xlsx-retained	シートの内容と見た目を保持します。保存済みの値を使うため、再計算は行いません。
+submission-copy.source	元の保存済みファイルは「{file}」です。
+submission-copy.findings	作成したコピーで確認が必要な候補：非表示シート {hidden} 件、コメント {comments} 件、個人番号などに見える数字 {patterns} 件。
+submission-copy.scope	機微情報が残っていないか内容を確認してください。対応範囲外の構造がある場合、この方式では保存できません。
+submission-copy.suffix	提出用
+submission-copy.review	提出用コピーの内容を確認してください
+submission-copy.save	保存先を選ぶ…
+submission-copy.saved	提出用コピー「{file}」を保存しました

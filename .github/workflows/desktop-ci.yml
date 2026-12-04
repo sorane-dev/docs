@@ -168,6 +168,11 @@ jobs:
             cargo test --locked -p ibis-office-shell --lib --no-default-features "$suite" -- --list | grep ': test$' >/dev/null
             cargo test --locked -p ibis-office-shell --lib --no-default-features "$suite"
           done
+      - name: Verify prepared submission copies
+        if: matrix.platform == 'macos-arm64'
+        run: |
+          cargo test --locked -p ibis-office-shell --lib --no-default-features submission_copy::tests
+          cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::submission_copy_reviews_the_prepared_docx shell::pii_check_is_a_review_line
       - name: Test offline image Content Credentials
         run: cargo test --locked -p ibis-office-shell --lib --no-default-features image_provenance
       - name: Test ShareGPT JSONL record warnings

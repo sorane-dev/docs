@@ -2239,3 +2239,27 @@ card-scan.mobile-wrong-card	A different IC card was detected. No PIN was sent.
 card-scan.mobile-saved-cose	Saved encrypted mdoc to this device.
 card-presentation.mobile-copied	Copied selectively disclosed VP (vp_token JSON) to clipboard.
 card-scan.use-cose-mdoc	Save as standard mdoc (COSE + Secure Enclave, recommended)
+submission-copy.title	Prepare a submission copy…
+submission-copy.saved-file	Open a saved local DOCX or XLSX file to prepare a submission copy.
+submission-copy.dirty	Save your edits before preparing a copy. This action reads the saved file.
+submission-copy.size-limit	This profile accepts saved files up to 25 MiB.
+submission-copy.encrypted	Open and save an unencrypted copy first.
+submission-copy.extension	Choose a new filename with the .{extension} extension.
+submission-copy.save-folder	Choose a destination folder for the copy.
+submission-copy.exists	That file already exists. Choose a new filename.
+submission-copy.preparing	Checking the saved file and preparing a copy…
+submission-copy.changed	The open document changed. Start again to prepare a copy.
+submission-copy.unavailable	A submission copy could not be prepared
+submission-copy.failure	The saved file could not be prepared with this profile. {error}
+submission-copy.word-removed	Embedded objects removed: {embeddings}. External links disabled: {links}.
+submission-copy.word-retained	The document stays editable. Body text, comments and document properties can remain.
+submission-copy.xlsx-removed	Formulas replaced with their saved values: {cells}.
+submission-copy.xlsx-chain	Formulas replaced with their saved values: {cells}. The calculation chain was removed.
+submission-copy.xlsx-retained	Sheet contents and appearance are preserved. Values are taken from the saved file without recalculation.
+submission-copy.source	Saved source file: {file}
+submission-copy.findings	Personal-information check on the prepared copy: {hidden} hidden sheets, {comments} comments and {patterns} number patterns to review.
+submission-copy.scope	Review the contents for sensitive information. Unsupported package features prevent saving with this profile.
+submission-copy.suffix	submission
+submission-copy.review	Review the prepared submission copy
+submission-copy.save	Choose save location…
+submission-copy.saved	Saved submission copy: {file}
