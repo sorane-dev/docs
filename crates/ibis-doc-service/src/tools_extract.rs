@@ -345,6 +345,15 @@ fn inspect_structured(service: &mut Service, args: &Value) -> Result<Value, Tool
     if ibis_formats::ms_project::is_ms_project(&data) {
         let s = ibis_formats::ms_project::inspect_ms_project(&data)
             .map_err(|e| ToolError::new("inspect_error", e.to_string()))?;
+        if s.is_binary_preview() {
+            return Ok(json!({
+                "format": "msproject",
+                "format_label": s.format_label,
+                "title": s.title,
+                "preview_only": true,
+                "text_candidates": s.extracted_notes,
+            }));
+        }
         let tasks: Vec<Value> = s
             .tasks
             .iter()
@@ -459,6 +468,37 @@ mod tests {
             assert_eq!(md["markdown"], structure["markdown"]);
             assert!(md["markdown"].as_str().unwrap().contains(expected), "{name}");
         }
+    }
+
+    #[test]
+    fn binary_mpp_reports_text_candidates_without_schedule_data() {
+        use ibis_ooxml::cfb;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.mpp");
+        let name: Vec<u8> = "基本設計\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(
+            &path,
+            cfb::write(&[
+                cfb::Item::storage("TBkndTask"),
+                cfb::Item::stream("TBkndTask/Var2Data", name),
+            ]),
+        )
+        .unwrap();
+
+        let mut service = Service::new(&[dir.path().to_path_buf()], false, crate::Limits::default());
+        let args = json!({ "path": path });
+        let report = service.call("app_get_document_structure", &args).unwrap();
+        assert_eq!(report["preview_only"], true);
+        assert_eq!(report["text_candidates"], json!(["基本設計"]));
+        assert!(report.get("tasks").is_none());
+
+        let report = service.call("app_get_document_markdown", &args).unwrap();
+        assert!(report["markdown"].as_str().unwrap().contains("抽出した文字列の候補"));
+        let output_path = dir.path().join("plan.xlsx");
+        assert!(service.call("app_export_office_file", &json!({
+            "path": path, "output_path": output_path,
+        })).is_err());
+        assert!(!output_path.exists());
     }
 
     #[test]

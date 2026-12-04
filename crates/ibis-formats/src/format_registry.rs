@@ -502,11 +502,7 @@ const MS_PROJECT: FormatDesc = FormatDesc {
     sniff: Some(crate::ms_project::is_ms_project),
     extract: Some(ExtractHow::ExtOrSniff(crate::ms_project::to_markdown)),
     svg: Some(SvgHow::ExtOrSniff(crate::ms_project::to_svg)),
-    preview: Some(PreviewHow::MarkdownAndSvg(
-        crate::ms_project::is_ms_project,
-        crate::ms_project::to_markdown,
-        crate::ms_project::to_svg,
-    )),
+    preview: Some(PreviewHow::Custom(crate::ms_project::preview)),
 };
 
 const INFOPATH: FormatDesc = FormatDesc {
