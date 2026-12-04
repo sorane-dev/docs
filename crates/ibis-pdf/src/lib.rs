@@ -21,6 +21,7 @@ pub mod softmask;
 pub mod scene;
 pub mod text_layout;
 pub mod signature;
+pub mod signature_artifacts;
 mod signature_cms;
 mod signature_evidence;
 mod signature_timestamp;

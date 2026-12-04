@@ -9433,9 +9433,11 @@ dependencies = [
  "ag-psd",
  "base64 0.22.1",
  "chrono",
+ "cms",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "delharc",
+ "der 0.7.10",
  "dicom-core",
  "dicom-object",
  "encoding_rs",
@@ -9478,6 +9480,8 @@ dependencies = [
  "ureq",
  "url",
  "wait-timeout",
+ "x509-cert",
+ "x509-ocsp",
 ]
 
 [[package]]

@@ -691,6 +691,7 @@ pub struct SlideEditor {
     pub alert: Option<(SharedString, SharedString)>,
     pub(crate) alert_xml_conflict_path: Option<std::path::PathBuf>,
     pub(crate) alert_can_reselect_file: bool,
+    pub(crate) alert_pki: Option<crate::signature::PkiInspectionJob>,
     pub(crate) restore_access_notice: Option<SharedString>,
     /// A question with OK and キャンセル (title, message, what OK does), over the window (shell/dialog.rs `ask`).
     pub ask: Option<crate::dialog::PendingAsk>,
@@ -1101,6 +1102,7 @@ impl SlideEditor {
             alert: None,
             alert_xml_conflict_path: None,
             alert_can_reselect_file: false,
+            alert_pki: None,
             restore_access_notice: None,
             ask: None,
             about_open: false,
@@ -2018,6 +2020,10 @@ impl SlideEditor {
                             name.clone(), ext, std::sync::Arc::new(data), &opened.presentation,
                         );
                     }
+                    read_only_preview = true;
+                    Ok((opened, None))
+                }
+                Ok(Some(CommonOpen::PkiPreview(opened))) => {
                     read_only_preview = true;
                     Ok((opened, None))
                 }
@@ -6404,6 +6410,7 @@ impl SlideEditor {
                 alert: _,
                 alert_xml_conflict_path: _,
                 alert_can_reselect_file: _,
+                alert_pki: _,
                 restore_access_notice: _,
                 ask: _,
                 about_open: _,

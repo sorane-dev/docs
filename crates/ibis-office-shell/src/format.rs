@@ -607,6 +607,11 @@ pub trait FormatEditor {
         None
     }
 
+    /// Prepare a worker to inspect this format's embedded signature material.
+    fn signature_artifacts(_editor: &SlideEditor) -> Option<crate::signature::PkiInspectionJob> {
+        None
+    }
+
     /// What the button of one of the format's bars does.
     fn infobar_action(_editor: &mut SlideEditor, _kind: crate::infobar::InfoBarKind, _window: &mut Window, _cx: &mut Context<SlideEditor>) {}
 
@@ -1506,6 +1511,7 @@ pub trait FormatDriver: Sync {
     fn panel_message_measured(&self, _editor: &mut SlideEditor, _bounds: Bounds<Pixels>, _cx: &mut Context<SlideEditor>);
     fn infobar_kind(&self, _editor: &SlideEditor) -> Option<crate::infobar::InfoBarKind>;
     fn signature_report(&self, _editor: &SlideEditor) -> Option<String>;
+    fn signature_artifacts(&self, _editor: &SlideEditor) -> Option<crate::signature::PkiInspectionJob>;
     fn infobar_action(&self, _editor: &mut SlideEditor, _kind: crate::infobar::InfoBarKind, _window: &mut Window, _cx: &mut Context<SlideEditor>);
     fn infobar_spec(&self, _kind: crate::infobar::InfoBarKind) -> Option<crate::infobar::InfoBarSpec>;
     fn infobar_title_suffix(&self, _editor: &SlideEditor, _kind: crate::infobar::InfoBarKind) -> Option<String>;
@@ -1885,6 +1891,9 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     }
     fn signature_report(&self, _editor: &SlideEditor) -> Option<String> {
         F::signature_report(_editor)
+    }
+    fn signature_artifacts(&self, _editor: &SlideEditor) -> Option<crate::signature::PkiInspectionJob> {
+        F::signature_artifacts(_editor)
     }
     fn infobar_action(&self, _editor: &mut SlideEditor, _kind: crate::infobar::InfoBarKind, _window: &mut Window, _cx: &mut Context<SlideEditor>) {
         F::infobar_action(_editor, _kind, _window, _cx)

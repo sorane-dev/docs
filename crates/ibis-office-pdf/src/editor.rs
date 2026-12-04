@@ -625,6 +625,14 @@ impl FormatEditor for PdfDocument {
         guard.signature_report_text()
     }
 
+    fn signature_artifacts(editor: &SlideEditor) -> Option<ibis_office_shell::signature::PkiInspectionJob> {
+        let viewer = editor.format_state::<State>()?.viewer.clone();
+        if !viewer.lock().ok()?.has_pdf_signature_artifacts() {
+            return None;
+        }
+        Some(Box::new(move || viewer.lock().expect("pdf viewer lock").inspect_signature_artifacts()))
+    }
+
     fn status_items(editor: &SlideEditor) -> Vec<SharedString> {
         let Some(state) = editor.format_state::<State>() else {
             return Vec::new();

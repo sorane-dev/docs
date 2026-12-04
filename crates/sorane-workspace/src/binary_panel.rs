@@ -11,7 +11,7 @@ use ibis_formats::binary_inspect::{
     compute_binary_stats, compute_minimap, decode_structured_records, diff_binary,
     evaluate_schema_overlay, execute_rescue, extract_container_entry, extract_strings,
     format_hexdump_cells, inspect_container, inspect_scalars, search_binary, sniff_format,
-    suggest_rescue_actions,
+    suggest_rescue_actions, sniff_format_with_pki,
 };
 
 const MAX_INSPECT_BYTES: usize = 4 * 1024 * 1024;
@@ -27,6 +27,8 @@ pub struct BinaryInspectView {
     pub minimap: Vec<MinimapBucket>,
     pub container: Option<ContainerSummary>,
     pub records: Vec<StructuredRecord>,
+    pub pki: Option<ibis_formats::pki::Inspection>,
+    pub pki_search_error: Option<String>,
     pub overlay: Vec<EvaluatedSchemaField>,
     pub hex_lines: Vec<HexLineDetailed>,
     pub scalars: ScalarValues,
@@ -44,8 +46,19 @@ pub fn inspect_file_for_panel(
     encoding: TextEncodingView,
     search_query: Option<&str>,
 ) -> Result<BinaryInspectView, String> {
-    let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let bounded_outer = &raw[..raw.len().min(MAX_INSPECT_BYTES)];
+    use std::io::Read;
+    let input_limit = if entry_path.is_none()
+        && path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::pki::recognizes_extension)
+    {
+        ibis_formats::pki::MAX_INPUT_BYTES
+    } else {
+        MAX_INSPECT_BYTES
+    };
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut raw = Vec::new();
+    file.take(input_limit as u64 + 1).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let truncated = raw.len() > input_limit;
+    let bounded_outer = &raw[..raw.len().min(input_limit)];
 
     let inner_owned = match entry_path {
         Some(ep) => Some(extract_container_entry(bounded_outer, ep, MAX_INSPECT_BYTES)?),
@@ -64,17 +77,45 @@ pub fn inspect_file_for_panel(
         .to_string();
     let safe_offset = offset.min(bounded.len());
     let line_start = safe_offset & !0xF;
-    let sniff = sniff_format(bounded, Some(&file_name));
+    let serial = search_query.and_then(|query| query.strip_prefix("serial:"));
+    let page = search_query.and_then(|query| query.strip_prefix("page:"));
+    let pki_query = serial.is_some() || page.is_some();
+    let mut pki_search_error = None;
+    let pki = if truncated && entry_path.is_none() {
+        None
+    } else {
+        let page = page.map_or(Ok(1), |value| value.trim().parse::<usize>());
+        let report = page.map_err(|_| "Enter a positive CRL page number".to_string())
+            .and_then(|page| ibis_formats::pki::inspect_page(bounded, Some(&file_name), serial, page));
+        match report {
+            Err(error) if pki_query => {
+                pki_search_error = Some(error);
+                ibis_formats::pki::inspect(bounded, Some(&file_name), None)?
+            }
+            result => result?,
+        }
+    };
+    let sniff = sniff_format_with_pki(bounded, Some(&file_name), pki.as_ref());
     let container = inspect_container(bounded);
     let stats = compute_binary_stats(bounded, &sniff, container.as_ref());
     let minimap = compute_minimap(bounded, 40);
-    let records = decode_structured_records(bounded, sniff.format);
+    let mut records = decode_structured_records(bounded, sniff.format);
+    if let Some(report) = pki.as_ref().filter(|report| report.file_offsets)
+        && let Some(tree) = report.objects.first().and_then(|object| object.asn1.as_ref())
+    {
+        records.extend(tree.nodes.iter().map(|node| StructuredRecord {
+            offset: node.offset,
+            len: node.end.saturating_sub(node.offset),
+            kind: format!("{}{}", "· ".repeat(node.depth), node.name),
+            detail: node.value.clone().unwrap_or_else(|| format!("{} bytes", node.value_length)),
+        }));
+    }
     let schema_specs = builtin_schema_for_format(sniff.format, bounded);
     let overlay = evaluate_schema_overlay(bounded, &schema_specs);
     let hex_lines = format_hexdump_cells(bounded, line_start, 256, encoding);
     let scalars = inspect_scalars(&bounded[safe_offset..]);
     let strings = extract_strings(bounded, 4, 40);
-    let search_hits = match search_query.map(str::trim).filter(|q| !q.is_empty()) {
+    let search_hits = match search_query.filter(|_| !pki_query).map(str::trim).filter(|q| !q.is_empty()) {
         Some(q) => search_binary(bounded, q, 0, 24).unwrap_or_default(),
         None => Vec::new(),
     };
@@ -94,6 +135,8 @@ pub fn inspect_file_for_panel(
         minimap,
         container,
         records,
+        pki,
+        pki_search_error,
         overlay,
         hex_lines,
         scalars,

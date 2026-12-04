@@ -221,7 +221,8 @@ impl SlideEditor {
         let opened = match crate::read_file::open_document_bytes(file_name, None, bytes) {
             Ok(Some(crate::read_file::CommonOpen::Standard { opened, .. })) => Ok(opened),
             Ok(Some(crate::read_file::CommonOpen::StructuredPreview(opened)
-                | crate::read_file::CommonOpen::XmlDocumentPreview(opened))) => Ok(opened),
+                | crate::read_file::CommonOpen::XmlDocumentPreview(opened)
+                | crate::read_file::CommonOpen::PkiPreview(opened))) => Ok(opened),
             Ok(None) => {
                 if std::path::Path::new(file_name)
                     .extension()

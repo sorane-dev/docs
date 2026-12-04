@@ -157,6 +157,7 @@ impl SlideEditor {
         self.alert = Some((title, message));
         self.alert_xml_conflict_path = None;
         self.alert_can_reselect_file = false;
+        self.alert_pki = None;
         self.dialog.drag = None;
         cx.notify();
     }
@@ -164,6 +165,7 @@ impl SlideEditor {
         self.alert = None;
         self.alert_xml_conflict_path = None;
         self.alert_can_reselect_file = false;
+        self.alert_pki = None;
         cx.notify();
     }
     /// The message box of `show_alert`: OK or Escape closes it.
@@ -214,6 +216,15 @@ impl SlideEditor {
                     this.open_path(path, None, window, cx);
                 }
             })))
+        } else {
+            actions
+        };
+        let actions = if self.alert_pki.is_some() {
+            actions.action(ActionDefinition::new(
+                "alert-open-signature-artifacts",
+                super::i18n::text("structured-preview.pki-artifacts"),
+                ActionButtonKind::Normal,
+            ).on_click(cx.listener(|this, _, _, cx| this.open_signature_artifacts(cx))))
         } else {
             actions
         };

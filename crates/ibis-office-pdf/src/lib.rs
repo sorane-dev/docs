@@ -345,6 +345,52 @@ impl PdfViewerState {
         Some(lines.join("\n"))
     }
 
+    pub(crate) fn has_pdf_signature_artifacts(&self) -> bool {
+        matches!(self.source, ViewerSource::Pdf(_)) && !self.signatures.is_empty()
+    }
+
+    pub(crate) fn inspect_signature_artifacts(&self) -> ibis_formats::pki::Inspection {
+        use ibis_formats::pki::{Artifact, inspect_artifacts};
+
+        let signatures = self.signatures.iter().take(8).filter(|signature| {
+            !signature.cms_bytes.is_empty() && signature.cms_bytes.len() <= 1024 * 1024
+        }).map(|signature| Artifact {
+            source: format!("PDF /Contents · {}", signature.field_name),
+            name: "signature.cms",
+            bytes: signature.cms_bytes.clone(),
+            zero_padded: true,
+        });
+        let mut incomplete = self.signatures.len() > 8
+            || self.signatures.iter().take(8).any(|signature| signature.cms_bytes.len() > 1024 * 1024);
+        let mut evidence = Vec::new();
+        if let ViewerSource::Pdf(pdf) = &self.source
+            && let Ok(mut pdf) = pdf.lock()
+        {
+            let dss = ibis_pdf::signature_artifacts::read_dss_documents(&mut pdf);
+            let attachments = ibis_pdf::signature_artifacts::read_trust_list_attachments(&mut pdf);
+            incomplete |= dss.incomplete || attachments.incomplete;
+            let attachments = attachments.documents.into_iter().filter(|document| {
+                ibis_formats::pki::looks_like_trust_list(&document.bytes)
+            });
+            evidence.extend(dss.documents.into_iter().chain(attachments).map(|document| Artifact {
+                source: document.source,
+                name: match document.extension {
+                    "cer" => "dss.cer",
+                    "crl" => "dss.crl",
+                    "xml" => "trust-list.xml",
+                    _ => "dss.ors",
+                },
+                bytes: document.bytes,
+                zero_padded: false,
+            }));
+        }
+        let mut report = inspect_artifacts(signatures.chain(evidence));
+        if incomplete {
+            report.warnings.push(ibis_office_shell::i18n::text("structured-preview.pki-artifacts-incomplete").to_string());
+        }
+        report
+    }
+
     pub fn signature_status_text(&self) -> Option<String> {
         if let Some(status) = &self.ofd_signature_status {
             return Some(status.clone());

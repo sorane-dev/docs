@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use ibis_formats::pki::{Kind, inspect};
+
+const CERT: &[u8] = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/ocsp-issuer.der");
+const CRL: &[u8] = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/revoked.crl.der");
+const OCSP_REQUEST: &[u8] =
+    include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/ocsp-request.der");
+const OCSP_RESPONSE: &[u8] =
+    include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/ocsp-good.der");
+
+#[test]
+fn existing_pkix_fixtures_open_by_contents() {
+    for (data, kind) in [
+        (CERT, Kind::Certificate),
+        (CRL, Kind::Crl),
+        (OCSP_REQUEST, Kind::OcspRequest),
+        (OCSP_RESPONSE, Kind::OcspResponse),
+    ] {
+        let report = inspect(data, Some("sample.bin"), None).unwrap().unwrap();
+        assert_eq!(report.objects[0].kind, kind);
+        let tree = report.objects[0].asn1.as_ref().unwrap();
+        assert!(tree.issue.is_none());
+        assert_eq!(tree.nodes[0].end, data.len());
+    }
+    let response = inspect(OCSP_RESPONSE, None, None).unwrap().unwrap();
+    let basic = &response.objects[0].embedded[0];
+    assert!(basic.tables.iter().any(|table| {
+        table
+            .rows
+            .iter()
+            .any(|row| row.iter().any(|value| value == "good"))
+    }));
+}
+
+#[test]
+fn crl_serial_filter_uses_full_entry_list() {
+    let report = inspect(CRL, None, None).unwrap().unwrap();
+    let entries = report.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    let serial = &entries.rows[0][0];
+    let report = inspect(CRL, None, Some(&format!("0x00{serial}")))
+        .unwrap()
+        .unwrap();
+    let entries = report.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    assert_eq!(entries.total, 1);
+    assert_eq!(&entries.rows[0][0], serial);
+    assert!(inspect(CRL, None, Some("not hexadecimal")).is_err());
+}
+
+#[test]
+fn pem_chain_offsets_are_relative_to_each_decoded_block() {
+    let block = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(CERT)
+    );
+    let report = inspect(block.repeat(2).as_bytes(), None, None)
+        .unwrap()
+        .unwrap();
+    assert!(!report.file_offsets);
+    assert_eq!(report.objects.len(), 2);
+    assert!(report.objects.iter().all(|o| o.kind == Kind::Certificate));
+    assert_eq!(
+        report.objects[1].asn1.as_ref().unwrap().nodes[0].end,
+        CERT.len()
+    );
+    assert!(
+        inspect(
+            b"-----BEGIN PRIVATE KEY-----\nAAA=\n-----END PRIVATE KEY-----",
+            Some("example.pem"),
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+
+#[test]
+fn ber_offsets_and_truncation_are_preserved() {
+    let data = [0x30, 0x80, 0x02, 0x01, 0x7f, 0, 0];
+    let report = inspect(&data, Some("sample.asn1"), None).unwrap().unwrap();
+    let tree = report.objects[0].asn1.as_ref().unwrap();
+    assert!(tree.issue.is_none());
+    assert_eq!(tree.nodes[0].value_offset, 2);
+    assert_eq!(tree.nodes[0].value_length, 3);
+    assert_eq!(tree.nodes[0].end, 7);
+    assert_eq!(tree.nodes[1].offset, 2);
+    let report = inspect(&data[..5], Some("sample.asn1"), None)
+        .unwrap()
+        .unwrap();
+    let issue = report.objects[0]
+        .asn1
+        .as_ref()
+        .unwrap()
+        .issue
+        .as_ref()
+        .unwrap();
+    assert_eq!(issue.offset, 5);
+}
+
+#[test]
+fn trusted_list_requires_the_namespace_and_displays_document_claims() {
+    let xml = br#"<TrustServiceStatusList xmlns="http://uri.etsi.org/02231/v2#">
+      <SchemeInformation><SchemeTerritory>JP</SchemeTerritory></SchemeInformation>
+      <TrustServiceProviderList><TrustServiceProvider>
+        <TSPInformation><TSPName><Name>Example</Name></TSPName></TSPInformation>
+        <TSPServices><TSPService><ServiceInformation>
+          <ServiceName><Name>Test service</Name></ServiceName><ServiceStatus>test-status</ServiceStatus>
+        </ServiceInformation></TSPService></TSPServices>
+      </TrustServiceProvider></TrustServiceProviderList>
+    </TrustServiceStatusList>"#;
+    let report = inspect(xml, Some("list.xml"), None).unwrap().unwrap();
+    let object = &report.objects[0];
+    assert_eq!(object.kind, Kind::TrustedList);
+    assert_eq!(object.tables[0].rows[0][1], "Test service");
+    assert!(
+        inspect(b"<TrustServiceStatusList/>", Some("other.xml"), None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn pdf_signature_cms_uses_same_typed_view() {
+    let pdf = include_bytes!("../../ibis-pdf/tests/fixtures/signatures/rsa-sha256.pdf");
+    let mut doc = ibis_pdf::PdfContainer::from_bytes(pdf.to_vec()).unwrap();
+    let signatures = ibis_pdf::signature::inspect_signatures(&mut doc).unwrap();
+    let report = ibis_formats::pki::inspect_artifacts([ibis_formats::pki::Artifact {
+        source: "PDF /Contents".into(),
+        name: "signature.p7s",
+        bytes: signatures[0].cms_bytes.clone(),
+        zero_padded: true,
+    }]);
+    assert_eq!(report.objects[0].kind, Kind::Cms);
+    assert!(!report.objects[0].embedded.is_empty());
+}
+
+#[test]
+fn rfc3161_request_and_rejection_have_typed_previews() {
+    // TimeStampReq version 1 with a SHA-256 message imprint and certReq TRUE.
+    let mut request = vec![
+        0x30, 0x37, 0x02, 0x01, 0x01, 0x30, 0x2f, 0x30, 0x0b, 0x06, 0x09,
+    ];
+    request.extend([
+        0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x04, 0x20,
+    ]);
+    request.extend([0x42; 32]);
+    request.extend([0x01, 0x01, 0xff]);
+    let report = inspect(&request, None, None).unwrap().unwrap();
+    assert_eq!(report.objects[0].kind, Kind::TimestampRequest);
+    let field = report.objects[0]
+        .fields
+        .iter()
+        .find(|(label, _)| label == "Certificates requested")
+        .unwrap();
+    assert_eq!(field.1, "true");
+
+    // TimeStampResp with status 'rejection' and no token.
+    let rejection = [0x30, 0x05, 0x30, 0x03, 0x02, 0x01, 0x02];
+    let report = inspect(&rejection, Some("rejected.tsr"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects[0].kind, Kind::TimestampResponse);
+}
+
+#[test]
+fn crl_page_offsets_and_serial_search_share_the_same_entries() {
+    use der::{Decode, Encode};
+    use x509_cert::{crl::CertificateList, serial_number::SerialNumber};
+
+    let mut crl = CertificateList::from_der(CRL).unwrap();
+    let regular_entry = crl.tbs_cert_list.revoked_certificates.as_ref().unwrap()[0].clone();
+    crl.tbs_cert_list.revoked_certificates = Some(
+        (1..=101)
+            .map(|serial| {
+                let mut entry = regular_entry.clone();
+                entry.serial_number = SerialNumber::new(&[serial]).unwrap();
+                entry
+            })
+            .collect(),
+    );
+    let data = crl.to_der().unwrap();
+    let page = ibis_formats::pki::inspect_page(&data, None, None, 3)
+        .unwrap()
+        .unwrap();
+    let table = page.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    assert_eq!((table.start, table.total), (100, 101));
+    assert_eq!(table.rows[0][0], "65");
+    let report = inspect(&data, None, Some("65")).unwrap().unwrap();
+    let table = report.objects[0]
+        .tables
+        .iter()
+        .find(|table| table.title == "Revocation entries")
+        .unwrap();
+    assert_eq!(table.total, 1);
+    assert_eq!(table.rows[0][0], "65");
+}

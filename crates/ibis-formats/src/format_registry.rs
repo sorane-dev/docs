@@ -811,6 +811,17 @@ const HDF5: FormatDesc = FormatDesc {
     preview: Some(PreviewHow::MarkdownOnly(crate::hdf5::is_hdf5, crate::hdf5::to_markdown)),
 };
 
+const PKI: FormatDesc = FormatDesc {
+    id: "pki",
+    extensions: crate::pki::EXTENSIONS,
+    mime_by_ext: &[],
+    web_open: true,
+    sniff: None,
+    extract: None,
+    svg: None,
+    preview: None,
+};
+
 /// Extract walk order: the historical `extract_to_markdown` chain after the JTD guard.
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
@@ -838,7 +849,7 @@ pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
     &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
-    &ACCESS, &OASYS, &DICOM,
+    &ACCESS, &OASYS, &DICOM, &PKI,
 ];
 
 /// Allow-list used by the doc-service extract tools, in the order shown in

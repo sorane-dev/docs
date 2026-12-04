@@ -383,3 +383,60 @@ fn approval_signing_keeps_the_original_and_covers_the_new_revision() {
     assert!(sign_detached(signed, name, date, |_| panic!("already signed")).is_err());
     assert!(sign_detached(original, name, date, |_| Ok(vec![1, 2, 3])).is_err());
 }
+
+#[test]
+fn signature_material_preserves_dss_vri_and_attachment_origins() {
+    use ibis_pdf::cos::CosString;
+    use ibis_pdf::signature_artifacts::{read_dss_documents, read_trust_list_attachments};
+
+    let mut pdf = PdfContainer::from_bytes(build_synthetic_pdf(1, "")).unwrap();
+    let (catalog_id, mut catalog) = pdf.catalog().unwrap();
+    let crl = b"synthetic CRL stream";
+    let mut compressed = CosDict::new();
+    compressed.set(b"Filter", CosObj::Name(b"FlateDecode".to_vec()));
+    let crl_ref = pdf.alloc_object(CosObj::Stream {
+        dict: compressed,
+        data: StreamData::Owned {
+            bytes: miniz_oxide::deflate::compress_to_vec_zlib(crl, 6),
+            encoded: true,
+        },
+    });
+    let mut vri_info = CosDict::new();
+    vri_info.set(b"CRL", CosObj::Array(vec![CosObj::Ref(crl_ref)]));
+    let mut vri = CosDict::new();
+    vri.set(b"000ABC", CosObj::Dict(vri_info));
+    let mut dss = CosDict::new();
+    dss.set(b"VRI", CosObj::Dict(vri));
+    catalog.set(b"DSS", CosObj::Dict(dss));
+
+    let trust_xml = b"<SecuritySettings><TrustedIdentities/></SecuritySettings>";
+    let mut embedded = CosDict::new();
+    embedded.set(b"Subtype", CosObj::Name(b"text/xml".to_vec()));
+    let xml_ref = pdf.alloc_object(CosObj::Stream {
+        dict: embedded,
+        data: StreamData::Owned { bytes: trust_xml.to_vec(), encoded: false },
+    });
+    let mut files = CosDict::new();
+    files.set(b"F", CosObj::Ref(xml_ref));
+    let mut spec = CosDict::new();
+    spec.set(b"F", CosObj::Str(CosString::Literal(b"trust-list.xml".to_vec())));
+    spec.set(b"EF", CosObj::Dict(files));
+    let mut tree = CosDict::new();
+    tree.set(b"Names", CosObj::Array(vec![
+        CosObj::Str(CosString::Literal(b"trust-list.xml".to_vec())),
+        CosObj::Dict(spec),
+    ]));
+    let mut names = CosDict::new();
+    names.set(b"EmbeddedFiles", CosObj::Dict(tree));
+    catalog.set(b"Names", CosObj::Dict(names));
+    pdf.set_object(catalog_id, CosObj::Dict(catalog));
+
+    let dss = read_dss_documents(&mut pdf);
+    assert!(!dss.incomplete);
+    assert_eq!(dss.documents[0].source, "PDF /DSS /VRI /000ABC /CRL[0]");
+    assert_eq!(dss.documents[0].bytes, crl);
+    let attachments = read_trust_list_attachments(&mut pdf);
+    assert!(!attachments.incomplete);
+    assert_eq!(attachments.documents[0].extension, "xml");
+    assert_eq!(attachments.documents[0].bytes, trust_xml);
+}

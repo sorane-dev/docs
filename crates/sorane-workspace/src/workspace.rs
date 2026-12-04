@@ -4477,13 +4477,13 @@ impl SoraneWorkspace {
                     let search_opt = (!raw_search.is_empty()
                         && !raw_search.starts_with("0x")
                         && !raw_search.starts_with("0X"))
-                    .then_some(raw_search);
+                    .then_some(raw_search.as_str());
                     match inspect_file_for_panel(
                         &path,
                         self.binary_entry_path.as_deref(),
                         self.binary_offset,
                         self.binary_encoding,
-                        search_opt.as_deref(),
+                        search_opt,
                     ) {
                         Err(err) => {
                             if self.binary_entry_path.is_some() {
@@ -5137,6 +5137,34 @@ impl SoraneWorkspace {
                                     ),
                             );
 
+                            if let Some(report) = &view.pki {
+                                for object in &report.objects {
+                                    if object.kind != ibis_formats::pki::Kind::Crl {
+                                        continue;
+                                    }
+                                    content = content.child(div().text_size(px(10.)).child(
+                                        ibis_office_shell::i18n::text("structured-preview.pki-serial"),
+                                    ));
+                                    content = content.child(div().text_size(px(10.)).child("serial:01AB · page:2"));
+                                    if let Some(error) = &view.pki_search_error {
+                                        content = content.child(div().text_size(px(10.)).child(error.clone()));
+                                    } else if (raw_search.starts_with("serial:") || raw_search.starts_with("page:"))
+                                        && let Some(table) = object.tables.iter().find(|table| table.title == "Revocation entries")
+                                    {
+                                        content = content.child(div().text_size(px(10.)).child(
+                                            if table.rows.is_empty() {
+                                                format!("0 / {}", table.total)
+                                            } else {
+                                                format!("{}–{} / {}", table.start + 1, table.start + table.rows.len(), table.total)
+                                            },
+                                        ));
+                                        for row in &table.rows {
+                                            content = content.child(div().text_size(px(10.)).child(row.join(" · ")));
+                                        }
+                                    }
+                                }
+                            }
+
                             if !view.records.is_empty() {
                                 let mut recbox = v_flex()
                                     .gap(px(2.))
@@ -5152,7 +5180,7 @@ impl SoraneWorkspace {
                                                 view.records.len()
                                             )),
                                     );
-                                for (idx, rec) in view.records.iter().take(24).enumerate() {
+                                for (idx, rec) in view.records.iter().take(if view.pki.is_some() { 256 } else { 24 }).enumerate() {
                                     let rec_off = rec.offset;
                                     recbox = recbox.child(
                                         h_flex()

@@ -83,6 +83,7 @@ pub(crate) enum CommonOpen {
     },
     StructuredPreview(ibis_formats::Opened),
     XmlDocumentPreview(ibis_formats::Opened),
+    PkiPreview(ibis_formats::Opened),
 }
 
 /// Dispatch specialized document formats (Lawtext, DICOM, FHIR, CycloneDX/OSV JSON,
@@ -162,6 +163,13 @@ pub(crate) fn open_document_bytes_with_password(
             is_law: false,
         }));
     }
+    // XML trust lists use the normal XML definition and structured-view routing.
+    if !ibis_formats::pki::looks_like_trust_list(data)
+        && let Some(inspection) = ibis_formats::pki::inspect(data, Some(name), None)?
+    {
+        let opened = crate::structured_preview::open_pki(&inspection)?;
+        return Ok(Some(CommonOpen::PkiPreview(opened)));
+    }
     if extension.is_some_and(|ext| {
         ["xml", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx"]
             .iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
@@ -179,6 +187,12 @@ pub(crate) fn open_document_bytes_with_password(
             let opened = crate::structured_preview::open_generic_xml(data)?;
             return Ok(Some(CommonOpen::StructuredPreview(opened)));
         }
+    }
+    if ibis_formats::pki::looks_like_trust_list(data)
+        && let Some(inspection) = ibis_formats::pki::inspect(data, Some(name), None)?
+    {
+        let opened = crate::structured_preview::open_pki(&inspection)?;
+        return Ok(Some(CommonOpen::PkiPreview(opened)));
     }
     if let Some(ext) = extension.filter(|ext| ibis_formats::structured_preview::supports_extension(ext)) {
         let opened = crate::structured_preview::open(ext, data, None)?;
@@ -400,6 +414,26 @@ mod stack_tests {
             assert_eq!(detected.save_extension(), extension);
             assert_eq!(detected.open(&bytes, None).unwrap().source.kind(), kind);
         }
+    }
+
+    #[test]
+    fn pki_opens_through_the_shared_read_only_routes() {
+        let ocsp = include_bytes!("../../ibis-ooxml/tests/fixtures/signatures/ocsp-good.der");
+        let result = super::open_document_bytes("response.bin", None, ocsp).unwrap();
+        let Some(super::CommonOpen::PkiPreview(opened)) = result else {
+            panic!("expected OCSP read-only preview");
+        };
+        let text = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
+            &opened.presentation,
+        ).unwrap();
+        assert!(text.contains("OCSP response"));
+        assert!(text.contains("good"));
+
+        let bytes = br#"<t:TrustServiceStatusList xmlns:t="http://uri.etsi.org/02231/v2#">
+            <t:SchemeInformation><t:SchemeTerritory>JP</t:SchemeTerritory></t:SchemeInformation>
+        </t:TrustServiceStatusList>"#;
+        let result = super::open_document_bytes("trust-list.xml", None, bytes).unwrap();
+        assert!(matches!(result, Some(super::CommonOpen::XmlDocumentPreview(_))));
     }
 
     #[test]
@@ -762,7 +796,19 @@ fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encod
             )?);
         }
     }
-    let data = std::fs::read(path).map_err(|e| e.to_string())?;
+    let data = if path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::pki::recognizes_extension) {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let limit = ibis_formats::pki::MAX_INPUT_BYTES;
+        std::fs::File::open(path).and_then(|file| file.take(limit as u64 + 1).read_to_end(&mut data))
+            .map_err(|error| error.to_string())?;
+        if data.len() > limit {
+            return Err(crate::i18n::text("structured-preview.pki-size").to_string());
+        }
+        data
+    } else {
+        std::fs::read(path).map_err(|e| e.to_string())?
+    };
     read_file_data(path, password, csv_encoding, data, read_t0)
 }
 
@@ -865,6 +911,7 @@ fn read_file_data(
             loaded.xml_document_preview = true;
             return Ok(loaded);
         }
+        Some(CommonOpen::PkiPreview(opened)) => return Ok(read_only_preview(opened, None)),
         Some(CommonOpen::StructuredPreview(opened)) => {
             return Ok(read_only_preview(opened, Some(std::sync::Arc::new(data))));
         }
