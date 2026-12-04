@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://docs.sorane.dev">Try the Web App (docs.sorane.dev)</a> ·
   <a href="docs/developer-guide.md">Developer Guide</a> ·
+  <a href="docs/mcp.md">MCP setup</a> ·
   <a href="docs/fork-feature-differences.md">Feature Differences</a> ·
   <a href="docs/fork-workflow.md">Fork Workflow</a>
 </p>
@@ -31,7 +32,7 @@
 - **Upstream Contributions (Adopted & Proposed)**: Because `ibisjp/ibis-office` restricts pull requests to repository collaborators, improvements are developed here as verifiable proof-of-concept commits and proposed via GitHub Issues. Many have already been **adopted into upstream**, while others remain **proposed (open)** for review.
 - **Extended Workspace & Platform**: Brings mobile native support (iOS & Android), a lightweight Slint Pocket edition, an Obsidian-style Markdown/diagram workspace with unified Binding IR, legacy/CAD/GIS/civic/medical document formats, BI/external data ingestion, AI assistance, zero-knowledge PQC document delivery, and PWA/Vault integration to `docs.sorane.dev` and desktop/mobile builds.
 
-For core ibisOffice benchmarks, baseline features, and commercial licensing, see the [upstream repository](https://github.com/ibisjp/ibis-office).
+For core ibisOffice benchmarks, baseline features, and commercial licensing, see the [upstream repository](https://github.com/ibisjp/ibis-office). The [upstream ibisOffice 0.8.10 release](https://github.com/ibisjp/ibis-office/releases/tag/v0.8.10) includes a Windows ARM64 build.
 
 ## Key Contributions & Fork Capabilities
 

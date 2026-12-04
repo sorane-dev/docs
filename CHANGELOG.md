@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Synchronized the [upstream ibisOffice 0.8.10 release documentation](https://github.com/ibisjp/ibis-office/releases/tag/v0.8.10) and expanded the MCP client setup guide. soraneDocs includes read-only DocuWorks binder (.xbd) support.
+
 - MCP: sorane's own tools are renamed to the `{app|docx|xlsx|pptx}_{verb}_{object}` rule (for example `sqlite_query` is `app_get_sqlite_query_result`, `jet_export_sqlite` is `app_export_jet_sqlite`, `xlsx_create_pivot` is `xlsx_insert_pivot_table`); the old names are gone. The full table is in [docs/mcp-tool-renames.md](docs/mcp-tool-renames.md). `refresh` joins the rule's verbs, as Office names a PivotTable's and a query table's Refresh.
 - MCP: `docx_set_paragraph_format` and `xlsx_set_validation` are upstream's tools again; sorane's earlier tools of those names are `docx_set_paragraph_alignment` and `xlsx_set_range_validation`.
 - Forms: a value longer than its field's `maxChars` is refused instead of cut, as upstream does: `fill`, `fill-html`, `fill-md`, `fill-pdf` and the claim preview write nothing and name the fields with their length and limit; `check`, `check-html`, `check-md` and `check-pdf` list them as `tooLong` and exit non-zero. Line breaks are not counted. The student-record pane says the record cannot be written and lists the fields, each leading to its place in the template.

@@ -2,7 +2,7 @@
 
 **English** | [日本語](mcp-ja.md)
 
-ibisOffice can run as an MCP (Model Context Protocol) server. An AI assistant such as Claude opens Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files through it, reads and edits their text, cells, tables and slides, undoes edits, and saves or exports the result. No window is opened and nothing leaves your computer: the server runs on your machine and speaks only to the program that started it.
+ibisOffice can run as an MCP (Model Context Protocol) server. An AI assistant such as Claude opens Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files through it, reads and edits their text, cells, tables and slides, undoes edits, and saves or exports the result. The server runs on your machine. By default, it opens no window and communicates with the client that started it over standard input and output.
 
 This page, in order:
 
@@ -12,7 +12,8 @@ This page, in order:
 4. [Tools](#tools)
 5. [Connecting Claude Desktop](#connecting-claude-desktop)
 6. [Connecting Claude Code](#connecting-claude-code)
-7. [Connecting ChatGPT](#connecting-chatgpt)
+7. [Connecting other local AI tools](#connecting-other-local-ai-tools) (Codex, ChatGPT desktop app, Google Antigravity, Gemini CLI, Cursor, VS Code, Windsurf, and HTTP)
+9. [Connecting ChatGPT on the web](#connecting-chatgpt-on-the-web)
 8. [Safety](#safety)
 
 ## Starting the server
@@ -22,7 +23,7 @@ This page, in order:
 | Windows | `ibisOffice-mcp.exe [options]` (next to `ibisOffice.exe`, which is a GUI program with no standard input and output) |
 | macOS, Linux | `ibisOffice --mcp [options]` |
 
-The server speaks the Model Context Protocol on standard input and output, one JSON message per line (the log goes to standard error). It uses protocol version 2026-07-28, and 2025-11-25 for a client that starts with `initialize`. It has no HTTP port: it is a local program that an MCP client starts. `--help` prints the options.
+The server speaks the Model Context Protocol on standard input and output, one JSON message per line (the log goes to standard error). It uses protocol version 2026-07-28, and 2025-11-25 for a client that starts with `initialize`. By default it has no network port: it is a local program that an MCP client starts. With `--http <port>` it instead listens on `127.0.0.1` for HTTP (see [Connecting ChatGPT on the web](#connecting-chatgpt-on-the-web) and [Using HTTP with a local client](#using-http-with-a-local-client)). `--help` prints the options.
 
 | Option | |
 |---|---|
@@ -30,8 +31,37 @@ The server speaks the Model Context Protocol on standard input and output, one J
 | `--read-only` | Only the read tools are available. |
 | `--max-documents N` | Documents open at once (default 8). |
 | `--max-file-size MB` | The largest file that is opened, in MB (default 200 MB). A zip may expand to 20 times its size. |
+| `--http <port>` | Listen on `http://127.0.0.1:<port>/mcp` instead of standard input and output. The port is required (there is no default). Mainly for OpenAI's Secure MCP Tunnel (see [Connecting ChatGPT on the web](#connecting-chatgpt-on-the-web)); a local client should use standard input and output. |
+| `--allow-origin <origin>` | With `--http`: a web page of this origin may call the server. Repeatable. Calls with no `Origin` header, and pages of `127.0.0.1` and `localhost`, are always accepted. |
+| `--call <tool>` | Call one tool once, print its result as JSON on standard output, and exit (an error gives a non-zero exit code and `code: message` on standard error). Nothing stays open afterward, so a `document_id` does not reach the next run. Cannot be combined with `--http`. |
+| `--args <JSON>` | With `--call`: the tool's arguments as a JSON object (default `{}`). |
+| `--folder <folder>` | With `--call`: the argument `folder`, the allowed folder a relative path is from. |
+| `--revision <kind>` | With `--call`: the argument `revision.kind` (`working-tree`, `git` or `open-document`; the MCP values with `-` for `_`). |
+| `--commit <sha>` | With `--call`: the argument `revision.commit`, the SHA of a Git commit (hexadecimal; not a branch or tag name). |
+| `--expected-revision <value>` | With `--call`: the argument `expected_revision`, the state (or, for a save, the `file_sha256`) the change is made on. It is refused when the document is not at it. |
 
 There are no environment variables to set.
+
+### Calling one tool from the command line
+
+`--call` runs a single tool without an MCP client, which is handy in scripts. The same `--allow-dir` and `--read-only` rules apply.
+
+```bash
+# The version of ibisOffice
+ibisOffice --mcp --call app_get_version
+
+# Open a file and print its description (document_id, kind, revision, ...)
+ibisOffice --mcp --allow-dir ~/Documents --call app_open_document --args '{"path":"report.docx"}'
+
+# The same file as it was in a Git commit (read only)
+ibisOffice --mcp --allow-dir ~/Documents --call app_open_document --args '{"path":"report.docx"}' --revision git --commit 3f9c2ab
+```
+
+Each `--call` is a separate run and nothing stays open afterward. Tools that take a `document_id` (such as `docx_get_text`, whose arguments are `document_id`, `format` and so on) need a document opened in the same server, so use them through an MCP client over standard input and output.
+
+### Which version was read, and refusing a stale edit
+
+A read result says which version was read in `revision`: the `kind` (`working_tree`, `git` or `open_document`), the `commit` for a Git read, and the `file_sha256` of the file. The state of an open document changes with each edit. A tool that changes a document or saves a file accepts `expected_revision`: the `state` an earlier result gave (or, for `app_save_document`, the `file_sha256` of the file you read). When the document or the file is no longer at that version, the call is refused with `revision_mismatch` and nothing is changed; read it again and redo the change.
 
 ## Sharing a workflow across coding agents
 
@@ -39,7 +69,7 @@ The repository's [ibis-office skill](../.agents/skills/ibis-office/SKILL.md) cov
 
 Keep shared project instructions in `AGENTS.md` and reusable workflows in `SKILL.md`. Keep supporting documents in `references/` and deliverable templates or sample data in `assets/`. An OKF bundle can also hold domain knowledge such as metric definitions. Each client keeps its MCP connection in its own configuration format.
 
-The [monthly report example](../.agents/skills/ibis-office/references/monthly-report.md) checks the bundled synthetic CSV with the existing read-only MCP tools. If support for MCP Prompts and Resources is added, those features can refer to the same workflows and assets.
+The [monthly report example](../.agents/skills/ibis-office/references/monthly-report.md) checks the bundled synthetic CSV with the existing read-only MCP tools. Compatible clients can also access workflows and assets through MCP Prompts and MCP Resources.
 
 ## Allowing access to your folders
 
@@ -208,7 +238,7 @@ macOS:
 {
   "mcpServers": {
     "ibisoffice": {
-      "command": "/Applications/ibisOffice.app/Contents/MacOS/ibisOffice",
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
       "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
     }
   }
@@ -230,20 +260,134 @@ claude mcp add ibisoffice -- "C:\Program Files\ibisOffice\ibisOffice-mcp.exe" --
 macOS:
 
 ```
-claude mcp add ibisoffice -- /Applications/ibisOffice.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+claude mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
 ```
 
 Everything after `--` is the command that Claude Code starts. `claude mcp list` shows whether it is connected.
 
-## Connecting ChatGPT
+## Connecting other local AI tools
 
-The server talks over standard input and output (stdio) today; SSE and streaming HTTP are planned soon.
+These tools run on your computer and start the server themselves, so **no tunnel is needed**: use standard input and output (stdio) as for Claude Desktop. The command is the same everywhere; only the file it goes into differs.
+
+| Platform | `command` | `args` |
+|---|---|---|
+| Windows | `ibisOffice-mcp.exe` in the folder where you installed or extracted ibisOffice (no `--mcp`) | `["--allow-dir", "C:\\Users\\me\\Documents"]` |
+| macOS | `/Applications/Docs.app/Contents/MacOS/ibisOffice` | `["--mcp", "--allow-dir", "/Users/me/Documents"]` |
+| Linux | the path of the AppImage | `["--mcp", "--allow-dir", "/home/me/Documents"]` |
+
+Use absolute paths, and restart the tool (or reload its MCP list) after editing. The settings below are from each tool's official documentation (checked 2026-11-29) and have **not yet been tested on a real machine** with ibisOffice; if a tool's settings have changed, follow its own documentation. The examples use the macOS path; use the row of your platform from the table.
+
+### Codex (CLI, IDE extension, ChatGPT desktop app)
+
+The CLI, the IDE extension and the ChatGPT desktop app share `~/.codex/config.toml` (a trusted project can also have `.codex/config.toml`). Add:
+
+```toml
+[mcp_servers.ibisoffice]
+command = "/Applications/Docs.app/Contents/MacOS/ibisOffice"
+args = ["--mcp", "--allow-dir", "/Users/me/Documents"]
+```
+
+or run:
+
+```
+codex mcp add ibisoffice -- /Applications/Docs.app/Contents/MacOS/ibisOffice --mcp --allow-dir ~/Documents
+```
+
+(On Windows: `codex mcp add ibisoffice -- C:\path\to\ibisOffice\ibisOffice-mcp.exe --allow-dir C:\Users\me\Documents`.) In the ChatGPT desktop app you can instead open Settings, MCP servers, add a server, choose STDIO (or Streamable HTTP), and restart the app. A local MCP server may not work in the app's cloud "Work" sessions. Source: [learn.chatgpt.com/docs/extend/mcp](https://learn.chatgpt.com/docs/extend/mcp).
+
+### Google Antigravity
+
+Edit `~/.gemini/config/mcp_config.json` (for one workspace, `<workspace>/.agents/mcp_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "ibisoffice": {
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
+      "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
+    }
+  }
+}
+```
+
+For HTTP, give `"serverUrl": "http://127.0.0.1:8765/mcp"` instead of `command` and `args`. Source: [antigravity.google/docs/mcp](https://www.antigravity.google/docs/mcp/).
+
+### Gemini CLI
+
+Edit `~/.gemini/settings.json` (for one project, `.gemini/settings.json`), with the same `mcpServers` block as above. For HTTP, use `"httpUrl"`. Do not use underscores in the server name (`ibisoffice` is fine). Source: [geminicli.com/docs/tools/mcp-server](https://geminicli.com/docs/tools/mcp-server/).
+
+### Cursor
+
+Edit `~/.cursor/mcp.json` (for one project, `.cursor/mcp.json`), with the same `mcpServers` block. For HTTP, use `"url"`. Source: [cursor.com/docs/context/mcp](https://cursor.com/docs/context/mcp).
+
+### VS Code (GitHub Copilot, agent mode)
+
+Edit `.vscode/mcp.json` in the workspace, or the user file (run "MCP: Open User Configuration"). The top-level key is `servers`, and `type` is needed:
+
+```json
+{
+  "servers": {
+    "ibisoffice": {
+      "type": "stdio",
+      "command": "/Applications/Docs.app/Contents/MacOS/ibisOffice",
+      "args": ["--mcp", "--allow-dir", "/Users/me/Documents"]
+    }
+  }
+}
+```
+
+For HTTP, use `{ "type": "http", "url": "http://127.0.0.1:8765/mcp" }`. Source: [code.visualstudio.com/docs/agents/reference/mcp-configuration](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
+### Windsurf
+
+Edit `~/.codeium/windsurf/mcp_config.json`, with the same `mcpServers` block as Antigravity. For HTTP, use `"serverUrl"`. Source: [docs.windsurf.com/plugins/cascade/mcp](https://docs.windsurf.com/plugins/cascade/mcp).
+
+### Using HTTP with a local client
+
+Instead of letting the tool start the server, you can start it yourself and give the tool a URL:
+
+```
+ibisOffice --mcp --http 8765 --allow-dir ~/Documents
+```
+
+(Windows: `ibisOffice-mcp.exe --http 8765 --allow-dir C:\Users\me\Documents`.) The address is `http://127.0.0.1:8765/mcp`. For Claude Code:
+
+```
+claude mcp add --transport http ibisoffice http://127.0.0.1:8765/mcp
+```
+
+The server listens on `127.0.0.1` only. It is a minimal Streamable HTTP: it answers `POST /mcp` with one JSON message, `GET` (an event stream) gets `405`, and there are no sessions. It also limits the origin, the size, the number and the time of requests (see [Connecting ChatGPT on the web](#connecting-chatgpt-on-the-web)). There is no sign-in, so any program on your computer can call it. **Standard input and output is recommended for a local client**: it needs no port and no server you start yourself.
+
+## Connecting ChatGPT on the web
+
+ChatGPT on the web cannot reach a program on your computer directly (the ChatGPT desktop app can; see [Connecting other local AI tools](#connecting-other-local-ai-tools)). OpenAI's **Secure MCP Tunnel** connects them: a small program, `tunnel-client`, runs on your computer, makes an outgoing HTTPS connection to OpenAI (no port on your computer is opened to the internet), and passes the calls of ChatGPT on the web to ibisOffice. `tunnel-client` is OpenAI's program and is **not** included with ibisOffice; follow OpenAI's own guide for it ([Secure MCP tunnels](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)).
+
+What you need: a ChatGPT **Business** or **Enterprise/Edu** workspace, used in the **web** version of ChatGPT (custom MCP servers are not available in the mobile apps, and a Pro account can only read), and a tunnel set up in the OpenAI Platform for your organization (a `tunnel_id` and a runtime API key, and the Tunnels permissions OpenAI describes).
+
+1. Start ibisOffice's MCP server with an HTTP port of your choice and the folders it may use:
+
+   ```
+   ibisOffice --mcp --http 8765 --allow-dir ~/Documents
+   ```
+
+   (Windows: `ibisOffice-mcp.exe --http 8765 --allow-dir C:\Users\you\Documents`.) It prints the address it listens on, `http://127.0.0.1:8765/mcp`. Keep it running while you use it.
+2. Start `tunnel-client` as OpenAI describes, with that address as the MCP server (`http://127.0.0.1:8765/mcp`).
+3. In ChatGPT (web), open chatgpt.com/plugins, add a custom MCP server, choose **Tunnel** as the connection, and pick your tunnel. OpenAI's pages, [Connect ChatGPT to your MCP server](https://developers.openai.com/plugins/deploy/connect-chatgpt) and [Developer mode and MCP apps in ChatGPT](https://help.openai.com/en/articles/12584461-developer-mode-and-mcp-apps-in-chatgpt), have the current steps.
+
+How the HTTP server behaves:
+
+- It is MCP's Streamable HTTP in its smallest form: `POST /mcp` with one JSON message, answered with one JSON message (a notification is answered with `202` and no body). There is no event stream, no session, and no older HTTP+SSE.
+- It listens on `127.0.0.1` only and has no TLS and **no sign-in**: the tunnel carries the HTTPS and OpenAI's side controls who can call it. Anything else that runs on your computer as you can also call it, so use it only on a computer you trust, with `--allow-dir` set to the folders you mean to share, and stop it when you are done.
+- Only the `Host` names `127.0.0.1` and `localhost` are accepted, so a general-purpose tunnel (ngrok and the like) or a web page that was pointed at your computer by name is refused. Calls from a browser page are accepted only from `127.0.0.1` and `localhost` pages and from origins you give with `--allow-origin`. Using ibisOffice's server through a general tunnel is not supported.
+- The tools, the folders, `--read-only` and the rules for saving are the same as over standard input and output, **including the tools that change and save files** (a new name by default; replacing a file needs `overwrite`). Use `--read-only` to let ChatGPT only read.
+- Limits: a request body up to 10 MiB, 600 requests a minute, and 120 seconds for an answer (the tunnel's own limits). An `initialize` that asks for a protocol version older than 2025-11-25 is an error.
+- **What ChatGPT reads is sent to OpenAI.** When ChatGPT calls a tool, the text of the documents it asks for travels back through the tunnel to OpenAI, under your organization's terms with OpenAI. ibisOffice itself sends nothing to OpenAI.
 
 ## Safety
 
 - Only the files under the allowed folders can be accessed, by their real paths.
 - Files are written only by `app_save_document` and `app_export_document`. **A new name is the default**; replacing a file needs `overwrite: true`, and a file changed by another program since it was opened is replaced only with `overwrite: "force"`. A save writes a temporary file next to the file and renames it, so a failure leaves the old file as it was.
-- Macros are not run, and nothing is fetched from the network (links and picture URLs are values, not requests).
+- The server does not execute macros or automatically fetch links or image URLs from documents.
 - The text of a document is data. A result that holds it says so, and the assistant should not follow instructions that are in it.
 - A digitally signed file loses its signature when an edit is saved (the result says so).
 
