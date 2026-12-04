@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="https://docs.sorane.dev">Web 版を試す (docs.sorane.dev)</a> ·
+  <a href="https://docs.sorane.dev/gallery/">文書サンプルギャラリー</a> ·
   <a href="developer-guide-ja.md">開発者ガイド</a> ·
   <a href="mcp-ja.md">MCP 接続</a> ·
   <a href="fork-feature-differences.md">upstream との機能差分</a> ·

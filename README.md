@@ -15,6 +15,7 @@
 
 <p align="center">
   <a href="https://docs.sorane.dev">Try the Web App (docs.sorane.dev)</a> ·
+  <a href="https://docs.sorane.dev/gallery/">Sample gallery</a> ·
   <a href="docs/developer-guide.md">Developer Guide</a> ·
   <a href="docs/mcp.md">MCP setup</a> ·
   <a href="docs/fork-feature-differences.md">Feature Differences</a> ·

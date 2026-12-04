@@ -1,6 +1,8 @@
 # Public document samples
 
-Sources checked 2026-11-14. Attribution and modifications are also shown on the home page.
+[Open the sample gallery on docs.sorane.dev](https://docs.sorane.dev/gallery/).
+
+Sources checked 2026-11-14. The entries below record attribution and modifications.
 
 - `digital-priority-2023.pptx`: Digital Agency, [2023 priority policy program overview](https://www.digital.go.jp/policies/priority-policy-program-past), [original PPTX](https://www.digital.go.jp/assets/contents/node/basic_page/field_ref_resources/5ecac8cc-50f1-4168-b989-2bcaabffe870/6594d362/20230913_policies_priority_outline_04.pptx). Original SHA-256 `69f0a35430d8f68b297b46f0a086335e6d8576b6a129a19698dd11fa84fa3fd1`. Docs replaced `ppt/media/image1.jpeg` and `image2.jpeg` (logo backgrounds) with white images and `image5.png` (includes a character) with a transparent image. Other ZIP members were retained. [Digital Agency copyright policy](https://www.digital.go.jp/copyright-policy) requires attribution and disclosure of modifications and excludes logos and characters from its general terms.
 - `digital-priority-text-2023.docx`: Digital Agency, [2023 priority policy program text](https://www.digital.go.jp/policies/priority-policy-program-past), [original DOCX](https://www.digital.go.jp/assets/contents/node/basic_page/field_ref_resources/5ecac8cc-50f1-4168-b989-2bcaabffe870/86978bc6/20230609_policies_priority_outline_06.docx). Unmodified.

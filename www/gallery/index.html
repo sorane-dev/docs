@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="soraneDocsで開ける文書・データのサンプル。形式や試したい操作から選んで、ブラウザーで開けます。">
+  <title>文書サンプルギャラリー · soraneDocs</title>
+  <link rel="canonical" href="https://docs.sorane.dev/gallery/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./gallery.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">soraneDocs</a>
+      <a href="/">アプリを開く</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <h1>実際の文書で、確かめる</h1>
+    <p class="intro">文書やデータの形式を選んで、ブラウザーで開けます。サンプルをダウンロードして手元でも試せます。</p>
+    <nav class="categories" aria-label="サンプルの分類">
+      <a href="#office">文書・表計算・スライド</a>
+      <a href="#xml">財務・法令・工程表</a>
+      <a href="#data">データ・業務テンプレート</a>
+      <a href="#authoring">Markdownから文書・図表を作る</a>
+    </nav>
+
+    <section id="office" aria-labelledby="office-heading">
+      <h2 id="office-heading">文書・表計算・スライド</h2>
+      <div class="gallery-grid">
+        <article class="gallery-card" id="word" aria-labelledby="word-title">
+          <div class="gallery-type">DOCX</div>
+          <h3 id="word-title">デジタル重点計画</h3>
+          <p>本文や表を開いて、Word文書のレイアウトを確認できます。</p>
+          <p class="gallery-source">出典 <a href="https://www.digital.go.jp/policies/priority-policy-program-past">デジタル庁</a></p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fdigital-priority-text-2023.docx" aria-describedby="word-title">ブラウザーで開く</a>
+            <a href="/samples/digital-priority-text-2023.docx" download aria-describedby="word-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="spreadsheet" aria-labelledby="spreadsheet-title">
+          <div class="gallery-type">XLSX</div>
+          <h3 id="spreadsheet-title">まちなかの居心地の良さを測る分析ツール</h3>
+          <p>複数のシートを切り替え、分析結果のグラフを確認できます。</p>
+          <p class="gallery-source">出典 <a href="https://www.mlit.go.jp/toshi/toshi_machi_tk_000081.html">国土交通省</a></p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Furban-comfort-analysis.xlsx" aria-describedby="spreadsheet-title">ブラウザーで開く</a>
+            <a href="/samples/urban-comfort-analysis.xlsx" download aria-describedby="spreadsheet-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="presentation" aria-labelledby="presentation-title">
+          <div class="gallery-type">PPTX</div>
+          <h3 id="presentation-title">スライドショーのアニメーション</h3>
+          <p>スライドショーで画面切り替えやアニメーションを試せます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fanim_stress_test.pptx" aria-describedby="presentation-title">ブラウザーで開く</a>
+            <a href="/samples/anim_stress_test.pptx" download aria-describedby="presentation-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="ichitaro" aria-labelledby="ichitaro-title">
+          <div class="gallery-type">JTD</div>
+          <h3 id="ichitaro-title">マイナンバー法改正案の新旧対照条文</h3>
+          <p>一太郎の縦書きと罫線表を読み取り専用でプレビューできます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fmynumber-law-2023-comparison.jtd" aria-describedby="ichitaro-title">ブラウザーで開く</a>
+            <a href="/samples/mynumber-law-2023-comparison.jtd" download aria-describedby="ichitaro-title">ダウンロード</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="xml" aria-labelledby="xml-heading">
+      <h2 id="xml-heading">財務・法令・工程表</h2>
+      <div class="gallery-grid">
+        <article class="gallery-card" id="xbrl" aria-labelledby="xbrl-title">
+          <div class="gallery-type">XBRL</div>
+          <h3 id="xbrl-title">財務データの概要と集計表</h3>
+          <p>合成の財務データで、概要・XML原文・表の表示を切り替えられます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Ffinancial-report-sample.xbrl" aria-describedby="xbrl-title">ブラウザーで開く</a>
+            <a href="/samples/financial-report-sample.xbrl" download aria-describedby="xbrl-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="lawtext" aria-labelledby="lawtext-title">
+          <div class="gallery-type">Lawtext</div>
+          <h3 id="lawtext-title">番号利用法（抄）</h3>
+          <p>法令テキストと構造化された条文を見比べられます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fmynumber-law.lawtext" aria-describedby="lawtext-title">ブラウザーで開く</a>
+            <a href="/samples/mynumber-law.lawtext" download aria-describedby="lawtext-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="project" aria-labelledby="project-title">
+          <div class="gallery-type">Project XML</div>
+          <h3 id="project-title">工程表のガント図</h3>
+          <p>日程と進捗をガント図で確認できます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fproject-plan-sample.xml" aria-describedby="project-title">ブラウザーで開く</a>
+            <a href="/samples/project-plan-sample.xml" download aria-describedby="project-title">ダウンロード</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="data" aria-labelledby="data-heading">
+      <h2 id="data-heading">データ・業務テンプレート</h2>
+      <div class="gallery-grid">
+        <article class="gallery-card" id="csv" aria-labelledby="csv-title">
+          <div class="gallery-type">CSV</div>
+          <h3 id="csv-title">自治体連携標準CSV</h3>
+          <p>294列の行政CSVを構造化ビューで閲覧・検索できます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fstandard-linkage.csv" aria-describedby="csv-title">ブラウザーで開く</a>
+            <a href="/samples/standard-linkage.csv" download aria-describedby="csv-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="roster" aria-labelledby="roster-title">
+          <div class="gallery-type">Sheet Markdown</div>
+          <h3 id="roster-title">Spot受付名簿テンプレート</h3>
+          <p>受付フォームのJSONを表に展開し、名寄せした結果を確認できます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fspot-roster-template.sheet.md" aria-describedby="roster-title">ブラウザーで開く</a>
+            <a href="/samples/spot-roster-template.sheet.md" download aria-describedby="roster-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="jsonl" aria-labelledby="jsonl-title">
+          <div class="gallery-type">JSONL</div>
+          <h3 id="jsonl-title">LLMの評価結果</h3>
+          <p>合成の評価データを表やドキュメントに切り替えて閲覧できます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fai-eval-results-sample.jsonl" aria-describedby="jsonl-title">ブラウザーで開く</a>
+            <a href="/samples/ai-eval-results-sample.jsonl" download aria-describedby="jsonl-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="sbom" aria-labelledby="sbom-title">
+          <div class="gallery-type">CycloneDX JSON</div>
+          <h3 id="sbom-title">ソフトウェア部品構成表</h3>
+          <p>部品や依存関係の構成を、JSON原文や表で確認できます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fibis-office-wasm.sbom.cdx.json" aria-describedby="sbom-title">ブラウザーで開く</a>
+            <a href="/samples/ibis-office-wasm.sbom.cdx.json" download aria-describedby="sbom-title">ダウンロード</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="authoring" aria-labelledby="authoring-heading">
+      <h2 id="authoring-heading">Markdownから文書・図表を作る</h2>
+      <div class="gallery-grid">
+        <article class="gallery-card" id="markdown-docx" aria-labelledby="markdown-docx-title">
+          <div class="gallery-type">Markdown → DOCX</div>
+          <h3 id="markdown-docx-title">技術設計書</h3>
+          <p>図・表・チェックリストを含むMarkdownを開き、Word文書の書き出しを試せます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fmarkdown-to-docx-proposal.md" aria-describedby="markdown-docx-title">ブラウザーで開く</a>
+            <a href="/samples/markdown-to-docx-proposal.md" download aria-describedby="markdown-docx-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="markdown-pptx" aria-labelledby="markdown-pptx-title">
+          <div class="gallery-type">Markdown → PPTX</div>
+          <h3 id="markdown-pptx-title">プレゼンテーションの原稿</h3>
+          <p>Markdownとスライドを見比べ、PowerPointへの書き出しを試せます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fmarkdown-to-pptx-deck.md" aria-describedby="markdown-pptx-title">ブラウザーで開く</a>
+            <a href="/samples/markdown-to-pptx-deck.md" download aria-describedby="markdown-pptx-title">ダウンロード</a>
+          </div>
+        </article>
+        <article class="gallery-card" id="mermaid" aria-labelledby="mermaid-title">
+          <div class="gallery-type">Mermaid</div>
+          <h3 id="mermaid-title">フロー図と構成図</h3>
+          <p>業務フローや構成図などを、テキストと描画結果で見比べられます。</p>
+          <div class="gallery-actions">
+            <a class="sample-link" href="/editor?open=%2Fsamples%2Fmermaid-showcase.md" aria-describedby="mermaid-title">ブラウザーで開く</a>
+            <a href="/samples/mermaid-showcase.md" download aria-describedby="mermaid-title">ダウンロード</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <footer>
+      <a href="https://github.com/sorane-dev/docs/blob/sorane/www/samples/README.md">サンプルの出典と加工内容</a>
+    </footer>
+  </main>
+</body>
+</html>

@@ -125,6 +125,7 @@
       ],
       links: [
         { label: '公式サイト', url: 'https://sorane.dev/' },
+        { label: '文書サンプルギャラリー', url: '/gallery/' },
         { label: '照合データセット', url: '/datasets/' },
         { label: '3Dプレビュー', url: './mesh-preview/' },
         { label: 'プライバシー', url: 'https://sorane.dev/privacy' },

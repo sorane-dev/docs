@@ -61,3 +61,30 @@ test('sorane-start.js stays out of the way in host mode', () => {
   });
   assert.equal(hostWin.ibisOfficeOptions, undefined);
 });
+
+test('the document gallery links to bundled samples and the editor', () => {
+  const gallery = readFileSync(new URL('../../www/gallery/index.html', import.meta.url), 'utf8');
+  const origin = 'https://docs.sorane.dev';
+  assert.match(gallery, /rel="canonical" href="https:\/\/docs\.sorane\.dev\/gallery\/"/);
+  const cards = [...gallery.matchAll(/<article\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)];
+  const ids = new Set();
+  const paths = new Set();
+  for (const [, id, body] of cards) {
+    assert.ok(!ids.has(id), `duplicate gallery anchor ${id}`);
+    ids.add(id);
+    const open = body.match(/href="(\/editor\?open=[^"]+)"/)?.[1];
+    const download = body.match(/href="(\/samples\/[^"]+)" download/)?.[1];
+    assert.ok(open && download, `missing actions for ${id}`);
+    assert.equal(new URL(open, origin).searchParams.get('open'), download);
+    assert.ok(existsSync(new URL(`../../www${download}`, import.meta.url)), `missing sample ${download}`);
+    paths.add(download);
+  }
+
+  const win = {};
+  runInNewContext(startScript, { window: win, location: { search: '' }, URLSearchParams });
+  const startView = win.ibisOfficeOptions.startView;
+  assert.ok(startView.panel.links.some(({ url }) => url === '/gallery/'));
+  for (const item of startView.items) {
+    assert.ok(paths.has(item.url), `featured sample missing from the gallery: ${item.url}`);
+  }
+});
