@@ -13,6 +13,7 @@ import {
 import { redirectLegacyHost } from './legacy-redirect';
 import { serveBrotliWasm } from './wasm-delivery';
 import { serveServiceWorker } from './sw-headers';
+import { dispatchPublicPki } from './public-pki';
 import { dispatchVcDirectPost } from './vc-direct-post';
 
 export { SpotTenantRelay };
@@ -41,6 +42,8 @@ export default {
     if (swResponse) return swResponse;
     const wasmResponse = await serveBrotliWasm(request, env.ASSETS);
     if (wasmResponse) return wasmResponse;
+    const publicPkiResponse = await dispatchPublicPki(request);
+    if (publicPkiResponse) return publicPkiResponse;
     const vcDirectPostResponse = await dispatchVcDirectPost(request);
     if (vcDirectPostResponse) return vcDirectPostResponse;
 

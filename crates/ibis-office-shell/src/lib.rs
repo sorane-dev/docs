@@ -46,7 +46,8 @@ pub mod fixed_layout;
 #[cfg(not(target_family = "wasm"))]
 pub mod crash_report;
 pub mod read_file;
-mod structured_preview;
+pub mod structured_preview;
+mod public_pki;
 pub mod jtd_preview;
 #[cfg(not(target_family = "wasm"))]
 pub mod timing;

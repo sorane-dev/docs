@@ -191,6 +191,7 @@ fn file_menu(editor: &SlideEditor) -> Vec<MenuEntry> {
         item("file.open", "folder_open").shortcut("⌘O").on(|this, window, cx| this.open_file(&crate::actions::Open, window, cx)).into(),
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         item("file.open-folder", "folder_open").on(|this, window, cx| this.pick_folder(window, cx)).into(),
+        sub(crate::public_pki::COMMAND, "download", crate::public_pki::entries()),
         sub("file.recent", "schedule", recent),
         SEP,
         item("file.save", "save").shortcut("⌘S").on(|this, window, cx| this.save(&crate::actions::Save, window, cx)).into(),

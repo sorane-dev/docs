@@ -10,22 +10,41 @@ use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use der::asn1::ObjectIdentifier;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::structured_preview::{
     CalloutTone, Preview, PreviewBlock, PreviewSummary, TableCellValue, ValueKind,
 };
 
 pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_TRUST_LIST_BYTES: usize = 8 * 1024 * 1024;
 pub const EXTENSIONS: &[&str] = &[
-    "cer", "crt", "der", "pem", "crl", "ocsp", "orq", "ors", "p7b", "p7c", "p7s", "p7m", "cms",
-    "tsq", "tsr", "tst", "csr", "req", "pub", "asn1",
+    "cer",
+    "crt",
+    "der",
+    "pem",
+    "crl",
+    "ocsp",
+    "orq",
+    "ors",
+    "p7b",
+    "p7c",
+    "p7s",
+    "p7m",
+    "cms",
+    "tsq",
+    "tsr",
+    "tst",
+    "csr",
+    "req",
+    "asn1",
+    "acrobatsecuritysettings",
 ];
 
 const MAX_ROWS: usize = 50;
 const MAX_PEM_BLOCKS: usize = 32;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Certificate,
@@ -74,7 +93,8 @@ impl Kind {
             Self::TimestampToken => &["tst", "tsr", "cms", "der", "pem"],
             Self::CertificateRequest => &["csr", "req", "pem", "der"],
             Self::PublicKey => &["pub", "pem", "der"],
-            Self::TrustedList | Self::AdobeTrustList => &["xml"],
+            Self::TrustedList => &["xml"],
+            Self::AdobeTrustList => &["xml", "acrobatsecuritysettings"],
             Self::Asn1 => &[],
         }
     }
@@ -97,6 +117,8 @@ pub struct Object {
     pub tables: Vec<Table>,
     pub warnings: Vec<String>,
     pub asn1: Option<asn1::Tree>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trust_paths: Vec<TrustPath>,
     /// Embedded objects use offsets relative to the separately decoded payload.
     pub embedded: Vec<Object>,
 }
@@ -111,6 +133,7 @@ impl Object {
             tables: Vec::new(),
             warnings: Vec::new(),
             asn1: None,
+            trust_paths: Vec::new(),
             embedded: Vec::new(),
         }
     }
@@ -140,8 +163,65 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
 }
 
+/// A path of declarations in the imported list. SHA-256 identifies the
+/// certificate across paths without implying a certification path.
+#[derive(Clone, Debug, Serialize)]
+pub struct TrustPath {
+    pub steps: Vec<String>,
+    pub certificates: Vec<TrustCertificate>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct TrustCertificate {
+    pub subject: String,
+    pub sha256: String,
+    /// Index of the decoded certificate in this report's embedded objects.
+    pub embedded: usize,
+}
+
+pub fn inspect_trust_list(
+    data: &[u8],
+    filename: Option<&str>,
+    query: &str,
+    page: usize,
+) -> Result<Option<Inspection>, String> {
+    let start = page
+        .checked_sub(1)
+        .and_then(|index| index.checked_mul(MAX_ROWS))
+        .ok_or("Enter a positive trust-list page number")?;
+    if query.chars().count() > 256 {
+        return Err("Trust-list search accepts up to 256 characters".into());
+    }
+    if is_adobe_package(data, filename) {
+        return inspect_adobe_attachment(data, query, start).map(Some);
+    }
+    if !looks_like_trust_list(data) {
+        return Ok(None);
+    }
+    Ok(
+        trusted_list::inspect(data, query, start)?.map(|object| Inspection {
+            byte_size: data.len(),
+            file_offsets: false,
+            warnings: Vec::new(),
+            objects: vec![object],
+        }),
+    )
+}
+
 pub fn looks_like_trust_list(data: &[u8]) -> bool {
     trusted_list::candidate(trim_ascii(data))
+}
+
+pub fn is_trust_list_file(data: &[u8], filename: Option<&str>) -> bool {
+    looks_like_trust_list(data) || is_adobe_package(data, filename)
+}
+
+fn is_adobe_package(data: &[u8], filename: Option<&str>) -> bool {
+    data.starts_with(b"%PDF-")
+        && filename
+            .and_then(|name| Path::new(name).extension())
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("acrobatsecuritysettings"))
 }
 
 pub fn recognizes_extension(extension: &str) -> bool {
@@ -190,10 +270,14 @@ pub fn inspect_page(
         };
     }
 
+    if is_adobe_package(data, filename) {
+        return inspect_adobe_attachment(data, "", 0).map(Some);
+    }
+
     let serial = serial.map(normalize_serial).transpose()?;
     let serial = serial.as_deref();
     let objects = if xml {
-        let Some(object) = trusted_list::inspect(data)? else {
+        let Some(object) = trusted_list::inspect(data, "", 0)? else {
             return Ok(None);
         };
         vec![object]
@@ -230,6 +314,94 @@ pub fn inspect_page(
         warnings: Vec::new(),
         objects,
     }))
+}
+
+/// Published sources. List contents are fetched only after the user selects a source.
+#[derive(Debug, Deserialize)]
+pub struct PublicSource {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub name: String,
+    pub kind: Kind,
+    pub limit: usize,
+    pub web: bool,
+}
+
+pub fn public_sources() -> &'static [PublicSource] {
+    static SOURCES: std::sync::OnceLock<Vec<PublicSource>> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../data/public-pki-sources.json"))
+            .expect("public PKI source catalog is valid")
+    })
+}
+
+/// Check the downloaded payload kind, then retain its public provenance.
+pub fn inspect_public_source(
+    source: &PublicSource,
+    bytes: &[u8],
+    fetched_at: i64,
+) -> Result<Inspection, String> {
+    use sha2::{Digest, Sha256};
+    if bytes.len() > source.limit {
+        return Err("Public PKI file exceeds the source size limit".into());
+    }
+    let mut report = if source.kind == Kind::AdobeTrustList && bytes.starts_with(b"%PDF-") {
+        inspect_adobe_attachment(bytes, "", 0)?
+    } else {
+        inspect(bytes, Some(&source.name), None)?
+            .ok_or("Could not identify the downloaded material")?
+    };
+    report.objects.retain(|object| object.kind == source.kind);
+    if report.objects.is_empty() {
+        return Err("Downloaded material does not match the registered source format".into());
+    }
+    let fetched_at = chrono::DateTime::from_timestamp(fetched_at, 0)
+        .ok_or("Invalid retrieval date")?
+        .to_rfc3339();
+    for object in &mut report.objects {
+        object.field("Official source", &source.url);
+        object.field("Retrieved (UTC)", &fetched_at);
+        object.field("SHA-256 (download)", hex(&Sha256::digest(bytes)));
+    }
+    Ok(report)
+}
+
+fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<Inspection, String> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("Adobe trust-list packages must be 32 MiB or smaller".into());
+    }
+    let mut pdf =
+        ibis_pdf::PdfContainer::from_bytes(bytes.to_vec()).map_err(|err| err.to_string())?;
+    let attachments = ibis_pdf::signature_artifacts::read_trust_list_attachments(&mut pdf);
+    let mut report = Inspection {
+        byte_size: bytes.len(),
+        file_offsets: false,
+        warnings: Vec::new(),
+        objects: Vec::new(),
+    };
+    for document in attachments.documents {
+        if !looks_like_trust_list(&document.bytes) {
+            continue;
+        }
+        match trusted_list::inspect(&document.bytes, query, start) {
+            Ok(Some(mut object)) if object.kind == Kind::AdobeTrustList => {
+                object.source = document.source;
+                report.objects.push(object);
+            }
+            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            _ => {}
+        }
+    }
+    if attachments.incomplete {
+        report
+            .warnings
+            .push("Some downloaded attachments could not be read".into());
+    }
+    if report.objects.is_empty() {
+        return Err("Could not find an Adobe trust list in the PDF attachments".into());
+    }
+    Ok(report)
 }
 
 /// A PKI document retained in a parent file, named by its source location.
@@ -462,6 +634,42 @@ fn append_preview(
         badge: Some(object.source.clone()),
         depth,
     });
+    if !object.trust_paths.is_empty() {
+        blocks.push(PreviewBlock::Section {
+            title: "Declared relationships".into(),
+            badge: Some(format!(
+                "{} / {} paths",
+                object.trust_paths.len().min(12),
+                object.trust_paths.len()
+            )),
+            depth: depth + 1,
+        });
+        let mut previous: &[String] = &[];
+        for path in object.trust_paths.iter().take(12) {
+            let shared = previous
+                .iter()
+                .zip(&path.steps)
+                .take_while(|(old, new)| old == new)
+                .count();
+            for (index, title) in path.steps.iter().enumerate().skip(shared) {
+                blocks.push(PreviewBlock::Section {
+                    title: title.clone(),
+                    badge: None,
+                    depth: depth + index + 2,
+                });
+            }
+            for cert in &path.certificates {
+                blocks.push(PreviewBlock::KeyValue {
+                    depth: depth + path.steps.len() + 2,
+                    key: cert.subject.clone(),
+                    path: "SHA-256".into(),
+                    value: cert.sha256.clone(),
+                    kind: ValueKind::String,
+                });
+            }
+            previous = &path.steps;
+        }
+    }
     for (key, value) in &object.fields {
         blocks.push(PreviewBlock::KeyValue {
             depth: depth + 1,
@@ -550,8 +758,10 @@ fn append_preview(
                 .collect(),
         });
     }
-    for child in &object.embedded {
-        append_preview(child, depth + 1, tree_heading, blocks);
+    if object.trust_paths.is_empty() {
+        for child in &object.embedded {
+            append_preview(child, depth + 1, tree_heading, blocks);
+        }
     }
 }
 
@@ -617,4 +827,78 @@ fn oid_label(oid: ObjectIdentifier) -> String {
         _ => return value,
     };
     format!("{label} ({value})")
+}
+
+/// A compact diagram of the current page. Repeated certificate fingerprints
+/// share a node, while document declarations remain grouped by their source path.
+pub fn trust_graph(object: &Object) -> Option<String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if object.trust_paths.is_empty() {
+        return None;
+    }
+    let mut text = String::from("flowchart LR\n");
+    let mut nodes = BTreeMap::new();
+    let mut edges = BTreeSet::new();
+    for path in object.trust_paths.iter().take(6) {
+        let mut key = vec!["declaration".to_owned()];
+        let mut last = None;
+        for step in &path.steps {
+            key.push(step.clone());
+            let current = graph_node(&mut text, &mut nodes, key.clone(), step);
+            if let Some(parent) = last {
+                edges.insert((parent, current));
+            }
+            last = Some(current);
+        }
+        if let Some(parent) = last {
+            for cert in path.certificates.iter().take(2) {
+                let current = graph_node(
+                    &mut text,
+                    &mut nodes,
+                    vec!["certificate".into(), cert.sha256.clone()],
+                    &cert.subject,
+                );
+                edges.insert((parent, current));
+            }
+        }
+    }
+    if edges.is_empty() {
+        return None;
+    }
+    for (from, to) in edges {
+        let _ = writeln!(text, "  n{from} --> n{to}");
+    }
+    Some(text)
+}
+
+fn graph_node(
+    text: &mut String,
+    nodes: &mut std::collections::BTreeMap<Vec<String>, usize>,
+    key: Vec<String>,
+    label: &str,
+) -> usize {
+    let next = nodes.len();
+    match nodes.entry(key) {
+        std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+        std::collections::btree_map::Entry::Vacant(entry) => {
+            // A label stays on one line and cannot introduce Mermaid syntax.
+            let label: String = label
+                .chars()
+                .take(34)
+                .map(|ch| match ch {
+                    '"' => '”',
+                    '[' => '［',
+                    ']' => '］',
+                    '<' => '‹',
+                    '>' => '›',
+                    '&' => '＆',
+                    '\\' | '`' | '#' | ';' => ' ',
+                    ch if ch.is_control() => ' ',
+                    ch => ch,
+                })
+                .collect();
+            let _ = writeln!(text, "  n{next}[\"{label}\"]");
+            *entry.insert(next)
+        }
+    }
 }

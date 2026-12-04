@@ -1698,6 +1698,8 @@ structured-preview.pki-artifacts	View signature evidence
 structured-preview.pki-artifacts-incomplete	Some embedded signature evidence could not be read or exceeds the preview limit.
 structured-preview.pki-asn1	ASN.1 structure
 structured-preview.pki-size	PKI inspection accepts files up to 32 MiB.
+structured-preview.trust-graph	Declared relationships (sample from the current page)
+structured-preview.trust-search	Search the trust list (trust:term, trust:2 term, page:2)
 structured-preview.pki-serial	CRL serial number search
 structured-preview.read-only	Read-only preview
 structured-preview.save-before-switch	Save your edited workbook before switching views.
@@ -2269,3 +2271,4 @@ submission-copy.suffix	submission
 submission-copy.review	Review the prepared submission copy
 submission-copy.save	Choose save location…
 submission-copy.saved	Saved submission copy: {file}
+file.open-public-pki	Open public PKI material

@@ -70,16 +70,51 @@ pub(crate) fn open_generic_xml(data: &[u8]) -> Result<Opened, String> {
 
 pub(crate) fn open_pki(inspection: &ibis_formats::pki::Inspection) -> Result<Opened, String> {
     let text = crate::i18n::text;
-    render_preview(ibis_formats::pki::preview(
+    let graph = inspection.objects.iter().find_map(ibis_formats::pki::trust_graph);
+    render_preview_with_graph(ibis_formats::pki::preview(
         inspection,
         text("structured-preview.pki-observations").to_string(),
         text("structured-preview.pki-asn1").to_string(),
-    ))
+    ), graph.as_deref())
+}
+
+/// Open a generated PKI view as a distinct read-only document.
+pub fn show_pki(inspection: &ibis_formats::pki::Inspection, name: gpui_kit::SharedString, cx: &mut gpui_kit::App) -> Result<(), String> {
+    let opened = open_pki(inspection)?;
+    crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+        editor.load(opened.presentation, name, window, cx);
+        editor.source = Some(Arc::new(opened.source));
+        editor.structured_preview = true;
+        editor.document.set_read_only(true);
+        editor.sidebar_open = false;
+        cx.notify();
+    });
+    Ok(())
 }
 
 fn render_preview(preview: Preview) -> Result<Opened, String> {
+    render_preview_with_graph(preview, None)
+}
+
+fn render_preview_with_graph(preview: Preview, graph: Option<&str>) -> Result<Opened, String> {
     let bytes = ibis_formats::blank_file(Kind::Document).map_err(|e| e.to_string())?;
     let mut opened = ibis_formats::open(bytes).map_err(|e| e.to_string())?;
+    let graph_picture = graph.and_then(|graph| {
+        use ibis_doc_model::{EmuSize, MediaFormat, PictureLook};
+        let ibis_formats::mermaid::MermaidOutput::Svg { bytes, width_px, height_px } =
+            ibis_formats::mermaid::render_mermaid(graph)? else { return None };
+        let raw_w = f64::from(width_px.max(1));
+        let raw_h = f64::from(height_px.max(1));
+        let scale = (600.0 / raw_w).min(640.0 / raw_h).min(1.0) * 9525.0;
+        let media = opened.presentation.add_media(MediaFormat::Svg, bytes);
+        let mut look = PictureLook::default();
+        look.alt_text.title = crate::i18n::text("structured-preview.trust-graph").to_string();
+        Some(FlowRunKind::Picture {
+            media,
+            size: EmuSize::new((raw_w * scale) as i64, (raw_h * scale) as i64),
+            look,
+        })
+    });
     let flow = opened
         .presentation
         .flow
@@ -504,6 +539,17 @@ fn render_preview(preview: Preview) -> Result<Opened, String> {
         }
     }
 
+    if let Some(picture) = graph_picture {
+        body.insert(2, Block::Paragraph(FlowParagraph {
+            id: fresh_id(), style: Some("Heading2".into()),
+            runs: vec![FlowRun::new(FlowRunKind::Text(t("structured-preview.trust-graph").to_string()), FlowRunStyle::default())],
+            ..Default::default()
+        }));
+        body.insert(3, Block::Paragraph(FlowParagraph {
+            id: fresh_id(), runs: vec![FlowRun::new(picture, FlowRunStyle::default())],
+            ..Default::default()
+        }));
+    }
     Arc::make_mut(flow).body = body;
     Ok(opened)
 }

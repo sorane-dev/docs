@@ -156,6 +156,11 @@ pub(crate) fn start_app_menus() -> [Menu; 4] {
             #[cfg(not(target_family = "wasm"))]
             MenuItem::action(text("file.new.visio-draft"), StartNewVisioDraft),
             MenuItem::action(text("app.file.open"), Open),
+            MenuItem::submenu(Menu::new(text(crate::public_pki::COMMAND)).items(
+                ibis_formats::pki::public_sources().iter().map(|source| {
+                    MenuItem::action(source.label.clone(), OpenPublicPki { id: source.id.clone() })
+                }),
+            )),
             #[cfg(target_os = "macos")]
             MenuItem::action(text("card-scan.title"), ReadIdentityCard),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

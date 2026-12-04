@@ -5503,6 +5503,7 @@ impl Render for SlideEditor {
             .on_action(cx.listener(|this, _: &crate::actions::StartNewVisioDraft, window, cx| {
                 this.new_visio_draft(window, cx);
             }))
+            .on_action(cx.listener(|this, action: &crate::actions::OpenPublicPki, _, cx| this.open_public_pki(&action.id, cx)))
             .on_action(cx.listener(|this, action: &crate::actions::OpenRecent, window, cx| {
                 #[cfg(not(target_family = "wasm"))]
                 this.open_path_or_raise(action.path.clone(), window, cx);

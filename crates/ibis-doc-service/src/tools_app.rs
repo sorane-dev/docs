@@ -35,6 +35,8 @@ pub(crate) fn tools() -> Vec<Tool> {
                 ("length", crate::catalog::integer("Number of bytes to hexdump (default 256, max 1024).")),
                 ("text_encoding", json!({ "enum": ["ascii", "utf8", "shift_jis", "utf16le"], "description": "Encoding for hexdump text column (default ascii)." })),
                 ("extract_strings", boolean("Also extract printable ASCII and UTF-16LE strings (default false).")),
+                ("trust_query", string("Search all declared trust-list entries by provider, service, status, or SHA-256 fingerprint.")),
+                ("trust_page", crate::catalog::integer("One-based page of up to 50 matches per trust-list table (default 1).")),
                 ("crl_serial", string("Optional hexadecimal certificate serial number to search in a CRL.")),
                 ("crl_page", crate::catalog::integer("One-based page of up to 50 CRL entries (default 1).")),
                 ("search", string("Optional search query: plain UTF-8/UTF-16LE text or `hex:DE AD BE EF`.")),
@@ -650,9 +652,18 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         .or_else(|| located.real.file_name().and_then(|n| n.to_str()));
     let crl_serial = args.opt_str("crl_serial")?;
     let crl_page = args.opt_usize("crl_page")?;
-    let (pki, pki_error) = match ibis_formats::pki::inspect_page(&target_bytes, filename, crl_serial, crl_page.unwrap_or(1)) {
+    let trust_query = args.opt_str("trust_query")?;
+    let trust_page = args.opt_usize("trust_page")?;
+    let trust_search = trust_query.is_some() || trust_page.is_some();
+    let inspection = if trust_search {
+        ibis_formats::pki::inspect_trust_list(&target_bytes, filename, trust_query.unwrap_or_default(), trust_page.unwrap_or(1))
+    } else {
+        ibis_formats::pki::inspect_page(&target_bytes, filename, crl_serial, crl_page.unwrap_or(1))
+    };
+    let (pki, pki_error) = match inspection {
+        Ok(None) if trust_search => return Err(ToolError::invalid("Expected an ETSI or Adobe trust-list file")),
         Ok(pki) => (pki, None),
-        Err(error) if crl_serial.is_some() || crl_page.is_some() => return Err(ToolError::invalid(error)),
+        Err(error) if trust_search || crl_serial.is_some() || crl_page.is_some() => return Err(ToolError::invalid(error)),
         Err(error) => (None, Some(error)),
     };
     let sniff = sniff_format_with_pki(&target_bytes, filename, pki.as_ref());

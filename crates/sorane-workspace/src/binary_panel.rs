@@ -47,16 +47,26 @@ pub fn inspect_file_for_panel(
     search_query: Option<&str>,
 ) -> Result<BinaryInspectView, String> {
     use std::io::Read;
-    let input_limit = if entry_path.is_none()
+    let mut input_limit = if entry_path.is_none()
         && path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::pki::recognizes_extension)
     {
         ibis_formats::pki::MAX_INPUT_BYTES
     } else {
         MAX_INSPECT_BYTES
     };
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut raw = Vec::new();
-    file.take(input_limit as u64 + 1).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.by_ref().take(input_limit as u64 + 1).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    if entry_path.is_none()
+        && input_limit < ibis_formats::pki::MAX_TRUST_LIST_BYTES
+        && raw.len() > input_limit
+        && ibis_formats::pki::looks_like_trust_list(&raw)
+    {
+        input_limit = ibis_formats::pki::MAX_TRUST_LIST_BYTES;
+        file.take((input_limit + 1 - raw.len()) as u64)
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     let truncated = raw.len() > input_limit;
     let bounded_outer = &raw[..raw.len().min(input_limit)];
 
@@ -79,14 +89,30 @@ pub fn inspect_file_for_panel(
     let line_start = safe_offset & !0xF;
     let serial = search_query.and_then(|query| query.strip_prefix("serial:"));
     let page = search_query.and_then(|query| query.strip_prefix("page:"));
-    let pki_query = serial.is_some() || page.is_some();
+    let trust = ibis_formats::pki::is_trust_list_file(bounded, Some(&file_name));
+    let trust_query = search_query.and_then(|query| query.strip_prefix("trust:"));
+    let (trust_page, trust_text) = trust_query.map(|query| {
+        query.split_once(' ').map_or((None, query), |(head, tail)| {
+            if head.bytes().all(|byte| byte.is_ascii_digit()) {
+                (Some(head), tail)
+            } else {
+                (None, query)
+            }
+        })
+    }).unwrap_or((None, ""));
+    let pki_query = serial.is_some() || page.is_some() || (trust && trust_query.is_some());
     let mut pki_search_error = None;
     let pki = if truncated && entry_path.is_none() {
         None
     } else {
-        let page = page.map_or(Ok(1), |value| value.trim().parse::<usize>());
-        let report = page.map_err(|_| "Enter a positive CRL page number".to_string())
-            .and_then(|page| ibis_formats::pki::inspect_page(bounded, Some(&file_name), serial, page));
+        let page = trust_page.or(page).map_or(Ok(1), |value| value.trim().parse::<usize>());
+        let report = page.map_err(|_| "Enter a positive page number".to_string()).and_then(|page| {
+            if trust {
+                ibis_formats::pki::inspect_trust_list(bounded, Some(&file_name), trust_text, page)
+            } else {
+                ibis_formats::pki::inspect_page(bounded, Some(&file_name), serial, page)
+            }
+        });
         match report {
             Err(error) if pki_query => {
                 pki_search_error = Some(error);
