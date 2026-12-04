@@ -6,7 +6,7 @@ use crate::{Error, Kind, Opened};
 use ibis_doc_model::sheet::{CellKind, Sheet, SheetCell};
 use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_ops::{StructureEdit, apply_structure};
-use ibis_doc_model::{AutoFilter, CellRange, CellValue, Presentation, ShapeKind};
+use ibis_doc_model::{AutoFilter, CellRange, CellStyle, CellValue, Presentation, ShapeKind};
 use std::sync::Arc;
 
 /// Assemble a new workbook using prepared worksheets in display order.
@@ -80,6 +80,9 @@ pub(crate) fn table_sheet(
     records: impl IntoIterator<Item = Vec<CellValue>>,
 ) -> Result<Sheet, Error> {
     let mut sheet = template.clone();
+    if sheet.styles.is_empty() {
+        sheet.styles.push(CellStyle::default());
+    }
     let mut widths = Vec::new();
     let mut cells = Vec::new();
     let mut row_count = 0;
