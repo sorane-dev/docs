@@ -12,7 +12,7 @@ use ibis_pdf::page_ops::{
     redact_text_queries, transform_pages,
 };
 use ibis_pdf::scene::{PdfRect, collect_pages};
-use ibis_pdf::signature::inspect_signatures;
+use ibis_pdf::signature::{ByteRangeStatus, CmsInspection, CmsSignerStatus, inspect_signatures};
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, boolean, object, string};
@@ -41,12 +41,49 @@ fn get_info(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         })
         .collect();
 
+    let signatures: Vec<Value> = sigs.iter().map(|record| {
+        let coverage = match &record.status {
+            ByteRangeStatus::CoversWholeFile => json!({"status": "whole_file"}),
+            ByteRangeStatus::CoversRevisionWithSubsequentUpdates { revision, changed_objects } =>
+                json!({"status": "earlier_revision", "revision": revision, "changed_objects": changed_objects}),
+            ByteRangeStatus::InvalidOrUnaligned => json!({"status": "invalid_or_unaligned"}),
+        };
+        let cms = match &record.cms {
+            CmsInspection::Unsupported => json!({"status": "unsupported"}),
+            CmsInspection::InvalidByteRange => json!({"status": "invalid_byte_range"}),
+            CmsInspection::Malformed => json!({"status": "malformed"}),
+            CmsInspection::Signers(signers) => {
+                let observations: Vec<Value> = signers.iter().map(|signer| {
+                    let status = match signer.status {
+                        CmsSignerStatus::MatchesEmbeddedKey => "matches_embedded_key",
+                        CmsSignerStatus::ContentDigestMismatch => "content_digest_mismatch",
+                        CmsSignerStatus::SignatureMismatch => "signature_mismatch",
+                        CmsSignerStatus::MissingOrAmbiguousCertificate => "missing_or_ambiguous_certificate",
+                        CmsSignerStatus::Unsupported => "unsupported",
+                        CmsSignerStatus::Malformed => "malformed",
+                    };
+                    json!({
+                        "status": status,
+                        "signature_oid": signer.signature_oid, "signature_algorithm": signer.signature_name,
+                        "digest_oid": signer.digest_oid, "digest_algorithm": signer.digest_name,
+                    })
+                }).collect();
+                json!({"status": "signers_inspected", "signers": observations})
+            }
+        };
+        json!({
+            "field": record.field_name, "coverage": coverage, "cms": cms,
+            "certificate_trust": "not_checked", "revocation": "not_checked", "timestamp": "not_checked",
+        })
+    }).collect();
+
     Ok(json!({
         "path": path.display().to_string(),
         "page_count": pages.len(),
         "encrypted": container.is_encrypted(),
         "revisions": container.revisions().len(),
         "signature_count": sigs.len(),
+        "signatures": signatures,
         "pages": page_list,
     }))
 }
@@ -464,6 +501,23 @@ mod tests {
         }
         let _ = write!(out, "trailer\n<</Size {} /Root 1 0 R>>\nstartxref\n{xref_off}\n%%EOF\n", objs.len() + 1);
         out
+    }
+
+    #[test]
+    fn pdf_get_info_reports_signature_match_without_claiming_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signed.pdf");
+        fs::write(&path, include_bytes!("../../ibis-pdf/tests/fixtures/signatures/ml-dsa-87-sha512.pdf")).unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let info = get_info(&mut svc, &json!({"path": path.to_str().unwrap()})).unwrap();
+        assert_eq!(info["signature_count"], 1);
+        let sig = &info["signatures"][0];
+        assert_eq!(sig["coverage"]["status"], "whole_file");
+        assert_eq!(sig["cms"]["signers"][0]["status"], "matches_embedded_key");
+        assert_eq!(sig["cms"]["signers"][0]["signature_oid"], "2.16.840.1.101.3.4.3.19");
+        assert_eq!(sig["certificate_trust"], "not_checked");
+        assert_eq!(sig["timestamp"], "not_checked");
     }
 
     #[test]
