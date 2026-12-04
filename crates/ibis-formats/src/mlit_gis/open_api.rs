@@ -28,10 +28,28 @@ pub enum Query {
     Xroad {
         period: String,
         end_period: Option<String>,
+        #[serde(deserialize_with = "deserialize_bounds")]
         bounds: [f64; 4],
         road_type: Option<u8>,
         observation_point: Option<String>,
     },
+}
+
+fn deserialize_bounds<'de, D>(deserializer: D) -> Result<[f64; 4], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // Internally tagged enums buffer numbers as serde_json::Number when
+    // arbitrary_precision is enabled. Decode that numeric representation first.
+    let numbers = <[serde_json::Number; 4]>::deserialize(deserializer)?;
+    let mut bounds = [0.0; 4];
+    for (coordinate, number) in bounds.iter_mut().zip(numbers) {
+        *coordinate = number
+            .as_f64()
+            .and_then(|value| value.is_finite().then_some(value))
+            .ok_or_else(|| serde::de::Error::custom("xROAD bounds require finite coordinates"))?;
+    }
+    Ok(bounds)
 }
 
 pub struct Request {
@@ -375,6 +393,14 @@ mod tests {
             r#"{"provider":"xroad","period":"202612031155","bounds":[139.15,35.141,139.32,35.56]}"#,
         )
         .unwrap();
+        assert!(
+            query
+                .request()
+                .unwrap()
+                .parameters
+                .iter()
+                .any(|(_, value)| value.contains("139.15,35.141,139.32,35.56"))
+        );
         let input = br#"{"type":"FeatureCollection","numberMatched":5,"features":[]}"#;
         assert!(
             xlsx(&query, input, None)
