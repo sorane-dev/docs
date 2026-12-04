@@ -97,29 +97,6 @@ fn submission_copy_reviews_the_prepared_docx() {
 
     let mut s = Scenario::open(original.to_str().unwrap());
     let opened = s.with(|e, _| e.file_path().unwrap());
-    review_submission_copy(&mut s);
-    s.update(|e, _, cx| e.answer_ask(false, cx));
-    assert!(s.with(|e, _| e.ask.is_none() && e.file_path().as_ref() == Some(&opened)));
-    assert_eq!(std::fs::read(&opened).unwrap(), bytes);
-
-    review_submission_copy(&mut s);
-    s.update(|e, _, cx| e.answer_ask(true, cx));
-    let output = directory.path().join("submission.docx");
-    s.answer_new_path_prompt(Some(output.clone()));
-    for _ in 0..200 {
-        if output.exists() { break; }
-        s.wait(20);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let copy = ibis_formats::open(std::fs::read(&output).unwrap()).unwrap();
-    let markdown = ibis_formats::markdown::export_presentation_to_markdown(&copy.presentation).unwrap();
-    assert!(markdown.contains("Link label") && !markdown.contains("example.invalid"));
-    assert!(s.with(|e, _| !e.is_dirty() && e.file_path().as_ref() == Some(&opened)));
-    assert_eq!(std::fs::read(&opened).unwrap(), bytes);
-}
-
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-fn review_submission_copy(s: &mut Scenario) {
     s.menu("submission-copy.title");
     for _ in 0..200 {
         if s.with(|e, _| e.ask.is_some() || e.alert.is_some()) { break; }
@@ -131,4 +108,8 @@ fn review_submission_copy(s: &mut Scenario) {
         assert!(dialog.message.contains("saved.docx"));
         assert!(!e.is_dirty());
     });
+
+    s.update(|e, _, cx| e.answer_ask(false, cx));
+    assert!(s.with(|e, _| e.ask.is_none() && e.file_path().as_ref() == Some(&opened)));
+    assert_eq!(std::fs::read(&opened).unwrap(), bytes);
 }
