@@ -59,7 +59,7 @@ final class LocalAssistantDialog {
         int padding = Math.round(20 * context.getResources().getDisplayMetrics().density);
         body.setPadding(padding, padding, padding, padding);
         TextView guidance = new TextView(context);
-        guidance.setText("端末の文書は「文書を開く」からログインなしで使えます。クラウド AI を使う場合は開始画面から Gemini に接続できます。");
+        guidance.setText(R.string.local_assistant_guidance);
         body.addView(guidance);
         status = new TextView(context);
         status.setAccessibilityLiveRegion(TextView.ACCESSIBILITY_LIVE_REGION_POLITE);

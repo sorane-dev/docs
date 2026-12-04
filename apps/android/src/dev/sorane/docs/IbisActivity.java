@@ -1125,19 +1125,31 @@ public class IbisActivity extends NativeActivity {
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT);
                 int bufSize = Math.max(minBuf, 6400);
-                AudioRecord rec = new AudioRecord(
-                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                        INPUT_SAMPLE_RATE,
-                        AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT,
-                        bufSize);
+                AudioRecord rec;
+                try {
+                    rec = new AudioRecord(
+                            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                            INPUT_SAMPLE_RATE,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufSize);
+                } catch (SecurityException error) {
+                    emitGeminiLiveError("マイク権限が許可されませんでした。");
+                    return;
+                }
                 if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
                     emitGeminiLiveError("マイクの初期化に失敗しました。");
                     rec.release();
                     return;
                 }
+                try {
+                    rec.startRecording();
+                } catch (SecurityException error) {
+                    rec.release();
+                    emitGeminiLiveError("マイク権限が許可されませんでした。");
+                    return;
+                }
                 audioRecord = rec;
-                rec.startRecording();
                 byte[] buf = new byte[3200]; // 100ms @ 16kHz 16-bit mono
                 while (!closed) {
                     int n = rec.read(buf, 0, buf.length);
