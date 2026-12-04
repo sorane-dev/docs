@@ -252,7 +252,7 @@ fn index<'a>(table: &'a Table, key: &str) -> Result<HashMap<&'a str, Record<'a>>
 }
 
 fn coord(record: &Record<'_>, x: &str, y: &str) -> Result<(f64, f64), Error> {
-    let value = |field, cap| {
+    let value = |field, cap: f64| {
         record
             .required(field)?
             .parse::<f64>()
