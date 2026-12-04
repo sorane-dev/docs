@@ -234,7 +234,10 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
     } else if ibis_formats::diagram::is_diagram(&data) {
         ibis_formats::diagram::open_presentation(&data)
     } else if ibis_formats::xbrl::is_xbrl(&data) {
-        ibis_formats::xbrl::open_workbook(&data)
+        ibis_formats::xbrl::open_named_workbook(
+            src_path.file_name().and_then(|name| name.to_str()).unwrap_or("instance.xbrl"),
+            &data,
+        )
     } else if ibis_formats::iwork::is_iwork(&data) {
         ibis_formats::iwork::open_iwork(&data)
     } else if src_ext == "hwp" {

@@ -2393,7 +2393,7 @@ impl SlideEditor {
                 } else if source.document_preview.is_some()
                     && ibis_formats::xbrl::is_xbrl(&source.bytes)
                 {
-                    ibis_formats::xbrl::open_workbook(&source.bytes).map(Some)
+                    ibis_formats::xbrl::open_named_workbook(source.name.as_ref(), &source.bytes).map(Some)
                         .map_err(|error| error.to_string())
                 } else {
                     ibis_formats::structured_preview::open_as_workbook(&source.extension, &source.bytes)
