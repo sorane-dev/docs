@@ -47,16 +47,26 @@ pub fn inspect_file_for_panel(
     search_query: Option<&str>,
 ) -> Result<BinaryInspectView, String> {
     use std::io::Read;
-    let input_limit = if entry_path.is_none()
+    let mut input_limit = if entry_path.is_none()
         && path.extension().and_then(|ext| ext.to_str()).is_some_and(ibis_formats::pki::recognizes_extension)
     {
         ibis_formats::pki::MAX_INPUT_BYTES
     } else {
         MAX_INSPECT_BYTES
     };
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut raw = Vec::new();
-    file.take(input_limit as u64 + 1).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    file.by_ref().take(input_limit as u64 + 1).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    if entry_path.is_none()
+        && input_limit < ibis_formats::pki::MAX_TRUST_LIST_BYTES
+        && raw.len() > input_limit
+        && ibis_formats::pki::looks_like_trust_list(&raw)
+    {
+        input_limit = ibis_formats::pki::MAX_TRUST_LIST_BYTES;
+        file.take((input_limit + 1 - raw.len()) as u64)
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     let truncated = raw.len() > input_limit;
     let bounded_outer = &raw[..raw.len().min(input_limit)];
 

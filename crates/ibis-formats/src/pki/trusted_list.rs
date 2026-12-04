@@ -7,10 +7,12 @@ use roxmltree::Node;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 
-use super::{Kind, MAX_ROWS, Object, Table, TrustCertificate, TrustPath, hex, objects, short};
+use super::{
+    Kind, MAX_ROWS, MAX_TRUST_LIST_BYTES, Object, Table, TrustCertificate, TrustPath, hex, objects,
+    short,
+};
 
 const TSL_NS: &str = "http://uri.etsi.org/02231/v2#";
-const MAX_XML_BYTES: usize = 8 * 1024 * 1024;
 const MAX_CERTIFICATES_PER_PATH: usize = 8;
 
 pub(super) fn candidate(data: &[u8]) -> bool {
@@ -22,7 +24,7 @@ pub(super) fn candidate(data: &[u8]) -> bool {
 }
 
 pub(super) fn inspect(data: &[u8], query: &str, start: usize) -> Result<Option<Object>, String> {
-    if data.len() > MAX_XML_BYTES {
+    if data.len() > MAX_TRUST_LIST_BYTES {
         return Err("Trust-list XML must be 8 MiB or smaller".into());
     }
     let doc = crate::xml::parse(data, 100_000).map_err(|error| match error {

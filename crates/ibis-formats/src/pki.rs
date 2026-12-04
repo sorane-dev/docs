@@ -17,6 +17,7 @@ use crate::structured_preview::{
 };
 
 pub const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_TRUST_LIST_BYTES: usize = 8 * 1024 * 1024;
 pub const EXTENSIONS: &[&str] = &[
     "cer",
     "crt",

@@ -296,7 +296,7 @@ PEM はブロックごとに表示します。ETSI Trusted List／LOTL と Adobe
 デスクトップでは配布元から取得して、資料に取得日時と SHA-256 を表示します。読み取れた
 ファイルをアプリデータの `ibisOffice/public-pki` に保存し、更新に失敗したときは前回の
 取得分をその日時とともに開きます。Web は登録済みの資料を同一オリジン経由で開きます。
-Adobe AATL は公式配布先でダウンロードして、取得した `.acrobatsecuritysettings` を開きます。
+Web の Adobe AATL は公式配布先でダウンロードして、取得した `.acrobatsecuritysettings` を開きます。
 
 関係図は、LOTL が指す配布先、提供者・サービス・掲載証明書など、資料に書かれた
 関係を表示します。同じ指紋の証明書は図中で同じノードにつながります。
