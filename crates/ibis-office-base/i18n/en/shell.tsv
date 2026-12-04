@@ -1683,6 +1683,7 @@ structured-preview.xml-definition-conflict	Shared XML view definitions conflict 
 structured-preview.title	Structured data preview
 oasys.text-preview	OASYS text preview. Original formatting and graphics are omitted. Unsupported characters appear as �.
 structured-preview.read-only	Read-only preview
+structured-preview.save-before-switch	Save your edited workbook before switching views.
 structured-preview.credential-type	Credential type
 structured-preview.issuer	Issuer identifier in the file
 structured-preview.received-only	Only fields included in this file are shown. Other fields may exist in the original credential.

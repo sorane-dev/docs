@@ -90,9 +90,13 @@ pub fn select_shared(
         return Ok(None);
     }
     if bytes.len() > MAX_BYTES {
-        return Err(SharedError::Invalid(SIZE_LIMIT_ERROR.into()));
+        return Ok(None);
     }
-    let doc = super::parse_xml(bytes).map_err(SharedError::Invalid)?;
+    // A generic definition cannot interpret this input. The file opener can
+    // still hand a known format to its own parser (for example CALS/EC).
+    let Ok(doc) = super::parse_xml(bytes) else {
+        return Ok(None);
+    };
     let root = doc.root_element();
     let mut matches = definitions.filter_map(|(name, bytes)| {
         let definition = Definition::parse(&bytes).ok()?;

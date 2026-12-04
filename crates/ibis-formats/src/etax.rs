@@ -56,12 +56,13 @@ fn decode_xml_bytes(data: &[u8]) -> String {
 
 /// バイト列が e-Tax (`.xtx`/`.xml`) または eLTAX XML かどうかを判定する。
 pub fn is_etax(data: &[u8]) -> bool {
-    let text = decode_xml_bytes(data);
-    let head: String = text.chars().take(4096).collect();
-    if !head.contains('<') {
-        return false;
-    }
-    head.contains("xml.e-tax.nta.go.jp/") || head.contains("eltax.jp/")
+    crate::format_util::matches_xml_root(data, |_, namespace| {
+        let host_and_path = namespace.strip_prefix("http://").or_else(|| namespace.strip_prefix("https://"));
+        host_and_path.is_some_and(|value| {
+            ["xml.e-tax.nta.go.jp/", "www.eltax.jp/", "eltax.jp/"]
+                .iter().any(|prefix| value.starts_with(prefix))
+        })
+    })
 }
 
 fn format_date_node(node: Node<'_, '_>) -> Option<String> {
@@ -463,6 +464,12 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_namespace_declaration_alone_does_not_make_an_etax_document() {
+        assert!(!is_etax(br#"<memo xmlns:tax="http://xml.e-tax.nta.go.jp/XSD/kyotsu">
+            <link>https://xml.e-tax.nta.go.jp/</link></memo>"#));
+    }
 
     #[test]
     fn parses_etax_life_insurance_fixture_and_renders_markdown() {

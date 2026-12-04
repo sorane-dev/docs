@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use quick_xml::{NsReader, events::Event, name::ResolveResult};
 use roxmltree::Node;
 
 use crate::Error;
@@ -18,28 +17,9 @@ const NS: &str = "http://www.landxml.org/schema/LandXML-1.2";
 const MAX_PREVIEW_FACES: usize = 20_000;
 
 pub fn is_landxml(data: &[u8]) -> bool {
-    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    if data
-        .iter()
-        .copied()
-        .find(|byte| !byte.is_ascii_whitespace())
-        != Some(b'<')
-    {
-        return false;
-    }
-    let mut reader = NsReader::from_reader(data);
-    loop {
-        match reader.read_resolved_event() {
-            Ok((ns, Event::Start(root) | Event::Empty(root))) => {
-                return root.local_name().as_ref() == "LandXML"
-                    && matches!(ns, ResolveResult::Bound(ns) if ns.as_ref() == NS);
-            }
-            Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_))) => {}
-            Ok((_, Event::Text(text)))
-                if text.as_ref().bytes().all(|byte| byte.is_ascii_whitespace()) => {}
-            _ => return false,
-        }
-    }
+    crate::format_util::matches_xml_root(data, |name, namespace| {
+        name == "LandXML" && namespace == NS
+    })
 }
 
 fn children<'a, 'input>(

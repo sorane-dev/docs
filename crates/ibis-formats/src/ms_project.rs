@@ -69,10 +69,12 @@ pub fn is_ms_project(data: &[u8]) -> bool {
         }
         return false;
     }
-    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.contains('<')
-        && (head.contains("schemas.microsoft.com/project")
-            || (head.contains("<Project") && head.contains("<Tasks>")))
+    crate::format_util::matches_xml_root(data, |name, namespace| {
+        name == "Project"
+            && (namespace == "http://schemas.microsoft.com/project"
+                || (namespace.is_empty()
+                    && String::from_utf8_lossy(&data[..data.len().min(4096)]).contains("<Tasks>")))
+    })
 }
 
 fn child_text(node: Node<'_, '_>, name: &str) -> Option<String> {
