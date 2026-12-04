@@ -347,3 +347,39 @@ fn rejects_wrong_signature_value_with_matching_content_digest() {
     };
     assert_eq!(signers[0].status, CmsSignerStatus::SignatureMismatch);
 }
+
+#[test]
+fn approval_signing_keeps_the_original_and_covers_the_new_revision() {
+    use ibis_pdf::signing::{create_rsa_sha256, sign_detached};
+    use rsa::pkcs1v15::Pkcs1v15Sign;
+    use rsa::pkcs8::DecodePrivateKey;
+
+    let original = build_synthetic_pdf(1, "q Q");
+    let name = "Synthetic Test Signer";
+    let date = "D:20261204070000Z";
+    let key = rsa::RsaPrivateKey::from_pkcs8_der(include_bytes!(
+        "fixtures/signatures/synthetic-signing-key.der"
+    ))
+    .unwrap();
+    let cert = include_bytes!("fixtures/signatures/synthetic-signing-cert.der");
+    let signed = sign_detached(original.clone(), name, date, |digest| {
+        create_rsa_sha256(digest, cert, None, |digest| {
+            Ok(key.sign(Pkcs1v15Sign::new::<Sha256>(), &digest).unwrap())
+        })
+    })
+    .unwrap();
+    assert!(signed.starts_with(&original));
+    let mut document = PdfContainer::from_bytes(signed.clone()).unwrap();
+    let signatures = inspect_signatures(&mut document).unwrap();
+    assert_eq!(signatures.len(), 1);
+    let record = &signatures[0];
+    assert_eq!(record.status, ByteRangeStatus::CoversWholeFile);
+    assert_eq!(record.signer_name.as_deref(), Some(name));
+    assert_eq!(record.sub_filter, Some(SubFilter::AdbePkcs7Detached));
+    assert!(matches!(&record.cms, CmsInspection::Signers(signers)
+        if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey));
+
+    // Pre-existing signed files are refused before invoking the signing provider.
+    assert!(sign_detached(signed, name, date, |_| panic!("already signed")).is_err());
+    assert!(sign_detached(original, name, date, |_| Ok(vec![1, 2, 3])).is_err());
+}

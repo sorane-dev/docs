@@ -22,6 +22,7 @@ pub mod scene;
 pub mod text_layout;
 pub mod signature;
 mod signature_cms;
+pub mod signing;
 pub mod xref;
 
 pub use container::{PdfContainer, SaveMode};
