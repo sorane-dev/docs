@@ -358,6 +358,28 @@ MCPでは `app_export_office_file` の出力先に新しいXLSXを指定でき�
 cargo run --locked -p ibis-formats --bin ibis-edinet-report -- 開示.zip 出力.xlsx タクソノミー.zip
 ```
 
+同じCLIで `--statement ROLE_URI` を付けると、指定した表示ロールを財務諸表の
+ワークシートにします。開示ZIP内の表示リンクの階層と順序をたどり、優先ラベルは
+提出者の日本語ラベルと指定した版の公式ラベルから解決します。各行に科目の
+名前空間・タグ・ラベルの出典を残します。
+
+たとえばトヨタ自動車の2024年3月期有価証券報告書（S100TR7I）の連結損益は、
+金融庁の2024年版タクソノミーを指定して出力できます。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-edinet-report -- \
+  開示.zip 連結損益.xlsx タクソノミー.zip --statement \
+  http://disclosure.edinet-fsa.go.jp/role/jpigp/rol_ConsolidatedStatementOfProfitOrLossIFRS
+```
+
+この試作は、正規化済みPublicDocインスタンス1件と、同一の提出者に属する
+ディメンション指定なしの `CurrentYearDuration`・`Prior1YearDuration` を対象とします。
+値は原文の表示単位に換算せず、XBRLの単位と元の値を出します。該当ファクトのない期は
+空欄にし、値や単位が競合する場合はエラーにします。Inline XBRLだけの開示は既存の
+ファクト表で読めます。表示関係のオーバーライド、他の期間やディメンション、
+GUIからの実行は今後の範囲です。
+
+
 
 単体のXBRLインスタンスも、概要の「表」から `Facts`、`Contexts`、`Units` を
 含むXLSXへ保存できます。`ibisOffice --export xlsx --out-dir 出力先 開示.xbrl`
