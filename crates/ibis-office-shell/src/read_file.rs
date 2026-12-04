@@ -407,11 +407,15 @@ mod stack_tests {
         let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
         let project = include_bytes!("../../../www/samples/project-plan-sample.xml");
         let cals = br#"<?xml version="1.0"?><INDEX_D><DRAWING>Example</DRAWING></INDEX_D>"#;
+        let kml = br#"<k:kml xmlns:k="http://www.opengis.net/kml/2.2">
+            <k:Placemark><k:name>Station</k:name><k:Point><k:coordinates>139,35</k:coordinates></k:Point></k:Placemark>
+        </k:kml>"#;
         for (name, data, expected) in [
             ("report.xml", xbrl.as_slice(), "売上高"),
             ("report.XBRL", xbrl.as_slice(), "営業利益"),
             ("project.xml", project.as_slice(), "現地調査"),
             ("delivery.xml", cals.as_slice(), "電子納品管理XML"),
+            ("map.xml", kml.as_slice(), "Station"),
         ] {
             let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
                 super::open_document_bytes(name, None, data).unwrap()
@@ -423,7 +427,12 @@ mod stack_tests {
             ).unwrap();
             assert!(markdown.contains(expected), "{name}: {markdown}");
         }
-        let generic = br#"<data xmlns:xbrli="http://www.xbrl.org/2003/instance"><value>42</value></data>"#;
+        let generic = br#"<data xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:p="http://schemas.microsoft.com/project"
+            xmlns:kml="http://www.opengis.net/kml/2.2"
+            xmlns:gpx="http://www.topografix.com/GPX/1/1">
+            <value>42</value>
+        </data>"#;
         let opened = super::open_document_bytes("generic.xml", None, generic).unwrap();
         assert!(matches!(opened, Some(super::CommonOpen::StructuredPreview(_))));
     }

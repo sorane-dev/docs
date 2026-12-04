@@ -77,14 +77,8 @@ pub fn is_geojson(data: &[u8]) -> bool {
     )
 }
 
-fn xml_header(data: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.trim_start().starts_with('<').then_some(head)
-}
-
 pub fn is_kml(data: &[u8]) -> bool {
-    xml_header(data).is_some_and(|head| head.contains("<kml") || head.contains("opengis.net/kml"))
+    crate::format_util::matches_xml_root(data, |name, _| name == "kml")
 }
 
 pub fn is_kmz(data: &[u8]) -> bool {
@@ -101,7 +95,7 @@ pub fn is_kmz(data: &[u8]) -> bool {
 }
 
 pub fn is_gpx(data: &[u8]) -> bool {
-    xml_header(data).is_some_and(|head| head.contains("<gpx") || head.contains("topografix.com/GPX"))
+    crate::format_util::matches_xml_root(data, |name, _| name == "gpx")
 }
 
 pub fn is_shp_zip(data: &[u8]) -> bool {

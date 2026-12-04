@@ -20,8 +20,13 @@ pub(crate) fn matches_xml_root(
     let mut reader = NsReader::from_reader(data);
     loop {
         match reader.read_resolved_event() {
-            Ok((ResolveResult::Bound(namespace), Event::Start(root) | Event::Empty(root))) => {
-                return matches(root.local_name().into_inner(), namespace.into_inner());
+            Ok((namespace, Event::Start(root) | Event::Empty(root))) => {
+                let namespace = match namespace {
+                    ResolveResult::Bound(namespace) => namespace.into_inner(),
+                    ResolveResult::Unbound => "",
+                    ResolveResult::Unknown(_) => return false,
+                };
+                return matches(root.local_name().into_inner(), namespace);
             }
             Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_))) => {}
             Ok((_, Event::Text(text)))

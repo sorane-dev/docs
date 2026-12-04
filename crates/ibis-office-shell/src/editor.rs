@@ -2109,33 +2109,6 @@ impl SlideEditor {
         .detach();
     }
 
-    fn xml_document_source(
-        name: SharedString,
-        extension: &str,
-        bytes: std::sync::Arc<Vec<u8>>,
-        presentation: &ibis_doc_model::Presentation,
-    ) -> Option<crate::structured_code_view::StructuredSource> {
-        use crate::structured_code_view::{StructuredSource, StructuredViewMode};
-        use ibis_formats::structured_preview::code_tree::{CodeFormat, MAX_CODE_BYTES};
-        let mut available_modes = vec![StructuredViewMode::Document];
-        if bytes.len() <= MAX_CODE_BYTES && std::str::from_utf8(&bytes).is_ok()
-            && CodeFormat::from_extension(extension) == Some(CodeFormat::Xml)
-        {
-            available_modes.push(StructuredViewMode::Code);
-        }
-        if ibis_formats::xbrl::is_xbrl(&bytes) {
-            available_modes.push(StructuredViewMode::Table);
-        }
-        (available_modes.len() > 1).then(|| StructuredSource {
-            name,
-            extension: extension.to_string(),
-            bytes,
-            available_modes,
-            active_mode: StructuredViewMode::Document,
-            document_preview: Some(std::sync::Arc::new(presentation.clone())),
-        })
-    }
-
     pub(crate) fn available_structured_modes(
         extension: &str,
         bytes: &[u8],
@@ -2166,6 +2139,33 @@ impl SlideEditor {
             modes.push(StructuredViewMode::Document);
         }
         modes
+    }
+
+    fn xml_document_source(
+        name: SharedString,
+        extension: &str,
+        bytes: std::sync::Arc<Vec<u8>>,
+        presentation: &ibis_doc_model::Presentation,
+    ) -> Option<crate::structured_code_view::StructuredSource> {
+        use crate::structured_code_view::{StructuredSource, StructuredViewMode};
+        use ibis_formats::structured_preview::code_tree::{CodeFormat, MAX_CODE_BYTES};
+        let mut available_modes = vec![StructuredViewMode::Document];
+        if bytes.len() <= MAX_CODE_BYTES && std::str::from_utf8(&bytes).is_ok()
+            && CodeFormat::from_extension(extension) == Some(CodeFormat::Xml)
+        {
+            available_modes.push(StructuredViewMode::Code);
+        }
+        if ibis_formats::xbrl::is_xbrl(&bytes) {
+            available_modes.push(StructuredViewMode::Table);
+        }
+        (available_modes.len() > 1).then(|| StructuredSource {
+            name,
+            extension: extension.to_string(),
+            bytes,
+            available_modes,
+            active_mode: StructuredViewMode::Document,
+            document_preview: Some(std::sync::Arc::new(presentation.clone())),
+        })
     }
 
     pub(crate) fn open_structured_code_view(
