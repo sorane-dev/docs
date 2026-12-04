@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Import the normalized PublicDoc instances named by an EDINET disclosure manifest.
 
+mod inline;
 mod taxonomy;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,15 +91,23 @@ pub fn open_workbook_with_taxonomy(
             ));
         }
         let path = format!("XBRL/PublicDoc/{filename}");
-        let entry = members.get(path.as_str()).ok_or_else(|| Error::new(format!(
-            "EDINET normalized instance is missing: {filename}. This package may contain only Inline XBRL."
-        )))?;
-        total_bytes = total_bytes.saturating_add(entry.size);
-        if total_bytes > MAX_INSTANCE_BYTES {
-            return Err(Error::new(
-                "EDINET PublicDoc instances exceed the import size limit",
-            ));
-        }
+        let Some(entry) = members.get(path.as_str()) else {
+            let parsed = inline::read(
+                &archive,
+                &members,
+                listed,
+                filename,
+                &mut total_bytes,
+                taxonomy.as_mut(),
+            )?;
+            index.push(row([filename, attr(listed, "id"), &parsed.schema_refs]));
+            facts.extend(parsed.facts);
+            contexts.extend(parsed.contexts);
+            units.extend(parsed.units);
+            check_rows(&facts, &contexts, &units)?;
+            continue;
+        };
+        budget(&mut total_bytes, entry.size)?;
         let bytes = read_entry(&archive, entry, MAX_INSTANCE_BYTES)?;
         let document = parse(&bytes)?;
         let root = document.root_element();
@@ -116,17 +125,9 @@ pub fn open_workbook_with_taxonomy(
         index.push(row([filename, attr(listed, "id"), &schema_refs]));
         for node in root.children().filter(Node::is_element) {
             if node.has_tag_name((INSTANCE_NS, "context")) {
-                contexts.push(row([
-                    filename,
-                    attr(node, "id"),
-                    child_text(node, "identifier"),
-                    child_text(node, "startDate"),
-                    child_text(node, "endDate"),
-                    child_text(node, "instant"),
-                    &dimensions(node),
-                ]));
+                contexts.push(context_row(filename, node));
             } else if node.has_tag_name((INSTANCE_NS, "unit")) {
-                units.push(row([filename, attr(node, "id"), &unit_measures(node)]));
+                units.push(unit_row(filename, node));
             } else if let Some(context) = node.attribute("contextRef") {
                 let tag = node.tag_name();
                 let namespace = tag.namespace().unwrap_or_default();
@@ -150,11 +151,11 @@ pub fn open_workbook_with_taxonomy(
                     attr(node, "precision"),
                     node.attribute((XSI_NS, "nil")).unwrap_or_default(),
                     value,
+                    "XBRL",
+                    filename,
                 ]));
             }
-            if facts.len() + contexts.len() + units.len() > MAX_ROWS {
-                return Err(Error::new("EDINET PublicDoc exceeds the import row limit"));
-            }
+            check_rows(&facts, &contexts, &units)?;
         }
     }
     if facts.is_empty() {
@@ -184,6 +185,8 @@ pub fn open_workbook_with_taxonomy(
                     "Precision",
                     "Nil",
                     "Value",
+                    "Representation",
+                    "Source",
                 ],
                 facts,
             ),
@@ -204,6 +207,39 @@ pub fn open_workbook_with_taxonomy(
         ],
     })
     .map_err(Error::new)
+}
+
+fn budget(total: &mut usize, size: usize) -> Result<(), Error> {
+    *total = total.saturating_add(size);
+    if *total > MAX_INSTANCE_BYTES {
+        return Err(Error::new(
+            "EDINET PublicDoc instances exceed the import size limit",
+        ));
+    }
+    Ok(())
+}
+
+fn check_rows(facts: &Rows, contexts: &Rows, units: &Rows) -> Result<(), Error> {
+    if facts.len() + contexts.len() + units.len() > MAX_ROWS {
+        return Err(Error::new("EDINET PublicDoc exceeds the import row limit"));
+    }
+    Ok(())
+}
+
+fn context_row(filename: &str, node: Node<'_, '_>) -> Vec<TableCellValue> {
+    row([
+        filename,
+        attr(node, "id"),
+        child_text(node, "identifier"),
+        child_text(node, "startDate"),
+        child_text(node, "endDate"),
+        child_text(node, "instant"),
+        &dimensions(node),
+    ])
+}
+
+fn unit_row(filename: &str, node: Node<'_, '_>) -> Vec<TableCellValue> {
+    row([filename, attr(node, "id"), &unit_measures(node)])
 }
 
 fn parse(bytes: &[u8]) -> Result<Document<'_>, Error> {
