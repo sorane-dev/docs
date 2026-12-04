@@ -593,7 +593,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
       ]);
       const sseBody = [
         'data: {"candidates":[{"content":{"parts":[{"text":"了解"}]}}]}\n\n',
-        'data: {"candidates":[{"content":{"parts":[{"text":"しました。"}]}}]}\n\n',
+        'data: {"candidates":[{"content":{"parts":[{"text":"しました。"}]},"finishReason":"STOP"}]}\n\n',
       ].join('');
       return new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     }
@@ -780,7 +780,7 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
     assert.match(url, /gemini-3\.5-flash-lite:streamGenerateContent/);
     return new Response(parts.map((part) =>
       `data: ${JSON.stringify({ candidates: [{ content: { parts: [part] } }] })}\n\n`
-    ).join(''));
+    ).join('') + 'data: {"candidates":[{"finishReason":"STOP"}]}\n\n');
   });
   const deltas = (await first.text()).split('\n')
     .filter((line) => line.startsWith('data: {'))
@@ -802,10 +802,23 @@ test('Google Vault Gemini SSE stream translates tools, functionCall, and functio
         functionResponse: { name: functionCall.name, id: functionCall.id, response: JSON.parse(results[i]) },
       })),
     });
-    return new Response('data: {"candidates":[{"content":{"parts":[{"text":"結果を確認しました"}]}}]}\n\n');
+    return new Response('data: {"candidates":[{"content":{"parts":[{"text":"結果を確認しました"}]},"finishReason":"STOP"}]}\n\n');
   });
   assert.equal(next.status, 200);
   assert.match(await next.text(), /"content":"結果を確認しました"/);
+
+  const truncated = await exchange([prompt], async () => new Response(
+    'data: {"candidates":[{"content":{"parts":[{"text":"途中"}]}}]}\n\n',
+  ));
+  const truncatedBody = await truncated.text();
+  assert.match(truncatedBody, /"content":"途中"/);
+  assert.doesNotMatch(truncatedBody, /\[DONE\]|finish_reason/);
+
+  const limited = await exchange([prompt], async () => new Response(
+    'data: {"candidates":[{"finishReason":"MAX_TOKENS"}]}\n\n',
+  ));
+  assert.match(await limited.text(), /"finish_reason":"length"/);
+
 });
 
 function createMockWebSocketPair() {

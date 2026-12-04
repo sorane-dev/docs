@@ -5268,6 +5268,19 @@ impl SlideEditor {
                     });
                 })
                 .await;
+                let outcome = outcome.and_then(|out| {
+                    match out.finish_reason.as_deref() {
+                        Some("length") => return Err("応答が出力上限に達しました。依頼を分けてもう一度お試しください。".into()),
+                        Some("content_filter") => return Err("モデルのフィルターにより応答が中断されました。".into()),
+                        Some("stop" | "tool_calls") => {}
+                        None if out.received_done => {}
+                        _ => return Err("応答が途中で終了しました。もう一度お試しください。".into()),
+                    }
+                    if !out.tool_calls.is_empty() && round == MAX_TOOL_ROUNDS {
+                        return Err(crate::i18n::text("ai.tool-round-limit").to_string());
+                    }
+                    Ok(out)
+                });
                 match outcome {
                     Err(err) => {
                         let message = explain_ai_error(&err);
@@ -5290,7 +5303,7 @@ impl SlideEditor {
                         return;
                     }
                     Ok(out) => {
-                        if !out.tool_calls.is_empty() && round < MAX_TOOL_ROUNDS {
+                        if !out.tool_calls.is_empty() {
                             let assistant_msg = out.assistant_message();
                             outbound.push(assistant_msg.clone());
                             let active = this.update(cx, |editor, cx| {
@@ -5349,11 +5362,7 @@ impl SlideEditor {
                             panel.streaming = false;
                             panel.streaming_text.clear();
                             let empty = out.content.is_empty();
-                            let complete = match out.finish_reason.as_deref() {
-                                Some(reason) => reason == "stop",
-                                None => out.received_done,
-                            };
-                            if !rewrite_selection && out.tool_calls.is_empty() {
+                            if !rewrite_selection {
                                 panel.history.push(out.assistant_message());
                             }
                             let text = if empty {
@@ -5363,15 +5372,9 @@ impl SlideEditor {
                             };
                             let mut message = UiMessage::new(UiMessageKind::Assistant, text);
                             message.replacement = replacement.filter(|target| {
-                                complete && !empty && !message.text.trim().is_empty() && target.before != message.text
+                                !empty && !message.text.trim().is_empty() && target.before != message.text
                             });
                             panel.messages.push(message);
-                            if rewrite_selection && !complete && !empty {
-                                panel.messages.push(UiMessage::new(
-                                    UiMessageKind::Error,
-                                    "応答が途中で終了しました。選択範囲の書き換え案をもう一度生成してください。",
-                                ));
-                            }
                             panel.scroll_handle.scroll_to_bottom();
                             cx.notify();
                         });
