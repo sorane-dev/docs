@@ -266,8 +266,8 @@ content digest and checks the signature value against the matching embedded
 certificate. Supported algorithms are RSA PKCS #1 v1.5 with SHA-256/384/512,
 ECDSA P-256/SHA-256 or P-384/SHA-384, and pure ML-DSA-87 with a SHA-512 CMS
 content digest. A matching signature value establishes a match to the
-embedded key. Signer identity, certificate trust and revocation, timestamps,
-PAdES profile conformance and permissions for later edits remain unchecked.
+embedded key. The viewer also checks embedded RFC 3161 timestamp tokens and
+shows the available Document Security Store (DSS) evidence.
 
 The migration target for newly issued document signatures is ML-DSA-87.
 The CMS digest for that profile is SHA-512, as specified in the ML-DSA CMS
@@ -277,3 +277,41 @@ alignment with CNSA 2.0 algorithm selection. Deployment conformance involves
 the full protocol, trust chain, cryptographic modules and operational policy.
 [CMS ML-DSA, RFC 9882](https://www.rfc-editor.org/info/rfc9882/) ·
 [NSA CNSA 2.0 FAQ](https://www.nsa.gov/Press-Room/Digital-Media-Center/Document-Gallery/igphoto/2003071836/)
+
+
+## PDF offline certificate and timestamp evidence
+
+Call `pdf_get_info` with `trust_anchor_paths` to verify certificate paths and
+embedded revocation data. The paths must resolve inside the document service's
+allowed directories and each must contain one explicitly trusted DER or PEM
+CA certificate. You can set `reference_unix_seconds` for a reproducible
+historical check. The default reference is the current UTC time.
+
+- Each signer reports the signature result, certificate path result,
+  revocation status, and the reference time actually used. The path uses
+  certificates from the signature and DSS as intermediates. A certificate
+  supplied by the document needs a path to a caller-selected trust anchor.
+- Revocation checks are offline and cover each non-anchor certificate in the
+  path. The supported evidence includes complete issuer CRLs and authenticated
+  OCSP responses from the issuer or a directly authorized responder with
+  `id-pkix-ocsp-nocheck`. The signed evidence must cover the evaluation time.
+  Missing, out-of-date or unsupported evidence yields `unknown`.
+- A signature timestamp binds the exact CMS signature value. A PDF document
+  timestamp binds its signed revision. RFC 3161 token verification checks
+  the imprint, CMS signature, timestamping EKU, and ESS certificate identifier.
+  A timestamp supplies the historic reference only after its own certificate
+  path and revocation checks pass.
+- The DSS inventory reports certificate, CRL and OCSP entries. The
+  `covering_trusted_timestamp_index` is the zero-based index of a verified
+  document timestamp over a revision with the same DSS arrays as the current
+  PDF. The result distinguishes embedded material from timestamped material.
+
+This covers verification of the supported PAdES long-term evidence. Profile
+conformance, trusted lists, revocation material issued after the reference
+time as evidence of good status, segmented or delta CRLs, signature permissions
+for later edits, and evidence renewal are outside the current checks.
+
+[RFC 3161](https://www.rfc-editor.org/rfc/rfc3161.html) ·
+[RFC 5816](https://www.rfc-editor.org/rfc/rfc5816.html) ·
+[RFC 6960](https://www.rfc-editor.org/rfc/rfc6960.html) ·
+[ETSI EN 319 142-1](https://www.etsi.org/deliver/etsi_en/319100_319199/31914201/01.03.01_60/en_31914201v010301p.pdf)
