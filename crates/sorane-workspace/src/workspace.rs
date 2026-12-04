@@ -6368,19 +6368,26 @@ impl WorkspaceEditorHost for SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut found: Option<(PaneId, usize)> = None;
+        let mut found = None;
         for pane in &self.panes {
             for (idx, tab) in pane.tabs.iter().enumerate() {
-                let matches_resident = tab
-                    .state
-                    .resident()
-                    .is_some_and(|e| e.read(cx).shows_path(path));
+                let resident = tab.state.resident();
+                let matches_resident = resident.is_some_and(|editor| editor.read(cx).shows_path(path));
                 let matches_path = tab
                     .path
                     .as_deref()
                     .is_some_and(|p| same_workspace_file(p, path));
                 if matches_resident || matches_path {
-                    found = Some((pane.id, idx));
+                    // An older session may have created a tab without being able to read its file.
+                    // Opening the file again can supply a fresh macOS sandbox grant.
+                    let retry = resident
+                        .filter(|editor| {
+                            cfg!(target_os = "macos")
+                                && !matches_resident
+                                && !editor.read(cx).has_document
+                        })
+                        .cloned();
+                    found = Some((pane.id, idx, retry));
                     break;
                 }
             }
@@ -6388,8 +6395,14 @@ impl WorkspaceEditorHost for SoraneWorkspace {
                 break;
             }
         }
-        if let Some((pane_id, tab_idx)) = found {
+        if let Some((pane_id, tab_idx, retry)) = found {
             self.activate_tab(pane_id, tab_idx, window, cx);
+            if let Some(editor) = retry {
+                editor.update(cx, |editor, cx| {
+                    editor.dismiss_alert(cx);
+                    editor.open_path(path.to_path_buf(), None, window, cx);
+                });
+            }
             true
         } else {
             false
