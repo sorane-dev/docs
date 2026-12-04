@@ -21,6 +21,18 @@ soraneDocsで開く案件フォルダーに、委任状・準備書面・証拠�
       "forFiling": "提出用/甲1.pdf"
     }
   ],
+  "mandates": [
+    {
+      "id": "委任状-1",
+      "principal": "架空商事株式会社",
+      "agent": "代理太郎",
+      "scope": "第一審での訴訟行為",
+      "file": "委任状.pdf",
+      "startsOn": "2026-12-04",
+      "endsOn": "2027-12-03",
+      "noticeReceipts": []
+    }
+  ],
   "citations": [
     {
       "caseNumber": "令和8年（例）第1号",
@@ -40,3 +52,5 @@ python3 scripts/legal-filing-index.py /path/to/case/case.json --office /path/to/
 ```
 
 JSONの出力は、案件内の各ファイルのSHA-256と、指定ページの抽出テキストに一致した引用を表示します。ページ番号はPDF内の1始まりの番号です。URLは出典として記録し、取得済みPDFの内容を照合します。スキャンのため本文を抽出できない箇所は画像を確認してください。提出可否と原本・提出用コピーの内容の同一性は、提出する人が確認します。
+
+委任の開始日、終了日、撤回日（任意の `revokedOn`）、届出・通知の控え（任意の `noticeReceipts`）を添えられます。`--as-of YYYY-MM-DD` を指定すると、指定日時点の記録上の期間と撤回状況を確認できます。署名、代理権、裁判所やGビズID側の登録状態の確認は、それぞれの記録・サービスから行います。
