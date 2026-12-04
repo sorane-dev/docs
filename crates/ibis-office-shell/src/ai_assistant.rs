@@ -5272,7 +5272,8 @@ impl SlideEditor {
                     match out.finish_reason.as_deref() {
                         Some("length") => return Err("応答が出力上限に達しました。依頼を分けてもう一度お試しください。".into()),
                         Some("content_filter") => return Err("モデルのフィルターにより応答が中断されました。".into()),
-                        Some("stop" | "tool_calls") => {}
+                        Some("stop") => {}
+                        Some("tool_calls") if !out.tool_calls.is_empty() => {}
                         None if out.received_done => {}
                         _ => return Err("応答が途中で終了しました。もう一度お試しください。".into()),
                     }

@@ -1979,6 +1979,7 @@ impl SlideEditor {
                                     return Err(cancelled());
                                 }
                                 this.open_structured_table_source(source, window, cx)
+                                    .map_err(|err| fail_open(this, &name, &err, cx))
                             }).map_err(|_| cancelled())?;
                         }
                         if ibis_formats::structured_preview::code_tree::CodeFormat::from_extension(ext).is_some() {
