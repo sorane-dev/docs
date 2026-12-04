@@ -202,13 +202,15 @@ pub struct ChatMessage {
     pub tool_call_id: Option<String>,
     #[serde(skip)]
     responses_output: Vec<Value>,
+    #[serde(skip)]
+    gemini_parts: Vec<Value>,
 }
 
 impl ChatMessage {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn context_bytes(&self) -> usize {
         let message = serde_json::to_vec(self).map_or(0, |value| value.len());
-        message.saturating_add(self.responses_output.iter().map(|value| value.to_string().len()).sum())
+        message.saturating_add(self.responses_output.iter().chain(&self.gemini_parts).map(|value| value.to_string().len()).sum())
     }
 
     pub fn system(content: impl Into<String>) -> Self {
@@ -218,6 +220,7 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             responses_output: Vec::new(),
+            gemini_parts: Vec::new(),
         }
     }
 
@@ -228,6 +231,7 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: None,
             responses_output: Vec::new(),
+            gemini_parts: Vec::new(),
         }
     }
 
@@ -242,6 +246,7 @@ impl ChatMessage {
             },
             tool_call_id: None,
             responses_output: Vec::new(),
+            gemini_parts: Vec::new(),
         }
     }
 
@@ -252,8 +257,21 @@ impl ChatMessage {
             tool_calls: None,
             tool_call_id: Some(tool_call_id.into()),
             responses_output: Vec::new(),
+            gemini_parts: Vec::new(),
         }
     }
+}
+
+// Only the Gemini OAuth bridge accepts native Gemini parts in its chat history.
+#[cfg(any(target_family = "wasm", target_os = "android", target_os = "ios", test))]
+fn gemini_chat_messages(messages: &[ChatMessage]) -> Vec<Value> {
+    messages.iter().map(|message| {
+        let mut json = serde_json::json!(message);
+        if !message.gemini_parts.is_empty() {
+            json["gemini_parts"] = serde_json::json!(message.gemini_parts);
+        }
+        json
+    }).collect()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -277,6 +295,7 @@ pub struct CompletionOutcome {
     pub finish_reason: Option<String>,
     pub received_done: bool,
     responses_output: Vec<Value>,
+    gemini_parts: Vec<Value>,
 }
 
 impl CompletionOutcome {
@@ -284,6 +303,7 @@ impl CompletionOutcome {
         let content = (!self.content.is_empty()).then(|| self.content.clone());
         let mut message = ChatMessage::assistant(content, self.tool_calls.clone());
         message.responses_output = self.responses_output.clone();
+        message.gemini_parts = self.gemini_parts.clone();
         message
     }
 }
@@ -302,6 +322,7 @@ pub struct SseStreamParser {
     tool_calls: BTreeMap<usize, PartialToolCall>,
     finish_reason: Option<String>,
     received_done: bool,
+    gemini_parts: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +346,8 @@ struct StreamChoice {
 struct StreamDelta {
     content: Option<String>,
     tool_calls: Option<Vec<StreamToolCallDelta>>,
+    #[serde(default)]
+    gemini_parts: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -374,6 +397,7 @@ impl SseStreamParser {
             .map_err(|e| format!("failed to parse SSE chunk: {e}"))?;
         let mut text_out = String::new();
         for choice in chunk.choices {
+            self.gemini_parts.extend(choice.delta.gemini_parts);
             if let Some(reason) = choice.finish_reason {
                 self.finish_reason = Some(reason);
             }
@@ -437,6 +461,7 @@ impl SseStreamParser {
             finish_reason: self.finish_reason,
             received_done: self.received_done,
             responses_output: Vec::new(),
+            gemini_parts: self.gemini_parts,
         }
     }
 }
@@ -1618,15 +1643,25 @@ async fn stream_chat_completion_once(
                 .map_err(|error| format!("failed to serialize request: {error}"))?,
         )
     } else if provider == Provider::OpenAi || is_copilot {
-        let payload = serde_json::to_vec(&ChatCompletionRequest {
+        let url = config.completions_url();
+        let request = ChatCompletionRequest {
             model: &config.model,
             messages,
             tools,
             reasoning_effort,
             stream: true,
-        })
-        .map_err(|e| format!("failed to serialize request: {e}"))?;
-        (config.completions_url(), payload)
+        };
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let request = if url == crate::mobile_google::CHAT_COMPLETIONS_URL {
+            let mut json = serde_json::json!(request);
+            json["messages"] = serde_json::json!(gemini_chat_messages(messages));
+            json
+        } else {
+            serde_json::json!(request)
+        };
+        let payload = serde_json::to_vec(&request)
+            .map_err(|e| format!("failed to serialize request: {e}"))?;
+        (url, payload)
     } else {
         (
             format!("{}/messages", config.base_url),
@@ -2196,6 +2231,9 @@ async fn stream_browser_chat_completion(
         "model": config.model,
         "messages": outbound,
     });
+    if provider == BrowserProvider::GoogleGeminiOAuth {
+        payload["messages"] = serde_json::json!(gemini_chat_messages(&outbound));
+    }
     if use_tools {
         payload["tools"] = serde_json::to_value(&tools).map_err(|_| "invalid_message".to_string())?;
     }
@@ -3115,6 +3153,27 @@ mod tests {
         assert_eq!(value["messages"][2]["role"], "user");
         assert_eq!(value["messages"][2]["content"].as_array().unwrap().len(), 2);
         assert_eq!(value["messages"][2]["content"][1]["tool_use_id"], "toolu_2");
+    }
+
+    #[test]
+    fn gemini_stream_parts_survive_the_oauth_round_trip() {
+        let mut parser = SseStreamParser::default();
+        let parts = serde_json::json!([
+            {"text":"確認中","thought":true,"thoughtSignature":"opaque-1"},
+            {"functionCall":{"name":"open_document","args":{"name":"sample.jtd"}},"thoughtSignature":"opaque-2"}
+        ]);
+        parser.feed_line(&format!("data: {}", serde_json::json!({
+            "choices": [{"delta": {
+                "gemini_parts": parts,
+                "tool_calls": [{"index": 0, "id": "call_0", "function": {"name": "open_document", "arguments": "{}"}}]
+            }}]
+        }))).unwrap();
+        let out = parser.into_outcome();
+        assert!(out.content.is_empty());
+        assert_eq!(out.tool_calls[0].function.name, "open_document");
+        let message = out.assistant_message();
+        assert_eq!(gemini_chat_messages(std::slice::from_ref(&message))[0]["gemini_parts"], parts);
+        assert!(serde_json::to_value(&message).unwrap().get("gemini_parts").is_none());
     }
 
     #[test]

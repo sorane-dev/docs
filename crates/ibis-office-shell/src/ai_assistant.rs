@@ -5258,14 +5258,14 @@ impl SlideEditor {
                                 Some(reason) => reason == "stop",
                                 None => out.received_done,
                             };
+                            if !rewrite_selection && out.tool_calls.is_empty() {
+                                panel.history.push(out.assistant_message());
+                            }
                             let text = if empty {
                                 "応答に文章がありませんでした。".to_string()
                             } else {
                                 out.content
                             };
-                            if !rewrite_selection {
-                                panel.history.push(ChatMessage::assistant(Some(text.clone()), Vec::new()));
-                            }
                             let mut message = UiMessage::new(UiMessageKind::Assistant, text);
                             message.replacement = replacement.filter(|target| {
                                 complete && !empty && !message.text.trim().is_empty() && target.before != message.text
