@@ -53,7 +53,9 @@ jobs:
       - run: cargo test --locked -p ibis-doc-service --lib tools_extract
       - run: cargo test --locked -p ibis-jtd --example jtd_embedded
       - run: cargo test --locked -p ibis-formats --lib geopackage
-      - run: npm run test:web
+      - run: cargo test --locked -p ibis-doc-service --test service mcp_catalog_names_follow_the_naming_rule -- --exact
+      - run: cargo test --locked -p ibis-formats --lib csv::original_encoding_tests
+      - run: npm run test:web:coverage
       - run: npm run check:worker
       - run: npx wrangler deploy --dry-run
       - run: cargo check --locked -p ibis-office-app --lib --target wasm32-unknown-unknown
