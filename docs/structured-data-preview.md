@@ -326,3 +326,30 @@ Web の Adobe AATL は公式配布先でダウンロードして、取得した 
 で検索結果の2ページ目、`page:2` で全件の2ページ目です。掲載証明書を選ぶと、別タブに
 証明書の詳細を表示します。MCP では `app_get_binary_profile` の
 `trust_query` と `trust_page` を使います。
+
+## EDINETの開示ZIPから数値とコンテキストを取り込む
+
+開示ZIPを開くと、`XBRL/PublicDoc/manifest_PublicDoc.xml` が指定した通常の
+XBRLインスタンスをワークブックとして表示します。結果は別のXLSXに保存できます。
+
+- `EDINET` に選択したインスタンス名とスキーマ参照を表示します。
+- `Facts` に名前空間、タグ名、コンテキスト、単位、精度情報、値を記録します。
+- `Contexts` と `Units` に期間、ディメンション、単位を記録します。
+  同じ参照IDが複数のインスタンスに現れる場合はインスタンス名で区別できます。
+- 値は桁数や先頭のゼロを保つため文字列で保存します。XLSXのセル上限を超える
+  長い開示本文には元のインスタンスを参照するメッセージを表示します。
+
+通常のXBRLインスタンスが含まれる開示ZIPが対象です。Inline XBRLだけを含むZIP、
+財務諸表の表示順の復元と監査文書の抽出は今後の範囲です。
+参照先スキーマのURLは記録し、読み込み中に外部サイトへ通信しません。
+
+開発用のコマンドラインでは `ibisOffice --export xlsx --out-dir 出力先 開示.zip`、
+MCPでは `app_export_office_file` の出力先に新しいXLSXを指定できます。
+[金融庁の提出書類ファイル仕様書](https://disclosure2dl.edinet-fsa.go.jp/guide/static/submit/download/ESE140104.pdf)
+
+開示で使われた版の[金融庁の公式タクソノミーZIP](https://www.fsa.go.jp/search/EDINET_Taxonomy_All.html)を
+用意すると、開発用CLIで日本語の標準ラベルを付けて保存できます。名前空間が一致する定義だけを使用します。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-edinet-report -- 開示.zip 出力.xlsx タクソノミー.zip
+```

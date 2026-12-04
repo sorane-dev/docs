@@ -49,7 +49,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "app_export_office_file",
-        description: "Convert an extended format (.mpp/.mpx/MSPDI .xml -> .xlsx, .idml/.pub/.vsd/.key -> .pptx, .numbers -> .xlsx, .pages -> .docx, etc.) into a native OOXML file.",
+        description: "Convert an extended format (EDINET ZIP or .mpp/.mpx/MSPDI .xml -> .xlsx, .idml/.pub/.vsd/.key -> .pptx, .numbers -> .xlsx, .pages -> .docx, etc.) into a native OOXML file.",
         access: Access::File,
         returns_content: false,
         schema: &|| {
@@ -213,7 +213,15 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     let data = std::fs::read(&src_path).map_err(|e| ToolError::new("io_error", e.to_string()))?;
-    let opened = if src_ext == "zip" {
+    let edinet = if src_ext == "zip" {
+        ibis_formats::xbrl::edinet::open_workbook(&data)
+            .map_err(|e| ToolError::new("convert_error", e.to_string()))?
+    } else {
+        None
+    };
+    let opened = if let Some(workbook) = edinet {
+        Ok(workbook)
+    } else if src_ext == "zip" {
         ibis_formats::mlit_gis::open_workbook(&data, None, None)
     } else if ibis_formats::ms_project::is_ms_project(&data) {
         ibis_formats::ms_project::open_workbook(&data)

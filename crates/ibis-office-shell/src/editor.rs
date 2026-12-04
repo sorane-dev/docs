@@ -352,8 +352,8 @@ impl SlideEditor {
 #[cfg(target_family = "wasm")]
 #[derive(Default)]
 pub(crate) struct WebEditorState {
-    /// XML Spreadsheet imports must save to a new XLSX, away from their source handle.
-    pub(crate) xmlss_import: bool,
+    /// Imports from XML or a report ZIP must save to a new XLSX.
+    pub(crate) requires_new_xlsx: bool,
     pub(crate) open_generation: u64,
     /// Opened through the device file picker, rather than a URL or a vault.
     device_file: bool,
@@ -1560,7 +1560,7 @@ impl SlideEditor {
         #[cfg(target_family = "wasm")]
         {
             self.web.law_source = None;
-            self.web.xmlss_import = false;
+            self.web.requires_new_xlsx = false;
             self.web.device_file = false;
         }
         #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
@@ -2146,7 +2146,10 @@ impl SlideEditor {
                     }
                     this.web.law_source = law_source;
                     this.structured_source = structured_source;
-                    this.web.xmlss_import = opened_import == Some(crate::read_file::EditableImport::XmlSpreadsheet);
+                    this.web.requires_new_xlsx = matches!(
+                        opened_import,
+                        Some(crate::read_file::EditableImport::XmlSpreadsheet | crate::read_file::EditableImport::EdinetReport)
+                    );
                     this.set_production_image_view(production_image, exposure);
                     this.image_provenance = image_provenance;
                     this.set_opened_source(std::sync::Arc::new(opened.source), production_image);

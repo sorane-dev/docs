@@ -116,6 +116,16 @@ pub(crate) fn open_document_bytes_with_password(
     }
     let virtual_path = std::path::Path::new(name);
     let extension = virtual_path.extension().and_then(|ext| ext.to_str());
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && let Some(opened) = ibis_formats::xbrl::edinet::open_workbook(data).map_err(|e| e.to_string())?
+    {
+        return Ok(Some(CommonOpen::Standard {
+            opened,
+            editable_import: Some(EditableImport::EdinetReport),
+            bom_format: None,
+            is_law: false,
+        }));
+    }
     if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("oas") || ext.eq_ignore_ascii_case("oa2"))
         || (extension.is_some_and(|ext| ext.eq_ignore_ascii_case("bin"))
             && ibis_formats::oasys::has_online_signature(data))
@@ -606,6 +616,7 @@ pub(crate) enum EditableImport {
     Epub,
     WordPerfect,
     XmlSpreadsheet,
+    EdinetReport,
 }
 
 impl EditableImport {
@@ -635,6 +646,8 @@ impl EditableImport {
             Self::Epub => ibis_formats::epub::open(data),
             Self::Uot => ibis_formats::uot::open_with_base_dir(data, base_dir),
             Self::WordPerfect => ibis_formats::wpd::open(data),
+            Self::EdinetReport => ibis_formats::xbrl::edinet::open_workbook(data)?
+                .ok_or_else(|| ibis_formats::Error::new("Invalid EDINET report package")),
             Self::XmlSpreadsheet => ibis_formats::xmlss::try_open(data)?
                 .ok_or_else(|| ibis_formats::Error::new("Invalid Excel XML Spreadsheet 2003")),
             Self::OpenDocument(format) => ibis_formats::open(format.to_ooxml(data)?),
@@ -644,7 +657,7 @@ impl EditableImport {
     pub(crate) fn save_extension(self) -> &'static str {
         match self {
             Self::Hancom(_) | Self::Uot | Self::Epub | Self::WordPerfect | Self::OpenDocument(ibis_odf::Format::Text) => "docx",
-            Self::OpenDocument(ibis_odf::Format::Spreadsheet) | Self::XmlSpreadsheet => "xlsx",
+            Self::OpenDocument(ibis_odf::Format::Spreadsheet) | Self::XmlSpreadsheet | Self::EdinetReport => "xlsx",
             Self::OpenDocument(ibis_odf::Format::Presentation) => "pptx",
         }
     }
