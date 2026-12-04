@@ -450,9 +450,17 @@ impl SlideEditor {
         let muted = cx.theme().muted_foreground;
         #[cfg(target_os = "macos")]
         let restore_notice = self.restore_access_notice.clone().map(|notice| {
-            use gpui_kit::component::button::{Button, ButtonVariants as _};
+            use gpui_kit::component::button::Button;
             use gpui_kit::component::Sizable as _;
-            div().flex().flex_wrap().items_center().gap_3().px_6().pb_3().text_sm().text_color(muted)
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .px_6()
+                .pb_3()
+                .text_sm()
+                .text_color(muted)
                 .child(notice)
                 .child(Button::new("restore-reselect-file")
                     .small()
@@ -477,7 +485,7 @@ impl SlideEditor {
             .children(self.render_crash_report_banner(cx))
             .child(self.render_start_chat_card(narrow, cx))
             .when_some(self.status.clone(), |d, status| {
-                d.when(!status.is_empty(), |d| d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status)))
+                d.child(div().px_6().pb_2().text_xs().text_color(muted).child(status))
             });
         #[cfg(target_os = "macos")]
         let view = view.children(restore_notice);

@@ -2953,6 +2953,7 @@ impl SlideEditor {
                         let message = crate::i18n::format("file.restore-reselect.detail", &[("name", &name)]);
                         this.restore_access_notice = Some(message.into());
                         this.fail_loading(String::new(), cx);
+                        this.status = None;
                         return;
                     }
                     let message = if reselect_file {
