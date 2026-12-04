@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! EDINET / XBRL (`.xbrl`) financial instance parser, KPI SVG chart, Markdown summary, and multi-sheet Workbook opener.
 
+mod schema_refs;
+pub use schema_refs::schema_references;
+
 use std::collections::BTreeMap;
 
 use roxmltree::Document;
