@@ -164,7 +164,13 @@ pub fn sign_detached(
             "CMS signature exceeds the reserved PDF Contents space",
         ));
     }
-    if !matches!(signature_cms::inspect(&cms, ranges),
+    let dss = crate::signature_evidence::Dss::default();
+    let policy = crate::signature_evidence::ValidationPolicy {
+        roots: &[],
+        reference: None,
+        dss: &dss,
+    };
+    if !matches!(signature_cms::inspect(&cms, ranges, &policy, None, false),
         CmsInspection::Signers(signers) if signers.len() == 1 && signers[0].status == CmsSignerStatus::MatchesEmbeddedKey)
     {
         return Err(Error::new(
