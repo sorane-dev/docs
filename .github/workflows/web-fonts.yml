@@ -51,6 +51,8 @@ jobs:
       - run: cargo test --locked -p ibis-formats --lib point_cloud
       - run: cargo test --locked -p ibis-formats --lib format_registry
       - run: cargo test --locked -p ibis-doc-service --lib tools_extract
+      - run: cargo test --locked -p ibis-doc-service --lib tools_sanitize
+      - run: cargo test --locked -p ibis-formats --lib sanitize::tests
       - run: cargo test --locked -p ibis-jtd --example jtd_embedded
       - run: cargo test --locked -p ibis-formats --lib geopackage
       - run: npm run test:web
