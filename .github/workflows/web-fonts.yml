@@ -193,6 +193,7 @@ jobs:
           npm run test:pwa-offline
           npm run test:mdbx-browser
           npm run test:delivery-browser
+          node scripts/test-gemini-live-browser.mjs
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
