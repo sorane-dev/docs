@@ -173,6 +173,10 @@ file.xltx-done	Excel テンプレートを書き出しました: {path}
 file.new-from-template-done	テンプレートから新規作成しました
 file.print-failed	印刷できませんでした: {error}
 file.print-exit	プレビューで印刷できませんでした（終了コード {status}）
+file.open-device	端末のファイルを開く
+file.device-browser-processing	このファイルはブラウザー内で処理します。
+file.device-save-as	別名で端末に保存できます。
+file.device-save-as-unavailable	この状態では別名保存できません。
 file.pick-failed	ファイルを選べませんでした: {error}
 file.opening	{name} を開いています…
 file.open-failed	{name} を開けませんでした: {error}
