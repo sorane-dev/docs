@@ -199,6 +199,7 @@ fn apply_document_timestamps(
             [&raw[..first], &raw[start..end]],
             policy,
             Some(time),
+            record.sub_filter == Some(SubFilter::EtsiCadesDetached),
         );
     }
 }
@@ -335,7 +336,15 @@ fn parse_sig_dict(
                     cms = CmsInspection::Malformed;
                 }
             }
-            Ok(content) => cms = crate::signature_cms::inspect(&cms_bytes, content, policy, None),
+            Ok(content) => {
+                cms = crate::signature_cms::inspect(
+                    &cms_bytes,
+                    content,
+                    policy,
+                    None,
+                    *filter == SubFilter::EtsiCadesDetached,
+                );
+            }
         }
     }
 

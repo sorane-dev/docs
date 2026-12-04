@@ -54,9 +54,9 @@ def add_signature_timestamp(directory, cms):
     signed_data = list(values(next(values(content_info[1][1]))[1]))
     signer = list(values(next(values(signed_data[-1][1]))[1]))
     assert signer[-1][0] == 4
-    token = signing_token(directory, signer[-1][1])
+    tokens = sorted(signing_token(directory, signer[-1][1]) for _ in range(2))
     timestamp_oid = bytes.fromhex("060B2A864886F70D010910020E")
-    unsigned_attrs = tlv(0xA1, tlv(0x30, timestamp_oid + tlv(0x31, token)))
+    unsigned_attrs = tlv(0xA1, tlv(0x30, timestamp_oid + tlv(0x31, b"".join(tokens))))
     new_signer = tlv(0x30, b"".join(item[2] for item in signer) + unsigned_attrs)
     signed_sequence = tlv(0x30, b"".join(item[2] for item in signed_data[:-1]) + tlv(0x31, new_signer))
     return tlv(0x30, content_info[0][2] + tlv(0xA0, signed_sequence))

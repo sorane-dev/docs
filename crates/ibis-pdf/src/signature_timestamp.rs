@@ -202,14 +202,29 @@ pub(crate) fn signature_timestamp(
     policy: &ValidationPolicy<'_>,
 ) -> Option<TimestampEvidence> {
     let attrs = signer.unsigned_attrs.as_ref()?;
-    match attribute(attrs, SIGNATURE_TIMESTAMP) {
-        Ok(Some(token)) => Some(match token.to_der() {
+    let mut tokens = attrs
+        .iter()
+        .filter(|attribute| attribute.oid == SIGNATURE_TIMESTAMP)
+        .peekable();
+    tokens.peek()?;
+    tokens
+        .flat_map(|attribute| attribute.values.iter())
+        .take(16)
+        .map(|token| match token.to_der() {
             Ok(der) => inspect(&der, [signer.signature.as_bytes(), &[]], false, policy),
             Err(_) => TimestampEvidence::failed(TimestampStatus::Malformed),
-        }),
-        Ok(None) => None,
-        Err(_) => Some(TimestampEvidence::failed(TimestampStatus::Malformed)),
-    }
+        })
+        .min_by_key(|evidence| {
+            (
+                evidence.trusted_time().is_none(),
+                evidence.status != TimestampStatus::Matches,
+                evidence
+                    .certificate
+                    .reference_unix_seconds
+                    .unwrap_or(u64::MAX),
+            )
+        })
+        .or_else(|| Some(TimestampEvidence::failed(TimestampStatus::Malformed)))
 }
 
 pub(crate) fn inspect(

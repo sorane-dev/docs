@@ -114,6 +114,7 @@ pub(crate) fn inspect(
     content: [&[u8]; 2],
     policy: &ValidationPolicy<'_>,
     document_time: Option<u64>,
+    require_certificate_binding: bool,
 ) -> CmsInspection {
     let data = match decode_signed_data(cms, true) {
         Ok(data) => data,
@@ -146,7 +147,10 @@ pub(crate) fn inspect(
                             .min();
                         let evidence = match signature_timestamp::certificate_binding(signer, cert)
                         {
-                            Ok(None | Some(true)) => policy.evaluate(&data, cert, time, false),
+                            Ok(Some(true)) => policy.evaluate(&data, cert, time, false),
+                            Ok(None) if !require_certificate_binding => {
+                                policy.evaluate(&data, cert, time, false)
+                            }
                             _ => Evidence {
                                 trust: crate::signature_evidence::CertificateTrust::Invalid,
                                 ..Evidence::default()
