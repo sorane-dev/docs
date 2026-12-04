@@ -157,6 +157,7 @@ pub struct ChatAttachment {
 pub struct UiMessage {
     pub kind: UiMessageKind,
     pub text: String,
+    copy_result: Option<bool>,
     pub attachments: Vec<ChatAttachment>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     folder_references: Vec<crate::folder_context::FolderReference>,
@@ -171,6 +172,7 @@ impl UiMessage {
         Self {
             kind,
             text: text.into(),
+            copy_result: None,
             attachments: Vec::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             folder_references: Vec::new(),
@@ -1162,6 +1164,34 @@ impl SlideEditor {
             }
         }
         out
+    }
+
+    fn copy_ai_message(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(message) = self.ai_assistant.as_mut().and_then(|panel| panel.messages.get_mut(index)) else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(message.text.clone()));
+            message.copy_result = Some(true);
+            cx.notify();
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let text = message.text.clone();
+            let write = crate::web::copy_text(&text);
+            cx.spawn(async move |editor, cx| {
+                let copied = write.await;
+                let _ = editor.update(cx, |editor, cx| {
+                    if let Some(message) = editor.ai_assistant.as_mut().and_then(|panel| panel.messages.get_mut(index))
+                        && message.text == text
+                    {
+                        message.copy_result = Some(copied);
+                        cx.notify();
+                    }
+                });
+            }).detach();
+        }
     }
 
     fn build_assistant_harness_context(
@@ -2863,11 +2893,7 @@ impl SlideEditor {
                 panel.android_live_voice.status = "音声セッションに接続中…".into();
                 panel.android_live_voice.undo_stack.clear();
             } else {
-                panel.messages.push(UiMessage {
-                    kind: UiMessageKind::Error,
-                    text: "音声セッションを開始できませんでした。".into(),
-                    attachments: Vec::new(),
-                });
+                panel.messages.push(UiMessage::new(UiMessageKind::Error, "音声セッションを開始できませんでした。"));
             }
         }
         cx.notify();
@@ -3003,11 +3029,7 @@ impl SlideEditor {
                             panel.android_live_voice.active = false;
                             panel.android_live_voice.connected = false;
                             panel.android_live_voice.status = String::new();
-                            panel.messages.push(UiMessage {
-                                kind: UiMessageKind::Error,
-                                text: err.to_string(),
-                                attachments: Vec::new(),
-                            });
+                            panel.messages.push(UiMessage::new(UiMessageKind::Error, err.to_string()));
                             changed = true;
                         }
                     }
@@ -3047,22 +3069,14 @@ impl SlideEditor {
                     && !text.trim().is_empty()
                     && let Some(panel) = self.ai_assistant.as_mut()
                 {
-                    panel.messages.push(UiMessage {
-                        kind: UiMessageKind::User,
-                        text: format!("🎤 {text}"),
-                        attachments: Vec::new(),
-                    });
+                    panel.messages.push(UiMessage::new(UiMessageKind::User, format!("🎤 {text}")));
                     changed = true;
                 }
                 if let Some(text) = sc.pointer("/outputTranscription/text").and_then(|v| v.as_str())
                     && !text.trim().is_empty()
                     && let Some(panel) = self.ai_assistant.as_mut()
                 {
-                    panel.messages.push(UiMessage {
-                        kind: UiMessageKind::Assistant,
-                        text: format!("🔊 {text}"),
-                        attachments: Vec::new(),
-                    });
+                    panel.messages.push(UiMessage::new(UiMessageKind::Assistant, format!("🔊 {text}")));
                     changed = true;
                 }
             }
@@ -3073,11 +3087,7 @@ impl SlideEditor {
                     let name = call.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let args = call.get("args").cloned().unwrap_or_else(|| serde_json::json!({}));
                     if let Some(panel) = self.ai_assistant.as_mut() {
-                        panel.messages.push(UiMessage {
-                            kind: UiMessageKind::Tool,
-                            text: format!("🔧 {name}"),
-                            attachments: Vec::new(),
-                        });
+                        panel.messages.push(UiMessage::new(UiMessageKind::Tool, format!("🔧 {name}")));
                         changed = true;
                     }
                     let result = self.execute_android_live_tool(name, &args, cx);
@@ -8124,8 +8134,11 @@ impl SlideEditor {
                 ),
                 UiMessageKind::Error => (cx.theme().danger.opacity(0.15), cx.theme().danger),
             };
-            let copy_text = msg.text.clone();
-            let show_copy = matches!(msg.kind, UiMessageKind::Error | UiMessageKind::Assistant);
+            let copy_label = match msg.copy_result {
+                Some(true) => "コピーしました",
+                Some(false) => "コピーできませんでした・再試行",
+                None => "コピー",
+            };
             #[cfg(target_family = "wasm")]
             let replacement_ui = msg.replacement.as_ref().map(|target| {
                 if msg.preview_replacement {
@@ -8181,26 +8194,14 @@ impl SlideEditor {
                     .children(replacement_ui)
                     .children(attachment_links)
                     .children(folder_links)
-                    .when(show_copy, |box_el| {
-                        box_el.child(
-                            h_flex()
-                                .w_full()
-                                .justify_end()
-                                .gap_1()
-                                .when(show_copy, |row| {
-                                    row.child(
-                                        Button::new(("ai-assistant-copy", idx))
-                                            .ghost()
-                                            .xsmall()
-                                            .label("コピー")
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    copy_text.clone(),
-                                                ));
-                                            })),
-                                    )
-                                }),
-                        )
+                    .when(!msg.text.trim().is_empty(), |bubble| {
+                        bubble.child(h_flex().justify_end().child(
+                            Button::new(("ai-assistant-copy", idx))
+                                .ghost()
+                                .xsmall()
+                                .label(copy_label)
+                                .on_click(cx.listener(move |this, _, _, cx| this.copy_ai_message(idx, cx))),
+                        ))
                     }),
             );
         }
