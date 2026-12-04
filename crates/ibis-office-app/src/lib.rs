@@ -507,6 +507,7 @@ struct Args {
     mlit_response: Option<std::path::PathBuf>,
     plateau_member: Option<String>,
     plateau_id: Option<String>,
+    river_stations: Option<std::path::PathBuf>,
     sbom_review_inputs: [Option<std::path::PathBuf>; 4],
     ai_query: Option<std::path::PathBuf>,
     /// Require a matching preview digest before applying an AI edit.
@@ -608,6 +609,7 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
             "--mlit-response" => args.mlit_response = Some(value()?.into()),
             "--plateau-member" => args.plateau_member = Some(value()?),
             "--plateau-id" => args.plateau_id = Some(value()?),
+            "--river-stations" => args.river_stations = Some(value()?.into()),
             "--ai-query" => args.ai_query = Some(value()?.into()),
             "--require-preview" => args.require_preview = true,
             "--ai-receipt" => args.ai_receipt = true,
@@ -764,6 +766,13 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         }
         _ => {}
     }
+    if args.export.as_deref() == Some("river-xlsx") {
+        if input_count != 1 || args.river_stations.is_none() || !args.out_file.as_deref().is_some_and(is_xlsx_path) {
+            return Err("--export river-xlsx requires one observation CSV, --river-stations <stations.csv> and --out-file <report.xlsx>".into());
+        }
+    } else if args.river_stations.is_some() {
+        return Err("--river-stations requires --export river-xlsx".into());
+    }
     if args.require_preview && args.export.as_deref() != Some("ai-apply") {
         return Err("--require-preview requires --export ai-apply".into());
     }
@@ -886,7 +895,7 @@ fn read_archive_input(path: &std::path::Path) -> Result<Vec<u8>, String> {
     file.take((MAX_INPUT_BYTES + 1) as u64).read_to_end(&mut bytes)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err("ZIP input exceeds 256 MiB; use a smaller distribution".into());
+        return Err("Input exceeds 256 MiB; use a smaller distribution".into());
     }
     Ok(bytes)
 }
@@ -943,6 +952,17 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             plateau::get_citygml(&input, args.plateau_member.as_deref().ok_or("Select a PLATEAU ZIP member")?)
         }.map_err(|error| error.to_string())?;
         return write_export_bytes(args.out_file.as_deref(), &output);
+    }
+    if format == "river-xlsx" {
+        let path = args.path.as_deref().ok_or("Choose an observation CSV")?;
+        let stations = args.river_stations.as_deref().ok_or("Choose a station CSV")?;
+        let input = read_archive_input(path)?;
+        let metadata = read_archive_input(stations)?;
+        let observation_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+        let station_name = stations.file_name().unwrap_or(stations.as_os_str()).to_string_lossy();
+        let report = ibis_formats::mlit_gis::river::xlsx((&observation_name, &input), (&station_name, &metadata))
+            .map_err(|error| error.to_string())?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "cbom-compare" {
         let [Some(old), Some(new), None, None] = &args.sbom_review_inputs else {

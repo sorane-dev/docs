@@ -276,6 +276,15 @@ ibisOffice --export plateau-xlsx --out-file buildings.xlsx district.gml
 
 Web の3Dプレビューで建物をクリックすると、元の `gml:id` と取得できた属性を表示します。属性表を1地物に絞るには `--plateau-id` にその ID を指定します。
 
+### 河川観測値と観測所の照合
+
+水文水質データベースなどから入手した観測表と観測所一覧を、ヘッダー付きのCSVとして指定します。両方に `観測所記号`、`観測所コード`、または `station_id` が必要です。観測日時は元の文字列を保ち、水位・雨量・流量は数値にできる値を数値セルにします。欠測の記号と照合できない観測行も確認できます。
+
+```bash
+ibisOffice --export river-xlsx --river-stations stations.csv \
+  --out-file levels.xlsx observations.csv
+```
+
 ## UI スナップショット（--export ui）
 
 ヘッドレス環境で ibisOffice のエディタ UI 自体の描画状態をスナップショット（PNG）として記録します。UI のレイアウト検証や自動化テストで使用されます。

@@ -6,6 +6,7 @@
 
 pub mod jpgis;
 pub mod open_api;
+pub mod river;
 mod spatial;
 pub use spatial::Bounds;
 
