@@ -1,0 +1,10 @@
+form:
+  id: notarial-mandate
+  version: 1
+data:
+  issued: "2026-12-04"
+  office: 架空公証役場
+  founder: 架空市みどり町一丁目一番一号　発起人 確認花子
+  agent: 架空市青葉町二丁目二番二号　代理太郎
+  company: 株式会社架空企画
+  authority: 当該定款の認証を公証人に嘱託する手続
