@@ -395,15 +395,16 @@ pub(super) fn dbf_records(
         }
         let mut row = Vec::with_capacity(fields.len());
         let mut f_off = 1usize;
-        for (_, flen) in &fields {
-            if f_off + *flen > rec.len() {
-                row.push(String::new());
-            } else {
-                row.push(decode_dbf_str(&rec[f_off..f_off + *flen])
+        for field in &fields {
+            let end = f_off + field.length;
+            if let Some(bytes) = rec.get(f_off..end) {
+                row.push(decode(bytes)?
                     .trim_matches(|ch: char| ch == '\0' || ch.is_whitespace())
                     .to_string());
+            } else {
+                row.push(String::new());
             }
-            f_off += *flen;
+            f_off = end;
         }
         rows.push(Some(row));
     }
