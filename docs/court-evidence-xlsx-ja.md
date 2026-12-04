@@ -1,0 +1,42 @@
+# 案件データから証拠説明書を作成する
+
+`court-evidence-xlsx.py` は、案件フォルダーの `case.json` から、裁判所のXLSX雛形の入力欄に転記します。知財高裁が案内する `shouko_setsumeisho_f3.xlsx` を取得し、雛形をそのまま指定します。 [裁判所の記載要領と雛形](https://www.courts.go.jp/ip/tetuduki/form/form_syosyou_deta/index.html)
+
+```sh
+python3 scripts/court-evidence-xlsx.py ./case/case.json \
+  ./shouko_setsumeisho_f3.xlsx ./case/証拠説明書.xlsx
+```
+
+案件一覧に使う `exhibits` に、証拠説明書の項目を追加します。
+
+```json
+{
+  "case": "架空の売買代金請求事件",
+  "evidenceStatement": {
+    "caption": "架空地方裁判所 令和8年（ワ）第123号",
+    "issuedOn": "2026-12-04",
+    "submittedBy": "原告訴訟代理人 弁護士 確認花子",
+    "sequence": 1
+  },
+  "exhibits": [
+    {
+      "number": "甲1",
+      "title": "売買契約書",
+      "kind": "original",
+      "createdOn": "2026-04-01",
+      "creator": "原告・被告",
+      "purpose": "両当事者が売買契約を締結した事実",
+      "notes": "",
+      "original": "原本/契約書.docx",
+      "forFiling": "提出用/甲001 契約書.pdf"
+    }
+  ]
+}
+```
+
+- `kind` は `original`（原本）、`copy`（写し）、`electronic`（電磁的記録）のいずれかです。標目には書面の区分に応じて原本・写しを追記します。
+- `createdOn` を日付として入力すると、雛形の表示形式で表示され、日付順に並べ替えられます。作成日が分からない場合は `null` を指定し、備考に事情を記載します。
+- `甲1` や `甲001` は `甲001` に揃います。枝番を含めて号証が重複していないか、提出用ファイルが案件内に存在するか、ファイル名の先頭が号証と一致するかを確認します。
+- 対応する雛形の明細欄は9件です。10件以上の場合は、対象の明細を分けて通し番号を指定し、別ファイルとして生成してください。生成時は既存の出力を上書きしません。
+
+出力をsoraneDocsで開き、記載内容と印刷プレビューを確認します。雛形に含まれる記載例は2枚目のシートにあります。提出用PDFには1枚目の証拠説明書を選びます。
