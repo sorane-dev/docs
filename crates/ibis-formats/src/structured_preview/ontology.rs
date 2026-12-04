@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use roxmltree::{Document, Node};
 use serde_json::Value;
 
+use crate::xml;
+
 use super::visual::{
     self, CalloutTone, PreviewBlock, PreviewSummary, TableCellValue, ValueKind,
 };
@@ -306,11 +308,9 @@ pub fn try_build_rdf_xml_blocks(
     fields: &[Field],
 ) -> Option<(PreviewSummary, Vec<PreviewBlock>)> {
     let root = doc.root_element();
-    let root_ns = root.tag_name().namespace().unwrap_or("");
-    let root_name = root.tag_name().name();
-    let is_rdf = (root_ns == RDF_NS && root_name == "RDF")
-        || root_name == "RDF"
-        || (root_ns == OWL_NS && root_name == "Ontology");
+    let is_rdf = xml::has_element_name(root, (RDF_NS, "RDF").into())
+        || xml::has_element_name(root, "RDF".into())
+        || xml::has_element_name(root, (OWL_NS, "Ontology").into());
     if !is_rdf {
         return None;
     }
@@ -570,8 +570,8 @@ fn attr_rdf_about<'a>(node: Node<'a, 'a>) -> Option<String> {
         .map(str::to_string)
         .or_else(|| node.attribute((RDF_NS, "ID")).map(|id| format!("#{id}")))
         .or_else(|| node.attribute((RDF_NS, "nodeID")).map(|id| format!("_:{id}")))
-        .or_else(|| node.attribute("about").map(str::to_string))
-        .or_else(|| node.attribute("ID").map(|id| format!("#{id}")))
+        .or_else(|| xml::attr_exact(node, "about".into()).map(str::to_string))
+        .or_else(|| xml::attr_exact(node, "ID".into()).map(|id| format!("#{id}")))
 }
 
 fn collect_rdf_types<'a>(node: Node<'a, 'a>) -> Vec<String> {
@@ -580,7 +580,7 @@ fn collect_rdf_types<'a>(node: Node<'a, 'a>) -> Vec<String> {
         if ch.tag_name().name() == "type" {
             if let Some(res) = ch
                 .attribute((RDF_NS, "resource"))
-                .or_else(|| ch.attribute("resource"))
+                .or_else(|| xml::attr_exact(ch, "resource".into()))
             {
                 out.push(res.to_string());
             }
@@ -595,7 +595,7 @@ fn collect_child_resources<'a>(node: Node<'a, 'a>, local_name: &str) -> Vec<Stri
         if ch.tag_name().name() == local_name {
             if let Some(res) = ch
                 .attribute((RDF_NS, "resource"))
-                .or_else(|| ch.attribute("resource"))
+                .or_else(|| xml::attr_exact(ch, "resource".into()))
             {
                 out.push(res.to_string());
             } else if let Some(txt) = ch.text().map(str::trim).filter(|s| !s.is_empty()) {
@@ -624,7 +624,7 @@ fn child_text_or_resource<'a>(node: Node<'a, 'a>, local_name: &str) -> Option<St
         if ch.tag_name().name() == local_name {
             if let Some(res) = ch
                 .attribute((RDF_NS, "resource"))
-                .or_else(|| ch.attribute("resource"))
+                .or_else(|| xml::attr_exact(ch, "resource".into()))
             {
                 return Some(res.to_string());
             }

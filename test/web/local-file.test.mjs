@@ -106,6 +106,14 @@ test('OpenDocument text, Lawtext, DICOM, Access, and structured preview formats 
   assert.ok(FILE_HANDLER_GROUPS.some((g) => Object.values(g.accept).flat().includes('.lawtext')));
 });
 
+test('XML, XBRL and Project XML can be selected in both Web file pickers', () => {
+  for (const extension of ['xml', 'xbrl', 'mspdi']) {
+    assert.ok(acceptAttribute().split(',').includes('.' + extension));
+    assert.ok(FILE_HANDLER_GROUPS.some(group => Object.values(group.accept).flat().includes('.' + extension)));
+  }
+  assert.equal(mimeForFileName('report.xbrl'), 'application/xbrl+xml');
+});
+
 test('File System Access is detected only when both pickers exist', () => {
   assert.equal(hasFileSystemAccess({}), false);
   assert.equal(hasFileSystemAccess({ showOpenFilePicker: () => {}, showSaveFilePicker: () => {} }), true);

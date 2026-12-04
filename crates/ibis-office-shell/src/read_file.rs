@@ -28,6 +28,7 @@ pub struct Loaded {
     pub jtd_original: Option<Vec<u8>>,
     pub jtd_gallery: bool,
     pub structured_preview: bool,
+    pub(crate) xml_document_preview: bool,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) card_evidence: Option<crate::card_evidence::CardEvidencePreview>,
     pub(crate) structured_bytes: Option<std::sync::Arc<Vec<u8>>>,
@@ -46,7 +47,7 @@ fn read_only_preview(opened: ibis_formats::Opened, structured_bytes: Option<std:
     Loaded {
         presentation: opened.presentation, source: std::sync::Arc::new(opened.source),
         password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None,
-        jtd_original: None, jtd_gallery: false, structured_preview: true, structured_bytes, bom_source: None, card_evidence: None,
+        jtd_original: None, jtd_gallery: false, structured_preview: true, xml_document_preview: false, structured_bytes, bom_source: None, card_evidence: None,
         exr_exposure: None, image_provenance: None,
     }
 }
@@ -81,6 +82,7 @@ pub(crate) enum CommonOpen {
         is_law: bool,
     },
     StructuredPreview(ibis_formats::Opened),
+    XmlDocumentPreview(ibis_formats::Opened),
 }
 
 /// Dispatch specialized document formats (Lawtext, DICOM, FHIR, CycloneDX/OSV JSON,
@@ -160,16 +162,26 @@ pub(crate) fn open_document_bytes_with_password(
             is_law: false,
         }));
     }
-    if let Some(ext) = extension.filter(|ext| ibis_formats::structured_preview::supports_extension(ext)) {
+    if extension.is_some_and(|ext| {
+        ["xml", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx"]
+            .iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    }) {
         #[cfg(not(target_family = "wasm"))]
-        let definition = base_dir.zip(virtual_path.file_name())
+        let definition = extension.filter(|ext| ext.eq_ignore_ascii_case("xml"))
+            .and_then(|_| base_dir.zip(virtual_path.file_name()))
             .map(|(directory, file_name)| directory.join(file_name).with_extension("view.json"));
         #[cfg(target_family = "wasm")]
-        let definition: Option<std::path::PathBuf> = {
-            let _ = base_dir;
-            None
-        };
-        let opened = crate::structured_preview::open(ext, data, definition.as_deref())?;
+        let definition: Option<std::path::PathBuf> = None;
+        if let Some(opened) = crate::structured_preview::open_xml_document(data, definition.as_deref())? {
+            return Ok(Some(CommonOpen::XmlDocumentPreview(opened)));
+        }
+        if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xml")) {
+            let opened = crate::structured_preview::open_generic_xml(data)?;
+            return Ok(Some(CommonOpen::StructuredPreview(opened)));
+        }
+    }
+    if let Some(ext) = extension.filter(|ext| ibis_formats::structured_preview::supports_extension(ext)) {
+        let opened = crate::structured_preview::open(ext, data, None)?;
         return Ok(Some(CommonOpen::StructuredPreview(opened)));
     }
     if external_document_format == Some(DocxConvertFormat::Markdown) {
@@ -350,7 +362,7 @@ fn load_production_image(
     image_provenance: Option<crate::image_provenance::Report>,
 ) -> Loaded {
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance }
+    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance }
 }
 
 /// Run `read` for the file at `path`. One file's reader going wrong must close that file only: every window shares this
@@ -388,6 +400,63 @@ mod stack_tests {
             assert_eq!(detected.save_extension(), extension);
             assert_eq!(detected.open(&bytes, None).unwrap().source.kind(), kind);
         }
+    }
+
+    #[test]
+    fn xml_open_prioritizes_detected_reports_and_keeps_generic_fallback() {
+        let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
+        let project = include_bytes!("../../../www/samples/project-plan-sample.xml");
+        let cals = br#"<?xml version="1.0"?><INDEX_D><DRAWING>Example</DRAWING></INDEX_D>"#;
+        let kml = br#"<k:kml xmlns:k="http://www.opengis.net/kml/2.2">
+            <k:Placemark><k:name>Station</k:name><k:Point><k:coordinates>139,35</k:coordinates></k:Point></k:Placemark>
+        </k:kml>"#;
+        for (name, data, expected) in [
+            ("report.xml", xbrl.as_slice(), "売上高"),
+            ("report.XBRL", xbrl.as_slice(), "営業利益"),
+            ("project.xml", project.as_slice(), "現地調査"),
+            ("delivery.xml", cals.as_slice(), "電子納品管理XML"),
+            ("map.xml", kml.as_slice(), "Station"),
+        ] {
+            let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
+                super::open_document_bytes(name, None, data).unwrap()
+            else {
+                panic!("expected specialist preview for {name}");
+            };
+            let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
+                &opened.presentation,
+            ).unwrap();
+            assert!(markdown.contains(expected), "{name}: {markdown}");
+        }
+        let generic = br#"<data xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:p="http://schemas.microsoft.com/project"
+            xmlns:kml="http://www.opengis.net/kml/2.2"
+            xmlns:gpx="http://www.topografix.com/GPX/1/1">
+            <value>42</value>
+        </data>"#;
+        let opened = super::open_document_bytes("generic.xml", None, generic).unwrap();
+        assert!(matches!(opened, Some(super::CommonOpen::StructuredPreview(_))));
+    }
+
+    #[test]
+    fn xml_open_prefers_an_explicit_definition_over_an_automatic_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("report.view.json"), r#"{
+            "version": 1,
+            "title": "Custom XML review",
+            "root": { "namespace": "http://www.xbrl.org/2003/instance", "name": "xbrl" },
+            "namespaces": { "demo": "urn:sorane:synthetic-financial-report" },
+            "entries": [{ "kind": "field", "label": "Company", "path": ["demo:CompanyName"] }]
+        }"#).unwrap();
+        let bytes = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
+        let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
+            super::open_document_bytes("report.xml", Some(dir.path()), bytes).unwrap()
+        else {
+            panic!("expected the configured XML preview");
+        };
+        let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
+            &opened.presentation,
+        ).unwrap();
+        assert!(markdown.contains("Custom XML review"), "{markdown}");
     }
 
     #[test]
@@ -754,7 +823,7 @@ fn read_file_data(
         let presentation = format.read(data.into())?;
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
     }
     let extension = path.extension().and_then(|e| e.to_str());
     if let Some((opened, exr_exposure)) = ibis_formats::production_image::open_with_exposure(extension, &data)? {
@@ -766,7 +835,7 @@ fn read_file_data(
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
         crate::render::preload::Preload::start_for_next(&presentation);
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, structured_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
     }
     let standard_encryption = ibis_formats::ibis_ooxml::encryption::is_standard_encrypted(&data);
     let read_fs_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
@@ -791,6 +860,11 @@ fn read_file_data(
     })?;
     let mut structured_bytes = None;
     let (opened, csv_stream) = match common {
+        Some(CommonOpen::XmlDocumentPreview(opened)) => {
+            let mut loaded = read_only_preview(opened, Some(std::sync::Arc::new(data)));
+            loaded.xml_document_preview = true;
+            return Ok(loaded);
+        }
         Some(CommonOpen::StructuredPreview(opened)) => {
             return Ok(read_only_preview(opened, Some(std::sync::Arc::new(data))));
         }
@@ -833,7 +907,7 @@ fn read_file_data(
     let total_file_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_file_ms:.1} ms (fs::read: {read_fs_ms:.1} ms, open: {open_ms:.1} ms)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, structured_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None })
+    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None })
 }
 
 /// Tell every format that the file at `path` could not be parsed (in the order of their registration, as they were told

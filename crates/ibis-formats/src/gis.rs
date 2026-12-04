@@ -77,14 +77,8 @@ pub fn is_geojson(data: &[u8]) -> bool {
     )
 }
 
-fn xml_header(data: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
-    let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
-    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
-    head.trim_start().starts_with('<').then_some(head)
-}
-
 pub fn is_kml(data: &[u8]) -> bool {
-    xml_header(data).is_some_and(|head| head.contains("<kml") || head.contains("opengis.net/kml"))
+    crate::format_util::matches_xml_root(data, |name, _| name == "kml")
 }
 
 pub fn is_kmz(data: &[u8]) -> bool {
@@ -101,7 +95,7 @@ pub fn is_kmz(data: &[u8]) -> bool {
 }
 
 pub fn is_gpx(data: &[u8]) -> bool {
-    xml_header(data).is_some_and(|head| head.contains("<gpx") || head.contains("topografix.com/GPX"))
+    crate::format_util::matches_xml_root(data, |name, _| name == "gpx")
 }
 
 pub fn is_shp_zip(data: &[u8]) -> bool {
@@ -433,10 +427,9 @@ fn parse_kml_coords(text: &str) -> Vec<(f64, f64)> {
 }
 
 pub fn parse_kml(data: &[u8]) -> Result<GisDataset, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("KML is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("KML", e))?;
+    let doc = crate::xml::parse_format(data, "KML is not valid UTF-8", |error| {
+        Error::xml("KML", error)
+    })?;
     let mut ds = GisDataset {
         format: "KML (Keyhole Markup Language)".into(),
         ..Default::default()
@@ -564,10 +557,9 @@ pub fn parse_kmz(data: &[u8]) -> Result<GisDataset, Error> {
 }
 
 pub fn parse_gpx(data: &[u8]) -> Result<GisDataset, Error> {
-    let text = std::str::from_utf8(data)
-        .map_err(|_| Error::new("GPX is not valid UTF-8"))?
-        .trim_start_matches('\u{FEFF}');
-    let doc = roxmltree::Document::parse(text).map_err(|e| Error::xml("GPX", e))?;
+    let doc = crate::xml::parse_format(data, "GPX is not valid UTF-8", |error| {
+        Error::xml("GPX", error)
+    })?;
     let mut ds = GisDataset {
         format: "GPX (GPS Exchange Format)".into(),
         ..Default::default()

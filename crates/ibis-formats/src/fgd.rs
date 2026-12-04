@@ -21,8 +21,9 @@ const MAX_XML_BYTES: usize = 96 * 1024 * 1024; // GSI splits basic-item XML at a
 const MAX_ARCHIVE_XML_BYTES: usize = 256 * 1024 * 1024;
 
 fn document(data: &[u8]) -> Result<Document<'_>, Error> {
-    let text = std::str::from_utf8(data).map_err(|_| Error::new("FGD GML requires UTF-8"))?;
-    Document::parse(text).map_err(|err| Error::new(format!("Invalid FGD GML: {err}")))
+    crate::xml::parse_format(data, "FGD GML requires UTF-8", |error| {
+        Error::new(format!("Invalid FGD GML: {error}"))
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

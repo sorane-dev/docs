@@ -359,14 +359,10 @@ fn json_fields(
 }
 
 fn parse_xml(bytes: &[u8]) -> Result<roxmltree::Document<'_>, String> {
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let text = std::str::from_utf8(bytes).map_err(|_| "The preview requires UTF-8 text")?;
-    let options = roxmltree::ParsingOptions {
-        nodes_limit: 8_000,
-        ..Default::default()
-    };
-    roxmltree::Document::parse_with_options(text, options)
-        .map_err(|_| "Invalid or unsupported XML".into())
+    crate::xml::parse(bytes, 8_000).map_err(|error| match error {
+        crate::xml::ParseError::Encoding => "The preview requires UTF-8 text".into(),
+        crate::xml::ParseError::Xml(_) => "Invalid or unsupported XML".into(),
+    })
 }
 
 fn xml_name(namespace: Option<&str>, local: &str) -> String {

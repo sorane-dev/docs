@@ -40,6 +40,7 @@ pub struct StructuredSource {
     pub bytes: Arc<Vec<u8>>,
     pub available_modes: Vec<StructuredViewMode>,
     pub active_mode: StructuredViewMode,
+    pub(crate) document_preview: Option<Arc<ibis_doc_model::Presentation>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -72,27 +73,7 @@ pub struct StructuredCodeView {
 }
 
 impl StructuredCodeView {
-    pub fn new(
-        title: SharedString,
-        extension: &str,
-        bytes: &[u8],
-        available_modes: Vec<StructuredViewMode>,
-        on_switch_mode: Option<Box<dyn Fn(StructuredViewMode, &mut Window, &mut App) + 'static>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Self, String> {
-        let doc = CodeDocument::parse(extension, bytes)?;
-        Ok(Self::with_document(
-            title,
-            doc,
-            available_modes,
-            on_switch_mode,
-            window,
-            cx,
-        ))
-    }
-
-    fn with_document(
+    pub(crate) fn with_document(
         title: SharedString,
         doc: CodeDocument,
         available_modes: Vec<StructuredViewMode>,

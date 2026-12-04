@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+            xmlns:demo="urn:sorane:synthetic-financial-report">
+  <!-- Synthetic data for trying the reader. -->
+  <xbrli:context id="FiscalYear2025">
+    <xbrli:entity><xbrli:identifier scheme="urn:sorane:sample">DEMO-0001</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:startDate>2025-04-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="FiscalYearEnd2025">
+    <xbrli:entity><xbrli:identifier scheme="urn:sorane:sample">DEMO-0001</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period>
+  </xbrli:context>
+  <xbrli:unit id="JPY"><xbrli:measure>iso4217:JPY</xbrli:measure></xbrli:unit>
+  <demo:CompanyName contextRef="FiscalYearEnd2025">サンプル調査株式会社（架空）</demo:CompanyName>
+  <demo:NetSales contextRef="FiscalYear2025" unitRef="JPY" decimals="0">2400000000</demo:NetSales>
+  <demo:GrossProfit contextRef="FiscalYear2025" unitRef="JPY" decimals="0">820000000</demo:GrossProfit>
+  <demo:OperatingIncome contextRef="FiscalYear2025" unitRef="JPY" decimals="0">320000000</demo:OperatingIncome>
+  <demo:Assets contextRef="FiscalYearEnd2025" unitRef="JPY" decimals="0">1500000000</demo:Assets>
+  <demo:NetAssets contextRef="FiscalYearEnd2025" unitRef="JPY" decimals="0">900000000</demo:NetAssets>
+</xbrli:xbrl>
