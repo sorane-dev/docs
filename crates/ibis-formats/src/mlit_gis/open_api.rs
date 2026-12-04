@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn xroad_rejects_partial_response() {
-        let query = serde_json::from_str(
+        let query: Query = serde_json::from_str(
             r#"{"provider":"xroad","period":"202612031155","bounds":[139.15,35.141,139.32,35.56]}"#,
         )
         .unwrap();
