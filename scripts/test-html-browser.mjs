@@ -31,13 +31,21 @@ try {
   await page.waitForTimeout(500);
   assert((await page.locator('textarea').inputValue()).includes('HTML<&検証'), 'test edit must reach the editor');
 
-  await page.mouse.move(157, 50);
-  await page.mouse.click(157, 50, { delay: 80 }); // File
-  await page.mouse.move(230, 323); // Export submenu
-  await page.waitForTimeout(700);
-  const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
-  await page.mouse.click(520, 523); // Web page (.html)
-  const download = await downloadPromise;
+  await page.keyboard.press('Alt+/');
+  await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement && document.activeElement.value === '');
+  await page.mouse.click(60, 120, { delay: 80 }); // Focus the command search input.
+  await page.waitForTimeout(250);
+  await page.keyboard.insertText('Web ページ (.html)');
+  await page.waitForFunction(() => document.activeElement?.value === 'Web ページ (.html)');
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 15_000 }),
+    page.keyboard.press('Enter'),
+  ]).catch(async error => {
+    if (process.env.IBIS_HTML_ARTIFACTS) {
+      await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/docx-export-menu.png` });
+    }
+    throw error;
+  });
   assert.equal(download.suggestedFilename(), 'sorane-welcome.html');
   assert.equal(await download.failure(), null);
   const html = await readFile(await download.path(), 'utf8');

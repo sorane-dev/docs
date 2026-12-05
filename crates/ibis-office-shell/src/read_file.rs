@@ -465,6 +465,7 @@ mod stack_tests {
 
     #[test]
     fn xml_open_prioritizes_detected_reports_and_keeps_generic_fallback() {
+        let dir = tempfile::tempdir().unwrap();
         let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
         let project = include_bytes!("../../../www/samples/project-plan-sample.xml");
         let cals = br#"<?xml version="1.0"?><INDEX_D><DRAWING>Example</DRAWING></INDEX_D>"#;
@@ -478,13 +479,12 @@ mod stack_tests {
             ("delivery.xml", cals.as_slice(), "電子納品管理XML"),
             ("map.xml", kml.as_slice(), "Station"),
         ] {
-            let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
-                super::open_document_bytes(name, None, data).unwrap()
-            else {
-                panic!("expected specialist preview for {name}");
-            };
+            let path = dir.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            let loaded = super::read_file(&path).unwrap();
+            assert!(loaded.xml_document_preview, "expected specialist preview for {name}");
             let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
-                &opened.presentation,
+                &loaded.presentation,
             ).unwrap();
             assert!(markdown.contains(expected), "{name}: {markdown}");
         }
@@ -494,8 +494,11 @@ mod stack_tests {
             xmlns:gpx="http://www.topografix.com/GPX/1/1">
             <value>42</value>
         </data>"#;
-        let opened = super::open_document_bytes("generic.xml", None, generic).unwrap();
-        assert!(matches!(opened, Some(super::CommonOpen::StructuredPreview(_))));
+        let path = dir.path().join("generic.xml");
+        std::fs::write(&path, generic).unwrap();
+        let loaded = super::read_file(&path).unwrap();
+        assert!(loaded.structured_preview);
+        assert!(!loaded.xml_document_preview);
     }
 
     #[test]
@@ -509,13 +512,12 @@ mod stack_tests {
             "entries": [{ "kind": "field", "label": "Company", "path": ["demo:CompanyName"] }]
         }"#).unwrap();
         let bytes = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
-        let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
-            super::open_document_bytes("report.xml", Some(dir.path()), bytes).unwrap()
-        else {
-            panic!("expected the configured XML preview");
-        };
+        let path = dir.path().join("report.xml");
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = super::read_file(&path).unwrap();
+        assert!(loaded.xml_document_preview, "expected the configured XML preview");
         let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
-            &opened.presentation,
+            &loaded.presentation,
         ).unwrap();
         assert!(markdown.contains("Custom XML review"), "{markdown}");
     }
