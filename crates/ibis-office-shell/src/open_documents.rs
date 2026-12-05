@@ -40,6 +40,18 @@ pub struct OpenDocuments {
 impl Global for OpenDocuments {}
 
 impl OpenDocuments {
+    /// Sync the resident editors in an embedded workspace window. The workspace owns
+    /// activation because several editor tabs share the same platform window.
+    pub fn sync_workspace_editor(cx: &mut App, window: AnyWindowHandle, editor: &gpui_kit::Entity<BaseEditor>, activated: bool) {
+        let id = editor.entity_id();
+        let content = editor.read(cx);
+        if content.has_document {
+            Self::sync(cx, window, id, editor.downgrade(), content.window_menu_label(), content.kind(), content.is_dirty(), activated);
+        } else {
+            Self::unregister(cx, id);
+        }
+    }
+
     fn ensure(cx: &mut App) {
         if cx.try_global::<OpenDocuments>().is_none() {
             cx.set_global(OpenDocuments::default());

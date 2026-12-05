@@ -703,6 +703,7 @@ pub struct SoraneWorkspace {
 
     // Last OS window title applied
     last_window_title: String,
+    last_active_document: Option<gpui_kit::EntityId>,
 }
 
 impl SoraneWorkspace {
@@ -812,6 +813,7 @@ impl SoraneWorkspace {
             github_status: None,
             github_auth_generation: 0,
             last_window_title: String::new(),
+            last_active_document: None,
         };
 
         // Restore the last workspace session automatically only on the very first launch window
@@ -1035,8 +1037,25 @@ impl SoraneWorkspace {
             }
         }
 
+        let active = self.active_editor(cx);
+        let active_id = active.as_ref().filter(|editor| editor.read(cx).has_document).map(Entity::entity_id);
+        #[cfg(not(target_family = "wasm"))]
+        let focused_document = active_id.filter(|_| window.is_window_active());
+        #[cfg(target_family = "wasm")]
+        let focused_document = active_id;
+        let activated = focused_document.is_some() && self.last_active_document != focused_document;
+        self.last_active_document = focused_document;
+        let handle = window.window_handle();
+        use ibis_office_shell::open_documents::OpenDocuments;
+        for editor in self.all_editors(cx) {
+            if active.as_ref().map(Entity::entity_id) != Some(editor.entity_id()) {
+                OpenDocuments::sync_workspace_editor(cx, handle, &editor, false);
+            }
+        }
+
         // Keep OS window title and macOS menu bar synced with the active pane's editor.
-        if let Some(active) = self.active_editor(cx) {
+        if let Some(active) = active {
+            OpenDocuments::sync_workspace_editor(cx, handle, &active, activated);
             let e = active.read(cx);
             let title = if e.has_document {
                 let base = e.display_title_formatted();

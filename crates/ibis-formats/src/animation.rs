@@ -771,7 +771,7 @@ mod tests {
         let look = |delay: &str| {
             let x = xml(delay);
             let doc = roxmltree::Document::parse(&x).unwrap();
-            let e = read(doc.root_element(), &shapes, &HashMap::new());
+            let e = read(doc.root_element(), &shapes, &HashMap::new(), &HashMap::new(), None);
             (e[0].look, e[0].behaviors.iter().map(|b| b.begin).collect::<Vec<_>>())
         };
         assert_eq!(look("0").0, AnimationLook::Appear);
