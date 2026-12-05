@@ -4,7 +4,7 @@
 
 //! Marp syntax that can be represented by editable PowerPoint objects.
 
-use ibis_doc_model::EmuSize;
+use ibis_doc_model::{EmuSize, Rgb, model::Transition, transition_catalog};
 
 pub(super) fn enabled(metadata: &str) -> bool {
     metadata
@@ -199,18 +199,153 @@ impl PageMode {
     }
 }
 
-pub(super) struct Pagination {
+const TRANSITION_EFFECTS: &[&str] = &["fade", "push", "wipe"];
+const PPTX_TRANSITION_PREFIX: &str = "pptx-transition:";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PptxTransition {
+    effect: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction: Option<String>,
+    duration_ms: u32,
+    advance_on_click: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    advance_after_ms: Option<u32>,
+}
+
+fn parse_pptx_transition(value: &str) -> Result<Transition, crate::Error> {
+    let invalid = || crate::Error::new("pptx-transition の指定が不正です");
+    let data: PptxTransition = serde_json::from_str(value).map_err(|_| invalid())?;
+    if (!data.effect.is_empty() && transition_catalog::effect_of(&data.effect).is_none())
+        || data.advance_after_ms.is_some_and(|after| after > i32::MAX as u32)
+    {
+        return Err(invalid());
+    }
+    Ok(Transition {
+        effect: data.effect,
+        direction: data.direction,
+        duration: data.duration_ms,
+        on_click: data.advance_on_click,
+        after: data.advance_after_ms,
+        sound: None,
+    })
+}
+
+pub(super) fn needs_pptx_transition(transition: &Transition) -> bool {
+    !TRANSITION_EFFECTS.contains(&transition.effect.as_str())
+        || transition.direction.as_deref().is_some_and(|direction| {
+            match transition.effect.as_str() {
+                "fade" => !direction.is_empty(),
+                "push" | "wipe" => direction != "l",
+                _ => true,
+            }
+        })
+        || !transition.on_click
+        || transition.after.is_some()
+}
+
+pub(super) fn write_pptx_transition(transition: &Transition, out: &mut String) {
+    // Unknown effects cannot be safely synthesized as new PPTX elements.
+    if !transition.effect.is_empty() && transition_catalog::effect_of(&transition.effect).is_none() {
+        return;
+    }
+    let data = PptxTransition {
+        effect: transition.effect.clone(),
+        direction: transition.direction.clone(),
+        duration_ms: transition.duration,
+        advance_on_click: transition.on_click,
+        advance_after_ms: transition.after.filter(|after| *after <= i32::MAX as u32),
+    };
+    let encoded = serde_json::to_string(&data).expect("PPTX transition is serializable");
+    let encoded = encoded.replace("-->", "\\u002d->");
+    out.push_str(&format!("<!-- {PPTX_TRANSITION_PREFIX}{encoded} -->\n\n"));
+}
+
+fn parse_transition(value: &str) -> Option<Transition> {
+    let mut parts = value.split_whitespace();
+    let effect = parts.next()?;
+    if !TRANSITION_EFFECTS.contains(&effect) {
+        return None;
+    }
+    let duration = match parts.next() {
+        None => 500,
+        Some(duration) => {
+            let (number, scale) = if let Some(ms) = duration.strip_suffix("ms") {
+                (ms, 1.0)
+            } else {
+                (duration.strip_suffix('s')?, 1000.0)
+            };
+            let millis = (number.parse::<f64>().ok()? * scale).round();
+            if !(0.0..=f64::from(u32::MAX)).contains(&millis) {
+                return None;
+            }
+            millis as u32
+        }
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(Transition { duration, ..Transition::new(effect) })
+}
+
+pub(super) fn write_transition(transition: &Transition, out: &mut String) {
+    if TRANSITION_EFFECTS.contains(&transition.effect.as_str()) {
+        out.push_str(&format!(
+            "<!-- _transition: {} {}ms -->\n\n",
+            transition.effect, transition.duration,
+        ));
+    }
+}
+
+#[derive(Default)]
+struct SlideColors {
+    background: Option<Rgb>,
+    foreground: Option<Rgb>,
+}
+
+fn apply_color_directive(persistent: &mut SlideColors, spot: &mut SlideColors, key: &str, value: &str) {
+    let slot = match key {
+        "backgroundColor" => &mut persistent.background,
+        "_backgroundColor" => &mut spot.background,
+        "color" => &mut persistent.foreground,
+        "_color" => &mut spot.foreground,
+        _ => return,
+    };
+    if value.starts_with('#') && let Some(rgb) = crate::design_system::parse_hex_color(value) {
+        *slot = Some(rgb);
+    }
+}
+
+pub(super) struct SlideDirectives {
+    pub body: String,
+    pub notes: Option<String>,
+    pub page: Option<usize>,
+    pub outgoing_transition: Option<Transition>,
+    pub pptx_transition: Option<Transition>,
+    pub background_color: Option<Rgb>,
+    pub text_color: Option<Rgb>,
+}
+
+pub(super) struct Directives {
     mode: PageMode,
     number: usize,
     first_slide: Option<PageMode>,
+    transition: Option<Transition>,
+    first_transition: Option<Option<Transition>>,
+    colors: SlideColors,
+    first_colors: SlideColors,
 }
 
-impl Pagination {
+impl Directives {
     pub(super) fn new(metadata: &str) -> Self {
-        let mut pagination = Self {
+        let mut directives = Self {
             mode: PageMode::Hide,
             number: 0,
             first_slide: None,
+            transition: None,
+            first_transition: None,
+            colors: SlideColors::default(),
+            first_colors: SlideColors::default(),
         };
         for (key, value) in metadata
             .lines()
@@ -218,22 +353,27 @@ impl Pagination {
             .filter_map(setting)
         {
             match key {
-                "paginate" => pagination.mode = PageMode::parse(value),
-                "_paginate" => pagination.first_slide = Some(PageMode::parse(value)),
-                _ => {}
+                "paginate" => directives.mode = PageMode::parse(value),
+                "_paginate" => directives.first_slide = Some(PageMode::parse(value)),
+                "transition" => directives.transition = parse_transition(value),
+                "_transition" => directives.first_transition = Some(parse_transition(value)),
+                _ => apply_color_directive(&mut directives.colors, &mut directives.first_colors, key, value),
             }
         }
-        pagination
+        directives
     }
 
     pub(super) fn parse_slide(
         &mut self,
         chunk: &str,
         is_marp: bool,
-    ) -> (String, Option<String>, Option<usize>) {
+    ) -> Result<SlideDirectives, crate::Error> {
         let mut body = Vec::new();
         let mut notes = Vec::new();
         let mut spot = self.first_slide.take();
+        let mut spot_transition = self.first_transition.take();
+        let mut pptx_transition = None;
+        let mut spot_colors = std::mem::take(&mut self.first_colors);
         let mut fence = None;
         let mut lines = chunk.lines();
         while let Some(line) = lines.next() {
@@ -241,6 +381,11 @@ impl Pagination {
                 && let Some(comment) = block_comment(line, lines.clone())
             {
                 let text = comment.text.trim();
+                if is_marp && let Some(value) = text.strip_prefix(PPTX_TRANSITION_PREFIX) {
+                    pptx_transition = Some(parse_pptx_transition(value)?);
+                    lines.by_ref().take(comment.following_lines).for_each(drop);
+                    continue;
+                }
                 let directive = is_marp && is_directive(text);
                 let note = text.strip_prefix("notes:").or_else(|| {
                     (is_marp && !text.starts_with("pptx-") && !directive).then_some(text)
@@ -256,7 +401,9 @@ impl Pagination {
                         match key {
                             "paginate" => self.mode = PageMode::parse(value),
                             "_paginate" => spot = Some(PageMode::parse(value)),
-                            _ => {}
+                            "transition" => self.transition = parse_transition(value),
+                            "_transition" => spot_transition = Some(parse_transition(value)),
+                            _ => apply_color_directive(&mut self.colors, &mut spot_colors, key, value),
                         }
                     }
                 }
@@ -273,11 +420,15 @@ impl Pagination {
         let page = is_marp
             .then(|| self.next_page(spot.unwrap_or(self.mode)))
             .flatten();
-        (
-            body.join("\n"),
-            (!notes.is_empty()).then(|| notes.join("\n")),
+        Ok(SlideDirectives {
+            body: body.join("\n"),
+            notes: (!notes.is_empty()).then(|| notes.join("\n")),
             page,
-        )
+            outgoing_transition: spot_transition.unwrap_or_else(|| self.transition.clone()),
+            pptx_transition,
+            background_color: spot_colors.background.or(self.colors.background),
+            text_color: spot_colors.foreground.or(self.colors.foreground),
+        })
     }
 
     fn next_page(&mut self, mode: PageMode) -> Option<usize> {
@@ -297,6 +448,7 @@ pub(super) fn page_number_shape(
     number: usize,
     size: EmuSize,
     id: ibis_doc_model::ShapeId,
+    color: Option<Rgb>,
 ) -> ibis_doc_model::Shape {
     use ibis_doc_model::{
         EmuRect, Paragraph, Run, RunStyle, Shape, ShapeKind, TextAlign, TextBody,
@@ -314,6 +466,7 @@ pub(super) fn page_number_shape(
                 text: number.to_string(),
                 style: RunStyle {
                     font_size: Some(1200),
+                    color,
                     ..Default::default()
                 },
             }],
