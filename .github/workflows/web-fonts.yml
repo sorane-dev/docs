@@ -45,8 +45,8 @@ jobs:
       - name: Inspect PKI fixtures and PDF signature evidence
         run: cargo test --locked -p ibis-formats --test pki -p ibis-pdf --test container_and_signature
       - run: 'cargo test --locked -p ibis-formats --lib pki::'
-      - name: Reopen exported Spot roster workbooks
-        run: cargo test --locked -p ibis-formats --test spot_roster -- --ignored
+      - name: Reopen Spot roster exports and paste template
+        run: cargo test --locked -p ibis-formats --test spot_roster -- --include-ignored
       - run: cargo test --locked -p ibis-formats --lib markdown::tests
       - run: cargo test --locked -p ibis-formats --lib -- xml::tests structured_preview::xml_view::tests
       - run: cargo test --locked -p ibis-formats --lib hdf5
