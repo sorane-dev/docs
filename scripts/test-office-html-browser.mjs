@@ -28,10 +28,10 @@ for (const ext of ['xlsx', 'pptx']) {
     console.log(`Editing and exporting ${ext}`);
     if (ext === 'xlsx') {
       // Jump to a blank cell through the name box, then edit without clicking
-      // the grid again. Enter must not jump past A2 to the next visible row.
+      // the grid again. Enter must not jump past H4 to the next row.
       await page.mouse.click(50, 150);
       await page.keyboard.press('ControlOrMeta+a');
-      await page.keyboard.insertText('A2');
+      await page.keyboard.insertText('H4');
       await page.waitForTimeout(250);
       await page.keyboard.press('Enter');
       await page.waitForTimeout(500);
@@ -94,7 +94,7 @@ for (const ext of ['xlsx', 'pptx']) {
       const editedCell = await page.evaluate(({ sheetXml, stringsXml }) => {
         const parser = new DOMParser();
         const sheet = parser.parseFromString(sheetXml, 'application/xml');
-        const cell = sheet.querySelector('c[r="A2"]');
+        const cell = sheet.querySelector('c[r="H4"]');
         if (cell?.getAttribute('t') !== 's') return cell?.textContent;
         const strings = parser.parseFromString(stringsXml, 'application/xml');
         return strings.getElementsByTagName('si')[Number(cell.querySelector('v').textContent)]?.textContent;
