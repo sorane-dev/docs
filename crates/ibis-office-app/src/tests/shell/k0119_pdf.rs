@@ -65,6 +65,7 @@ fn images_in_pdf(pictures: &[(i32, bool, fn(&mut Picture))]) -> usize {
         notes_pages: false,
         outline_pages: false,
         notes_source: None,
+        embed_source: None,
         handout_marks: Default::default(),
     };
     export(presentation, &options).expect("the PDF");

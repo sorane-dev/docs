@@ -625,6 +625,7 @@ fn export_unlimited() {
         notes_pages: false,
         outline_pages: false,
         notes_source: None,
+        embed_source: None,
         handout_marks: Default::default(),
     };
     crate::export::export(presentation, &options).expect("the export");
@@ -1760,6 +1761,7 @@ fn export_is_not_dragged_down_by_the_screen() {
         notes_pages: false,
         outline_pages: false,
         notes_source: None,
+        embed_source: None,
         handout_marks: Default::default(),
     };
     crate::export::export(presentation, &options).expect("the export");
