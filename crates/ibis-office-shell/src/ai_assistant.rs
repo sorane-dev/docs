@@ -2126,30 +2126,16 @@ impl BaseEditor {
             "start_electronic_filing" => {
                 let parsed = serde_json::from_str::<crate::ai_tools::StartElectronicFilingArgs>(args).ok();
                 let query = parsed.as_ref().and_then(|p| p.query.as_deref());
-                #[cfg(target_family = "wasm")]
-                {
-                    crate::web::open_electronic_filing(query);
-                    return (
-                        json!({ "launched": true, "mode": "web_form_assist", "query": query }).to_string(),
-                        "✓ start_electronic_filing".to_string(),
-                    );
-                }
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    let _ = window;
-                    let _ = cx;
-                    (
-                        json!({
-                            "launched": true,
-                            "mode": "desktop",
-                            "query": query,
-                            "guide": "help/electronic-filing.md",
-                            "note": "対象の申請書ファイル（DOCX / XLSX / PDF / XML）を開くと、Form Assist（Binding IR）・建築確認申請・提出前チェックを実行できます。詳しくは read_sorane_help で help/electronic-filing.md を参照してください。"
-                        })
-                        .to_string(),
-                        "✓ start_electronic_filing".to_string(),
-                    )
-                }
+                (
+                    json!({
+                        "mode": "prepare_document",
+                        "query": query,
+                        "guide": "help/electronic-filing.md",
+                        "note": "申請書ファイルを開き、フォーム入力支援や提出前チェックを行ってください。"
+                    })
+                    .to_string(),
+                    "✓ start_electronic_filing".to_string(),
+                )
             }
             "search_sorane_help" => {
                 let Ok(parsed) = serde_json::from_str::<crate::ai_tools::SearchSoraneHelpArgs>(args) else {

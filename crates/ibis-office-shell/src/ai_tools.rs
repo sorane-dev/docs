@@ -1152,7 +1152,7 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "start_electronic_filing",
-                description: "Launch the soraneDocs electronic filing / Form Assist (Binding IR) / document delivery workflow.",
+                description: "Explain how to prepare and check a filing document in soraneDocs.",
                 parameters: json!({
                     "type": "object",
                     "properties": {

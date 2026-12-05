@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 
 const files = [
-  'www/sorane-delivery-bridge.js',
   ...(await readdir('www/spot')).filter((name) => /\.(ts|js)$/.test(name) && !name.endsWith('.d.ts')).map((name) => `www/spot/${name}`),
 ];
 

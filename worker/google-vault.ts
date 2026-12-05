@@ -3,13 +3,13 @@
 // Stores OAuth access_token and id_token inside an AES-256-GCM encrypted HttpOnly cookie
 // so credentials are never exposed to browser JavaScript.
 
-import { base64UrlDecodeBytes, base64UrlEncodeBytes } from '../www/spot/delivery-verify.js';
-import type { FetchLike } from './git-provider.js';
+import { base64UrlDecodeBytes, base64UrlEncodeBytes } from './base64url.js';
 import {
   GOOGLE_OIDC_PRESET,
   buildOidcAuthorizeUrl,
   verifyOidcIdToken,
   type OidcJwks,
+  type FetchLike,
 } from './oidc-provider.js';
 import { BodyTooLargeError, readBody, readJsonObject } from './request-body.js';
 

@@ -27,7 +27,6 @@ import init, {
   set_web_vault_tree,
   hydrate_web_vault_file,
   focus_student_record_field,
-  inspect_delivery_document,
   live_read_active_source,
   live_replace_active_source,
 } from './pkg/ibis_office_app.js';
@@ -109,7 +108,6 @@ interface EmbedOptions {
 
 declare global {
   interface Window {
-    ibisOfficeInspectDeliveryDocument?: typeof inspect_delivery_document;
     /** Called from Rust for ファイル → 開く. */
     ibisOfficePickFile: () => Promise<PickedFile | null>;
     /** Called from Rust to open a same-origin URL from the Web start view without reloading WASM. */
@@ -175,20 +173,6 @@ declare global {
     ibisOfficeOptions?: EmbedOptions;
     /** Called from Rust (host mode): a function of the host. `bytes` is the file's contents for saveFile, saveFileAs and printPdf. Resolves to the host's answer (or a HostFailure). */
     ibisOfficeHostCall: (method: string, params: Record<string, unknown>, bytes?: Uint8Array) => Promise<unknown>;
-    /** Installed by sorane-delivery-bridge.js for alias resolution and TOFU Vault delivery. */
-    soraneDelivery?: {
-      resolveRecipient: (didOrSubject: string, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
-      resolveFromReconcile: (candidate: Record<string, unknown>, extraRelays?: string[], options?: Record<string, unknown>) => Promise<unknown>;
-      openReconcileDeliveryModal?: (initial?: Record<string, unknown>) => void;
-      openSchoolRecordDeliveryModal?: (payload?: Record<string, unknown>) => void;
-      openFormAssistDeliveryModal?: (payload?: Record<string, unknown>) => void;
-    };
-    /** Dispatches a reconcile-to-delivery modal/resolution request from workspace UI or Wasm. */
-    soraneResolveDeliveryAlias?: (candidate?: Record<string, unknown>) => void;
-    /** Dispatches a Track B school-record confirm & send modal request from Wasm. */
-    soraneOpenSchoolRecordDelivery?: (payload?: Record<string, unknown>) => void;
-    /** Dispatches a Track A form-assist delivery thread modal request from Wasm. */
-    soraneOpenFormAssistDelivery?: (payload?: Record<string, unknown>) => void;
     /** Focuses a school-record field in the active docx editor from a clarification card. */
     soraneFocusStudentRecordField?: (fieldId: string) => boolean;
     /** Called from Rust (host mode): a notice to the host (`bytes` for 'download'). */
@@ -1360,7 +1344,6 @@ if (!('gpu' in navigator)) {
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
-    window.ibisOfficeInspectDeliveryDocument = inspect_delivery_document;
     // Icons load from <base>/assets/icons/*.svg, next to this page (the site
     // may live under a path, as on GitHub Pages). The base must be absolute:
     // the icon loader fetches with reqwest, which rejects relative URLs.
@@ -1463,27 +1446,6 @@ if (!('gpu' in navigator)) {
       }
       return undefined;
     };
-    window.soraneResolveDeliveryAlias = (candidate = {}) => {
-      if (window.soraneDelivery?.openReconcileDeliveryModal) {
-        window.soraneDelivery.openReconcileDeliveryModal(candidate);
-        return;
-      }
-      window.dispatchEvent(new CustomEvent('sorane:reconcile-resolve-delivery', { detail: candidate }));
-    };
-    window.soraneOpenSchoolRecordDelivery = (payload = {}) => {
-      if (window.soraneDelivery?.openSchoolRecordDeliveryModal) {
-        window.soraneDelivery.openSchoolRecordDeliveryModal(payload);
-        return;
-      }
-      window.dispatchEvent(new CustomEvent('sorane:school-record-delivery', { detail: payload }));
-    };
-    window.soraneOpenFormAssistDelivery = (payload = {}) => {
-      if (window.soraneDelivery?.openFormAssistDeliveryModal) {
-        window.soraneDelivery.openFormAssistDeliveryModal(payload);
-        return;
-      }
-      window.dispatchEvent(new CustomEvent('sorane:form-assist-delivery', { detail: payload }));
-    };
     window.soraneFocusStudentRecordField = (fieldId: string) => {
       try {
         return Boolean(focus_student_record_field(fieldId));
@@ -1515,21 +1477,6 @@ if (!('gpu' in navigator)) {
         if (invoice) set_invoice_dataset(invoice);
       } catch (error) {
         console.warn('Could not load the registered invoice dataset', error);
-      }
-    }
-    if (!file && topLevel && !hostLoader) {
-      try {
-        const storage = window.localStorage; // host-lint-allow: standalone delivery handoff only
-        const pendingRaw = storage.getItem('sorane.delivery.pendingOpenMarkdown');
-        if (pendingRaw) {
-          storage.removeItem('sorane.delivery.pendingOpenMarkdown');
-          const pending = JSON.parse(pendingRaw) as { name?: string; content?: string };
-          if (pending?.name && typeof pending.content === 'string') {
-            file = { name: pending.name, bytes: new TextEncoder().encode(pending.content) };
-          }
-        }
-      } catch {
-        // Ignore malformed pending delivery markdown
       }
     }
     if (file && topLevel && ifcWorkspace && !hostLoader && extensionOf(file.name) === 'ifc') {

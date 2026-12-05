@@ -15,8 +15,8 @@
 | `crates/` | Rust ワークスペース（コア Office エンジン、拡張フォーマット、MCP、ナレッジワークスペース、モバイル GPUI バックエンド、Pocket 版） |
 | `forks/` | フォーク／固定した GPUI（`gpui-base`, `gpui-component`, `gpui-kit`, `gpui-pre*`）および `hayro-jpeg2000` の Git サブモジュール |
 | `apps/` | モバイル向けネイティブラッパー（`apps/android/`, `apps/ios/`） |
-| `www/` | Web/PWA フロントエンド（`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, Spot/Delivery 用の `www/spot/`） |
-| `worker/` | Cloudflare Worker バックエンド（`index.ts`, `delivery-relay.ts`, `delivery-threads.ts`, `spot-relay.ts`, `github-vault.ts`, `google-vault.ts`, `oidc-provider.ts`, `vc-verifier.ts`, `wasm-delivery.ts` 等） |
+| `www/` | Web/PWA フロントエンド（`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, Spot のフォーム受付用の `www/spot/`） |
+| `worker/` | Cloudflare Worker バックエンド（`index.ts`, `spot-relay.ts`, `github-vault.ts`, `google-vault.ts`, `oidc-provider.ts`, `wasm-delivery.ts` 等） |
 | `tools/` | 開発・ビルド支援ツール（`ibis-bench`, `ibis-font-subsetter`, `ibis-image-provenance-check`） |
 | `scripts/` | ビルド、パッケージング、SBOM/CBOM、Artifact Attestations、フォントサブセット生成、Playwright/Node テストスクリプト群 |
 | `deploy/` | 可搬デプロイ構成（`deploy/container/`, `deploy/firebase/`） |
@@ -76,10 +76,10 @@ flowchart TB
   - `ibis-lawtext` / `ibis-law-viewer`: e-Gov 法令 XML／Lawtext 双方向変換・新旧対照表。
   - `ibis-m-lang`: 依存ゼロの Power Query M 言語字句解析・構文解析・遅延評価インタプリタ。
 - **ヘッドレスサービス・AI/MCP**:
-  - `ibis-doc-service`: 文書編集・SQLite クエリ・建築確認・Binding IR・Delivery・ウォレット用の共通ツールカタログ（`crates/ibis-doc-service/src/tools_*.rs`）。
+  - `ibis-doc-service`: 文書編集・SQLite クエリ・建築確認・Binding IR・学籍文書検証・ウォレット用の共通ツールカタログ（`crates/ibis-doc-service/src/tools_*.rs`）。
   - `ibis-mcp`: `ibis-doc-service` とデスクトップ Assistant ライブブリッジを提供する MCP サーバー（stdio / `--http`）。
 - **Sorane ワークスペース・モバイル・Pocket**:
-  - `sorane-workspace`: Obsidian 風ペイン分割シェル、Wiki リンク、OKF v0.3、Local Graph、校正、バイナリインスペクタ、`form_assist`（Binding IR + VC + Delivery）。
+  - `sorane-workspace`: Obsidian 風ペイン分割シェル、Wiki リンク、OKF v0.3、Local Graph、校正、バイナリインスペクタ、`form_assist`（Binding IR + VC）。
   - `sorane-github`: プラットフォーム非依存の GitHub App Vault クライアント。
   - `sorane-pocket`: M5Stack Cardputer Zero 向け Slint 軽量版（320×170）。
   - `gpui-android` / `gpui-ios`: モバイル向け GPUI + `gpui-pre-wgpu` バックエンド。
@@ -111,7 +111,7 @@ flowchart TB
 2. `cargo test -p ibis-doc-service --lib` でテストする。
 3. `docs/mcp.md`・`docs/mcp-ja.md`（およびカテゴリ追加や起動オプション変更時は `crates/ibis-mcp/README.md`）を更新する。
 
-### Web・Spot・Delivery・Worker を変更するとき
+### Web・Spot・Worker を変更するとき
 1. Spot フロントエンド単体のビルド確認: `npm run build:spot`
 2. Web / Worker TypeScript 型チェック＋ユニットテスト: `npm run test:web`
 3. Cloudflare Worker 型チェック: `npm run check:worker`
@@ -140,7 +140,6 @@ scripts/build-web.sh --release
 python3 scripts/check-web-assets.py
 
 # ブラウザ E2E テスト（Playwright）
-npm run test:delivery-browser
 npm run test:spot-roster-browser
 npm run test:pwa-offline
 ```

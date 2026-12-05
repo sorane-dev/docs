@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Generic OpenID Connect (OIDC) Relying Party verification module for Distributed Document Delivery.
-// Supports Google Account / Google Workspace (hd claim) first, and is designed to plug in
-// g-Biz ID and Digital Authentication Service with provider configuration alone.
-
-import { base64UrlDecodeBytes } from '../www/spot/delivery-verify.js';
-import type { FetchLike } from './git-provider.js';
+import { base64UrlDecodeBytes } from './base64url.js';
+export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 export type OidcProviderKind = 'google' | 'gbizid' | 'digital-auth' | 'oidc';
 
