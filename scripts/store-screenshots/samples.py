@@ -11,7 +11,7 @@ from xlsxwriter import Workbook
 
 SAMPLES = {
     "01-document": ("Library Notes.docx", "FIELD NOTES"),
-    "02-spreadsheet": ("Library Costs.xlsx", "BUDGET"),
+    "02-spreadsheet": ("Library Costs.xlsx", "COST BREAKDOWN"),
     "03-presentation": ("Library Plan.pptx", "DESIGN REVIEW"),
 }
 
@@ -37,7 +37,7 @@ def document(path):
     doc.add_paragraph("地域の公園に、散歩の途中で本を交換できる棚を設ける計画です。")
     doc.add_heading("次に試すこと", 2)
     for item in ("棚を置く場所を確認する", "雨の日の使い方を考える", "持ち寄る本の案内を書く"):
-        doc.add_paragraph(item, style="List Bullet")
+        doc.add_paragraph(item, style="List Number")
     doc.save(path)
 
 
@@ -59,7 +59,7 @@ def spreadsheet(path):
         chart = book.add_chart({"type": "bar"})
         chart.add_series({"categories": ["予算", 1, 0, 4, 0], "values": ["予算", 1, 1, 4, 1],
                           "fill": {"color": BLUE}, "border": {"none": True}})
-        chart.set_title({"name": "費用の内訳"})
+        chart.set_title({"name": "COST BREAKDOWN"})
         chart.set_legend({"none": True})
         chart.set_size({"width": 260, "height": 190})
         sheet.insert_chart("A8", chart)

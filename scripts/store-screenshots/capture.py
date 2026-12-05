@@ -55,12 +55,13 @@ def capture_document(take_picture, image, size, heading, deadline_seconds=75):
 def capture_macos(app, samples, output):
     env = {**os.environ, "LANG": "ja_JP.UTF-8", "XDG_CONFIG_HOME": str(samples / "config"),
            "XDG_DATA_HOME": str(samples / "data")}
-    framing = {".docx": "zoom:175", ".xlsx": "zoom:175", ".pptx": "zoom:fit"}
+    framing = {".docx": "zoom:175", ".xlsx": "zoom:175,goto:A1", ".pptx": "zoom:fit"}
     for slug, (filename, heading) in SAMPLES.items():
         source = samples / filename
         steps = framing[source.suffix]
         run(str(app), "--export", "ui", "--steps", steps, "--out-dir", str(samples), str(source), env=env)
-        image = samples / f"{source.stem}-ui-01.png"
+        snapshot = len(steps.split(","))
+        image = samples / f"{source.stem}-ui-{snapshot:02}.png"
         candidate = output / f"{slug}.png"
         shutil.copyfile(image, candidate)
         if not is_document(candidate, ((1280, 800), (2560, 1600)), heading):
@@ -87,19 +88,24 @@ def capture_ios(platform, app, samples, output):
     try:
         simctl("boot", device)
         simctl("bootstatus", device, "-b", timeout=300)
-        simctl("ui", device, "appearance", "light")
-        simctl("status_bar", device, "override", "--time", "9:41", "--dataNetwork", "wifi",
-               "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
-               "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100")
         simctl("install", device, str(app))
         sandbox = Path(simctl("get_app_container", device, APP_ID, "data"))
         documents = sandbox / "Documents"
         documents.mkdir(exist_ok=True)
-        for slug, (filename, heading) in SAMPLES.items():
+        for index, (slug, (filename, heading)) in enumerate(SAMPLES.items()):
             shutil.copyfile(samples / filename, documents / filename)
             env = {**os.environ, "SIMCTL_CHILD_IBIS_PREVIEW_DOCUMENT": filename}
             simctl("launch", "--terminate-running-process", device, APP_ID,
                    "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", env=env)
+            if index == 0:
+                # Some headless simulator hosts do not offer status bar overrides.
+                try:
+                    simctl("status_bar", device, "override", "--time", "9:41", "--dataNetwork", "wifi",
+                           "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
+                           "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100",
+                           timeout=20)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    print("Simulator status bar override unavailable", flush=True)
             capture_document(lambda image: simctl("io", device, "screenshot", str(image)),
                              output / f"{slug}.png", size, heading)
     finally:

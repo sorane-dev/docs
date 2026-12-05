@@ -121,7 +121,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python -m pip install -r scripts/store-screenshots/requirements.txt
+      - name: Prepare screenshot Python
+        run: |
+          python -m venv "$RUNNER_TEMP/store-screenshot-venv"
+          "$RUNNER_TEMP/store-screenshot-venv/bin/python" -m pip install -r scripts/store-screenshots/requirements.txt
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
 
       - uses: actions/setup-java@v4
@@ -164,7 +167,9 @@ jobs:
           profile: pixel_7
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
-          script: python scripts/store-screenshots/capture.py android target/android-apk/ibis-office-emulator.apk "$RUNNER_TEMP/ja-JP-android"
+          script: >-
+            "$RUNNER_TEMP/store-screenshot-venv/bin/python" scripts/store-screenshots/capture.py
+            android target/android-apk/ibis-office-emulator.apk "$RUNNER_TEMP/ja-JP-android"
 
       - uses: actions/upload-artifact@v4
         with:
