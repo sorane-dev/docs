@@ -527,6 +527,9 @@ impl BaseEditor {
                     .child(
                         div()
                             .w_full()
+                            // The input submits the reference and returns focus to the grid.
+                            // Consume the sheet's Enter binding from that same keystroke here.
+                            .on_action(|_: &CellEnter, _, _| {})
                             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                                 // The cell being typed into takes what was typed (the input method's composing text too) before the name box takes the focus (#202).
                                 if this.cell_edit().is_some() {

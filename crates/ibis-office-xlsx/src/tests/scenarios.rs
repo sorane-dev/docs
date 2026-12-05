@@ -565,6 +565,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("xlsx::whatif014_trend_linear_and_growth", whatif014_trend_linear_and_growth),
         ("xlsx::xsc20_format_painter", xsc20_format_painter),
         ("xlsx::xsc51_names", xsc51_names),
+        ("xlsx::name_box_enter_keeps_jump_target", name_box_enter_keeps_jump_target),
         ("xlsx::issue32_cell_checkbox", issue32_checkbox::run),
         ("xlsx::issue33_validation_list", issue33_validation::run),
         ("xlsx::validation_list_full_width", validation_halfwidth::list_accepts_full_width),
@@ -2241,6 +2242,29 @@ fn xsc51_names() {
     assert_eq!(s.shown("G4"), "#NAME?");
     s.key("cmd-z");
     assert_eq!(s.value("G4"), CellValue::Number(2_230_000.0));
+}
+
+// Enter in the name box jumps once. Only Enter in the grid advances a row.
+fn name_box_enter_keeps_jump_target() {
+    use crate::shell::scenario::button_probe;
+
+    let mut s = Scenario::open("test/web/fixtures/html-export.xlsx");
+    s.click_cell("H5");
+    s.enter("=H4+7", "enter");
+
+    let _probe = button_probe::Probe::new();
+    s.update(|_, _, cx| cx.notify());
+    button_probe::click(&mut s, "formula-bar-name-box");
+    s.key("cmd-a");
+    s.type_text("H4");
+    s.key("enter");
+    assert_eq!(s.selected(), "H4");
+
+    s.enter("3", "enter");
+    assert_eq!(s.selected(), "H5");
+    assert_eq!(s.value("H4"), CellValue::Number(3.0));
+    assert_eq!(s.formula("H5").as_deref(), Some("H4+7"));
+    assert_eq!(s.shown("H5"), "10");
 }
 
 /// XSC-52: a list rule (with a message) on G4:G6: the drop-down and the

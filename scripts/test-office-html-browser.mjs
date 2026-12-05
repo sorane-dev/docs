@@ -27,7 +27,14 @@ for (const ext of ['xlsx', 'pptx']) {
     await page.waitForTimeout(3000);
     console.log(`Editing and exporting ${ext}`);
     if (ext === 'xlsx') {
-      await page.mouse.click(70, 194);
+      // Jump to a blank cell through the name box, then edit without clicking
+      // the grid again. Enter must not jump past A2 to the next visible row.
+      await page.mouse.click(50, 150);
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.insertText('A2');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
       await page.keyboard.press('F2');
       await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
       await page.keyboard.type('ExcelEdit', { delay: 80 });
@@ -83,9 +90,19 @@ for (const ext of ['xlsx', 'pptx']) {
       assert.equal(await workbook.failure(), null);
       const parts = unzipSync(await readFile(await workbook.path()));
       assert.ok(parts['xl/workbook.xml'] && parts['xl/worksheets/sheet2.xml']);
-      const cellXml = ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']
-        .map(name => new TextDecoder().decode(parts[name])).join('');
-      assert.ok(cellXml.includes('ExcelEdit'), 'the XLSX copy contains the edit made through the link');
+      const decoder = new TextDecoder();
+      const editedCell = await page.evaluate(({ sheetXml, stringsXml }) => {
+        const parser = new DOMParser();
+        const sheet = parser.parseFromString(sheetXml, 'application/xml');
+        const cell = sheet.querySelector('c[r="A2"]');
+        if (cell?.getAttribute('t') !== 's') return cell?.textContent;
+        const strings = parser.parseFromString(stringsXml, 'application/xml');
+        return strings.getElementsByTagName('si')[Number(cell.querySelector('v').textContent)]?.textContent;
+      }, {
+        sheetXml: decoder.decode(parts['xl/worksheets/sheet1.xml']),
+        stringsXml: decoder.decode(parts['xl/sharedStrings.xml']),
+      });
+      assert.equal(editedCell, 'ExcelEdit', 'the XLSX copy retains the edit in the cell named before pressing Enter');
     }
     assert.deepEqual(errors, []);
     await page.close();
