@@ -4,6 +4,7 @@
 #import <CoreNFC/CoreNFC.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Security/Security.h>
+#include <TargetConditionals.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -675,6 +676,19 @@ static void DispatchSceneUrl(NSURL *url) {
     self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
     self.window.rootViewController = [[IbisViewController alloc] init];
     [self.window makeKeyAndVisible];
+
+#if TARGET_OS_SIMULATOR
+    // simctl can stage a sample inside Documents without driving the Files UI.
+    NSString *sample = NSProcessInfo.processInfo.environment[@"IBIS_PREVIEW_DOCUMENT"];
+    if (sample.length > 0 && [sample isEqualToString:sample.lastPathComponent] &&
+        ![sample isEqualToString:@"."] && ![sample isEqualToString:@".."]) {
+        NSString *documents = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        NSString *path = [documents stringByAppendingPathComponent:sample];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
+            ibis_ios_on_open_path(path.UTF8String);
+        }
+    }
+#endif
 
     for (UIOpenURLContext *ctx in connectionOptions.URLContexts) {
         DispatchSceneUrl(ctx.URL);

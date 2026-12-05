@@ -16,8 +16,16 @@ android {
         targetSdk 36
         versionCode providers.gradleProperty('appVersionCode').getOrElse('1').toInteger()
         versionName providers.gradleProperty('appVersionName').getOrElse('0.8.9')
-        ndk {
-            abiFilters 'arm64-v8a'
+    }
+
+    buildTypes {
+        release {
+            ndk { abiFilters 'arm64-v8a' }
+        }
+        debug {
+            ndk {
+                abiFilters.add(providers.gradleProperty('previewAbi').getOrElse('arm64-v8a'))
+            }
         }
     }
 
