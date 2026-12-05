@@ -33,9 +33,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos, ios]
+        include:
+          - platform: macos
+            runner: xcode-27
+          - platform: ios
+            runner: macos-26
     name: Capture ${{ matrix.platform }}
-    runs-on: xcode-27
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -52,8 +56,6 @@ jobs:
 
       - name: Set up Xcode and Rust
         run: |
-          xcode=$(find /Applications -maxdepth 1 -type d -name 'Xcode_27*.app' | sort -Vr | sed -n '1p')
-          if [[ -n "$xcode" ]]; then sudo xcode-select -s "$xcode/Contents/Developer"; fi
           xcodebuild -version
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           if [[ "$PLATFORM" == ios ]]; then
@@ -79,7 +81,7 @@ jobs:
       - name: Build simulator app
         id: ios-build
         if: matrix.platform == 'ios'
-        run: scripts/build-ios.sh
+        run: scripts/build-ios.sh --release
 
       - name: Capture iPhone
         if: matrix.platform == 'ios'
@@ -165,7 +167,7 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_7
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: >-
             "$RUNNER_TEMP/store-screenshot-venv/bin/python" scripts/store-screenshots/capture.py

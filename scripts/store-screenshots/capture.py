@@ -87,8 +87,8 @@ def capture_ios(platform, app, samples, output):
     device = simctl("create", f"soraneDocs CI {platform}", model, runtime["identifier"])
     try:
         simctl("boot", device)
-        simctl("bootstatus", device, "-b", timeout=300)
-        simctl("install", device, str(app))
+        print(simctl("bootstatus", device, "-b", timeout=300), flush=True)
+        simctl("install", device, str(app), timeout=300)
         sandbox = Path(simctl("get_app_container", device, APP_ID, "data"))
         documents = sandbox / "Documents"
         documents.mkdir(exist_ok=True)
@@ -109,8 +109,11 @@ def capture_ios(platform, app, samples, output):
             capture_document(lambda image: simctl("io", device, "screenshot", str(image)),
                              output / f"{slug}.png", size, heading)
     finally:
-        simctl("shutdown", device, check=False)
-        simctl("delete", device)
+        try:
+            simctl("shutdown", device, check=False, timeout=20)
+            simctl("delete", device, check=False, timeout=20)
+        except subprocess.TimeoutExpired:
+            print(f"Simulator cleanup timed out: {device}", flush=True)
     return {"device": model, "os": runtime["version"]}
 
 
@@ -159,7 +162,12 @@ def capture_android(app, samples, output):
         def screenshot(path):
             path.write_bytes(adb("exec-out", "screencap", "-p", binary=True))
 
-        capture_document(screenshot, output / f"{slug}.png", ANDROID_SIZE, heading)
+        try:
+            capture_document(screenshot, output / f"{slug}.png", ANDROID_SIZE, heading)
+        except (RuntimeError, subprocess.SubprocessError):
+            log = adb("logcat", "-d", "-t", "1200", "-s", "ibisOffice:*", "AndroidRuntime:E")
+            (output / "android-logcat.txt").write_text(log + "\n", encoding="utf-8")
+            raise
     return {"device": android_shell("getprop", "ro.product.model"),
             "os": android_shell("getprop", "ro.build.version.release"),
             "abi": android_shell("getprop", "ro.product.cpu.abi")}
