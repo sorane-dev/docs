@@ -35,5 +35,5 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     // Right pane: drawing and settings.
     sidebar_def!("sidebar.ink", "sidebar.ink", Right, G::Tools, Pane, panels: &["pptx_ink_panel"], cmd: Some("pptx.ink"), open: Some(by_format), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.ai-assistant", "sidebar.ai-assistant", Right, G::Tools, Pane, panels: &[], cmd: None, open: Some(open_ai_assistant), start: false, available: ai_assistant, key: None, toolbar: None),
-    sidebar_def!("sidebar.customize-toolbar", "sidebar.customize-toolbar", Right, G::Tools, Pane, panels: &["pptx_ribbon_qat_panel"], cmd: Some("pptx.customize-ribbon"), open: Some(by_format), start: false, available: always, key: None, toolbar: None),
+    sidebar_def!("sidebar.customize-toolbar", "settings.toolbar.customize", Right, G::Tools, Pane, panels: &["pptx_ribbon_qat_panel"], cmd: Some("pptx.customize-ribbon"), open: Some(by_format), start: false, available: always, key: None, toolbar: None),
 ];

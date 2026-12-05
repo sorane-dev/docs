@@ -1466,6 +1466,7 @@ impl BaseEditor {
     /// Open or focus the Assistant sidebar.
     pub fn open_ai_assistant_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ai_panel = None;
+        self.variant_input = None;
         if self.ai_assistant.is_none() {
             let cfg = AiConfig::load_saved();
             let prompt_input = cx.new(|cx| {
@@ -7154,6 +7155,10 @@ impl BaseEditor {
 
     /// Render the Assistant right sidebar panel.
     pub fn sorane_assistant_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
+        // The selected variant pane uses the right sidebar while the Assistant session stays active.
+        if self.variant_input.is_some() {
+            return None;
+        }
         let kind = self.ai_doc_kind();
         let panel = self.ai_assistant.as_ref()?;
         #[cfg(target_family = "wasm")]

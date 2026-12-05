@@ -192,7 +192,19 @@ fn office_theme_color_picker_tracks_preset() {
                 _ => None,
             }).expect("toolbar palette");
             assert_eq!(palette.theme[0][4].rgb.0, expected_accent, "{kind:?} {preset}");
-            assert_eq!(palette.theme[1][4].rgb, ibis_formats::tinted(palette.theme[0][4].rgb, 800_000));
+            let scheme = [("accent1".into(), ibis_doc_model::Rgb(expected_accent))];
+            let lighter_accent = if kind == Kind::Document {
+                ibis_doc_model::FlowThemeColor::new("accent1", Some("33"), None)
+                    .resolve(&scheme)
+                    .unwrap()
+            } else {
+                ibis_doc_model::ThemeRef::with_brightness(ibis_doc_model::ThemeSlot::Accent1, 0.8)
+                    .unwrap()
+                    .resolve(&scheme)
+                    .unwrap()
+                    .rgb
+            };
+            assert_eq!(palette.theme[1][4].rgb, lighter_accent, "{kind:?} {preset}");
         }
     }
 }

@@ -37,5 +37,5 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     // Right pane: drawing and settings.
     sidebar_def!("sidebar.ink", "sidebar.ink", Right, G::Tools, Pane, panels: &["docx_ink_panel"], cmd: None, open: Some(by_format), start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.ai-assistant", "sidebar.ai-assistant", Right, G::Tools, Pane, panels: &[], cmd: None, open: Some(open_ai_assistant), start: false, available: ai_assistant, key: None, toolbar: None),
-    sidebar_def!("sidebar.customize-toolbar", "sidebar.customize-toolbar", Right, G::Tools, Pane, panels: &[], cmd: None, open: Some(|editor, _, window, cx| editor.open_toolbar_customize("docx", window, cx)), start: false, available: always, key: None, toolbar: None),
+    sidebar_def!("sidebar.customize-toolbar", "settings.toolbar.customize", Right, G::Tools, Pane, panels: &[], cmd: None, open: Some(|editor, _, window, cx| editor.open_toolbar_customize("docx", window, cx)), start: false, available: always, key: None, toolbar: None),
 ];
