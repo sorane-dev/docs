@@ -10321,6 +10321,15 @@ fn write_markdown_shape_placement(
     out.push_str(" -->\n\n");
 }
 
+/// Scale the default slide layout to the document canvas, leaving positioned
+/// shapes (explicit Markdown coordinates) in their original units.
+fn scale_auto_slide_frame(frame: EmuRect, slide: EmuSize) -> EmuRect {
+    let standard = EmuSize::WIDESCREEN;
+    let x = |value| value * slide.width / standard.width;
+    let y = |value| value * slide.height / standard.height;
+    EmuRect::new(x(frame.x), y(frame.y), x(frame.width), y(frame.height))
+}
+
 /// Open a Markdown document as a PowerPoint presentation, resolving relative image paths against `base_dir`.
 pub fn open_markdown_presentation_with_base_dir(
     data: Vec<u8>,
@@ -10544,11 +10553,28 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 _ => None,
             })
             .sum();
-        let has_visuals = blocks.iter().any(|(block, _)| !matches!(block, SlideBlock::Text(_)));
+        let visual_count = blocks.iter().filter(|(block, placement)| {
+            placement.is_none() && !matches!(block, SlideBlock::Text(_))
+        }).count() as i64;
+        let slide_size = opened.presentation.slide_size;
 
-        // Populate title placeholder (shape 0).
+        // Keep the title above generated content. A title-only cover can
+        // retain the layout's larger, vertically centered placeholder.
+        let slide = &mut opened.presentation.slides[idx];
         if let Some(title_text) = slide_title {
-            if let Some(sh) = opened.presentation.slides[idx].shapes.get_mut(0) {
+            if let Some(sh) = slide.shapes.first_mut() {
+                let title_rect = if blocks.is_empty() {
+                    sh.frame
+                } else {
+                    EmuRect::new(762_000, 300_000, 10_668_000, 1_100_000)
+                };
+                let frame = scale_auto_slide_frame(title_rect, slide_size);
+                if frame != sh.frame {
+                    sh.frame = frame;
+                    if let Some(placeholder) = slide.placeholders.get_mut(&sh.id) {
+                        placeholder.own_frame = true;
+                    }
+                }
                 if let Some(body) = shape_text_body_mut(&mut sh.kind) {
                     let title_size = match &ds_theme {
                         Some(theme) => if idx == 0 { theme.slide_cover_title_hp } else { theme.slide_title_hp },
@@ -10573,26 +10599,45 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             }
         }
 
-        let text_width = if has_visuals { 5_100_000 } else { 10_668_000 };
-        let visual_frame = if text_lines == 0 {
+        let text_width = if visual_count > 0 { 5_100_000 } else { 10_668_000 };
+        let visual_column = scale_auto_slide_frame(if text_lines == 0 {
             EmuRect::new(762_000, 1_550_000, 10_668_000, 4_750_000)
         } else {
             EmuRect::new(6_160_000, 1_550_000, 5_270_000, 4_750_000)
-        };
+        }, slide_size);
+        let visual_count = visual_count.max(1);
+        let visual_gap = (visual_column.height / 25).min(visual_column.height / visual_count / 4);
+        let visual_height = visual_column.height - visual_gap * (visual_count - 1);
         let shapes = &mut opened.presentation.slides[idx].shapes;
         let mut body_placeholder = (shapes.len() > 1).then(|| shapes.remove(1));
         // Interleaved visuals split the text into multiple shapes. Share the original
         // text column between them, counting explicit line breaks in literal fences.
         let mut used_lines = 0;
+        let mut visual_index = 0;
         for (block, mut placement) in blocks {
             let before = opened.presentation.slides[idx].shapes.len();
-            let visual_frame = placement.as_ref().map_or(visual_frame, |placement| placement.frame);
+            let visual_frame = if let Some(placement) = &placement {
+                placement.frame
+            } else if matches!(block, SlideBlock::Text(_)) {
+                visual_column
+            } else {
+                let top = visual_height * visual_index / visual_count;
+                visual_index += 1;
+                let bottom = visual_height * visual_index / visual_count;
+                EmuRect::new(
+                    visual_column.x, visual_column.y + top + visual_gap * (visual_index - 1),
+                    visual_column.width, bottom - top,
+                )
+            };
             match block {
                 SlideBlock::Text(paragraphs) => {
                     let top = 4_750_000 * used_lines / text_lines.max(1);
                     used_lines += line_count(&paragraphs);
                     let bottom = 4_750_000 * used_lines / text_lines.max(1);
-                    let frame = EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top);
+                    let frame = scale_auto_slide_frame(
+                        EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top),
+                        slide_size,
+                    );
                     let mut shape = body_placeholder.take().unwrap_or_else(|| ibis_doc_model::Shape {
                         id: fresh_shape_id(),
                         frame,
@@ -10602,7 +10647,12 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         kind: ShapeKind::TextBox(Default::default()),
                         floating: None,
                     });
-                    shape.frame = frame;
+                    if shape.frame != frame {
+                        shape.frame = frame;
+                        if let Some(placeholder) = opened.presentation.slides[idx].placeholders.get_mut(&shape.id) {
+                            placeholder.own_frame = true;
+                        }
+                    }
                     if let Some(mut auto) = placement.as_mut().and_then(|place| place.auto_shape.take()) {
                         if !paragraphs.is_empty() {
                             auto.text = Some(ibis_doc_model::TextBody { paragraphs, ..Default::default() });
@@ -13696,6 +13746,44 @@ _transition: push 250ms
         assert_eq!(saved.slides[1].transition, deck.slides[1].transition);
         for slide in &saved.slides {
             assert_eq!(slide.shape_names.get(&slide.shapes[0].id).map(String::as_str), Some("!!Highlight"));
+        }
+    }
+
+    #[test]
+    fn marp_auto_layout_fits_narrow_slides_with_multiple_visuals() {
+        let input = br"---
+marp: true
+size: 4:3
+---
+
+# Compare
+
+Left-hand explanation.
+
+| Name |
+| ---- |
+| First |
+
+The context continues.
+
+| Name |
+| ---- |
+| Second |
+";
+        let deck = crate::read(&import_markdown_to_pptx_bytes(input).unwrap()).unwrap();
+        let slide = &deck.slides[0];
+        let tables: Vec<_> = slide.shapes.iter()
+            .filter(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+            .map(|shape| shape.frame).collect();
+        assert_eq!(tables.len(), 2);
+        assert!(tables[0].y + tables[0].height < tables[1].y);
+        let title = slide.shapes[0].frame;
+        assert!(title.y + title.height < tables[0].y);
+        for shape in &slide.shapes {
+            let frame = shape.frame;
+            assert!(frame.x >= 0 && frame.y >= 0);
+            assert!(frame.x + frame.width <= deck.slide_size.width, "{frame:?}");
+            assert!(frame.y + frame.height <= deck.slide_size.height, "{frame:?}");
         }
     }
 
