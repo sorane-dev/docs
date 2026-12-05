@@ -13,7 +13,7 @@ soraneSpot は、フォームを配布し、インストール不要のブラウ
 | 避難所名簿のような一方向の回収 | 帳票ごとに受付先を固定し、アカウント登録なしで提出する。保存済みの配布情報でオフライン入力を続けられるようにし、同じ暗号化済み回答を QR とオンライン経路で届けた場合も、一つの回答に集約する。 |
 | 受付後に確認や差し戻しが必要な手続き | soraneSend の `Invite` や `Knock` を使い、提出者ごとの返信先を持つチャネルへ進む。本人確認が必要な手続きでは窓口ポリシーを適用する。 |
 
-Spot v1 は短い `spot1:` 封筒、端末内キュー、QR 受け渡しを備える。Send の現行 Web 版には、フォーム受付全体を置き換える操作フローが揃っていない。Docs が生成した合成データの `spot1:` 封筒を Send の TypeScript 実装で復号し、封筒 ID が一致することを確認した。次は互換リレーから SDK で回答を回収し、Docs で名簿を復元する一連の回帰試験を作る。移行用の Spot v1 互換処理が必要なら Send 側で管理する。新形式へ変える前に、旧 QR と受付鍵、オフライン端末の未送信回答、回線復帰時の再送、QR の収容サイズ、重複排除と受領状態を検証する。[Spot v1 の仕様](spot-relay-protocol.md) · [Send のチャネル設計](https://github.com/sorane-dev/send/blob/main/docs/design/did-management-and-social-graph-ja.md)
+現行 Spot の短い回答用 QR、端末内キュー、オフライン時の受け渡しは、新しい実装でも提供する。新しい帳票、受付鍵、配布 QR で試験し、オンライン提出、オフラインでの QR 受け渡し、回線復帰後の再送から、Send SDK による回収と Docs の名簿出力まで通す。同じ暗号化済み回答を複数の経路で渡した場合は一件に集約する。旧 Spot v1 の QR・受付鍵・未送信回答の引き継ぎは移行の条件に含めない。[現行 Spot v1 の仕様](spot-relay-protocol.md) · [Send のチャネル設計](https://github.com/sorane-dev/send/blob/main/docs/design/did-management-and-social-graph-ja.md)
 
 ## 電子申請との連携
 
@@ -32,4 +32,4 @@ Spot v1 は短い `spot1:` 封筒、端末内キュー、QR 受け渡しを備�
 
 ## 旧リレーの運用切り替え
 
-旧 Docs リレーの `/api/delivery/v1` と独立した Send リレーは異なるストレージを参照する。旧 URL の利用状況と保持すべきデータを調べ、利用者に新しい配信先を案内し、必要なデータの移行または保全を決めてから切り替える。署名済み Manifest の URL やレコードは、旧 URL の転送だけで移行できない。Spot と共有している Durable Object の名前と SQLite の既存データを保全する。
+Docs の旧配信 API `/api/delivery/v1` は終了する。新規配信は独立した Send リレーを使う。旧 URL の転送や旧データの移行を切り替えの条件に含めない。現在の Spot が使用する Durable Object の構成と保存済みデータは、Docs の配信 API の終了とは別に管理する。
