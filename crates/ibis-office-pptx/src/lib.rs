@@ -396,7 +396,7 @@ impl FormatEditor for Presentation {
             return Err("only selected Mermaid images have editable source in presentations".into());
         }
         let (slide, shape, media, text) = editor.ai_selected_mermaid_source().ok_or("select a Mermaid image with retained source first")?;
-        Ok(EditableSource { target: format!("mermaid:{}:{}:{}:{}", editor.file_id, slide.0, shape.0, media.0), text })
+        Ok(EditableSource { target: format!("mermaid:{}:{}:{}:{}", editor.file_id, slide.0, shape.0, media.0), text, edinet_facts: Ok(None) })
     }
 
     fn apply_ai_source(editor: &mut BaseEditor, kind: crate::shell::ai_tools::EditableSourceKind, source: String, cx: &mut Context<BaseEditor>) -> Result<(), String> {

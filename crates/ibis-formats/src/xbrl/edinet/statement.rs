@@ -656,6 +656,28 @@ mod tests {
         assert!(report.report_markdown.contains("9007199254740993"));
         assert!(report.report_html.contains("<table>"));
         assert!(report.slides_markdown.contains("営業収益"));
+        use crate::xbrl::edinet::{is_statement_markdown, statement_chart_concepts};
+        assert!(is_statement_markdown(&report.source_markdown, false));
+        let legacy = report.source_markdown.replace("x-ibis-format: edinet-statement\n", "");
+        assert!(is_statement_markdown(&legacy, true));
+        assert!(!is_statement_markdown(&legacy, false));
+        let selector = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2023-12-01/jppfs_cor#Revenue";
+        assert_eq!(
+            statement_chart_concepts(report.facts_json.as_bytes(), 10).unwrap(),
+            [(selector.to_owned(), "営業収益".to_owned())],
+        );
+        assert_eq!(report.chart_summary, "営業収益（{http://www.xbrl.org/2003/iso4217}JPY）\n当期 12\n前期 10");
+        let opened = crate::markdown::open_markdown(report.source_markdown.as_bytes().to_vec()).unwrap();
+        let edited_source = report.source_markdown.replace("Revenue", selector);
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let (edited, _) = crate::markdown::reparse_markdown_document_with_source_map(
+            &edited_source, flow, &mut Vec::new(), Some(&opened.source), Some(&opened.presentation), None,
+        ).unwrap();
+        let saved = crate::markdown::export_markdown(&edited, &[]);
+        assert!(is_statement_markdown(&saved, false));
+        assert!(saved.contains(&format!("chart_concept: \"{selector}\"")));
+        let reopened = crate::xbrl::edinet::render_statement_markdown(&saved, report.facts_json.as_bytes()).unwrap();
+        assert_eq!(reopened.chart_summary, report.chart_summary);
         let regenerated = crate::xbrl::edinet::render_statement_markdown(
             &report.source_markdown, report.facts_json.as_bytes(),
         ).unwrap();

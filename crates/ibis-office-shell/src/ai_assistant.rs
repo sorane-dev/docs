@@ -499,6 +499,13 @@ struct SourceEdit {
     target: String,
     before: String,
     replacement: String,
+    edinet_facts: Option<std::sync::Arc<[u8]>>,
+    preview: Option<SourcePreview>,
+}
+
+struct SourcePreview {
+    summary: String,
+    slides: Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -538,7 +545,12 @@ impl AssistantReview {
         let preview = if let Some((_, preview)) = &credential {
             preview.clone()
         } else if let Some(source) = &turn.source_edit {
-            source_edit_preview(&source.before, &source.replacement)
+            let diff = source_edit_preview(&source.before, &source.replacement);
+            if let Some(preview) = &source.preview {
+                format!("{}\n\n{diff}", preview.summary)
+            } else {
+                diff
+            }
         } else if turn.base.workbook.is_some() {
             workbook_preview(&turn, labels)
         } else {
@@ -5078,7 +5090,28 @@ impl BaseEditor {
         if current.target != source.target || current.text != source.before {
             return Err("ソースまたは選択範囲が変更されました。変更案を作り直してください。".into());
         }
+        if current.edinet_facts? != source.edinet_facts {
+            return Err("facts.json が変更されました。変更案を作り直してください。".into());
+        }
         with_format!(self, apply_ai_source(self, source.kind, source.replacement.clone(), cx))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_source_slide_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.ai_assistant.as_ref()
+            .and_then(|panel| panel.assistant_review.as_ref())
+            .and_then(|review| review.turn.source_edit.as_ref())
+            .and_then(|source| source.preview.as_ref())
+        else { return };
+        match ibis_formats::markdown::open_markdown_presentation(preview.slides.clone()) {
+            Ok(opened) => Self::open_prepared_assistant_markdown(
+                "EDINET スライド プレビュー.md".into(),
+                opened,
+                crate::ai_tools::OpenDocumentTarget::Window,
+                cx,
+            ),
+            Err(error) => self.set_status(error.to_string(), cx),
+        }
     }
 
     #[cfg(target_family = "wasm")]
@@ -6010,26 +6043,69 @@ impl BaseEditor {
                 source.push_str(lines.next().unwrap());
                 next += 1;
             }
-            return Ok(json!({
+            let mut result = json!({
                 "target": current.target, "start_line": start, "source": source,
                 "next_line": lines.peek().map(|_| next),
-            }));
+            });
+            if let Some(facts) = current.edinet_facts?.as_deref() {
+                let concepts = ibis_formats::xbrl::edinet::statement_chart_concepts(facts, 65)
+                    .map_err(|error| error.to_string())?;
+                let truncated = concepts.len() > 64;
+                let choices: Vec<_> = concepts.into_iter().take(64)
+                    .filter(|(selector, _)| selector.len() <= 512)
+                    .map(|(selector, label)| json!({
+                        "chart_concept": selector,
+                        "label": label.chars().take(100).collect::<String>(),
+                    }))
+                    .collect();
+                result["chart_concepts"] = json!(choices);
+                result["more_chart_concepts"] = json!(truncated);
+            }
+            return Ok(result);
         }
         let args: ReplaceSourceText = serde_json::from_str(arguments).map_err(|error| format!("invalid arguments: {error}"))?;
         let current = source(args.kind)?;
         if current.target != args.target {
             return Err("the source target changed; read it again".into());
         }
+        let edinet_facts = current.edinet_facts?;
         let text = match &turn.source_edit {
-            Some(proposal) if proposal.kind == args.kind && proposal.target == args.target => &proposal.replacement,
+            Some(proposal) if proposal.kind == args.kind && proposal.target == args.target => {
+                if current.text != proposal.before || edinet_facts != proposal.edinet_facts {
+                    return Err("the source or its facts changed; discard the proposal and read it again".into());
+                }
+                &proposal.replacement
+            }
             Some(_) => return Err("review the proposed edit before switching source targets".into()),
             None => &current.text,
         };
         let replacement = replace_unique_source(text, &args.expected, &args.replacement)?;
         let changed = replacement != *text;
-        turn.source_edit = (replacement != current.text).then_some(SourceEdit {
-            kind: args.kind, target: current.target, before: current.text, replacement,
-        });
+        turn.source_edit = if replacement == current.text {
+            None
+        } else {
+            let preview = edinet_facts.as_deref().map(|facts| {
+                if ibis_formats::xbrl::edinet::is_statement_markdown(&current.text, false)
+                    && !ibis_formats::xbrl::edinet::is_statement_markdown(&replacement, false)
+                {
+                    return Err("keep x-ibis-format: edinet-statement in the report front matter".into());
+                }
+                ibis_formats::xbrl::edinet::render_statement_markdown(&replacement, facts)
+                    .map(|report| SourcePreview {
+                        summary: report.chart_summary,
+                        slides: report.slides_markdown.into_bytes(),
+                    })
+                    .map_err(|error| error.to_string())
+            }).transpose()?;
+            Some(SourceEdit {
+                kind: args.kind,
+                target: current.target,
+                before: current.text,
+                replacement,
+                edinet_facts,
+                preview,
+            })
+        };
         Ok(json!({ "ok": true, "changed": changed, "staged": turn.source_edit.is_some() }))
     }
 
@@ -8272,6 +8348,10 @@ impl BaseEditor {
                 .child(div().id("ai-workbook-preview").max_h(px(180.0)).overflow_y_scroll()
                     .text_xs().child(review.preview.clone()))
                 .children(check_review)
+                .when(review.turn.source_edit.as_ref().is_some_and(|source| source.preview.is_some()), |card| {
+                    card.child(Button::new("ai-source-slide-preview").small().label("スライドをプレビュー")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_source_slide_preview(cx))))
+                })
                 .child(h_flex().gap_2().child(apply).child(discard))
                 .children(check_trial)
                 .into_any_element()
@@ -9325,6 +9405,80 @@ mod assistant_review_tests {
         for name in ["issue_vc_preview", "prepare_oid4vp_presentation"] {
             assert_eq!(super::acp_editor_tool_access(name), Some(Edit), "{name}");
         }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[test]
+    fn edinet_source_edit_stages_a_native_chart_and_rejects_stale_facts() {
+        use crate::ai_tools::{EditableSource, editable_edinet_facts};
+        use serde_json::json;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("report-source.md");
+        let sidecar = path.with_file_name("facts.json");
+        let text = "---\nx-ibis-format: edinet-statement\nchart_concept: Revenue\n---\n\n# 財務レポート\n";
+        let facts = json!({
+            "format": "edinet-statement/1",
+            "disclosure_sha256": "", "taxonomy_sha256": "",
+            "statement": {
+                "instance": "sample.xbrl", "role": "urn:statement", "entity_scheme": "urn:company",
+                "entity": "sample",
+                "periods": [
+                    {"context": "current", "start": "2024-04-01", "end": "2025-03-31"},
+                    {"context": "prior", "start": "2023-04-01", "end": "2024-03-31"}
+                ],
+                "rows": [
+                    {"label": "売上高", "values": ["1200", "1100"], "unit": "JPY", "depth": 0,
+                     "namespace": "urn:statement", "concept": "Revenue", "label_source": "fixture"},
+                    {"label": "営業利益", "values": ["200", "100"], "unit": "JPY", "depth": 0,
+                     "namespace": "urn:statement", "concept": "OperatingIncome", "label_source": "fixture"}
+                ]
+            }
+        }).to_string();
+        std::fs::write(&path, text).unwrap();
+        std::fs::write(&sidecar, &facts).unwrap();
+        let base = ibis_formats::markdown::open_markdown(text.as_bytes().to_vec()).unwrap().presentation;
+        let mut turn = AssistantTurn {
+            draft: Document::new(base.clone()), base, path: Some(path.clone()), file_id: 0,
+            source: None, active: ibis_doc_model::SlideId(0), selection: None, navigate: false,
+            private_chart_source: false, source_edit: None,
+        };
+        let read = |_| Ok(EditableSource {
+            target: "markdown:0".into(),
+            text: text.into(),
+            edinet_facts: editable_edinet_facts(Some(&path), text),
+        });
+        let response = BaseEditor::stage_source_tool(
+            "read_editable_source", r#"{"kind":"markdown"}"#, &mut turn, read,
+        ).unwrap();
+        assert_eq!(response["chart_concepts"][1]["label"], "営業利益");
+
+        let replace = |expected: &str, replacement: &str| json!({
+            "kind": "markdown", "target": "markdown:0",
+            "expected": expected, "replacement": replacement,
+        }).to_string();
+        let invalid = replace("Revenue", "Missing");
+        assert!(BaseEditor::stage_source_tool("replace_source_text", &invalid, &mut turn, read).is_err());
+        assert!(turn.source_edit.is_none());
+
+        let select = replace("Revenue", "OperatingIncome");
+        BaseEditor::stage_source_tool("replace_source_text", &select, &mut turn, read).unwrap();
+        let proposal = turn.source_edit.as_ref().unwrap();
+        assert_eq!(proposal.replacement, text.replace("Revenue", "OperatingIncome"));
+        let preview = proposal.preview.as_ref().unwrap();
+        assert_eq!(preview.summary, "営業利益（JPY）\n当期 200\n前期 100");
+        let slides = ibis_formats::markdown::open_markdown_presentation(preview.slides.clone()).unwrap();
+        assert_eq!(slides.presentation.slides.len(), 4);
+        assert!(slides.presentation.slides[2].shapes.iter()
+            .any(|shape| matches!(&shape.kind, ibis_doc_model::ShapeKind::Chart(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), facts);
+
+        std::fs::write(&sidecar, facts.replace("200", "201")).unwrap();
+        let title = replace("# 財務レポート", "# 変更案");
+        let error = BaseEditor::stage_source_tool("replace_source_text", &title, &mut turn, read).unwrap_err();
+        assert!(error.contains("facts changed"));
+        assert_eq!(turn.source_edit.as_ref().unwrap().replacement, text.replace("Revenue", "OperatingIncome"));
     }
 
     #[test]

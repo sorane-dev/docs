@@ -705,12 +705,24 @@ impl FormatEditor for Document {
                     return Err("open a Markdown document to edit its source".into());
                 }
                 let doc = editor.flow().ok_or("no active document")?;
-                let text = ibis_formats::markdown::export_markdown(doc, &editor.presentation().media);
-                Ok(EditableSource { target: format!("markdown:{}", editor.file_id), text })
+                let media = &editor.presentation().media;
+                let text = editor.markdown_source_text().map(str::to_owned)
+                    .or_else(|| {
+                        let (original, map, original_doc) = editor.source.as_ref()?.original_markdown()?;
+                        ibis_formats::markdown::try_patch_markdown_from_visual_edit(
+                            original, original_doc, map, doc, media,
+                        ).map(|(text, _)| text)
+                    })
+                    .unwrap_or_else(|| ibis_formats::markdown::export_markdown(doc, media));
+                #[cfg(not(target_family = "wasm"))]
+                let edinet_facts = crate::shell::ai_tools::editable_edinet_facts(editor.file_path().as_deref(), &text);
+                #[cfg(target_family = "wasm")]
+                let edinet_facts = Ok(None);
+                Ok(EditableSource { target: format!("markdown:{}", editor.file_id), text, edinet_facts })
             }
             EditableSourceKind::Mermaid => {
                 let (at, media, text) = editor.ai_selected_mermaid_source().ok_or("select a Mermaid image with retained source first")?;
-                Ok(EditableSource { target: format!("mermaid:{}:{}:{}:{}", editor.file_id, at.para, at.offset, media.0), text })
+                Ok(EditableSource { target: format!("mermaid:{}:{}:{}:{}", editor.file_id, at.para, at.offset, media.0), text, edinet_facts: Ok(None) })
             }
         }
     }
@@ -722,7 +734,7 @@ impl FormatEditor for Document {
         }
         match kind {
             EditableSourceKind::Markdown => {
-                if !editor.replace_markdown_text(&source, cx) {
+                if !editor.replace_markdown_text(&source, true, cx) {
                     return Err("could not apply the Markdown source".into());
                 }
                 editor.relayout_now(cx);

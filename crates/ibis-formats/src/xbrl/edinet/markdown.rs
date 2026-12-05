@@ -26,6 +26,7 @@ pub struct MarkdownReport {
     pub report_markdown: String,
     pub report_html: String,
     pub slides_markdown: String,
+    pub chart_summary: String,
 }
 
 /// Extract statement facts and generate portable views without creating an Office document.
@@ -43,7 +44,9 @@ pub fn statement_markdown(
     };
     let selector =
         serde_json::to_string(chart_concept).map_err(|error| Error::new(error.to_string()))?;
-    let markdown = format!("---\nchart_concept: {selector}\n---\n\n# EDINET 財務レポート\n");
+    let markdown = format!(
+        "---\nx-ibis-format: edinet-statement\nchart_concept: {selector}\n---\n\n# EDINET 財務レポート\n"
+    );
     render(&source, &markdown)
 }
 
@@ -52,12 +55,52 @@ pub fn render_statement_markdown(
     source_markdown: &str,
     facts_json: &[u8],
 ) -> Result<MarkdownReport, Error> {
+    render(&read_facts(facts_json)?, source_markdown)
+}
+
+fn read_facts(facts_json: &[u8]) -> Result<Source, Error> {
     let source: Source = serde_json::from_slice(facts_json)
         .map_err(|error| Error::new(format!("Invalid statement facts: {error}")))?;
     if source.format != FORMAT {
         return Err(Error::new("Unsupported statement facts format"));
     }
-    render(&source, source_markdown)
+    Ok(source)
+}
+
+/// Detect explicit EDINET sources and, for the original output filename, legacy sources.
+pub fn is_statement_markdown(markdown: &str, allow_legacy: bool) -> bool {
+    crate::markdown::roundtrip::frontmatter(markdown).is_some_and(|(yaml, _)| {
+        crate::markdown::roundtrip::metadata_value(yaml, "x-ibis-format") == Some("edinet-statement")
+            || (allow_legacy && serde_saphyr::from_str::<Settings>(yaml).is_ok())
+    })
+}
+
+/// List chartable concepts with their labels so an author can select them by name.
+pub fn statement_chart_concepts(
+    facts_json: &[u8],
+    limit: usize,
+) -> Result<Vec<(String, String)>, Error> {
+    Ok(read_facts(facts_json)?
+        .statement
+        .rows
+        .into_iter()
+        .filter(|row| chart_values(row).is_some())
+        .take(limit)
+        .map(|row| (format!("{}#{}", row.namespace, row.concept), row.label))
+        .collect())
+}
+
+fn chart_values(row: &StatementRow) -> Option<[f64; 2]> {
+    let [current, prior] = row.values.each_ref().map(|value| {
+        value
+            .as_ref()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite())
+    });
+    if row.unit.is_empty() {
+        return None;
+    }
+    Some([current?, prior?])
 }
 
 #[derive(Deserialize)]
@@ -101,17 +144,9 @@ fn render(source: &Source, source_markdown: &str) -> Result<MarkdownReport, Erro
     if selected.unit.is_empty() {
         return Err(Error::new("Chart concept requires a unit"));
     }
-    let [current, prior] = selected.values.each_ref().map(|value| {
-        value
-            .as_ref()
-            .and_then(|value| value.parse::<f64>().ok())
-            .filter(|value| value.is_finite())
-    });
-    let (Some(current), Some(prior)) = (current, prior) else {
-        return Err(Error::new(
-            "Chart concept requires finite numeric values for both periods",
-        ));
-    };
+    let [current, prior] = chart_values(selected).ok_or_else(|| {
+        Error::new("Chart concept requires finite numeric values for both periods")
+    })?;
 
     let [current_period, prior_period] = &statement.periods;
     let period = |start: &str, end: &str| format!("{} 〜 {}", text(start), text(end));
@@ -123,6 +158,14 @@ fn render(source: &Source, source_markdown: &str) -> Result<MarkdownReport, Erro
         "{label}のXBRL記録値は、当期 **{}**、前期 **{}** です。単位は {unit} です。",
         value(selected, 0),
         value(selected, 1),
+    );
+    let [current_value, prior_value] = selected
+        .values
+        .each_ref()
+        .map(|value| value.as_deref().unwrap_or_default());
+    let chart_summary = format!(
+        "{}（{}）\n当期 {}\n前期 {}",
+        selected.label, selected.unit, current_value, prior_value,
     );
     let mut provenance = String::new();
     writeln!(provenance, "- インスタンス · {}", text(&statement.instance)).unwrap();
@@ -197,6 +240,7 @@ fn render(source: &Source, source_markdown: &str) -> Result<MarkdownReport, Erro
         report_markdown,
         report_html,
         slides_markdown,
+        chart_summary,
     })
 }
 

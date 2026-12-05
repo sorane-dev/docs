@@ -1779,7 +1779,7 @@ impl BaseEditor {
             },
         };
 
-        let applied = self.replace_markdown_text(&markdown_to_apply, cx);
+        let applied = self.replace_markdown_text(&markdown_to_apply, false, cx);
         if applied {
             self.relayout_now(cx);
             let synced_flow = self.presentation().flow.clone();
@@ -1804,7 +1804,9 @@ impl BaseEditor {
         applied
     }
 
-    pub(crate) fn replace_markdown_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn replace_markdown_text(
+        &mut self, text: &str, retain_exact_source: bool, cx: &mut Context<Self>,
+    ) -> bool {
         let Some(current_doc) = self.flow().cloned() else {
             return false;
         };
@@ -1863,6 +1865,13 @@ impl BaseEditor {
         remap_document_media(&mut new_doc, &media_remap);
 
         let applied = self.run_flow(vec![FlowCommand::ReplaceDocument(Box::new(new_doc))], cx);
+        // Preserve the approved source verbatim when saving a metadata-only edit.
+        if applied && retain_exact_source
+            && let Some(flow) = self.presentation().flow.clone()
+            && let Some(source) = &mut self.source
+        {
+            Arc::make_mut(source).set_original_markdown(text.to_owned(), new_map.clone(), flow);
+        }
         if applied
             && let Some(ms) = self.doc_state_mut().and_then(|s| s.markdown_source.as_mut())
         {
