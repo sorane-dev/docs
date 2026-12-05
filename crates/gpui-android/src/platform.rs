@@ -214,7 +214,7 @@ impl AndroidPlatform {
                         });
                     }
                     if enter {
-                        log::info!("ibis-android: ime enter via commitText({:?})", text);
+                        log::info!("ibis-android: ime enter via commitText");
                         self.send_key(&window, "enter");
                     }
                     window.request_frame();

@@ -653,7 +653,6 @@ extern "system" fn native_on_ime_key(_env: JNIEnv<'_>, _class: JClass<'_>, key_c
     let Some(text) = crate::ime_key::text_for_key(key_code, unicode) else {
         return 0;
     };
-    log::info!("ibis-android: ime key event {key_code} -> commit {text:?}");
     if let Some(state) = BRIDGE.get() {
         state.ime_queue.lock().push_back(ImeBridgeEvent::Commit(text));
         state.waker.wake();
