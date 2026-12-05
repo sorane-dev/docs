@@ -194,7 +194,7 @@ fn office_theme_color_picker_tracks_preset() {
             assert_eq!(palette.theme[0][4].rgb.0, expected_accent, "{kind:?} {preset}");
             let scheme = [("accent1".into(), ibis_doc_model::Rgb(expected_accent))];
             let lighter_accent = if kind == Kind::Document {
-                ibis_doc_model::FlowThemeColor::new("accent1", Some("33"), None)
+                ibis_doc_model::FlowThemeColor::new("accent1", Some("33"), None::<&str>)
                     .resolve(&scheme)
                     .unwrap()
             } else {
