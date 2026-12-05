@@ -15,8 +15,8 @@ For branch policy, upstream syncing, Git identity, and release/CI provenance rul
 | `crates/` | Rust workspace members (core Office engine, extended formats, MCP, Knowledge Workspace, mobile GPUI backends, Pocket edition) |
 | `forks/` | Git submodules for forked/pinned GPUI (`gpui-base`, `gpui-component`, `gpui-kit`, `gpui-pre*`) and `hayro-jpeg2000` |
 | `apps/` | Native mobile app wrappers (`apps/android/`, `apps/ios/`) |
-| `www/` | Web/PWA frontend (`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, `www/spot/` for Spot & Delivery) |
-| `worker/` | Cloudflare Worker backend (`index.ts`, `delivery-relay.ts`, `delivery-threads.ts`, `spot-relay.ts`, `github-vault.ts`, `google-vault.ts`, `oidc-provider.ts`, `vc-verifier.ts`, `wasm-delivery.ts`, etc.) |
+| `www/` | Web/PWA frontend (`index.html`, `editor.html`, `main.ts`, `boot.ts`, `local-file.ts`, `pwa-*`, `sorane-*-vault.js`, `www/spot/` for Spot form collection) |
+| `worker/` | Cloudflare Worker backend (`index.ts`, `spot-relay.ts`, `github-vault.ts`, `google-vault.ts`, `oidc-provider.ts`, `wasm-delivery.ts`, etc.) |
 | `tools/` | Developer & build utilities (`ibis-bench`, `ibis-font-subsetter`, `ibis-image-provenance-check`) |
 | `scripts/` | Build, bundle, SBOM/CBOM, Artifact Attestation, font-subsetting, and Playwright/Node browser test scripts |
 | `deploy/` | Portable deployment targets (`deploy/container/`, `deploy/firebase/`) |
@@ -79,7 +79,7 @@ flowchart TB
   - `ibis-doc-service`: Shared headless document/data/VC/building/binding tool catalog (`crates/ibis-doc-service/src/tools_*.rs`).
   - `ibis-mcp`: MCP server (stdio & `--http`) exposing the `ibis-doc-service` catalog plus the live Desktop Assistant bridge.
 - **Sorane Workspace, Mobile & Pocket**:
-  - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, and `form_assist` (Binding IR + VC + Delivery).
+  - `sorane-workspace`: Obsidian-style multi-pane knowledge shell, Wiki links, OKF v0.3, Local Graph, Proofread, Binary Inspector, and `form_assist` (Binding IR + VC).
   - `sorane-github`: Platform-agnostic GitHub App Vault client.
   - `sorane-pocket`: Lightweight Slint UI (320×170) for M5Stack Cardputer Zero.
   - `gpui-android` / `gpui-ios`: Native mobile GPUI + `gpui-pre-wgpu` backends.
@@ -111,7 +111,7 @@ When adding a new format, tool, or web module, verify every integration point so
 2. Add unit tests in `ibis-doc-service` (`cargo test -p ibis-doc-service --lib`).
 3. Document the tool in `docs/mcp.md` and `docs/mcp-ja.md` (and `crates/ibis-mcp/README.md` if it introduces a new category or CLI flag).
 
-### Modifying Web, Spot, Delivery, or Worker Code
+### Modifying Web, Spot, or Worker Code
 1. Build Spot modules explicitly if testing locally: `npm run build:spot`.
 2. Run the full Web + Worker TypeScript & unit test suite: `npm run test:web`.
 3. Type-check the Cloudflare Worker: `npm run check:worker`.
@@ -140,7 +140,6 @@ scripts/build-web.sh --release
 python3 scripts/check-web-assets.py
 
 # Browser E2E tests (requires built assets / Playwright)
-npm run test:delivery-browser
 npm run test:spot-roster-browser
 npm run test:pwa-offline
 ```

@@ -2401,7 +2401,6 @@ docx.student-record.form-read-error	Could not read the selected file.
 docx.student-record.form-parse-error	Check the format of the form definition or record data.
 docx.student-record.ready-to-send	Required fields are filled. Review and send when ready.
 docx.student-record.missing-fields	Some required fields are blank (select an item to jump to its cell).
-docx.student-record.confirm-send	Confirm & Send…
 docx.view.marks.optional-hyphens	Optional hyphens
 docx.view.marks.anchors	Object anchors
 docx.page-setup.tab-other	Layout
