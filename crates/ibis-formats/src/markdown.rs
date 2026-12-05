@@ -10230,6 +10230,7 @@ struct MarkdownShapePlacement {
     flip_h: bool,
     flip_v: bool,
     auto_shape: Option<ibis_doc_model::AutoShape>,
+    morph_name: Option<String>,
 }
 
 fn parse_markdown_shape_placement(text: &str) -> Result<MarkdownShapePlacement, Error> {
@@ -10270,10 +10271,19 @@ fn parse_markdown_shape_placement(text: &str) -> Result<MarkdownShapePlacement, 
     } else {
         None
     };
-    Ok(MarkdownShapePlacement { frame, rotation, flip_h: flip("flip_h")?, flip_v: flip("flip_v")?, auto_shape })
+    let morph_name = data.get("morph_name").map(|name| {
+        name.as_str().filter(|name| name.starts_with("!!")).map(str::to_owned).ok_or_else(invalid)
+    }).transpose()?;
+    Ok(MarkdownShapePlacement {
+        frame, rotation, flip_h: flip("flip_h")?, flip_v: flip("flip_v")?, auto_shape, morph_name,
+    })
 }
 
-fn write_markdown_shape_placement(out: &mut String, shape: &ibis_doc_model::Shape) {
+fn write_markdown_shape_placement(
+    out: &mut String,
+    shape: &ibis_doc_model::Shape,
+    name: Option<&String>,
+) {
     use ibis_doc_model::Geometry;
     let EmuRect { x, y, width, height } = shape.frame;
     let mut data = serde_json::json!({ "frame": [x, y, width, height] });
@@ -10303,8 +10313,11 @@ fn write_markdown_shape_placement(out: &mut String, shape: &ibis_doc_model::Shap
             }
         }
     }
+    if let Some(name) = name.filter(|name| name.starts_with("!!")) {
+        data["morph_name"] = name.as_str().into();
+    }
     out.push_str(PPTX_SHAPE_MARKER);
-    out.push_str(&data.to_string());
+    out.push_str(&data.to_string().replace("-->", "\\u002d->"));
     out.push_str(" -->\n\n");
 }
 
@@ -10391,12 +10404,18 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         Chart(&'a Chart),
     }
 
-    let mut pagination = marp::Pagination::new(frontmatter.unwrap_or_default());
+    let mut directives = marp::Directives::new(frontmatter.filter(|_| is_marp).unwrap_or_default());
+    let mut outgoing_transition = None;
     for (idx, chunk) in slide_chunks.iter().enumerate() {
         let positioned = chunk.starts_with(PPTX_SLIDE_MARKER);
         let chunk = chunk.strip_prefix(PPTX_SLIDE_MARKER).unwrap_or(chunk);
-        let (clean_chunk, notes, page) = pagination.parse_slide(chunk, is_marp);
-        let parsed = open_markdown_with_base_dir(clean_chunk.into_bytes(), base_dir)?;
+        let marp::SlideDirectives {
+            body, notes, page, outgoing_transition: next_transition, pptx_transition,
+        } = directives.parse_slide(chunk, is_marp)?;
+        // Marp describes the outgoing boundary. A PPTX transition belongs to
+        // the slide entering across that boundary.
+        let incoming_transition = std::mem::replace(&mut outgoing_transition, next_transition);
+        let parsed = open_markdown_with_base_dir(body.into_bytes(), base_dir)?;
         let Some(flow) = parsed.presentation.flow.as_ref() else {
             continue;
         };
@@ -10412,6 +10431,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             &mut fresh_shape_id,
         )?;
         let mut new_slide = new_slide;
+        new_slide.transition = pptx_transition.or(incoming_transition);
         if positioned {
             new_slide.shapes.clear();
             new_slide.placeholders.clear();
@@ -10700,7 +10720,11 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 }
             }
             if let Some(placement) = placement {
-                let shape = &mut opened.presentation.slides[idx].shapes[before];
+                let slide = &mut opened.presentation.slides[idx];
+                let shape = &mut slide.shapes[before];
+                if let Some(name) = placement.morph_name {
+                    slide.shape_names.insert(shape.id, name);
+                }
                 shape.frame = placement.frame;
                 shape.rotation = placement.rotation;
                 shape.flip_h = placement.flip_h;
@@ -10737,10 +10761,20 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
         }
         out.push_str(PPTX_SLIDE_MARKER);
         out.push_str("\n\n");
+        if let Some(transition) = slide.transition.as_ref()
+            && (idx == 0 || marp::needs_pptx_transition(transition))
+        {
+            marp::write_pptx_transition(transition, &mut out);
+        }
+        if let Some(transition) = p.slides.get(idx + 1).and_then(|next| next.transition.as_ref())
+            && !marp::needs_pptx_transition(transition)
+        {
+            marp::write_transition(transition, &mut out);
+        }
         let mut emitted_title = false;
         for shape in &slide.shapes {
             let position = out.len();
-            write_markdown_shape_placement(&mut out, shape);
+            write_markdown_shape_placement(&mut out, shape, slide.shape_names.get(&shape.id));
             match &shape.kind {
                 ShapeKind::TextBox(body) | ShapeKind::Auto(ibis_doc_model::AutoShape { text: Some(body), .. }) => {
                     let mut paragraphs = body.paragraphs.as_slice();
@@ -13550,6 +13584,98 @@ _paginate: skip
         let markdown = export_presentation_markdown(&presentation);
         let rebuilt = import_markdown_to_pptx_bytes(markdown.as_bytes()).unwrap();
         assert_eq!(numbers(&crate::read(&rebuilt).unwrap()), expected);
+    }
+
+    #[test]
+    fn marp_transitions_round_trip_on_the_correct_slide_boundary() {
+        let markdown = br"---
+marp: true
+transition: fade
+_transition: push 250ms
+---
+
+# Cover
+
+---
+
+# Overview
+
+<!-- _transition: none -->
+
+---
+
+# Detail
+
+<!-- notes: transition: this belongs in the speaker notes -->
+
+---
+
+<!-- transition: wipe 1.25s -->
+
+# Comparison
+
+---
+
+# Result
+
+---
+
+<!-- _transition: fade 9s -->
+
+# Last
+";
+        let transitions = |deck: &Presentation| {
+            deck.slides.iter().map(|slide| {
+                slide.transition.as_ref().map(|transition| (transition.effect.clone(), transition.duration))
+            }).collect::<Vec<_>>()
+        };
+        let expected = [
+            None,
+            Some(("push".to_string(), 250)),
+            None,
+            Some(("fade".to_string(), 500)),
+            Some(("wipe".to_string(), 1250)),
+            Some(("wipe".to_string(), 1250)),
+        ];
+        let pptx = import_markdown_to_pptx_bytes(markdown).unwrap();
+        let deck = crate::read(&pptx).unwrap();
+        assert_eq!(transitions(&deck), expected);
+        assert_eq!(deck.slides[2].notes, "transition: this belongs in the speaker notes");
+
+        let exported = export_presentation_markdown(&deck);
+        assert!(exported.contains("<!-- _transition: push 250ms -->"));
+        assert!(exported.contains("<!-- _transition: fade 500ms -->"));
+        assert!(exported.contains("<!-- _transition: wipe 1250ms -->"));
+        let pptx = import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap();
+        assert_eq!(transitions(&crate::read(&pptx).unwrap()), expected);
+    }
+
+    #[test]
+    fn marp_preserves_pptx_specific_transition_properties() {
+        use ibis_doc_model::model::Transition;
+
+        let mut deck = open_markdown_presentation(b"---\nmarp: true\n---\n# First\n---\n# Second".to_vec())
+            .unwrap().presentation;
+        deck.slides[0].transition = Some(Transition { duration: 350, ..Transition::new("fade") });
+        deck.slides[1].transition = Some(Transition {
+            direction: Some("byChar".into()),
+            duration: 650,
+            on_click: false,
+            after: Some(2000),
+            ..Transition::new("morph")
+        });
+        for slide in &mut deck.slides {
+            slide.shape_names.insert(slide.shapes[0].id, "!!Highlight".into());
+        }
+        let exported = export_presentation_markdown(&deck);
+        assert_eq!(exported.matches("<!-- pptx-transition:").count(), 2);
+        let saved = crate::read(&import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap()).unwrap();
+        let first = saved.slides[0].transition.as_ref().unwrap();
+        assert_eq!((&*first.effect, first.duration), ("fade", 350));
+        assert_eq!(saved.slides[1].transition, deck.slides[1].transition);
+        for slide in &saved.slides {
+            assert_eq!(slide.shape_names.get(&slide.shapes[0].id).map(String::as_str), Some("!!Highlight"));
+        }
     }
 
     #[test]

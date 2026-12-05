@@ -57,6 +57,9 @@ Subtitle & Presenter
 | `paginate: true` | Shows slide numbers |
 | `header: "..."` / `footer: "..."` | Header and footer text |
 | `<!-- note -->` | Speaker notes |
+| `transition: fade 350ms` | Effect at the boundary to the next slide. Supported effects are `fade`, `push`, `wipe`, and `none` |
+
+The HTML comment `<!-- transition: push -->` also applies to subsequent slides. Use `<!-- _transition: none -->` to turn off the outgoing effect for one slide. The default duration is 500 ms. The first slide’s incoming effect, Morph, direction, and automatic advance use a `pptx-transition` comment on the target slide when exported.
 
 ## 3. Bidirectional PPTX Sync
 
