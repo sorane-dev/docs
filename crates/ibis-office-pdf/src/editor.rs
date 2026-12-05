@@ -668,18 +668,6 @@ impl FormatEditor for PdfDocument {
             };
         };
         let guard = state.viewer.lock().expect("pdf viewer lock");
-        let scale_at_100 = 96.0 / 72.0;
-        let scale = editor.zoom.unwrap_or_else(|| {
-            if cfg!(target_family = "wasm") && workspace.width < px(600.) {
-                let width_at_100 = guard.pages.iter()
-                    .map(|page| page.crop_box.width() * scale_at_100)
-                    .fold(0.0_f32, f32::max);
-                if width_at_100 > 0.0 {
-                    return ((f32::from(workspace.width) - PAGE_PAD_PX * 2.0) / width_at_100).clamp(0.1, 1.0);
-                }
-            }
-            1.0
-        }) * scale_at_100;
         let mut max_w = 0.0f32;
         let mut total_h = PAGE_PAD_PX;
         for page in &guard.pages {
@@ -693,8 +681,8 @@ impl FormatEditor for PdfDocument {
         WorkspaceContent {
             size: size(px(content_w), px(content_h)),
             slide_origin: point(px(origin_x), px(PAGE_PAD_PX)),
-            // Pixels per EMU, as the shell's: its zoom shown (the status bar's) is worked out from it where there is no zoom of its own (fitted).
-            scale: scale / ibis_doc_model::EMU_PER_POINT as f32,
+            // The PDF workspace is measured in points, including when the shell computes fitted zoom.
+            scale,
         }
     }
 

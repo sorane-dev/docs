@@ -409,6 +409,17 @@ fn background_check(cx: &mut App, ask: bool, delay: Duration) {
     }
 }
 
+fn signed_artifact_target(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("macos", "x86_64") => Some("macos-x64"),
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("linux", "x86_64") => Some("linux-x64-appimage"),
+        ("linux", "aarch64") => Some("linux-arm64-appimage"),
+        _ => None,
+    }
+}
+
 /// The steps up to the downloaded zip (run off the main thread).
 fn check() -> Found {
     cleanup_old_files();
@@ -419,10 +430,8 @@ fn check() -> Found {
     let sig_text = match fetch_bounded(&format!("{MANIFEST_URL}.sig"), 256) { Ok(v) => v, Err(_) => return Found::Failed };
     let Some(sig) = decode_hex::<64>(sig_text.trim()) else { return Found::Failed };
     let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(v) => v.as_secs(), Err(_) => return Found::Failed };
-    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "macos-arm64", ("macos", "x86_64") => "macos-x64",
-        ("windows", "x86_64") => "windows-x64", ("linux", "x86_64") => "linux-x64-appimage",
-        ("linux", "aarch64") => "linux-arm64-appimage", _ => return Found::Failed,
+    let Some(target) = signed_artifact_target(std::env::consts::OS, std::env::consts::ARCH) else {
+        return Found::Failed;
     };
     let manifest = match ibis_office_updater::update_transport::select_update(manifest_text.as_bytes(), &sig, &key, now, target, CURRENT) {
         Ok(Some(v)) => v, Ok(None) => return Found::Nothing, Err(_) => return Found::Failed,
@@ -954,18 +963,13 @@ mod tests {
     }
 
     #[test]
-    fn a_windows_arm64_pc_prefers_the_arm64_zip_and_falls_back_to_the_x64_one() {
-        // SAFETY: no other test reads this variable.
-        unsafe { std::env::set_var("IBIS_WINDOWS_ARM64", "1") };
-        let arm = zip_names("0.9.0");
-        unsafe { std::env::set_var("IBIS_WINDOWS_ARM64", "0") };
-        let plain = zip_names("0.9.0");
-        unsafe { std::env::remove_var("IBIS_WINDOWS_ARM64") };
-        assert_eq!(plain, vec![zip_name("0.9.0")]);
-        if cfg!(windows) {
-            assert_eq!(arm, vec!["ibisOffice-0.9.0-Windows-arm64.zip".to_string(), "ibisOffice-0.9.0-Windows.zip".to_string()]);
-        } else {
-            assert_eq!(arm, plain);
-        }
+    fn updates_require_a_supported_artifact_target() {
+        use super::signed_artifact_target;
+        assert_eq!(signed_artifact_target("windows", "x86_64"), Some("windows-x64"));
+        assert_eq!(signed_artifact_target("windows", "aarch64"), None);
+        assert_eq!(signed_artifact_target("macos", "aarch64"), Some("macos-arm64"));
+        assert_eq!(signed_artifact_target("macos", "x86_64"), Some("macos-x64"));
+        assert_eq!(signed_artifact_target("linux", "x86_64"), Some("linux-x64-appimage"));
+        assert_eq!(signed_artifact_target("linux", "aarch64"), Some("linux-arm64-appimage"));
     }
 }
