@@ -379,7 +379,33 @@ cargo run --locked -p ibis-formats --bin ibis-edinet-report -- \
 ファクト表で読めます。表示関係のオーバーライド、他の期間やディメンション、
 GUIからの実行は今後の範囲です。
 
+### EDINETからMarkdownレポートとMarpスライドを作る
 
+同じ表示ロールを `--markdown` で出力すると、財務諸表の `report.md`、そこから描画した
+`report.html`、比較グラフを含む4枚の `slides.md` が得られます。再生成に使う
+原稿の `source.md` と共通データの `facts.json` も保存します。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-edinet-report -- \
+  --markdown 開示.zip タクソノミー.zip \
+  http://disclosure.edinet-fsa.go.jp/role/jpigp/rol_ConsolidatedStatementOfProfitOrLossIFRS \
+  TotalNetRevenuesIFRS 連結損益レポート
+```
+
+`facts.json` にXBRLの記録値、単位、コンテキスト、科目の名前空間・タグ、インスタンス名、
+開示ZIPとタクソノミーZIPのSHA-256を保存します。比較する科目はタグ、または
+`名前空間#タグ` で指定します。両期に同じ単位の数値がある科目を選んでください。
+表と本文は元の桁を保持し、グラフは描画用の浮動小数点数で表します。
+
+元のZIPを持ち運ばなくても、同じフォルダーにある `source.md` と `facts.json` から再出力できます。
+たとえば原稿の `chart_concept` を `OperatingProfitLossIFRS` に変えて次を実行すると、
+比較対象が営業利益に切り替わります。原稿の最初の見出しをレポートとスライドの題名に、
+続く本文をレポートの導入に使います。出力先は新規フォルダーです。
+
+```sh
+cargo run --locked -p ibis-formats --bin ibis-edinet-report -- \
+  --render-markdown 連結損益レポート/source.md 営業利益レポート
+```
 
 単体のXBRLインスタンスも、概要の「表」から `Facts`、`Contexts`、`Units` を
 含むXLSXへ保存できます。`ibisOffice --export xlsx --out-dir 出力先 開示.xbrl`

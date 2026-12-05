@@ -2,6 +2,8 @@
 //! Import the normalized PublicDoc instances named by an EDINET disclosure manifest.
 
 mod inline;
+mod markdown;
+pub use markdown::{MarkdownReport, render_statement_markdown, statement_markdown};
 mod statement;
 pub use statement::open_statement_workbook;
 mod taxonomy;
