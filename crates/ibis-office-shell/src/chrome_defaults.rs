@@ -213,8 +213,8 @@ fn file_menu(editor: &BaseEditor) -> Vec<MenuEntry> {
                 item("file.export.svg", "draw").disabled(!crate::host::export_allowed("svg") || crate::chrome::not_in_the_browser("file.export.svg")).into(),
             ];
             #[cfg(target_family = "wasm")]
-            if matches!(editor.kind(), ibis_formats::Kind::Workbook | ibis_formats::Kind::Presentation) {
-                entries.push(item_key("file.export.html", "description", "docx.convert.format.html").on(|this, window, cx| this.export_office_html(window, cx)).into());
+            if editor.is_workbook() {
+                entries.push(item_key("file.export.html", "description", "docx.convert.format.html").on(|this, window, cx| this.export_workbook_html(window, cx)).into());
             }
             if editor.is_jtd_read_only() && !editor.jtd.gallery {
                 entries.push(item("jtd.export-docx", "description").on(|this, window, cx| this.export_jtd_docx(window, cx)).into());
