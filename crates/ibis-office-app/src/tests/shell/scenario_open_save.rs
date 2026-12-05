@@ -234,6 +234,18 @@ fn markdown_desktop_roundtrip() {
     assert!(!markdown.contains("![[images/revenue.png"), "{markdown}");
     doc.reload_saved();
 
+    let (paragraph_id, paragraph_len) = match &doc.document().body[0] {
+        Block::Paragraph(first) => (first.id, first.len()),
+        _ => panic!("expected editable introductory paragraph after reopening"),
+    };
+    doc.click_text(FlowPos::new(paragraph_id, paragraph_len));
+    doc.type_text(" Reopened.");
+    doc.update(|editor, window, _| editor.save_to(original.clone(), window)).unwrap();
+    let markdown = std::fs::read_to_string(&original).unwrap();
+    assert!(markdown.contains("Monthly revenue review. Revised. Reopened."), "{markdown}");
+    assert!(markdown.contains("source: synthetic # keep this comment"), "{markdown}");
+    doc.reload_saved();
+
     let saved = folder.join("monthly-revenue-edited.docx");
     doc.update(|editor, window, _| editor.save_to(saved.clone(), window)).unwrap();
     doc.reload_saved();

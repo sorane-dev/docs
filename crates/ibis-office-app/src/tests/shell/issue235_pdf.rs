@@ -4,6 +4,11 @@
 //! GitHub issue #235: a PDF is opened for viewing (pure Rust: `ibis-pdf` reads it, `ibis-office-pdf` draws its pages), as a screen of its own.
 use crate::shell::scenario::Scenario;
 
+const BASIC_FLOWCHART: &str = "crates/ibis-vsdx/tests/fixtures/01-basic-flowchart.vsdx";
+const WRAPPED_FLOWCHART: &str = "crates/ibis-vsdx/tests/fixtures/07-zh-flowchart.vsdx";
+const MULTIPAGE_DIAGRAM: &str = "crates/ibis-vsdx/tests/fixtures/08-multi-page-handbook.vsdx";
+const EMBEDDED_ICONS: &str = "crates/ibis-vsdx/tests/fixtures/09-embedded-media-icons.vsdx";
+
 pub(crate) fn all() -> Vec<(&'static str, fn())> {
     let mut scenarios: Vec<(&str, fn())> = vec![
         ("shell::issue235_a_pdf_opens_as_a_screen_of_its_own_with_its_pages", opens),
@@ -14,23 +19,12 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("shell::issue235_the_text_is_searched_on_all_the_pages", search),
         ("shell::issue235_the_primary_key_f_opens_the_search_bar_on_every_os", primary_key_f),
         ("shell::issue235_a_page_is_gone_to_by_its_number", go_to_page),
+        ("shell::vsdx_search_highlights_a_wrapped_label", vsdx_search),
+        ("shell::vsdx_opens_a_diagram_with_embedded_images", vsdx_embedded_images),
+        ("shell::vsdx_existing_diagram_updates_a_label_in_a_copy", vsdx_edit_label),
+        ("shell::vsdx_existing_geometry_survives_reopening", vsdx_edit_geometry),
+        ("shell::vsdx_label_edits_are_kept_when_switching_pages", vsdx_edit_multiple_pages),
     ];
-    // The Visio drawings are downloaded by scripts/test-data/fetch-vsdx-samples.sh (they are not in the repository);
-    // a scenario is listed only when its drawing is there.
-    let has = |name: &str| crate::shell::scenario::repo_root().join("test/vsdx-samples").join(name).exists();
-    if has("07-zh-flowchart.vsdx") {
-        scenarios.push(("shell::vsdx_search_highlights_a_wrapped_label", vsdx_search));
-    }
-    if has("09-embedded-media-icons.vsdx") {
-        scenarios.push(("shell::vsdx_opens_a_diagram_with_embedded_images", vsdx_embedded_images));
-    }
-    if has("01-basic-flowchart.vsdx") {
-        scenarios.push(("shell::vsdx_existing_diagram_updates_a_label_in_a_copy", vsdx_edit_label));
-        scenarios.push(("shell::vsdx_existing_geometry_survives_reopening", vsdx_edit_geometry));
-    }
-    if has("08-multi-page-handbook.vsdx") {
-        scenarios.push(("shell::vsdx_label_edits_are_kept_when_switching_pages", vsdx_edit_multiple_pages));
-    }
     if sample_exists("VSDX_VISIO_GLUED_ARC_SAMPLE", "Data Warehouse & Analytics Platform.vsdx") {
         scenarios.push(("shell::vsdx_visio_authored_drawing_edit_mode", vsdx_visio_authored_edit_mode));
         scenarios.push(("shell::vsdx_visio_authored_group_drag", vsdx_visio_authored_group_drag));
@@ -298,7 +292,7 @@ fn go_to_page() {
 }
 
 fn vsdx_search() {
-    let mut s = Scenario::open("test/vsdx-samples/07-zh-flowchart.vsdx");
+    let mut s = Scenario::open(WRAPPED_FLOWCHART);
     assert!(s.with(|e, _| e.is_read_only()));
     let p = position(&mut s, 0, 0);
     s.click(p);
@@ -311,14 +305,14 @@ fn vsdx_search() {
 }
 
 fn vsdx_embedded_images() {
-    let mut s = Scenario::open("test/vsdx-samples/09-embedded-media-icons.vsdx");
+    let mut s = Scenario::open(EMBEDDED_ICONS);
     assert!(s.with(|e, _| e.is_read_only()));
     assert_eq!(s.with(|e, _| e.presentation().slides.len()), 1);
     s.screenshot("vsdx-embedded-images");
 }
 
 fn vsdx_edit_label() {
-    let mut s = Scenario::open("test/vsdx-samples/01-basic-flowchart.vsdx");
+    let mut s = Scenario::open(BASIC_FLOWCHART);
     let path = s.with(|editor, _| editor.file_path().unwrap());
     let before = std::fs::read(&path).unwrap();
     s.menu("edit.set-shape-label");
@@ -335,7 +329,7 @@ fn vsdx_edit_label() {
 }
 
 fn vsdx_edit_multiple_pages() {
-    let mut s = Scenario::open("test/vsdx-samples/08-multi-page-handbook.vsdx");
+    let mut s = Scenario::open(MULTIPAGE_DIAGRAM);
     s.menu("edit.set-shape-label");
     s.key("cmd-a");
     s.type_text("First page update");
@@ -356,7 +350,7 @@ fn vsdx_edit_multiple_pages() {
 
 fn vsdx_edit_geometry() {
     geometry_mode_roundtrip(
-        "test/vsdx-samples/01-basic-flowchart.vsdx",
+        BASIC_FLOWCHART,
         "move 2 0.25 0",
         "connect 14 end 6",
         r#"N="PinX" V="1.322835""#,
