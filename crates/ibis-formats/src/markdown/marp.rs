@@ -4,7 +4,7 @@
 
 //! Marp syntax that can be represented by editable PowerPoint objects.
 
-use ibis_doc_model::{EmuSize, model::Transition, transition_catalog};
+use ibis_doc_model::{EmuSize, Rgb, model::Transition, transition_catalog};
 
 pub(super) fn enabled(metadata: &str) -> bool {
     metadata
@@ -297,12 +297,33 @@ pub(super) fn write_transition(transition: &Transition, out: &mut String) {
     }
 }
 
+#[derive(Default)]
+struct SlideColors {
+    background: Option<Rgb>,
+    foreground: Option<Rgb>,
+}
+
+fn apply_color_directive(persistent: &mut SlideColors, spot: &mut SlideColors, key: &str, value: &str) {
+    let slot = match key {
+        "backgroundColor" => &mut persistent.background,
+        "_backgroundColor" => &mut spot.background,
+        "color" => &mut persistent.foreground,
+        "_color" => &mut spot.foreground,
+        _ => return,
+    };
+    if value.starts_with('#') && let Some(rgb) = crate::design_system::parse_hex_color(value) {
+        *slot = Some(rgb);
+    }
+}
+
 pub(super) struct SlideDirectives {
     pub body: String,
     pub notes: Option<String>,
     pub page: Option<usize>,
     pub outgoing_transition: Option<Transition>,
     pub pptx_transition: Option<Transition>,
+    pub background_color: Option<Rgb>,
+    pub text_color: Option<Rgb>,
 }
 
 pub(super) struct Directives {
@@ -311,6 +332,8 @@ pub(super) struct Directives {
     first_slide: Option<PageMode>,
     transition: Option<Transition>,
     first_transition: Option<Option<Transition>>,
+    colors: SlideColors,
+    first_colors: SlideColors,
 }
 
 impl Directives {
@@ -321,6 +344,8 @@ impl Directives {
             first_slide: None,
             transition: None,
             first_transition: None,
+            colors: SlideColors::default(),
+            first_colors: SlideColors::default(),
         };
         for (key, value) in metadata
             .lines()
@@ -332,7 +357,7 @@ impl Directives {
                 "_paginate" => directives.first_slide = Some(PageMode::parse(value)),
                 "transition" => directives.transition = parse_transition(value),
                 "_transition" => directives.first_transition = Some(parse_transition(value)),
-                _ => {}
+                _ => apply_color_directive(&mut directives.colors, &mut directives.first_colors, key, value),
             }
         }
         directives
@@ -348,6 +373,7 @@ impl Directives {
         let mut spot = self.first_slide.take();
         let mut spot_transition = self.first_transition.take();
         let mut pptx_transition = None;
+        let mut spot_colors = std::mem::take(&mut self.first_colors);
         let mut fence = None;
         let mut lines = chunk.lines();
         while let Some(line) = lines.next() {
@@ -377,7 +403,7 @@ impl Directives {
                             "_paginate" => spot = Some(PageMode::parse(value)),
                             "transition" => self.transition = parse_transition(value),
                             "_transition" => spot_transition = Some(parse_transition(value)),
-                            _ => {}
+                            _ => apply_color_directive(&mut self.colors, &mut spot_colors, key, value),
                         }
                     }
                 }
@@ -400,6 +426,8 @@ impl Directives {
             page,
             outgoing_transition: spot_transition.unwrap_or_else(|| self.transition.clone()),
             pptx_transition,
+            background_color: spot_colors.background.or(self.colors.background),
+            text_color: spot_colors.foreground.or(self.colors.foreground),
         })
     }
 
@@ -420,6 +448,7 @@ pub(super) fn page_number_shape(
     number: usize,
     size: EmuSize,
     id: ibis_doc_model::ShapeId,
+    color: Option<Rgb>,
 ) -> ibis_doc_model::Shape {
     use ibis_doc_model::{
         EmuRect, Paragraph, Run, RunStyle, Shape, ShapeKind, TextAlign, TextBody,
@@ -437,6 +466,7 @@ pub(super) fn page_number_shape(
                 text: number.to_string(),
                 style: RunStyle {
                     font_size: Some(1200),
+                    color,
                     ..Default::default()
                 },
             }],

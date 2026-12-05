@@ -10410,7 +10410,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         let positioned = chunk.starts_with(PPTX_SLIDE_MARKER);
         let chunk = chunk.strip_prefix(PPTX_SLIDE_MARKER).unwrap_or(chunk);
         let marp::SlideDirectives {
-            body, notes, page, outgoing_transition: next_transition, pptx_transition,
+            body, notes, page, outgoing_transition: next_transition, pptx_transition, background_color, text_color,
         } = directives.parse_slide(chunk, is_marp)?;
         // Marp describes the outgoing boundary. A PPTX transition belongs to
         // the slide entering across that boundary.
@@ -10432,6 +10432,9 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         )?;
         let mut new_slide = new_slide;
         new_slide.transition = pptx_transition.or(incoming_transition);
+        if let Some(color) = background_color {
+            new_slide.background = Fill::Solid(ibis_doc_model::Color::opaque(color));
+        }
         if positioned {
             new_slide.shapes.clear();
             new_slide.placeholders.clear();
@@ -10506,7 +10509,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         }
                     }
                     if visuals.is_empty()
-                        && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme.as_ref())
+                        && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme.as_ref(), text_color)
                     {
                         if let Some((SlideBlock::Text(paragraphs), _)) = blocks.last_mut() {
                             paragraphs.push(paragraph);
@@ -10552,7 +10555,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         None => if idx == 0 { 4000 } else { 2800 },
                     };
                     let title_font = ds_theme.as_ref().and_then(|theme| theme.heading_font.clone());
-                    let title_color = ds_theme.as_ref().map(|theme| theme.primary);
+                    let title_color = text_color.or_else(|| ds_theme.as_ref().map(|theme| theme.primary));
                     body.paragraphs = vec![ibis_doc_model::Paragraph {
                         runs: vec![ibis_doc_model::Run {
                             text: title_text,
@@ -10735,7 +10738,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         if let Some(page) = page.filter(|_| !positioned) {
             let size = opened.presentation.slide_size;
             opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
-                page, size, fresh_shape_id(),
+                page, size, fresh_shape_id(), text_color,
             ));
         }
 
@@ -10770,6 +10773,23 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
             && !marp::needs_pptx_transition(transition)
         {
             marp::write_transition(transition, &mut out);
+        }
+        if let Fill::Solid(color) = &slide.background
+            && color.alpha == u8::MAX && color.rgb != Rgb::WHITE
+        {
+            out.push_str(&format!("<!-- _backgroundColor: #{:06X} -->\n\n", color.rgb.0));
+        }
+        let mut text_colors = slide.shapes.iter()
+            .filter_map(|shape| shape.text_body())
+            .flat_map(|body| &body.paragraphs)
+            .flat_map(|paragraph| &paragraph.runs)
+            .filter(|run| !run.text.trim().is_empty())
+            .map(|run| if run.style.fill.is_none() { run.style.color } else { None });
+        if let Some(Some(color)) = text_colors.next()
+            && color != Rgb::BLACK
+            && text_colors.all(|candidate| candidate == Some(color))
+        {
+            out.push_str(&format!("<!-- _color: #{:06X} -->\n\n", color.0));
         }
         let mut emitted_title = false;
         for shape in &slide.shapes {
@@ -10977,6 +10997,7 @@ pub(crate) fn flow_paragraph_plain_text(p: &FlowParagraph) -> String {
 fn flow_paragraph_to_slide_paragraph(
     p: &FlowParagraph,
     ds_theme: Option<&crate::design_system::DesignSystemTheme>,
+    text_color: Option<Rgb>,
 ) -> Option<ibis_doc_model::Paragraph> {
     let mut code = String::new();
     for run in &p.runs {
@@ -10996,7 +11017,7 @@ fn flow_paragraph_to_slide_paragraph(
 
     let body_size = ds_theme.map_or(1800, |theme| theme.slide_body_hp);
     let body_font = ds_theme.and_then(|theme| theme.body_font.clone());
-    let body_color = ds_theme.map(|theme| theme.text);
+    let body_color = text_color.or_else(|| ds_theme.map(|theme| theme.text));
     let mut runs: Vec<ibis_doc_model::Run> = Vec::new();
     for r in &p.runs {
         if let FlowRunKind::Text(t) = &r.kind {
@@ -11120,7 +11141,7 @@ fn flow_table_to_slide_table(
             cells.push(ibis_doc_model::TableCell {
                 text: ibis_doc_model::TextBody {
                     paragraphs: cell.blocks.iter().filter_map(|block| match block {
-                        Block::Paragraph(paragraph) => flow_paragraph_to_slide_paragraph(paragraph, ds_theme),
+                        Block::Paragraph(paragraph) => flow_paragraph_to_slide_paragraph(paragraph, ds_theme, None),
                         _ => None,
                     }).collect(),
                     ..ibis_doc_model::TextBody::default()
@@ -13571,7 +13592,7 @@ _paginate: skip
         let pptx = import_markdown_to_pptx_bytes(source).unwrap();
         let presentation = crate::read(&pptx).unwrap();
         let numbers = |deck: &Presentation| {
-            let frame = marp::page_number_shape(1, deck.slide_size, ShapeId(1)).frame;
+            let frame = marp::page_number_shape(1, deck.slide_size, ShapeId(1), None).frame;
             deck.slides.iter().map(|slide| {
                 slide.shapes.iter().find(|shape| shape.frame == frame)
                     .and_then(|shape| shape.text_body())
@@ -13676,6 +13697,61 @@ _transition: push 250ms
         for slide in &saved.slides {
             assert_eq!(slide.shape_names.get(&slide.shapes[0].id).map(String::as_str), Some("!!Highlight"));
         }
+    }
+
+    #[test]
+    fn marp_slide_colors_round_trip_with_local_and_persistent_scope() {
+        let markdown = br"---
+marp: true
+backgroundColor: '#123'
+color: '#fff'
+paginate: true
+---
+
+# Cover
+
+---
+
+<!-- _backgroundColor: '#FFF' -->
+<!-- _color: '#123456' -->
+
+# Overview
+
+---
+
+<!-- backgroundColor: '#3a4' -->
+
+# Detail
+
+---
+
+# Result
+";
+        let colors = |deck: &Presentation| {
+            deck.slides.iter().map(|slide| {
+                let Fill::Solid(background) = &slide.background else { panic!("expected solid background") };
+                let text: Vec<_> = slide.shapes.iter().filter_map(|shape| shape.text_body())
+                    .flat_map(|body| &body.paragraphs).flat_map(|paragraph| &paragraph.runs)
+                    .filter(|run| !run.text.is_empty()).map(|run| run.style.color).collect();
+                assert_eq!(text.len(), 2, "title and page number are visible and editable");
+                assert_eq!(text[0], text[1]);
+                (background.rgb, text[0])
+            }).collect::<Vec<_>>()
+        };
+        let expected = [
+            (Rgb(0x112233), Some(Rgb::WHITE)),
+            (Rgb::WHITE, Some(Rgb(0x123456))),
+            (Rgb(0x33aa44), Some(Rgb::WHITE)),
+            (Rgb(0x33aa44), Some(Rgb::WHITE)),
+        ];
+        let pptx = import_markdown_to_pptx_bytes(markdown).unwrap();
+        let deck = crate::read(&pptx).unwrap();
+        assert_eq!(colors(&deck), expected);
+        let exported = export_presentation_markdown(&deck);
+        assert!(exported.contains("<!-- _backgroundColor: #112233 -->"));
+        assert!(exported.contains("<!-- _color: #FFFFFF -->"));
+        let pptx = import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap();
+        assert_eq!(colors(&crate::read(&pptx).unwrap()), expected);
     }
 
     #[test]

@@ -374,7 +374,9 @@ pub(crate) fn write_changes<'a>(package: &mut Package, map: &SourceMap, baseline
     // New slides' placeholders are found where they were written.
     let extended;
     let map = if ids(baseline) != ids(current) {
-        let added = write_slide_list(package, map, baseline, current, &old_slides, &mut targets, new_slides)?;
+        let added = write_slide_list(
+            package, map, baseline, current, &old_slides, &mut targets, new_slides, &mut backgrounds,
+        )?;
         if added.is_empty() {
             map
         } else {
@@ -1072,6 +1074,7 @@ fn write_slide_list<'a>(
     old_slides: &HashMap<SlideId, &'a Slide>,
     targets: &mut [Target<'a>],
     new_slides: &'a HashMap<SlideId, NewSlide>,
+    backgrounds: &mut Vec<(String, ibis_doc_model::Fill, ibis_doc_model::Fill)>,
 ) -> Result<Vec<(ShapeId, ShapeSource)>, Error> {
     let mut added = Vec::new();
     let main = map.presentation.clone();
@@ -1105,7 +1108,7 @@ fn write_slide_list<'a>(
                         if let Some(l) = slide.layout.and_then(|id| current.layout(id))
                             && l.background != slide.background
                         {
-                            return Err(unsupported("新しいスライドの背景の変更"));
+                            backgrounds.push((part.clone(), l.background.clone(), slide.background.clone()));
                         }
                         blank_slide_part(package, &layout, &part, template.is_some())?
                     }
