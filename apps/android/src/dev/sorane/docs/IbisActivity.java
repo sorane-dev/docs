@@ -57,6 +57,7 @@ import java.math.BigInteger;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
 import java.security.MessageDigest;
@@ -632,24 +633,27 @@ public class IbisActivity extends NativeActivity {
     }
 
     private String copyUriToStorage(Uri uri) {
-        String name = queryDisplayName(uri);
-        if (name == null || name.isEmpty()) name = "document";
+        String displayName = queryDisplayName(uri);
+        String name = displayName == null ? "" : new File(displayName).getName();
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) {
+            name = "document";
+        }
         File dir = new File(getFilesDir(), "opened");
-        dir.mkdirs();
-        File outFile = new File(dir, System.currentTimeMillis() + "_" + name);
-        try (InputStream in = getContentResolver().openInputStream(uri);
-             OutputStream out = new FileOutputStream(outFile)) {
+        File copyDir = null;
+        File outFile = null;
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
             if (in == null) return null;
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) >= 0) {
-                out.write(buf, 0, n);
-            }
-            out.flush();
+            Files.createDirectories(dir.toPath());
+            // Keep collisions in separate folders so the editor sees the original name.
+            copyDir = Files.createTempDirectory(dir.toPath(), "open-").toFile();
+            outFile = new File(copyDir, name);
+            Files.copy(in, outFile.toPath());
             String path = outFile.getAbsolutePath();
             exportUriByTempPath.put(path, uri);
             return path;
         } catch (Throwable t) {
+            if (outFile != null) outFile.delete();
+            if (copyDir != null) copyDir.delete();
             Log.e(TAG, "Failed to copy picked URI to cache", t);
             return null;
         }

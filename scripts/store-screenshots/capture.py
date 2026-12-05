@@ -54,7 +54,10 @@ def capture_document(take_picture, image, size, heading, deadline_seconds=75):
 
 
 def capture_macos(app, samples, output):
-    env = {**os.environ, "LANG": "ja_JP.UTF-8", "IBIS_SETTINGS_DIR": str(samples / "config")}
+    settings = samples / "config"
+    settings.mkdir()
+    (settings / "settings.txt").write_text("app.language=ja\n", encoding="utf-8")
+    env = {**os.environ, "IBIS_SETTINGS_DIR": str(settings)}
     framing = {".docx": "zoom:175", ".xlsx": "zoom:175,goto:A1", ".pptx": "zoom:fit"}
     for slug, (filename, heading) in SAMPLES.items():
         source = samples / filename
@@ -98,7 +101,7 @@ def capture_ios(platform, app, samples, output):
         settings = sandbox / "Library" / "StoreScreenshotSettings"
         settings.mkdir(parents=True)
         (settings / "settings.txt").write_text(
-            f"app.last-started-version={version}\nfont-setup.checked-version-mobile-v2={version}\n",
+            f"app.language=ja\napp.last-started-version={version}\nfont-setup.checked-version-mobile-v2={version}\n",
             encoding="utf-8",
         )
         env = {**os.environ, "SIMCTL_CHILD_IBIS_SETTINGS_DIR": str(settings)}
@@ -144,6 +147,8 @@ def capture_android(app, samples, output):
     android_shell("settings", "put", "system", "accelerometer_rotation", "0")
     android_shell("settings", "put", "system", "user_rotation", "0")
     android_shell("cmd", "uimode", "night", "no")
+    android_shell("cmd", "overlay", "enable-exclusive", "--category",
+                  "com.android.internal.systemui.navbar.gestural", check=False)
     android_shell("cmd", "locale", "set-app-locales", APP_ID, "--user", "0", "--locales", "ja-JP")
     if "ja-JP" not in android_shell("cmd", "locale", "get-app-locales", APP_ID, "--user", "0"):
         raise RuntimeError("Could not set the Android app locale to ja-JP")
@@ -156,6 +161,10 @@ def capture_android(app, samples, output):
                       "-e", "command", args[0], *extras)
     android_shell("input", "keyevent", "KEYCODE_WAKEUP")
     android_shell("wm", "dismiss-keyguard")
+    activity = ("am", "start", "-W", "-n", f"{APP_ID}/.IbisActivity")
+    # Let the regular first-run font offer finish before taking the document shots.
+    android_shell(*activity)
+    sleep(12)
     sandbox = android_shell("run-as", APP_ID, "pwd")
     for slug, (filename, heading) in SAMPLES.items():
         android_shell("am", "force-stop", APP_ID)
@@ -165,7 +174,7 @@ def capture_android(app, samples, output):
         with (samples / filename).open("rb") as file:
             adb("shell", "-T", shlex.join(("run-as", APP_ID, "tee", relative)), stdin=file, binary=True)
         uri = Path(sandbox, relative).as_uri()
-        started = android_shell("am", "start", "-W", "-n", f"{APP_ID}/.IbisActivity",
+        started = android_shell(*activity,
                                 "-a", "android.intent.action.VIEW", "-d", uri)
         if "Status: ok" not in started:
             raise RuntimeError(started)
