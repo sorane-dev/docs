@@ -2799,6 +2799,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::pii_check::pii_check_item().into());
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::submission_copy::menu_item().into());
+    #[cfg(not(target_family = "wasm"))]
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(crate::shell::dicom_dialog::insert_medical_image_item().into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::tr("review.accessibility-check").icon("accessibility").on(|this, window, cx| this.open_xlsx_accessibility_panel(window, cx)).into());
     menus.items_mut(crate::shell::chrome::MenuId::Tools).push(MenuItem::new("xlsx.ai-assistant", "Assistant...").icon("chat").on(|this, window, cx| this.open_ai_assistant_panel(window, cx)).into());
@@ -5453,6 +5454,7 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     menus.connect("shape.wedgeRectCallout", |this, window, cx| { this.begin_sheet_insert(crate::shell::editor::Tool::Shape("wedgeRectCallout"), window, cx); });
     menus.connect("shape.heart", |this, window, cx| { this.begin_sheet_insert(crate::shell::editor::Tool::Shape("heart"), window, cx); });
     menus.connect("xlsx.insert-picture", |this, window, cx| { this.pick_sheet_picture(window, cx); });
+    #[cfg(not(target_family = "wasm"))]
     menus.connect("insert.medical-image", |this, window, cx| this.insert_medical_image(window, cx));
     menus.connect("xlsx.insert-picture-over-cells", |this, window, cx| { this.pick_sheet_picture(window, cx); });
     menus.connect("xlsx.insert-picture-in-cell", |this, window, cx| { this.pick_sheet_pictures_in_cells(window, cx); });

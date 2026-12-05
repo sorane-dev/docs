@@ -427,7 +427,10 @@ impl BaseEditor {
         if matches!(self.dialog.key, Some("print_panel" | "doc_print_panel" | "xlsx_print_panel")) {
             self.cancel_print_cmyk(cx);
         }
-        if self.dialog.key==Some("dicom_dialog") && self.dicom_close_tags(false,cx){return;}
+        #[cfg(not(target_family = "wasm"))]
+        if self.dialog.key == Some("dicom_dialog") && self.dicom_close_tags(false, cx) {
+            return;
+        }
         if self.dialog.key==Some("color_picker_dialog"){self.close_color_picker_dialog(window,cx);return;}
         if self.theme_colors_ui.editing && matches!(self.dialog.key,Some("docx_theme_panel"|"xlsx_theme_panel"|"theme_panel")) {self.set_theme_colors_editor(false,window,cx);return;}
         if with_format!(self, close_dialog(self, window, cx)) { return; }
@@ -469,6 +472,7 @@ impl BaseEditor {
             "recover_unsaved_panel" => { self.recover_unsaved = None; return; }
             "replace_fonts_panel" => { self.replace_fonts = None; return; }
             "rename_file_panel" => { self.rename_file = None; return; }
+            #[cfg(not(target_family = "wasm"))]
             "dicom_dialog" => { self.dicom_dialog = None; return; }
             #[cfg(target_os = "macos")]
             "card_scan_dialog" => { self.card_scan = None; return; }
@@ -740,6 +744,7 @@ impl BaseEditor {
                 Some("settings_dialog") => crate::settings_dialog::DIALOG_WIDTH,
                 Some("toolbar_customize_dialog") => crate::toolbar_customize::DIALOG_WIDTH,
                 Some("host_file_dialog") => crate::host_file_dialog::DIALOG_WIDTH,
+                #[cfg(not(target_family = "wasm"))]
                 Some("dicom_dialog") => crate::dicom_dialog::DIALOG_WIDTH,
                 _ => 520.,
             };
