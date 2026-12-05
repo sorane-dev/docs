@@ -3039,6 +3039,7 @@ impl SlideEditor {
             choice => choice.label(),
         };
         Dropdown::new(id, label, items, &cx.weak_entity())
+            .button_width(px(172.))
             .searchable(false)
             .disabled(panel.check_prompt_available().is_err())
     }
