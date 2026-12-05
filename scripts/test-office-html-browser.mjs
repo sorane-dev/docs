@@ -37,13 +37,17 @@ for (const ext of ['xlsx', 'pptx']) {
       await page.waitForTimeout(500);
     } else {
       // Give the canvas a frame to select the shape before entering text mode.
-      await page.mouse.click(470, 196);
-      await page.waitForTimeout(800);
-      await page.mouse.dblclick(470, 196, { delay: 90 });
-      await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
-      await page.waitForTimeout(500);
-      await page.keyboard.insertText('Slide編集');
-      await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('Slide編集'));
+      for (const x of [470, 438, 398]) {
+        await page.mouse.dblclick(x, 196, { delay: 100 });
+        await page.waitForTimeout(650);
+        if ((await page.locator('textarea').inputValue()).includes('日本語')) break;
+      }
+      await page.waitForFunction(() => document.activeElement?.value.includes('日本語'));
+      await page.keyboard.type('Slide', { delay: 100 });
+      await page.keyboard.insertText('編集');
+      await page.waitForTimeout(600);
+      await page.waitForFunction(() => document.activeElement?.value.includes('Slide編集'));
+      await page.keyboard.press('Escape');
     }
 
     await page.mouse.move(157, 50);
