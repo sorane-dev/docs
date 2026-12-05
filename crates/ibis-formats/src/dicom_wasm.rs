@@ -35,6 +35,10 @@ impl fmt::Display for Tag {
     }
 }
 
+#[path = "dicom_tags.rs"]
+mod tags;
+pub use tags::{TagCategory, TagInfo, tag_category};
+
 /// Most pixels decoded for a compressed preview: the same 8192 x 8192 bound as uncompressed pixel data. A few hundred
 /// bytes of JPEG 2000 / JPEG XL can declare a far larger frame, and decoding it would allocate gigabytes.
 const MAX_PREVIEW_PIXELS: u64 = 8192 * 8192;
@@ -455,10 +459,14 @@ fn extract_encapsulated_frame(value: &[u8], endian: Endian) -> Option<Vec<u8>> {
     if frame.is_empty() { None } else { Some(frame) }
 }
 
-pub fn anonymize_and_extract(
-    data: &[u8],
-    profile: &DicomAnonymizationProfile,
-) -> Result<DicomNonDiagnosticAsset, Error> {
+struct Part10<'a> {
+    meta: Vec<RawElement<'a>>,
+    dataset: Vec<RawElement<'a>>,
+    transfer_syntax: String,
+    endian: Endian,
+}
+
+fn parse_part10(data: &[u8]) -> Result<Part10<'_>, Error> {
     if !is_dicom(data) {
         return Err(Error::new("DICOM Part 10 ヘッダ (DICM) が見つかりません"));
     }
@@ -468,12 +476,12 @@ pub fn anonymize_and_extract(
     let mut ts_uid = "1.2.840.10008.1.2.1".to_string();
 
     while pos < data.len() {
+        if read_u16(data, pos, Endian::Little) != Some(0x0002) {
+            break;
+        }
         let Some((el, next_pos)) = parse_next_element(data, pos, Endian::Little, VrMode::Explicit)? else {
             break;
         };
-        if el.tag.group() != 0x0002 {
-            break;
-        }
         if el.tag == Tag(0x0002, 0x0010)
             && let Some(s) = element_str(&el)
         {
@@ -499,6 +507,46 @@ pub fn anonymize_and_extract(
         dataset_elements.push(el);
         pos = next_pos;
     }
+
+    Ok(Part10 { meta: meta_elements, dataset: dataset_elements, transfer_syntax: ts_uid, endian })
+}
+
+/// List selectable metadata from the browser's lightweight DICOM parser.
+pub fn list_tags(data: &[u8]) -> Result<Vec<TagInfo>, Error> {
+    let parsed = parse_part10(data)?;
+    let mut tags: Vec<_> = parsed.dataset.into_iter().map(|element| {
+        let tag = element.tag;
+        let known = DEFAULT_PII_TAGS.iter().chain(DATE_TAGS).find(|(candidate, _)| *candidate == tag);
+        let vr = element.vr.as_ref().and_then(|vr| std::str::from_utf8(vr).ok()).unwrap_or("UN");
+        let category = tag_category(tag, vr);
+        let value = match vr {
+            "AE" | "AS" | "CS" | "DA" | "DS" | "DT" | "IS" | "LO" | "LT" | "PN" | "SH" | "ST" | "TM" | "UC" | "UI" | "UR" | "UT" => {
+                let prefix = &element.value[..element.value.len().min(160)];
+                String::from_utf8_lossy(prefix).trim_matches(|c: char| c == '\0' || c.is_whitespace()).chars().take(40).collect()
+            }
+            "US" if element.value.len() == 2 => read_u16(element.value, 0, parsed.endian).unwrap_or_default().to_string(),
+            "UL" if element.value.len() == 4 => read_u32(element.value, 0, parsed.endian).unwrap_or_default().to_string(),
+            _ => "(binary)".to_string(),
+        };
+        TagInfo {
+            tag,
+            name: known.map(|(_, name)| *name).unwrap_or_default().to_owned(),
+            vr: vr.to_owned(),
+            value,
+            category,
+            may_identify: matches!(category, TagCategory::Patient | TagCategory::Institution | TagCategory::Date) || vr == "PN",
+            always_stripped: DEFAULT_PII_TAGS.iter().any(|(candidate, _)| *candidate == tag),
+        }
+    }).collect();
+    tags.sort_by_key(|row| (row.tag.0, row.tag.1));
+    Ok(tags)
+}
+
+pub fn anonymize_and_extract(
+    data: &[u8],
+    profile: &DicomAnonymizationProfile,
+) -> Result<DicomNonDiagnosticAsset, Error> {
+    let Part10 { meta: meta_elements, dataset: dataset_elements, transfer_syntax: ts_uid, endian } = parse_part10(data)?;
 
     let mut stripped_tags = Vec::new();
     let mut kept_dataset: Vec<RawElement<'_>> = Vec::with_capacity(dataset_elements.len());
@@ -953,6 +1001,13 @@ mod tests {
         push_explicit_el(&mut dcm, 0x0028, 0x0011, b"US", &4u16.to_le_bytes());
         push_explicit_el(&mut dcm, 0x0028, 0x0100, b"US", &8u16.to_le_bytes());
         push_explicit_el(&mut dcm, 0x7FE0, 0x0010, b"OB", &[128u8; 16]);
+
+        let tags = list_tags(&dcm).unwrap();
+        let patient = tags.iter().find(|row| row.tag == Tag(0x0010, 0x0010)).unwrap();
+        assert_eq!(patient.name, "PatientName");
+        assert_eq!(patient.value, "YAMADA^TARO");
+        assert!(patient.always_stripped && patient.may_identify);
+        assert_eq!(tags.last().unwrap().value, "(binary)");
 
         let profile = DicomAnonymizationProfile {
             roi_masks: vec![RedactionRect { x: 0, y: 0, width: 2, height: 2 }],
