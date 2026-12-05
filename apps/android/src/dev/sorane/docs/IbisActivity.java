@@ -39,6 +39,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedDispatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -108,6 +109,8 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnKeyboardChanged(float heightDp, int kind, float duration);
     public static native void nativeOnImeBackspace();
     public static native void nativeOnImeEnter();
+    public static native void nativeOnBack();
+    public static native boolean nativeOnImeKey(int keyCode, int unicode);
     public static native void nativeOnGeminiLiveEvent(String eventJson);
 
     public static native void nativeOnLocalAssistantResult(long id, boolean success, String text);
@@ -144,6 +147,10 @@ public class IbisActivity extends NativeActivity {
         }
 
         super.onCreate(savedInstanceState);
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::onBackPressed);
+        }
 
         Window window = getWindow();
         if (window != null) {
@@ -181,6 +188,15 @@ public class IbisActivity extends NativeActivity {
         imeView = new ImeBridgeView(this);
         addContentView(imeView, new FrameLayout.LayoutParams(1, 1));
         handleOpenIntent(getIntent());
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (nativeReady) {
+            nativeOnBack();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override
@@ -1290,6 +1306,8 @@ public class IbisActivity extends NativeActivity {
                             return true;
                         } else if (code == KeyEvent.KEYCODE_ENTER) {
                             nativeOnImeEnter();
+                            return true;
+                        } else if (nativeOnImeKey(code, event.getUnicodeChar())) {
                             return true;
                         }
                     }
