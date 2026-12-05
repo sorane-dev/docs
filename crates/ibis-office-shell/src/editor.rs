@@ -5906,6 +5906,8 @@ impl BaseEditor {
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !crate::narrow_layout::is_narrow(window) && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
             self.apply_edge_colors(show_start_title, if show_start_menu && at_bottom { crate::safe_area::BottomRow::Bars } else { crate::safe_area::BottomRow::Plain }, window, cx);
+            #[cfg(target_os = "android")]
+            self.poll_android_live_voice_events(cx);
             self.ensure_start_ai_assistant(window, cx);
             self.sync_soft_keyboard();
             let start_kb_height = if self.is_touch_device() && self.soft_keyboard.height > 0.0 {

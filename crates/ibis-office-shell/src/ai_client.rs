@@ -525,6 +525,9 @@ fn default_reasoning_effort(model: &str, has_tools: bool) -> Option<&'static str
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ConnectionChoice {
     Auto,
+    #[cfg(target_os = "android")]
+    OnDevice,
+    GoogleOAuth,
     GitHubCopilot,
     OpenAi,
     Claude,
@@ -535,6 +538,7 @@ pub(crate) enum ConnectionChoice {
 
 #[cfg(not(target_family = "wasm"))]
 impl ConnectionChoice {
+    #[cfg(not(target_os = "android"))]
     pub(crate) const ALL: [Self; 7] = [
         Self::Auto,
         Self::GitHubCopilot,
@@ -548,6 +552,9 @@ impl ConnectionChoice {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Auto => "自動選択",
+            #[cfg(target_os = "android")]
+            Self::OnDevice => "端末内モデル",
+            Self::GoogleOAuth => "Google Gemini",
             Self::GitHubCopilot => "GitHub Copilot（ログイン済み）",
             Self::OpenAi => "OpenAI 互換 API",
             Self::Claude => "Claude API（環境変数）",
@@ -562,23 +569,34 @@ impl ConnectionChoice {
         saved: &AiConfig,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<NativeConnection, String> {
-        #[cfg(not(target_family = "wasm"))]
-        if self == Self::Auto
-            && let Some((id, model)) = crate::mobile_google::connection()
-        {
-            return Ok(NativeConnection {
-                provider: Provider::OpenAi,
-                config: AiConfig {
-                    base_url: crate::mobile_google::CHAT_BASE.into(),
-                    model,
-                    api_key: id,
-                },
-            });
+        #[cfg(target_os = "android")]
+        if self == Self::OnDevice {
+            return Err("端末内モデルはチャットから利用できます。".into());
+        }
+        if matches!(self, Self::Auto | Self::GoogleOAuth) {
+            if let Some((id, model)) = crate::mobile_google::connection() {
+                return Ok(NativeConnection {
+                    provider: Provider::OpenAi,
+                    config: AiConfig {
+                        base_url: crate::mobile_google::CHAT_BASE.into(),
+                        model,
+                        api_key: id,
+                    },
+                });
+            }
+            if self == Self::GoogleOAuth {
+                return Err("Google でログインしてください。".into());
+            }
         }
         if self == Self::GitHubCopilot {
-            let token = load_github_copilot_token().ok_or_else(|| {
-                "GitHub にログインするか、設定欄に Copilot Requests (Read-only) 権限付きの Fine-grained PAT (github_pat_...) を入力してください。".to_string()
-            })?;
+            #[cfg(target_os = "android")]
+            let token = load_sorane_copilot_session_token();
+            #[cfg(not(target_os = "android"))]
+            let token = load_github_copilot_token();
+            #[cfg(target_os = "android")]
+            let token = token.ok_or("モデル選択から GitHub にログインしてください。")?;
+            #[cfg(not(target_os = "android"))]
+            let token = token.ok_or("GitHub にログインするか、設定欄に Copilot Requests (Read-only) 権限付きの Fine-grained PAT (github_pat_...) を入力してください。")?;
             return Ok(NativeConnection {
                 provider: Provider::GitHubCopilot {
                     github_token: token,
@@ -623,6 +641,7 @@ impl ConnectionChoice {
         Ok(NativeConnection { provider, config })
     }
 
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn option_label(self, saved: &AiConfig) -> String {
         if self
             .resolve(saved, process_env)
@@ -673,6 +692,11 @@ fn load_sorane_copilot_session_token() -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(target_os = "android")]
+pub(crate) fn has_copilot_session() -> bool {
+    load_sorane_copilot_session_token().is_some()
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn save_sorane_copilot_session_token(token: &str) -> Result<(), String> {
     let trimmed = token.trim();
@@ -701,9 +725,13 @@ pub(crate) fn save_sorane_copilot_session_token(token: &str) -> Result<(), Strin
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn clear_sorane_copilot_session_token() {
-    if let Some(path) = sorane_copilot_session_path() {
-        let _ = std::fs::remove_file(path);
+pub(crate) fn clear_sorane_copilot_session_token() -> Result<(), String> {
+    let path = sorane_copilot_session_path()
+        .ok_or_else(|| "アプリデータディレクトリを取得できませんでした。".to_string())?;
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Copilot セッションを削除できませんでした: {error}")),
     }
 }
 
@@ -764,7 +792,7 @@ fn load_github_copilot_token() -> Option<String> {
     resolve_github_copilot_token().map(|(tok, _)| tok)
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "android")))]
 pub(crate) fn copilot_token_source_label() -> Option<&'static str> {
     resolve_github_copilot_token().map(|(_, src)| match src {
         CopilotTokenSource::Env => "環境変数 GITHUB_COPILOT_TOKEN を使用中",
@@ -784,8 +812,38 @@ fn copilot_oauth_client_id() -> String {
         .unwrap_or_else(|| sorane_github::GITHUB_COPILOT_OAUTH_CLIENT_ID.to_string())
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn curl_post_json(url: &str, body_json: &str) -> Result<(u16, String), String> {
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn copilot_post_json(url: &str, body: &str) -> Result<(u16, String), String> {
+    let client = crate::mobile_google::http_client(std::time::Duration::from_secs(20))?;
+    copilot_json_response(
+        client.post(url)
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .header("User-Agent", "soraneDocs")
+            .body(body.to_owned()),
+    )
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn copilot_get_json(url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
+    let client = crate::mobile_google::http_client(std::time::Duration::from_secs(20))?;
+    let mut request = client.get(url);
+    for (name, value) in headers {
+        request = request.header(*name, value.as_str());
+    }
+    copilot_json_response(request)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn copilot_json_response(request: reqwest::blocking::RequestBuilder) -> Result<(u16, String), String> {
+    let response = request.send().map_err(|err| format!("GitHub に接続できませんでした: {err}"))?;
+    let status = response.status().as_u16();
+    let body = response.text().map_err(|err| format!("GitHub の応答を読み取れませんでした: {err}"))?;
+    Ok((status, body))
+}
+
+#[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
+fn copilot_post_json(url: &str, body_json: &str) -> Result<(u16, String), String> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
@@ -845,7 +903,7 @@ pub(crate) fn start_copilot_device_flow() -> Result<sorane_github::DeviceCodeRes
         "scope": "read:user",
     })
     .to_string();
-    let (status, body) = curl_post_json(sorane_github::GITHUB_DEVICE_CODE_URL, &payload)?;
+    let (status, body) = copilot_post_json(sorane_github::GITHUB_DEVICE_CODE_URL, &payload)?;
     if status >= 400 {
         return Err(format!(
             "デバイスコードの取得に失敗しました (HTTP {status}: {})",
@@ -865,7 +923,7 @@ pub(crate) fn poll_copilot_device_token(
         "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
     })
     .to_string();
-    let (status, body) = curl_post_json(sorane_github::GITHUB_OAUTH_TOKEN_URL, &payload)?;
+    let (status, body) = copilot_post_json(sorane_github::GITHUB_OAUTH_TOKEN_URL, &payload)?;
     if status >= 400 {
         return Err(format!(
             "トークン取得に失敗しました (HTTP {status}: {})",
@@ -890,8 +948,8 @@ fn load_github_session_token() -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn curl_get_json(url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
+#[cfg(not(any(target_family = "wasm", target_os = "android", target_os = "ios")))]
+fn copilot_get_json(url: &str, headers: &[(&str, String)]) -> Result<(u16, String), String> {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
 
@@ -974,7 +1032,7 @@ fn fetch_copilot_models_with_token(
         ("Editor-Plugin-Version", sorane_github::COPILOT_EDITOR_PLUGIN_VERSION.to_string()),
         ("Copilot-Integration-Id", sorane_github::COPILOT_INTEGRATION_ID.to_string()),
     ];
-    let (m_status, m_body) = curl_get_json(&models_url, &model_headers).map_err(|e| (0, e))?;
+    let (m_status, m_body) = copilot_get_json(&models_url, &model_headers).map_err(|e| (0, e))?;
     if m_status >= 400 {
         return Err((m_status, extract_json_error_message(&m_body)));
     }
@@ -1000,7 +1058,7 @@ fn resolve_copilot_session(
         ("Editor-Plugin-Version", sorane_github::COPILOT_EDITOR_PLUGIN_VERSION.to_string()),
         ("Copilot-Integration-Id", sorane_github::COPILOT_INTEGRATION_ID.to_string()),
     ];
-    let (status, body) = curl_get_json(sorane_github::GITHUB_COPILOT_TOKEN_URL, &token_headers)?;
+    let (status, body) = copilot_get_json(sorane_github::GITHUB_COPILOT_TOKEN_URL, &token_headers)?;
     if status == 401 {
         return Err("GitHub の認証トークンが期限切れです。再ログインするか PAT を更新してください。".into());
     }
@@ -1090,6 +1148,14 @@ impl NativeConnection {
         let authority = endpoint.split(['/', '?', '#']).next()?;
         let host = authority.rsplit('@').next()?;
         (!host.is_empty()).then_some(host)
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn google_token(&self) -> Option<String> {
+        if self.config.base_url != crate::mobile_google::CHAT_BASE {
+            return None;
+        }
+        crate::mobile_google::token(&self.config.api_key)
     }
 
     fn check_configuration(&self) -> Result<(), String> {
@@ -1559,6 +1625,12 @@ pub(crate) async fn stream_chat_completion(
     mut on_delta: impl FnMut(&str),
 ) -> Result<CompletionOutcome, String> {
     let mut conn = connection.clone();
+    #[cfg(target_os = "android")]
+    if let Provider::GitHubCopilot { github_token, .. } = &conn.provider
+        && load_sorane_copilot_session_token().as_ref() != Some(github_token)
+    {
+        return Err("モデル選択から GitHub に再ログインしてください。".into());
+    }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     conn.check_configuration()?;
     if let Provider::GitHubCopilot { resolved: false, .. } = conn.provider {

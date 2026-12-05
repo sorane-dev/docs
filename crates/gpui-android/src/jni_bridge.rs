@@ -7,7 +7,7 @@ use jni::JNIEnv;
 use jni::JavaVM;
 use jni::NativeMethod;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::jlong;
+use jni::sys::{jboolean, jlong};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -72,6 +72,7 @@ struct BridgeState {
     open_paths: Mutex<VecDeque<String>>,
     ime_queue: Mutex<VecDeque<ImeBridgeEvent>>,
     gemini_live_queue: Mutex<VecDeque<String>>,
+    local_assistant_waiters: Mutex<HashMap<i64, oneshot::Sender<Result<String, String>>>>,
 }
 
 static BRIDGE: OnceLock<Arc<BridgeState>> = OnceLock::new();
@@ -157,6 +158,11 @@ pub fn init(app: &AndroidApp) {
                     sig: "(Ljava/lang/String;)V".into(),
                     fn_ptr: native_on_gemini_live_event as *mut std::ffi::c_void,
                 },
+                NativeMethod {
+                    name: "nativeOnLocalAssistantResult".into(),
+                    sig: "(JZLjava/lang/String;)V".into(),
+                    fn_ptr: native_on_local_assistant_result as *mut std::ffi::c_void,
+                },
             ];
             if let Err(err) = env.register_native_methods(&class, &methods) {
                 log::error!("Failed to register native JNI methods: {err}");
@@ -177,6 +183,7 @@ pub fn init(app: &AndroidApp) {
         open_paths: Mutex::new(VecDeque::new()),
         ime_queue: Mutex::new(VecDeque::new()),
         gemini_live_queue: Mutex::new(VecDeque::new()),
+        local_assistant_waiters: Mutex::new(HashMap::new()),
     });
     let _ = BRIDGE.set(state);
     // The methods are registered and the queues exist: the activity may now hand over the files it copied while this thread was starting (K0135: it used to call nativeOnOpenPath too early).
@@ -727,12 +734,55 @@ extern "system" fn native_on_keyboard_changed(_env: JNIEnv<'_>, _class: JClass<'
     }
 }
 
-pub fn show_local_assistant() -> bool {
+pub async fn run_local_assistant(prompt: &str) -> Result<String, String> {
+    let state = BRIDGE.get().ok_or("端末内モデルを起動できませんでした。")?;
+    let id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    state.local_assistant_waiters.lock().insert(id, tx);
+
+    struct Request(i64);
+    impl Drop for Request {
+        fn drop(&mut self) {
+            let Some(state) = BRIDGE.get() else { return };
+            if state.local_assistant_waiters.lock().remove(&self.0).is_some() {
+                with_env(|env, activity| {
+                    env.call_method(activity, "cancelLocalAssistant", "(J)V", &[JValue::Long(self.0)])?;
+                    Ok(())
+                });
+            }
+        }
+    }
+    let _request = Request(id);
+
     with_env(|env, activity| {
-        env.call_method(activity, "showLocalAssistant", "()V", &[])?;
+        let prompt = env.new_string(prompt)?;
+        env.call_method(
+            activity,
+            "runLocalAssistant",
+            "(JLjava/lang/String;)V",
+            &[JValue::Long(id), JValue::Object(&prompt)],
+        )?;
         Ok(())
     })
-    .is_some()
+    .ok_or("端末内モデルを起動できませんでした。")?;
+
+    rx.await.map_err(|_| "端末内モデルの処理を終了しました。".to_string())?
+}
+
+extern "system" fn native_on_local_assistant_result(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    success: jboolean,
+    text: JString<'_>,
+) {
+    let Some(state) = BRIDGE.get() else { return };
+    let Some(tx) = state.local_assistant_waiters.lock().remove(&id) else { return };
+    let result = env.get_string(&text)
+        .map(String::from)
+        .map_err(|_| "端末内モデルの応答を読み取れませんでした。".to_string())
+        .and_then(|text| if success != 0 { Ok(text) } else { Err(text) });
+    let _ = tx.send(result);
 }
 
 pub fn start_gemini_live(host: &str, port: i32, path: &str, bearer_token: &str, setup_json: &str) -> bool {

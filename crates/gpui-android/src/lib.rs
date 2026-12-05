@@ -15,7 +15,7 @@ pub use jni_bridge::{
     KeyboardInfo, KeyboardKind, SafeAreaFn, drain_gemini_live_events, hide_keyboard,
     hw_ec_public_key, hw_ec_sign, hw_storage_key, keyboard, load_google_session, nfc_close,
     nfc_is_available, nfc_transceive, nfc_wait_for_tag, safe_area, send_gemini_live_json,
-    set_gemini_live_muted, set_safe_area_fn, share_text, show_local_assistant, start_gemini_live,
+    set_gemini_live_muted, set_safe_area_fn, run_local_assistant, share_text, start_gemini_live,
     stop_gemini_live, store_google_session, sync_saved_file,
 };
 pub use jni_bridge::{hide_splash, move_task_to_back, open_settings_screen, sdk_int, set_edge_colors, set_input_type};
