@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 
 BUILD_MODE=preview
 BUILD_AAB=0
+BUILD_APK=1
 REQUIRE_RELEASE_KEYSTORE=0
 EMULATOR=0
 ANDROID_ABI=arm64-v8a
@@ -34,13 +35,18 @@ while [[ $# -gt 0 ]]; do
       BUILD_AAB=1
       shift
       ;;
+    --aab-only)
+      BUILD_AAB=1
+      BUILD_APK=0
+      shift
+      ;;
     --require-release-keystore)
       REQUIRE_RELEASE_KEYSTORE=1
       shift
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--release | --debug-rust] [--emulator arm64-v8a|x86_64] [--aab] [--require-release-keystore]" >&2
+      echo "Usage: $0 [--release | --debug-rust] [--emulator arm64-v8a|x86_64] [--aab | --aab-only] [--require-release-keystore]" >&2
       exit 2
       ;;
   esac
@@ -183,7 +189,10 @@ echo "3. Packaging Android app with Gradle..."
 mkdir -p "$OUT_DIR/assets/licenses"
 cp "$IBIS_THIRD_PARTY_NOTICES" "$OUT_DIR/assets/licenses/third-party-licenses.md"
 cp crates/ibis-office-app/fonts/OFL.txt "$OUT_DIR/assets/licenses/IBM-Plex-OFL.txt"
-GRADLE_TASKS=(assembleRelease)
+GRADLE_TASKS=()
+if [[ "$BUILD_APK" == "1" ]]; then
+  GRADLE_TASKS+=(assembleRelease)
+fi
 GRADLE_EMULATOR=()
 if [[ "$EMULATOR" == 1 ]]; then
   # The debug variant permits adb run-as to stage sample documents in the app sandbox.
@@ -193,7 +202,7 @@ fi
 if [[ "$BUILD_AAB" == "1" ]]; then
   GRADLE_TASKS+=(bundleRelease)
 fi
-"$GRADLE_BIN" -p apps/android --no-daemon \
+"$GRADLE_BIN" -p apps/android --no-daemon --stacktrace \
   -PcompileSdk="$ANDROID_COMPILE_SDK" \
   -PappVersionCode="$ANDROID_VERSION_CODE" \
   -PappVersionName="$ANDROID_VERSION_NAME" \
@@ -205,26 +214,28 @@ if [[ "$EMULATOR" == 1 ]]; then
   echo "Built: $OUT_DIR/ibis-office-emulator.apk"
   exit 0
 fi
-UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-unsigned.apk"
-"$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
+if [[ "$BUILD_APK" == "1" ]]; then
+  UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-unsigned.apk"
+  "$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
 
-APK_NAME="ibis-office-debug.apk"
-if [[ "$BUILD_MODE" == "release" ]]; then
-  APK_NAME="ibis-office-android-arm64.apk"
+  APK_NAME="ibis-office-debug.apk"
+  if [[ "$BUILD_MODE" == "release" ]]; then
+    APK_NAME="ibis-office-android-arm64.apk"
+  fi
+
+  "$BUILD_TOOLS/apksigner" sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias "$KEY_ALIAS" \
+    --ks-pass "pass:$KEYSTORE_PASS" \
+    --key-pass "pass:$KEY_PASS" \
+    --out "$OUT_DIR/$APK_NAME" \
+    "$UNSIGNED_APK"
+
+  "$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
+
+  ls -lh "$OUT_DIR/$APK_NAME"
+  echo "Built: $OUT_DIR/$APK_NAME"
 fi
-
-"$BUILD_TOOLS/apksigner" sign \
-  --ks "$KEYSTORE" \
-  --ks-key-alias "$KEY_ALIAS" \
-  --ks-pass "pass:$KEYSTORE_PASS" \
-  --key-pass "pass:$KEY_PASS" \
-  --out "$OUT_DIR/$APK_NAME" \
-  "$UNSIGNED_APK"
-
-"$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
-
-ls -lh "$OUT_DIR/$APK_NAME"
-echo "Built: $OUT_DIR/$APK_NAME"
 
 if [[ "$BUILD_AAB" == "1" ]]; then
   echo "4. Signing and verifying Android App Bundle (AAB)..."
@@ -253,7 +264,8 @@ if [[ "$BUILD_AAB" == "1" ]]; then
 
   jarsigner -verify "$OUT_DIR/$AAB_NAME" >/dev/null
   "${BUNDLETOOL_CMD[@]}" validate --bundle="$OUT_DIR/$AAB_NAME"
-  "${BUNDLETOOL_CMD[@]}" dump manifest --bundle="$OUT_DIR/$AAB_NAME" | grep -q "android:versionCode=\"${ANDROID_VERSION_CODE}\"" || {
+  manifest=$("${BUNDLETOOL_CMD[@]}" dump manifest --bundle="$OUT_DIR/$AAB_NAME")
+  grep -Fq "android:versionCode=\"${ANDROID_VERSION_CODE}\"" <<< "$manifest" || {
     echo "AAB manifest did not contain expected android:versionCode=${ANDROID_VERSION_CODE}" >&2
     exit 1
   }

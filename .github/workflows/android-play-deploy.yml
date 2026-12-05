@@ -144,24 +144,27 @@ jobs:
             EXTRA_FLAGS+=(--require-release-keystore)
           fi
 
-          scripts/build-android.sh --release --aab "${EXTRA_FLAGS[@]}"
+          scripts/build-android.sh --release --aab-only "${EXTRA_FLAGS[@]}"
 
           AAB="target/android-apk/ibis-office-android-arm64.aab"
           test -f "$AAB"
-          unzip -l "$AAB" | grep -q "base/lib/arm64-v8a/libibis_office_app.so"
-          unzip -l "$AAB" | grep -q "base/dex/classes.dex"
-          unzip -l "$AAB" | grep -q "base/manifest/AndroidManifest.xml"
+          archive_entries=$(unzip -Z1 "$AAB")
+          grep -Fxq "base/lib/arm64-v8a/libibis_office_app.so" <<< "$archive_entries"
+          grep -Fxq "base/dex/classes.dex" <<< "$archive_entries"
+          grep -Fxq "base/manifest/AndroidManifest.xml" <<< "$archive_entries"
           python3 scripts/check-third-party-notices.py --archive "$AAB" \
             base/lib/arm64-v8a/libibis_office_app.so base/assets/licenses/third-party-licenses.md \
             --plex base/assets/licenses/IBM-Plex-OFL.txt
 
           mkdir -p play-artifact
           cp "$AAB" "play-artifact/sorane-docs-${VERSION_NAME}-build${VERSION_CODE}-arm64.aab"
-          (cd play-artifact && sha256sum *.aab > SHA256SUMS)
+          (cd play-artifact && sha256sum -- *.aab > SHA256SUMS)
 
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "release_name=docs-v${VERSION_NAME}-build${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version_name=${VERSION_NAME}"
+            echo "version_code=${VERSION_CODE}"
+            echo "release_name=docs-v${VERSION_NAME}-build${VERSION_CODE}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload AAB artifact
         uses: actions/upload-artifact@v4
