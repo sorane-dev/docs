@@ -5698,6 +5698,8 @@ impl SlideEditor {
             let show_start_title = embedded.is_none_or(|p| p.show_title_row);
             let at_bottom = crate::narrow_layout::bars_at_bottom(self, window);
             let show_start_menu = !narrow_phone && embedded.is_none_or(|p| p.show_menu_bar) && crate::start_menu::shows_bar();
+            #[cfg(target_os = "android")]
+            self.poll_android_live_voice_events(cx);
             self.ensure_start_ai_assistant(window, cx);
             self.sync_soft_keyboard();
             let start_kb_height = if self.is_touch_device() && self.soft_keyboard.height > 0.0 {

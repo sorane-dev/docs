@@ -4,7 +4,9 @@
 //! Shared AI Assistant sidebar for spreadsheets, presentations, and documents.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+#[cfg(not(target_os = "android"))]
+use gpui_kit::component::input::Input;
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -43,8 +45,10 @@ use crate::ai_client::{ConnectionChoice, NativeConnection, ToolDefinition};
 #[cfg(target_family = "wasm")]
 use crate::ai_client::{
     BrowserProvider, abort_browser_stream, browser_csrf, explain_ai_error, fit_browser_messages,
-    load_browser_catalog, set_browser_csrf, utf16_units,
+    load_browser_catalog, set_browser_csrf,
 };
+#[cfg(any(target_family = "wasm", target_os = "android"))]
+use crate::ai_client::utf16_units;
 use crate::ai_tools::{
     ApplyVcTemplateArgs, BindVcClaimArgs,
     InferVcSchemaArgs, InsertTextBoxArgs, IssueVcPreviewArgs,
@@ -323,8 +327,13 @@ pub struct AiAssistantState {
     assistant_history_start: Option<usize>,
     #[cfg(target_os = "android")]
     android_live_voice: AndroidLiveVoiceState,
+    #[cfg(target_os = "android")]
+    android_local_task: Option<gpui::Task<()>>,
     pub pending_attachments: Vec<ChatAttachment>,
 }
+
+#[cfg(target_os = "android")]
+const ANDROID_LOCAL_CHAT_UNITS: usize = 3_000;
 
 #[cfg(target_os = "android")]
 #[derive(Default)]
@@ -1143,6 +1152,10 @@ impl AiAssistantState {
         if self.assistant_review.is_some() {
             return Err("apply or discard the pending review before sending a prompt");
         }
+        #[cfg(target_os = "android")]
+        if self.connecting || self.copilot_device_polling || self.android_live_voice.active {
+            return Err("wait for the current Assistant connection to finish");
+        }
         Ok(())
     }
 }
@@ -1545,7 +1558,9 @@ impl SlideEditor {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 selected_agent,
                 show_settings: false,
-                #[cfg(not(target_family = "wasm"))]
+                #[cfg(target_os = "android")]
+                connection_choice: ConnectionChoice::OnDevice,
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
                 connection_choice: ConnectionChoice::Auto,
                 #[cfg(not(target_family = "wasm"))]
                 connection: None,
@@ -1594,6 +1609,8 @@ impl SlideEditor {
                 acp_session: None,
                 #[cfg(target_os = "android")]
                 android_live_voice: AndroidLiveVoiceState::default(),
+                #[cfg(target_os = "android")]
+                android_local_task: None,
                 pending_attachments: Vec::new(),
             });
             prompt_input.update(cx, |input, cx| input.focus(window, cx));
@@ -2771,7 +2788,7 @@ impl SlideEditor {
     #[cfg(not(target_family = "wasm"))]
     fn connect_mobile_google(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else { return };
-        if panel.streaming || panel.connecting || panel.assistant_review.is_some() {
+        if panel.connecting || panel.check_prompt_available().is_err() {
             return;
         }
         let login = match crate::mobile_google::begin_login() {
@@ -2797,8 +2814,13 @@ impl SlideEditor {
                 panel.connecting = false;
                 match result.and_then(crate::mobile_google::install_session) {
                     Ok(()) => {
-                        panel.connection_choice = ConnectionChoice::Auto;
-                        panel.connection = ConnectionChoice::Auto.load().ok();
+                        let choice = if cfg!(target_os = "android") {
+                            ConnectionChoice::GoogleOAuth
+                        } else {
+                            ConnectionChoice::Auto
+                        };
+                        panel.connection_choice = choice;
+                        panel.connection = choice.load().ok();
                         panel.history.clear();
                         panel.history_checkpoint = None;
                         panel.pending_old_lawtext = None;
@@ -2810,7 +2832,7 @@ impl SlideEditor {
         }).detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn render_mobile_google_settings(
         &self,
         login_id: &'static str,
@@ -2869,6 +2891,191 @@ impl SlideEditor {
                         cx.notify();
                     })),
             ))
+    }
+
+    #[cfg(target_os = "android")]
+    fn set_android_chat_status(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        if let Some(panel) = self.ai_assistant.as_mut() {
+            panel.connection_error = Some(text.into());
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn disconnect_android_chat_model(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
+        if let Some(panel) = self.ai_assistant.as_mut()
+            && panel.connection_choice == choice
+        {
+            panel.connection_choice = ConnectionChoice::OnDevice;
+            panel.connection = None;
+            panel.connection_error = None;
+            panel.history.clear();
+            panel.history_checkpoint = None;
+            panel.pending_old_lawtext = None;
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn select_android_chat_model(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_ref() else { return };
+        if panel.check_prompt_available().is_err() {
+            return;
+        }
+        match choice {
+            ConnectionChoice::OnDevice if panel.connection_choice != choice => {
+                self.disconnect_android_chat_model(panel.connection_choice, cx);
+            }
+            ConnectionChoice::OnDevice => {}
+            ConnectionChoice::GoogleOAuth if crate::mobile_google::account().is_none() => self.connect_mobile_google(cx),
+            ConnectionChoice::GitHubCopilot if !crate::ai_client::has_copilot_session() => self.start_copilot_device_sign_in(cx),
+            _ => self.connect_ai_assistant_to(choice, cx),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn run_android_local_chat(&mut self, prompt: Option<String>, cx: &mut Context<Self>) {
+        let Some(panel) = self.ai_assistant.as_mut() else { return };
+        if panel.connection_choice != ConnectionChoice::OnDevice || panel.check_prompt_available().is_err() {
+            return;
+        }
+        let mut request = String::new();
+        if let Some(prompt) = &prompt {
+            if utf16_units(prompt) > ANDROID_LOCAL_CHAT_UNITS {
+                self.set_android_chat_status("端末内モデルへの入力は 3,000 文字以内にしてください。", cx);
+                return;
+            }
+            let mut remaining = ANDROID_LOCAL_CHAT_UNITS - utf16_units(prompt);
+            let mut recent_turns = Vec::new();
+            for turn in panel.history.rchunks_exact(2) {
+                let user = turn[0].content.as_deref().unwrap_or_default();
+                let assistant = turn[1].content.as_deref().unwrap_or_default();
+                let text = format!("ユーザー: {user}\nアシスタント: {assistant}\n\n");
+                let length = utf16_units(&text);
+                if length > remaining {
+                    break;
+                }
+                remaining -= length;
+                recent_turns.push(text);
+            }
+            request.push_str("soraneDocs のアシスタントとして、最後のユーザーのメッセージに答えてください。入力欄のテキストについて回答できます。\n\n");
+            for turn in recent_turns.into_iter().rev() {
+                request.push_str(&turn);
+            }
+            request.push_str(&format!("ユーザー: {prompt}\nアシスタント:"));
+            panel.messages.push(UiMessage::new(UiMessageKind::User, prompt.clone()));
+            panel.scroll_handle.scroll_to_bottom();
+        }
+        panel.streaming = true;
+        panel.connection_error = None;
+        let run_id = panel.run_id.wrapping_add(1);
+        panel.run_id = run_id;
+        let panel_id = panel.prompt_input.entity_id();
+        panel.android_local_task = Some(cx.spawn(async move |this, cx| {
+            let result = gpui_android::run_local_assistant(&request).await;
+            let _ = this.update(cx, |editor, cx| {
+                let Some(panel) = editor.ai_assistant.as_mut() else { return };
+                if panel.prompt_input.entity_id() != panel_id || panel.run_id != run_id {
+                    return;
+                }
+                panel.streaming = false;
+                match (prompt, result) {
+                    (Some(prompt), Ok(answer)) => {
+                        panel.history.push(ChatMessage::user(prompt));
+                        panel.history.push(ChatMessage::assistant(Some(answer.clone()), Vec::new()));
+                        panel.messages.push(UiMessage::new(UiMessageKind::Assistant, answer));
+                        panel.scroll_handle.scroll_to_bottom();
+                    }
+                    (None, Ok(status)) | (_, Err(status)) => panel.connection_error = Some(status),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    #[cfg(target_os = "android")]
+    fn android_chat_model_picker(&self, id: &'static str, cx: &Context<Self>) -> crate::chrome::Dropdown {
+        use crate::chrome::{Dropdown, DropdownItem};
+        let panel = self.ai_assistant.as_ref().expect("model picker requires the Assistant panel");
+        let google = crate::mobile_google::account().is_some();
+        let github = crate::ai_client::has_copilot_session();
+        let mut items = [
+            (ConnectionChoice::OnDevice, "端末内モデル"),
+            (ConnectionChoice::GoogleOAuth, if google { "Google Gemini" } else { "Google でログイン · Gemini" }),
+            (ConnectionChoice::GitHubCopilot, if github { "GitHub Copilot" } else { "GitHub でログイン · Copilot" }),
+        ].into_iter().map(|(choice, label)| {
+            DropdownItem::new(label)
+                .checked(panel.connection_choice == choice)
+                .on_select(std::rc::Rc::new(move |editor, _, cx| editor.select_android_chat_model(choice, cx)))
+        }).collect::<Vec<_>>();
+        if panel.connection_choice == ConnectionChoice::OnDevice {
+            items.push(DropdownItem::new("端末内モデルを準備").on_select(std::rc::Rc::new(|editor, _, cx| {
+                editor.run_android_local_chat(None, cx);
+            })));
+        }
+        if google {
+            items.push(DropdownItem::new("Google アカウントを切り替える").on_select(std::rc::Rc::new(|editor, _, cx| {
+                editor.connect_mobile_google(cx);
+            })));
+            items.push(DropdownItem::new("Gemini の接続を解除").on_select(std::rc::Rc::new(|editor, _, cx| {
+                match crate::mobile_google::sign_out() {
+                    Ok(()) => editor.disconnect_android_chat_model(ConnectionChoice::GoogleOAuth, cx),
+                    Err(error) => editor.set_android_chat_status(error, cx),
+                }
+                cx.notify();
+            })));
+        }
+        if github {
+            items.push(DropdownItem::new("GitHub で再ログイン").on_select(std::rc::Rc::new(|editor, _, cx| {
+                editor.start_copilot_device_sign_in(cx);
+            })));
+            items.push(DropdownItem::new("Copilot の接続を解除").on_select(std::rc::Rc::new(|editor, _, cx| {
+                editor.sign_out_copilot_session(cx);
+            })));
+        }
+        let label = match panel.connection_choice {
+            ConnectionChoice::GitHubCopilot => "GitHub Copilot",
+            choice => choice.label(),
+        };
+        Dropdown::new(id, label, items, &cx.weak_entity())
+            .searchable(false)
+            .disabled(panel.check_prompt_available().is_err())
+    }
+
+    #[cfg(target_os = "android")]
+    fn android_chat_status(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let panel = self.ai_assistant.as_ref()?;
+        let text = if let Some(flow) = &panel.copilot_device_flow {
+            format!("GitHub の認証コード（コピー済み） {} をブラウザで入力してください。", flow.user_code)
+        } else if panel.copilot_device_polling {
+            "GitHub の認証コードを取得しています…".into()
+        } else if panel.connecting {
+            if crate::mobile_google::login_pending() {
+                "ブラウザで Google にログインし、soraneDocs に戻ってください。".into()
+            } else {
+                "モデルに接続しています…".into()
+            }
+        } else {
+            panel.connection_error.clone()?
+        };
+        Some(v_flex().flex_shrink_0().gap_1().child(div().text_xs().whitespace_normal().child(text))
+            .when_some(panel.copilot_device_flow.as_ref(), |column, flow| {
+                let url = flow.verification_uri.clone();
+                column.child(
+                    Button::new("android-chat-open-github").outline().xsmall().label("GitHub の認証ページを開く")
+                        .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                )
+            })
+            .when(panel.copilot_device_polling, |column| column.child(
+                Button::new("android-chat-cancel-github").outline().xsmall().label("キャンセル")
+                    .on_click(cx.listener(|editor, _, _, cx| editor.cancel_copilot_device_sign_in(cx))),
+            ))
+            .when(panel.connecting && crate::mobile_google::login_pending(), |column| column.child(
+                Button::new("android-chat-cancel-google").outline().xsmall().label("キャンセル")
+                    .on_click(cx.listener(|_, _, _, _| crate::mobile_google::cancel_login())),
+            ))
+            .into_any_element())
     }
 
     #[cfg(target_os = "android")]
@@ -2943,13 +3150,16 @@ impl SlideEditor {
             self.stop_android_live_voice(cx);
             return;
         }
-        let Some(token) = crate::mobile_google::token("") else {
-            if let Some(panel) = self.ai_assistant.as_mut() {
-                panel.connection_error = Some("音声アシスタントを使うには「Google でログイン（Gemini 連携）」を完了してください。".into());
-                panel.show_settings = true;
-            }
+        if self.ai_assistant.as_ref().is_none_or(|panel| {
+            panel.connection_choice != ConnectionChoice::GoogleOAuth || panel.check_prompt_available().is_err()
+        }) {
+            return;
+        }
+        let token = self.ai_assistant.as_ref()
+            .and_then(|panel| panel.connection.as_ref())
+            .and_then(NativeConnection::google_token);
+        let Some(token) = token else {
             self.connect_mobile_google(cx);
-            cx.notify();
             return;
         };
         let setup_json = Self::android_live_setup_json();
@@ -3185,15 +3395,21 @@ impl SlideEditor {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn connect_ai_assistant(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.ai_assistant {
+            self.connect_ai_assistant_to(panel.connection_choice, cx);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn connect_ai_assistant_to(&mut self, choice: ConnectionChoice, cx: &mut Context<Self>) {
         let Some(panel) = self.ai_assistant.as_mut() else {
             return;
         };
-        if panel.streaming || panel.connecting || panel.assistant_review.is_some() {
+        if panel.connecting || panel.check_prompt_available().is_err() {
             return;
         }
-        let choice = panel.connection_choice;
         let panel_id = panel.prompt_input.entity_id();
         panel.connecting = true;
         panel.connection_error = None;
@@ -3223,6 +3439,8 @@ impl SlideEditor {
                             panel.pending_old_lawtext = None;
                         }
                         panel.connection = Some(connection);
+                        #[cfg(target_os = "android")]
+                        { panel.connection_choice = choice; }
                         panel.show_settings = false;
                     }
                     Err(error) => panel.connection_error = Some(error),
@@ -3233,7 +3451,7 @@ impl SlideEditor {
         .detach();
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
     fn save_ai_assistant_settings(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.ai_assistant.as_ref() else {
             return;
@@ -3250,148 +3468,90 @@ impl SlideEditor {
 
     #[cfg(not(target_family = "wasm"))]
     fn start_copilot_device_sign_in(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.ai_assistant.as_mut() else {
+        use sorane_github::DeviceTokenPoll;
+        use std::time::{Duration, Instant};
+
+        let Some(panel) = self.ai_assistant.as_mut() else { return };
+        if panel.connecting || panel.copilot_device_polling || panel.check_prompt_available().is_err() {
             return;
-        };
+        }
         panel.copilot_device_generation = panel.copilot_device_generation.wrapping_add(1);
-        let flow_gen = panel.copilot_device_generation;
+        let panel_id = panel.prompt_input.entity_id();
+        let generation = panel.copilot_device_generation;
+        let is_current = move |panel: &AiAssistantState| {
+            panel.copilot_device_polling
+                && panel.prompt_input.entity_id() == panel_id
+                && panel.copilot_device_generation == generation
+        };
         panel.copilot_device_polling = true;
         panel.copilot_device_flow = None;
         panel.connection_error = None;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let start_res = cx
-                .background_executor()
-                .spawn(async move { crate::ai_client::start_copilot_device_flow() })
-                .await;
-            let code = match start_res {
-                Ok(code) => code,
-                Err(err) => {
-                    let _ = this.update(cx, |editor, cx| {
-                        if let Some(panel) = editor.ai_assistant.as_mut()
-                            && panel.copilot_device_generation == flow_gen
-                        {
-                            panel.copilot_device_polling = false;
-                            panel.connection_error = Some(err);
-                            cx.notify();
-                        }
-                    });
-                    return;
-                }
-            };
-
-            let _ = this.update(cx, |editor, cx| {
-                if let Some(panel) = editor.ai_assistant.as_mut()
-                    && panel.copilot_device_generation == flow_gen
-                {
+            let result = async {
+                let code = cx.background_executor()
+                    .spawn(async { crate::ai_client::start_copilot_device_flow() })
+                    .await?;
+                let shown = this.update(cx, |editor, cx| {
+                    let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else {
+                        return false;
+                    };
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.user_code.clone()));
                     cx.open_url(&code.verification_uri);
                     panel.copilot_device_flow = Some(code.clone());
                     cx.notify();
+                    true
+                }).unwrap_or(false);
+                if !shown {
+                    return Ok(None);
                 }
+
+                let expired = "認証コードの有効期限が切れました。もう一度お試しください。";
+                let mut interval = Duration::from_secs(code.interval.max(5));
+                let deadline = Instant::now() + Duration::from_secs(code.expires_in.min(900));
+                loop {
+                    cx.background_executor().timer(interval.min(deadline.saturating_duration_since(Instant::now()))).await;
+                    let active = this.read_with(cx, |editor, _| {
+                        editor.ai_assistant.as_ref().is_some_and(&is_current)
+                    }).unwrap_or(false);
+                    if !active {
+                        return Ok(None);
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(expired.to_string());
+                    }
+                    let device_code = code.device_code.clone();
+                    let poll = cx.background_executor()
+                        .spawn(async move { crate::ai_client::poll_copilot_device_token(&device_code) })
+                        .await?;
+                    match poll {
+                        DeviceTokenPoll::Pending => {}
+                        DeviceTokenPoll::SlowDown => interval += Duration::from_secs(5),
+                        DeviceTokenPoll::Authorized { access_token } => return Ok(Some(access_token)),
+                        DeviceTokenPoll::Expired => return Err(expired.to_string()),
+                        DeviceTokenPoll::AccessDenied => return Err("認証がキャンセルされました。".into()),
+                        DeviceTokenPoll::Error(error) => return Err(error),
+                    }
+                }
+            }.await;
+
+            let _ = this.update(cx, |editor, cx| {
+                let Some(panel) = editor.ai_assistant.as_mut().filter(|panel| is_current(panel)) else { return };
+                panel.copilot_device_polling = false;
+                panel.copilot_device_flow = None;
+                match result.and_then(|token| token.as_deref().map(crate::ai_client::save_sorane_copilot_session_token).transpose()) {
+                    Ok(Some(())) => {
+                        #[cfg(not(target_os = "android"))]
+                        { panel.connection_choice = ConnectionChoice::GitHubCopilot; }
+                        editor.connect_ai_assistant_to(ConnectionChoice::GitHubCopilot, cx);
+                    }
+                    Ok(None) => {}
+                    Err(error) => panel.connection_error = Some(error),
+                }
+                cx.notify();
             });
-
-            let mut interval_secs = code.interval.max(5);
-            let deadline = std::time::Instant::now()
-                + std::time::Duration::from_secs(code.expires_in.min(900));
-            let device_code = code.device_code.clone();
-
-            while std::time::Instant::now() < deadline {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(interval_secs))
-                    .await;
-
-                let still_active = this
-                    .read_with(cx, |editor, _| {
-                        editor.ai_assistant.as_ref().is_some_and(|p| {
-                            p.copilot_device_polling && p.copilot_device_generation == flow_gen
-                        })
-                    })
-                    .unwrap_or(false);
-                if !still_active {
-                    return;
-                }
-
-                let dc = device_code.clone();
-                let poll = cx
-                    .background_executor()
-                    .spawn(async move { crate::ai_client::poll_copilot_device_token(&dc) })
-                    .await;
-
-                match poll {
-                    Ok(sorane_github::DeviceTokenPoll::Pending) => continue,
-                    Ok(sorane_github::DeviceTokenPoll::SlowDown) => {
-                        interval_secs = (interval_secs + 5).min(30);
-                        continue;
-                    }
-                    Ok(sorane_github::DeviceTokenPoll::Authorized { access_token }) => {
-                        let save_res = crate::ai_client::save_sorane_copilot_session_token(&access_token);
-                        let _ = this.update(cx, |editor, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && panel.copilot_device_generation == flow_gen
-                            {
-                                panel.copilot_device_polling = false;
-                                panel.copilot_device_flow = None;
-                                match save_res {
-                                    Ok(()) => {
-                                        panel.connection_choice = ConnectionChoice::GitHubCopilot;
-                                        panel.connection_error = None;
-                                        editor.connect_ai_assistant(cx);
-                                    }
-                                    Err(err) => {
-                                        panel.connection_error = Some(err);
-                                    }
-                                }
-                                cx.notify();
-                            }
-                        });
-                        return;
-                    }
-                    Ok(sorane_github::DeviceTokenPoll::Expired) => {
-                        let _ = this.update(cx, |editor, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && panel.copilot_device_generation == flow_gen
-                            {
-                                panel.copilot_device_polling = false;
-                                panel.copilot_device_flow = None;
-                                panel.connection_error =
-                                    Some("認証コードの有効期限が切れました。もう一度お試しください。".into());
-                                cx.notify();
-                            }
-                        });
-                        return;
-                    }
-                    Ok(sorane_github::DeviceTokenPoll::AccessDenied) => {
-                        let _ = this.update(cx, |editor, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && panel.copilot_device_generation == flow_gen
-                            {
-                                panel.copilot_device_polling = false;
-                                panel.copilot_device_flow = None;
-                                panel.connection_error = Some("認証がキャンセルされました。".into());
-                                cx.notify();
-                            }
-                        });
-                        return;
-                    }
-                    Ok(sorane_github::DeviceTokenPoll::Error(msg)) | Err(msg) => {
-                        let _ = this.update(cx, |editor, cx| {
-                            if let Some(panel) = editor.ai_assistant.as_mut()
-                                && panel.copilot_device_generation == flow_gen
-                            {
-                                panel.copilot_device_polling = false;
-                                panel.copilot_device_flow = None;
-                                panel.connection_error = Some(msg);
-                                cx.notify();
-                            }
-                        });
-                        return;
-                    }
-                }
-            }
-        })
-        .detach();
+        }).detach();
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -3406,7 +3566,16 @@ impl SlideEditor {
 
     #[cfg(not(target_family = "wasm"))]
     fn sign_out_copilot_session(&mut self, cx: &mut Context<Self>) {
-        crate::ai_client::clear_sorane_copilot_session_token();
+        if let Err(error) = crate::ai_client::clear_sorane_copilot_session_token() {
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.connection_error = Some(error);
+                cx.notify();
+            }
+            return;
+        }
+        #[cfg(target_os = "android")]
+        self.disconnect_android_chat_model(ConnectionChoice::GitHubCopilot, cx);
+        #[cfg(not(target_os = "android"))]
         if let Some(panel) = self.ai_assistant.as_mut() {
             panel.connection = None;
             panel.connection_error = None;
@@ -3424,6 +3593,8 @@ impl SlideEditor {
             self.emit_assistant_event(json!({"event":"stopped","run_id":p.run_id}));
         }
         if let Some(p) = self.ai_assistant.as_mut() {
+            #[cfg(target_os = "android")]
+            { p.android_local_task = None; }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             if p.acp_cancel.take().is_some() {
                 if let Some((_, conversation)) = p.acp_session.take() {
@@ -3465,6 +3636,8 @@ impl SlideEditor {
             self.emit_assistant_event(json!({"event":"reset"}));
         }
         if let Some(p) = self.ai_assistant.as_mut() {
+            #[cfg(target_os = "android")]
+            { p.android_local_task = None; }
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             {
                 p.acp_cancel = None;
@@ -4027,12 +4200,22 @@ impl SlideEditor {
     fn send_ai_assistant_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<(), &'static str> {
         let panel = self.ai_assistant.as_ref().ok_or("the Assistant sidebar is closed")?;
         panel.check_prompt_available()?;
+        #[cfg(target_os = "android")]
+        if panel.connection_choice == ConnectionChoice::OnDevice && !panel.pending_attachments.is_empty() {
+            self.set_android_chat_status("添付を外すか、接続済みの外部モデルを選んでください。", cx);
+            return Err("attachments require an external model");
+        }
         let mut prompt = panel.prompt_input.read(cx).value().trim().to_string();
         if prompt.is_empty() {
             if panel.pending_attachments.is_empty() {
                 return Err("prompt text is empty");
             }
             prompt = "添付ファイルを確認してください".to_string();
+        }
+        #[cfg(target_os = "android")]
+        if panel.connection_choice == ConnectionChoice::OnDevice && utf16_units(&prompt) > ANDROID_LOCAL_CHAT_UNITS {
+            self.set_android_chat_status("端末内モデルへの入力は 3,000 文字以内にしてください。", cx);
+            return Err("prompt exceeds on-device model input limit");
         }
         panel.prompt_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.submit_ai_assistant_text(prompt, window, cx);
@@ -4156,6 +4339,12 @@ impl SlideEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(target_os = "android")]
+        if self.ai_assistant.as_ref().is_some_and(|panel| panel.connection_choice == ConnectionChoice::OnDevice) {
+            self.run_android_local_chat(Some(prompt), cx);
+            return;
+        }
+
         let output = self.assistant_output.as_ref().filter(|_| self.assistant_document_is_shared()).cloned();
         let trace = output.is_some();
         let emit = move |event| {
@@ -4174,11 +4363,12 @@ impl SlideEditor {
             if panel.connecting {
                 return;
             }
-            match panel
-                .connection
-                .clone()
-                .map_or_else(|| ConnectionChoice::Auto.load(), Ok)
-            {
+            #[cfg(target_os = "android")]
+            let connection = panel.connection.clone()
+                .ok_or_else(|| "モデル選択からログインしてください。".to_string());
+            #[cfg(not(target_os = "android"))]
+            let connection = panel.connection.clone().map_or_else(|| ConnectionChoice::Auto.load(), Ok);
+            match connection {
                 Ok(connection) => {
                     // Keep this conversation bound to the same account across app-wide sign-in changes.
                     #[cfg(not(target_family = "wasm"))]
@@ -7156,6 +7346,7 @@ impl SlideEditor {
         let panel = self.ai_assistant.as_ref()?;
         #[cfg(target_family = "wasm")]
         let cfg = AiConfig::load();
+        #[cfg(not(target_os = "android"))]
         let show_settings = panel.show_settings;
         let show_tool_logs = panel.show_tool_logs;
         let streaming = panel.streaming;
@@ -7167,9 +7358,13 @@ impl SlideEditor {
             .count();
         let scroll_handle = panel.scroll_handle.clone();
         let prompt_input = panel.prompt_input.clone();
+        #[cfg(not(target_os = "android"))]
         let base_url_input = panel.base_url_input.clone();
+        #[cfg(not(target_os = "android"))]
         let model_input = panel.model_input.clone();
+        #[cfg(not(target_os = "android"))]
         let api_key_input = panel.api_key_input.clone();
+        #[cfg(not(target_os = "android"))]
         let copilot_token_input = panel.copilot_token_input.clone();
         #[cfg(target_family = "wasm")]
         let browser_models = panel.browser_models.clone();
@@ -7182,7 +7377,7 @@ impl SlideEditor {
             .selected_agent
             .as_deref()
             .and_then(|id| crate::ai_assistant_acp::find_external_agent(Some(id)));
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let connection = {
             let base_box = || v_flex().w_full().gap_1().text_xs().whitespace_normal();
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -7286,8 +7481,10 @@ impl SlideEditor {
         let json_lines_controls: Option<AnyElement> = None;
 
         let header = h_flex().w_full().items_center();
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let header = header.justify_end();
+        #[cfg(target_os = "android")]
+        let header = header.justify_between().child(self.android_chat_model_picker("android-sidebar-model", cx));
         #[cfg(target_family = "wasm")]
         let header = header.justify_between().child(if browser_models.is_empty() {
             div()
@@ -7344,18 +7541,20 @@ impl SlideEditor {
                                 this.clear_ai_assistant_history(cx);
                             })),
                     )
-                    .child(
+                    .when(!cfg!(target_os = "android"), |row| row.child(
                         Button::new("ai-assistant-settings")
                             .ghost()
                             .xsmall()
-                            .label(if show_settings { "閉じる" } else { "設定" })
+                            .label(if panel.show_settings { "閉じる" } else { "設定" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_ai_assistant_settings(cx);
                             })),
-                    ),
+                    )),
             );
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(target_os = "android")]
+        let settings_box = self.android_chat_status(cx);
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let settings_box = show_settings.then(|| {
             use gpui_kit::component::Disableable as _;
             let choice = panel.connection_choice;
@@ -8180,6 +8379,12 @@ impl SlideEditor {
             ),
         };
 
+        #[cfg(target_os = "android")]
+        let (intro, quick_actions) = if panel.connection_choice == ConnectionChoice::OnDevice {
+            ("入力したテキストを端末内で処理します。文書の操作は接続済みの外部モデルで使えます。", Vec::new())
+        } else {
+            (intro, quick_actions)
+        };
         let mut msg_list = v_flex().gap_2();
         if messages.is_empty() && streaming_text.is_empty() {
             let mut quick_col = v_flex().gap_1();
@@ -8303,7 +8508,7 @@ impl SlideEditor {
 
         let content = v_flex()
             .gap_2();
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let content = content.child(connection);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let content = content.when(self.folder_pane.is_none(), |content| {
@@ -8488,7 +8693,7 @@ impl SlideEditor {
                                 })),
                         );
                         #[cfg(target_os = "android")]
-                        let row = {
+                        let row = row.when(panel.connection_choice == ConnectionChoice::GoogleOAuth, |row| {
                             let live_active = panel.android_live_voice.active;
                             let live_muted = panel.android_live_voice.muted;
                             let row = if live_active {
@@ -8514,7 +8719,7 @@ impl SlideEditor {
                                         this.toggle_android_live_voice(cx);
                                     })),
                             )
-                        };
+                        });
                         row.child(
                             Button::new("ai-assistant-send")
                                 .primary()
@@ -8557,10 +8762,16 @@ impl SlideEditor {
         };
         let theme = cx.theme();
         let streaming = panel.streaming;
+        #[cfg(not(target_os = "android"))]
         let show_settings = panel.show_settings;
         let has_messages = !panel.messages.is_empty() || streaming;
         let has_attachments = !panel.pending_attachments.is_empty();
         let can_send = !streaming && (!panel.prompt_input.read(cx).value().trim().is_empty() || has_attachments);
+
+        #[cfg(target_os = "android")]
+        let can_send = can_send && panel.check_prompt_available().is_ok();
+        #[cfg(target_os = "android")]
+        let on_device = panel.connection_choice == ConnectionChoice::OnDevice;
 
         let quick_chips = [
             ("start-chat-sample", "サンプルを開く", "利用可能なサンプル一覧を見せて、おすすめのサンプルを開いてください"),
@@ -8589,7 +8800,7 @@ impl SlideEditor {
                 Button::new(id)
                     .outline()
                     .xsmall()
-                    .disabled(streaming)
+                    .disabled(panel.check_prompt_available().is_err())
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.submit_ai_assistant_text(prompt_owned.clone(), window, cx);
@@ -8597,10 +8808,6 @@ impl SlideEditor {
             );
         }
 
-        #[cfg(target_os = "android")]
-        let title = "クラウド AI チャット";
-        #[cfg(not(target_os = "android"))]
-        let title = "AI チャット";
         let top_bar = h_flex()
             .w_full()
             .flex_shrink_0()
@@ -8613,7 +8820,7 @@ impl SlideEditor {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child(title),
+                    .child("AI チャット"),
             )
             .child(
                 h_flex()
@@ -8640,18 +8847,18 @@ impl SlideEditor {
                                 this.open_start_history(cx);
                             })),
                     )
-                    .child(
+                    .when(!cfg!(target_os = "android"), |row| row.child(
                         Button::new("start-chat-settings")
                             .ghost()
                             .xsmall()
-                            .label(if show_settings { "設定を閉じる" } else { "AI 設定" })
+                            .label(if panel.show_settings { "設定を閉じる" } else { "AI 設定" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(p) = this.ai_assistant.as_mut() {
                                     p.show_settings = !p.show_settings;
                                     cx.notify();
                                 }
                             })),
-                    ),
+                    )),
             );
 
         let mut card = v_flex()
@@ -8732,7 +8939,7 @@ impl SlideEditor {
             card = card.child(settings_col);
         }
 
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         if show_settings {
             card = card.child(self.render_mobile_google_settings(
                 "start-mobile-google-login", "start-mobile-google-logout", cx,
@@ -8759,49 +8966,6 @@ impl SlideEditor {
         }
 
         let logo_height = if compact { 56.0 } else { 84.0 };
-        #[cfg(target_os = "android")]
-        let start_actions = h_flex()
-            .flex_wrap()
-            .justify_center()
-            .gap_2()
-            .child(
-                Button::new("start-open-local-document")
-                    .outline()
-                    .small()
-                    .label("文書を開く")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_file(&crate::actions::Open, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("start-local-assistant")
-                    .primary()
-                    .small()
-                    .label("端末内 AI を試す")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !gpui_android::show_local_assistant()
-                            && let Some(panel) = this.ai_assistant.as_mut()
-                        {
-                            panel.connection_error = Some("端末内 AI の画面を開けませんでした。".into());
-                            cx.notify();
-                        }
-                    })),
-            )
-            .when(crate::mobile_google::account().is_none(), |row| {
-                row.child(
-                    Button::new("start-connect-gemini")
-                        .outline()
-                        .small()
-                        .disabled(panel.connecting || panel.streaming || panel.assistant_review.is_some())
-                        .label("Gemini に接続")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(panel) = this.ai_assistant.as_mut() {
-                                panel.show_settings = true;
-                            }
-                            this.connect_mobile_google(cx);
-                        })),
-                )
-            });
         let hero = v_flex()
             .w_full()
             .items_center()
@@ -8823,14 +8987,15 @@ impl SlideEditor {
             .child(chips_row);
 
         #[cfg(target_os = "android")]
-        let hero = hero
-            .child(start_actions)
-            .when(panel.connection.is_some(), |hero| hero.child(chips_row))
-            .when(!show_settings, |hero| {
-                hero.children(panel.connection_error.as_ref().map(|error| {
-                    div().text_xs().text_color(theme.danger).child(error.clone())
-                }))
-            });
+        let hero = hero.child(
+            Button::new("start-open-local-document").outline().small().label("文書を開く")
+                .on_click(cx.listener(|this, _, window, cx| this.open_file(&crate::actions::Open, window, cx))),
+        ).when(!on_device, |hero| hero.child(chips_row));
+        #[cfg(target_os = "android")]
+        {
+            card = card.child(self.android_chat_model_picker("android-start-chat-model", cx))
+                .children(self.android_chat_status(cx));
+        }
 
         let mut msg_list = v_flex()
             .id("start-chat-messages")
@@ -9019,7 +9184,7 @@ impl SlideEditor {
                 })),
         );
         #[cfg(target_os = "android")]
-        let voice_btn = Some(
+        let voice_btn = (panel.connection_choice == ConnectionChoice::GoogleOAuth).then(||
             Button::new("start-chat-voice")
                 .outline()
                 .small()
@@ -9059,12 +9224,16 @@ impl SlideEditor {
             );
         }
 
+        #[cfg(target_os = "android")]
+        let attach_btn = (!on_device).then_some(attach_btn);
+        #[cfg(not(target_os = "android"))]
+        let attach_btn = Some(attach_btn);
         composer = composer.child(
             h_flex()
                 .w_full()
                 .items_end()
                 .gap_2()
-                .child(attach_btn)
+                .children(attach_btn)
                 .children(voice_btn)
                 .child(div().flex_1().min_w_0().child(Textarea::new(&panel.prompt_input).small()))
                 .child(action_btn),
