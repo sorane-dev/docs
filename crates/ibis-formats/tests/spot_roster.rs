@@ -79,3 +79,63 @@ fn spot_roster_export_handles_empty_and_single_record() {
     assert_eq!(book.value(3, 1, 1), CellValue::Number(1.0));
     assert_eq!(book.value(3, 1, 2), CellValue::Number(0.0));
 }
+
+#[test]
+fn spot_roster_template_reopens_and_includes_a_pasted_record() {
+    let template = include_str!("../../../www/samples/spot-roster-template.sheet.md");
+    let opened = open_markdown_workbook(template.as_bytes().to_vec()).unwrap();
+    let book = BookView::new(&opened.presentation);
+    assert_eq!(book.value(1, 3, 0), CellValue::Text("demo-002".into()));
+    assert_eq!(book.value(1, 4, 1), CellValue::Text("髙橋 一郎".into()));
+    assert_eq!(book.value(3, 1, 1), CellValue::Number(2.0));
+    assert_eq!(book.value(3, 2, 2), CellValue::Number(1.0));
+
+    let end = "\n\n<!-- ibis-sheet: 一覧 -->";
+    assert!(template.contains(end));
+    let pasted = template.replacen(
+        end,
+        concat!(
+            "\n| demo-004 | 2026-11-26T10:15:00Z | ",
+            r#"{"answers":{"name":"高橋 一郎","shelter":"第二中"},"verification":{"trust_status":"unverified"}}"#,
+            " |\n\n<!-- ibis-sheet: 一覧 -->",
+        ),
+        1,
+    );
+    let opened = open_markdown_workbook(pasted.into_bytes()).unwrap();
+    let book = BookView::new(&opened.presentation);
+    assert_eq!(book.value(1, 5, 0), CellValue::Text("demo-004".into()));
+    assert_eq!(book.value(2, 4, 2), CellValue::Number(2.0));
+    assert_eq!(book.value(3, 2, 1), CellValue::Number(2.0));
+    assert_eq!(book.value(3, 2, 2), CellValue::Number(1.0));
+}
+
+#[test]
+fn spot_roster_template_includes_the_last_supported_raw_row() {
+    use std::fmt::Write;
+
+    let template = include_str!("../../../www/samples/spot-roster-template.sheet.md");
+    let (raw, sheets) = template.split_once("\n\n<!-- ibis-sheet: 一覧 -->").unwrap();
+    let mut populated = raw.to_owned();
+    for i in 4..=999 {
+        let (name, shelter) = if i == 999 {
+            ("高橋 一郎", "第二中")
+        } else {
+            ("山田 太郎", "第一小")
+        };
+        write!(
+            populated,
+            "\n| demo-{i:03} |  | {{\"answers\":{{\"name\":\"{name}\",\"shelter\":\"{shelter}\"}}}} |"
+        )
+        .unwrap();
+    }
+    populated.push_str("\n\n<!-- ibis-sheet: 一覧 -->");
+    populated.push_str(sheets);
+
+    let opened = open_markdown_workbook(populated.into_bytes()).unwrap();
+    let book = BookView::new(&opened.presentation);
+    assert_eq!(book.value(1, 1000, 0), CellValue::Text("demo-999".into()));
+    assert_eq!(book.value(2, 999, 2), CellValue::Number(2.0));
+    assert_eq!(book.value(3, 1, 1), CellValue::Number(997.0));
+    assert_eq!(book.value(3, 2, 1), CellValue::Number(2.0));
+    assert_eq!(book.value(3, 2, 2), CellValue::Number(1.0));
+}
