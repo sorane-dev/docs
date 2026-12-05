@@ -1,0 +1,188 @@
+name: Store screenshots
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["sorane-v*"]
+  pull_request:
+    branches: [sorane]
+    paths:
+      - ".github/workflows/store-screenshots.yml"
+      - "scripts/store-screenshots/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - "scripts/bundle-macos.sh"
+      - "apps/android/build.gradle"
+      - "apps/ios/main.m"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-screenshots-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUSTUP_TOOLCHAIN: "1.98.1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  apple:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: xcode-27
+          - platform: ios
+            runner: macos-26
+    name: Capture ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r scripts/store-screenshots/requirements.txt
+      - run: command -v tesseract || brew install tesseract
+
+      - name: Set up Xcode and Rust
+        run: |
+          xcodebuild -version
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          if [[ "$PLATFORM" == ios ]]; then
+            rustup target add aarch64-apple-ios-sim
+            if ! xcrun simctl list runtimes available | grep '^iOS ' >/dev/null; then
+              xcodebuild -downloadPlatform iOS
+            fi
+          fi
+        env:
+          PLATFORM: ${{ matrix.platform }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: store-screenshots-${{ matrix.platform }}
+
+      - name: Capture macOS editor
+        if: matrix.platform == 'macos'
+        run: |
+          scripts/bundle-macos.sh
+          python scripts/store-screenshots/capture.py macos \
+            target/debug/Docs.app/Contents/MacOS/ibisOffice "$RUNNER_TEMP/ja-JP-macos"
+
+      - name: Build simulator app
+        id: ios-build
+        if: matrix.platform == 'ios'
+        run: scripts/build-ios.sh --release
+
+      - name: Capture iPhone
+        if: matrix.platform == 'ios'
+        run: |
+          python scripts/store-screenshots/capture.py iphone \
+            target/ios-app/IbisOffice.app "$RUNNER_TEMP/ja-JP-iphone"
+
+      - name: Capture iPad
+        if: ${{ !cancelled() && steps.ios-build.outcome == 'success' }}
+        run: |
+          python scripts/store-screenshots/capture.py ipad \
+            target/ios-app/IbisOffice.app "$RUNNER_TEMP/ja-JP-ipad"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: store-screenshots-ja-JP-${{ matrix.platform }}-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/ja-JP-*/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-screenshot-diagnostics-${{ matrix.platform }}-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/diagnostics-ja-JP-*/
+          retention-days: 3
+
+  android:
+    name: Capture Android phone
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Prepare screenshot Python
+        run: |
+          python -m venv "$RUNNER_TEMP/store-screenshot-venv"
+          "$RUNNER_TEMP/store-screenshot-venv/bin/python" -m pip install -r scripts/store-screenshots/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.3"
+
+      - name: Install Rust, Android SDK and NDK
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-linux-android
+          cargo install cargo-ndk --locked
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "CARGO_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: store-screenshots-android
+          cache-on-failure: true
+
+      - name: Build emulator APK
+        run: scripts/build-android.sh --debug-rust --emulator x86_64
+
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | \
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Capture on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_7
+          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim
+          disable-animations: true
+          script: >-
+            "$RUNNER_TEMP/store-screenshot-venv/bin/python" scripts/store-screenshots/capture.py
+            android target/android-apk/ibis-office-emulator.apk "$RUNNER_TEMP/ja-JP-android"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-screenshots-ja-JP-android-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/ja-JP-android/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-screenshot-diagnostics-android-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/diagnostics-ja-JP-android/
+          retention-days: 3
