@@ -9,7 +9,7 @@ use ibis_doc_model::FlowPos;
 
 use crate::ext::*;
 use crate::shell::chrome::SidebarPanel;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 
 #[cfg(not(target_family = "wasm"))]
@@ -51,7 +51,7 @@ impl FormInput {
 }
 
 #[ibis_office_macros::editor_ext(StudentRecordExt)]
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn open_student_record(&mut self, cx: &mut Context<Self>) {
         self.close_doc_panels();
         let Some(state) = self.doc_state_mut() else {

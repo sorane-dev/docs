@@ -6,13 +6,13 @@ use gpui_kit::{Context, Window};
 use ibis_mcp::assistant_endpoint::{BoundSocket, Request};
 use serde_json::json;
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 pub fn start(
     socket: BoundSocket,
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     window: &Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     let (requests, mut inbox) = async_channel::unbounded::<Request>();
     let (lifetime, output, _worker) =

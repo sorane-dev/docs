@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_formats::structured_preview::code_tree::{CodeDocument, TokenKind};
 
-/// Display modes available for a structured file inside [`crate::editor::SlideEditor`].
+/// Display modes available for a structured file inside [`crate::editor::BaseEditor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StructuredViewMode {
     Code,
@@ -31,7 +31,7 @@ impl StructuredViewMode {
     }
 }
 
-/// Shared raw payload kept on [`crate::editor::SlideEditor`] so users can switch
+/// Shared raw payload kept on [`crate::editor::BaseEditor`] so users can switch
 /// between views (Code / Table / Document) without re-opening the file.
 #[derive(Clone)]
 pub struct StructuredSource {

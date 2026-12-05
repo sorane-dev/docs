@@ -36,7 +36,7 @@ fn open(service: &mut Service, dir: &Path, name: &str) -> String {
 fn mcp_catalog_names_follow_the_naming_rule() {
     // commandNamingRule A: {screen}_{verb}_{object}, snake_case, 64 characters or fewer; the verbs are the rule's.
     let verbs = ["get", "list", "set", "insert", "add", "delete", "clear", "move", "copy", "apply", "show", "hide", "open", "save", "export", "close", "find", "replace", "undo", "redo", "calculate", "merge", "unmerge", "split", "sort", "rename", "remove", "arrange", "align", "group", "ungroup", "refresh"];
-    // Beyond the rule's verbs: find, replace, undo, redo, calculate, merge, unmerge, sort, rename, remove and refresh (a PivotTable's or a query table's Refresh) are named so by Office itself (commandNamingRule 3: an operation outside the table keeps
+    // Beyond the rule's verbs: find, replace, undo, redo, calculate, merge, unmerge, sort, rename, remove and refresh (Excel's `QueryTable.Refresh`, `RefreshAll`) are named so by Office itself (commandNamingRule 3: an operation outside the table keeps
     // the name Office gives it).
     // These public Sorane tools predate this check or use format-specific
     // prefixes. Keep the exceptions explicit so future tools still follow it.

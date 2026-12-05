@@ -5,9 +5,9 @@
 
 use gpui_kit::*;
 use ibis_formats::ibis_ooxml::signatures::{ContentTypeCheck, ManifestDigest, ObjectDigest, SignatureInspection, SignatureValueCheck, XadesIssuerSerial, RelationshipReference, LocationExtension, CertificatePolicyObservations};
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn inspect_document_signatures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.source.clone() else { return };
         self.set_status(crate::i18n::text("file.signature-inspect.checking").to_string(), cx);

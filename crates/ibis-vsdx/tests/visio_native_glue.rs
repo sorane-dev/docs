@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use std::path::PathBuf;
@@ -7,13 +7,14 @@ use std::path::PathBuf;
 use ibis_pdf::{DisplayCmd, scene::PathCmd};
 use ibis_vsdx::VsdxContainer;
 
+mod common;
+
 #[test]
-#[ignore = "requires the libvisio testfile3.vsdx sample"]
 fn reconnects_a_native_visio_connector_using_master_connection_points() {
     use ibis_ooxml::zip::Archive;
     use ibis_vsdx::geometry_edit::{Endpoint, GeometryEdit};
 
-    let input = PathBuf::from(std::env::var_os("VSDX_VISIO_GLUE_SAMPLE").unwrap());
+    let Some(input) = common::sample_path("VSDX_VISIO_GLUE_SAMPLE", "testfile3.vsdx") else { return };
     let original = std::fs::read(&input).unwrap();
     let document = VsdxContainer::from_bytes(original.clone().into()).unwrap();
     let updated = document

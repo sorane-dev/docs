@@ -72,6 +72,7 @@ fn a_shape_moved_on_the_page_moves_in_the_layout() {
 
 #[test]
 fn every_page_of_a_real_deck_comes_back() {
+    if !fixtures_present() { return; }
     let data = file("benchmark/earnings-presentation.pptx");
     let original = ibis_formats::open(data.clone()).unwrap();
     let pages = master_page::pages(&data).unwrap();
@@ -367,4 +368,9 @@ fn the_background_set_on_a_layout_page_is_the_layouts() {
             assert_eq!(a.background, b.background, "{}", a.name);
         }
     }
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

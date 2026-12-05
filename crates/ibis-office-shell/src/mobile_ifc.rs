@@ -12,11 +12,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_wgpu_viewport::{Offscreen, Vertex};
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 pub(crate) struct MobileIfc {
     path: PathBuf,
-    editor: WeakEntity<SlideEditor>,
+    editor: WeakEntity<BaseEditor>,
     renderer: Option<Arc<Mutex<Offscreen>>>,
     image: Option<Arc<RenderImage>>,
     status: SharedString,
@@ -58,7 +58,7 @@ impl Camera {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn dismiss_mobile_ifc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(previous) = self.mobile_ifc.take() {
             previous.update(cx, |view, _| view.release_frame(window));
@@ -90,7 +90,7 @@ impl SlideEditor {
 impl MobileIfc {
     fn new(
         path: PathBuf,
-        editor: WeakEntity<SlideEditor>,
+        editor: WeakEntity<BaseEditor>,
         summary_allowed: bool,
         cx: &mut Context<Self>,
         window: &mut Window,

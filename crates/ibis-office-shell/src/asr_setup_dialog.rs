@@ -16,7 +16,7 @@ use ibis_asr::models::{MODEL_LICENSE_NAME, WHISPER_TINY_MODELS};
 
 use super::asr_setup;
 use super::chrome;
-use super::editor::SlideEditor;
+use super::editor::BaseEditor;
 use super::font_setup::{self, DownloadError};
 use super::i18n::text;
 
@@ -44,7 +44,7 @@ struct AsrSetupState {
 
 type Shared = Rc<RefCell<AsrSetupState>>;
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn asr_setup_is_open(&self) -> bool {
         self.asr_setup_state().is_some()
     }

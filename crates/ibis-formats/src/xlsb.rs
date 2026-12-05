@@ -8,7 +8,7 @@
 //! records hold that this does not carry over (tables, comments, conditional
 //! formats, data validation, pivot tables, external links) is left out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use roxmltree::Document;
@@ -16,7 +16,6 @@ use roxmltree::Document;
 use crate::xls_formula::{Context, column_letters};
 use crate::xlsb_formula::decompile;
 use crate::Error;
-use crate::format_util::escape_xml as esc;
 
 fn bad(message: &str) -> Error {
     Error::new(format!("Excel バイナリ ブック：{message}"))
@@ -115,6 +114,21 @@ fn parsed_formula<'a>(c: &mut Cur<'a>) -> Option<(&'a [u8], &'a [u8])> {
     Some((rgce, rgcb))
 }
 
+fn esc(s: &str) -> String {
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
+    let mut o = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => o.push_str("&amp;"),
+            '<' => o.push_str("&lt;"),
+            '>' => o.push_str("&gt;"),
+            '"' => o.push_str("&quot;"),
+            c if (c as u32) < 0x20 && !matches!(c, '\t' | '\n' | '\r') => {}
+            c => o.push(c),
+        }
+    }
+    o
+}
 
 fn text_element(tag: &str, s: &str) -> String {
     let preserve = s.starts_with(char::is_whitespace) || s.ends_with(char::is_whitespace) || s.contains('\n');
@@ -1673,7 +1687,7 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
     content_types.insert("/xl/workbook.xml".into(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
 
     let mut strings: Vec<String> = Vec::new();
-    let mut converted_bins: std::collections::HashSet<String> = std::collections::HashSet::from(["xl/workbook.bin".to_string()]);
+    let mut converted_bins: HashSet<String> = HashSet::from(["xl/workbook.bin".to_string()]);
     for r in &book_rels {
         if r.external {
             continue;
@@ -1697,22 +1711,22 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
     }
     // The sheets (a chart sheet or a macro sheet becomes an empty worksheet).
     let mut sheet_kind_rel: HashMap<String, ()> = HashMap::new();
-    // Many sheet records may name one part: convert each part once, or a small
-    // workbook.bin could make a large sheet be read and converted over and over.
-    let mut sheet_parts: std::collections::HashSet<String> = std::collections::HashSet::new();
-    // The first relationship of each id, as `iter().find` would give it.
+    // The relationships by id (the first of an id, as a search of them finds), and the sheet parts made so far: records that name the same part again do not convert it again (#344: the
+    // same part named by thousands of records was converted for each).
     let mut rel_by_id: HashMap<&str, &Relationship> = HashMap::new();
     for r in &book_rels {
         rel_by_id.entry(r.id.as_str()).or_insert(r);
     }
+    let mut converted_sheets: HashSet<(String, bool)> = HashSet::new();
     for s in &book.sheets {
         let Some(&r) = rel_by_id.get(s.rel.as_str()) else { continue };
         let path = resolve("xl/workbook.bin", &r.target);
-        if !sheet_parts.insert(path.clone()) {
+        let is_worksheet = r.kind.ends_with("/worksheet");
+        if converted_sheets.contains(&(path.clone(), is_worksheet)) {
             sheet_kind_rel.insert(r.id.clone(), ());
             continue;
         }
-        let xml = if r.kind.ends_with("/worksheet") {
+        let xml = if is_worksheet {
             match archive.read(&path)? {
                 Some(d) => sheet_xml(&d, &strings, &book.cx).xml,
                 None => continue,
@@ -1734,6 +1748,7 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
             }
         }
         sheet_kind_rel.insert(r.id.clone(), ());
+        converted_sheets.insert((path.clone(), is_worksheet));
         converted_bins.insert(path);
     }
 
@@ -1798,7 +1813,7 @@ pub fn to_xlsx(data: &[u8]) -> Result<Vec<u8>, Error> {
                 let file = file.trim_end_matches(".rels");
                 format!("{dir}/{file}")
             };
-            if part.ends_with(".bin") && !converted_bins.contains(&part) {
+            if part.ends_with(".bin") && !converted_bins.contains(part.as_str()) {
                 continue;
             }
             let rels = parse_rels(&archive.read(name)?.unwrap_or_default());

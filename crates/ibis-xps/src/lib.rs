@@ -15,9 +15,6 @@ use roxmltree::{Document as XmlDoc, Node};
 
 const PT_PER_XPS_PX: f32 = 72.0 / 96.0;
 const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
-/// The most pages a package may list. A document sequence may name one fixed document many times and a fixed document one
-/// page many times, so a package of a few KB could otherwise list millions of pages.
-const MAX_PAGES: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(String);
@@ -37,6 +34,14 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// The most pages a package may have. A real document of 100 000 pages is a book of a thousand pages a hundred times over; the references of a few hundred bytes can name millions
+/// (#343), each a page to lay out and to hold in memory.
+const MAX_PAGES: usize = 100_000;
+
+fn too_many_pages() -> Error {
+    Error::new(format!("ページが {MAX_PAGES} 枚を超えるので読み込めません")) // i18n-ok（読めないファイルの理由）
+}
 
 #[derive(Clone, Debug)]
 struct XpsPageRef {
@@ -77,10 +82,11 @@ impl XpsContainer {
             XmlDoc::parse(&fdseq_xml).map_err(|e| Error::new(format!("{fdseq_path}: {e}")))?;
         let fdseq_dir = parent_dir(&fdseq_path);
 
-        let mut pages = Vec::new();
-        // Each fixed document and each page part is read (and parsed) once, however many times it is named.
+        // A document and a page may be referred to again and again (a few hundred bytes of references name millions of pages, #343): each document's page list is read once
+        // and each page part's size is read once, by the part's path, and the number of pages is limited.
+        let mut documents: HashMap<String, Vec<(String, f32, f32)>> = HashMap::new();
         let mut page_sizes: HashMap<String, (Option<f32>, Option<f32>)> = HashMap::new();
-        let mut doc_pages: HashMap<String, Vec<XpsPageRef>> = HashMap::new();
+        let mut pages = Vec::new();
         for doc_ref in fdseq_doc
             .descendants()
             .filter(|n| is_tag(*n, "DocumentReference"))
@@ -89,66 +95,64 @@ impl XpsContainer {
                 continue;
             };
             let fdoc_path = resolve_path(fdseq_dir, src)?;
-            if let Some(cached) = doc_pages.get(&fdoc_path) {
-                if pages.len() + cached.len() > MAX_PAGES {
-                    return Err(Error::new(format!("XPS lists more than {MAX_PAGES} pages")));
-                }
-                pages.extend(cached.iter().cloned());
-                continue;
-            }
-            let mut this_doc = Vec::new();
-            let fdoc_xml = read_entry_utf8(&archive, &fdoc_path)?;
-            let fdoc_doc =
-                XmlDoc::parse(&fdoc_xml).map_err(|e| Error::new(format!("{fdoc_path}: {e}")))?;
-            let fdoc_dir = parent_dir(&fdoc_path);
-
-            for page_content in fdoc_doc
-                .descendants()
-                .filter(|n| is_tag(*n, "PageContent"))
-            {
-                let Some(page_src) = page_content.attribute("Source") else {
-                    continue;
-                };
-                let page_path = resolve_path(fdoc_dir, page_src)?;
-                let mut width_px = page_content
-                    .attribute("Width")
-                    .and_then(|s| s.parse::<f32>().ok())
-                    .unwrap_or(793.7);
-                let mut height_px = page_content
-                    .attribute("Height")
-                    .and_then(|s| s.parse::<f32>().ok())
-                    .unwrap_or(1122.5);
-
-                let (w, h) = *page_sizes.entry(page_path.clone()).or_insert_with(|| {
-                    match read_entry_utf8(&archive, &page_path).ok().as_deref().map(XmlDoc::parse) {
-                        Some(Ok(page_doc)) => {
-                            let root = page_doc.root_element();
-                            (
+            if !documents.contains_key(&fdoc_path) {
+                let fdoc_xml = read_entry_utf8(&archive, &fdoc_path)?;
+                let fdoc_doc =
+                    XmlDoc::parse(&fdoc_xml).map_err(|e| Error::new(format!("{fdoc_path}: {e}")))?;
+                let fdoc_dir = parent_dir(&fdoc_path);
+                let mut listed = Vec::new();
+                for page_content in fdoc_doc
+                    .descendants()
+                    .filter(|n| is_tag(*n, "PageContent"))
+                {
+                    let Some(page_src) = page_content.attribute("Source") else {
+                        continue;
+                    };
+                    let page_path = resolve_path(fdoc_dir, page_src)?;
+                    let mut width_px = page_content
+                        .attribute("Width")
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .unwrap_or(793.7);
+                    let mut height_px = page_content
+                        .attribute("Height")
+                        .and_then(|s| s.parse::<f32>().ok())
+                        .unwrap_or(1122.5);
+                    let (w, h) = *page_sizes.entry(page_path.clone()).or_insert_with(|| {
+                        match read_entry_utf8(&archive, &page_path).ok().and_then(|xml| {
+                            let doc = XmlDoc::parse(&xml).ok()?;
+                            let root = doc.root_element();
+                            Some((
                                 root.attribute("Width").and_then(|s| s.parse::<f32>().ok()),
                                 root.attribute("Height").and_then(|s| s.parse::<f32>().ok()),
-                            )
+                            ))
+                        }) {
+                            Some(size) => size,
+                            None => (None, None),
                         }
-                        _ => (None, None),
+                    });
+                    if let Some(w) = w {
+                        width_px = w;
                     }
-                });
-                if let Some(w) = w {
-                    width_px = w;
+                    if let Some(h) = h {
+                        height_px = h;
+                    }
+                    listed.push((page_path, width_px, height_px));
+                    if listed.len() > MAX_PAGES {
+                        return Err(too_many_pages());
+                    }
                 }
-                if let Some(h) = h {
-                    height_px = h;
+                documents.insert(fdoc_path.clone(), listed);
+            }
+            for (path, width_px, height_px) in &documents[&fdoc_path] {
+                if pages.len() >= MAX_PAGES {
+                    return Err(too_many_pages());
                 }
-
-                if pages.len() + this_doc.len() >= MAX_PAGES {
-                    return Err(Error::new(format!("XPS lists more than {MAX_PAGES} pages")));
-                }
-                this_doc.push(XpsPageRef {
-                    path: page_path,
-                    width_px,
-                    height_px,
+                pages.push(XpsPageRef {
+                    path: path.clone(),
+                    width_px: *width_px,
+                    height_px: *height_px,
                 });
             }
-            pages.extend(this_doc.iter().cloned());
-            doc_pages.insert(fdoc_path, this_doc);
         }
 
         let signature_count = archive
@@ -240,6 +244,7 @@ impl XpsContainer {
         })
     }
 
+    // limit-ok: walks the XML of a part that `check_nesting` limited (`MAX_ELEMENT_NESTING`)
     fn render_children(
         &self,
         parent: Node<'_, '_>,
@@ -418,7 +423,10 @@ fn read_entry_bytes(archive: &Archive, path: &str) -> Result<Vec<u8>> {
 
 fn read_entry_utf8(archive: &Archive, path: &str) -> Result<String> {
     let bytes = read_entry_bytes(archive, path)?;
-    String::from_utf8(bytes).map_err(|e| Error::new(format!("{path} is not valid UTF-8: {e}")))
+    let text = String::from_utf8(bytes).map_err(|e| Error::new(format!("{path} is not valid UTF-8: {e}")))?;
+    // Nested without end the file overflows the stack of the readers (GitHub issue #351): refused past `MAX_ELEMENT_NESTING`.
+    ibis_ooxml::nesting::check(path, &text).map_err(Error::new)?;
+    Ok(text)
 }
 
 fn parse_transform(raw: Option<&str>) -> Option<[f32; 6]> {

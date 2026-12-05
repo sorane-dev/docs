@@ -5,12 +5,9 @@
 
 use ibis_doc_model::{Presentation, ShapeKind};
 
-fn path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing").join(name)
-}
-
-fn read(name: &str) -> Presentation {
-    ibis_odf::read(&std::fs::read(path(name)).unwrap()).unwrap()
+/// The presentation of `test/editing/<name>`; `None` (the test is skipped) when the tree does not have it.
+fn read(name: &str) -> Option<Presentation> {
+    ibis_doc_model::test_fixture::bytes(&format!("editing/{name}")).map(|data| ibis_odf::read(&data).unwrap())
 }
 
 fn round_trip(p: &Presentation) -> Presentation {

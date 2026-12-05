@@ -13,7 +13,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{Context, IntoElement};
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::i18n::{format, text};
 
 #[cfg(not(target_family = "wasm"))]
@@ -188,7 +188,7 @@ fn caption(value: &str) -> String {
     caption
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn render_image_provenance(
         &self,
         cx: &mut Context<Self>,

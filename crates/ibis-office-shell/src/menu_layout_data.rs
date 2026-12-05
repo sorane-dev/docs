@@ -248,6 +248,9 @@ pub(super) const DOC: &[MenuSpec] = &[
         LayoutItem::Sub { id: None, label_key: "menu.group.text-direction", items: &[
             LayoutItem::Cmd("docx.page.direction.horizontal"),
             LayoutItem::Cmd("docx.page.direction.vertical"),
+            LayoutItem::Sep,
+            LayoutItem::Cmd("paragraph.reading-order-left-to-right"),
+            LayoutItem::Cmd("paragraph.reading-order-right-to-left"),
         ] },
         LayoutItem::Sub { id: None, label_key: "menu.group.breaks", items: &[
             LayoutItem::Cmd("docx.page-break"),
@@ -501,6 +504,10 @@ pub(super) const DOC_CONTEXT: &[ContextSpec] = &[
         ] },
         LayoutItem::Cmd("docx.cell.direction"),
         LayoutItem::Cmd("docx.cell.margins"),
+        // #355: 表のサイズ… (added by hand: the generator is stale, `appendix changed`; the appendix and menu-items.tsv have the line).
+        LayoutItem::Cmd("docx.table.size"),
+        // #355 R14: グリッド線の表示 (added by hand, as 表のサイズ: the appendix and menu-items.tsv have the line).
+        LayoutItem::Cmd("docx.table.gridlines"),
         LayoutItem::Sep,
         LayoutItem::Cmd("docx.table.sort"),
         LayoutItem::Cmd("docx.table.repeat-header"),
@@ -646,8 +653,8 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Cmd("file.open-folder"),
         LayoutItem::Cmd("file.open-public-pki"),
         LayoutItem::Cmd("xlsx.cbom-compare"),
-        LayoutItem::Cmd("xlsx.sbom-refresh"),
-        LayoutItem::Cmd("xlsx.sbom-actions"),
+        LayoutItem::Cmd("xlsx.refresh-sbom-review"),
+        LayoutItem::Cmd("xlsx.show-sbom-actions"),
         LayoutItem::Sub { id: Some("file.recent"), label_key: "file.recent", items: &[
             LayoutItem::Planned { key: "menu.planned.sheet.file.1" },
         ] },
@@ -779,6 +786,7 @@ pub(super) const SHEET: &[MenuSpec] = &[
             LayoutItem::Planned { key: "menu.planned.sheet.insert.3" },
             LayoutItem::Cmd("xlsx.3d-model"),
             LayoutItem::Cmd("xlsx.screenshot"),
+            LayoutItem::Cmd("insert.medical-image"),
         ] },
         // The shared gallery of pictures (K0031, as the document's K0006): the lines and every shape, four to a row, under the menu's words.
         LayoutItem::Sub { id: Some("insert.shape"), label_key: "menu.group.shapes", items: &[] },
@@ -916,6 +924,8 @@ pub(super) const SHEET: &[MenuSpec] = &[
             LayoutItem::Cmd("xlsx.query-from-arrow-ipc"),
             LayoutItem::Cmd("xlsx.query-from-avro"),
             LayoutItem::Cmd("xlsx.query-from-sqlite"),
+            LayoutItem::Cmd("xlsx.query-from-sql"),
+            LayoutItem::Cmd("xlsx.refresh-sql-queries"),
             LayoutItem::Cmd("xlsx.query-blank"),
             LayoutItem::Planned { key: "menu.planned.sheet.data.2" },
         ] },
@@ -1247,6 +1257,7 @@ pub(super) const SHEET_CONTEXT: &[ContextSpec] = &[
         ] },
         LayoutItem::Cmd("xlsx.chart-quick-layout"),
         LayoutItem::Sep,
+        LayoutItem::Cmd("xlsx.chart.select-data"),
         LayoutItem::Cmd("xlsx.chart-switch-row-column"),
         LayoutItem::Sep,
         LayoutItem::Cmd("xlsx.move-chart"),
@@ -1255,6 +1266,7 @@ pub(super) const SHEET_CONTEXT: &[ContextSpec] = &[
     ContextSpec { id: ContextMenu::ChartFormat, items: &[
         LayoutItem::Sub { id: None, label_key: "menu.group.chart-elements", items: &[
         ] },
+        LayoutItem::Cmd("xlsx.chart.select-data"),
         LayoutItem::Cmd("xlsx.chart-format"),
         LayoutItem::Sep,
         LayoutItem::Cmd("xlsx.change-shape"),
@@ -1642,6 +1654,8 @@ pub(super) const SLIDE_CONTEXT: &[ContextSpec] = &[
         // The panel with the internal margins, the text scale and the number and the space of the columns (spinners).
         LayoutItem::Cmd("pptx.text.insets-custom"),
         LayoutItem::Cmd("pptx.text.columns"),
+        LayoutItem::Cmd("paragraph.reading-order-left-to-right"),
+        LayoutItem::Cmd("paragraph.reading-order-right-to-left"),
         LayoutItem::Cmd("pptx.alt-text"),
         LayoutItem::Cmd("pptx.default-shape"),
         LayoutItem::Sep,

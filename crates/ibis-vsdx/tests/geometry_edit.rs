@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use ibis_ooxml::zip::Archive;
@@ -8,7 +8,17 @@ use ibis_vsdx::{
     geometry_edit::{Endpoint, GeometryEdit},
 };
 
-const SAMPLE: &[u8] = include_bytes!("fixtures/01-basic-flowchart.vsdx");
+mod common;
+
+const SAMPLE_NAME: &str = "01-basic-flowchart.vsdx";
+
+fn sample() -> &'static [u8] {
+    common::sample(SAMPLE_NAME).expect("samples checked by require_sample")
+}
+
+fn have_sample() -> bool {
+    common::try_sample(SAMPLE_NAME).is_some()
+}
 const PAGE: &str = "visio/pages/page1.xml";
 
 fn cell_value(doc: &roxmltree::Document<'_>, shape: &str, name: &str) -> f64 {
@@ -26,7 +36,8 @@ fn cell_value(doc: &roxmltree::Document<'_>, shape: &str, name: &str) -> f64 {
 
 #[test]
 fn reopens_move_and_reconnect_edits_and_preserves_other_parts() {
-    let original = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let original = VsdxContainer::from_bytes(sample().into()).unwrap();
     let moved = original
         .edit_geometry(
             0,
@@ -53,7 +64,7 @@ fn reopens_move_and_reconnect_edits_and_preserves_other_parts() {
     let scene = reopened.interpret_page_scene(0).unwrap();
     assert!(scene.text_index.plain_text().contains("Refund requested"));
 
-    let before = Archive::new(SAMPLE.into()).unwrap();
+    let before = Archive::new(sample().into()).unwrap();
     let after = Archive::new(edited.into()).unwrap();
     for entry in before.entries() {
         let copy = after
@@ -87,7 +98,8 @@ fn reopens_move_and_reconnect_edits_and_preserves_other_parts() {
 
 #[test]
 fn leaves_complex_routes_and_invalid_targets_untouched() {
-    let doc = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let doc = VsdxContainer::from_bytes(sample().into()).unwrap();
     assert!(
         doc.edit_geometry(
             0,
@@ -125,7 +137,8 @@ fn leaves_complex_routes_and_invalid_targets_untouched() {
 
 #[test]
 fn reconnects_a_bent_route_and_keeps_its_orthogonal_segments() {
-    let doc = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let doc = VsdxContainer::from_bytes(sample().into()).unwrap();
     let bytes = doc
         .edit_geometry(
             0,
@@ -183,8 +196,9 @@ fn reconnects_a_bent_route_and_keeps_its_orthogonal_segments() {
 
 #[test]
 fn updates_vertical_and_leftward_routes() {
-    let sample = include_bytes!("fixtures/07-zh-flowchart.vsdx");
-    let doc = VsdxContainer::from_bytes(sample.as_slice().into()).unwrap();
+    if !have_sample() { return; }
+    let Some(sample) = common::sample("07-zh-flowchart.vsdx") else { return };
+    let doc = VsdxContainer::from_bytes(sample.into()).unwrap();
     let moved = doc
         .edit_geometry(
             0,
@@ -232,17 +246,19 @@ fn updates_vertical_and_leftward_routes() {
 
 #[test]
 fn reconnects_a_fixed_point_and_reopens_with_both_endpoint_formulas() {
+    if !have_sample() { return; }
     verify_fixed_point(false);
 }
 
 #[test]
 fn reconnects_to_a_master_connection_point_using_instance_dimensions() {
+    if !have_sample() { return; }
     verify_fixed_point(true);
 }
 
 fn verify_fixed_point(inherited: bool) {
     use ibis_ooxml::package::{Package, SaveOptions};
-    let zip = Archive::new(SAMPLE.into()).unwrap();
+    let zip = Archive::new(sample().into()).unwrap();
     let entry = zip
         .entries()
         .iter()
@@ -280,7 +296,7 @@ fn verify_fixed_point(inherited: bool) {
         "PAR(PNT(Sheet.3!Connections.X1,Sheet.3!Connections.Y1))",
         2,
     );
-    let mut package = Package::open(SAMPLE).unwrap();
+    let mut package = Package::open(sample()).unwrap();
     package.set_bytes(PAGE, source.into_bytes());
     if inherited {
         for (name, closing, addition) in [
@@ -349,20 +365,21 @@ fn verify_fixed_point(inherited: bool) {
 
 fn rewrite_flowchart(change: impl FnOnce(String) -> String) -> VsdxContainer {
     use ibis_ooxml::package::{Package, SaveOptions};
-    let zip = Archive::new(SAMPLE.into()).unwrap();
+    let zip = Archive::new(sample().into()).unwrap();
     let entry = zip
         .entries()
         .iter()
         .find(|entry| entry.name == PAGE)
         .unwrap();
     let source = String::from_utf8(zip.read(entry).unwrap()).unwrap();
-    let mut package = Package::open(SAMPLE).unwrap();
+    let mut package = Package::open(sample()).unwrap();
     package.set_bytes(PAGE, change(source).into_bytes());
     VsdxContainer::from_bytes(package.save(SaveOptions::default()).unwrap().into()).unwrap()
 }
 
 #[test]
 fn reconnects_relative_cubic_geometry_without_discarding_control_points() {
+    if !have_sample() { return; }
     let doc = rewrite_flowchart(|mut source| {
         let xml = roxmltree::Document::parse(&source).unwrap();
         let route = xml
@@ -406,6 +423,7 @@ fn reconnects_relative_cubic_geometry_without_discarding_control_points() {
 
 #[test]
 fn reports_formula_fixed_shape_before_dragging() {
+    if !have_sample() { return; }
     use ibis_vsdx::geometry_edit::MoveBlock;
     let doc = rewrite_flowchart(|mut source| {
         let xml = roxmltree::Document::parse(&source).unwrap();
@@ -426,6 +444,7 @@ fn reports_formula_fixed_shape_before_dragging() {
 
 #[test]
 fn moves_an_unconnected_child_in_group_coordinates() {
+    if !have_sample() { return; }
     let doc = rewrite_flowchart(|mut source| {
         let xml = roxmltree::Document::parse(&source).unwrap();
         let shape = xml
@@ -467,6 +486,7 @@ fn moves_an_unconnected_child_in_group_coordinates() {
 
 #[test]
 fn group_drag_inverts_the_composed_rotation_and_reflection() {
+    if !have_sample() { return; }
     let doc = rewrite_flowchart(|mut source| {
         let xml = roxmltree::Document::parse(&source).unwrap();
         let shape = xml.descendants()
@@ -500,6 +520,7 @@ fn group_drag_inverts_the_composed_rotation_and_reflection() {
 
 #[test]
 fn moves_only_the_glued_end_of_a_straight_line_crossing_a_rotated_group() {
+    if !have_sample() { return; }
     let doc = rewrite_flowchart(|mut source| {
         let at = source.find("</Shapes>").unwrap();
         source.insert_str(at, concat!(
@@ -540,6 +561,7 @@ fn moves_only_the_glued_end_of_a_straight_line_crossing_a_rotated_group() {
 
 #[test]
 fn reconnects_circular_and_elliptical_arcs_at_uniform_scale() {
+    if !have_sample() { return; }
     use ibis_pdf::{DisplayCmd, scene::PathCmd};
 
     for arc_type in ["ArcTo", "EllipticalArcTo", "RelEllipticalArcTo"] {

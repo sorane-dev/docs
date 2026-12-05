@@ -2,7 +2,7 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! `SoraneWorkspace`: Obsidian-style desktop workspace shell hosting one or more
-//! embedded [`SlideEditor`] engines across tabs and split panes.
+//! embedded [`BaseEditor`] engines across tabs and split panes.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -16,7 +16,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_formats::Kind;
-use ibis_office_shell::editor::SlideEditor;
+use ibis_office_shell::editor::BaseEditor;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use ibis_office_shell::folder_context::{ContentSearchHit, Folder};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -31,7 +31,7 @@ mod web_platform {
     use std::sync::Arc;
 
     use gpui_kit::{Context, Window};
-    use ibis_office_shell::editor::SlideEditor;
+    use ibis_office_shell::editor::BaseEditor;
 
     #[derive(Clone, Debug)]
     pub struct ContentSearchHit {
@@ -547,7 +547,7 @@ mod web_platform {
             &mut self,
             _folder: Option<Arc<Folder>>,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         );
         #[cfg(target_family = "wasm")]
         fn open_path(
@@ -555,19 +555,19 @@ mod web_platform {
             _path: PathBuf,
             _line: Option<usize>,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         );
         fn open_git_workspace_for_root(
             &mut self,
             _root: PathBuf,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         );
         #[cfg(target_family = "wasm")]
         fn shows_path(&self, _path: &Path) -> bool;
     }
 
-    impl SlideEditorWebExt for SlideEditor {
+    impl SlideEditorWebExt for BaseEditor {
         fn has_git_workspace(&self) -> bool {
             false
         }
@@ -576,7 +576,7 @@ mod web_platform {
             &mut self,
             _folder: Option<Arc<Folder>>,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         ) {
         }
 
@@ -586,7 +586,7 @@ mod web_platform {
             _path: PathBuf,
             _line: Option<usize>,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         ) {
         }
 
@@ -594,7 +594,7 @@ mod web_platform {
             &mut self,
             _root: PathBuf,
             _window: &mut Window,
-            _cx: &mut Context<SlideEditor>,
+            _cx: &mut Context<BaseEditor>,
         ) {
         }
 
@@ -643,7 +643,7 @@ enum PathOpenSource {
 pub struct SoraneWorkspace {
     #[cfg(target_os = "macos")]
     restored_file_access: Vec<crate::macos_bookmark::Access>,
-    pub(crate) panes: Vec<PaneGroup<Entity<SlideEditor>>>,
+    pub(crate) panes: Vec<PaneGroup<Entity<BaseEditor>>>,
     pub(crate) layout: SplitLayout,
     pub(crate) active_pane: PaneId,
     next_pane_id: usize,
@@ -703,12 +703,13 @@ pub struct SoraneWorkspace {
 
     // Last OS window title applied
     last_window_title: String,
+    last_active_document: Option<gpui_kit::EntityId>,
 }
 
 impl SoraneWorkspace {
     pub fn new(setup: WindowSetup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_editor = cx.new(|cx| {
-            let mut editor = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut editor = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             setup(&mut editor, window, cx);
             let policy = Self::policy_for_editor(&editor, None, None);
             editor.embedded_chrome = Some(policy);
@@ -812,6 +813,7 @@ impl SoraneWorkspace {
             github_status: None,
             github_auth_generation: 0,
             last_window_title: String::new(),
+            last_active_document: None,
         };
 
         // Restore the last workspace session automatically only on the very first launch window
@@ -862,7 +864,7 @@ impl SoraneWorkspace {
     }
 
     fn policy_for_editor(
-        editor: &SlideEditor,
+        editor: &BaseEditor,
         toolbar_override: Option<bool>,
         right_sidebar_override: Option<bool>,
     ) -> ibis_office_shell::window_editors::EmbeddedChromePolicy {
@@ -892,7 +894,7 @@ impl SoraneWorkspace {
         policy
     }
 
-    fn editor_metadata(editor: &Entity<SlideEditor>, cx: &App) -> (Option<PathBuf>, String, Kind, bool) {
+    fn editor_metadata(editor: &Entity<BaseEditor>, cx: &App) -> (Option<PathBuf>, String, Kind, bool) {
         let e = editor.read(cx);
         let path = e.file_path();
         let kind = e.format.kind();
@@ -917,11 +919,11 @@ impl SoraneWorkspace {
         (path, title, kind, is_law)
     }
 
-    fn pane_mut(&mut self, id: PaneId) -> Option<&mut PaneGroup<Entity<SlideEditor>>> {
+    fn pane_mut(&mut self, id: PaneId) -> Option<&mut PaneGroup<Entity<BaseEditor>>> {
         self.panes.iter_mut().find(|p| p.id == id)
     }
 
-    fn pane(&self, id: PaneId) -> Option<&PaneGroup<Entity<SlideEditor>>> {
+    fn pane(&self, id: PaneId) -> Option<&PaneGroup<Entity<BaseEditor>>> {
         self.panes.iter().find(|p| p.id == id)
     }
 
@@ -1035,8 +1037,25 @@ impl SoraneWorkspace {
             }
         }
 
+        let active = self.active_editor(cx);
+        let active_id = active.as_ref().filter(|editor| editor.read(cx).has_document).map(Entity::entity_id);
+        #[cfg(not(target_family = "wasm"))]
+        let focused_document = active_id.filter(|_| window.is_window_active());
+        #[cfg(target_family = "wasm")]
+        let focused_document = active_id;
+        let activated = focused_document.is_some() && self.last_active_document != focused_document;
+        self.last_active_document = focused_document;
+        let handle = window.window_handle();
+        use ibis_office_shell::open_documents::OpenDocuments;
+        for editor in self.all_editors(cx) {
+            if active.as_ref().map(Entity::entity_id) != Some(editor.entity_id()) {
+                OpenDocuments::sync_workspace_editor(cx, handle, &editor, false);
+            }
+        }
+
         // Keep OS window title and macOS menu bar synced with the active pane's editor.
-        if let Some(active) = self.active_editor(cx) {
+        if let Some(active) = active {
+            OpenDocuments::sync_workspace_editor(cx, handle, &active, activated);
             let e = active.read(cx);
             let title = if e.has_document {
                 let base = e.display_title_formatted();
@@ -1203,7 +1222,7 @@ impl SoraneWorkspace {
         tab_idx: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<SlideEditor>> {
+    ) -> Option<Entity<BaseEditor>> {
         let (needs_spawn, path, toolbar_override, right_sidebar_override) = {
             let tab = self.pane(pane_id)?.tabs.get(tab_idx)?;
             if let TabState::Resident(ed) = &tab.state {
@@ -1216,7 +1235,7 @@ impl SoraneWorkspace {
         }
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
-            let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             if let Some(path) = path {
                 #[cfg(not(target_family = "wasm"))]
                 e.open_restored_path(path, None, window, cx);
@@ -1361,7 +1380,7 @@ impl SoraneWorkspace {
             }
         }
 
-        let open = |editor: &mut SlideEditor, path, window: &mut Window, cx: &mut Context<SlideEditor>| {
+        let open = |editor: &mut BaseEditor, path, window: &mut Window, cx: &mut Context<BaseEditor>| {
             #[cfg(not(target_family = "wasm"))]
             if source == PathOpenSource::Session {
                 editor.open_restored_path(path, None, window, cx);
@@ -1412,7 +1431,7 @@ impl SoraneWorkspace {
         let path_for_open = path.clone();
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
-            let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             open(&mut e, path_for_open, window, cx);
             e.attach_vault_folder(vault, window, cx);
             e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
@@ -1770,7 +1789,7 @@ impl SoraneWorkspace {
         let seq = self.next_seq();
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
-            let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             if let Some(k) = kind {
                 e.new_file(k, window, cx);
             }
@@ -1812,7 +1831,7 @@ impl SoraneWorkspace {
         let seq = self.next_seq();
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
-            let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             setup(&mut e, window, cx);
             e.attach_vault_folder(vault, window, cx);
             e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
@@ -1935,7 +1954,7 @@ impl SoraneWorkspace {
             let tab_id = self.alloc_tab_id();
             let seq = self.next_seq();
             let editor = cx.new(|cx| {
-                let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+                let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
                 e.open_web_bytes(name.clone(), data, false, window, cx);
                 e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
                 e
@@ -2100,7 +2119,7 @@ impl SoraneWorkspace {
         let seq = self.next_seq();
         let vault = self.vault.clone();
         let editor = cx.new(|cx| {
-            let mut e = SlideEditor::new(ibis_doc_model::Presentation::new(), window, cx);
+            let mut e = BaseEditor::new(ibis_doc_model::Presentation::new(), window, cx);
             e.attach_vault_folder(vault, window, cx);
             e.embedded_chrome = Some(Self::policy_for_editor(&e, None, None));
             e
@@ -2962,7 +2981,7 @@ impl SoraneWorkspace {
     pub fn window_should_close(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         // A save or discard confirmation can remove the window directly.
         self.save_workspace_session(cx);
-        let mut to_check: Vec<(PaneId, usize, Entity<SlideEditor>)> = Vec::new();
+        let mut to_check: Vec<(PaneId, usize, Entity<BaseEditor>)> = Vec::new();
         for pane in &self.panes {
             for (idx, tab) in pane.tabs.iter().enumerate() {
                 if let TabState::Resident(ed) = &tab.state {
@@ -6430,7 +6449,7 @@ impl WorkspaceEditorHost for SoraneWorkspace {
         self.save_workspace_session(cx)
     }
 
-    fn active_editor(&self, _cx: &App) -> Option<Entity<SlideEditor>> {
+    fn active_editor(&self, _cx: &App) -> Option<Entity<BaseEditor>> {
         self.pane(self.active_pane)
             .and_then(|p| p.active())
             .and_then(|t| t.state.resident())
@@ -6443,7 +6462,7 @@ impl WorkspaceEditorHost for SoraneWorkspace {
             })
     }
 
-    fn all_editors(&self, _cx: &App) -> Vec<Entity<SlideEditor>> {
+    fn all_editors(&self, _cx: &App) -> Vec<Entity<BaseEditor>> {
         self.panes
             .iter()
             .flat_map(|p| p.tabs.iter())
@@ -7688,7 +7707,7 @@ impl SoraneWorkspace {
 fn current_help_locale() -> sorane_github::HelpLocale {
     match ibis_office_shell::i18n::language() {
         ibis_office_shell::i18n::Language::Japanese => sorane_github::HelpLocale::Ja,
-        ibis_office_shell::i18n::Language::English => sorane_github::HelpLocale::En,
+        _ => sorane_github::HelpLocale::En,
     }
 }
 

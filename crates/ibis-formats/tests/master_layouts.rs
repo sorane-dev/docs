@@ -59,3 +59,8 @@ fn a_layout_a_slide_follows_is_not_deleted() {
     assert!(!unused.is_empty());
     assert!(master_page::delete_layout(&data, &unused[0].part).is_ok());
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

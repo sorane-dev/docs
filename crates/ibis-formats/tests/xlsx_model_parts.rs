@@ -56,3 +56,8 @@ fn model_connection_and_query_parts_survive_an_edit_and_save() {
     let again = ibis_formats::read(&saved).unwrap();
     assert_eq!(sheet_of_slide(&again.slides[0]).unwrap().cell(30, 3).map(|c| c.value.clone()), Some(CellValue::Number(42.0)));
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

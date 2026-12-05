@@ -269,7 +269,11 @@ impl Book for BookView<'_> {
     fn name_variant_cluster(&self, character: char) -> Option<u32> {
         crate::external_reconcile::ExternalReconcileRegistry::global()
             .name_variant_cluster(character)
-            .or_else(|| crate::variant_clusters::embedded()?.cluster_index(character))
+            .or_else(|| {
+                crate::variant_clusters::embedded()
+                    .or_else(crate::variant_clusters::basic)?
+                    .cluster_of(character)
+            })
     }
 
     fn address_lookup(&self, address: &str) -> Option<ibis_calc::eval::AddressLookup> {

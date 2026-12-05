@@ -4,7 +4,7 @@
 use gpui_kit::*;
 use ibis_formats::pki::{self, Inspection, PublicSource};
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::i18n::text;
 
 pub(crate) const COMMAND: &str = "file.open-public-pki";
@@ -21,7 +21,7 @@ pub(crate) fn entries() -> Vec<crate::chrome::MenuEntry> {
         .collect()
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn open_public_pki(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(source) = pki::public_sources().iter().find(|source| source.id == id) else {
             return;

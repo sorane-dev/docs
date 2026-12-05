@@ -177,3 +177,8 @@ fn the_shapes_of_a_smartart_graphic_placed_by_an_alignment_follow_its_frame() {
     assert_eq!(at.offset_x, 1_584_000, "from the frame's corner");
     assert_eq!(at.align_v, None);
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

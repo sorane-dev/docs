@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use super::{
-    Context, Pixels, Point, SlideEditor, State, Window, cx_report_geometry, page_scale, page_tops,
+    Context, Pixels, Point, BaseEditor, State, Window, cx_report_geometry, page_scale, page_tops,
     pdf_point, point, px,
 };
 use ibis_vsdx::geometry_edit::{Endpoint, GeometryEdit, GeometryTargets, MoveBlock};
@@ -30,7 +30,7 @@ fn shape_at(shapes: impl Iterator<Item = (u32, ibis_pdf::PdfRect)>, x: f32, y: f
         .map(|(id, _)| id)
 }
 
-pub(super) fn targets(editor: &SlideEditor, page: usize) -> Arc<GeometryTargets> {
+pub(super) fn targets(editor: &BaseEditor, page: usize) -> Arc<GeometryTargets> {
     let Some(viewer) = super::viewer_of(editor) else {
         return Arc::default();
     };
@@ -116,9 +116,9 @@ fn hit(targets: &GeometryTargets, x: f32, y: f32, radius: f32) -> Option<Hover> 
 }
 
 pub(super) fn hover(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     at: Option<Point<Pixels>>,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     let Some(mode) = editor
         .format_state::<State>()
@@ -153,11 +153,11 @@ pub(super) fn hover(
 }
 
 pub(super) fn press(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     page: usize,
     x: f32,
     y: f32,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> bool {
     let Some(mode) = editor
         .format_state::<State>()
@@ -192,7 +192,7 @@ pub(super) fn press(
     true
 }
 
-pub(super) fn update(editor: &mut SlideEditor, at: Point<Pixels>, cx: &mut Context<SlideEditor>) {
+pub(super) fn update(editor: &mut BaseEditor, at: Point<Pixels>, cx: &mut Context<BaseEditor>) {
     let Some((page, x, y)) = pdf_point(editor, at) else {
         return;
     };
@@ -239,10 +239,10 @@ pub(super) fn ghost(drag: &GeometryDrag, targets: &GeometryTargets) -> ibis_pdf:
 }
 
 pub(super) fn release(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     at: Point<Pixels>,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> bool {
     let position = pdf_point(editor, at);
     let tolerance = 3.0 / page_scale(editor);
@@ -298,7 +298,7 @@ pub(super) fn release(
 }
 
 /// Map a page point to the corresponding viewer-window location.
-pub fn screen_point(editor: &SlideEditor, page: usize, x: f32, y: f32) -> Option<(f32, f32)> {
+pub fn screen_point(editor: &BaseEditor, page: usize, x: f32, y: f32) -> Option<(f32, f32)> {
     let state = editor.format_state::<State>()?;
     let (left, top, width) = state.ui.lock().ok()?.canvas?;
     let scale = page_scale(editor);

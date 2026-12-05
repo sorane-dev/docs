@@ -53,6 +53,18 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dev-dependencies]
 datacraft-jet = "0.2"
+# Exercise the portable dictionary decoder on desktop as well.
+ruzstd = "0.9"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The SQL query of the browser version: a database in memory (GitHub issue #263).
+turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"] }
+turso_parser = "0.8"
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))'.dependencies]
+# The variant-cluster dictionary (`variant_clusters.rs`) is stored compressed (zstd): the browser, iOS and Android read it with this pure-Rust
+# decoder (MIT; the `zstd` crate's backend does not build for wasm, it needs libc's C types, and it is a dependency only on the desktop) (#257).
+ruzstd = "0.9"
 
 [dev-dependencies]
 ibis-test-support.workspace = true

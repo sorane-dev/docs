@@ -158,7 +158,20 @@ pub(crate) const TYPES: [&str; 13] = [
     "query.type.datetimezone",
     "query.type.duration",
 ];
-/// The locales of 型の変更 > ロケールを使用… (`Culture::ALL`, in this order).
+/// The culture the locale dialog starts at for the screen's language: the language's own where the list has it, else English (US).
+fn culture_of_language(language: crate::shell::i18n::Language) -> Culture {
+    use crate::shell::i18n::Language;
+    match language {
+        Language::Japanese => Culture::Japanese,
+        Language::German => Culture::German,
+        Language::French => Culture::French,
+        Language::SimplifiedChinese => Culture::ChineseChina,
+        Language::Thai => Culture::Thai,
+        _ => Culture::EnglishUs,
+    }
+}
+
+/// The locales of 型の変更 > ロケールを使用… (`Culture::LOCALES`, in this order).
 pub(crate) const LOCALES: [&str; 7] = ["query.culture.ja-jp", "query.culture.en-us", "query.culture.zh-cn", "query.culture.de-de", "query.culture.fr-fr", "query.culture.en-gb", "query.culture.th-th"];
 pub(crate) const COMPARISONS: [&str; 14] = [
     "query.cmp.equals",
@@ -349,7 +362,7 @@ pub(crate) fn build(op: QOp, v: &Values) -> Result<Step, String> {
         QOp::PromoteHeaders => Step::PromoteHeaders,
         QOp::DemoteHeaders => Step::DemoteHeaders,
         QOp::ChangeType => Step::ChangeType { column: need(v, "column", "column")?, ty: QType::ALL[index(v, "type").min(QType::ALL.len() - 1)], culture: Culture::Invariant, apart: false },
-        QOp::ChangeTypeLocale => Step::ChangeType { column: need(v, "column", "column")?, ty: QType::ALL[index(v, "type").min(QType::ALL.len() - 1)], culture: Culture::ALL[index(v, "culture").min(Culture::ALL.len() - 1)], apart: false },
+        QOp::ChangeTypeLocale => Step::ChangeType { column: need(v, "column", "column")?, ty: QType::ALL[index(v, "type").min(QType::ALL.len() - 1)], culture: Culture::LOCALES[index(v, "culture").min(Culture::LOCALES.len() - 1)], apart: false },
         QOp::SelectColumns => Step::SelectColumns(columns("columns")?),
         QOp::RemoveColumns => Step::RemoveColumns(columns("columns")?),
         QOp::Rename => {
@@ -539,7 +552,7 @@ pub(crate) fn values_of(step: &Step) -> (QOp, Values) {
             if *culture == Culture::Invariant {
                 QOp::ChangeType
             } else {
-                set("culture", position(&Culture::ALL, *culture));
+                set("culture", position(&Culture::LOCALES, *culture));
                 QOp::ChangeTypeLocale
             }
         }
@@ -831,7 +844,7 @@ pub(crate) fn defaults(op: QOp, selected: &[String], table: &QTable) -> Values {
             ("name1", _) => "Count".into(),
             // 型の変更 > ロケールを使用…: a number, read in the locale of the screen's language (the first listed is ja-JP).
             ("type", _) if op == QOp::ChangeTypeLocale => position(&QType::ALL, QType::Decimal),
-            ("culture", _) => position(&Culture::ALL, if crate::shell::i18n::language() == crate::shell::i18n::Language::English { Culture::EnglishUs } else { Culture::Japanese }),
+            ("culture", _) => position(&Culture::LOCALES, culture_of_language(crate::shell::i18n::language())),
             (_, Kind::Choice(_)) => "0".into(),
             (_, Kind::Flag) => "0".into(),
             _ => String::new(),

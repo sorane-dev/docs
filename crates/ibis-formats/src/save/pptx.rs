@@ -1262,6 +1262,7 @@ fn copy_slide_part(package: &mut Package, from: &str, to: &str) -> Result<(), Er
 /// Copy part `from` (its bytes, content type and relationships) to `to`.
 /// Targets of owned relationships are copied too (once, by `copies`); a
 /// relationship back to a part being copied points to its copy.
+// limit-ok: walks the parts of a package that `Package::read` checked
 fn copy_part(package: &mut Package, from: &str, to: &str, copies: &mut HashMap<String, String>) -> Result<(), Error> {
     let bytes = package.read(from)?;
     package.set_bytes(to, bytes);
@@ -1456,6 +1457,7 @@ pub(crate) fn relative(from: &str, to: &str) -> String {
     let from_dir: Vec<&str> = dir_of(from).split('/').filter(|s| !s.is_empty()).collect();
     let to_parts: Vec<&str> = to.split('/').collect();
     let common = from_dir.iter().zip(&to_parts).take_while(|(a, b)| a == b).count().min(to_parts.len() - 1);
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut out: Vec<&str> = vec![".."; from_dir.len() - common];
     out.extend(&to_parts[common..]);
     out.join("/")

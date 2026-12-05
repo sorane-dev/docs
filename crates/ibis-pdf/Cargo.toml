@@ -24,6 +24,7 @@ x509-cert = { version = "0.2.5", default-features = false, features = ["std", "p
 aes = "0.8"
 cbc = "0.1"
 md-5 = "0.10"
+icu_normalizer = "2.3"
 hayro-interpret = { version = "0.7", features = ["embed-fonts", "embed-cmaps"], optional = true }
 kurbo = { version = "0.13", optional = true }
 

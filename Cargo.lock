@@ -7956,6 +7956,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
+ "jpeg-decoder",
  "log",
  "lyon",
  "num_cpus",
@@ -7964,6 +7965,7 @@ dependencies = [
  "parking",
  "parking_lot",
  "pin-project",
+ "png 0.18.1",
  "pollster 0.4.0",
  "postage",
  "profiling",
@@ -8421,6 +8423,16 @@ name = "granit-parser"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e20f99e46474f56bd905c56e817ebddcf377a611f94c53ac4649e4d3fa3c0cd0"
+dependencies = [
+ "arraydeque",
+ "smallvec",
+]
+
+[[package]]
+name = "granit-parser"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8"
 dependencies = [
  "arraydeque",
  "smallvec",
@@ -9384,6 +9396,7 @@ dependencies = [
  "ibis-ooxml",
  "ibis-pdf",
  "ibis-test-support",
+ "js-sys",
  "libc",
  "miniz_oxide 0.8.9",
  "pdf-writer",
@@ -9439,6 +9452,7 @@ dependencies = [
  "delharc",
  "der 0.7.10",
  "dicom-core",
+ "dicom-dictionary-std",
  "dicom-object",
  "encoding_rs",
  "exr",
@@ -9469,7 +9483,7 @@ dependencies = [
  "rusqlite",
  "rustybuzz",
  "serde",
- "serde-saphyr",
+ "serde-saphyr 2.2.0",
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
@@ -9517,6 +9531,8 @@ dependencies = [
  "ibis-emf",
  "ibis-formats",
  "ibis-ooxml",
+ "log",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -9535,6 +9551,7 @@ version = "0.8.0"
 dependencies = [
  "ibis-doc-model",
  "ibis-formats",
+ "ibis-ooxml",
  "roxmltree 0.21.1",
  "serde",
  "serde_json",
@@ -9550,8 +9567,10 @@ version = "0.8.0"
 name = "ibis-mcp"
 version = "0.8.0"
 dependencies = [
+ "ibis-doc-model",
  "ibis-doc-service",
  "ibis-formats",
+ "ibis-odf",
  "ibis-test-support",
  "libc",
  "serde_json",
@@ -9560,6 +9579,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "url",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -9622,6 +9642,7 @@ dependencies = [
  "harfrust 0.5.2",
  "ibis-calc",
  "ibis-doc-model",
+ "ibis-doc-service",
  "ibis-emf",
  "ibis-formats",
  "ibis-jtd",
@@ -9637,9 +9658,11 @@ dependencies = [
  "ibis-office-render",
  "ibis-office-shell",
  "ibis-office-updater",
+ "ibis-office-vsdx",
  "ibis-office-xlsx",
  "ibis-ooxml",
  "ibis-pdf",
+ "ibis-secret-store",
  "image",
  "js-sys",
  "krilla",
@@ -9676,6 +9699,7 @@ dependencies = [
  "gpui-kit",
  "ibis-doc-model",
  "ibis-formats",
+ "image",
  "js-sys",
  "log",
  "objc",
@@ -9716,6 +9740,7 @@ name = "ibis-office-pdf"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
+ "encoding_rs",
  "gpui-kit",
  "ibis-doc-model",
  "ibis-formats",
@@ -9767,13 +9792,19 @@ dependencies = [
  "ibis-office-base",
  "icu_normalizer",
  "image",
+ "jpeg-decoder",
  "js-sys",
  "log",
  "lyon_tessellation",
+ "memmap2",
  "moxcms",
  "objc",
+ "png 0.17.16",
  "skrifa 0.42.1",
+ "smallvec",
  "ttf-parser",
+ "unicode-bidi",
+ "unicode-segmentation",
  "unicode-vo",
  "unicode-width 0.2.2",
  "wasm-bindgen",
@@ -9788,6 +9819,7 @@ name = "ibis-office-shell"
 version = "0.8.0"
 dependencies = [
  "aes",
+ "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "c2pa",
@@ -9810,6 +9842,7 @@ dependencies = [
  "gpui-pre-wgpu",
  "gpui-pre-windows",
  "harper-core",
+ "hmac 0.12.1",
  "ibis-asr",
  "ibis-calc",
  "ibis-doc-model",
@@ -9824,6 +9857,7 @@ dependencies = [
  "ibis-ofd",
  "ibis-office-base",
  "ibis-office-render",
+ "ibis-office-shellext",
  "ibis-office-updater",
  "ibis-ooxml",
  "ibis-pdf",
@@ -9872,12 +9906,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-office-shellext"
+version = "0.8.0"
+dependencies = [
+ "ibis-ooxml",
+ "image",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
+]
+
+[[package]]
 name = "ibis-office-updater"
 version = "0.8.0"
 dependencies = [
  "ring",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "ibis-office-vsdx"
+version = "0.8.0"
+dependencies = [
+ "gpui-kit",
+ "ibis-doc-model",
+ "ibis-formats",
+ "ibis-office-shell",
+ "ibis-vsdx",
 ]
 
 [[package]]
@@ -9932,6 +9987,7 @@ dependencies = [
  "der 0.7.10",
  "getrandom 0.2.17",
  "hayro-interpret",
+ "icu_normalizer",
  "kurbo 0.13.1",
  "md-5 0.10.6",
  "miniz_oxide 0.8.9",
@@ -9949,6 +10005,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ibis-quicklook"
+version = "0.8.0"
+dependencies = [
+ "ibis-office-app",
+ "ibis-office-pdf",
+ "ibis-ooxml",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "ibis-secret-store"
+version = "0.8.0"
+dependencies = [
+ "jni 0.21.1",
+ "ndk-context",
+ "security-framework",
+ "windows 0.61.3",
+ "zbus",
+]
+
+[[package]]
 name = "ibis-test-support"
 version = "0.8.0"
 
@@ -9956,6 +10033,7 @@ version = "0.8.0"
 name = "ibis-vsdx"
 version = "0.8.0"
 dependencies = [
+ "ibis-doc-model",
  "ibis-formats",
  "ibis-ooxml",
  "ibis-pdf",
@@ -9993,6 +10071,7 @@ dependencies = [
  "ibis-emf",
  "ibis-pdf",
  "image",
+ "log",
  "tiny-skia 0.11.4",
 ]
 
@@ -10851,6 +10930,12 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-decoder"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00810f1d8b74be64b13dbf3db89ac67740615d6c891f0e7b6179326533011a07"
 
 [[package]]
 name = "js-sys"
@@ -15334,7 +15419,7 @@ dependencies = [
  "itertools 0.11.0",
  "normpath",
  "serde",
- "serde-saphyr",
+ "serde-saphyr 1.3.0",
  "serde_json",
  "siphasher",
  "toml 0.8.23",
@@ -15811,7 +15896,24 @@ dependencies = [
  "annotate-snippets",
  "base64 0.23.1",
  "encoding_rs_io",
- "granit-parser",
+ "granit-parser 1.3.0",
+ "nohash-hasher",
+ "num-traits",
+ "serde_core",
+ "smallvec",
+ "zmij",
+]
+
+[[package]]
+name = "serde-saphyr"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
+dependencies = [
+ "annotate-snippets",
+ "base64 0.23.1",
+ "encoding_rs_io",
+ "granit-parser 2.2.0",
  "nohash-hasher",
  "num-traits",
  "serde_core",

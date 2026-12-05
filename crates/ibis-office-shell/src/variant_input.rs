@@ -3,7 +3,7 @@
 
 use crate::{
     chrome::{SidebarPanel, action_button, text_field},
-    editor::SlideEditor,
+    editor::BaseEditor,
     format::with_format,
     i18n::text,
 };
@@ -217,11 +217,11 @@ pub struct VariantInputPanel {
 }
 
 pub struct VariantInputActions {
-    pub selected: fn(&mut SlideEditor, &mut Window, &mut Context<SlideEditor>) -> Option<String>,
-    pub insert: fn(&mut SlideEditor, &str, bool, &mut Window, &mut Context<SlideEditor>),
+    pub selected: fn(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>) -> Option<String>,
+    pub insert: fn(&mut BaseEditor, &str, bool, &mut Window, &mut Context<BaseEditor>),
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub fn show_variant_input(
         &mut self,
         word: String,
@@ -447,9 +447,9 @@ impl SlideEditor {
 }
 
 fn text_selection(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> Option<(Range<usize>, String)> {
     let selection = with_format!(editor, selected_text_range(editor, true, window, cx))?;
     if selection.range.is_empty() || selection.range.len() > 4 {
@@ -466,19 +466,19 @@ fn text_selection(
 }
 
 fn selected_text(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> Option<String> {
     text_selection(editor, window, cx).map(|(_, value)| value)
 }
 
 fn insert_text(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     value: &str,
     replace: bool,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     if editor.is_read_only()
         || with_format!(editor, marked_text_range(editor, window, cx)).is_some()
@@ -521,10 +521,10 @@ fn insert_text(
 }
 
 pub fn open_text_variant_input(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     _: &'static str,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     let word = selected_text(editor, window, cx).unwrap_or_default();
     with_format!(

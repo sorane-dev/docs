@@ -1,18 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
-use std::path::PathBuf;
 
 use ibis_pdf::{DisplayCmd, scene::PathCmd};
 use ibis_vsdx::VsdxContainer;
 
+mod common;
+
 #[test]
-#[ignore = "download the Apache POI samples to VSDX_VISIO_CORPUS_DIR as documented in fixtures/README.md"]
 fn reads_drawings_saved_by_microsoft_visio() {
-    let root = PathBuf::from(
-        std::env::var_os("VSDX_VISIO_CORPUS_DIR").expect("set VSDX_VISIO_CORPUS_DIR"),
-    );
+    let Some(root) = common::corpus_dir() else { return };
     for (name, (width, height), labels) in [
         (
             "test.vsdx",
@@ -104,10 +102,9 @@ fn reads_drawings_saved_by_microsoft_visio() {
 }
 
 #[test]
-#[ignore = "requires the Apache POI VSDX corpus"]
 fn moves_a_shape_in_a_drawing_saved_by_microsoft_visio() {
     use ibis_vsdx::geometry_edit::GeometryEdit;
-    let root = PathBuf::from(std::env::var_os("VSDX_VISIO_CORPUS_DIR").unwrap());
+    let Some(root) = common::corpus_dir() else { return };
     let original =
         VsdxContainer::from_bytes(std::fs::read(root.join("test.vsdx")).unwrap().into()).unwrap();
     let before = original.interpret_page_scene(0).unwrap();
@@ -148,11 +145,10 @@ fn moves_a_shape_in_a_drawing_saved_by_microsoft_visio() {
 }
 
 #[test]
-#[ignore = "requires the Apache POI VSDX corpus"]
 fn moves_a_visio_group_without_changing_child_positions_relative_to_each_other() {
     use ibis_vsdx::geometry_edit::GeometryEdit;
 
-    let root = PathBuf::from(std::env::var_os("VSDX_VISIO_CORPUS_DIR").unwrap());
+    let Some(root) = common::corpus_dir() else { return };
     let original_bytes = std::fs::read(root.join("test.vsdx")).unwrap();
     let original = VsdxContainer::from_bytes(original_bytes.clone().into()).unwrap();
     let before = original.interpret_page_scene(0).unwrap();
@@ -219,12 +215,11 @@ fn moves_a_visio_group_without_changing_child_positions_relative_to_each_other()
 }
 
 #[test]
-#[ignore = "requires the Apache POI VSDX corpus"]
 fn moves_a_master_child_and_writes_only_a_local_pin_override() {
     use ibis_ooxml::zip::Archive;
     use ibis_vsdx::geometry_edit::GeometryEdit;
 
-    let root = PathBuf::from(std::env::var_os("VSDX_VISIO_CORPUS_DIR").unwrap());
+    let Some(root) = common::corpus_dir() else { return };
     let bytes = std::fs::read(root.join("test.vsdx")).unwrap();
     let original = VsdxContainer::from_bytes(bytes.clone().into()).unwrap();
     let before = original.interpret_page_scene(0).unwrap();

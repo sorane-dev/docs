@@ -15,11 +15,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::actions::{Open, Save};
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::format::with_format;
 use crate::icons::Material;
 
-impl SlideEditor {
+impl BaseEditor {
     /// Whether any menu item with `id` is currently enabled.
     pub(crate) fn has_enabled_menu_command(&mut self, id: &str) -> bool {
         self.menus().find_mut(id).is_some_and(|item| item.enabled())

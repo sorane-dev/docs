@@ -15,12 +15,297 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - A missing Japanese mincho or gothic, when the file records neither a character set nor an Excel font family, is drawn with an installed face of that category from Windows, macOS or Linux. When both IPAmj Mincho and the additional administrative mincho are installed, a missing mincho is drawn with IPAmj Mincho, and glyphs it lacks come from the additional face. The stored typeface name is unchanged. A recorded character set or Excel family still decides the stand-in.
 - A JTD font table that stores italic as byte 255, observed on an italic MS Mincho face, is read. That value is italic, and the rest of the table, including the document's regular face, is kept.
 
+## [0.8.11] - 2026-12-04
+
+The large changes of this version:
+
+- **AI Assistant** (#229, #231, #281, #283): a panel beside the document that talks to OpenAI-compatible services, Claude, Gemini, Amazon Bedrock and Azure OpenAI with your own key, reads and changes the open document, shows its changes as proposals to apply or discard, and takes them back with one Undo.
+- **19 interface languages**, with right-to-left documents, sheets and slides for Hebrew and Arabic.
+- **More files open**: Hancom HWP and HWPX (#288), Microsoft Visio drawings (.vsdx) with a simple drawing window (#292), DocuWorks binders (.xbd) (#254), Microsoft Access files as a source of SQL (#320), password-protected Office files and PDFs (#347, #352), and XML with display definitions (#293).
+- **Spreadsheets**: one SQL query over several files (#263), a limited grid that grows with a + (#273), the `@` of Microsoft Excel 365 (#345), and printing that lays out in printer pixels as Microsoft Excel for Windows does (#325, #364, #104).
+- **Closer to Microsoft Word**: text effects and WordArt (#309), table borders dragged with the mouse (#355), manuscript paper (#326), emoji lines (#66), the space between Japanese and Latin text (#304), English line breaks (#328), and saving as .odt rebuilt.
+- **Safer with damaged or crafted files** (#333 to #344, #350, #351), and on Windows the Visual C++ Redistributable is no longer needed (#370).
+
+### Added
+
+#### All apps
+
+- AI Assistant panel (Window > Sidebar, or the sparkle button in the title row) (#229, #231): Settings > AI keeps a table of connections (a service, an address and a key) to OpenAI-compatible services (Chat Completions or Responses), Claude, Gemini, Amazon Bedrock and Azure OpenAI, with a connection test and a log of what was sent; the key is kept encrypted in the settings and shown as dots. The model is chosen in the panel from the service's own list (another name can be typed). Answers stream in as Markdown and can be stopped; the assistant can read and change the open document, shows its changes as proposals with Apply and Discard, and one Undo takes back an answer's changes. It can read a folder of knowledge notes (OKF) (#283). The key that sends (Enter or Shift+Enter) is a setting; a busy service is retried and its own message is shown.
+- The interface language is one of 19 (English, Japanese, German, Spanish, French, Italian, Dutch, Portuguese, Russian, Vietnamese, Turkish, Hebrew, Arabic, Hindi, Thai, Indonesian, Simplified and Traditional Chinese, Korean); the system's language is the default, and new documents, sheets, series, pictures and charts are named in it. A new file in Hebrew or Arabic runs right to left. Noto Sans for Devanagari, Thai, Arabic and Hebrew is bundled for the Web version, Linux and Android.
+- Open HWP 5.0 and HWPX (Hancom Office) files as editable documents, on the desktop and in the Web version (#288).
+- Microsoft Visio drawings (.vsdx) open in the fixed-layout viewer (#292). File > New > Drawing opens a drawing window with six shapes, quick colors, two starter templates, arrows and lines that stay joined to their shapes, dragging, resizing, labels, a paper size, PDF export and Save As .vsdx; a .vsdx that ibisOffice wrote opens for editing.
+- Open the binder format of DocuWorks (.xbd) read-only, its documents one after the other as one list of pages (#254).
+- Microsoft Access files (.mdb, .accdb) can be read as a source of the SQL query on the desktop (#320).
+- XML files open as a read-only list, with display definitions (`*.view.json`) or a plain list of fields (#293).
+- SBOM and CBOM review (#279, #280): a CycloneDX SBOM, a CBOM or an OSV-Scanner JSON file opens as an editable review workbook; File > Refresh vulnerability review keeps owners, due dates and decisions, a release can be compared with the last, and Show findings requiring action lists what needs a decision.
+- Password-protected files ask for the password and open: encrypted Microsoft Word 97-2003 documents, files from the start window, Document Compare and the MCP `app_open_document` tool; a protected OpenDocument file or damaged protection is refused with the reason, and a command-line export of a protected file ends with an error (#347).
+- PDFs that need a password ask for it (user or owner password); the rights the file grants are kept and the file is saved encrypted again (#352).
+- Markdown opens and saves without changing what it says (#286): what cannot be written back stays as source, fenced code keeps its info string, and loose lists, nested items and a list's first number are kept; all 652 CommonMark 0.31.2 examples round-trip.
+- Transparency of a fill, an outline and a picture in the Format Shape pane of all three apps, saved in .docx, .xlsx and .pptx and set through MCP (#365).
+- Exported pictures (PNG and the pictures of a PDF) follow a resolution: `--dpi`, the Export resolution setting (400 by default) and the `dpi` option of MCP; the size is capped at Microsoft PowerPoint's 100 million pixels (#358).
+- Settings > General > Region: numbers, dates and currencies typed or read from CSV follow one of 14 regions, as Microsoft Excel reads them; the default is the system's region.
+- Opening a .csv or .tsv keeps every field as text by default; a setting in Settings > Spreadsheet reads each field as Microsoft Excel would. A file named .csv, .tsv or .tab always opens as a table (#368).
+- PDF: a CJK font that the PDF does not embed (Ryumin-Light, GothicBBB-Medium and others) is drawn with a mincho or gothic font of your PC (#362).
+- Settings > Input > Touch mode (automatic, touch or mouse), and a snap-to-grid switch for shapes (off by default) (#327).
+- File > Page Setup for drawings: a paper list, the orientation and a paper size of your own (#292).
+- Customize Toolbar (formerly the Quick Access Toolbar): every command has an icon, a submenu command (Date and Time, Cross-reference and others) can be a button that opens it, and the spreadsheet and presentation lists follow Microsoft Office's own definition (#205).
+- Every failed save, save as, copy, export, password change and AutoRecover write is told in one message box with the reason.
+- Help > Show Update Log shows the updater's log.
+- The signature report checks, offline, whether the signing certificate was revoked, asks macOS whether it is trusted, and says which parts and relationships the signature does not cover (#232).
+- Medical Image (DICOM) dialog: drag to place, eight handles to resize, Delete or right click to remove an area, zoom and pan, and a tag table with search and sort; the spreadsheet screen has the command too (#246).
+- `IBIS.FIELDMATCH` knows variant forms of characters (髙/高, 﨑/崎) through a bundled dictionary, also on iOS and Android (#257).
+- Windows: Settings > File associations lists the formats by Open, Explorer thumbnail and preview pane; ibisOffice appears in "Open with" and shows thumbnails and previews of Office files and DocuWorks. Linux has the same page for the default app and thumbnails.
+- macOS and iOS: Quick Look thumbnails and previews of the first page.
+- macOS: the app stays running when its last window is closed; the Dock icon, New, Open and Recent bring a window back.
+- Windows on ARM: a 64-bit ARM (ARM64) build with its own update package (#282).
+- `ibisOffice -h`, `--help`, `-V` and `--version` answer without opening a window; an unknown option is an error.
+- Insert mode of a shape or text box: Esc ends it, and a click places a 72 pt square as Microsoft Office does.
+
+#### Documents (.docx)
+
+- Microsoft Word's text effects are drawn: gradient and solid fills, outlines, shadow, reflection, glow, bevel, emboss and imprint, 3-D rotation and extrusion, and warped text in text boxes (#309).
+- Table borders can be dragged with the mouse (Alt for fine steps, Ctrl to share the change among the columns after it), snapping to the ruler grid; Table > Table Size and Table > Gridlines; a cell command applies to every cell the selection covers (#355).
+- Manuscript paper: the direction sets the margins and counts and turns the paper, the cells follow the characters and lines set in the dialog, closing punctuation hangs past the last cell, and the manuscript paper of a .doc is read (#326).
+- Forms (#270): a table row repeats for each item of a list, a form definition can be made from the template's fields (also from the Form Input pane), and a form template can be saved as Markdown with `{{form:ID}}` fields and filled directly.
+- Saving as .odt is rebuilt (ODF 1.3): page layout, headers and footers, styles, lists, tables, footnotes, comments, bookmarks, fields, pictures, text boxes, shapes, groups, charts, tracked changes, columns and form controls come back from .odt with much less lost, and you are asked before anything is left out.
+- The style list shows each style's look and offers Microsoft Word's built-in styles that the document does not have yet; pressing one adds and applies it (#296).
+- The navigation pane's headings carry their paragraph number (#296).
+- Right-to-left paragraphs are laid out in the order Microsoft Word gives, with the caret, the click and the selection following it.
+- Markdown typed in a document follows the CommonMark rules for `*x*`, `_x_`, `__x__` and `***x***`, sets a code span in Courier New, and one Undo gives the markers back (#329).
+- Ctrl+Left and Ctrl+Right move by words on Windows and Linux, and the keys follow Microsoft Word 365 (Ctrl+Shift+V pastes text only, Ctrl+H replaces).
+- Date and Time: "Update automatically" is kept per document.
+
+#### Spreadsheets (.xlsx)
+
+- Data > Aggregate Several Files with SQL: one SELECT over CSV, TSV, Parquet, JSON, JSON Lines, Arrow IPC, Avro, SQLite and Microsoft Access files, with a panel to run, refresh and check it; large inputs are streamed (#263, #320). The Web version runs it on CSV files.
+- Limited grid (#273): the sheet can be a grid of a set size that selection and the keys stop at; a + after the last column or row adds one, a menu inserts several or shrinks to the data, and a paste larger than the grid enlarges it.
+- The implicit intersection operator `@` is shown, edited, copied, printed and saved as Microsoft Excel 365 does (#345).
+- Pasting under a table or to its right takes the paste into the table by every route, and Undo takes the table's growth first (#303).
+- Microsoft Excel 5.0/95 (BIFF5) workbooks open, with Japanese in the file's code page (#321).
+- Printing at a print scale lays out columns and text in whole printer pixels as Microsoft Excel for Windows does (#325); page breaks follow the printer's columns and rows (#104); rows that grow when fitted keep the last rows on the page (#364).
+- Right-to-left sheets: column A at the right, frozen and split panes, outline, filters and printing turned over.
+- Furigana set or removed refits the row's height in the same undo step (#307).
+- Format > Select Data opens the chart panel with the data range focused (#367).
+
+#### Presentations (.pptx)
+
+- Right-to-left paragraphs and tables, with bullets, margins and the arrow keys following the direction.
+- Vertical WordArt and vertical text with the Plain warp match Microsoft PowerPoint, and Plain is in the text warp menu (#325).
+- A table border can be dragged on a slide (#355).
+- The shape format pane's gradient check box turns the gradient on and off.
+
+#### Charts (all formats)
+
+- A line of more than 65,535 points is drawn, so a very long series is shown (#367).
+
+#### Web version
+
+- Works under a Content Security Policy without `unsafe-eval`; a document that cannot be read is reported once to the page (#321).
+- A page opened view-only (`?view=1`) shows no formatting marks (#331).
+- An embedding page can stand in for the AI Assistant, and can refuse local downloads with a `beforeLocalSave` method.
+
+#### Command line and MCP
+
+- MCP tools can work on the documents open in a running ibisOffice window (`--running-app`), and the window's Undo takes an edit back (#159).
+- MCP tools to run, refresh and read SQL queries, and to reach the running app's AI Assistant (#281).
+- `--password` for PDFs, `--dpi` for exported pictures, `--export sbom-review`, and `docx_form` actions for Markdown form templates (#358, #279, #270).
+- The MCP guide explains how to connect local AI tools (Codex, the ChatGPT desktop app, Gemini CLI, Cursor, VS Code, Windsurf and others).
+
+#### Touch and small screens
+
+- Buttons, fields, menu lines, the toolbar, the menu bar, sheet tabs and scroll bars are a finger's size when a finger is used.
+- One finger scrolls a page, a sheet or a slide with coasting and edge bounce (#330); a finger on a selected shape moves it.
+- Text selection handles in documents, slides and cells, with a long press selecting a word.
+- A file with pages opens fitted to the width of a phone, and the soft keyboard goes away when you tap outside a field.
+
+### Changed
+
+- New documents carry Microsoft 365's Office theme (Aptos and the new colors) in .docx, .xlsx and .pptx, and the color pickers follow the document's theme (#290).
+- The formatting marks start as Microsoft Word's: tabs, spaces, optional hyphens and optional breaks are not shown (a setting you have already changed keeps its value) (#262).
+- Pictures are decoded at the size they are shown, so a file with many large pictures opens with much less memory (#323).
+- A click on a shape's body edits its text on all three screens, a selected shape has a solid frame and an edited one a dashed frame, and the arrow keys move a shape as Microsoft Office does (#327).
+- Dialogs: a dialog opened from another is its child, numbers are one field with a spinner, and the settings window scrolls and is taller.
+- Settings and the sidebar panes apply a change as one undo step; a change of the view only is no longer an undo step (#331).
+- A file opened read-only shows no editing marks and every Save asks for another name (#331).
+- A new window opens a step down and to the right on Windows, as Microsoft Word for Windows does (#353).
+- Esc in the Find field behaves as in Microsoft Office on each screen (#310).
+- The app's temporary files are in a folder of its own, and fonts, AutoRecover and the AI send log are in the local application folder on Windows (#335).
+- Saving a .doc as a current format keeps the compatibility mode, as Microsoft Word does.
+
+### Fixed
+
+- All apps: damaged or crafted files no longer stop the app or use too much memory: deeply nested elements (#351), damaged .ppt and .doc levels (#350), a PDF with a stray delimiter (#337), extreme sizes in spreadsheets and documents (#339), a bad .xls record (#338), ZIP64 and prefixed archives (#336), packages that expand far beyond their size (#340), missing .odt master pages (#342), XPS and OFD page counts (#343) and repeated .xlsb parts (#344); MCP saving and export no longer follow links or use guessable folders (#334, #335); dependencies were updated for RUSTSEC-2026-0344, RUSTSEC-2026-0386 and RUSTSEC-2026-0592 (#333).
+- All apps: the caret, Delete, Backspace and Find treat a character made of several code points (accents, emoji sequences, flags) as one, as Microsoft Word does.
+- All apps: a PNG stored under a `.jpg` name (or the reverse) is drawn (#306).
+- All apps: Korean typefaces that the PC lacks are drawn with the system's Korean typeface, and Hangul in a PDF export can be found by a text extractor (#297).
+- All apps: text being composed with an input method is entered where it was typed when you click elsewhere, and is not carried into the next field or entered twice.
+- All apps: the settings file no longer loses a change when two windows save at once.
+- .docx: a picture over the rear column no longer takes the columns apart (#132); floating shapes of a vertical section are placed as Microsoft Word places them (#308).
+- .docx: lines of emoji and MS Mincho are placed as Microsoft Word places them (#66); a colon, a semicolon or a full-width space gets only the squeeze the line needs below compatibility mode 15 (#164); upright symbols in a vertical column use their own typeface's metrics (#188); English lines break where Microsoft Word's do (#328); the space between Japanese and Latin text follows Microsoft Word (#304).
+- .docx: Markdown typed in a document no longer keeps text bold or in the code font after the closing marker (#329).
+- .docx: Backspace and Delete delete a selected shape, and a pasted shape can be picked and moved (#327).
+- .docx: Ichitaro (.jtd) documents with the body in a sheet open, and their frames are placed (#80); DocuWorks pages with dashed pens are drawn (#254).
+- .xlsx: wrapped text and Yu Gothic kerning break lines where Microsoft Excel does (#305); printed text turned by 45, 90 or 135 degrees (#189) and printed row heights on macOS and Linux (#364) follow Microsoft Excel.
+- .xlsx: the page break preview is quicker and idle (#104); a sheet of a million rows no longer slows the first frame (#203).
+- .xlsx: a picture, shape or chart below the last stored row is saved where it was put.
+- .xlsx: Ctrl+F and Cmd+F work at once after opening a file or closing a pane (#310).
+- .pptx: slide transitions refitted on Microsoft PowerPoint's recordings: gallery, doors, window, wind, prestige, fall over, peel off, switch, conveyor, page curl, curtains, drape and origami (#88).
+- .pptx: the Light Speed, late Appear, slide-in from outside and bounce exit animations are drawn right (#89).
+- .pptx: printed handouts and lines snap to Microsoft PowerPoint's pixels (#225).
+- OpenDocument (.odt, .ods, .odp): charts take their file's styles, vertical pages and groups are placed as Microsoft Office reads them (#249).
+- Charts: very long lines draw (#367); Microsoft Excel 3-D charts draw their walls and shading as Microsoft Excel does (#249).
+- Windows: opening and closing windows many times no longer keeps the memory of closed windows.
+- Windows and Linux: menu shortcuts work with the Ctrl key.
+- Linux: under X11 the input method's window (Fcitx5) opens at the text being typed (#349).
+- Android: a file handed over by "Open with" at a cold start is no longer lost, and the Back key works on Android 12 and earlier.
+
+## [0.8.10] - 2026-11-27
+
+The large changes of this version:
+
+- **More tools for AI apps, and ChatGPT too** (#159, #231): about 70 more MCP tools edit styles, lists, tables, headers and footers, comments, tracked changes, charts, shapes, groups, animations and themes in documents, spreadsheets and presentations; reads carry a revision so an edit can be refused when the file moved on; and `ibisOffice --mcp --http <port>` serves the same tools over Streamable HTTP on this PC for OpenAI's Secure MCP Tunnel (see [docs/mcp.md](docs/mcp.md)).
+- **More kinds of files open**: DocuWorks (.xdw) and Ichitaro (.jtd) are shown read-only (#254, #80); PDF, XPS and OFD can be exported as Markdown with their figures (#272) or as plain text; and spreadsheet queries read Parquet, JSON Lines, Arrow IPC, Avro, SQLite, JSON and CSV files (#263).
+- **Statutes, forms and record matching**: Lawtext and e-Gov law XML get statute comparison and the five-set drafts of a bill (#229); a .docx with tagged fields becomes a form that is filled from one record, a CSV row or a CSV of many (#270); and `IBIS.FIELDMATCH` and `IBIS.RECORDMATCH` compare names, addresses, dates and ID numbers that are written in different ways (#257).
+- **Slide transitions and animations measured on Microsoft PowerPoint again** (#88, #89): crush, glitter, newsflash, fracture, flythrough, prestige, warp and honeycomb are new or redrawn, and all 291 animation effects were measured once more.
+- **Touch and small screens** (iPhone, iPad, Android and narrow windows): the menu bar and toolbar move to the bottom, one finger selects and two fingers scroll with coasting and bounce, a long press opens the context menu, a finger can take hold of a splitter, and the soft keyboard has its own toolbar and keeps the caret in view.
+- **Closer to Microsoft Word and Microsoft Excel**: character count (#295), grid lines (#287), manuscript paper and page setup, vertical writing and its footnotes (#188), tables (#178), page numbers with chapter numbers (#296), outline groups of a worksheet (#291) and the date text of Microsoft Excel (#294) were measured against the real applications.
+
+### Added
+
+#### All apps
+
+- MCP stage B (#159): about 70 more tools. Spreadsheets: sheet order, rows and columns, merge, sort, cell copy and move, replace, names, data validation, conditional formats, filters, tables, links, comments, duplicates, subtotals, borders, freeze panes, sheet view, page setup, protection, calculation and charts. Documents: page setup, paragraph format and styles, lists, tables with merge and split, page breaks, page numbers, fields, content controls, headers and footers, comments, accept and reject of tracked changes (and tracked editing while changes are tracked), text boxes, shapes, pictures, watermark, charts, table of contents and wrapping. Presentations: theme read and set, comments, transitions, tables, preset shapes and lines, gradient and transparency, hyperlinks, connectors, groups, copy of shapes and slides, align and arrange, animations, charts, layout change and pictures. Colors picked from a theme keep their theme reference in the file and follow a changed theme. Reads can carry a folder, revision and Git commit, and edits can pass an expected revision (`ibisOffice --mcp --call`, `--args`, `--folder`, `--revision`, `--commit`, `--expected-revision`).
+- MCP over HTTP (#231): `ibisOffice --mcp --http <port>` speaks Streamable HTTP (POST `/mcp`) on 127.0.0.1 with limits on host, origin, size, rate and time, for ChatGPT through OpenAI's Secure MCP Tunnel; the tunnel client is OpenAI's and is not included.
+- MCP: a formula that a protected sheet hides is not returned or copied (#275), and the 100000-cell limit of `xlsx_set_cells` is checked before the input is expanded (#276).
+- Open DocuWorks documents (.xdw) read-only on the desktop, in the Web version, on Android and on iOS (#254).
+- Open Ichitaro documents (.jtd) read-only, or as a .docx converted from them (#80).
+- Export PDF, XPS and OFD as Markdown with the page graphics, keep EMF and WMF pictures through Markdown, and export their text with `--export txt` (`--text-layout physical` keeps the columns, vertical columns are read in order); PDFs that open without a password are decrypted (#272).
+- Statute comparison and drafting for Lawtext and e-Gov law XML (#229): the five-set drafts of a bill (a vertical .docx), a comparison of old and new text opened from Document Compare, checks of dangling and rippling references, and the old-law picker; Save As offers Lawtext (.lawtext) and the law standard XML.
+- Markdown: `plantuml` and `puml` code blocks are drawn offline as SVG and written back as they were (#298).
+- Review > Check Personal Information Left Behind checks notes, comments, hidden slides and sheets and removes what it found as one undo step (#246).
+- Insert > Picture > Medical Image (DICOM) anonymises a DICOM picture and inserts it into a document or a slide, with a dialog to black out areas of the picture (#246). DPC E/F and RECEIPTC files named `.txt` open as spreadsheets, with the sheets named in Japanese.
+- The signature report shows the signing certificate and, on Windows, asks the OS whether it is trusted (trusted, not trusted, expired and so on), without holding up the screen (#232).
+- The color schemes include Office (2013 - 2022) and Office with Microsoft 365's default colors, and the palettes follow the file's theme (#290).
+- Settings: the formatting marks can be chosen by item and shown from the start, and the sheet list's search field appears from a set number of sheets (#262).
+- Every toolbar button with a plain drop-down arrow is a split button: the left half repeats the last choice (#241).
+- The start window: Quit and the Window menu work on Windows (#265); Alt and a letter open the start window's menus, Alt alone puts the focus on the bar, the arrows move along the bar and Esc closes one menu level (Windows menus with access keys). A click outside an overlapping submenu closes that submenu only.
+- Web: the Open dialog offers PDF, OFD, XPS and DocuWorks files (#254); a .csv, .tsv or .tab file is saved as text, and Save As by name works (host page).
+- npm: `npm install @ibisjp/ibis-office` brings the Web version and a `ibis-office-copy` command to put it in a site (see `docs/web-embedding.md`).
+- Nix: an installation page for NixOS (Flatpak through nix-flatpak, AppImage through appimage-run) (#269).
+- The Android launcher icon is the logo's hexagon on white (#247); the iPhone home screen shows the logo's hexagon and the launch screen shows the logo.
+
+#### Touch and small screens (iOS, Android, narrow windows)
+
+- A window under 720 px wide puts the menu bar and toolbar at the bottom (on a touch device only), with scrolling bars and edge shadows; the formula bar of a worksheet is the last row; a narrow window leaves out the zoom controls, the format icon beside the back arrow, and a slide list that would cover more than half of the window.
+- One finger selects and two fingers scroll the page, with coasting, and the page, the worksheet, the slide's workspace, the side panels and menus stretch past their end and spring back.
+- A finger held 500 ms on a page, a sheet or a slide is a right click; held on a sheet tab it lifts the tab, which is carried along the tab strip and dropped, and held still it opens the tab menu. A finger within 22 points of a splitter takes hold of it.
+- The soft keyboard comes up on a tap (also in the Web version on iPhone and iPad, #267), has its own toolbar with a hide button, shortens the window, scrolls the caret, cell or composing text into view, and stays closed until a tap on the text.
+- On iOS and Android the file name in the title bar opens the file's menu, a back arrow and the format's icon return to the start window, and the menus have no Quit, no shortcut labels and no Window menu; the apps use the whole screen and keep their content inside the safe area.
+- iOS: colour emoji are drawn (Apple Color Emoji), the Japanese input method works with marked text, and Backspace, Delete and the caret step over a whole emoji sequence (a family, a flag, a skin tone, a keycap).
+
+#### Documents (.docx)
+
+- Page setup in Microsoft Word's four tabs (characters and lines, margins, paper, layout) with the grid types (default, lines only, characters and lines, manuscript paper); manuscript paper (genkō yōshi) is drawn behind every page and is saved in the header as Microsoft Word writes it.
+- View > Grid and Guides draws the drawing grid by the text direction of the page (horizontal: lines across from the top; vertical: lines down from the right edge, gutter on the right) as Microsoft Word does (#287).
+- Forms (#270): a .docx with tagged plain-text content controls is filled from a record (a form definition and a record as YAML, JSON or CSV), with a Form Input pane (Window > Sidebar), tagging a control at the caret, a CSV read into the pane with previous and next row buttons, numeric and `maxChars` fields, and the filled documents written for every CSV row.
+- The Style dialog has the typeface of the style's Japanese and Latin slots, with theme typefaces and a search of the font list.
+- The word count follows Microsoft Word: line breaks inside a paragraph, empty paragraphs, words, half-width alphanumerics, full-width plus half-width kana, footnotes and text boxes, and section breaks, also in the status bar (#295).
+- Page numbers with a chapter number use the heading's number part as Microsoft Word 365 does (#296).
+- Backspace at a page break leaves no empty page, and a page break that ends the last paragraph makes no new page after it (#234).
+- The document's default run format is saved when it changes.
+- The caret in a dark page takes its color from what is under it: the page color, paragraph and cell shading, highlight, and the fill of a text box, a shape or a table cell (#245); in a dark page the text of a text box with no or a dark fill is lightened and text on a highlight keeps its black.
+- Vertical text: footnotes and endnotes are set beneath the text in columns with Microsoft Word's separator and reference marks, and the arrow keys and marks follow Microsoft Word (#188, #289).
+- A SmartArt in a document is drawn from its drawing part and saved as it was (#208).
+
+#### Spreadsheets (.xlsx)
+
+- Queries read local files (#263): Parquet (also Zstandard, a column choice, several files in one query and a partitioned folder), JSON Lines, JSON record arrays, Arrow IPC, Avro and SQLite tables, and CSV and TSV that can be refreshed; Data > Get Data shows them; Query steps > Change Type > Using Locale… takes ja-JP, en-US, zh-CN, de-DE, fr-FR, en-GB and th-TH, and the `datetimezone` type works.
+- `IBIS.FIELDMATCH` and `IBIS.RECORDMATCH` (#257): grades for names (former surnames, kana readings and long vowels), addresses (uncertain spellings), dates, genders, phone numbers, postal codes, e-mail addresses, corporate numbers, individual numbers with check digits, driver license numbers (reissues), and passport numbers (also against the machine-readable zone), combined into one grade for a table row.
+- Outline groups as Microsoft Excel draws them (#291): the strip with lines, the - and + buttons and the level buttons at the left of the row headers and above the column headers, sizes by zoom, up to eight levels, a summary row above or to the left (Data > Outline settings) and the collapsed state saved.
+- A limited grid (#273): the setting `xlsx.grid.limited` (off by default) shows the used range plus a margin and grows as the selection nears the edge.
+- Rows can be added under the last row of a table by Tab in its bottom-right cell, the resize handle or paste under it (#303).
+- Data validation over several cells reads its relative references from each cell, an empty cell of the source is an empty item, and a rejected entry keeps the cell's old value (#284).
+- Regular expressions `REGEXTEST`, `REGEXEXTRACT` and `REGEXREPLACE` accept lookahead, lookbehind, named groups and back references (#259).
+- Microsoft Excel's date text (#294): `d/m` and `m/d` readings, two-digit years, a month with a year, `G/標準` as General and times are read as Microsoft Excel does, with cell entry stricter than `--`.
+- The machine readability panel's Show brings the cell into view.
+
+#### Presentations (.pptx)
+
+- Grid and Guides (View > Grid and Guides…): spacing, snap to grid and to other objects, grid lines, guides and smart guides, and the default shape, line and text box (`spDef`, `lnDef`, `txDef`) are read, written and applied.
+- Printing on a paper (#225): `--print-paper` and `--no-print-fit-paper` (and the print panel and the MCP export) put the pages on A4, A5, B5, A3 or Letter, scaled to fit and centred; handouts of 1 to 9 slides per page, also landscape; the pure black and white print of charts has the dot and stripe patterns of series 3 to 19, black axes and gridlines and a thin edge on markers.
+- Slide transitions: crush, glitter, newsflash, fracture, flythrough, prestige, warp and curtains are drawn from Microsoft PowerPoint's recordings (#88).
+- Text with a theme color in a shape, a hyperlink, a bullet or a chart keeps the theme reference (#159).
+- The Web page export (all three screens) draws charts and SmartArt as pictures in the page (#208).
+
+#### Command line
+
+- `--export txt` for PDF, XPS and OFD (with `--text-layout physical`), `--print-paper` and `--no-print-fit-paper`, and `--export html` reads a file as the window does (a .csv, .tsv or .tab table also exports).
+
+### Changed
+
+#### All apps
+
+- Fonts: the system's fonts are listed in Settings when it opens (Windows offered five stand-ins until a document was drawn); a missing typeface takes the stand-in a typeface of the same kind (mincho or gothic) in the Web version (#301).
+- Performance (#299, #300): the settings, text lines, text box pagination, menu bar widths, gradient bands, a worksheet's shaped text and headers are kept between frames, and the slide sorter builds only the cards in view; the settings cache reads the file again when it is changed from outside.
+- The iOS and Android app ID is `jp.ne.ibis.ibisOffice`.
+- A panel dialog's main button does something in every state, or says why it cannot (#261).
+- PDF viewer: images are not smoothed when enlarged unless the file asks for it, and shading patterns and soft masks are drawn.
+- A dropdown list is fitted into the room under its button.
+- Windows: a picture that is cut off (a truncated JPEG, GIF or BMP) is refused, as on a Mac; in the slide show the Ctrl keys of pen, laser, grid and zoom win over Print, Save and Select All.
+
+#### Documents (.docx)
+
+- Justified lines and Japanese typesetting follow Microsoft Word more closely: the squeeze of compatibility mode 14 (colon, semicolon and full-width space give up half an em) (#164), a `linesAndChars` line is `floor(W / pitch)` cells long and a `snapToChars` character takes whole grid cells, also in vertical sections and columns (#54).
+- Tables (#178): a row at a page's end is divided by the cells' lines and each part is aligned in its own height, a table of the text's width has its end borders inside it, and the left border of a table in compatibility mode 14 and below stays on the cell's edge; a table row is its content and the thickest border at the joint above it (#271); a vertical cell is as wide as its lines are thick.
+- Line heights and frames (#179, #191, #192): ruby and emphasis marks, a framed character's line is widened by the frame's margin, a paragraph frame's height and `hRule`, `wrap` `notBeside` and `none`, and the narrow frames.
+- A word too wide for the gap beside a picture goes to the next gap whole (#196), and the line of a picture on a line grid is the picture's height rounded up to whole grids (#208).
+- Spaces and typefaces (#188): U+2002 to U+2006 take the advance of the typeface's en and em dash, U+202F and U+205F are fixed, 游明朝 and 游ゴシック take the stand-in typefaces' advances, MS Mincho and MS Gothic have Microsoft Word's widths for U+2004 to U+2006, letters of the Letterlike block, Armenian and phonetic letters are spaced from Japanese, a superscript or subscript takes the line room of its full size, and the PDF writes the font descriptor as Microsoft Word does.
+- Emoji and symbols: a character followed by U+FE0E is drawn in a plain typeface, a run without a typeface takes 游明朝, as Microsoft Word's PDF does.
+- Boxed characters (#180) take the room the font file gives for the typeface, not what the machine's face measures.
+
+#### Spreadsheets (.xlsx)
+
+- Rotated text (#189): the room of turned text in a cell follows Microsoft Excel's box (from the typeface's ascent and external leading) for angles of 15 to 75 degrees, 90 degrees and stacked text; on Windows, a two-cell anchored shape or picture prints from its top-left cell to its bottom-right one.
+- The row height of a font whose ascent is the em is one pixel taller where Microsoft Excel makes it so (Yu Gothic 14 pt bold: 32 px).
+- A workbook with no `styles.xml` can be saved after an edit.
+- A read-only workbook takes no text input.
+- Query steps convert to a whole number, Int32 and currency with halves to even, as the M interpreter and Microsoft Excel do.
+- Grouped sheets (#238): fit column width and row height fit each sheet to its own contents, the chart and shape submenus are grey, and the commands that Microsoft Excel refuses (hyperlinks, comments, input rules, conditional formats, filters, sheet protection, scenarios) are refused.
+- The formula bar's IME underline is placed from the typeface's baseline.
+
+#### Presentations (.pptx)
+
+- Slide transitions measured on Microsoft PowerPoint's recordings (#88): honeycomb (9 hexagons across), doors (the halves swing away), curtains, rotate, cube, zoom, reveal, page curl and morph by word and by character; Animations: all 291 effects measured once more and the line outside a shape's frame is no longer cut when a window-type effect begins (#89).
+- Charts printed in grey and pure black and white draw lines as lines at 600 dpi (#225).
+- A zoom card's outline is saved as Microsoft PowerPoint writes it.
+
+#### OpenDocument
+
+- ODF files open closer to Microsoft Office's reading of them (#249): .odt (header and footer of even pages, tab stops, page number format and start, single border widths, vertical text boxes, auto-grow, section breaks and table margins), .ods (text of shapes with each span's format, secondary chart axes, number formats with zero and text sections, embedded text, fill characters, Japanese era years, merged empty cells, nested groups and hidden rows) and .odp (connectors, pie 3-D charts, negative clips, bitmap tiling, line height, kerning, links to slides and EMF crops); ODF files with repeated rows, covered cells or no columns are read, and an oversized expansion is refused.
+
+#### For developers and forks
+
+- New crates: `ibis-jtd` (Ichitaro) and the DocuWorks readers, and the form data in `ibis-formats`; the build takes its version from `crates/build-version.txt` (`version.txt` stays what installed apps read); the YAML of forms is read with `serde-saphyr`.
+- The GPUI forks gained a finger's scroll (`touch_fingers`, `ScrollMotion`), a long press as a right click and an iOS glyph raster for colour emoji.
+
+### Fixed
+
+- All apps: a menu with more items than the window shows scrolls by a finger, with coasting and edge bounce; a dropdown no longer overlaps the window's bottom.
+- Windows: no console window appears in the update restart (#266) and an installation in `C:\ibisOffice` updates without administrator rights (#268).
+- .docx: a table's left border in compatibility mode 14 and below sits on the cell's edge whatever its thickness (#178); a text round a picture breaks punctuation squeeze by the picture's unit (#196); the caret of a dark page is visible on every fill (#245); the text boundary marks of a vertical section are turned into the paper (#289); the vertical text's upright characters are centred in the line's box (#188); a cell fill of a table made in this session is saved; the MS Mincho underline is placed by Microsoft Word's rule (#192).
+- .docx: a paragraph that holds a SmartArt is saved with the original graphic, once (#208).
+- .xlsx: formulas whose F2 edit would show a hidden formula open an empty editor as Microsoft Excel does, and hidden formulas do not reach the clipboard (#275); a list validation over several cells and the wheel over its drop-down do not scroll the sheet (#284); the cell editor's box is the caret's character box and the formula bar's caret does not scroll the body on a touch screen; an omitted `IF` branch passes an omitted `ISOMITTED` on (#278); opening a CSV or TSV and saving it asks nothing; the `r` namespace is declared on added worksheets; and Flash Fill no longer freezes the window over columns of long text.
+- .pptx: a presentation's picture compression menu is in the Windows menus; the slide list's focus returns to the editor when the list is hidden in a narrow window.
+- iOS and Android: the keyboard's Enter goes to the cell as the Enter key, the content of a `content://` file keeps its name as the title (#247), the iPhone app uses the whole screen, and an iPhone's start view has the request panel below the column.
+- Web: a worksheet's Web page export no longer shows a dashed frame for a chart (#208).
+
 ## [0.8.9] - 2026-11-20
 
 The large changes of this version:
 
 - **ibisOffice speaks MCP** (#159): `ibisOffice --mcp` (and `ibisOffice-mcp.exe` on Windows) lets an AI app such as Claude Desktop or Claude Code open, read, edit and export documents, spreadsheets and presentations through tools, with safe defaults (see [docs/mcp.md](docs/mcp.md)).
 - **More kinds of files open**: PDF, XPS and OFD (read-only, with their signatures), Markdown with Mermaid diagrams, Japanese law XML and Lawtext, and medical documents (DICOM, FHIR, CDA, HL7 v2); OpenDocument files (.odt, .ods, .odp) are read through their own crate and drawn as the equivalent Office file.
+- **CMYK mode for print work** (#133): a document, spreadsheet or presentation can be put in CMYK mode with an ICC profile; the screen shows a soft proof of how the press prints the colors, CMYK JPEG pictures are converted with the profile, and the mode and profile are kept when the file is saved. Colors are still entered as RGB.
 - **Slide transitions and animations are checked against PowerPoint's own recordings** (#88, #89): honeycomb, vortex, shred, ripple, wheel, doors, checker and many others are redrawn from measurements, and the 291 animation effects were compared one by one.
 - **Japanese typesetting follows Microsoft Word more closely** (#54, #188, #192 and others): punctuation squeeze, vertical columns, emphasis marks, superscripts, ruby, drop caps and tables were measured against Word.
 
@@ -268,8 +553,8 @@ The two large changes of this version:
 
 - The source is split into crates: the shared layer is `crates/ibis-office-shell`, each format is its own crate (`crates/ibis-office-docx`, `crates/ibis-office-xlsx`, `crates/ibis-office-pptx`) on top of it, and `crates/ibis-office-app` keeps the start-up, the export and the tests that use several formats. The formats do not refer to each other or to the app.
   - Moved files: `crates/ibis-office-app/src/shell/` → `crates/ibis-office-shell/src/`; `src/docx/`, `src/xlsx/`, `src/pptx/` → `crates/ibis-office-<format>/src/` (each format's tests that use only that format and the shell moved with it).
-  - Moved resources: the i18n tables to `crates/ibis-office-base/i18n/`; icons, logos and the Windows PNGs to `crates/ibis-office-shell/`; each format's "Open in Office" logo to its crate's `logo/`; Carlito and the bevel data to `crates/ibis-office-render/`; the art border pictures to `crates/ibis-formats/data/`. `macos/`, `linux/`, the Windows icons and IBM Plex stay in the app.
-  - A format's `impl SlideEditor` blocks are extension traits made by the attribute `#[ibis_office_macros::editor_ext(Name)]`; after adding such a block or a method, run `python3 scripts/gen-editor-ext.py` (the test `editor_ext_rule` fails otherwise), and a file that calls a format's methods from another file has `use crate::ext::*;` (in the format's crate) or `use crate::<format>::ext::*;` (in the app).
+  - Moved resources: the i18n tables to `crates/ibis-office-base/i18n/`; icons, logos and the Windows PNGs to `crates/ibis-office-shell/`; each format's "Open in Office" logo to its crate's `logo/`; Carlito and the bevel data to `crates/ibis-office-render/`; the art border pictures to `crates/ibis-pptx/data/`. `macos/`, `linux/`, the Windows icons and IBM Plex stay in the app.
+  - A format's `impl BaseEditor` blocks are extension traits made by the attribute `#[ibis_office_macros::editor_ext(Name)]`; after adding such a block or a method, run `python3 scripts/gen-editor-ext.py` (the test `editor_ext_rule` fails otherwise), and a file that calls a format's methods from another file has `use crate::ext::*;` (in the format's crate) or `use crate::<format>::ext::*;` (in the app).
   - The shared layer cannot call a format: it asks through a hook of the format's `FormatEditor`.
   - The crates are wired at start-up by the app's `register_hooks()` (no symbols resolved by name at link time any more); a new entry point (another `main`, a test runner) calls it first, or the first use panics saying so.
   - Changes made against the old paths in a fork need to be moved to the new files; git follows the renames when merging.

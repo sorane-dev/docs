@@ -7,12 +7,9 @@
 
 use ibis_doc_model::{Presentation, ShapeKind};
 
-fn path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/editing").join(name)
-}
-
-fn read(name: &str) -> Presentation {
-    ibis_odf::read(&std::fs::read(path(name)).unwrap()).unwrap()
+/// The presentation of `test/editing/<name>`; `None` (the test is skipped) when the tree does not have it.
+fn read(name: &str) -> Option<Presentation> {
+    ibis_doc_model::test_fixture::bytes(&format!("editing/{name}")).map(|data| ibis_odf::read(&data).unwrap())
 }
 
 fn texts(p: &Presentation) -> Vec<Vec<String>> {
@@ -50,8 +47,8 @@ fn an_odp_has_the_slides_texts_notes_and_pictures_of_its_pptx() {
 fn an_odp_keeps_the_shapes_where_they_were_and_the_links() {
     ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::SlideLink;
-    let odp = read("pptx-legacy-rich.odp");
-    let original = read("pptx-legacy-rich.pptx");
+    let Some(odp) = read("pptx-legacy-rich.odp") else { return };
+    let Some(original) = read("pptx-legacy-rich.pptx") else { return };
     let frames = |p: &Presentation| {
         let mut v: Vec<(i64, i64, i64, i64)> = p.slides[2].shapes.iter().map(|s| (s.frame.x, s.frame.y, s.frame.width, s.frame.height)).collect();
         v.sort();

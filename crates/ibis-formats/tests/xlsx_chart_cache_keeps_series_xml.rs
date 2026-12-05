@@ -47,3 +47,8 @@ fn changed_cell_rewrites_the_chart_cache_only() {
     assert!(!text.contains("<c:v>1250000</c:v>"), "the old number is gone: {text}");
     assert_eq!(without_values(&chart), without_values(&original), "only cached values change");
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

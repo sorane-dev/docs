@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/288)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 //! HWPX package and section reading for document import.
@@ -221,6 +221,8 @@ fn xml(archive: &Archive<'_>, path: &str, limit: usize) -> Result<Vec<u8>, Error
 
 fn parse(bytes: &[u8]) -> Result<Document<'_>, Error> {
     let text = std::str::from_utf8(bytes).map_err(|e| Error::new(format!("HWPX XML: {e}")))?;
+    // Nested without end the file overflows the stack of the reader (GitHub issue #351): refused past `MAX_ELEMENT_NESTING`.
+    ibis_ooxml::nesting::check("HWPX", text).map_err(Error::new)?;
     Document::parse(text).map_err(|e| Error::new(format!("HWPX XML: {e}")))
 }
 
@@ -294,13 +296,14 @@ mod tests {
             </hp:curve>
             </hp:container></hp:run></hp:p></hs:sec>"##
         );
-        let png = include_bytes!("../../../test/fixtures/markdown-desktop/images/revenue.png");
+        let png = crate::test_files::a_small_png();
+        let png = png.as_slice();
         let mut writer = ibis_ooxml::zip::Writer::new();
         for (name, bytes) in [
             ("mimetype", MIME_TYPE),
             (PACKAGE, package.as_bytes()),
             ("Contents/section0.xml", section.as_bytes()),
-            ("BinData/photo.png", png.as_slice()),
+            ("BinData/photo.png", png),
         ] {
             writer.add(name, Default::default(), bytes).unwrap();
         }
@@ -760,14 +763,15 @@ mod tests {
             </hp:tbl></hp:run></hp:p>
             </hs:sec>"##
         );
-        let png = include_bytes!("../../../test/fixtures/markdown-desktop/images/revenue.png");
+        let png = crate::test_files::a_small_png();
+        let png = png.as_slice();
         let mut writer = ibis_ooxml::zip::Writer::new();
         for (name, data) in [
             ("mimetype", MIME_TYPE),
             (PACKAGE, package.as_bytes()),
             ("Contents/header.xml", header.as_bytes()),
             ("Contents/section0.xml", section.as_bytes()),
-            ("BinData/logo.png", png.as_slice()),
+            ("BinData/logo.png", png),
         ] {
             writer.add(name, Default::default(), data).unwrap();
         }
@@ -1199,7 +1203,7 @@ impl Importer<'_, '_> {
     }
 
     fn blocks(&mut self, node: Node<'_, '_>, depth: usize) -> Result<Vec<Block>, Error> {
-        if depth > 16 {
+        if depth > ibis_doc_model::MAX_TABLE_NESTING {
             return Err(Error::new("HWPX の表の入れ子が深すぎます"));
         }
         let mut blocks = Vec::new();
@@ -1976,7 +1980,6 @@ fn picture_anchor(node: Node<'_, '_>) -> Option<FloatingAnchor> {
     Some(FloatingAnchor {
         offset_x,
         offset_y,
-        frame_size: None,
         align_h: align(
             offset_x,
             "horzAlign",
@@ -2002,6 +2005,7 @@ fn picture_anchor(node: Node<'_, '_>) -> Option<FloatingAnchor> {
         relative_height: number(node, "zOrder").unwrap_or(0),
         wrap_polygon: None,
         glue: Default::default(),
+        frame_size: None,
     })
 }
 

@@ -88,3 +88,8 @@ fn a_formula_without_a_colour_of_its_run_is_written_as_it_was() {
     let xml = ibis_formats::test_files::part_text(&saved, "ppt/slides/slide1.xml").unwrap();
     assert!(!xml.contains("FF0000") && xml.contains("<m:ctrlPr><a:rPr lang=\"en-US\">"), "the file's own markup");
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

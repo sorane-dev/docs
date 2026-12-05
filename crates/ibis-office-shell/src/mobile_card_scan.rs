@@ -408,7 +408,7 @@ mod mobile_ui {
     use crate::cose_mdoc_store::{
         DEFAULT_STORAGE_KEY_ALIAS, HardwareDeviceKey, load_hardware_storage_key,
     };
-    use crate::editor::SlideEditor;
+    use crate::editor::BaseEditor;
     use crate::structured_code_view::StructuredCodeView;
 
     fn mobile_nfc_available() -> bool {
@@ -434,7 +434,7 @@ mod mobile_ui {
         error: Option<String>,
     }
 
-    impl SlideEditor {
+    impl BaseEditor {
         pub(crate) fn open_mobile_card_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
             if self.mobile_card_scan_running {
                 return;

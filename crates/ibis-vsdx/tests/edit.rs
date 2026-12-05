@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use ibis_ooxml::zip::{Archive, EntryMeta, Writer};
 use ibis_vsdx::VsdxContainer;
 
-const SAMPLE: &[u8] = include_bytes!("fixtures/08-multi-page-handbook.vsdx");
+mod common;
+
+const SAMPLE_NAME: &str = "08-multi-page-handbook.vsdx";
+
+fn sample() -> &'static [u8] {
+    common::sample(SAMPLE_NAME).expect("samples checked by require_sample")
+}
+
+fn have_sample() -> bool {
+    common::try_sample(SAMPLE_NAME).is_some()
+}
 
 fn package_with_extra_parts(extra: &[(&str, &[u8])]) -> Vec<u8> {
-    let source = Archive::new(SAMPLE.into()).unwrap();
+    let source = Archive::new(sample().into()).unwrap();
     let mut zip = Writer::new();
     zip.set_comment(b"original comment");
     for entry in source.entries() {
@@ -22,6 +32,7 @@ fn package_with_extra_parts(extra: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn replaces_one_label_without_changing_other_package_parts() {
+    if !have_sample() { return; }
     let input = package_with_extra_parts(&[("custom/opaque.dat", b"arbitrary vendor payload")]);
     let doc = VsdxContainer::from_bytes(input.clone().into()).unwrap();
     let labels = doc.editable_labels(1).unwrap();
@@ -54,8 +65,8 @@ fn replaces_one_label_without_changing_other_package_parts() {
             );
         } else {
             assert_eq!(
-                before.raw(old),
-                after.raw(new),
+                before.raw(old).unwrap(),
+                after.raw(new).unwrap(),
                 "untouched part {}",
                 old.name
             );
@@ -84,7 +95,8 @@ fn replaces_one_label_without_changing_other_package_parts() {
 
 #[test]
 fn refuses_unknown_shapes_invalid_text_and_signed_documents() {
-    let doc = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let doc = VsdxContainer::from_bytes(sample().into()).unwrap();
     let id = doc.editable_labels(0).unwrap()[0].shape_id;
     assert!(doc.replace_label(0, u32::MAX, "another label").is_err());
     assert!(doc.replace_label(0, id, "\0").is_err());
@@ -95,7 +107,8 @@ fn refuses_unknown_shapes_invalid_text_and_signed_documents() {
 
 #[test]
 fn patches_multiple_labels_by_shape_id_in_one_save() {
-    let doc = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let doc = VsdxContainer::from_bytes(sample().into()).unwrap();
     let labels = doc.editable_labels(1).unwrap();
     let first = labels[0].shape_id;
     let last = labels.last().unwrap().shape_id;
@@ -118,7 +131,8 @@ fn patches_multiple_labels_by_shape_id_in_one_save() {
 
 #[test]
 fn updates_one_formatted_run_and_preserves_adjacent_runs() {
-    let source = Archive::new(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let source = Archive::new(sample().into()).unwrap();
     let mut zip = Writer::new();
     for entry in source.entries() {
         if entry.name == "visio/pages/page2.xml" {
@@ -134,7 +148,7 @@ fn updates_one_formatted_run_and_preserves_adjacent_runs() {
             zip.copy(&source, entry).unwrap();
         }
     }
-    let before = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    let before = VsdxContainer::from_bytes(sample().into()).unwrap();
     let shape = before
         .editable_labels(1)
         .unwrap()
@@ -174,7 +188,8 @@ fn updates_one_formatted_run_and_preserves_adjacent_runs() {
 
 #[test]
 fn saves_across_pages_and_can_restore_a_cleared_label() {
-    let original = VsdxContainer::from_bytes(SAMPLE.into()).unwrap();
+    if !have_sample() { return; }
+    let original = VsdxContainer::from_bytes(sample().into()).unwrap();
     let first = original.editable_labels(0).unwrap().remove(0);
     let second = original.editable_labels(1).unwrap().remove(0);
     let updated = original

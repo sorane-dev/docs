@@ -91,3 +91,8 @@ fn changed_overlay_is_rejected_not_silently_dropped() {
         assert_eq!(opened.source.save(&opened.presentation, SaveOptions::default()).unwrap(), data);
     }
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

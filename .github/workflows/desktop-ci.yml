@@ -121,15 +121,18 @@ jobs:
           cargo test --locked -p ibis-doc-service --lib tools_sanitization_view -- --ignored
       - name: Test Office 2007 encryption
         run: cargo test --locked -p ibis-ooxml --test standard_encryption
+      - name: Verify protected Save As, Markdown reopen and SQL query persistence
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::standard_encryption_read_only shell::markdown_desktop_roundtrip xlsx::issue263_u2 xlsx::issue263_u4
       - name: Verify bounded SQLite workbook Save As
         if: matrix.platform == 'macos-arm64'
         run: |
           cargo test --locked -p ibis-formats --test import_db_workbook
           cargo test --locked -p ibis-formats --lib mdbx_design_json_restores_sheets_and_save_as_sqlite
-          cargo test --locked -p ibis-office-app --test scenarios -- shell::sqlite_bounded_workbook_save_as
+          cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::sqlite_bounded_workbook_save_as
       - name: Verify slide PNG export dimensions
         if: matrix.platform == 'macos-arm64'
-        run: cargo test --locked -p ibis-office-app --test scenarios -- pptx::export_png_uses_custom_slide_size
+        run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- pptx::export_png_uses_custom_slide_size
       - name: Verify registered ABR address ambiguity
         if: matrix.platform == 'macos-arm64'
         shell: bash
@@ -161,7 +164,7 @@ jobs:
         run: cargo test --locked -p ibis-office-pdf vsdx_search_tests
       - name: Verify Visio previews in the macOS viewer
         if: matrix.platform == 'macos-arm64'
-        run: cargo test --locked -p ibis-office-app --test scenarios -- shell::vsdx_
+        run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::vsdx_ shell::issue292_a_
       - name: Test linkage CSV reading and validation
         if: matrix.platform == 'macos-arm64'
         shell: bash
@@ -183,7 +186,7 @@ jobs:
         run: cargo test --locked -p ibis-formats --test structured_preview sharegpt_index_flags_the_same_empty_response_as_the_summary -- --exact
       - name: Test Office theme selection in document color pickers
         if: matrix.platform == 'macos-arm64'
-        run: cargo test --locked -p ibis-office-app --test scenarios -- shell::office_theme_color_picker_tracks_preset
+        run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::office_theme_color_picker_tracks_preset
       - name: Test color token import with Digital Agency JSON
         if: matrix.platform == 'macos-arm64'
         shell: bash

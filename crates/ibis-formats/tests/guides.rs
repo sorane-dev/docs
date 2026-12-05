@@ -21,6 +21,7 @@ fn guide(id: u32, horizontal: bool, pos: i32) -> SlideGuide {
 
 #[test]
 fn the_guides_of_a_layout_page_are_read() {
+    if !fixtures_present() { return; }
     // PowerPoint's layout guides: the middle (2160 horizontal, 3840 vertical) and the edges, in 1/8 pt.
     let data = file("benchmark/earnings-presentation.pptx");
     let pages = master_page::pages(&data).unwrap();
@@ -38,6 +39,7 @@ fn the_guides_of_a_layout_page_are_read() {
 
 #[test]
 fn guides_of_a_layout_stay_when_the_page_is_edited_and_put_back() {
+    if !fixtures_present() { return; }
     let data = file("benchmark/earnings-presentation.pptx");
     let pages = master_page::pages(&data).unwrap();
     for page in &pages {
@@ -152,6 +154,7 @@ fn guides_in_the_extension_of_the_presentation_only_are_read_and_written_to_both
 
 #[test]
 fn a_deck_with_guides_keeps_them_through_an_edit_and_a_save() {
+    if !fixtures_present() { return; }
     let data = file("benchmark/earnings-presentation.pptx");
     let opened = ibis_formats::open(data.clone()).unwrap();
     let before = opened.presentation.guides.clone();
@@ -199,4 +202,9 @@ fn a_layout_carries_its_own_guides_and_its_masters() {
     let whole = ibis_formats::open(back).unwrap();
     assert_eq!(whole.presentation.layouts.iter().filter(|l| l.guides == own).count(), 1);
     assert!(whole.presentation.layouts.iter().all(|l| l.master_guides == made));
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

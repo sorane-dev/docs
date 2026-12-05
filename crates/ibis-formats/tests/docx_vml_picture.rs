@@ -102,3 +102,8 @@ fn a_vml_picture_at_a_place_of_its_own_with_no_size_or_with_no_part_is_not_one_i
     }
     assert!(added(&docx_with(png, r#"<v:imagedata r:id="rId404"/>"#, "width:10pt;height:10pt"), png).is_empty(), "a relationship that is not there");
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

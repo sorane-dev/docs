@@ -25,7 +25,7 @@ use crate::ext::*;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 use crate::shell::chrome::SidebarPanel;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::{format as tr_format, text};
 use crate::shell::palette::rgb;
 
@@ -107,7 +107,7 @@ fn format_bound_claim_line(c: &BoundClaim) -> String {
 }
 
 #[ibis_office_macros::editor_ext(SdJwtPanelExt)]
-impl SlideEditor {
+impl BaseEditor {
     pub fn open_sd_jwt_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let iss = cx.new(|cx| {

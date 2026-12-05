@@ -811,6 +811,7 @@ fn num(v: f64) -> String {
 }
 
 fn escape(text: &str, attribute: bool) -> String {
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -831,6 +832,7 @@ fn escape(text: &str, attribute: bool) -> String {
 
 fn base64(data: &[u8], out: &mut String) {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     out.reserve(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];

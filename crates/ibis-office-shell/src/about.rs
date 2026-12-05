@@ -8,7 +8,7 @@
 //! are the additional term under AGPL-3.0 section 7(b) (NOTICE,
 //! docs/TRADEMARK.md): a derivative keeps them on its own About screen.
 use gpui_kit::component::{ActiveTheme as _, v_flex};
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -39,8 +39,8 @@ pub fn open(cx: &mut App) {
 }
 
 /// The editor window to show the dialog in: the active window when it is one, else the first.
-fn editor_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<SlideEditor>)> {
-    let of = |handle: AnyWindowHandle, cx: &mut App| -> Option<(AnyWindowHandle, Entity<SlideEditor>)> {
+fn editor_window(cx: &mut App) -> Option<(AnyWindowHandle, Entity<BaseEditor>)> {
+    let of = |handle: AnyWindowHandle, cx: &mut App| -> Option<(AnyWindowHandle, Entity<BaseEditor>)> {
         let editor = crate::window_editors::active_in_window(handle, cx)?;
         Some((handle, editor))
     };
@@ -66,6 +66,11 @@ pub fn update_available() -> bool {
 fn offer_update_again(_cx: &mut App) {
     #[cfg(not(target_family = "wasm"))]
     crate::update::offer_again(_cx);
+}
+
+/// The version number alone (`ibisOffice --version`; the version line below is this, in the words of the language).
+pub fn version() -> &'static str {
+    env!("IBIS_VERSION")
 }
 
 /// The version line, as shown.
@@ -241,7 +246,7 @@ pub(crate) fn render_modal(
 
 /// The scenario tests (K0087) find a link by where it is drawn; otherwise the link as it is.
 fn probed_link(link: gpui_kit::Stateful<gpui_kit::Div>, _id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
-    #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
     let link = crate::scenario::button_probe::observe_control(link, _id.into());
     link
 }

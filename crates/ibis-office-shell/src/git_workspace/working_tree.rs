@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{GitWorkspace, MAX_TEXT_DIFF_BYTES, Result, filename, markdown_block, short};
-use crate::{editor::SlideEditor, i18n::text};
+use crate::{editor::BaseEditor, i18n::text};
 
 pub(super) struct Change {
     pub(super) path: PathBuf,
@@ -345,7 +345,7 @@ fn perform(
     })
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(super) fn git_show_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.git_workspace.as_mut().filter(|s| !s.busy) else {
             return;

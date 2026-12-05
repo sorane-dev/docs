@@ -145,6 +145,7 @@ fn an_unknown_fly_in_is_kept_as_its_behaviours() {
 /// `presetID` 10, no transition is lost, and a change to the animations is written back without losing any effect.
 #[test]
 fn powerpoint_saved_decks_are_read_and_written_back() {
+    if !fixtures_present() { return; }
     let Ok(dir) = std::env::var("IBIS_PPT_DECKS") else { return };
     let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "pptx") && !p.file_name().unwrap().to_string_lossy().starts_with('~')).collect();
     files.sort();
@@ -190,4 +191,9 @@ fn powerpoint_saved_decks_are_read_and_written_back() {
     }
     assert!(fades.is_empty(), "read as a fade: {fades:?}");
     assert!(mismatches.is_empty(), "{} slides changed by writing back", mismatches.len());
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

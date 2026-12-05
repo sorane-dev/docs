@@ -311,7 +311,7 @@ pub fn collect_pages(container: &mut PdfContainer) -> Result<Vec<PageInfo>> {
         .get_ref(b"Pages")
         .ok_or_else(|| Error::new("catalog missing /Pages root"))?;
     let mut out = Vec::new();
-    collect_page_node(container, pages_id, None, None, 0, &mut out)?;
+    collect_page_node(container, pages_id, None, None, 0, &mut out, 0)?;
     Ok(out)
 }
 
@@ -322,7 +322,12 @@ fn collect_page_node(
     inherited_crop: Option<PdfRect>,
     inherited_rotate: u16,
     out: &mut Vec<PageInfo>,
+    depth: usize,
 ) -> Result<()> {
+    // A page tree whose nodes name the next without end, or name themselves (`/Kids` pointing back), is not followed past `MAX_OBJECT_DEPTH` levels (GitHub issues #350, #351).
+    if depth > crate::cos::MAX_OBJECT_DEPTH {
+        return Ok(());
+    }
     let node = container.resolve(node_id)?;
     let Some(dict) = node.as_dict().cloned() else {
         return Ok(());
@@ -340,7 +345,7 @@ fn collect_page_node(
             if let Some(kids) = dict.get_array(b"Kids").map(|k| k.to_vec()) {
                 for kid in kids {
                     if let Some(kid_id) = kid.as_ref() {
-                        collect_page_node(container, kid_id, media, crop, rotate, out)?;
+                        collect_page_node(container, kid_id, media, crop, rotate, out, depth + 1)?;
                     }
                 }
             }
