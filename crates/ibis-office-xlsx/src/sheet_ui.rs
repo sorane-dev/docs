@@ -10,7 +10,7 @@
 
 /// The formula bar is one line tall: the input method's underline sits 2 px above the text's baseline position so its lower edge is not cut by the bar (K0044, the user's request).
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Enter as InputEnter, Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -527,9 +527,11 @@ impl BaseEditor {
                     .child(
                         div()
                             .w_full()
-                            // The input submits the reference and returns focus to the grid.
-                            // Consume the sheet's Enter binding from that same keystroke here.
-                            .on_action(|_: &CellEnter, _, _| {})
+                            .capture_action(cx.listener(|this, _: &InputEnter, window, cx| {
+                                // Consume Enter before returning focus to the sheet, where it moves down.
+                                cx.stop_propagation();
+                                this.submit_name_box(window, cx);
+                            }))
                             .capture_any_mouse_down(cx.listener(|this, _, window, cx| {
                                 // The cell being typed into takes what was typed (the input method's composing text too) before the name box takes the focus (#202).
                                 if this.cell_edit().is_some() {
@@ -3803,30 +3805,13 @@ pub struct CellJump {
     pub(crate) tab_rename: Entity<InputState>,
     /// The sheet being renamed.
     pub(crate) renaming: Option<SlideId>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 impl CellJump {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<BaseEditor>) -> Self {
         let name_box = cx.new(|cx| InputState::new(window, cx));
         let goto_input = cx.new(|cx| InputState::new(window, cx));
-        let name_box_subscription = cx.subscribe_in(&name_box, window, |this, input, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                let text = input.read(cx).value().to_string();
-                if this.go_to_reference(&text, window, cx) {
-                    this.focus_handle.focus(window, cx);
-                } else if super::names::valid_name(text.trim()) && this.name_selection(text.trim(), cx) {
-                    // A new name for the selected range, as in Excel.
-                    this.focus_handle.focus(window, cx);
-                } else {
-                    // As after Excel's error: the reference, selected, to be put right.
-                    this.status = Some(crate::shell::i18n::format("_xlsx.invalid-reference-text", &[("text", &text.trim())]).into());
-                    input.update(cx, |input, cx| input.select_all(window, cx));
-                    cx.notify();
-                }
-            }
-            _ => {}
-        });
         let goto_subscription = cx.subscribe_in(&goto_input, window, |this, _, event: &InputEvent, window, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.confirm_goto(window, cx);
@@ -3849,7 +3834,7 @@ impl CellJump {
             goto_history: Vec::new(),
             tab_rename,
             renaming: None,
-            _subscriptions: [name_box_subscription, goto_subscription, rename_subscription],
+            _subscriptions: [goto_subscription, rename_subscription],
         }
     }
 }
@@ -4361,6 +4346,21 @@ impl BaseEditor {
         }
         names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
         names
+    }
+
+    fn submit_name_box(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.wb().jump.name_box.clone();
+        let text = input.read(cx).value().to_string();
+        let name = text.trim();
+        if self.go_to_reference(&text, window, cx)
+            || (super::names::valid_name(name) && self.name_selection(name, cx))
+        {
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.status = Some(crate::shell::i18n::format("_xlsx.invalid-reference-text", &[("text", &name)]).into());
+            input.update(cx, |input, cx| input.select_all(window, cx));
+            cx.notify();
+        }
     }
 
     /// Show the selection in the name box, unless something is being typed in it.

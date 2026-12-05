@@ -29,7 +29,10 @@ for (const ext of ['xlsx', 'pptx']) {
     if (ext === 'xlsx') {
       // Jump to a blank cell through the name box, then edit without clicking
       // the grid again. Enter must not jump past H4 to the next row.
+      await page.mouse.click(70, 194);
+      await page.waitForTimeout(350);
       await page.mouse.click(50, 150);
+      await page.waitForTimeout(250);
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.insertText('H4');
       await page.waitForTimeout(250);
