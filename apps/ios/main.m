@@ -38,6 +38,7 @@ extern void ibis_ios_keyboard_changed(float height, int32_t kind, float duration
 
 @interface IbisMetalView : UIView <UIKeyInput, UITextInput>
 @property (nonatomic, assign) CGFloat lastPinchScale;
+@property (nonatomic, assign) UIKeyboardType keyboardType;
 @property (nonatomic, strong) NSMutableString *backingText;
 @property (nonatomic, assign) NSRange markedRangeInternal;
 @property (nonatomic, assign) NSRange selectedRangeInternal;
@@ -47,7 +48,8 @@ extern void ibis_ios_keyboard_changed(float height, int32_t kind, float duration
 @end
 
 static IbisMetalView *g_metalView = nil;
-static UIViewController *g_rootVC = nil;
+@class IbisViewController;
+static IbisViewController *g_rootVC = nil;
 static NSMutableDictionary<NSString *, NSURL *> *g_exportUrlByTempPath = nil;
 
 @implementation IbisTextPosition
@@ -500,6 +502,8 @@ static const char *IbisSpecialKeyName(UIKeyboardHIDUsage code) {
 
 @interface IbisViewController : UIViewController <UIDocumentPickerDelegate>
 @property (nonatomic, strong) CADisplayLink *displayLink;
+@property (nonatomic, strong) UIView *topSafeAreaFill;
+@property (nonatomic, strong) UIView *bottomSafeAreaFill;
 @property (nonatomic, assign) BOOL started;
 @property (nonatomic, assign) int64_t pendingOpenRequestId;
 @property (nonatomic, assign) int64_t pendingSaveRequestId;
@@ -537,7 +541,22 @@ static NSString *CopyUrlToOpenedStorage(NSURL *url) {
     metalView.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:metalView];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
+    self.topSafeAreaFill = [UIView new];
+    self.bottomSafeAreaFill = [UIView new];
+    for (UIView *fill in @[self.topSafeAreaFill, self.bottomSafeAreaFill]) {
+        fill.translatesAutoresizingMaskIntoConstraints = NO;
+        fill.userInteractionEnabled = NO;
+        [self.view insertSubview:fill belowSubview:metalView];
+    }
     [NSLayoutConstraint activateConstraints:@[
+        [self.topSafeAreaFill.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+        [self.topSafeAreaFill.bottomAnchor constraintEqualToAnchor:safe.topAnchor],
+        [self.topSafeAreaFill.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.topSafeAreaFill.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.bottomSafeAreaFill.topAnchor constraintEqualToAnchor:safe.bottomAnchor],
+        [self.bottomSafeAreaFill.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+        [self.bottomSafeAreaFill.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [self.bottomSafeAreaFill.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
         [metalView.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [metalView.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
         [metalView.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
@@ -725,6 +744,30 @@ void ibis_ios_show_keyboard(void) {
 void ibis_ios_hide_keyboard(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [g_metalView resignFirstResponder];
+    });
+}
+
+void ibis_ios_set_keyboard_type(int32_t kind) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_metalView || g_metalView.keyboardType == (UIKeyboardType)kind) return;
+        g_metalView.keyboardType = (UIKeyboardType)kind;
+        if (g_metalView.isFirstResponder) {
+            [g_metalView reloadInputViews];
+        }
+    });
+}
+
+static UIColor *IbisColorFromRGB(uint32_t rgb) {
+    return [UIColor colorWithRed:((rgb >> 16) & 0xff) / 255.0
+                           green:((rgb >> 8) & 0xff) / 255.0
+                            blue:(rgb & 0xff) / 255.0
+                           alpha:1.0];
+}
+
+void ibis_ios_set_edge_colors(uint32_t top, uint32_t bottom) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_rootVC.topSafeAreaFill.backgroundColor = IbisColorFromRGB(top);
+        g_rootVC.bottomSafeAreaFill.backgroundColor = IbisColorFromRGB(bottom);
     });
 }
 
