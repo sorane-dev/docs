@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: store-screenshots-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   RUSTUP_TOOLCHAIN: "1.98.1"
@@ -149,6 +149,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: store-screenshots-android
+          cache-on-failure: true
 
       - name: Build emulator APK
         run: scripts/build-android.sh --debug-rust --emulator x86_64
@@ -167,7 +168,7 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_7
-          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -no-snapshot -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu lavapipe -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: >-
             "$RUNNER_TEMP/store-screenshot-venv/bin/python" scripts/store-screenshots/capture.py

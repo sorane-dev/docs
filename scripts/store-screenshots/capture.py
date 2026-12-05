@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shlex
 import shutil
@@ -53,8 +54,7 @@ def capture_document(take_picture, image, size, heading, deadline_seconds=75):
 
 
 def capture_macos(app, samples, output):
-    env = {**os.environ, "LANG": "ja_JP.UTF-8", "XDG_CONFIG_HOME": str(samples / "config"),
-           "XDG_DATA_HOME": str(samples / "data")}
+    env = {**os.environ, "LANG": "ja_JP.UTF-8", "IBIS_SETTINGS_DIR": str(samples / "config")}
     framing = {".docx": "zoom:175", ".xlsx": "zoom:175,goto:A1", ".pptx": "zoom:fit"}
     for slug, (filename, heading) in SAMPLES.items():
         source = samples / filename
@@ -92,20 +92,31 @@ def capture_ios(platform, app, samples, output):
         sandbox = Path(simctl("get_app_container", device, APP_ID, "data"))
         documents = sandbox / "Documents"
         documents.mkdir(exist_ok=True)
-        for index, (slug, (filename, heading)) in enumerate(SAMPLES.items()):
+        # Start the capture after the one-time font offer in this fresh simulator.
+        with (app / "Info.plist").open("rb") as file:
+            version = plistlib.load(file)["CFBundleShortVersionString"]
+        settings = sandbox / "Library" / "StoreScreenshotSettings"
+        settings.mkdir(parents=True)
+        (settings / "settings.txt").write_text(
+            f"app.last-started-version={version}\nfont-setup.checked-version-mobile-v2={version}\n",
+            encoding="utf-8",
+        )
+        env = {**os.environ, "SIMCTL_CHILD_IBIS_SETTINGS_DIR": str(settings)}
+        launch = ("launch", "--terminate-running-process", device, APP_ID,
+                  "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP")
+        # Give SpringBoard time to display its first-launch messages before opening the samples.
+        simctl(*launch, env=env)
+        try:
+            simctl("status_bar", device, "override", "--time", "9:41", "--dataNetwork", "wifi",
+                   "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
+                   "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100",
+                   timeout=20)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            print("Simulator status bar override unavailable", flush=True)
+        sleep(12)
+        for slug, (filename, heading) in SAMPLES.items():
             shutil.copyfile(samples / filename, documents / filename)
-            env = {**os.environ, "SIMCTL_CHILD_IBIS_PREVIEW_DOCUMENT": filename}
-            simctl("launch", "--terminate-running-process", device, APP_ID,
-                   "-AppleLanguages", "(ja)", "-AppleLocale", "ja_JP", env=env)
-            if index == 0:
-                # Some headless simulator hosts do not offer status bar overrides.
-                try:
-                    simctl("status_bar", device, "override", "--time", "9:41", "--dataNetwork", "wifi",
-                           "--wifiMode", "active", "--wifiBars", "3", "--cellularMode", "active",
-                           "--cellularBars", "4", "--batteryState", "discharging", "--batteryLevel", "100",
-                           timeout=20)
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    print("Simulator status bar override unavailable", flush=True)
+            simctl(*launch, env={**env, "SIMCTL_CHILD_IBIS_PREVIEW_DOCUMENT": filename})
             capture_document(lambda image: simctl("io", device, "screenshot", str(image)),
                              output / f"{slug}.png", size, heading)
     finally:
