@@ -151,6 +151,8 @@ declare global {
     ibisOfficeOpenFailed: (name: string, error: string) => void;
     /** Called from Rust for exports (HTML and the like): the browser saves `bytes` as the file `name`. */
     ibisOfficeSaveFile: (name: string, mime: string, bytes: Uint8Array) => void;
+    /** HTML conversion from the embedded viewer. */
+    ibisOfficeDownloadHtml: (name: string, bytes: Uint8Array) => void;
     /** Called from Rust for 保存 / 名前を付けて保存: in-place File System Access, a save picker, or a download. */
     ibisOfficeSaveLocal: (name: string, mime: string, bytes: Uint8Array, saveAs: boolean) => Promise<string | null>;
     /** Optional hook installed by sorane-github-vault.js to commit saves directly to GitHub. */
@@ -839,17 +841,7 @@ function showStatus(text: string): void {
   }
 }
 
-function downloadFile(name: string, bytes: Uint8Array, type: string): void {
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
-
-window.ibisOfficeDownloadDocx = (name, bytes) => downloadFile(name, bytes, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-window.ibisOfficeDownloadHtml = (name, bytes) => downloadFile(name, bytes, 'text/html;charset=utf-8');
+window.ibisOfficeDownloadHtml = (name, bytes) => saveFile(name, 'text/html;charset=utf-8', bytes);
 
 function heicDimensionsError(): string {
   return ja ? 'HEIC画像がプレビューの寸法上限を超えています。'

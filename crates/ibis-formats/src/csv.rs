@@ -1030,7 +1030,7 @@ mod original_encoding_tests {
     fn partial_undo_redo_preserves_original_fields_and_saved_boundary() {
         use ibis_doc_model::{CellEdit, CellInput, CellValue, Command, Document, SheetCommand};
         let original = b"00123,\"first\",\"second\",\r\n";
-        let opened = crate::open(original.to_vec()).unwrap();
+        let opened = ibis_calc::input::with_csv_excel_compat(false, || crate::open(original.to_vec())).unwrap();
         let format = opened.source.original_csv_format().unwrap();
         let slide = opened.presentation.slides[0].id;
         let mut doc = Document::new(opened.presentation);
@@ -1172,7 +1172,7 @@ mod original_encoding_tests {
         use ibis_doc_model::sheet_command::Axis;
         // Non-canonical CP932 (0x87 0x90), leading zero, quoted field, trailing empty field.
         let original = b"\x87\x90,00123,\"q,1\",\r\nrow2,keep\r\n";
-        let opened = crate::open(original.to_vec()).unwrap();
+        let opened = ibis_calc::input::with_csv_excel_compat(false, || crate::open(original.to_vec())).unwrap();
         let format = opened.source.original_csv_format().unwrap();
         let slide = opened.presentation.slides[0].id;
         let mut doc = Document::new(opened.presentation);
