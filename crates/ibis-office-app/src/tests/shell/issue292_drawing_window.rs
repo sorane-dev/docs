@@ -56,6 +56,10 @@ fn save_and_reopen() {
     assert_eq!((shapes, connectors), (2, 1), "the second shape is joined to the first");
     let path = s.save_as("drawing.vsdx");
     assert!(std::fs::read(&path).unwrap().starts_with(b"PK"));
+    let copy = path.with_file_name("drawing-copy.vsdx");
+    s.with(|e, _| e.copy_to(&copy)).unwrap();
+    let copied = crate::shell::read_file::read_file(&copy).unwrap();
+    assert_eq!(copied.presentation.diagram.unwrap().shapes.len(), 2);
     s.reload_saved();
     let (kind, shapes) = s.with(|e, _| (e.format.kind(), e.presentation().diagram.as_ref().map(|d| d.shapes.len())));
     assert_eq!(kind, Kind::Diagram, "it opens for editing");

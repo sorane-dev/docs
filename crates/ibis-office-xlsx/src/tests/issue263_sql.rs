@@ -30,7 +30,8 @@ fn folder(name: &str) -> PathBuf {
 /// A sheet with the panel open and the two files added.
 fn with_inputs(name: &str) -> (crate::shell::scenario::Scenario, PathBuf) {
     let dir = folder(name);
-    let mut s = super::new_sheet();
+    let mut s = crate::shell::scenario::Scenario::start_view();
+    s.update(|e, window, cx| e.new_file(ibis_formats::Kind::Workbook, window, cx));
     s.size(1200., 800.);
     s.update(|e, w, cx| e.open_sql_query_panel(None, w, cx));
     let files = vec![dir.join("orders.csv"), dir.join("stores.csv")];
@@ -122,5 +123,10 @@ fn u4_saved() {
     assert_eq!(inputs.iter().map(|i| (i.alias.as_str(), i.name.as_str())).collect::<Vec<_>>(), [("orders", "orders.csv"), ("stores", "stores.csv")]);
     let text = ibis_doc_model::query::encode_queries(&[ibis_doc_model::query::Query::new("Q", source.clone())], &[]);
     assert!(!text.contains("issue263") && !text.contains("target"), "no folder in the saved text: {text:?}");
+    s.update(|e, window, cx| e.query_close_and_load(window, cx));
+    s.save_as("saved-query.xlsx");
+    s.reload_saved();
+    let reopened = s.with(|e, _| e.presentation().workbook.as_ref().unwrap().queries[0].source.clone());
+    assert_eq!(reopened, source);
     let _ = std::fs::remove_dir_all(dir);
 }

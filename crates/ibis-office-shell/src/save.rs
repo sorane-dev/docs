@@ -528,7 +528,7 @@ impl BaseEditor {
         if self.visio_draft && !visio_path {
             return Err(crate::i18n::text("vsdx.export-extension").to_string());
         }
-        if visio_path && !self.visio_draft {
+        if visio_path && !self.visio_draft && self.kind() != ibis_formats::Kind::Diagram {
             return Err(crate::i18n::text("vsdx.export-use-command").to_string());
         }
         self.check_standard_copy_format(&path)?;

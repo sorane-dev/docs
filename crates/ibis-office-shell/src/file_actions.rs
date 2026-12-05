@@ -568,7 +568,7 @@ impl BaseEditor {
             let bytes = self.visio_bytes()?;
             return crate::save::write_replacing(path, &bytes).map_err(|e| crate::i18n::format("file.cannot-write", &[("path", &path.display()), ("error", &e)]));
         }
-        if crate::visio::is_visio_path(path) {
+        if crate::visio::is_visio_path(path) && self.kind() != ibis_formats::Kind::Diagram {
             return Err(crate::i18n::text("vsdx.export-use-command").to_string());
         }
         self.check_standard_copy_format(path)?;
