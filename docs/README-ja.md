@@ -31,7 +31,7 @@
 **soraneDocs** は、[ibisOffice](https://github.com/ibisjp/ibis-office) をベースに `sorane-dev/docs` で開発・運用しているフォークです。upstream の Rust + GPUI 描画エンジン、高精度な OOXML（`.docx`・`.xlsx`・`.pptx`）互換、MCP 基盤を引き継ぎつつ、次の 2 軸で開発を進めています。
 
 - **upstream への貢献（採用済み・提案中）**：`ibisjp/ibis-office` はコラボレーター以外の Pull Request を受け付けていないため、本フォークで検証可能な PoC コミットとして実装し、GitHub Issue を通じて提案しています。多くがすでに **本家へ採用・統合** されており、残る拡張も **提案中（Open）** として共有しています。
-- **拡張ワークスペースとプラットフォーム展開**：iOS / Android へのネイティブ移植、軽量 Slint 版 Pocket エディション、Obsidian 風 Markdown／図表ワークスペースと統一 Binding IR、各種レガシー・CAD/GIS・行政/医療・図面フォーマット、BI/外部データ取り込み、AI アシスタント、耐量子（PQC）対応のゼロ知識文書配信、PWA・Vault 連携などを `docs.sorane.dev` およびデスクトップ/モバイル向けに統合しています。
+- **拡張ワークスペースとプラットフォーム展開**：iOS / Android へのネイティブ移植、軽量 Slint 版 Pocket エディション、Obsidian 風 Markdown／図表ワークスペースと統一 Binding IR、各種レガシー・CAD/GIS・行政/医療・図面フォーマット、BI/外部データ取り込み、AI アシスタント、PWA・Vault 連携などを `docs.sorane.dev` およびデスクトップ/モバイル向けに統合しています。
 
 ibisOffice 本来のベンチマークと商用ライセンスについては [upstream リポジトリ](https://github.com/ibisjp/ibis-office) をご覧ください。
 
@@ -90,12 +90,12 @@ WPG図はDOCX内でPNG画像になります。未対応レコードがあると�
 - **フォークの MCP 拡張** — データセットのクエリ、構造化プレフィル、CAD/BIM/GIS・レガシー形式の抽出、建築確認、Delivery、資格情報向けのツールと、起動中のデスクトップ Assistant への接続を提供します。 [MCP 接続・ツール一覧](mcp-ja.md)
 - **MCP による文書処理** — PDF のページ操作とテキストの墨消し、文書の新旧比較、提出前検査・サニタイズ、DOCX 差し込み印刷、XLSX／CSV の一括集計、メール・アーカイブ展開、VBA 静的解析。 [文書処理ツール](mcp-ja.md)
 
-### 6. 日本語組版・行政・法令・医療・トラスト・ゼロ知識配信
+### 6. 日本語組版・行政・法令・医療・トラスト
 - **日本語組版・フォント描画** *（採用済み: [#158](https://github.com/ibisjp/ibis-office/issues/158), [#160](https://github.com/ibisjp/ibis-office/issues/160), [#193](https://github.com/ibisjp/ibis-office/issues/193), [#222](https://github.com/ibisjp/ibis-office/issues/222), [#230](https://github.com/ibisjp/ibis-office/issues/230), [#248](https://github.com/ibisjp/ibis-office/issues/248), [#251](https://github.com/ibisjp/ibis-office/issues/251)）*：行政事務標準文字と異体字シーケンス（IVS）対応および macOS 字形欠落修正、非 Windows 環境での「ＭＳ 明朝」代替ルール修正、和文記号/仮名文字送り・GPOS オフセット改善、縦書き傍線位置・表セル文字方向/縦結合・両端揃え箇条書き修正。
 - **法令・医療・構造化フォーム** — e-Gov 法令 XML／Lawtext の変換と新旧対照表・法案五点セット、タグ付き DOCX フォームへの差し込み、DPC データの表への取り込み、匿名化した非診断用 DICOM 画像の挿入。フォークでは UKE・FHIR・CDA・HL7 v2 のプレビューにも対応します。 [法案五点セット](lawtext-five-set-ja.md)
 - **建築確認申請ワークフロー（国交省・ICBA XML・IFC）** *（Fork: [#326](https://github.com/sorane-dev/docs/issues/326)〜[#330](https://github.com/sorane-dev/docs/issues/330)）*：共通物件データ検証と確認申請書 DOCX／建築工事届・省エネ仕様表 XLSX 差し込み（既存セルと書式を保持）、ICBA 確認申請 XML 双方向変換・補正差分比較、IFC メタデータ抽出（[building-confirmation-forms-ja.md](building-confirmation-forms-ja.md), [building-confirmation-archive-ja.md](building-confirmation-archive-ja.md), [building-icba-xml-ja.md](building-icba-xml-ja.md), [building-cad-bim-roadmap-ja.md](building-cad-bim-roadmap-ja.md)）。
 - **PDF の分離 CMS 署名** — PDF ビューアーと MCP で署名対象のバイト範囲・ダイジェストと、埋め込み鍵に対する署名値を確認できます。対応アルゴリズムには RSA、ECDSA、ML-DSA-87 が含まれます。[署名検査と証明書の信頼性に関する範囲](signature-inspection.md#pdf-detached-cms-signatures)
-- **電子署名・デジタル資格情報・IC カード・PQC 文書配信** *（提案中: [#232](https://github.com/ibisjp/ibis-office/issues/232) / Fork）*：文書電子署名検査、画像 C2PA 検証、SD-JWT・mDOC・OID4VP 連携、`sorane-card` / `--card` によるネイティブ IC カード（マイナンバー・運転免許証・パスポート）読み取り＆資格情報発行（[mynumber-identity-vc.md](mynumber-identity-vc.md)）、さらに **Spot Relay**（`.sheet.md` 名簿出力・QR）および耐量子暗号アジリティ（X-Wing ML-KEM-768+X25519、SLH-DSA / FN-DSA、R2 暗号化 Blob）を備えたゼロ知識双方向 **Distributed Document Delivery**（[distributed-document-delivery.md](design/distributed-document-delivery.md)）。
+- **電子署名・デジタル資格情報・IC カード・Spot** *（提案中: [#232](https://github.com/ibisjp/ibis-office/issues/232) / Fork）*：文書電子署名検査、画像 C2PA 検証、SD-JWT・mDOC・OID4VP 連携、`sorane-card` / `--card` によるネイティブ IC カード（マイナンバー・運転免許証・パスポート）読み取り＆資格情報発行（[mynumber-identity-vc.md](mynumber-identity-vc.md)）。**Spot Relay** はフォーム回答と名簿出力を扱います。暗号化文書配信は [soraneSend](https://github.com/sorane-dev/send) で開発しています。[Spot・Docs との連携案](design/soranesend-integration.md)
 
 ### 7. Web（Wasm/WebGPU）・PWA・認証・高速化・サプライチェーン
 - **Web 配信・タッチ操作** *（採用済み: [#152](https://github.com/ibisjp/ibis-office/issues/152), [#157](https://github.com/ibisjp/ibis-office/issues/157), [#207](https://github.com/ibisjp/ibis-office/issues/207), [#212](https://github.com/ibisjp/ibis-office/issues/212)）*：CDN サイズ制限対応の Wasm 分割配信、フォント字形のオンデマンド取得、二本指ピンチズーム、タッチ入力時パニック修正。

@@ -22,4 +22,12 @@
 - The deployed fork is <https://ibis.sorane.dev>. Preserve its Custom Domain
   and the Worker target in `wrangler.jsonc` when deploying.
 
+## Document delivery ownership
+
+- `sorane-dev/send` owns the standalone delivery protocol, client SDKs,
+  relays, and formal specifications. Use that repository for changes to those
+  components.
+- Keep Docs-specific form preparation and validation in this repository. Keep
+  the existing Spot form collection working until its migration. See [the soraneSend integration boundary](docs/design/soranesend-integration.md).
+
 See [the fork workflow](docs/fork-workflow.md) for commands and validation.

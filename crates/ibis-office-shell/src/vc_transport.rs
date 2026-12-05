@@ -578,13 +578,6 @@ mod native {
         spot_pub_b64u: String,
     }
 
-    #[derive(Debug, Clone)]
-    pub struct DeliveryThreadSubmitOutcome {
-        pub thread_id: String,
-        pub status: String,
-        pub relay_base: String,
-    }
-
     fn sha256_bytes(data: &[u8]) -> [u8; 32] {
         use sha2::Digest as _;
         sha2::Sha256::digest(data).into()
@@ -814,188 +807,7 @@ mod native {
         }
     }
 
-    fn cbor_uint(major: u8, n: u64, out: &mut Vec<u8>) {
-        let base = major << 5;
-        if n < 24 {
-            out.push(base | (n as u8));
-        } else if n <= 0xFF {
-            out.push(base | 24);
-            out.push(n as u8);
-        } else if n <= 0xFFFF {
-            out.push(base | 25);
-            out.extend_from_slice(&(n as u16).to_be_bytes());
-        } else {
-            out.push(base | 26);
-            out.extend_from_slice(&(n as u32).to_be_bytes());
-        }
-    }
 
-    fn cbor_bytes(bytes: &[u8], out: &mut Vec<u8>) {
-        cbor_uint(2, bytes.len() as u64, out);
-        out.extend_from_slice(bytes);
-    }
-
-    pub fn build_delivery_cose_sign1(
-        key: &ibis_doc_model::Es256KeyPair,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        use p256::ecdsa::signature::Signer as _;
-        let signing_key = p256::ecdsa::SigningKey::from_slice(&key.d)
-            .map_err(|e| format!("ES256 秘密鍵の読み込みに失敗しました: {e}"))?;
-        // Protected header: {1: -7} (ES256)
-        let protected = [0xA1u8, 0x01, 0x26];
-        // Sig_structure = ["Signature1", protected, b"", payload]
-        let mut sig_structure = Vec::with_capacity(32 + payload.len());
-        sig_structure.push(0x84);
-        let label = b"Signature1";
-        cbor_uint(3, label.len() as u64, &mut sig_structure);
-        sig_structure.extend_from_slice(label);
-        cbor_bytes(&protected, &mut sig_structure);
-        cbor_bytes(&[], &mut sig_structure);
-        cbor_bytes(payload, &mut sig_structure);
-
-        let sig: p256::ecdsa::Signature = signing_key.sign(&sig_structure);
-        let sig_bytes = sig.to_bytes();
-
-        // COSE_Sign1 = #6.18([protected, {}, payload, signature])
-        let mut cose = Vec::with_capacity(32 + payload.len() + sig_bytes.len());
-        cose.extend_from_slice(&[0xD2, 0x84]);
-        cbor_bytes(&protected, &mut cose);
-        cose.push(0xA0); // empty unprotected map
-        cbor_bytes(payload, &mut cose);
-        cbor_bytes(sig_bytes.as_slice(), &mut cose);
-        Ok(cose)
-    }
-
-    pub fn submit_delivery_thread_native(
-        relay_base: &str,
-        procedure: &str,
-        title: &str,
-        recipient_id: &str,
-        fields_json: &str,
-        vp_token: &str,
-    ) -> Result<DeliveryThreadSubmitOutcome, String> {
-        let holder = load_or_create_holder_key();
-        let jwk_json = holder.key.to_public_jwk_json();
-        let did = format!("did:jwk:{}", b64u_encode(jwk_json.as_bytes()));
-        let sender_bucket = sha256_hex_str(did.as_bytes());
-        let recipient_bucket = if recipient_id.len() == 64
-            && recipient_id.bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            recipient_id.to_ascii_lowercase()
-        } else {
-            sha256_hex_str(recipient_id.as_bytes())
-        };
-
-        let base = relay_base.trim_end_matches('/');
-        let challenge_url = format!("{base}/api/delivery/v1/challenge?recipient_bucket={sender_bucket}");
-        let ch_out = std::process::Command::new("curl")
-            .arg("-sS")
-            .arg("--max-time")
-            .arg("10")
-            .arg(&challenge_url)
-            .output()
-            .map_err(|e| format!("Delivery challenge 取得に失敗しました: {e}"))?;
-        if !ch_out.status.success() {
-            return Err(format!(
-                "Delivery challenge HTTP エラー: {}",
-                String::from_utf8_lossy(&ch_out.stderr).trim()
-            ));
-        }
-        let ch_json: serde_json::Value = serde_json::from_slice(&ch_out.stdout)
-            .map_err(|e| format!("Delivery challenge JSON エラー: {e}"))?;
-        let nonce = ch_json
-            .get("nonce")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "Delivery challenge に nonce が含まれていません".to_string())?;
-
-        let sig_payload = format!("{nonce}:{sender_bucket}");
-        let cose = build_delivery_cose_sign1(&holder.key, sig_payload.as_bytes())?;
-        let sig_b64 = b64u_encode(&cose);
-
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let thread_id = format!("thr_{now_ms}_{}", &sender_bucket[..8]);
-        let message_id = format!("msg_{now_ms}_01");
-        let fields_val: serde_json::Value =
-            serde_json::from_str(fields_json).unwrap_or_else(|_| serde_json::json!({}));
-        let envelope_json = serde_json::json!({
-            "v": 2,
-            "kind": "submission",
-            "title": title,
-            "procedure": procedure,
-            "sender_did": did,
-            "fields": fields_val,
-            "verifiable_credentials": [vp_token],
-        });
-        let req_body = serde_json::json!({
-            "thread_id": thread_id,
-            "procedure": procedure,
-            "participants": [sender_bucket, recipient_bucket],
-            "message_id": message_id,
-            "envelope": envelope_json.to_string(),
-        });
-
-        let post_url = format!("{base}/api/delivery/v1/threads");
-        let mut child = std::process::Command::new("curl")
-            .arg("-sS")
-            .arg("--max-time")
-            .arg("15")
-            .arg("-X")
-            .arg("POST")
-            .arg("-H")
-            .arg("content-type: application/json")
-            .arg("-H")
-            .arg(format!("x-delivery-did: {did}"))
-            .arg("-H")
-            .arg(format!("x-delivery-nonce: {nonce}"))
-            .arg("-H")
-            .arg(format!("x-delivery-sig: {sig_b64}"))
-            .arg("--data-binary")
-            .arg("@-")
-            .arg(&post_url)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Delivery Thread 送信 curl 起動失敗: {e}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use std::io::Write as _;
-            stdin
-                .write_all(req_body.to_string().as_bytes())
-                .map_err(|e| format!("Delivery Thread ペイロード書込失敗: {e}"))?;
-        }
-        let post_out = child
-            .wait_with_output()
-            .map_err(|e| format!("Delivery Thread curl 待機失敗: {e}"))?;
-        if !post_out.status.success() {
-            return Err(format!(
-                "Delivery Thread 送信エラー: {}",
-                String::from_utf8_lossy(&post_out.stderr).trim()
-            ));
-        }
-        let resp: serde_json::Value = serde_json::from_slice(&post_out.stdout)
-            .map_err(|e| format!("Delivery Thread 応答 JSON 解析失敗: {e}"))?;
-        if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
-            return Err(format!("Delivery Thread API エラー: {err}"));
-        }
-        let status = resp
-            .get("thread")
-            .and_then(|t| t.get("status"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("submitted")
-            .to_string();
-
-        Ok(DeliveryThreadSubmitOutcome {
-            thread_id,
-            status,
-            relay_base: base.to_string(),
-        })
-    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -1501,7 +1313,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_cross_device_session_decrypts_ecdh_envelope_and_builds_cose_sign1() {
+    fn desktop_cross_device_session_decrypts_ecdh_envelope() {
         use base64::Engine as _;
         use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey};
         use ring::agreement::{ECDH_P256, EphemeralPrivateKey, UnparsedPublicKey, agree_ephemeral};
@@ -1568,9 +1380,5 @@ mod tests {
         });
         let decrypted = session.decrypt_envelope(&envelope).expect("decrypt envelope");
         assert_eq!(decrypted.as_bytes(), plaintext);
-
-        let holder = load_or_create_holder_key();
-        let cose = build_delivery_cose_sign1(&holder.key, b"nonce-1:bucket-1").expect("cose_sign1");
-        assert_eq!(&cose[0..2], &[0xD2, 0x84]);
     }
 }

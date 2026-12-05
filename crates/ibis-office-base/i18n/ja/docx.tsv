@@ -2392,7 +2392,6 @@ docx.student-record.form-read-error	選択したファイルを読み込めま�
 docx.student-record.form-parse-error	フォーム定義または個別データの形式を確認してください。
 docx.student-record.ready-to-send	必須項目が入力済みです。内容を確認して送信できます。
 docx.student-record.missing-fields	未入力の項目があります（項目を選んで入力欄へ移動してください）。
-docx.student-record.confirm-send	確定して送信…
 docx.view.marks.optional-hyphens	任意指定のハイフン
 docx.view.marks.anchors	アンカー（オブジェクトの位置）
 docx.page-setup.tab-other	その他

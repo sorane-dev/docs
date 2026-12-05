@@ -971,96 +971,6 @@ impl SoraneWorkspace {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn open_delivery_thread_modal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (req_opt, _) = self.active_oid4vp_request(cx);
-        let Some(req) = req_opt else {
-            self.form_assist.status_message = Some((
-                "提出先の OID4VP 要求がないため、VP 付きのスレッドは開けません。提出先の要求を読み込んでください。".into(),
-                true,
-            ));
-            cx.notify();
-            return;
-        };
-
-        let prepared = match self.prepare_submission_payload(&req, cx) {
-            Ok(p) => p,
-            Err(err) => {
-                self.form_assist.status_message = Some((err, true));
-                cx.notify();
-                return;
-            }
-        };
-
-        let title = if req.client_id.is_empty() {
-            "電子申請フォーム".to_string()
-        } else {
-            req.client_id.clone()
-        };
-        let recipient_id = req.client_id.clone();
-        let mut fields_map = serde_json::Map::new();
-        for (key, value) in &self.form_assist.credential_disclosure_items {
-            if self.form_assist.credential_disclosures.get(key).copied().unwrap_or(true) {
-                fields_map.insert(key.clone(), serde_json::Value::String(value.clone()));
-            }
-        }
-        if fields_map.is_empty() {
-            fields_map.insert("vp_token_attached".to_string(), serde_json::Value::Bool(true));
-        }
-        let fields_json = serde_json::Value::Object(fields_map).to_string();
-        let vp_token = prepared.vp_token;
-        let relay_base = std::env::var("SORANE_DELIVERY_URL")
-            .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
-
-        self.form_assist.status_message = Some(("暗号化 Delivery Thread を送信中…".into(), false));
-        cx.notify();
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let res = ibis_office_shell::vc_transport::submit_delivery_thread_native(
-                &relay_base,
-                "e-application",
-                &title,
-                &recipient_id,
-                &fields_json,
-                &vp_token,
-            );
-            let _ = tx.send(res);
-        });
-
-        cx.spawn_in(window, async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    rx.recv()
-                        .unwrap_or_else(|e| Err(format!("スレッド送信タスクが中断されました: {e}")))
-                })
-                .await;
-            let _ = this.update_in(cx, |ws, _window, cx| {
-                match res {
-                    Ok(outcome) => {
-                        ws.form_assist.status_message = Some((
-                            format!(
-                                "暗号化 Delivery Thread 送信完了: {} ({})",
-                                outcome.thread_id, outcome.status
-                            ),
-                            false,
-                        ));
-                    }
-                    Err(err) => {
-                        ws.form_assist.status_message = Some((err, true));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn open_mobile_vc_import(
         &mut self,
         window: &mut Window,
@@ -1332,85 +1242,6 @@ impl SoraneWorkspace {
                                 false,
                             ));
                         }
-                    }
-                    Err(err) => {
-                        ws.form_assist.status_message = Some((err, true));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn open_delivery_thread_modal(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (req_opt, _) = self.active_oid4vp_request(cx);
-        let recipient = req_opt.as_ref().map(|r| r.client_id.clone()).filter(|s| !s.is_empty());
-        let title = recipient
-            .clone()
-            .unwrap_or_else(|| "電子申請フォーム".to_string());
-        // Without an OID4VP request there is no verifier to bind the KB-JWT `aud` to; refuse rather than mint a
-        // VP for a placeholder audience.
-        let Some(req) = req_opt else {
-            self.form_assist.status_message = Some((
-                "提出先の OID4VP 要求がないため、VP 付きのスレッドは開けません。提出先の要求を読み込んでください。".into(),
-                true,
-            ));
-            cx.notify();
-            return;
-        };
-
-        let inputs = match self.prepare_wasm_submission_inputs(cx) {
-            Ok(i) => i,
-            Err(err) => {
-                self.form_assist.status_message = Some((err, true));
-                cx.notify();
-                return;
-            }
-        };
-
-        let mut fields_map = serde_json::Map::new();
-        for (key, value) in &self.form_assist.credential_disclosure_items {
-            if self.form_assist.credential_disclosures.get(key).copied().unwrap_or(true) {
-                fields_map.insert(key.clone(), serde_json::Value::String(value.clone()));
-            }
-        }
-        if fields_map.is_empty() {
-            fields_map.insert("vp_token_attached".to_string(), serde_json::Value::Bool(true));
-        }
-        let fields_json = serde_json::Value::Object(fields_map).to_string();
-        let now = current_unix_timestamp();
-
-        self.form_assist.status_message = Some(("WebCrypto で検証済みクレデンシャルを準備中…".into(), false));
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let res = build_wasm_prepared_submission(inputs, &req, now).await;
-            let _ = this.update_in(cx, |ws, _window, cx| {
-                match res {
-                    Ok(prepared) => {
-                        ws.form_assist.holder_key_label = format!(
-                            "{} [{}]",
-                            ibis_office_shell::vc_transport::KeyStorageBackend::WebCryptoIndexedDb
-                                .label_ja(),
-                            prepared.holder_thumbprint
-                        );
-                        ws.form_assist.holder_key_is_sandbox = false;
-                        ibis_office_shell::web::open_form_assist_delivery(
-                            &title,
-                            "e-application",
-                            recipient.as_deref(),
-                            &fields_json,
-                            Some(&prepared.vp_token),
-                        );
-                        ws.form_assist.status_message = Some((
-                            "暗号化スレッド送信パネルを開きました。".into(),
-                            false,
-                        ));
                     }
                     Err(err) => {
                         ws.form_assist.status_message = Some((err, true));
@@ -3830,15 +3661,6 @@ impl SoraneWorkspace {
             );
         }
         submit_actions = submit_actions
-            .child(
-                Button::new("ws-submit-delivery-thread")
-                    .xsmall()
-                    .label("暗号化スレッド送信 (Delivery)")
-                    .disabled(busy || !has_source)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_delivery_thread_modal(window, cx);
-                    })),
-            )
             .child(
                 Button::new("ws-submit-mobile-import")
                     .xsmall()

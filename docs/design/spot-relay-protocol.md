@@ -1,6 +1,7 @@
 # Spot Relay: サーバー疎結合・マルチテナント・オフライン対応フォーム回収プロトコル設計（PoC）
 
-> **ステータス**: PoC 設計・プロトタイプ実装中（`feat/spot-relay-poc` / 2026-11-26）  
+> **対象**: 現行 Spot v1 の設計。soraneSend への移行案は [連携設計](soranesend-integration.md#soranespot-のフォーム回収) を参照。
+>
 > **位置づけ**: [フォーム入力支援 × Vault × VC 統合設計書](vault-form-vc-architecture.md) とは独立したトランスポート・回収プロトコル検証。将来的に VC（SD-JWT / mDOC）を暗号化封筒のペイロード属性として同梱することは可能だが、本 PoC は **アプリ未インストールの PWA ブラウザ単体＋汎用リレー** で完結する。
 
 ---
