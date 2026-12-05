@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_ID = "dev.sorane.docs"
 IPHONE = ("com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro", (1206, 2622))
 IPAD = ("com.apple.CoreSimulator.SimDeviceType.iPad-Pro-13-inch-M5-12GB", (2064, 2752))
-ANDROID_SIZE = (1080, 2400)
+ANDROID_SIZE = (1080, 1920)
 
 
 def run(*command, check=True, env=None, stdin=None, binary=False, timeout=120):
@@ -55,14 +55,16 @@ def capture_document(take_picture, image, size, heading, deadline_seconds=75):
 def capture_macos(app, samples, output):
     env = {**os.environ, "LANG": "ja_JP.UTF-8", "XDG_CONFIG_HOME": str(samples / "config"),
            "XDG_DATA_HOME": str(samples / "data")}
+    framing = {".docx": "zoom:175", ".xlsx": "zoom:175", ".pptx": "zoom:fit"}
     for slug, (filename, heading) in SAMPLES.items():
         source = samples / filename
-        steps = "zoom:fit" if source.suffix == ".pptx" else "start"
+        steps = framing[source.suffix]
         run(str(app), "--export", "ui", "--steps", steps, "--out-dir", str(samples), str(source), env=env)
         image = samples / f"{source.stem}-ui-01.png"
-        if not is_document(image, ((1280, 800), (2560, 1600)), heading):
-            raise RuntimeError(f"{heading!r} not visible in {image}")
-        shutil.copyfile(image, output / f"{slug}.png")
+        candidate = output / f"{slug}.png"
+        shutil.copyfile(image, candidate)
+        if not is_document(candidate, ((1280, 800), (2560, 1600)), heading):
+            raise RuntimeError(f"{heading!r} not visible in {candidate.name}")
     return {"device": "macOS editor window", "os": run("sw_vers", "-productVersion")}
 
 
@@ -117,7 +119,7 @@ def android_shell(*args, **kwargs):
 
 def capture_android(app, samples, output):
     adb("install", "-r", str(app))
-    android_shell("wm", "size", "1080x2400")
+    android_shell("wm", "size", f"{ANDROID_SIZE[0]}x{ANDROID_SIZE[1]}")
     android_shell("wm", "density", "420")
     android_shell("settings", "put", "system", "accelerometer_rotation", "0")
     android_shell("settings", "put", "system", "user_rotation", "0")
@@ -157,9 +159,15 @@ def capture_android(app, samples, output):
             "abi": android_shell("getprop", "ro.product.cpu.abi")}
 
 
-def png_size(path):
+def store_png(path):
     with Image.open(path) as image:
-        return image.size
+        if "A" in image.getbands() and image.getchannel("A").getextrema() != (255, 255):
+            raise ValueError(f"{path.name}: capture contains transparent pixels")
+        # Both stores require opaque images. Keep the original colors and dimensions.
+        rgb = image.convert("RGB")
+        profile = image.info.get("icc_profile")
+    rgb.save(path, icc_profile=profile)
+    return rgb.size
 
 
 def main():
@@ -179,16 +187,23 @@ def main():
         pictures = Path(directory) / "pictures"
         pictures.mkdir()
         generate(samples)
-        if args.platform == "macos":
-            info = capture_macos(app, samples, pictures)
-        elif args.platform == "android":
-            info = capture_android(app, samples, pictures)
-        else:
-            info = capture_ios(args.platform, app, samples, pictures)
+        try:
+            if args.platform == "macos":
+                info = capture_macos(app, samples, pictures)
+            elif args.platform == "android":
+                info = capture_android(app, samples, pictures)
+            else:
+                info = capture_ios(args.platform, app, samples, pictures)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            if any(pictures.iterdir()):
+                diagnostics = output.with_name("diagnostics-" + output.name)
+                pictures.rename(diagnostics)
+                print(f"Last captured frames: {diagnostics}", flush=True)
+            raise
         commit = run("git", "-C", str(ROOT), "rev-parse", "HEAD")
         (pictures / "capture.json").write_text(json.dumps({
             "commit": commit, "locale": "ja-JP", "platform": args.platform, **info,
-            "scenes": {slug + ".png": {"sample": filename, "pixels": png_size(pictures / (slug + ".png"))}
+            "scenes": {slug + ".png": {"sample": filename, "pixels": store_png(pictures / (slug + ".png"))}
                        for slug, (filename, _) in SAMPLES.items()},
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         pictures.rename(output)

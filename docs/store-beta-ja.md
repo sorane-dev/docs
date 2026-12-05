@@ -40,12 +40,12 @@ soraneDocs は、Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）の�
 
 | 対象 | 撮影環境 | PNG サイズ |
 | --- | --- | --- |
-| Android | API 35 の Android Emulator（スマートフォン表示） | 1080 × 2400 |
+| Android | API 35 の Android Emulator（スマートフォン表示） | 1080 × 1920 |
 | iPhone | iPhone 17 Pro Simulator | 1206 × 2622 |
 | iPad | 13 インチ iPad Pro (M5) Simulator | 2064 × 2752 |
 | macOS | macOS の編集ウィンドウ | 1280 × 800 または 2560 × 1600 |
 
-画像はストアの掲載枠に合わせて撮影します。CI は PNG の寸法と各サンプル固有の見出しが描画されたことを検証します。掲載前に、日本語の文字、ツールバー、切れや重なり、ステータスバーを画像ごとに確認します。Android タブレット用の掲載枠を埋める場合は、その画面で別途撮影します。[Apple のスクリーンショット仕様](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/) · [Google Play のプレビュー素材仕様](https://support.google.com/googleplay/android-developer/answer/9866151?hl=ja)
+画像はストアの掲載枠に合わせて撮影します。CI は PNG の寸法と各サンプル固有の見出しが描画されたことを検証し、透過なしの RGB PNG で出力します。掲載前に、日本語の文字、ツールバー、切れや重なり、ステータスバーを画像ごとに確認します。Google Play 掲載用のフィーチャー グラフィック（1024 × 500）と、Android タブレット用のスクリーンショットは別途用意します。[Apple のスクリーンショット仕様](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/) · [Google Play のプレビュー素材仕様](https://support.google.com/googleplay/android-developer/answer/9866151?hl=ja)
 
 ローカルでも、Python 3.13 以上、Tesseract の英語データ、対応する機種ランタイムを使って同じ撮影コマンドを実行できます。`capture.py` の第 2 引数は、このソースから組み立てたアプリを指定します。Android は専用のエミュレーターを起動し、`adb` を PATH に入れてから実行します。撮影スクリプトはその端末の向き、表示寸法、アプリ言語を設定します。
 

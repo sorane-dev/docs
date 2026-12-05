@@ -9,6 +9,11 @@ on:
     paths:
       - ".github/workflows/store-screenshots.yml"
       - "scripts/store-screenshots/**"
+      - "scripts/build-android.sh"
+      - "scripts/build-ios.sh"
+      - "scripts/bundle-macos.sh"
+      - "apps/android/build.gradle"
+      - "apps/ios/main.m"
 
 permissions:
   contents: read
@@ -21,6 +26,7 @@ env:
   RUSTUP_TOOLCHAIN: "1.98.1"
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
+  SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   apple:
@@ -34,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.SOURCE_SHA }}
           submodules: recursive
           persist-credentials: false
 
@@ -52,7 +58,7 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           if [[ "$PLATFORM" == ios ]]; then
             rustup target add aarch64-apple-ios-sim
-            if ! xcrun simctl list runtimes available | grep -q '^iOS '; then
+            if ! xcrun simctl list runtimes available | grep '^iOS ' >/dev/null; then
               xcodebuild -downloadPlatform iOS
             fi
           fi
@@ -71,6 +77,7 @@ jobs:
             target/debug/Docs.app/Contents/MacOS/ibisOffice "$RUNNER_TEMP/ja-JP-macos"
 
       - name: Build simulator app
+        id: ios-build
         if: matrix.platform == 'ios'
         run: scripts/build-ios.sh
 
@@ -81,7 +88,7 @@ jobs:
             target/ios-app/IbisOffice.app "$RUNNER_TEMP/ja-JP-iphone"
 
       - name: Capture iPad
-        if: matrix.platform == 'ios' && !cancelled()
+        if: ${{ !cancelled() && steps.ios-build.outcome == 'success' }}
         run: |
           python scripts/store-screenshots/capture.py ipad \
             target/ios-app/IbisOffice.app "$RUNNER_TEMP/ja-JP-ipad"
@@ -89,9 +96,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: store-screenshots-ja-JP-${{ matrix.platform }}-${{ github.event.pull_request.head.sha || github.sha }}
+          name: store-screenshots-ja-JP-${{ matrix.platform }}-${{ env.SOURCE_SHA }}
           path: ${{ runner.temp }}/ja-JP-*/
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-screenshot-diagnostics-${{ matrix.platform }}-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/diagnostics-ja-JP-*/
+          retention-days: 3
 
   android:
     name: Capture Android phone
@@ -100,7 +114,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ env.SOURCE_SHA }}
           submodules: recursive
           persist-credentials: false
 
@@ -154,6 +168,13 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: store-screenshots-ja-JP-android-${{ github.event.pull_request.head.sha || github.sha }}
+          name: store-screenshots-ja-JP-android-${{ env.SOURCE_SHA }}
           path: ${{ runner.temp }}/ja-JP-android/
           if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: store-screenshot-diagnostics-android-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/diagnostics-ja-JP-android/
+          retention-days: 3

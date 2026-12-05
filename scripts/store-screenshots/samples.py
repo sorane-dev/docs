@@ -2,6 +2,7 @@
 """Small, fictional documents designed to fit a phone viewport."""
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 from pptx import Presentation
 from pptx.dml.color import RGBColor as SlideColor
@@ -10,7 +11,7 @@ from xlsxwriter import Workbook
 
 SAMPLES = {
     "01-document": ("Library Notes.docx", "FIELD NOTES"),
-    "02-spreadsheet": ("Library Costs.xlsx", "PROJECT BUDGET"),
+    "02-spreadsheet": ("Library Costs.xlsx", "BUDGET"),
     "03-presentation": ("Library Plan.pptx", "DESIGN REVIEW"),
 }
 
@@ -21,10 +22,12 @@ ICE = "EAF2FF"
 
 def document(path):
     doc = Document()
+    for setting in doc.settings.element.xpath('w:compat/w:compatSetting[@w:name="compatibilityMode"]'):
+        setting.set(qn("w:val"), "15")
     section = doc.sections[0]
     section.page_width, section.page_height = Cm(14.8), Cm(21)
     section.left_margin = section.right_margin = Cm(1.3)
-    section.top_margin = Cm(1.6)
+    section.top_margin = Cm(1.2)
     style = doc.styles["Normal"]
     style.font.size = Pt(13)
     style.font.color.rgb = RGBColor.from_string(NAVY)
@@ -41,20 +44,25 @@ def document(path):
 def spreadsheet(path):
     with Workbook(path) as book:
         sheet = book.add_worksheet("予算")
-        title = book.add_format({"bold": True, "font_size": 20, "font_color": NAVY})
-        heading = book.add_format({"bold": True, "bg_color": BLUE, "font_color": "white"})
+        heading = book.add_format({"bold": True, "font_size": 13, "bg_color": BLUE, "font_color": "white"})
         number = book.add_format({"num_format": "#,##0", "font_color": NAVY})
         total = book.add_format({"bold": True, "bg_color": ICE, "num_format": "#,##0"})
-        sheet.set_column("A:A", 13)
+        sheet.set_column("A:A", 19)
         sheet.set_column("B:B", 12)
-        sheet.set_row(0, 34)
-        sheet.merge_range("A1:C1", "PROJECT BUDGET", title)
-        sheet.write_row("A3", ["項目", "金額（円）"], heading)
-        for row, (label, value) in enumerate((("木材", 4200), ("留め具", 980), ("塗料", 1600), ("案内板", 1200)), 3):
+        sheet.set_row(0, 22)
+        sheet.write_row("A1", ["BUDGET", "金額（円）"], heading)
+        for row, (label, value) in enumerate((("木材", 4200), ("留め具", 980), ("塗料", 1600), ("案内板", 1200)), 1):
             sheet.write(row, 0, label)
             sheet.write(row, 1, value, number)
-        sheet.write("A8", "合計", total)
-        sheet.write_formula("B8", "=SUM(B4:B7)", total, 7980)
+        sheet.write("A6", "合計", total)
+        sheet.write_formula("B6", "=SUM(B2:B5)", total, 7980)
+        chart = book.add_chart({"type": "bar"})
+        chart.add_series({"categories": ["予算", 1, 0, 4, 0], "values": ["予算", 1, 1, 4, 1],
+                          "fill": {"color": BLUE}, "border": {"none": True}})
+        chart.set_title({"name": "費用の内訳"})
+        chart.set_legend({"none": True})
+        chart.set_size({"width": 260, "height": 190})
+        sheet.insert_chart("A8", chart)
 
 
 def presentation(path):
