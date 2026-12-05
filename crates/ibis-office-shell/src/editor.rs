@@ -85,7 +85,6 @@ fn wheel_scroll_lines() -> f32 {
 }
 
 /// How often to look for newly decoded pictures, in milliseconds: a frame.
-const PICTURE_POLL_MS: u64 = 16;
 
 /// Space kept around the slide inside the workspace, in pixels.
 const WORKSPACE_MARGIN: f32 = 40.0;
@@ -1694,7 +1693,7 @@ impl BaseEditor {
         for (_, driver) in crate::format::drivers() {
             driver.resources_renewed(self);
         }
-        self.watch_pictures(window, cx);
+        self.watch_pictures(cx);
         crate::clock::debug_timing::report("load: resources", timing);
         let timing = crate::clock::debug_timing::start();
         for (_, driver) in crate::format::drivers() {
@@ -1802,24 +1801,27 @@ impl BaseEditor {
         cx.notify();
     }
 
-    /// Redraw as the pictures decode, until all are.
-    fn watch_pictures(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Redraw as pictures become available, including pictures decoded on demand after opening.
+    fn watch_pictures(&mut self, cx: &mut Context<Self>) {
         let preload = self.resources.preload.clone();
-        self.picture_watch = Some(cx.spawn_in(window, async move |this, cx| {
-            let mut seen = preload.generation();
+        let mut seen = preload.generation();
+        self.picture_watch = Some(cx.spawn(async move |this, cx| {
             let mut slide_ready = false;
+            let mut all_ready = false;
+            let mut changed = false;
             loop {
-                cx.background_executor().timer(std::time::Duration::from_millis(PICTURE_POLL_MS)).await;
-                let finished = preload.finished();
-                let generation = preload.generation();
-                let changed = generation != seen;
-                seen = generation;
                 let alive = this.update(cx, |this, cx| {
-                    // The empty document shown while a file loads is not timed.
-                    if !slide_ready && !this.loading && this.resources.preload.slide_ready(this.slide()) {
-                        slide_ready = true;
-                        #[cfg(not(target_family = "wasm"))]
-                        crate::timing::mark("slide-pictures");
+                    if !this.loading {
+                        if !slide_ready && preload.slide_ready(this.slide()) {
+                            slide_ready = true;
+                            #[cfg(not(target_family = "wasm"))]
+                            crate::timing::mark("slide-pictures");
+                        }
+                        if slide_ready && !all_ready && preload.finished() {
+                            all_ready = true;
+                            #[cfg(not(target_family = "wasm"))]
+                            crate::timing::mark("all-pictures");
+                        }
                     }
                     if changed {
                         cx.notify();
@@ -1828,13 +1830,8 @@ impl BaseEditor {
                 if alive.is_err() {
                     break;
                 }
-                if finished {
-                    #[cfg(not(target_family = "wasm"))]
-                    if slide_ready {
-                        crate::timing::mark("all-pictures");
-                    }
-                    break;
-                }
+                seen = preload.wait_for_picture_change(seen).await;
+                changed = true;
             }
         }));
     }

@@ -9781,6 +9781,7 @@ version = "0.8.0"
 dependencies = [
  "core-foundation 0.10.1",
  "core-video",
+ "event-listener",
  "futures",
  "gpui-kit",
  "harfrust 0.5.2",

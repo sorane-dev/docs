@@ -117,6 +117,14 @@ pub(crate) struct Shared {
     changed: Condvar,
     /// Counts decoded pictures, for the editor to redraw when it moves.
     generation: AtomicU64,
+    picture_changed: event_listener::Event,
+}
+
+impl Shared {
+    fn picture_changed(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        self.picture_changed.notify(usize::MAX);
+    }
 }
 
 /// The pictures and fonts of one presentation, decoding.
@@ -180,6 +188,7 @@ impl Preload {
             state: Mutex::new(first),
             changed: Condvar::new(),
             generation: AtomicU64::new(0),
+            picture_changed: event_listener::Event::new(),
         });
         let cache_in_browser = !presentation.slides.iter().any(|slide| slide.shapes.iter().any(|shape| matches!(shape.kind, ShapeKind::Sheet(_))));
         let preload = Self { shared, threaded, cache_in_browser };
@@ -296,6 +305,7 @@ impl Preload {
             None => {
                 state.pictures.insert(id, Picture::Failed);
                 state.prepared_count += 1;
+                self.shared.picture_changed();
             }
         }
         self.shared.changed.notify_all();
@@ -451,7 +461,7 @@ impl Preload {
                             state.pictures.remove(&media);
                         }
                     }
-                    shared.generation.fetch_add(1, Ordering::AcqRel);
+                    shared.picture_changed();
                     shared.changed.notify_all();
                 });
                 return Ok(None);
@@ -511,7 +521,7 @@ impl Preload {
                         SvgJob::Failed
                     }
                 });
-                shared.generation.fetch_add(1, Ordering::AcqRel);
+                shared.picture_changed();
                 shared.changed.notify_all();
             });
         }
@@ -660,6 +670,19 @@ impl Preload {
         self.shared.generation.load(Ordering::Acquire)
     }
 
+    /// Resume when a picture changes, including work started after the initial preload.
+    pub async fn wait_for_picture_change(&self, seen: u64) -> u64 {
+        loop {
+            // Register before checking so a worker cannot finish between the check and the wait.
+            let listener = self.shared.picture_changed.listen();
+            let generation = self.generation();
+            if generation != seen {
+                return generation;
+            }
+            listener.await;
+        }
+    }
+
     /// Whether every picture is decoded (or left to GPUI).
     pub fn finished(&self) -> bool {
         let state = self.lock();
@@ -770,6 +793,7 @@ fn work(shared: &Shared) {
                 }
                 None => {
                     state.pictures.insert(media.id, Picture::Failed);
+                    shared.picture_changed();
                 }
             }
             state.prepared_count += 1;
@@ -791,7 +815,7 @@ fn work(shared: &Shared) {
                     // reopened document, #323 C05); what is asked for (shown, drawn again) is decoded whatever is held, and its pixels go when it is drawn.
                     if !state.demanded.contains(&id) && held_pixels(&state) >= pixel_budget() {
                         state.pictures.insert(id, Picture::Deferred);
-                        shared.generation.fetch_add(1, Ordering::AcqRel);
+                        shared.picture_changed();
                         shared.changed.notify_all();
                         continue;
                     }
@@ -811,6 +835,7 @@ fn work(shared: &Shared) {
                     for id in rest {
                         state.pictures.insert(id, Picture::Failed);
                     }
+                    shared.picture_changed();
                     shared.changed.notify_all();
                     return;
                 }
@@ -843,7 +868,7 @@ fn work(shared: &Shared) {
             }
         };
         state.pictures.insert(id, outcome);
-        shared.generation.fetch_add(1, Ordering::AcqRel);
+        shared.picture_changed();
         shared.changed.notify_all();
     }
 }
@@ -1088,7 +1113,7 @@ fn work_shrinks(shared: &Shared) {
             dump_for_comparison(&image);
             // The picture that was held goes, and the smaller one takes its place.
             state.done.insert(id, image);
-            shared.generation.fetch_add(1, Ordering::AcqRel);
+            shared.picture_changed();
             shared.changed.notify_all();
         }
     }
