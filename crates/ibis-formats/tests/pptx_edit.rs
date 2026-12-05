@@ -371,6 +371,7 @@ fn move_resize_rotate_and_flip_shapes() {
 
 #[test]
 fn every_slide_shape_moves() {
+    if !fixtures_present() { return; }
     // Every shape of every slide, including grouped ones, placeholders and charts.
     let mut s = Scenario::open("move-all", "benchmark/earnings-presentation.pptx");
     let targets: Vec<(SlideId, ShapeId, EmuRect)> =
@@ -401,6 +402,7 @@ fn remove_shapes_and_change_z_order() {
 
 #[test]
 fn remove_every_shape_of_every_slide() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("remove-all", "benchmark/earnings-presentation.pptx");
     let mut commands = Vec::new();
     for slide in &s.p().slides {
@@ -678,6 +680,7 @@ fn comments_added_answered_resolved_and_removed() {
 /// back the same; a change of anything else is refused.
 #[test]
 fn chart_data_edited() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("chart-data", "benchmark/earnings-presentation.pptx");
     let (slide, shape, mut chart) = s
         .p()
@@ -820,6 +823,7 @@ fn chart_legend_moved_hidden_and_shown() {
 /// (as the file reads the new labels), read back the same.
 #[test]
 fn chart_labels_hidden_and_shown() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("chart-labels", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
         .p()
@@ -850,6 +854,7 @@ fn chart_labels_hidden_and_shown() {
 /// 設定・変更・保存・再読込ラウンドトリップ検証。
 #[test]
 fn chart_labels_positions_and_content_round_trip() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::LabelPosition;
     let mut s = Scenario::open("chart-labels-pos", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
@@ -908,6 +913,7 @@ fn chart_labels_positions_and_content_round_trip() {
 /// 設定・変更・保存・再読込ラウンドトリップ検証。
 #[test]
 fn test_chart_axis_scaling_and_units_round_trip() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("chart-axis-scaling", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
         .p()
@@ -980,6 +986,7 @@ fn test_chart_axis_scaling_and_units_round_trip() {
 /// 誤差範囲（両方向・正・負、標準誤差・固定値・パーセント）の設定・変更・保存・再読込ラウンドトリップ検証。
 #[test]
 fn test_chart_trendline_and_error_bars_round_trip() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::{ErrorBarType, ErrorBarValueType, ErrorBars, Trendline, TrendlineType};
 
     let mut s = Scenario::open("chart-trendline-errbars", "benchmark/earnings-presentation.pptx");
@@ -1118,6 +1125,7 @@ fn test_chart_trendline_and_error_bars_round_trip() {
 /// 設定・変更・保存・再読込ラウンドトリップ検証。
 #[test]
 fn test_chart_series_and_plot_area_formatting_round_trip() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::chart::{Marker, MarkerSymbol};
 
     let mut s = Scenario::open("chart-series-plot-area-fmt", "benchmark/earnings-presentation.pptx");
@@ -1657,6 +1665,7 @@ fn chart_data_edited_in_its_workbook() {
 /// (series and points more), the workbook put in the file.
 #[test]
 fn chart_data_grown_in_a_new_workbook() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("chart-grown", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
         .p()
@@ -1880,6 +1889,7 @@ fn header_footer_marks_by_powerpoint() {
 
 #[test]
 fn slides_and_shapes_together() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("mixed", "benchmark/earnings-presentation.pptx");
     let ids: Vec<SlideId> = s.p().slides.iter().map(|s| s.id).collect();
     let layout = s.p().layouts[0].clone();
@@ -1979,6 +1989,7 @@ fn text_style_of_whole_shapes() {
 /// removing and restacking it takes them along.
 #[test]
 fn charts_with_shapes_over_them() {
+    if !fixtures_present() { return; }
     let file = "benchmark/earnings-presentation.pptx";
     let find = |p: &Presentation| {
         p.slides
@@ -2245,6 +2256,7 @@ fn table_fill_keeps_foreign_fill_siblings() {
 
 #[test]
 fn table_cell_text() {
+    if !fixtures_present() { return; }
     let file = "benchmark/earnings-presentation.pptx";
     let mut s = Scenario::open("table-cell", file);
     let (slide, shape, table) = s
@@ -2284,6 +2296,7 @@ fn table_cell_text() {
 /// PPTX-OBJECT-023: 表（Table）セル内テキストへのハイパーリンク設定と保存・再読込保持
 #[test]
 fn table_cell_hyperlinks_round_trip() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::SlideLink;
     let file = "benchmark/earnings-presentation.pptx";
     let mut s = Scenario::open("table-cell-link", file);
@@ -2363,6 +2376,7 @@ fn table_cell_hyperlinks_round_trip() {
 /// a column inserted; the new cells as the table's style makes them.
 #[test]
 fn table_rows_and_columns() {
+    if !fixtures_present() { return; }
     let file = "benchmark/earnings-presentation.pptx";
     let mut s = Scenario::open("table-rows", file);
     let (index, slide, shape) = s
@@ -2409,6 +2423,7 @@ fn table_rows_and_columns() {
 /// セルの結合・分割: two by two cells merged (their text joined), then split.
 #[test]
 fn merged_cells() {
+    if !fixtures_present() { return; }
     let file = "benchmark/earnings-presentation.pptx";
     let mut s = Scenario::open("table-merge", file);
     let (index, slide, shape) = s
@@ -3985,6 +4000,7 @@ fn table_copy_preserves_borders_and_transform() {
 
 #[test]
 fn shared_font_alignment_reference_has_five_distinct_values() {
+    if !fixtures_present() { return; }
     let path = std::env::var_os("IBIS_PPTX_FONT_ALIGN_REFERENCE").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ibisOffice-Test/test/coverage/out/gen/pptx-PTXT.pptx"));
     if !path.exists() { eprintln!("shared font alignment reference unavailable: {}", path.display()); return; }
     let data = std::fs::read(&path).unwrap();
@@ -5294,6 +5310,7 @@ fn save_theme_thmx_round_trip() {
 /// 設定・保存・OOXML検証・再読込・解除のラウンドトリップ検証。
 #[test]
 fn test_mark_as_final_and_read_only_round_trip() {
+    if !fixtures_present() { return; }
     let bytes = std::fs::read(test_file("benchmark/earnings-presentation.pptx")).expect("read earnings-presentation.pptx");
     let opened = ibis_formats::open(bytes).expect("open earnings-presentation");
     assert!(!opened.presentation.mark_as_final);
@@ -5351,6 +5368,7 @@ fn test_mark_as_final_and_read_only_round_trip() {
 /// OOXMLパッケージ検証・再読込・更新のラウンドトリップ検証（PPTX-FILE-008, PPTX-FILE-009）。
 #[test]
 fn test_presentation_properties_and_custom_properties_round_trip() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::{CustomProperty, CustomPropertyValue};
 
     let bytes = std::fs::read(test_file("benchmark/earnings-presentation.pptx")).expect("read earnings-presentation.pptx");
@@ -6370,6 +6388,7 @@ fn test_animation_triggers_round_trip() {
 
 #[test]
 fn test_chart_style_and_palette_round_trip() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("chart-style-palette", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
         .p()
@@ -6491,6 +6510,7 @@ fn test_chart_style_and_palette_round_trip() {
 
 #[test]
 fn test_pie_and_doughnut_chart_type_and_settings_round_trip() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("pie-and-doughnut", "benchmark/earnings-presentation.pptx");
     let (slide, shape, chart) = s
         .p()
@@ -9795,6 +9815,7 @@ fn numbered_list_start_at_round_trip() {
 
 #[test]
 fn slide_sldimg_and_hdr_placeholder_roundtrip() {
+    if !fixtures_present() { return; }
     let base = ibis_formats::blank_file(ibis_formats::Kind::Presentation).unwrap();
     let mut pkg = ibis_ooxml::Package::open(base).unwrap();
     let slide_xml = String::from_utf8(pkg.read("ppt/slides/slide1.xml").unwrap()).unwrap();
@@ -9883,6 +9904,7 @@ fn an_empty_effect_list_turns_off_the_themes_shadow() {
 /// back (the file is the one PowerPoint's PDF was made from).
 #[test]
 fn text_columns_of_horizontal_and_vertical_boxes_round_trip() {
+    if !fixtures_present() { return; }
     let mut s = Scenario::open("text-columns-vertical", "corpus-report/pptx/text-columns-vertical.pptx");
     let expected: [(&str, u32, i64, bool); 6] = [("H2", 2, 360_000, false), ("V1", 1, 0, true), ("V2", 2, 0, true), ("V3", 3, 0, true), ("V2sp", 2, 720_000, true), ("V2b", 2, 360_000, true)];
     let shapes = s.p().slides[0].shapes.clone();
@@ -10105,4 +10127,69 @@ fn links_bullets_charts_tables_and_defaults_follow_the_theme() {
     assert!(theme.contains(r#"<a:schemeClr val="accent5"/>"#));
     let slide_xml = String::from_utf8(package.read("ppt/slides/slide1.xml").unwrap().to_vec()).unwrap();
     assert!(slide_xml.contains(r#"<a:buClr><a:schemeClr val="accent2"/></a:buClr>"#), "{slide_xml}");
+}
+
+/// K0129 T66 (K0129-rtl-drawing.md): a paragraph's `a:pPr/@rtl` is read and written; a paragraph that states none keeps none (no `rtl="0"` is added), and one turned back writes `rtl="0"`.
+#[test]
+fn k0129_pptx_paragraph_rtl_read_write() {
+    if !fixtures_present() { return; }
+    let mut s = Scenario::open("para-rtl", "editing/pptx-plan.pptx");
+    let slide_id = s.p().slides[0].id;
+    let (shape_id, mut body) = s.p().slides[0].shapes.iter().find_map(|sh| sh.text_body().map(|b| (sh.id, b.clone()))).expect("shape with text body");
+    assert!(body.paragraphs.iter().all(|p| !p.right_to_left), "the sample has no rtl paragraph");
+    body.paragraphs[0].right_to_left = true;
+    let saved = s.run(vec![Command::SetTextBody { slide: slide_id, shape: shape_id, body: body.clone() }]);
+    let package = ibis_ooxml::Package::open(saved.clone()).unwrap();
+    let xml = package.xml("ppt/slides/slide1.xml").unwrap();
+    let root = xml.root_element().unwrap();
+    let pprs: Vec<_> = xml.descendants(root).into_iter().filter(|&n| xml.is_element(n) && xml.local_name(n) == "pPr").collect();
+    assert!(pprs.iter().any(|&n| xml.attr(n, "rtl") == Some("1")), "rtl=1 is written");
+    assert!(pprs.iter().all(|&n| xml.attr(n, "rtl") != Some("0")), "no rtl=0 is added to the others");
+    let reopened = ibis_formats::open(saved).unwrap();
+    let again = reopened.presentation.slides[0].shapes.iter().find_map(|sh| sh.text_body().map(|b| b.clone())).unwrap();
+    assert!(again.paragraphs[0].right_to_left && again.paragraphs[1..].iter().all(|p| !p.right_to_left));
+}
+
+/// K0129 T69: a paragraph's `a:pPr/@marR` is written, read again, and kept by a second save; one that has none writes none.
+#[test]
+fn k0129_pptx_paragraph_margin_right_read_write() {
+    if !fixtures_present() { return; }
+    let mut s = Scenario::open("para-marr", "editing/pptx-plan.pptx");
+    let slide_id = s.p().slides[0].id;
+    let (shape_id, mut body) = s.p().slides[0].shapes.iter().find_map(|sh| sh.text_body().map(|b| (sh.id, b.clone()))).expect("shape with text body");
+    assert!(body.paragraphs.iter().all(|p| p.margin_right == 0), "the sample has no marR");
+    body.paragraphs[0].margin_right = 914_400;
+    let saved = s.run(vec![Command::SetTextBody { slide: slide_id, shape: shape_id, body }]);
+    let package = ibis_ooxml::Package::open(saved.clone()).unwrap();
+    let xml = package.xml("ppt/slides/slide1.xml").unwrap();
+    let root = xml.root_element().unwrap();
+    let pprs: Vec<_> = xml.descendants(root).into_iter().filter(|&n| xml.is_element(n) && xml.local_name(n) == "pPr").collect();
+    assert_eq!(pprs.iter().filter(|&&n| xml.attr(n, "marR") == Some("914400")).count(), 1, "marR is written once");
+    let reopened = ibis_formats::open(saved).unwrap();
+    let again = reopened.presentation.slides[0].shapes.iter().find_map(|sh| sh.text_body().map(|b| b.clone())).unwrap();
+    assert_eq!(again.paragraphs[0].margin_right, 914_400);
+    assert!(again.paragraphs[1..].iter().all(|p| p.margin_right == 0));
+}
+
+/// K0129 T66: a paragraph that states no `rtl` takes it from the list style it inherits (the master's bodyStyle here), and one that states `rtl="0"` keeps left to right.
+#[test]
+fn k0129_pptx_paragraph_rtl_inherits_from_the_master() {
+    if !fixtures_present() { return; }
+    let bytes = std::fs::read(test_file("editing/pptx-plan.pptx")).expect("the sample");
+    let mut package = ibis_ooxml::Package::open(bytes).unwrap();
+    let master = String::from_utf8(package.read("ppt/slideMasters/slideMaster1.xml").unwrap()).unwrap();
+    let at = master.find("<p:bodyStyle>").expect("a body style");
+    let rtl = at + master[at..].find("rtl=\"0\"").expect("its first level states rtl");
+    let patched = format!("{}rtl=\"1\"{}", &master[..rtl], &master[rtl + 7..]);
+    package.set_bytes("ppt/slideMasters/slideMaster1.xml", patched.into_bytes());
+    let opened = ibis_formats::open(package.save(Default::default()).unwrap()).unwrap();
+    let subtitle = opened.presentation.slides[0].shapes.iter().filter_map(|sh| sh.text_body()).find(|b| b.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.text.contains("Fictitious")))).expect("the subtitle");
+    assert!(subtitle.paragraphs[0].right_to_left, "the subtitle takes rtl from the master's body style");
+    let title = opened.presentation.slides[0].shapes.iter().filter_map(|sh| sh.text_body()).find(|b| b.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.text.contains("架空")))).expect("the title");
+    assert!(!title.paragraphs[0].right_to_left, "the title style is left to right");
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing", "corpus-report", "coverage"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

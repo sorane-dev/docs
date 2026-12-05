@@ -2,7 +2,7 @@
 // Copyright (c) masanork
 //! Read-only cluster lookup over a bitmap and contiguous membership arrays.
 //! Cluster membership is not evidence of a direct relation or safe replacement.
-use std::{io::Read, sync::OnceLock};
+use std::sync::{LazyLock, OnceLock};
 
 const BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/variant-clusters.zst"));
 const DIRECTORY: usize = 4352;
@@ -15,15 +15,7 @@ pub fn is_embedded() -> bool {
 
 pub fn embedded() -> Option<&'static VariantClusters> {
     DICTIONARY
-        .get_or_init(|| {
-            if BLOB.is_empty() {
-                return None;
-            }
-            let mut decoder = ruzstd::decoding::StreamingDecoder::new(BLOB).ok()?;
-            let mut raw = Vec::new();
-            decoder.read_to_end(&mut raw).ok()?;
-            VariantClusters::from_bytes(raw)
-        })
+        .get_or_init(|| VariantClusters::from_zstd(BLOB))
         .as_ref()
 }
 
@@ -47,6 +39,10 @@ fn u32_at(d: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]])
 }
 impl VariantClusters {
+    pub fn from_zstd(compressed: &[u8]) -> Option<Self> {
+        Self::from_bytes(zstd_decode(compressed)?)
+    }
+
     pub fn from_bytes(raw: Vec<u8>) -> Option<Self> {
         if raw.len() < 16 + DIRECTORY * 2 {
             return None;
@@ -160,25 +156,185 @@ impl VariantClusters {
         self.group(c).map(|group| group as u32)
     }
 
+    pub fn cluster_of(&self, c: char) -> Option<u32> {
+        self.cluster_index(c)
+    }
+
     pub fn cluster(&self, c: char) -> Option<Cluster> {
-        let group = self.group(c)?;
+        let (representative, members) = self.members(self.cluster_of(c)?)?;
+        Some(Cluster { representative, members })
+    }
+
+    pub fn members(&self, group: u32) -> Option<(char, Vec<char>)> {
+        let group = usize::try_from(group).ok()?;
+        if group >= self.groups {
+            return None;
+        }
         let c = self.common;
         let start = u32_at(&self.raw, c + group * 4) as usize;
         let end = u32_at(&self.raw, c + (group + 1) * 4) as usize;
         let reps = c + (self.groups + 1) * 4;
         let members = reps + self.groups * 4;
-        Some(Cluster {
-            representative: char::from_u32(u32_at(&self.raw, reps + group * 4))?,
-            members: (start..end)
-                .filter_map(|i| char::from_u32(u32_at(&self.raw, members + i * 4)))
-                .collect(),
-        })
+        let representative = char::from_u32(u32_at(&self.raw, reps + group * 4))?;
+        let members = (start..end)
+            .filter_map(|i| char::from_u32(u32_at(&self.raw, members + i * 4)))
+            .collect();
+        Some((representative, members))
     }
     pub fn len(&self) -> usize {
         self.count
     }
     pub fn is_empty(&self) -> bool {
         self.count == 0
+    }
+}
+
+const CLUSTERS: &[u8] = include_bytes!("../data/variant-clusters/basic/variant-clusters.zst");
+const CONFUSABLES: &[u8] = include_bytes!("../data/variant-clusters/basic/confusables.zst");
+
+/// How two characters are mixed up (the `kind` of `confusables.csv`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfusableKind {
+    /// 通用字
+    Interchangeable,
+    /// 分化字
+    Differentiated,
+    /// 字形類似
+    Similar,
+    /// 特定用法の異体字
+    Specialized,
+    /// 紛らわしい字形
+    Spoofing,
+}
+
+/// The pairs of characters that are not variants but are easily taken for one another.
+pub struct Confusables(Vec<(char, char, ConfusableKind)>);
+
+impl Confusables {
+    /// The pairs of the decompressed bytes of `confusables.zst`.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        let u32_at = |at: usize| bytes.get(at..at + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes);
+        let count = u32_at(0)? as usize;
+        if bytes.len() != 8usize.checked_add(count.checked_mul(12)?)? {
+            return None;
+        }
+        let mut pairs = Vec::with_capacity(count);
+        for i in 0..count {
+            let at = 8 + i * 12;
+            let kind = match u32_at(at + 8)? {
+                1 => ConfusableKind::Interchangeable,
+                2 => ConfusableKind::Differentiated,
+                3 => ConfusableKind::Similar,
+                4 => ConfusableKind::Specialized,
+                5 => ConfusableKind::Spoofing,
+                _ => return None,
+            };
+            pairs.push((char::from_u32(u32_at(at)?)?, char::from_u32(u32_at(at + 4)?)?, kind));
+        }
+        Some(Self(pairs))
+    }
+
+    /// How `a` and `b` are mixed up, if they are a pair (in either order).
+    pub fn kind_of(&self, a: char, b: char) -> Option<ConfusableKind> {
+        self.0.iter().find(|(x, y, _)| (*x == a && *y == b) || (*x == b && *y == a)).map(|(_, _, kind)| *kind)
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The bytes of a zstd file: the `zstd` crate on the desktop, `ruzstd` elsewhere (the browser, which `zstd`'s backend does not build for, and iOS and
+/// Android, where the `zstd` crate is not a dependency).
+///
+/// The output is capped at `MAX_DECODED` (RUSTSEC-2026-0344: a tiny zstd input can expand without limit): a dictionary that decodes to more is not read. (The bundled files are small and
+/// trusted; the cap holds for any file given to `from_zstd` too.)
+const MAX_DECODED: u64 = 16 * 1024 * 1024;
+
+fn read_capped(reader: impl std::io::Read) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    reader.take(MAX_DECODED + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= MAX_DECODED).then_some(out)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn zstd_decode(compressed: &[u8]) -> Option<Vec<u8>> {
+    read_capped(zstd::stream::read::Decoder::new(compressed).ok()?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+fn zstd_decode(compressed: &[u8]) -> Option<Vec<u8>> {
+    read_capped(ruzstd::decoding::StreamingDecoder::new(compressed).ok()?)
+}
+
+static BASIC: LazyLock<Option<VariantClusters>> = LazyLock::new(|| VariantClusters::from_zstd(CLUSTERS));
+static BASIC_CONFUSABLES: LazyLock<Option<Confusables>> =
+    LazyLock::new(|| zstd_decode(CONFUSABLES).and_then(|bytes| Confusables::from_bytes(&bytes)));
+
+/// The number of the cluster of the bundled basic dictionary that `c` is in (what `Book::name_variant_cluster` gives).
+pub fn basic_cluster_of(c: char) -> Option<u32> {
+    BASIC.as_ref()?.cluster_of(c)
+}
+
+/// The bundled basic dictionary of variants.
+pub fn basic() -> Option<&'static VariantClusters> {
+    BASIC.as_ref()
+}
+
+/// The bundled basic dictionary of characters that are easily mixed up.
+pub fn basic_confusables() -> Option<&'static Confusables> {
+    BASIC_CONFUSABLES.as_ref()
+}
+
+#[cfg(test)]
+mod basic_tests {
+    use super::{basic, basic_cluster_of, basic_confusables};
+
+    /// RUSTSEC-2026-0344: a few hundred bytes of zstd that expand to 24 MiB are not decoded (the cap is 16 MiB), by the decoder of the desktop and by `ruzstd`'s (the browser, iOS, Android); one
+    /// that expands to 1 MiB is.
+    #[test]
+    fn a_zstd_that_expands_past_the_cap_is_refused() {
+        let bomb = zstd::stream::encode_all(&vec![0u8; 24 * 1024 * 1024][..], 3).expect("encodes");
+        assert!(bomb.len() < 4096, "a tiny input ({} bytes)", bomb.len());
+        assert!(super::zstd_decode(&bomb).is_none(), "the desktop's decoder stops at the cap");
+        assert!(super::read_capped(ruzstd::decoding::StreamingDecoder::new(&bomb[..]).expect("a stream")).is_none(), "ruzstd's decoder stops at the cap");
+        let fine = zstd::stream::encode_all(&vec![7u8; 1024 * 1024][..], 3).expect("encodes");
+        assert_eq!(super::zstd_decode(&fine).map(|v| v.len()), Some(1024 * 1024));
+        assert_eq!(super::read_capped(ruzstd::decoding::StreamingDecoder::new(&fine[..]).expect("a stream")).map(|v| v.len()), Some(1024 * 1024));
+    }
+
+    /// The basic edition of dict20261129d has 21,819 characters in 8,476 clusters and 775 pairs that are easily mixed up (its manifest), and every member is found in its own cluster.
+    #[test]
+    fn the_bundled_basic_dictionary_is_read_whole() {
+        let dictionary = basic().expect("the dictionary reads");
+        assert_eq!(dictionary.len(), 21819);
+        assert_eq!(dictionary.groups, 8476);
+        let mut found = 0;
+        for group in 0..8476u32 {
+            let (rep, members) = dictionary.members(group).expect("a cluster");
+            assert!(members.contains(&rep), "the representative {rep} is a member of cluster {group}");
+            for m in members {
+                assert_eq!(basic_cluster_of(m), Some(group), "{m} is in cluster {group}");
+                found += 1;
+            }
+        }
+        assert_eq!(found, 21819);
+        assert_eq!(basic_confusables().expect("the pairs read").len(), 775);
+    }
+
+    /// 髙 is a variant of 高, 﨑 of 崎; 托 and 拓 are different characters; a letter is in no cluster.
+    #[test]
+    fn variants_share_a_cluster() {
+        assert!(basic_cluster_of('髙').is_some());
+        assert_eq!(basic_cluster_of('髙'), basic_cluster_of('高'));
+        assert_eq!(basic_cluster_of('﨑'), basic_cluster_of('崎'));
+        assert_ne!(basic_cluster_of('托'), basic_cluster_of('拓'));
+        assert_eq!(basic_cluster_of('a'), None);
     }
 }
 

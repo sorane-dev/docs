@@ -62,3 +62,8 @@ fn comments_stay_when_saved_untouched() {
         assert_eq!(saved, data, "{name}: untouched, the same file");
     }
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

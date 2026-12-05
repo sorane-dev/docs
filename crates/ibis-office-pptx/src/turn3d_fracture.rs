@@ -19,7 +19,6 @@
 
 use crate::turn3d::{pose_card, Card, Face, Mesh};
 use gpui_kit::{MeshVertex, Transform3D};
-use std::sync::Arc;
 
 const WEDGES: usize = 16;
 /// The hit, from the slide's middle over its width and height.

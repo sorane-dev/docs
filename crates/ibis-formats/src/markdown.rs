@@ -44,6 +44,49 @@ mod okf_metadata;
 mod shape_text;
 pub mod roundtrip;
 
+/// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
+#[doc(hidden)]
+pub fn normalised_html(text: &str) -> String {
+    use pulldown_cmark::{Options, Parser, html};
+    let mut out = String::new();
+    html::push_html(&mut out, Parser::new_ext(text, Options::empty()));
+    let mut normalised = String::new();
+    let mut rest = out.as_str();
+    while !rest.is_empty() {
+        let (flow, pre, after) = match rest.find("<pre") {
+            Some(start) => match rest[start..].find("</pre>") {
+                Some(end) => (&rest[..start], &rest[start..start + end + 6], &rest[start + end + 6..]),
+                None => (&rest[..start], &rest[start..], ""),
+            },
+            None => (rest, "", ""),
+        };
+        let mut previous_space = false;
+        for c in flow.chars() {
+            if c.is_whitespace() {
+                if !previous_space {
+                    normalised.push(' ');
+                }
+                previous_space = true;
+            } else {
+                normalised.push(c);
+                previous_space = false;
+            }
+        }
+        normalised.push_str(pre);
+        rest = after;
+    }
+    // A space next to a tag is not told from none.
+    normalised.replace("> ", ">").replace(" <", "<")
+}
+
+/// The typeface used when typing an inline code span.
+pub const CODE_FONT: &str = "Courier New";
+
+/// Both the current code font and the font saved by earlier versions.
+pub fn is_code_font(font: Option<&str>) -> bool {
+    matches!(font, Some(CODE_FONT | "Consolas"))
+}
+
 pub const LAW_SENTENCE_COMMENT: &str = "<!-- ibis-law-sentences ";
 
 fn is_law_profile(metadata: &str) -> bool {
@@ -10132,7 +10175,7 @@ fn format_text_run(text: &str, fmt: &RunFormat, is_link: bool) -> String {
         return String::new();
     }
     // Inline code detection
-    if fmt.font.as_deref() == Some("Consolas") && fmt.highlight.is_some_and(|h| h.is_some()) {
+    if is_code_font(fmt.font.as_deref()) && fmt.highlight.is_some_and(|h| h.is_some()) {
         return format_markdown_code_span(text);
     }
 
@@ -11068,6 +11111,7 @@ fn flow_table_to_slide_table(
             ..Default::default()
         },
         style_id: None,
+        right_to_left: false,
     }
 }
 

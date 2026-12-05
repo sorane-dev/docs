@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/288)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 //! Binary Hangul 5.x import from Hancom's published file-format specification.
@@ -62,6 +62,7 @@ impl Format {
         }
     }
 
+    // limit-ok: `crate::open` is the format dispatcher.
     pub fn open(self, data: &[u8]) -> Result<Opened, Error> {
         match self {
             Self::Hwp => open(data),
@@ -562,7 +563,7 @@ impl<'a> Importer<'a> {
         depth: usize,
         last_in_cell: bool,
     ) -> Result<(), Error> {
-        if depth > 16 {
+        if depth > ibis_doc_model::MAX_TABLE_NESTING {
             return Err(malformed());
         }
         let record = records[start];
@@ -1634,8 +1635,7 @@ mod tests {
             Item::storage("BinData"),
             Item::stream(
                 "BinData/BIN0001.png",
-                include_bytes!("../../../test/fixtures/markdown-desktop/images/revenue.png")
-                    .to_vec(),
+                crate::test_files::a_small_png(),
             ),
         ])
     }

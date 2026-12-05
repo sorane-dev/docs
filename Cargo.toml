@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ibis-calc", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-office-pdf", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/ibis-ofd", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-pdf", "crates/j2k-rs", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-heic-web", "crates/ibis-imgdiff", "crates/ibis-formats", "crates/ibis-jtd", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/ibis-office-updater", "crates/ibis-appimage", "crates/ibis-office-app", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "crates/gpui-android", "crates/gpui-ios", "tools/ibis-bench", "tools/ibis-image-provenance-check", "crates/ibis-m-lang", "crates/ibis-odf", "crates/ibis-doc-service", "crates/ibis-mcp", "crates/ibis-test-support", "crates/ibis-wgpu-viewport", "tools/ibis-font-subsetter"]
+members = ["crates/ibis-calc", "crates/ibis-m-lang", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/gpui-ios", "crates/gpui-android", "crates/j2k-rs", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-office-vsdx", "crates/ibis-ofd", "crates/ibis-office-pdf", "crates/ibis-pdf", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-imgdiff", "crates/ibis-formats", "crates/ibis-odf", "crates/ibis-jtd", "crates/ibis-office-updater", "crates/ibis-secret-store", "crates/ibis-appimage", "crates/ibis-quicklook", "crates/ibis-office-app", "crates/ibis-office-shellext", "tools/ibis-bench", "crates/ibis-doc-service", "crates/ibis-mcp", "tools/ibis-font-subsetter", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-heic-web", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "tools/ibis-image-provenance-check", "crates/ibis-test-support", "crates/ibis-wgpu-viewport"]
 # The GPUI forks under forks/ are separate packages patched in below, not members.
 exclude = ["forks"]
 
@@ -11,35 +11,36 @@ publish = false
 
 [workspace.dependencies]
 ibis-asr = { path = "crates/ibis-asr", default-features = false }
+ibis-ocr = { path = "crates/ibis-ocr", default-features = false }
+sorane-github = { path = "crates/sorane-github" }
+sorane-workspace = { path = "crates/sorane-workspace" }
+ibis-lawtext = { path = "crates/ibis-lawtext" }
+ibis-test-support = { path = "crates/ibis-test-support" }
+ibis-pdf = { path = "crates/ibis-pdf" }
 ibis-calc = { path = "crates/ibis-calc" }
 ibis-m-lang = { path = "crates/ibis-m-lang" }
-ibis-ocr = { path = "crates/ibis-ocr", default-features = false }
 ibis-office-base = { path = "crates/ibis-office-base" }
 ibis-office-macros = { path = "crates/ibis-office-macros" }
 ibis-office-render = { path = "crates/ibis-office-render" }
 ibis-office-shell = { path = "crates/ibis-office-shell" }
-sorane-github = { path = "crates/sorane-github" }
-sorane-workspace = { path = "crates/sorane-workspace" }
 ibis-office-docx = { path = "crates/ibis-office-docx" }
 ibis-office-xlsx = { path = "crates/ibis-office-xlsx" }
 ibis-office-pptx = { path = "crates/ibis-office-pptx" }
 ibis-doc-model = { path = "crates/ibis-doc-model" }
 ibis-formats = { path = "crates/ibis-formats" }
+ibis-odf = { path = "crates/ibis-odf" }
 ibis-jtd = { path = "crates/ibis-jtd" }
-ibis-lawtext = { path = "crates/ibis-lawtext" }
+ibis-doc-service = { path = "crates/ibis-doc-service" }
+ibis-mcp = { path = "crates/ibis-mcp" }
 ibis-ooxml = { path = "crates/ibis-ooxml" }
-ibis-test-support = { path = "crates/ibis-test-support" }
-ibis-pdf = { path = "crates/ibis-pdf" }
 j2k-rs = { path = "crates/j2k-rs" }
 ibis-ofd = { path = "crates/ibis-ofd" }
 ibis-xps = { path = "crates/ibis-xps" }
-ibis-vsdx = { path = "crates/ibis-vsdx" }
 ibis-xdw = { path = "crates/ibis-xdw" }
-ibis-odf = { path = "crates/ibis-odf" }
-ibis-doc-service = { path = "crates/ibis-doc-service" }
-ibis-mcp = { path = "crates/ibis-mcp" }
+ibis-vsdx = { path = "crates/ibis-vsdx" }
 ibis-emf = { path = "crates/ibis-emf" }
 ibis-eot = { path = "crates/ibis-eot" }
+ibis-secret-store = { path = "crates/ibis-secret-store" }
 # gpui-kit pins the exact gpui-pre snapshot it was built against.
 gpui-kit = "=0.6.6"
 

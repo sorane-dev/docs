@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::ext::*;
 use crate::prefill_copy::{ReviewInput, is_xlsx, read_text, save_reviewed_copy_with_options};
 use crate::shell::chrome::SidebarPanel;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 
 pub(crate) struct PrefillReview {
@@ -43,7 +43,7 @@ fn prompt(extensions: &[&str], message: &str) -> PathPromptOptions {
 }
 
 #[ibis_office_macros::editor_ext(PrefillPanel)]
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn open_prefill_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let context = (self.file_id, self.current_slide);
         let picked = cx.prompt_for_paths(prompt(

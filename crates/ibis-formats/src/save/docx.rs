@@ -558,6 +558,7 @@ fn atoms(p: &FlowParagraph) -> Vec<Atom<'_>> {
 /// For each item of `new`, the item of `old` it is kept from (a longest
 /// common subsequence; beyond a size, only the common start and end).
 fn matching<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut out = vec![None; new.len()];
     let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
     for (i, slot) in out.iter_mut().enumerate().take(prefix) {
@@ -575,6 +576,7 @@ fn matching<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
     }
     // lengths[i][j]: the longest common subsequence of a[i..] and b[j..].
     let w = b.len() + 1;
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut lengths = vec![0u32; (a.len() + 1) * w];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
@@ -600,6 +602,7 @@ fn matching<T: PartialEq>(old: &[T], new: &[T]) -> Vec<Option<usize>> {
 
 
 /// Every paragraph and table of a list of blocks, cells' too, by id.
+// limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
 fn index_blocks<'a>(blocks: &'a [Block], out: &mut HashMap<u32, &'a Block>) {
     for b in blocks {
         match b {
@@ -2567,6 +2570,7 @@ impl Writer<'_> {
     }
 
     /// Write the changes of a list of blocks.
+    // limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
     fn list(&mut self, old: &[Block], new: &[Block]) -> Result<(), Error> {
         // Blocks gone.
         let new_ids: HashSet<u32> = new.iter().map(block_id).collect();
@@ -2856,7 +2860,14 @@ impl Writer<'_> {
             let at = self.doc.children(sect).iter().position(|&c| self.doc.is_element(c) && !matches!(self.doc.local_name(c), "headerReference" | "footerReference")).unwrap_or(self.doc.children(sect).len());
             let e = self.doc.insert_element(sect, at, &format!("w:{name}"));
             self.doc.set_attr(e, "w:type", wanted);
-            let r = self.doc.lookup_prefix(sect, "http://schemas.openxmlformats.org/officeDocument/2006/relationships").unwrap_or_else(|| "r".into());
+            // A file of another program may not declare the relationships' namespace anywhere above: the reference declares it (an undeclared `r:` is not XML, and Word cannot open the file).
+            let r = match self.doc.lookup_prefix(sect, "http://schemas.openxmlformats.org/officeDocument/2006/relationships") {
+                Some(r) => r,
+                None => {
+                    self.doc.set_attr(e, "xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+                    "r".into()
+                }
+            };
             self.doc.set_attr(e, &format!("{r}:id"), rid);
         }
     }
@@ -2868,7 +2879,7 @@ impl Writer<'_> {
         const SECT_ORDER: &[&str] = &["headerReference", "footerReference", "footnotePr", "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders", "lnNumType", "pgNumType", "cols", "formProt", "vAlign", "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter", "docGrid", "printerSettings", "sectPrChange"];
         let (a, b) = (&old.page, &new.page);
         // (見開きページ and とじしろの位置 are the settings', written apart.)
-        let same_rest = ibis_doc_model::PageSetup { size: a.size, top: a.top, right: a.right, bottom: a.bottom, left: a.left, header: a.header, footer: a.footer, first_page: a.first_page, gutter: a.gutter, v_align: a.v_align, mirror_margins: a.mirror_margins, gutter_at_top: a.gutter_at_top, multiple_pages: a.multiple_pages, book_fold_sheets: a.book_fold_sheets, footnotes: a.footnotes, endnotes: a.endnotes, direction: a.direction, line_numbers: a.line_numbers, columns: a.columns, borders: a.borders, borders_from_text: a.borders_from_text, line_pitch: a.line_pitch, char_space: a.char_space, doc_grid_type: a.doc_grid_type, ..*b } == *a;
+        let same_rest = ibis_doc_model::PageSetup { size: a.size, top: a.top, right: a.right, bottom: a.bottom, left: a.left, header: a.header, footer: a.footer, first_page: a.first_page, gutter: a.gutter, v_align: a.v_align, mirror_margins: a.mirror_margins, gutter_at_top: a.gutter_at_top, multiple_pages: a.multiple_pages, book_fold_sheets: a.book_fold_sheets, footnotes: a.footnotes, endnotes: a.endnotes, direction: a.direction, line_numbers: a.line_numbers, columns: a.columns, borders: a.borders, borders_from_text: a.borders_from_text, line_pitch: a.line_pitch, char_space: a.char_space, doc_grid_type: a.doc_grid_type, drawing_grid: a.drawing_grid, ..*b } == *a;
         if !same_rest {
             return Err(unsupported("ページ設定の変更"));
         }
@@ -3700,6 +3711,7 @@ impl Writer<'_> {
 
     /// The element of a new table, its cells' paragraphs written from
     /// `template`'s element.
+    // limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
     fn new_table(&mut self, t: &FlowTable, template: Option<&FlowParagraph>) -> Result<NodeId, Error> {
         // The paragraph the cells' are copied from (none in a new header).
         let copied = match template {
@@ -3828,6 +3840,12 @@ impl Writer<'_> {
                     self.doc.set_attr(e, "w:val", "clear");
                     self.doc.set_attr(e, "w:color", "auto");
                     self.doc.set_attr(e, "w:fill", &format!("{:06X}", c.0));
+                }
+                // The cell's vertical alignment (an imported Hangul table's cells are centred or bottom-aligned).
+                if cell.anchor != ibis_doc_model::CellAnchor::Top {
+                    let e = self.ensure(tc_pr, "vAlign", TC_PR_ORDER);
+                    let value = if cell.anchor == ibis_doc_model::CellAnchor::Center { "center" } else { "bottom" };
+                    self.doc.set_attr(e, "w:val", value);
                 }
                 for block in &cell.blocks {
                     match block {
@@ -4531,6 +4549,7 @@ impl Writer<'_> {
 
         // Imported leaves are already in document coordinates. The nested
         // groups use identity transforms in the outer group's coordinate space.
+        // limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
         fn members_xml(
             group: &ibis_doc_model::ShapeGroup,
             leaves: &std::collections::HashMap<ibis_doc_model::ShapeId, String>,
@@ -5360,7 +5379,9 @@ impl Writer<'_> {
         }
 
         // The runs and nodes of the old positions (found before changing).
+        // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
         let mut run_of: Vec<Option<NodeId>> = Vec::with_capacity(sources.len());
+        // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
         let mut node_of: Vec<Option<NodeId>> = Vec::with_capacity(sources.len());
         for s in sources {
             match s {
@@ -5408,6 +5429,7 @@ impl Writer<'_> {
                 node = parent;
             }
         }
+        // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
         let mut following_runs = vec![None; kept.len()];
         let mut following = None;
         for j in (0..kept.len()).rev() {
@@ -5472,6 +5494,7 @@ impl Writer<'_> {
         // links and revisions are unchanged. Format-only edits can retain
         // wrapper metadata while using newly formatted simple runs; partial
         // removal of a simple insertion can retain its surviving identity.
+        // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
         let mut original_revision_at = vec![None; new_atoms.len()];
         let mut original_revisions: HashMap<NodeId, (NodeId, Vec<NodeId>, bool)> = HashMap::new();
         // A link edit elsewhere in this paragraph does not invalidate a
@@ -5535,6 +5558,7 @@ impl Writer<'_> {
         let mut segment_nodes: HashMap<usize, Vec<NodeId>> = HashMap::new();
 
         // Hosts.
+        // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
         let mut hosts: Vec<Host> = Vec::with_capacity(new_atoms.len());
         for (j, k) in kept.iter().enumerate() {
             let host = match k {
@@ -8143,6 +8167,7 @@ const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main
 /// Lists added to the document, written into `numbering.xml` (made if the
 /// document has none). Lists changed or removed are not saved yet.
 const STYLES_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+const STYLES_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
 
 /// The order of a `w:style`'s children (`CT_Style`).
 const STYLE_ORDER: &[&str] = &["name", "aliases", "basedOn", "next", "link", "autoRedefine", "hidden", "uiPriority", "semiHidden", "unhideWhenUsed", "qFormat", "locked", "personal", "personalCompose", "personalReply", "rsid", "pPr", "rPr", "tblPr", "trPr", "tcPr", "tblStylePr"];
@@ -8155,7 +8180,25 @@ fn write_styles(package: &mut Package, map: &SourceMap, old: &ibis_doc_model::Fl
         return Err(unsupported("スタイルの削除"));
     }
     let main = map.body_part.clone();
-    let part = package.relationships(&main)?.into_iter().find(|r| r.kind == STYLES_REL && !r.external).and_then(|r| r.target_part(&main)).ok_or_else(|| unsupported("styles.xml の無い文書のスタイルの変更"))?;
+    let existing = package.relationships(&main)?.into_iter().find(|r| r.kind == STYLES_REL && !r.external).and_then(|r| r.target_part(&main));
+    // A document with no styles part (one that never had a style) gets one, as numbering.xml is made: a built-in style written into it (K0144) is saved.
+    let created = existing.is_none();
+    let part = match existing {
+        Some(part) => part,
+        None => {
+            let dir = main.rsplit_once('/').map_or("", |(d, _)| d);
+            let part = if dir.is_empty() { "styles.xml".to_string() } else { format!("{dir}/styles.xml") };
+            let mut doc = XmlDocument::new_with_declaration();
+            let root = doc.append_element(XmlDocument::ROOT, "w:styles");
+            doc.set_attr(root, "xmlns:w", W_NS);
+            package.set_xml(&part, doc);
+            package.set_override(&part, STYLES_TYPE)?;
+            package.add_relationship(&main, STYLES_REL, "styles.xml", false)?;
+            part
+        }
+    };
+    // The defaults a document without a styles part has (Word's own, `read`) are written into the part made for it, so that reading it again gives the same.
+    let old_defaults_run = if created { ibis_doc_model::RunFormat::default() } else { old.defaults_run.clone() };
     let pristine = package.xml(&part)?;
     let doc = package.xml_mut(&part)?;
     let root = doc.root_element().ok_or_else(|| unsupported("空の styles.xml"))?;
@@ -8167,10 +8210,10 @@ fn write_styles(package: &mut Package, map: &SourceMap, old: &ibis_doc_model::Fl
     let mut para_ids = ParaIds::default();
     let mut writer = Writer { para_ids: &mut para_ids, doc, pristine: &pristine, map, part: &part, old_blocks: &none_blocks, new_blocks: &none_blocks, pictures: &none_pictures, nodes: HashMap::new(), added: &none_added, svg_media: &none_svg, empty_parent: None, link_rels: &none_links, written: HashMap::new(), shape_nodes: HashMap::new(), shape_olds: HashMap::new(), old_shape_groups: &[], new_shape_groups: &[] };
     let element_of = |doc: &XmlDocument, id: &str| doc.children_named(root, "style").find(|&e| doc.attr(e, "w:styleId") == Some(id));
-    if old.defaults_run != new.defaults_run {
+    if old_defaults_run != new.defaults_run {
         let defaults = writer.ensure(root, "docDefaults", &["docDefaults", "latentStyles", "style"]);
         let run_default = writer.ensure(defaults, "rPrDefault", &["rPrDefault", "pPrDefault"]);
-        writer.run_props(run_default, &old.defaults_run, &None, &new.defaults_run, &None, false);
+        writer.run_props(run_default, &old_defaults_run, &None, &new.defaults_run, &None, false);
     }
     for (id, style) in &new.styles {
         let was = old.styles.get(id);
@@ -8542,6 +8585,7 @@ thread_local! {
 }
 
 /// The charts (shape ids and charts) in `blocks` (tables' too).
+// limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
 fn charts_in<'a>(blocks: &'a [Block], out: &mut Vec<(ibis_doc_model::ShapeId, &'a ibis_doc_model::Chart)>) {
     for b in blocks {
         match b {
@@ -8559,6 +8603,7 @@ fn charts_in<'a>(blocks: &'a [Block], out: &mut Vec<(ibis_doc_model::ShapeId, &'
 
 /// The chart part the file's chart `id` (in `old`, the blocks as read) shows: found from the `c:chart` of its drawing.
 fn existing_chart_part(package: &Package, map: &SourceMap, old: &[Block], id: ibis_doc_model::ShapeId) -> Result<String, Error> {
+    // limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
     fn find(blocks: &[Block], id: ibis_doc_model::ShapeId) -> Option<(u32, usize)> {
         for b in blocks {
             match b {
@@ -8599,6 +8644,7 @@ pub(crate) fn chart_part_by_ordinal(package: &Package, map: &SourceMap, flow: &i
 }
 
 /// The media of the pictures in `blocks` (tables' too).
+// limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
 fn pictures_in(blocks: &[Block], out: &mut HashSet<MediaId>) {
     for b in blocks {
         match b {
@@ -8658,6 +8704,7 @@ const HYPERLINK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/20
 const SUBDOC_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument";
 
 /// The targets of the subdocuments (`w:subDoc`) in `blocks`.
+// limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
 fn subdocs_in(blocks: &[Block], out: &mut HashSet<String>) {
     for b in blocks {
         match b {
@@ -8678,6 +8725,7 @@ fn subdocs_in(blocks: &[Block], out: &mut HashSet<String>) {
 }
 
 /// The addresses of the links in `blocks` (tables' too).
+// limit-ok: walks the document model, whose tables nest at most `MAX_TABLE_NESTING` (readers and commands keep to it)
 fn links_in(blocks: &[Block], out: &mut HashSet<String>) {
     for b in blocks {
         match b {

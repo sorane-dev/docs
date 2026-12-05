@@ -62,3 +62,8 @@ fn a_formula_over_a_nested_field() {
     assert_eq!(fields(&p), vec![("= { PAGE } + 10".to_string(), "11".to_string())]);
     assert_eq!(p.text().chars().count(), 1, "the nested field's result is not shown: {:?}", p.runs);
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

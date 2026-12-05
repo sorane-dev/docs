@@ -11,7 +11,7 @@ use super::{QueryReportPanelExtPrivate as _, QuotientFilterView, QuotientPreview
 use crate::ext::*;
 use crate::report_quotient::{CheckState, ExclusionReason, Metric, RankPage, RankedRow, RankingDirection, RankingPage, RateEffect, RateWaterfall, Subtotal};
 use crate::shell::chrome::action_button;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::{format, text};
 
 pub(super) fn signed_contribution(value: Option<f64>) -> String {
@@ -26,7 +26,7 @@ pub(super) fn signed_contribution(value: Option<f64>) -> String {
 
 fn rate_waterfall(
     waterfall: RateWaterfall, selected: Option<&(RateEffect, Option<RankedRow>)>,
-    index: usize, generation: u64, cx: &mut Context<SlideEditor>,
+    index: usize, generation: u64, cx: &mut Context<BaseEditor>,
 ) -> impl IntoElement {
     let RateWaterfall { before, within_group, composition, after } = waterfall;
     let intermediate = before + within_group;
@@ -94,7 +94,7 @@ fn rate_waterfall(
 }
 
 pub(super) fn quotient_preview(
-    comparison: &QuotientPreview, filter: Option<&QuotientFilterView>, page: Option<&(RankingPage, RankPage)>, index: usize, selected: Option<usize>, generation: u64, cx: &mut Context<SlideEditor>,
+    comparison: &QuotientPreview, filter: Option<&QuotientFilterView>, page: Option<&(RankingPage, RankPage)>, index: usize, selected: Option<usize>, generation: u64, cx: &mut Context<BaseEditor>,
 ) -> impl IntoElement {
     let heading = format("query.report-quotient-heading", &[
         ("table", &comparison.table), ("metric", &comparison.metric),
@@ -274,7 +274,7 @@ pub(super) fn quotient_preview(
     section
 }
 
-fn quotient_evidence(group: &RankedRow, metric: Metric, id: &str, cx: &mut Context<SlideEditor>) -> impl IntoElement {
+fn quotient_evidence(group: &RankedRow, metric: Metric, id: &str, cx: &mut Context<BaseEditor>) -> impl IntoElement {
     let mut section = v_flex().gap_1();
     let (_, _, left, right) = metric.fields();
     for (before, evidence, side_label) in [
@@ -310,7 +310,7 @@ fn quotient_evidence(group: &RankedRow, metric: Metric, id: &str, cx: &mut Conte
 }
 
 fn quotient_page_navigation(
-    page: &RankPage, excluded: bool, index: usize, generation: u64, cx: &mut Context<SlideEditor>,
+    page: &RankPage, excluded: bool, index: usize, generation: u64, cx: &mut Context<BaseEditor>,
 ) -> impl IntoElement {
     let page_offset = page.offset;
     let size = page.page_size;
@@ -335,7 +335,7 @@ fn quotient_page_navigation(
 }
 
 fn quotient_remainder_button(
-    remainder: &Subtotal, expanded: bool, unit: &str, index: usize, generation: u64, cx: &mut Context<SlideEditor>,
+    remainder: &Subtotal, expanded: bool, unit: &str, index: usize, generation: u64, cx: &mut Context<BaseEditor>,
 ) -> impl IntoElement {
     let label = format(if expanded { "query.report-quotient-remainder-expanded" } else { "query.report-quotient-remainder" }, &[
         ("count", &remainder.count), ("total", &signed_contribution(Some(remainder.contribution))), ("unit", &unit),

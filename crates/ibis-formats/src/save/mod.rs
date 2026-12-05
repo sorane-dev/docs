@@ -214,12 +214,42 @@ fn open_format_preview(mut markdown: String, svg: Option<String>) -> Result<Open
     crate::markdown::open_markdown(markdown.into_bytes())
 }
 
+/// As `open_progressive_with` for a file whose name says it is a table (`.csv`, `.tsv`, `.tab`, #368): a text that looks like Markdown, DICOM or FHIR by its content is still read as the table its name
+/// says (a cell with `**`, `](` or a line starting `# `, `- ` or `1. ` made a CSV open as a document).
+pub fn open_progressive_table_with(
+    data: impl Into<Arc<[u8]>>,
+    first_chunk_rows: usize,
+    csv_font: Option<&crate::csv::CsvFont>,
+) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
+    open_progressive_table_with_encoding(data, first_chunk_rows, csv_font, crate::csv::TextEncoding::Auto)
+}
+
+/// Open a named text table using the requested encoding.
+pub fn open_progressive_table_with_encoding(
+    data: impl Into<Arc<[u8]>>,
+    first_chunk_rows: usize,
+    csv_font: Option<&crate::csv::CsvFont>,
+    csv_encoding: crate::csv::TextEncoding,
+) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
+    open_progressive_impl(data, first_chunk_rows, csv_font, csv_encoding, true)
+}
+
 /// Load with an optional CSV font and an explicit text encoding.
 pub fn open_progressive_with_options(
     data: impl Into<Arc<[u8]>>,
     first_chunk_rows: usize,
     csv_font: Option<&crate::csv::CsvFont>,
     csv_encoding: crate::csv::TextEncoding,
+) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
+    open_progressive_impl(data, first_chunk_rows, csv_font, csv_encoding, false)
+}
+
+fn open_progressive_impl(
+    data: impl Into<Arc<[u8]>>,
+    first_chunk_rows: usize,
+    csv_font: Option<&crate::csv::CsvFont>,
+    csv_encoding: crate::csv::TextEncoding,
+    named_table: bool,
 ) -> Result<(Opened, Option<std::sync::mpsc::Receiver<CsvProgressiveChunk>>), Error> {
     let mut data: Arc<[u8]> = data.into();
     crate::progress::reset();
@@ -283,6 +313,10 @@ pub fn open_progressive_with_options(
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
+    // A bare BIFF stream (Excel 2.x to 4.0): told, not read as text (#321 T11).
+    if crate::xls::is_bare_biff(&data) {
+        return Err(crate::xls::bare_biff_error());
+    }
     // An old workbook (.xls): read into the .xlsx the rest reads.
     if crate::ppt::is_ppt(&data) {
         data = crate::ppt_write::to_pptx(&data)?.into();
@@ -298,7 +332,7 @@ pub fn open_progressive_with_options(
     if crate::docx_convert::is_doc(&data) {
         data = crate::docx_convert::import_doc_to_docx_bytes(&data)?.into();
     }
-    if crate::markdown::is_markdown(&data) {
+    if !named_table && crate::markdown::is_markdown(&data) {
         let opened = crate::markdown::open_markdown(data.to_vec())?;
         crate::progress::fraction(1.0);
         return Ok((opened, None));
@@ -310,7 +344,7 @@ pub fn open_progressive_with_options(
     #[allow(unused_mut)]
     let mut csv_rx = None;
 
-    {
+    if !named_table {
         if let Some(dicom_md) = crate::dicom::input_to_markdown(&data)? {
             let opened = crate::markdown::open_markdown(dicom_md.into_bytes())?;
             crate::progress::fraction(1.0);
@@ -356,7 +390,7 @@ pub fn open_progressive_with_options(
         }
     }
 
-    if crate::csv::is_csv(&data) {
+    if named_table || crate::csv::is_csv(&data) {
         original_csv_bytes = Some(data.clone());
         let (decoded, encoding) = crate::csv::decode_with_choice(&data, csv_encoding)?;
         let text: std::sync::Arc<str> = std::sync::Arc::from(decoded);
@@ -402,9 +436,12 @@ pub fn open_progressive_with_options(
 
                 let text_clone = text.clone();
                 let csv_font = csv_font.cloned();
+                // The setting, read on this thread (the reading thread has no test's choice).
+                let typing = ibis_calc::input::CsvTyping::current();
                 std::thread::spawn(move || {
                     let mut iter = crate::csv::CsvRecordIter::new(&text_clone[remaining_offset..], delimiter);
                     const BATCH_SIZE: usize = 100_000;
+                    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
                     let mut batch = Vec::with_capacity(BATCH_SIZE);
                     let mut processed = first_chunk_rows;
                     let mut base_style = ibis_doc_model::CellStyle { vertical: ibis_doc_model::CellVerticalAlign::Top, vertical_set: true, ..Default::default() };
@@ -414,6 +451,7 @@ pub fn open_progressive_with_options(
                         base_style.font_size = (f.size_pt * 100.0).round() as _;
                     }
                     let mut sheet_styles = Vec::new();
+                    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
                     let mut all_cells: Vec<ibis_doc_model::SheetCell> = Vec::with_capacity(estimated_cells + first_cells_hint);
                     let mut all_heights = Vec::new();
 
@@ -433,6 +471,7 @@ pub fn open_progressive_with_options(
                                 &batch,
                                 &base_style,
                                 &mut sheet_styles,
+                                typing,
                             );
                             processed += batch.len();
                             batch.clear();
@@ -457,6 +496,7 @@ pub fn open_progressive_with_options(
                             &batch,
                             &base_style,
                             &mut sheet_styles,
+                            typing,
                         );
                         processed += batch.len();
                         all_cells.extend(cells);
@@ -504,6 +544,31 @@ pub fn open_progressive_with_options(
     Ok((Opened { presentation, source, import_warning: None }, csv_rx))
 }
 
+/// Read an OOXML package (`.pptx`, `.xlsx`, `.docx`) from a file **by position** (#323 (d)): its end record and central directory are read first and a part's bytes when it is asked for, a
+/// few MB at a time, so the file is not held in memory whole; saving copies the parts that were not changed from the file as they are. Another program that changes the file meanwhile
+/// gives the error "the file was changed" (the size and time of change are looked at at each read, and each part's CRC at its end), not a crash. For the files that are not such a
+/// package (a zip that is not Office's, an encrypted file, a legacy format, anything else) this is an `Err`, and the caller reads the file whole as it does for every other kind.
+#[cfg(not(target_family = "wasm"))]
+pub fn open_package_file(path: &std::path::Path) -> Result<Opened, Error> {
+    crate::progress::reset();
+    let archive = ibis_ooxml::zip::Archive::open_file(path)?;
+    let package = Package::from_archive(archive.clone())?;
+    let reader = crate::package::Package::from_archive(crate::zip::Archive::from_ooxml(&archive))?;
+    let (kind, presentation, map) = if crate::reader::is_workbook_package(&reader)? {
+        let (presentation, map) = crate::reader::read_xlsx_with_package(&reader, None)?;
+        (Kind::Workbook, presentation, SourceMap::Workbook(map))
+    } else if crate::docx::is_document(&reader)? {
+        let (presentation, map) = crate::docx::read_with_package(&reader)?;
+        (Kind::Document, presentation, SourceMap::Document(map))
+    } else {
+        let (presentation, map) = crate::reader::read_with_package(&reader)?;
+        (Kind::Presentation, presentation, SourceMap::Presentation(map))
+    };
+    let source = Source { kind, package, original_csv_format: None, original_csv_bytes: None, generated_from_markdown: false, original_markdown: None, baseline: presentation.clone(), map, new_slides: Default::default(), new_charts: Default::default(), chart_data: Default::default() };
+    crate::progress::fraction(1.0);
+    Ok(Opened { presentation, source, import_warning: None })
+}
+
 /// Read a `.pptx`, `.xlsx` or `.docx` for editing and saving.
 pub fn open(data: impl Into<Arc<[u8]>>) -> Result<Opened, Error> {
     open_progressive(data, usize::MAX).map(|(opened, _)| opened)
@@ -540,6 +605,14 @@ impl Source {
         self.kind
     }
 
+    /// Whether this source is the blank document of the application (`blank_file`): a document made from another kind of file (Markdown, text...) has no package of its own, and what
+    /// is written to a Word file is then the model on the blank document. A real file's source is never this (the file would be replaced by a blank one).
+    pub fn is_blank_package(&self) -> bool {
+        let Ok(blank) = crate::blank::blank_file(self.kind).map_err(|e| e.to_string()).and_then(|bytes| Package::open(bytes).map_err(|e| e.to_string())) else { return false };
+        const PART: &str = "word/document.xml";
+        self.kind == Kind::Document && matches!((self.package.read(PART), blank.read(PART)), (Ok(own), Ok(blank)) if own == blank)
+    }
+
     /// Whether the file as it was read has digital signatures (the OPC `digital-signature/origin` relationship, issue #232).
     pub fn has_signature(&self) -> bool {
         ibis_ooxml::signature::has_signature(&self.package)
@@ -558,7 +631,7 @@ impl Source {
     /// byte for byte, whatever the window made of it (review 0.8.5, 開いた直後の書き換え).
     pub fn rebased(mut self: Arc<Self>, current: &Presentation) -> Arc<Self> {
         // The generated model still has to be written against its template and source map.
-        if !self.generated_from_markdown {
+        if !self.generated_from_markdown && self.original_csv_format.is_none() {
             Arc::make_mut(&mut self).baseline = current.clone();
         }
         self
@@ -968,25 +1041,49 @@ impl Source {
         workbook_import: WorkbookImportSettings<'_>,
     ) -> Result<Vec<u8>, Error> {
         let mut package = self.package.clone();
+        self.write_changes_into(&mut package, current, workbook_import)?;
+        Ok(package.save(options)?)
+    }
+
+    /// Whether the file's original parts are read by position from the file (`open_package_file`): saving it by `save_streaming` does not hold the saved file in memory.
+    pub fn is_file_backed(&self) -> bool {
+        self.package.is_file_backed()
+    }
+
+    /// `save` put on `stream` as the file is made (#323 (d)), the same bytes: `Ok(None)` when this save has a step that is made in memory (the theme changed: the file is written and read
+    /// again), which the caller does by `save`.
+    pub fn save_streaming(&self, current: &Presentation, options: SaveOptions, stream: impl std::io::Write + Send + 'static) -> Result<Option<u64>, Error> {
+        if let SourceMap::Presentation(_) = &self.map
+            && (current.theme_colors != self.baseline.theme_colors || current.theme_fonts != self.baseline.theme_fonts || current.theme_effects != self.baseline.theme_effects)
+        {
+            return Ok(None);
+        }
+        let mut package = self.package.clone();
+        self.write_changes_into(&mut package, current, WorkbookImportSettings::default())?;
+        Ok(Some(package.save_streaming(options, stream)?))
+    }
+
+    /// The changes from the baseline to `current` written into `package` (a copy of the one that was read).
+    fn write_changes_into(&self, package: &mut Package, current: &Presentation, workbook_import: WorkbookImportSettings<'_>) -> Result<(), Error> {
         match &self.map {
             SourceMap::Presentation(map) => {
                 let new_slides = self.new_slides.lock().unwrap_or_else(|e| e.into_inner());
                 let new_charts = self.new_charts.lock().unwrap_or_else(|e| e.into_inner());
                 let chart_data = self.chart_data.lock().unwrap_or_else(|e| e.into_inner());
-                pptx::write_changes(&mut package, map, &self.baseline, current, &new_slides, &new_charts, &chart_data)?
+                pptx::write_changes(package, map, &self.baseline, current, &new_slides, &new_charts, &chart_data)?
             }
             SourceMap::Workbook(map) => {
                 let chart_data = self.chart_data.lock().unwrap_or_else(|e| e.into_inner());
                 let new_charts = self.new_charts.lock().unwrap_or_else(|e| e.into_inner());
-                xlsx::write_changes(&mut package, map, &self.baseline, current, &chart_data, &new_charts, workbook_import)?
+                xlsx::write_changes(package, map, &self.baseline, current, &chart_data, &new_charts, workbook_import)?
             }
             SourceMap::Document(map) => {
                 let chart_data = self.chart_data.lock().unwrap_or_else(|e| e.into_inner());
                 let new_charts = self.new_charts.lock().unwrap_or_else(|e| e.into_inner());
-                docx::write_changes(&mut package, map, &self.baseline, current, &new_charts, &chart_data)?
+                docx::write_changes(package, map, &self.baseline, current, &new_charts, &chart_data)?
             }
         }
-        Ok(package.save(options)?)
+        Ok(())
     }
 }
 
@@ -1068,6 +1165,7 @@ impl Source {
         if !matches!(self.map, SourceMap::Document(_)) {
             return Err(Error::new("文書ではありません"));
         }
+        // limit-ok: walks the document model, whose groups and tables nest at most `MAX_PARSE_DEPTH` / `MAX_TABLE_NESTING` (readers and commands keep to it)
         fn charts(blocks: &[ibis_doc_model::Block], out: &mut Vec<ibis_doc_model::Shape>) {
             for b in blocks {
                 match b {
@@ -1131,6 +1229,11 @@ impl Source {
         self.new_sheet_chart_rows(current, slide, id, frame, kind, refs, Some(last_row))
     }
 
+    /// Forget the new chart `id` that `new_sheet_chart_preview` made (a picture that is made, drawn and not inserted: nothing is left of it in the source).
+    pub fn forget_new_chart(&self, id: ibis_doc_model::ShapeId) {
+        self.new_charts.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
     fn new_sheet_chart_rows(&self, current: &Presentation, slide: ibis_doc_model::SlideId, id: ibis_doc_model::ShapeId, frame: ibis_doc_model::EmuRect, kind: NewChartKind, refs: Vec<pptx_chart_data::SeriesRefs>, last_row: Option<u32>) -> Result<ibis_doc_model::Shape, Error> {
         if !matches!(self.map, SourceMap::Workbook(_)) {
             return Err(Error::new("ブックではありません"));
@@ -1191,7 +1294,7 @@ impl Source {
                 if !kind.is_chart_ex() {
                     for (i, (series, r)) in chart.groups.iter_mut().flat_map(|g| g.series.iter_mut()).zip(refs.iter()).enumerate() {
                         if r.name.is_none() {
-                            series.name = if crate::english_names() { format!("Series{}", i + 1) } else { format!("系列{}", i + 1) }; // i18n-ok（文書に保存する名前）
+                            series.name = crate::series_name(i + 1); // i18n-ok（文書に保存する名前）
                         }
                     }
                 }
@@ -1408,6 +1511,7 @@ impl Source {
     /// series take their data from (as saving `current` writes them); a workbook made from the chart's data for
     /// a chart with none.
     pub fn doc_chart_data(&self, current: &Presentation, shape: ibis_doc_model::ShapeId) -> Result<pptx_chart_data::ChartData, Error> {
+        // limit-ok: walks a document tree whose nest is kept by every reader and command (`MAX_TABLE_NESTING`, `valid_groups`)
         fn charts<'a>(blocks: &'a [ibis_doc_model::Block], out: &mut Vec<(ibis_doc_model::ShapeId, &'a ibis_doc_model::Chart)>) {
             for b in blocks {
                 match b {
@@ -1512,6 +1616,7 @@ pub(crate) fn unsupported(what: impl std::fmt::Display) -> Error {
 fn renumbered(slide: &ibis_doc_model::Slide, id: ibis_doc_model::SlideId, ids: &std::collections::HashMap<ibis_doc_model::ShapeId, ibis_doc_model::ShapeId>) -> ibis_doc_model::Slide {
     use ibis_doc_model::{GroupMember, ShapeGroup};
     let map = |s: ibis_doc_model::ShapeId| ids.get(&s).copied().unwrap_or(s);
+    // limit-ok: walks the document model, whose groups and tables nest at most `MAX_PARSE_DEPTH` / `MAX_TABLE_NESTING` (readers and commands keep to it)
     fn group(g: &ShapeGroup, map: &dyn Fn(ibis_doc_model::ShapeId) -> ibis_doc_model::ShapeId) -> ShapeGroup {
         ShapeGroup {
             children: g

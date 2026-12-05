@@ -45,3 +45,8 @@ fn a_group_of_sheets_is_read_written_and_ended() {
     assert_eq!(selected(&ended), vec![true, false, false], "{:?}", selected(&ended));
     assert!(ibis_formats::open(ended).unwrap().presentation.workbook.as_ref().unwrap().selected_tabs.is_empty());
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

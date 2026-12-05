@@ -29,7 +29,8 @@ pub struct EmbeddedMetafileInspection {
 /// Validating the WMF envelope does not establish that it can be rendered
 /// correctly, or determine which page and position it belongs to.
 pub fn inspect_embedded_metafiles(data: &[u8]) -> Result<EmbeddedMetafileInspection, Error> {
-    let container = super::source_document(data)?.container;
+    let data = super::source_document(data)?;
+    let container = super::open_container(&data)?;
     let entries = container
         .directory()
         .map_err(|e| Error::new(e.to_string()))?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Visio VSDX previews and creation of new drawings.
 
@@ -20,6 +20,7 @@ pub mod geometry_edit;
 mod geometry;
 mod gradient;
 mod theme;
+pub mod diagram;
 pub mod write;
 
 use geometry::{dashed_line, elliptical_arc, rounded_polygon, straight_vertices, triangle_arrow};
@@ -56,6 +57,8 @@ fn part(zip: &Archive<'_>, name: &str) -> Result<String> {
 }
 
 fn xml(text: &str) -> Result<Document<'_>> {
+    // Nested without end the file overflows the stack of the reader (GitHub issue #351): refused past `MAX_ELEMENT_NESTING`.
+    ibis_ooxml::nesting::check("vsdx", text).map_err(|_| invalid())?;
     Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {

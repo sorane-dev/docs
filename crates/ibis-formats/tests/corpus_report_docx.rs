@@ -13,6 +13,9 @@
 //! `text_bullets_and_runs.rs`）。
 //! 崩れが残っている試験（赤）はここに置いたままにする。
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use ibis_doc_model::{Block, Command, Document, FlowCommand, FlowDocument, FlowParagraph, FlowPos, FlowRunKind, LineCompound, Presentation, Shape, ShapeKind, Stroke, TextBody, VerticalMerge};
 
 fn read(name: &str) -> Presentation {

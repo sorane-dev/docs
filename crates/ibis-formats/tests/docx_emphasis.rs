@@ -98,3 +98,7 @@ fn tate_chu_yoko_written_when_set() {
     assert!(p.runs.iter().any(|r| r.style.tate_chu_yoko && matches!(&r.kind, ibis_doc_model::FlowRunKind::Text(t) if t.contains("12"))), "{:?}", p.runs);
 }
 
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

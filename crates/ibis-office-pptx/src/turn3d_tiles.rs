@@ -20,7 +20,6 @@
 use super::turn3d::{Card, Face, Mesh};
 use gpui_kit::{MeshVertex, Transform3D};
 use ibis_doc_model::transition_plan::bezier_xy;
-use std::sync::Arc;
 
 /// A flat tile: the part `src` (x0, y0, x1, y1 in the slide's pixels) of a slide's texture drawn at `dst` (the same size), the slide `w` x `h`.
 fn tile(face: Face, src: [f32; 4], dx: f32, dy: f32, w: f32, h: f32) -> Card {
@@ -444,6 +443,38 @@ pub(crate) fn glitter(diamond: bool, motion: (f32, f32), q: f32, w: f32, h: f32)
 mod tests {
     use super::*;
 
+    /// #88 14: the middle of every card of the doors (both ways, both options) move smoothly from frame to frame: no card jumps across the picture between two
+    /// neighbouring frames of the 2 s transition (60 frames).
+    #[test]
+    fn the_doors_move_smoothly_from_frame_to_frame() {
+        let (w, h) = (640.0f32, 360.0f32);
+        for window in [false, true] {
+            for horizontal in [false, true] {
+                let corners = |q: f32| -> Vec<Vec<(f32, f32)>> {
+                    doors(window, horizontal, q, w, h)
+                        .iter()
+                        .map(|c| [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].iter().filter_map(|p| c.transform.project(p.0, p.1, 0.0).map(|r| (r.0, r.1))).collect())
+                        .collect()
+                };
+                let mut before = corners(0.0);
+                for k in 1..=60 {
+                    let now = corners(k as f32 / 60.0);
+                    if now.len() == before.len() {
+                        for (a, b) in before.iter().zip(&now) {
+                            if a.len() == 4 && b.len() == 4 {
+                                let centre = |c: &[(f32, f32)]| (c.iter().map(|p| p.0).sum::<f32>() / 4.0, c.iter().map(|p| p.1).sum::<f32>() / 4.0);
+                                let (ca, cb) = (centre(a), centre(b));
+                                let moved = (ca.0 - cb.0).hypot(ca.1 - cb.1);
+                                assert!(moved < 0.12 * w, "window {window} horizontal {horizontal}: a card's middle moves {moved} px at frame {k}");
+                            }
+                        }
+                    }
+                    before = now;
+                }
+            }
+        }
+    }
+
     #[test]
     fn doors_end_with_the_new_slide_alone() {
         for window in [false, true] {
@@ -512,6 +543,35 @@ mod tests {
         }
     }
 
+    /// T3 (#88 window): the layer's alpha only falls from frame 27 to 59 (as PowerPoint's measured curve does) and is gone at the end; the ground mixes the slides' backgrounds
+    /// straight from 0 to 1.
+    #[test]
+    fn the_windows_layer_falls_monotonically_and_the_ground_mixes_the_backgrounds() {
+        let mut last = f32::MAX;
+        for k in 27..=60 {
+            let alpha = 1.0 - window_layer(k as f32);
+            assert!(alpha <= last + 1e-6, "frame {k}: alpha {alpha} after {last}");
+            last = alpha;
+        }
+        assert_eq!(window_layer(60.0), 1.0, "at the end the new slide stands alone");
+        // The measured alphas of PowerPoint's video (the solve of scripts/transition-fit/k88_window_layer.py), within the fit's error.
+        for (k, alpha) in [(27, 0.538), (32, 0.451), (41, 0.292), (50, 0.149), (56, 0.065)] {
+            assert!((1.0 - window_layer(k as f32) - alpha).abs() < 0.03, "frame {k}");
+        }
+        // The ground's mix of the two backgrounds (1 - g/255 of the horizontal option, g/255 of the vertical one).
+        let mut before = -1.0;
+        for k in 0..=60 {
+            let mix = window_ground_mix(k as f32);
+            assert!((0.0..=1.0).contains(&mix) && mix >= before);
+            before = mix;
+        }
+        assert_eq!(window_ground_mix(0.0), 0.0);
+        assert_eq!(window_ground_mix(60.0), 1.0);
+        for (k, mix) in [(27, 0.48), (32, 0.61), (40, 0.78), (47, 0.92), (29, 0.53), (41, 0.78), (53, 1.0)] {
+            assert!((window_ground_mix(k as f32) - mix).abs() < 0.05, "frame {k}: {} against {mix}", window_ground_mix(k as f32));
+        }
+    }
+
     #[test]
     fn a_comb_shows_only_the_old_slide_at_the_start_and_only_the_new_one_at_the_end() {
         for horizontal in [true, false] {
@@ -523,6 +583,59 @@ mod tests {
     }
 }
 
+/// The shade of the halves of 扉 (`doors`) at frame `k` of the 60: the colours of the old slide darken as the halves swing away (the share of the
+/// colour left, the same in the three channels; with it, and the swing's start moved from frame 22 to 24 (swept a0 20 to 26, a1 46 to 52, amax 135 and 150, the focal 1.4 to 2.2 on the four options together), the doors' error 0.0127 / 0.0155 (horz / vert) falls to 0.0087 / 0.0083; the window's halves are pale
+/// over the grey ground and the same shade made its horz error worse, 0.0098 to 0.0121: they keep shade 1). Measured on PowerPoint for Windows' video (`audit-trans-flat-16x9-dur2000-720p-30fps.mp4`, slides 80 and 81, 720p, 30
+/// frames a second; a point of the red and of the blue of the old slide near the outer edge of a half, and of the orange near the bottom edge, against the same point
+/// before the motion, frames 12 to 42 of the motion, the two options alike): 0.95 at 12, 0.92 at 15, 0.88 at 18, 0.82 at 21, 0.76 at 24, 0.70 at 27, 0.60 at 30, 0.50 at 33,
+/// 0.38 at 36, 0.27 at 39 (0.25 to 0.29 in the three points; the fit between the points straight). The shade is 1 before frame 9.
+/// The doors' swing at frame `k` of the transition: the angle of the halves (radians) and the new slide's size, from the solid-colour video of 扉 filmed on this PC's PowerPoint
+/// (`target/k88s/solid-doors-720p-30fps.mp4`: an old slide of one flat colour, a new one of another, on black; 720p, 30 frames a second; horz and vert; the half's inner edge
+/// at every frame, its angle `acos(edge / half)` since the halves are not foreshortened in the picture, and the new slide's height or width as a share of the picture).
+/// The two options are not simultaneous (the horizontal one starts earlier, which `k`'s origin in `doors` takes in). The projection is orthographic (a focal 3 to 50 times the
+/// slide's width was tried against the doors' errors: 0.0083 / 0.0065 at 3, 0.0074 / 0.0044 at 50 and at 200: the least).
+pub(crate) fn doors_swing(horizontal: bool, k: f32) -> (f32, f32) {
+    const ANGLE_H: [(f32, f32); 15] = [(0.0, 0.0), (2.0, 4.0), (6.0, 8.5), (10.0, 12.1), (14.0, 18.2), (18.0, 27.3), (22.0, 38.9), (26.0, 54.3), (28.0, 64.0), (30.0, 75.9), (31.5, 90.0), (34.0, 110.0), (38.0, 130.0), (44.0, 150.0), (60.0, 150.0)];
+    const ANGLE_V: [(f32, f32); 15] = [(0.0, 0.0), (5.0, 3.0), (10.0, 7.9), (14.0, 12.0), (18.0, 17.6), (22.0, 25.4), (26.0, 35.4), (30.0, 47.8), (34.0, 63.9), (36.0, 79.4), (37.5, 90.0), (40.0, 110.0), (43.0, 130.0), (48.0, 150.0), (60.0, 150.0)];
+    const SCALE_H: [(f32, f32); 9] = [(0.0, 0.5), (8.0, 0.525), (12.0, 0.544), (16.0, 0.57), (20.0, 0.606), (24.0, 0.65), (28.0, 0.712), (32.0, 0.8), (36.0, 0.925)];
+    const SCALE_V: [(f32, f32); 10] = [(0.0, 0.5), (12.0, 0.528), (16.0, 0.544), (20.0, 0.572), (24.0, 0.606), (28.0, 0.65), (32.0, 0.711), (36.0, 0.828), (40.0, 0.961), (44.0, 1.0)];
+    let line = |tab: &[(f32, f32)], k: f32| -> f32 {
+        if k <= tab[0].0 {
+            return tab[0].1;
+        }
+        tab.windows(2).find(|w| k <= w[1].0).map_or(1.0_f32.max(tab[tab.len() - 1].1), |w| w[0].1 + (w[1].1 - w[0].1) * (k - w[0].0) / (w[1].0 - w[0].0))
+    };
+    let (angle, scale) = if horizontal { (line(&ANGLE_H, k), if k >= 40.0 { 1.0 } else { line(&SCALE_H, k).min(1.0) }) } else { (line(&ANGLE_V, k), line(&SCALE_V, k).min(1.0)) };
+    (angle.to_radians(), scale)
+}
+
+pub(crate) fn doors_shade(k: f32) -> f32 {
+    const TABLE: [(f32, f32); 12] = [(9.0, 1.0), (12.0, 0.95), (15.0, 0.92), (18.0, 0.88), (21.0, 0.82), (24.0, 0.76), (27.0, 0.70), (30.0, 0.60), (33.0, 0.50), (36.0, 0.38), (39.0, 0.27), (42.0, 0.16)];
+    if k <= TABLE[0].0 {
+        return 1.0;
+    }
+    TABLE.windows(2).find(|w| k <= w[1].0).map_or(TABLE[TABLE.len() - 1].1, |w| w[0].1 + (w[1].1 - w[0].1) * (k - w[0].0) / (w[1].0 - w[0].0))
+}
+
+/// The share of 窓 (`window`)'s new slide over its ground at frame `k` of the 60 (the layer over it is `1 - ` this). Solved from
+/// PowerPoint for Windows' video (`audit-trans-flat-16x9-dur2000-720p-30fps.mp4`, slide 89 `window/horz` and slide 90 `window/vert`, the 60 frames of the motion; 720p, 30
+/// frames a second): in each frame the pixels inside the new slide, whose colours are known from the last frame, are `(1 - a) c + a g`; `a` and the ground's colour `g` come from
+/// a least squares over the three channels with the slide's size searched in the same fit (`scripts/transition-fit/k88_window_layer.py`; the fit's own error 7 to 10 of 255).
+/// `a` is 0.54 at frame 27 and falls straight to 0 at frame 59 (0.538, 0.451, 0.292, 0.149, 0.065 at frames 27, 32, 41, 50, 56 against the line's 0.54, 0.46, 0.31, 0.16, 0.05; the
+/// vertical option's the same); before frame 27 the slide is small and behind the halves. The ground's colour `g` is `window_ground_mix` of the slides' backgrounds.
+pub(crate) fn window_layer(k: f32) -> f32 {
+    let alpha = if k < 27.0 { 0.54 + (0.70 - 0.54) * ((27.0 - k) / 3.0).clamp(0.0, 1.0) } else { 0.54 * (1.0 - ((k - 27.0) / 32.0).clamp(0.0, 1.0)) };
+    1.0 - alpha
+}
+
+/// How far the ground of 窓 (`window`) has gone from the old slide's background colour to the new one's at frame `k` of the 60: straight from frame 5.7 (0) at 0.0225 a
+/// frame to frame 50 (1). Solved from PowerPoint for Windows' video of the horizontal option (the old slide's background white, the new one's black: the ground's grey 133 of
+/// 255 at frame 27, 99 at 32, 55 at 40, 18 at 47, as `1 - g/255` 0.48, 0.61, 0.78, 0.93) and of the vertical one (black to white: 136 at 29, 198 at 41, 232 at 47, 254 at 53,
+/// as `g/255` 0.53, 0.78, 0.91, 1.0): the two give the same line, a mix of the backgrounds (a ground of a fixed grey fitted that deck and no other).
+pub(crate) fn window_ground_mix(k: f32) -> f32 {
+    (0.0225 * (k - 5.7)).clamp(0.0, 1.0)
+}
+
 /// 扉 (`doors`) and 窓 (`window`) at `q` (0 to 1, linear): the old slide splits in two halves (above and below for the horizontal option, left and
 /// right for the vertical one) that swing back from their outer edges, in perspective, and the new slide comes up from the middle of the opening,
 /// growing until it fills the picture. `window` is the same scene on a grey ground with the halves pale (`window`), 扉 on black.
@@ -532,9 +645,25 @@ pub(crate) fn doors(window: bool, horizontal: bool, q: f32, w: f32, h: f32) -> V
     // from 22 to 48 frames through 150 degrees away from the viewer (refitted 2026-11-23 after the halves were made to open into the depth: swept a0 8 to 26, a1 32 to 56, the angle 70 to 180 degrees, the focal 1.2 to 2.4: the doors 0.0160 and 0.0199 -> 0.0142 and 0.0156; the earlier 17.75 to 40 frames and 95 degrees were fitted to the halves swinging toward the viewer), the camera's focal length 1.675 times the width, the new slide grows from 0.45 of its size at frame 22 to 1 at frame 46,
     // fading in over frames 10.75 to 29.5, behind the halves at full strength and in front of them at 0.475 (the window: 0.175); the window's ground is
     // 0.48 white and its halves 0.6 opaque (the doors' ground is black, their halves opaque).
-    let (a0, a1, amax, focal_w, b0, b1, s0, c0, c1) = (22.0, 48.0, 150.0_f32, 1.675, 22.0, 46.0, 0.45, 10.75, 29.5);
-    let (ground, half_opacity, ghost) = if window { (0.48, 0.6, 0.175) } else { (0.0, 1.0, 0.475) };
+    let (a0, a1, amax, focal_w, b0, b1, s0, c0, c1) = (24.0, 48.0, 150.0_f32, 1.675, 22.0, 49.0, 0.45, 10.75, 29.5);
+    // The window's halves start to swing earlier and end later than the doors', and its new slide stops growing earlier. Refitted 2026-11-29 on the videos of
+    // both (`audit-trans-flat-16x9-dur2000-720p-30fps.mp4`, slides 80, 81, 89 and 90, 60 frames each, 720p, 30 frames a second): the angle of the halves solved frame by
+    // frame (the ibisOffice picture with the angle forced to 0 to 180 degrees in steps of 15, against each frame of the video, the least blurred squared difference):
+    // 0 degrees to frame 18, then 15 at 21, 30 at 24 to 27, 45 at 30, 60 to 75 at 33, and 105 to 120 from 36 (from there the halves are out of the picture, the
+    // fit cannot tell them), all four options alike: about 5 degrees a frame from frame 18, 150 at frame 48. Then the numbers `a0, a1, b1` for the pair (doors,
+    // window) were chosen by sweeping them against the four options' errors together (a0 12 to 22, a1 40 to 50, amax 120 to 180, the focal 1.3 to 2.2, b0 18 to 26, b1 42
+    // to 60), taking the figures that lowered every option's error and raised none: the doors' b1 46 to 49; the window's a0 22 to 17, a1 48 to 50. The errors (the mean of
+    // 10, 30, 50, 70 and 90 per cent) before and after: doors horz 0.0142 to 0.0127, doors vert 0.0156 to 0.0155, window horz 0.0118 to 0.0098, window vert 0.0103 to 0.0092.
+    let (a0, a1, b1) = if window { (17.0, 50.0, 46.0) } else { (a0, a1, b1) };
     let k = q * 60.0;
+    // The doors (not the window) follow the frame-by-frame measurements of the solid-colour video (`doors_swing`): the angle, the new slide's size and no perspective.
+    // The origin of `doors_swing`'s frames against this transition's (swept 2026-11-29 on the real-slide video against the doors' errors: horz -10 to -4, vert -4 to 0; shade -8 to 8):
+    // the horizontal option's motion starts 7 frames into the transition, the vertical one's 2 (the measured frames count from the first picture that changes).
+    let (focal_w, swing) = if window { (focal_w, None) } else { (200.0, Some(doors_swing(horizontal, k - if horizontal { 7.0 } else { 2.0 }))) };
+    // The window's grey layer: the ground behind the new slide fades from grey to black and the new slide comes up through it (see `window_layer`).
+    // The ground behind the new slide is the slides' own background mixed from the old one's to the new one's (`window_ground_mix`, painted by the slide show); only the new slide's share over it is here.
+    let new_opacity = if window { window_layer(k) } else { 1.0 };
+    let (half_opacity, ghost) = if window { (0.6, 0.175) } else { (1.0, 0.475) };
     let frac = |a: f32, b: f32| ((k - a) / (b - a)).clamp(0.0, 1.0);
     let focal = focal_w * w;
     let quad = |x0: f32, y0: f32, x1: f32, y1: f32| {
@@ -542,12 +671,8 @@ pub(crate) fn doors(window: bool, horizontal: bool, q: f32, w: f32, h: f32) -> V
         Mesh { vertices: crate::turn3d::MeshVertices::Quad([at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1)]), indices: std::borrow::Cow::Borrowed(crate::turn3d::QUAD_INDICES) }
     };
     let mut cards = Vec::new();
-    // The ground.
-    if ground > 0.0 {
-        cards.push(Card { face: Face::Old, transform: Transform3D::identity(), cull_back: false, shade: 1.0, mesh: Some(quad(0.0, 0.0, w, h)), white: ground, opacity: 0.0 });
-    }
     // The new slide, behind the halves, and a paler copy of it in front of them.
-    let scale = s0 + (1.0 - s0) * frac(b0, b1);
+    let scale = swing.map_or(s0 + (1.0 - s0) * frac(b0, b1), |(_, scale)| scale);
     let new_card = |opacity: f32| Card {
         face: Face::New,
         transform: Transform3D::translate(-w / 2.0, -h / 2.0, 0.0).then(Transform3D::scale(scale, scale, 1.0)).then(Transform3D::translate(w / 2.0, h / 2.0, 0.0)),
@@ -557,9 +682,9 @@ pub(crate) fn doors(window: bool, horizontal: bool, q: f32, w: f32, h: f32) -> V
         white: 0.0,
         opacity,
     };
-    cards.push(new_card(1.0));
+    cards.push(new_card(new_opacity));
     // The halves.
-    let angle = amax.to_radians() * frac(a0, a1);
+    let angle = swing.map_or(amax.to_radians() * frac(a0, a1), |(angle, _)| angle);
     let halves: [([f32; 4], f32); 2] = if horizontal { [([0.0, 0.0, w, h / 2.0], 1.0), ([0.0, h / 2.0, w, h], -1.0)] } else { [([0.0, 0.0, w / 2.0, h], 1.0), ([w / 2.0, 0.0, w, h], -1.0)] };
     for (rect, side) in halves {
         let hinge = if horizontal { if side > 0.0 { -h / 2.0 } else { h / 2.0 } } else if side > 0.0 { -w / 2.0 } else { w / 2.0 };
@@ -572,7 +697,7 @@ pub(crate) fn doors(window: bool, horizontal: bool, q: f32, w: f32, h: f32) -> V
             face: Face::Old,
             transform: Transform3D::translate(-w / 2.0, -h / 2.0, 0.0).then(to_hinge).then(rot).then(from_hinge).then(Transform3D::perspective(focal)).then(Transform3D::translate(w / 2.0, h / 2.0, 0.0)),
             cull_back: false,
-            shade: 1.0,
+            shade: if window { 1.0 } else { doors_shade(k) },
             mesh: Some(quad(rect[0], rect[1], rect[2], rect[3])),
             white: 0.0,
             opacity: if angle > 0.0 { half_opacity } else { 1.0 },
@@ -978,7 +1103,7 @@ pub(crate) fn crush(q: f32, w: f32, h: f32) -> Vec<Card> {
                 let light = ((-0.35 * nx - 0.45 * ny + 0.82 * nz.abs()) / len).clamp(0.0, 1.0);
                 let shade = 1.0 - crumple * (0.55 - 0.55 * light);
                 let avg_z = (a[2] + b[2] + d[2]) / 3.0;
-                let vertices = Arc::new(vec![
+                let vertices = std::sync::Arc::new(vec![
                     MeshVertex::new(tri[0].0, tri[0].1),
                     MeshVertex::new(tri[1].0, tri[1].1),
                     MeshVertex::new(tri[2].0, tri[2].1),

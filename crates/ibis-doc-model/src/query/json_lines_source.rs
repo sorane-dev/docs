@@ -37,6 +37,58 @@ pub fn read_json_lines(path: &Path) -> Result<QTable, String> {
     })
 }
 
+/// Reads a JSON Lines file line by line without holding the table (GitHub issue #263). The columns are the fields in the order they first appear in
+/// the file, so the file is read twice (the first time keeps only the names).
+pub(super) fn stream_json_lines(path: &Path, on_event: &mut dyn FnMut(super::RowEvent) -> Result<(), String>) -> Result<(), String> {
+    if !path.is_file() {
+        return Err("Select a local JSON Lines file".into());
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let each = |on_fields: &mut dyn FnMut(Vec<(String, &RawValue)>, usize) -> Result<(), String>| -> Result<(), String> {
+        let reader = BufReader::new(File::open(path).map_err(|error| error.to_string())?);
+        visit_raw_lines(reader, super::sql_source::MAX_INPUT_BYTES as usize, |line, line_number| {
+            let fields = serde_json::from_slice::<Fields>(line)
+                .map_err(|error| record_error(line_number, error))?;
+            on_fields(fields.0, line_number)
+        })
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    each(&mut |fields, line| {
+        for (key, _) in fields {
+            if exceeds_text_limit(&key) {
+                return Err(format!("Line {line}: field name exceeds the spreadsheet cell limit"));
+            }
+            if !index.contains_key(&key) {
+                if names.len() >= MAX_COLUMNS {
+                    return Err(format!("Line {line}: JSON source exceeds the table size limit"));
+                }
+                index.insert(key.clone(), names.len());
+                names.push(key);
+            }
+        }
+        Ok(())
+    })
+    .map_err(|error| format!("{name}: {error}"))?;
+    if names.is_empty() {
+        return Err(format!("{name}: JSON source contains no fields"));
+    }
+    let columns: Vec<QColumn> = names.iter().map(|n| QColumn { name: n.clone(), ty: QType::Any }).collect();
+    on_event(super::RowEvent::Columns(&columns))?;
+    each(&mut |fields, line| {
+        let mut row = vec![CellValue::Empty; names.len()];
+        for (key, value) in fields {
+            let (value, _) = cell(value).map_err(|error| format!("Line {line}, {key}: {error}"))?;
+            let column = index.get(&key).ok_or_else(|| {
+                format!("Line {line}: JSON Lines fields changed while reading the file")
+            })?;
+            row[*column] = value;
+        }
+        on_event(super::RowEvent::Row(row))
+    })
+    .map_err(|error| format!("{name}: {error}"))
+}
+
 fn read_records(reader: impl BufRead) -> Result<QTable, String> {
     let mut output = Records::default();
     visit_lines(reader, MAX_SOURCE_BYTES, |fields, location| {
@@ -1027,6 +1079,33 @@ fn records_from_array(bytes: &[u8], key: Option<&str>) -> Result<QTable, String>
         }
     }
     output.finish()
+}
+
+/// The fields of one JSON object in the order they are written (a map would sort the
+/// names); a repeated name keeps its first place and its last value.
+struct Fields<'a>(Vec<(String, &'a RawValue)>);
+
+impl<'de> serde::Deserialize<'de> for Fields<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Fields<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Fields<'de>, A::Error> {
+                let mut fields: Vec<(String, &'de RawValue)> = Vec::new();
+                while let Some((name, value)) = map.next_entry::<String, &'de RawValue>()? {
+                    match fields.iter_mut().find(|(known, _)| *known == name) {
+                        Some(slot) => slot.1 = value,
+                        None => fields.push((name, value)),
+                    }
+                }
+                Ok(Fields(fields))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
 }
 
 fn cell(raw: &RawValue) -> Result<(CellValue, Option<QType>), String> {

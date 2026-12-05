@@ -375,16 +375,20 @@ pub(crate) fn decode_stream_bytes_with_limit(
 }
 
 fn apply_png_predictor(data: &[u8], row_bytes: usize, bpp: usize) -> Result<Vec<u8>> {
-    let stride = row_bytes + 1;
-    if stride == 0 {
+    let stride = row_bytes.saturating_add(1);
+    // A row longer than all the data (`/Columns` of a hostile file) holds no row: nothing is allocated for it.
+    if stride == 0 || stride > data.len() {
         return Ok(Vec::new());
     }
     let rows = data.len() / stride;
     if rows == 0 {
         return Ok(Vec::new());
     }
+    // limit-ok: at most the data (rows of the data's length / stride)
     let mut out = Vec::with_capacity(rows * row_bytes);
+    // limit-ok: a row is no longer than the data (checked above)
     let mut prev = vec![0u8; row_bytes];
+    // limit-ok: a row is no longer than the data (checked above)
     let mut curr = vec![0u8; row_bytes];
 
     for r in 0..rows {

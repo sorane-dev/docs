@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::ext::*;
 use crate::report_quotient::{ExclusionReason, RankingDirection, RankingFilter, RankingPage, ReportAnalysis, AnalysisError, FilteredRanking, RankPage, RankedRow, RankingResult, RateEffect};
 use crate::shell::chrome::{Dropdown, DropdownItem, SidebarPanel, action_button, panel_message};
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::{format, text};
 
 #[path = "report_quotient_view.rs"]
@@ -301,7 +301,7 @@ impl QueryReportPanel {
 }
 
 #[ibis_office_macros::editor_ext(QueryReportPanelExt)]
-impl SlideEditor {
+impl BaseEditor {
     fn chart_review_candidate<'a>(&self, panel: &'a QueryReportPanel, review: &'a ReviewedRefresh) -> Option<&'a Presentation> {
         if !self.sidebar_open || panel.preview.busy() || self.page_layout_shown()
             || !review.result["charts"].as_array().is_some_and(|charts| charts.iter().any(|chart| chart["changed"] == true))
@@ -985,7 +985,7 @@ impl SlideEditor {
                         label = Some(display.clone());
                     }
                     let name = name.to_owned();
-                    DropdownItem::new(display).checked(checked).on_select(std::rc::Rc::new(move |editor: &mut SlideEditor, _, cx| {
+                    DropdownItem::new(display).checked(checked).on_select(std::rc::Rc::new(move |editor: &mut BaseEditor, _, cx| {
                         if let Some(panel) = editor.query_reports_mut()
                             .filter(|panel| !panel.preview.picking() && panel.preview.generation == generation)
                         {

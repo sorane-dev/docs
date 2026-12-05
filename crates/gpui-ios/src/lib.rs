@@ -12,6 +12,6 @@ mod window;
 pub use bridge::{
     KeyboardInfo, KeyboardKind, hide_keyboard, hw_ec_public_key, hw_ec_sign, hw_storage_key,
     keyboard, load_google_session, make_non_null_view, nfc_close, nfc_is_available,
-    nfc_transceive, nfc_wait_for_tag, store_google_session, sync_saved_file,
+    nfc_transceive, nfc_wait_for_tag, store_google_session, sync_saved_file, set_edge_colors, set_keyboard_type,
 };
-pub use platform::IosPlatform;
+pub use platform::{IosPlatform, headless_text_system};

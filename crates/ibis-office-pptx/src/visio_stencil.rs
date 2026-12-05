@@ -16,7 +16,7 @@ use ibis_doc_model::{
 };
 
 use crate::ext::*;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 use crate::shell::icons::Material;
 use crate::shell::palette::rgb;
@@ -221,7 +221,7 @@ pub(crate) fn nearest_cardinal_site<'a>(
 }
 
 /// Update hovered connection site while a connector tool is armed in Visio draft mode.
-pub(crate) fn update_connector_hover(editor: &mut SlideEditor, position: Point<Pixels>, cx: &mut Context<SlideEditor>) {
+pub(crate) fn update_connector_hover(editor: &mut BaseEditor, position: Point<Pixels>, cx: &mut Context<BaseEditor>) {
     let next = if editor.is_visio_draft()
         && matches!(editor.pptx_tool(), Tool::Line { .. })
         && editor.shape_edit.drag.is_none()
@@ -241,7 +241,7 @@ pub(crate) fn update_connector_hover(editor: &mut SlideEditor, position: Point<P
     }
 }
 
-pub(crate) fn clear_connector_hover(editor: &mut SlideEditor) -> bool {
+pub(crate) fn clear_connector_hover(editor: &mut BaseEditor) -> bool {
     if let Some(st) = editor.pptx_mut()
         && st.visio_hover_site.is_some()
     {
@@ -253,7 +253,7 @@ pub(crate) fn clear_connector_hover(editor: &mut SlideEditor) -> bool {
 
 /// Render Visio cardinal connection points and highlight active snap targets
 /// when a connector tool is armed or a connector is being drawn/reconnected.
-pub(crate) fn render_connection_points(editor: &SlideEditor, scale: f32, cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
+pub(crate) fn render_connection_points(editor: &BaseEditor, scale: f32, cx: &mut Context<BaseEditor>) -> Option<AnyElement> {
     if !editor.is_visio_draft() {
         return None;
     }
@@ -263,7 +263,7 @@ pub(crate) fn render_connection_points(editor: &SlideEditor, scale: f32, cx: &mu
     let is_line_place = matches!(drag, Some(Drag::Place { tool: Tool::Line { .. }, .. }));
     let is_line_resize = matches!(
         drag,
-        Some(Drag::Resize { shape, .. })
+        Some(Drag::Shape(crate::shell::shape_gesture::ShapeDrag { gesture: crate::shell::shape_gesture::Gesture::Resize { shape, .. }, .. }))
             if slide.shape(*shape).is_some_and(|s| matches!(s.kind, ShapeKind::Line(_)))
     );
     if !is_line_tool && !is_line_place && !is_line_resize {
@@ -291,7 +291,7 @@ pub(crate) fn render_connection_points(editor: &SlideEditor, scale: f32, cx: &mu
                     active_sites.push((id, site));
                 }
             }
-            Drag::Resize { shape, handle, current, .. } => {
+            Drag::Shape(crate::shell::shape_gesture::ShapeDrag { gesture: crate::shell::shape_gesture::Gesture::Resize { shape, handle, .. }, current, .. }) => {
                 if let Some(line) = slide.shape(*shape)
                     && matches!(line.kind, ShapeKind::Line(_))
                 {
@@ -398,7 +398,7 @@ fn make_glued_arrow(
     (line, glue)
 }
 
-fn next_shape_id(editor: &SlideEditor) -> u64 {
+fn next_shape_id(editor: &BaseEditor) -> u64 {
     editor.slide().shapes.iter().map(|s| s.id.0).max().unwrap_or(0) + 1
 }
 
@@ -408,10 +408,10 @@ fn next_shape_id(editor: &SlideEditor) -> u64 {
 /// places the new shape beside it (or below if near the right edge) and glues
 /// a straight arrow connector between them as a single undo step.
 pub(crate) fn place_stencil(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     stencil_id: &str,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     let Some(item) = STENCILS.iter().find(|s| s.id == stencil_id) else {
         return;
@@ -515,10 +515,10 @@ pub(crate) fn place_stencil(
 
 /// Insert a 1-click starter flowchart template (fully VSDX-exportable).
 pub(crate) fn insert_starter_template(
-    editor: &mut SlideEditor,
+    editor: &mut BaseEditor,
     template: StarterTemplate,
     window: &mut Window,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) {
     editor.commit_edit(window, cx);
     editor.set_pptx_tool(Tool::Select, window, cx);
@@ -619,7 +619,7 @@ pub(crate) fn insert_starter_template(
 
 /// Apply a quick solid fill color to the current selection, or set it as the
 /// fill override for subsequent stencil placements when nothing is selected.
-fn apply_quick_color(editor: &mut SlideEditor, hex: u32, cx: &mut Context<SlideEditor>) {
+fn apply_quick_color(editor: &mut BaseEditor, hex: u32, cx: &mut Context<BaseEditor>) {
     let has_selection = !editor.selected_shapes().is_empty();
     if let Some(st) = editor.pptx_mut() {
         st.visio_fill_override = if st.visio_fill_override == Some(hex) && !has_selection {
@@ -635,7 +635,7 @@ fn apply_quick_color(editor: &mut SlideEditor, hex: u32, cx: &mut Context<SlideE
 }
 
 /// Render the Visio-style stencil palette in the left pane.
-pub(crate) fn render_stencil_pane(editor: &SlideEditor, cx: &mut Context<SlideEditor>) -> AnyElement {
+pub(crate) fn render_stencil_pane(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyElement {
     let theme = cx.theme();
     let pane_w = editor.pane_width_now();
     let tool = editor.pptx_tool();
@@ -905,7 +905,7 @@ pub(crate) fn render_stencil_pane(editor: &SlideEditor, cx: &mut Context<SlideEd
 /// The outer wrapper does not intercept pointer events so dragging on the canvas
 /// with a shape/connector tool works as usual; only the quick-start template
 /// buttons capture clicks.
-pub(crate) fn render_empty_canvas_guide(editor: &SlideEditor, cx: &mut Context<SlideEditor>) -> Option<AnyElement> {
+pub(crate) fn render_empty_canvas_guide(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> Option<AnyElement> {
     if !editor.is_visio_draft() || !editor.slide().shapes.is_empty() {
         return None;
     }

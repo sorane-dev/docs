@@ -6,7 +6,7 @@
 use crate::ext::*;
 use crate::shell::{
     chrome::{ActionButtonKind, ActionDefinition, SidebarPanel, action_bar},
-    editor::SlideEditor,
+    editor::BaseEditor,
     i18n::text,
 };
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
@@ -42,7 +42,7 @@ fn format_bytes(bytes: usize) -> String {
 
 fn status_section(
     status: &ExternalDatasetStatus,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> AnyElement {
     let kind = status.kind;
     let id_prefix = kind.as_str();
@@ -158,7 +158,7 @@ fn status_section(
 }
 
 #[ibis_office_macros::editor_ext(ReconcileDatasets)]
-impl SlideEditor {
+impl BaseEditor {
     pub fn open_reconcile_datasets_panel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let s = self.wb_mut();

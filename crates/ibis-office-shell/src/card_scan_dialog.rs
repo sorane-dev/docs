@@ -16,7 +16,7 @@ use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
 use crate::cose_mdoc_store::{
     DEFAULT_STORAGE_KEY_ALIAS, HardwareDeviceKey, load_hardware_storage_key,
 };
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::i18n::text;
 use crate::jpki_card::pcsc_native::PcscCardTransport;
 use crate::jpki_card::{AID_CARD_AP, CardTransport, MyNumberPortrait, select_df_response};
@@ -244,7 +244,7 @@ impl ScanValues {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn open_card_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.card_scan_running {
             return;

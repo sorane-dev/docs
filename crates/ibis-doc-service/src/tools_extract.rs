@@ -269,6 +269,12 @@ fn convert_to_office(service: &mut Service, args: &Value) -> Result<Value, ToolE
                 "cannot convert PDF source directly to OOXML",
             ));
         }
+        ibis_formats::Kind::Diagram => {
+            return Err(ToolError::new(
+                "unsupported_operation",
+                "cannot convert diagram source directly to OOXML",
+            ));
+        }
     };
     let out_ext = out_path
         .extension()

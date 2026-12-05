@@ -2,7 +2,7 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Obsidian-style desktop workspace shell (`SoraneWorkspace`) wrapping ibisOffice's
-//! [`SlideEditor`] as an embedded document engine.
+//! [`BaseEditor`] as an embedded document engine.
 
 use std::path::Path;
 

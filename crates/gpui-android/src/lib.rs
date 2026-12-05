@@ -5,6 +5,7 @@
 #![cfg(target_os = "android")]
 mod dispatcher;
 mod display;
+mod ime_key;
 mod jni_bridge;
 mod platform;
 mod window;
@@ -17,6 +18,7 @@ pub use jni_bridge::{
     set_gemini_live_muted, set_safe_area_fn, share_text, show_local_assistant, start_gemini_live,
     stop_gemini_live, store_google_session, sync_saved_file,
 };
+pub use jni_bridge::{hide_splash, move_task_to_back, open_settings_screen, sdk_int, set_edge_colors, set_input_type};
 pub use platform::AndroidPlatform;
 
 pub fn init_logging() {

@@ -34,7 +34,8 @@ pub fn decode_thumbnail_bmp(data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
 }
 
 fn thumbnail_stream(data: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-    let container = super::source_document(data)?.container;
+    let data = super::source_document(data)?;
+    let container = super::open_container(&data)?;
     let entries = container
         .directory()
         .map_err(|e| Error::new(e.to_string()))?;
@@ -118,6 +119,11 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     }
     let pixel_bytes = usize::try_from(candidate.declared_dib_bytes - 40).map_err(|_| bad())?;
     let bmp_size = 54usize.checked_add(pixel_bytes).ok_or_else(bad)?;
+    // A thumbnail is small: a header that declares more than 256 MiB of pixels is a broken one (nothing is allocated for it).
+    if bmp_size > 256 << 20 {
+        return Err(bad());
+    }
+    // limit-ok: at most 256 MiB (checked above)
     let mut bmp = Vec::with_capacity(bmp_size);
     bmp.extend_from_slice(b"BM");
     bmp.extend_from_slice(&u32::try_from(bmp_size).map_err(|_| bad())?.to_le_bytes());
@@ -145,6 +151,7 @@ fn decode(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         if end > bmp_size {
             return Err(bad());
         }
+        // limit-ok: `end` is at most `bmp_size` (checked just above)
         bmp.resize(end, value);
     }
     if bmp.len() != bmp_size {

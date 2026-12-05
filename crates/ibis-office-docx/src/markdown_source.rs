@@ -25,7 +25,7 @@ use ibis_doc_model::{Block, FlowCommand, FlowDocument, FlowPos, FlowRunKind, Med
 use ibis_formats::markdown::MarkdownSourceMap;
 
 use crate::ext::*;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
     SectionSpan, SourceDialect, law_section_spans, multi_source_highlighter_factory, section_for_line,
 };
@@ -763,11 +763,11 @@ fn remap_document_media(doc: &mut FlowDocument, remap: &BTreeMap<MediaId, MediaI
 }
 
 // ---------------------------------------------------------------------------
-// SlideEditor extension methods
+// BaseEditor extension methods
 // ---------------------------------------------------------------------------
 
 #[ibis_office_macros::editor_ext(MarkdownSource)]
-impl SlideEditor {
+impl BaseEditor {
     /// Current Markdown view mode (`Visual`, `Split`, or `Source`).
     pub fn markdown_view_mode(&self) -> MarkdownViewMode {
         self.doc_state()

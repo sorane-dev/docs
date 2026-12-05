@@ -92,18 +92,61 @@ fn log_for(version: &str) -> Option<Log> {
     Some(Log::new(paths::log_file()?, version))
 }
 
-/// ヘルプ > 更新のログを表示: show `updater.log` in Finder (Explorer).
-pub(crate) fn reveal_log(cx: &mut App) {
-    let Some(path) = paths::log_file() else { return };
-    if !path.exists() {
-        // Nothing logged yet: show the folder it will be in.
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            crate::external::open_with_system(dir, cx);
-        }
+thread_local! {
+    /// The last thing 更新のログを表示 said instead of showing the log (for the tests).
+    static LOG_NOTICE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What 更新のログを表示 last said instead of showing the log (the tests').
+pub fn log_notice_for_test() -> Option<String> {
+    LOG_NOTICE.with(|n| n.borrow().clone())
+}
+
+/// ヘルプ > 更新のログを表示: show `updater.log` in a document window (K0125). Not the folder: a copy of its text, read only, with no file (`BaseEditor::update_log`), so that
+/// nothing written there can overwrite the log and the update process can go on appending to it, truncating it and removing it. Pressed again, the window that has it reads the log
+/// again and comes to the front. No log yet (or an empty one), or one that cannot be read: it says so and opens nothing, makes no folder and no file.
+pub fn reveal_log(cx: &mut App) {
+    LOG_NOTICE.with(|n| *n.borrow_mut() = None);
+    let notice = |cx: &mut App, text: String| {
+        LOG_NOTICE.with(|n| *n.borrow_mut() = Some(text.clone()));
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            prompt(cx, PromptLevel::Info, i18n::text("help.update-log").to_string(), text, vec![PromptButton::ok("OK")]).await;
+        })
+        .detach();
+    };
+    let Some(path) = paths::log_file() else {
+        notice(cx, i18n::text("fix.update.log-none").to_string());
         return;
+    };
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+        Ok(meta) if meta.is_file() => return notice(cx, i18n::text("fix.update.log-none").to_string()),
+        Ok(_) => return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &"not a file")])),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return notice(cx, i18n::text("fix.update.log-none").to_string()),
+        Err(e) => return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &e.to_string())])),
     }
-    crate::external::reveal_path(&path, cx);
+    // A log that cannot be opened for reading is told before a window is made for it.
+    if let Err(e) = std::fs::File::open(&path) {
+        return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &e.to_string())]));
+    }
+    // The window that shows it already: read again, in front.
+    for window in cx.windows() {
+        let Some(root) = window.downcast::<gpui_kit::component::Root>() else { continue };
+        let editor = root.update(cx, |root, _, _| root.view().clone().downcast::<crate::editor::BaseEditor>().ok()).ok().flatten();
+        if let Some(editor) = editor
+            && editor.read(cx).update_log
+        {
+            let again = path.clone();
+            window
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    editor.update(cx, |e, cx| e.open_path(again, None, window, cx))
+                })
+                .ok();
+            return;
+        }
+    }
+    crate::app::open_path_in_app(path, cx);
 }
 
 // ---- Start-up ----------------------------------------------------------
@@ -888,7 +931,7 @@ fn start_updater(log: &Log, version: &str, unpacked: &Unpacked, _artifact: Optio
         .arg("--workdir")
         .arg(&workdir)
         // Not inside the folder being replaced (Windows cannot rename a folder a process is in) or the one being removed.
-        .current_dir(std::env::temp_dir())
+        .current_dir(std::env::temp_dir()) // temp-ok: only the folder the child starts in, nothing is made there
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if !crate::external::may_launch(|| format!("the updater {}", unpacked.updater.display())) {
@@ -908,5 +951,21 @@ mod tests {
         assert!(decode_hex::<2>("0f").is_none());
         assert!(decode_hex::<2>("xxff").is_none());
         assert!(decode_hex::<2>("éff").is_none());
+    }
+
+    #[test]
+    fn a_windows_arm64_pc_prefers_the_arm64_zip_and_falls_back_to_the_x64_one() {
+        // SAFETY: no other test reads this variable.
+        unsafe { std::env::set_var("IBIS_WINDOWS_ARM64", "1") };
+        let arm = zip_names("0.9.0");
+        unsafe { std::env::set_var("IBIS_WINDOWS_ARM64", "0") };
+        let plain = zip_names("0.9.0");
+        unsafe { std::env::remove_var("IBIS_WINDOWS_ARM64") };
+        assert_eq!(plain, vec![zip_name("0.9.0")]);
+        if cfg!(windows) {
+            assert_eq!(arm, vec!["ibisOffice-0.9.0-Windows-arm64.zip".to_string(), "ibisOffice-0.9.0-Windows.zip".to_string()]);
+        } else {
+            assert_eq!(arm, plain);
+        }
     }
 }

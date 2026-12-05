@@ -4,7 +4,7 @@
 
 use gpui_kit::*;
 
-use crate::{editor::SlideEditor, i18n::text};
+use crate::{editor::BaseEditor, i18n::text};
 use ibis_lawtext::{LawDoc, parse_law_input};
 
 #[cfg(not(target_family = "wasm"))]
@@ -51,7 +51,7 @@ fn label(name: &str, law: &LawDoc) -> String {
     label.trim_end().to_owned()
 }
 
-impl SlideEditor {
+impl BaseEditor {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn has_law_source(&self) -> bool {
         if self.kind() != ibis_formats::Kind::Document || self.loading {

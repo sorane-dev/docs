@@ -94,6 +94,10 @@ pub(crate) struct Open {
     pub redo_states: Vec<String>,
     /// A version out of Git: it is not written over `path`.
     pub pinned: bool,
+    /// A document of an ibisOffice window (`live.rs`): the window owns it; a save does not write over its file and does not make it clean.
+    pub live: bool,
+    /// The document's `change_serial` as of the end of the last call (a live document changed in its window since is told by it).
+    pub seen_serial: u64,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -180,6 +184,8 @@ pub struct Service {
     draft: Option<Draft>,
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) report_refresh: Option<crate::tools_sqlite::ReviewedReportRefresh>,
+    /// The running ibisOffice (`--running-app`): a call on a document of its windows is made there.
+    pub(crate) remote: Option<Box<dyn RemoteLink>>,
 }
 
 impl Service {
@@ -188,6 +194,7 @@ impl Service {
         Self { allow_dirs: paths::canonical_dirs(allow_dirs), read_only, limits, documents: BTreeMap::new(), exporter: None, version: env!("CARGO_PKG_VERSION").to_string(), counter: 0, draft: None,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             report_refresh: None,
+            remote: None,
         }
     }
 
@@ -265,6 +272,12 @@ impl Service {
             return Err(ToolError::invalid("the arguments are not an object"));
         }
         let document_id = args.get("document_id").and_then(Value::as_str).map(str::to_string);
+        // A document of a window is used in the program that has the window (#159).
+        if let Some(remote) = self.remote.as_mut()
+            && (name == "app_list_window_documents" || name.ends_with("_assistant_status") || name.ends_with("_assistant_prompt") || name.ends_with("_assistant_result") || document_id.as_deref().is_some_and(is_window_document_id))
+        {
+            return remote.call(name, args);
+        }
         // Design 159, 3.3: `expected_revision` is checked once, before anything is changed (a save checks it against the file itself, in the tool).
         let mut stripped;
         let mut run_args = args;
@@ -391,4 +404,45 @@ pub(crate) fn page<T: Clone>(args: &Value, items: &[T], default_limit: usize) ->
     }
     let end = (offset + limit).min(items.len());
     Ok((items[offset..end].to_vec(), (end < items.len()).then_some(end)))
+}
+
+/// The way to the running ibisOffice (#159): the documents of its windows are used where they are, so a call on one is made by the program that has the window.
+pub trait RemoteLink: Send {
+    /// Make the call there and bring back its result.
+    fn call(&mut self, name: &str, args: &Value) -> Result<Value, ToolError>;
+}
+
+/// The id of a document of a window (`w` and a number); the ids of the documents this service opened itself start with `d`.
+pub fn is_window_document_id(id: &str) -> bool {
+    id.strip_prefix('w').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl Service {
+    /// Use the running ibisOffice for the documents of its windows.
+    pub fn set_remote(&mut self, link: Option<Box<dyn RemoteLink>>) {
+        self.remote = link;
+    }
+
+    /// Whether a running ibisOffice is connected.
+    pub fn has_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// What the link tells the program on the other end to keep to (the folders, read-only, the limits).
+    pub fn policy(&self) -> (Vec<PathBuf>, bool, Limits) {
+        (self.allow_dirs.clone(), self.read_only, self.limits.clone())
+    }
+
+    /// Keep to what a connected client asked (the program that has the windows serves clients with different folders).
+    pub fn set_policy(&mut self, allow_dirs: Vec<PathBuf>, read_only: bool, limits: Limits) {
+        self.allow_dirs = paths::canonical_dirs(&allow_dirs);
+        self.read_only = read_only;
+        self.limits = limits;
+    }
+}
+
+impl Service {
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.read_only
+    }
 }

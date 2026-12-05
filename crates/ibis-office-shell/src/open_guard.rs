@@ -14,7 +14,7 @@ use std::path::Path;
 
 use gpui_kit::*;
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 /// Whether `a` and `b` are the same file: through symbolic links, `..`, a trailing separator,
 /// and (on the systems whose volumes ignore case) upper and lower case.
@@ -69,7 +69,7 @@ pub(crate) fn raise_if_open(path: &Path, skip: Option<EntityId>, cx: &mut App) -
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     /// Whether this window shows (or is loading) the file at `path`.
     pub fn shows_path(&self, path: &Path) -> bool {
         self.path.iter().chain(self.watch.opening_path.iter()).any(|own| same_file(own, path))

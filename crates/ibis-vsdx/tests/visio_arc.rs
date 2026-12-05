@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use std::path::PathBuf;
@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use ibis_pdf::{DisplayCmd, scene::PathCmd};
 use ibis_vsdx::VsdxContainer;
 
+mod common;
+
 #[test]
-#[ignore = "requires the published Aspose modified.vsdx sample"]
 fn renders_circular_line_jumps_in_a_published_visio_file() {
-    let path = PathBuf::from(std::env::var_os("VSDX_VISIO_ARC_SAMPLE").unwrap());
+    let Some(path) = common::sample_path("VSDX_VISIO_ARC_SAMPLE", "modified.vsdx") else { return };
     let bytes = std::fs::read(path).unwrap();
     let doc = VsdxContainer::from_bytes(bytes.into()).unwrap();
     let mut found = false;
@@ -51,12 +52,11 @@ fn renders_circular_line_jumps_in_a_published_visio_file() {
 }
 
 #[test]
-#[ignore = "requires the published Data Warehouse & Analytics Platform VSDX"]
 fn reconnects_a_circular_line_jump_in_an_unmodified_visio_drawing() {
     use ibis_ooxml::zip::Archive;
     use ibis_vsdx::geometry_edit::{Endpoint, GeometryEdit};
 
-    let input = PathBuf::from(std::env::var_os("VSDX_VISIO_GLUED_ARC_SAMPLE").unwrap());
+    let Some(input) = common::sample_path("VSDX_VISIO_GLUED_ARC_SAMPLE", "Data Warehouse & Analytics Platform.vsdx") else { return };
     let original = std::fs::read(&input).unwrap();
     let doc = VsdxContainer::from_bytes(original.clone().into()).unwrap();
     let start = (4.900646825681039_f32 * 72.0, 3.960531922441815_f32 * 72.0);

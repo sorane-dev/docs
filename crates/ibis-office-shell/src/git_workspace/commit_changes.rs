@@ -12,7 +12,7 @@ use super::{
     GitWorkspace, Result, filename, short,
     working_tree::{git, git_diff_document},
 };
-use crate::{editor::SlideEditor, i18n::text};
+use crate::{editor::BaseEditor, i18n::text};
 
 const FILES_PER_PAGE: usize = 100;
 
@@ -82,7 +82,7 @@ fn commit_changes(root: &Path, id: gix::ObjectId) -> Result<CommitChanges> {
     })
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(super) fn git_show_commit_changes(
         &mut self,
         id: gix::ObjectId,

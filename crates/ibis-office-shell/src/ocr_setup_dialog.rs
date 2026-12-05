@@ -15,7 +15,7 @@ use gpui_kit::*;
 use ibis_ocr::models::{CORE_MODELS, MODEL_LICENSE_NAME};
 
 use super::chrome;
-use super::editor::SlideEditor;
+use super::editor::BaseEditor;
 use super::font_setup::{self, DownloadError};
 use super::i18n::text;
 use super::ocr_setup;
@@ -44,7 +44,7 @@ struct OcrSetupState {
 
 type Shared = Rc<RefCell<OcrSetupState>>;
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn ocr_setup_is_open(&self) -> bool {
         self.ocr_setup_state().is_some()
     }

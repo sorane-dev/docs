@@ -10,7 +10,7 @@ use gpui_kit::{Context, Window};
 use ibis_doc_model::Rgb;
 use serde_json::Value;
 
-use crate::{editor::SlideEditor, i18n};
+use crate::{editor::BaseEditor, i18n};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SWATCHES: usize = 512;
@@ -158,7 +158,7 @@ fn parse(bytes: &[u8]) -> Option<Import> {
     })
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn choose_design_tokens(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         {

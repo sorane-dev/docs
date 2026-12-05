@@ -7,7 +7,7 @@ use gpui_kit::{
 };
 
 use crate::chrome::{Handler, MenuEntry, MenuId, menu_item_display_label};
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::menu_bar::BarMenu;
 
 #[derive(Clone, PartialEq, Action)]
@@ -72,7 +72,7 @@ fn native_menu(label: SharedString, items: Vec<Item>, generation: u64) -> Menu {
 
 struct ActiveMenu {
     window: AnyWindowHandle,
-    editor: WeakEntity<SlideEditor>,
+    editor: WeakEntity<BaseEditor>,
     entries: Vec<(BarMenu, SharedString, Vec<Item>)>,
     handlers: Vec<Option<Handler>>,
     generation: u64,
@@ -132,7 +132,7 @@ fn dispatch_menu_command(action: &RunMenuCommand, cx: &mut App) {
     });
 }
 
-fn document_commands_blocked(editor: &SlideEditor) -> bool {
+fn document_commands_blocked(editor: &BaseEditor) -> bool {
     editor.dialog_is_modal()
         || editor.interaction_layer().is_confirmation()
         || editor.show_running()
@@ -151,7 +151,7 @@ pub(crate) fn refresh(cx: &mut App) -> bool {
     true
 }
 
-pub fn sync(editor: &SlideEditor, window: &Window, cx: &mut Context<SlideEditor>) {
+pub fn sync(editor: &BaseEditor, window: &Window, cx: &mut Context<BaseEditor>) {
     let handle = window.window_handle();
     if cx.active_window() != Some(handle) {
         return;

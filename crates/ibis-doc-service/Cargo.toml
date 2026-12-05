@@ -34,6 +34,9 @@ arrow-array = "60"
 arrow-ipc = { version = "60", default-features = false }
 datacraft-jet = "0.2"
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+
 [dev-dependencies]
 ibis-test-support.workspace = true
 ibis-ooxml.workspace = true

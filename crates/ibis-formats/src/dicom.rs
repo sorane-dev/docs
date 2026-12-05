@@ -258,6 +258,73 @@ pub fn anonymize_and_extract(
     })
 }
 
+/// What kind of information a tag holds, for the table in the medical image dialog (K0103).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagCategory {
+    Patient,
+    Institution,
+    Date,
+    Device,
+    Other,
+}
+
+/// One element of a DICOM file as the tag table shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagInfo {
+    pub tag: Tag,
+    /// The standard keyword (`PatientName`), or empty for a private or unknown tag.
+    pub name: String,
+    /// The value representation (`PN`, `DA`, ...).
+    pub vr: String,
+    /// The value as text, cut at 40 characters (`(binary)` for pixel data and the like).
+    pub value: String,
+    pub category: TagCategory,
+    /// The tag may identify a person or a place (patient, institution, dates, names of people).
+    pub may_identify: bool,
+    /// The tag is always taken out ([`DEFAULT_PII_TAGS`]; the dates when asked).
+    pub always_stripped: bool,
+}
+
+/// The category of `tag` (by its place in the standard).
+pub fn tag_category(tag: Tag, vr: &str) -> TagCategory {
+    match (tag.0, tag.1) {
+        (0x0010, _) => TagCategory::Patient,
+        (0x0008, 0x0080 | 0x0081 | 0x0090 | 0x0092 | 0x0094 | 0x1040 | 0x1048 | 0x1050 | 0x1060 | 0x1070) => TagCategory::Institution,
+        (0x0008, 0x0070 | 0x1010 | 0x1090) | (0x0018, _) | (0x0050, _) => TagCategory::Device,
+        _ if matches!(vr, "DA" | "TM" | "DT") => TagCategory::Date,
+        _ => TagCategory::Other,
+    }
+}
+
+/// The elements of the file's data set (not the file meta group), in tag order, for the table of tags to take out. Pixel data and other
+/// long binary values are listed without their bytes.
+pub fn list_tags(data: &[u8]) -> Result<Vec<TagInfo>, Error> {
+    use dicom_core::dictionary::DataDictionary as _;
+    if !is_dicom(data) {
+        return Err(Error::new("DICOM Part 10 ヘッダ (DICM) が見つかりません"));
+    }
+    let obj = from_reader(Cursor::new(data)).map_err(|e| Error::new(format!("DICOM の読み込みに失敗しました: {e}")))?;
+    let always: Vec<Tag> = DEFAULT_PII_TAGS.iter().map(|(t, _)| *t).collect();
+    let mut out = Vec::new();
+    for element in obj.iter() {
+        let tag = element.header().tag;
+        let vr = element.header().vr().to_string().to_string();
+        let name = dicom_dictionary_std::StandardDataDictionary.by_tag(tag).map(|e| e.alias.to_string()).unwrap_or_default();
+        let binary = matches!(vr.as_str(), "OB" | "OW" | "OF" | "OD" | "OL" | "UN" | "SQ");
+        let value = if binary {
+            "(binary)".to_string()
+        } else {
+            let text = element.to_str().map(|v| v.trim().to_string()).unwrap_or_default();
+            text.chars().take(40).collect()
+        };
+        let category = tag_category(tag, &vr);
+        let may_identify = matches!(category, TagCategory::Patient | TagCategory::Institution | TagCategory::Date) || vr == "PN";
+        out.push(TagInfo { tag, name, vr, value, category, may_identify, always_stripped: always.contains(&tag) });
+    }
+    out.sort_by_key(|t| (t.tag.0, t.tag.1));
+    Ok(out)
+}
+
 /// Convert `.dcm` bytes into a non-diagnostic, anonymized Markdown document
 /// suitable for opening in ibisOffice as a Word/DOCX case-report draft.
 pub fn input_to_markdown(data: &[u8]) -> Result<Option<String>, Error> {
@@ -392,6 +459,7 @@ fn extract_uncompressed_png(
         if raw.len() < needed {
             return None;
         }
+        // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
         let mut out = Vec::with_capacity(px_count * 4);
         for chunk in raw[..needed].chunks_exact(3) {
             out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
@@ -402,6 +470,7 @@ fn extract_uncompressed_png(
             return None;
         }
         let invert = photometric == "MONOCHROME1";
+        // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
         let mut out = Vec::with_capacity(px_count * 4);
         for &v in &raw[..px_count] {
             let g = if invert { 255 - v } else { v };
@@ -426,6 +495,7 @@ fn extract_uncompressed_png(
             .collect();
         let span = (max_v.saturating_sub(min_v)).max(1) as f32;
         let invert = photometric == "MONOCHROME1";
+        // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
         let mut out = Vec::with_capacity(px_count * 4);
         for v in vals {
             let norm = (((v - min_v) as f32 / span) * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -480,6 +550,7 @@ fn extract_jpeg2000_png(
     let px_count = (decoded.width as usize).checked_mul(decoded.height as usize)?;
     let rgba = match decoded.channels {
         1 => {
+            // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
             let mut out = Vec::with_capacity(px_count * 4);
             for &g in decoded.data.iter().take(px_count) {
                 out.extend_from_slice(&[g, g, g, 255]);
@@ -487,6 +558,7 @@ fn extract_jpeg2000_png(
             out
         }
         3 => {
+            // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
             let mut out = Vec::with_capacity(px_count * 4);
             for chunk in decoded.data.chunks_exact(3).take(px_count) {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
@@ -540,6 +612,7 @@ fn extract_jpegls_png(
     let to_u8 = |s: u16| -> u8 { (s >> shift).min(255) as u8 };
     let rgba = match decoded.components {
         1 => {
+            // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
             let mut out = Vec::with_capacity(px_count * 4);
             for &s in decoded.samples.iter().take(px_count) {
                 let g = to_u8(s);
@@ -548,6 +621,7 @@ fn extract_jpegls_png(
             out
         }
         3 if decoded.samples.len() >= px_count * 3 => {
+            // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
             let mut out = Vec::with_capacity(px_count * 4);
             let r = &decoded.samples[..px_count];
             let g = &decoded.samples[px_count..px_count * 2];
@@ -604,6 +678,7 @@ fn extract_jxl_png(
     let px_count = (w as usize).checked_mul(h as usize)?;
     let to_u8 = |v: f32| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
 
+    // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
     let mut rgba = Vec::with_capacity(px_count * 4);
     match ch {
         1 => {
@@ -731,6 +806,7 @@ fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(tag);
     out.extend_from_slice(data);
+    // limit-ok: the pixels of an image that is in memory (the check of its data above, or the decoder's own image)
     let mut crc_input = Vec::with_capacity(4 + data.len());
     crc_input.extend_from_slice(tag);
     crc_input.extend_from_slice(data);

@@ -37,13 +37,21 @@ python3 scripts/check-gpui-hazards.py
 
 PROFILE=debug
 FLAGS=()
-if [[ "${1:-}" == "--release" ]]; then
-  PROFILE=release
-  FLAGS=(--release)
-  export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
-  export CARGO_PROFILE_RELEASE_LTO=thin
-  export CARGO_PROFILE_RELEASE_PANIC=abort
-fi
+FEATURES=()
+TARGET=target/dist
+PKG=www/pkg
+for arg in "$@"; do
+  case "$arg" in
+    --release)
+      PROFILE=release
+      FLAGS=(--release)
+      export CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_PANIC=abort
+      ;;
+    # For the browser tests (scripts/test-web-browser.mjs): adds `window.ibisOfficeRunCommand`. Never for a distributed build: the wasm goes to target/web-test-pkg
+    # (its own cargo target directory too) and the page to target/web-test/, never into www/pkg or target/dist.
+    --test-hooks) FEATURES=(--features web-test); TARGET=target/web-test-cargo; PKG=target/web-test-pkg ;;
+  esac
+done
 
 # Capture the source before generated notices and assets are written to www/.
 if [[ -n "${IBIS_WEB_BOM_DIR:-}" ]]; then
@@ -63,22 +71,22 @@ MERMAID_CORPUS_DEMO="$PWD/www/samples/mermaid" cargo test --locked -p ibis-forma
 REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-web.md"
 python3 scripts/gen-web-licenses.py web
-RUSTFLAGS="$REMAP" CARGO_TARGET_DIR=target/dist cargo rustc --locked -p ibis-office-app --lib --crate-type cdylib --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"} -- \
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo rustc --locked -p ibis-office-app --lib --crate-type cdylib --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"} ${FEATURES[@]+"${FEATURES[@]}"} -- \
   -C link-arg=-zstack-size=8388608
 
-cp "$IBIS_THIRD_PARTY_NOTICES" www/license.md
+if [[ "$PKG" == www/pkg ]]; then cp "$IBIS_THIRD_PARTY_NOTICES" www/license.md; fi
 
-WASM="target/dist/wasm32-unknown-unknown/$PROFILE/ibis_office_app.wasm"
-wasm-bindgen "$WASM" --out-dir www/pkg --target web
-RUSTFLAGS="$REMAP" CARGO_TARGET_DIR=target/dist cargo build --locked -p ibis-heic-web --lib \
+WASM="$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_office_app.wasm"
+wasm-bindgen "$WASM" --out-dir "$PKG" --target web
+RUSTFLAGS="$REMAP" CARGO_TARGET_DIR="$TARGET" cargo build --locked -p ibis-heic-web --lib \
   --target wasm32-unknown-unknown ${FLAGS[@]+"${FLAGS[@]}"}
-wasm-bindgen "target/dist/wasm32-unknown-unknown/$PROFILE/ibis_heic_web.wasm" \
-  --out-dir www/pkg/heic --target web
+wasm-bindgen "$TARGET/wasm32-unknown-unknown/$PROFILE/ibis_heic_web.wasm" \
+  --out-dir "$PKG/heic" --target web
 
 if [[ "$PROFILE" == release ]]; then
   if command -v wasm-opt >/dev/null; then
     wasm-opt -O3 --enable-bulk-memory --enable-nontrapping-float-to-int \
-      www/pkg/ibis_office_app_bg.wasm -o www/pkg/ibis_office_app_bg.wasm
+      "$PKG/ibis_office_app_bg.wasm" -o "$PKG/ibis_office_app_bg.wasm"
   else
     echo "wasm-opt is not installed; the release module skips wasm-opt -O3" >&2
   fi
@@ -86,12 +94,25 @@ fi
 
 # Split the optimized module for static hosts with per-file limits.
 if [[ "$PROFILE" == release ]]; then
-  python3 scripts/split-web-wasm.py www/pkg/ibis_office_app_bg.wasm
+  python3 scripts/split-web-wasm.py "$PKG/ibis_office_app_bg.wasm"
 else
-  python3 scripts/split-web-wasm.py www/pkg/ibis_office_app_bg.wasm --chunks-only
+  python3 scripts/split-web-wasm.py "$PKG/ibis_office_app_bg.wasm" --chunks-only
 fi
 
-# main.ts imports the typings wasm-bindgen just wrote.
+# The tables of the languages the program does not hold (it holds English's and Japanese's only: ibis-office-base's i18n.rs, `other_files!`), one file a language, fetched by
+# the page when the language is shown (www/language.ts): the files of the language's folder one after the other.
+rm -rf www/i18n && mkdir -p www/i18n
+for dir in crates/ibis-office-base/i18n/*/; do
+  code=$(basename "$dir")
+  [[ $code == en || $code == ja ]] && continue
+  awk 1 "$dir"*.tsv > "www/i18n/$code.tsv"
+done
+
+# main.ts imports the typings wasm-bindgen just wrote (a test build has them in its own directory: the typings of the last normal build in www/pkg are used).
+if [[ "$PKG" != www/pkg && ! -f www/pkg/ibis_office_app.d.ts ]]; then
+  echo "Build www/ without --test-hooks first (tsc needs www/pkg's typings)." >&2
+  exit 1
+fi
 if [[ ! -x node_modules/.bin/tsc ]]; then
   echo "TypeScript is not installed; run: npm ci" >&2
   exit 1
@@ -129,6 +150,15 @@ mkdir -p www/assets/artborders
 unzip -q -o crates/ibis-formats/data/artborders/OfficeOpenXML-WordprocessingMLArtBorders.zip -d www/assets/artborders
 cp crates/ibis-formats/data/artborders/ECMA-NOTICE.txt www/assets/artborders/
 
+if [[ "$PKG" != www/pkg ]]; then
+  # The test page: a copy of www/ with the test build's wasm. www/pkg is not touched.
+  rm -rf target/web-test
+  cp -R www target/web-test
+  rm -rf target/web-test/pkg
+  cp -R "$PKG" target/web-test/pkg
+  echo "Built target/web-test/ ($PROFILE, with the test hooks; not for distribution). Serve it: node scripts/serve-web.mjs target/web-test"
+  exit 0
+fi
 # Optional static SIL OFL font chunks (`tools/ibis-font-subsetter` + `loader-manifest.json`).
 # Set IBIS_WEB_FONT_SUBSETS=1 to download missing fonts listed in docs/font-list.txt;
 # otherwise cached fonts in data/fonts/ are built automatically when present.

@@ -49,7 +49,7 @@ fn slide_preview_title(slide: &Slide) -> Option<String> {
     None
 }
 
-/// Extract a structured outline for any document hosted in [`SlideEditor`].
+/// Extract a structured outline for any document hosted in [`BaseEditor`].
 pub fn extract_outline(pres: &Presentation) -> Vec<OutlineItem> {
     if let Some(flow) = pres.flow.as_deref() {
         let mut items = Vec::new();

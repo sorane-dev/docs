@@ -13,7 +13,7 @@ use ibis_formats::pii_preflight::{PiiPreflightReport, inspect_presentation_pii};
 use ibis_formats::sanitization_text::MAX_INPUT_BYTES;
 
 use crate::chrome::MenuItem;
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::i18n::{format, text};
 
 pub fn menu_item() -> MenuItem {
@@ -120,7 +120,7 @@ fn write_new_copy(path: &Path, extension: &str, bytes: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-impl SlideEditor {
+impl BaseEditor {
     fn prepare_submission_copy(&mut self, cx: &mut Context<Self>) {
         let title = text("submission-copy.title");
         let Some(path) = self.file_path() else {

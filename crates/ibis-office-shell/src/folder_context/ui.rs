@@ -14,7 +14,7 @@ use gpui_kit::*;
 use ibis_doc_model::ai_sheet::{parse_cell_range, resolve_sheet_slide};
 
 use super::{ContentSearchHit, Folder, FolderReference, ReferencePosition, extension, read_text};
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::i18n::text;
 use crate::with_format;
 
@@ -161,7 +161,7 @@ impl FolderPane {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     fn set_folder_pane(
         &mut self,
         folder: Arc<Folder>,
@@ -576,7 +576,7 @@ impl SlideEditor {
             }
         }
         let open =
-            move |editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>| {
+            move |editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>| {
                 let read_path = path.clone();
                 editor.open_read_then(
                     path,
@@ -993,7 +993,7 @@ fn folder_row(
     depth: usize,
     active: bool,
     review: Option<&ibis_formats::okf::Review>,
-    cx: &mut Context<SlideEditor>,
+    cx: &mut Context<BaseEditor>,
 ) -> impl IntoElement {
     use ibis_formats::okf::{Freshness, Trust};
 

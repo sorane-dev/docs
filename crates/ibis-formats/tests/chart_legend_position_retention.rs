@@ -61,6 +61,7 @@ fn all_values(xlsx: bool) {
 #[test]
 #[ignore = "Requires existing native corpus; set IBIS_CHART_CORPUS"]
 fn original_corpus_legend_positions_preserve_all_five_source_values() {
+    if !fixtures_present() { return; }
  let root=std::path::PathBuf::from(std::env::var("IBIS_CHART_CORPUS").unwrap());
  for (file,prefix) in [("pptx-PCHT.pptx","ppt/slides/charts"),("xlsx-XCHT.xlsx","xl/drawings/charts")] {
   let data=std::fs::read(root.join(file)).unwrap();let package=Package::open(data.clone()).unwrap();let mut expected=Vec::new();
@@ -73,4 +74,9 @@ fn original_corpus_legend_positions_preserve_all_five_source_values() {
   let p=ibis_formats::read(&data).unwrap();let mut actual:Vec<_>=p.slides.iter().flat_map(|s|&s.shapes).filter_map(|s|match &s.kind {ShapeKind::Chart(c)=>c.legend.as_ref(),_=>None}).map(|l|format!("{:?}",l.source_position)).collect();actual.sort();expected.sort();assert_eq!(actual,expected);
   for position in [P::Bottom,P::Left,P::Right,P::Top,P::TopRight] {assert!(actual.iter().any(|p|p==&format!("Some({position:?})")));}
  }
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

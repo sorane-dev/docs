@@ -5,7 +5,7 @@
 use crate::ext::*;
 use crate::shell::{
     chrome::{ActionButtonKind, ActionDefinition, SidebarPanel, action_bar, action_button, checkbox_button},
-    editor::SlideEditor,
+    editor::BaseEditor,
     i18n::text,
 };
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -233,7 +233,7 @@ fn build_format_edits(
 }
 
 #[ibis_office_macros::editor_ext(DataCleanse)]
-impl SlideEditor {
+impl BaseEditor {
     pub fn open_sheet_data_cleanse(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let Some(range) = self.selected_range() else {

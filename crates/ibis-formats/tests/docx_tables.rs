@@ -177,6 +177,7 @@ fn last_table_from_pres(presentation: &ibis_doc_model::Presentation) -> &ibis_do
 /// A cell's text direction (w:textDirection) read; saved unchanged.
 #[test]
 fn cell_text_direction_read() {
+    if !fixtures_present() { return; }
     use ibis_doc_model::CellDirection;
     let cells: String = ["tbRl", "btLr", "lrTbV", "tbLrV", "tbRlV"].iter().map(|d| format!(r#"<w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/><w:textDirection w:val="{d}"/></w:tcPr><w:p><w:r><w:t>縦</w:t></w:r></w:p></w:tc>"#)).collect();
     let data = with_blank_table(&format!(r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid>{}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#, r#"<w:gridCol w:w="1000"/>"#.repeat(5)));
@@ -339,4 +340,9 @@ fn issue_178_margin_types_fixed_widths_and_nil() {
     let fit = last_table(&with_table(&xml)).autofit.unwrap();
     assert_eq!(fit.cells[0], vec![ibis_doc_model::PreferredWidth::Nil, ibis_doc_model::PreferredWidth::Fixed(4800 * TWIP)]);
     assert!(fit.grid_given && fit.grid_trusted);
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

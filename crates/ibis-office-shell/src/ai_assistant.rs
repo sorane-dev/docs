@@ -64,7 +64,7 @@ use crate::ai_tools::{
 #[cfg(not(target_family = "wasm"))]
 use crate::ai_tools::{docx_tool_definitions, pptx_tool_definitions, spreadsheet_tool_definitions};
 use crate::chrome::SidebarPanel;
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 use crate::ai_tools::{EditableSourceKind, ReadEditableSource, ReplaceSourceText, replace_unique_source};
 
@@ -366,6 +366,7 @@ fn formula_explanation_messages(sheet: &str, cell: &str, formula: &str) -> Vec<C
     let response_language = match language() {
         Language::Japanese => "Japanese",
         Language::English => "English",
+        other => other.code(),
     };
     vec![
         ChatMessage::system(format!(
@@ -1147,7 +1148,7 @@ impl AiAssistantState {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     fn ai_doc_kind(&self) -> AiDocKind {
         if self.presentation().workbook.is_some() {
             AiDocKind::Xlsx
@@ -1179,7 +1180,7 @@ impl SlideEditor {
     fn current_help_locale() -> sorane_github::HelpLocale {
         match crate::i18n::language() {
             crate::i18n::Language::Japanese => sorane_github::HelpLocale::Ja,
-            crate::i18n::Language::English => sorane_github::HelpLocale::En,
+            _ => sorane_github::HelpLocale::En,
         }
     }
 
@@ -1464,6 +1465,7 @@ impl SlideEditor {
 
     /// Open or focus the Assistant sidebar.
     pub fn open_ai_assistant_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai_panel = None;
         if self.ai_assistant.is_none() {
             let cfg = AiConfig::load_saved();
             let prompt_input = cx.new(|cx| {
@@ -7140,7 +7142,7 @@ impl SlideEditor {
     ) {
         // Opening a tab or window updates the window group, including the source editor.
         cx.defer(move |cx| {
-            let setup = move |editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>| {
+            let setup = move |editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>| {
                 editor.show_new(opened, title.into(), window, cx);
             };
             match target {
@@ -7151,7 +7153,7 @@ impl SlideEditor {
     }
 
     /// Render the Assistant right sidebar panel.
-    pub fn ai_assistant_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
+    pub fn sorane_assistant_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         let kind = self.ai_doc_kind();
         let panel = self.ai_assistant.as_ref()?;
         #[cfg(target_family = "wasm")]
@@ -9077,7 +9079,7 @@ impl SlideEditor {
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod assistant_review_tests {
-    use super::{Document, SlideEditor, AssistantTurn, formula_explanation_messages, workbook_preview};
+    use super::{Document, BaseEditor, AssistantTurn, formula_explanation_messages, workbook_preview};
     use crate::ai_client::{ToolCall, ToolCallFunction};
 
     fn call(name: &str, arguments: &str) -> ToolCall {
@@ -9139,11 +9141,11 @@ mod assistant_review_tests {
             selection: None, source: None, navigate: false, private_chart_source: false, source_edit: None,
         };
         let mut baseline = None;
-        let (_, edits, _) = SlideEditor::stage_document_tool(super::AiDocKind::Pptx, kind,
+        let (_, edits, _) = BaseEditor::stage_document_tool(super::AiDocKind::Pptx, kind,
             &call("duplicate_slide", r#"{"slide_index":1}"#), &mut turn, &mut baseline);
         assert_eq!(edits.len(), 1);
         assert_eq!(turn.draft.presentation().slides.len(), original_count + 1);
-        assert_eq!(SlideEditor::assistant_document_context(&turn)["active_index"], 1);
+        assert_eq!(BaseEditor::assistant_document_context(&turn)["active_index"], 1);
         let mut live = Document::new(turn.base.clone());
         live.execute(edits).unwrap();
         assert!(live.presentation().slides == turn.draft.presentation().slides);
@@ -9179,15 +9181,15 @@ mod assistant_review_tests {
             r#"{"range":"A1","values":21}"#,
             r#"{"range":"B1","values":"=A1*2"}"#,
         ] {
-            let (_, edits, _) = SlideEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_set_cells", arguments), &mut turn);
+            let (_, edits, _) = BaseEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_set_cells", arguments), &mut turn);
             assert!(!edits.is_empty());
             commands.extend(edits);
         }
 
-        let (result, _, _) = SlideEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_get_cells", r#"{"range":"B1","kind":"text"}"#), &mut turn);
+        let (result, _, _) = BaseEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_get_cells", r#"{"range":"B1","kind":"text"}"#), &mut turn);
         let result: serde_json::Value = serde_json::from_str(&result).unwrap();
         assert_eq!(result["rows"][0][0], "42");
-        let (page, _, _) = SlideEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_get_cells", r#"{"range":"A1:A201","limit":201}"#), &mut turn);
+        let (page, _, _) = BaseEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call("xlsx_get_cells", r#"{"range":"A1:A201","limit":201}"#), &mut turn);
         let page: serde_json::Value = serde_json::from_str(&page).unwrap();
         assert_eq!(page["rows"].as_array().unwrap().len(), 200);
         assert_eq!(page["next_offset"], 200);
@@ -9196,11 +9198,11 @@ mod assistant_review_tests {
             ("xlsx_set_format", r#"{"range":"B1","bold":true,"number_format":"0.00","border":"outline"}"#),
             ("xlsx_clear_cells", r#"{"range":"B1","what":"contents"}"#),
         ] {
-            let (_, edits, _) = SlideEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call(name, arguments), &mut turn);
+            let (_, edits, _) = BaseEditor::stage_catalog_tool(ibis_formats::Kind::Workbook, &call(name, arguments), &mut turn);
             assert!(!edits.is_empty());
             commands.extend(edits);
         }
-        let (result, command, _) = SlideEditor::stage_catalog_tool(ibis_formats::Kind::Workbook,
+        let (result, command, _) = BaseEditor::stage_catalog_tool(ibis_formats::Kind::Workbook,
             &call("xlsx_clear_cells", r#"{"range":"A1:A501","what":"contents"}"#), &mut turn,
         );
         assert!(command.is_empty());

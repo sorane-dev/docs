@@ -3,13 +3,13 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Engine boundary between `ibis-office-shell` and outer workspace shells.
 //!
-//! Historically every desktop window placed a single [`SlideEditor`] directly inside
+//! Historically every desktop window placed a single [`BaseEditor`] directly inside
 //! [`gpui_kit::component::Root`], and callers downcast `root.view()` directly to
-//! `SlideEditor`. Multi-tab / split-pane workspace shells (`SoraneWorkspace`) host
-//! one or more [`SlideEditor`] instances inside a custom root view instead.
+//! `BaseEditor`. Multi-tab / split-pane workspace shells (`SoraneWorkspace`) host
+//! one or more [`BaseEditor`] instances inside a custom root view instead.
 //!
 //! This module centralizes editor discovery from a window's [`Root`] so that both
-//! standalone `SlideEditor` windows and workspace-hosted windows work transparently
+//! standalone `BaseEditor` windows and workspace-hosted windows work transparently
 //! without leaking workspace UI concerns into `ibis-office-shell`.
 
 use std::any::TypeId;
@@ -18,9 +18,9 @@ use std::path::Path;
 use gpui_kit::component::Root;
 use gpui_kit::{AnyView, AnyWindowHandle, App, BorrowAppContext as _, Context, Entity, Global, Window};
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
-/// Chrome visibility and window-ownership policy when [`SlideEditor`] is embedded
+/// Chrome visibility and window-ownership policy when [`BaseEditor`] is embedded
 /// inside an outer workspace shell (e.g. `SoraneWorkspace`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EmbeddedChromePolicy {
@@ -89,13 +89,13 @@ impl EmbeddedChromePolicy {
     }
 }
 
-/// Implemented by outer workspace root views that host one or more [`SlideEditor`]s.
+/// Implemented by outer workspace root views that host one or more [`BaseEditor`]s.
 pub trait WorkspaceEditorHost: Sized + 'static {
     /// The currently active / focused editor inside this workspace window.
-    fn active_editor(&self, cx: &App) -> Option<Entity<SlideEditor>>;
+    fn active_editor(&self, cx: &App) -> Option<Entity<BaseEditor>>;
 
-    /// Every resident [`SlideEditor`] hosted in this window (across all panes and tabs).
-    fn all_editors(&self, cx: &App) -> Vec<Entity<SlideEditor>>;
+    /// Every resident [`BaseEditor`] hosted in this window (across all panes and tabs).
+    fn all_editors(&self, cx: &App) -> Vec<Entity<BaseEditor>>;
 
     /// Persist the workspace that should be restored on the next app launch.
     fn save_session_before_quit(&self, _cx: &App) -> bool {
@@ -109,8 +109,8 @@ pub trait WorkspaceEditorHost: Sized + 'static {
 #[derive(Clone, Copy)]
 struct HostResolver {
     type_id: TypeId,
-    active: fn(&AnyView, &App) -> Option<Entity<SlideEditor>>,
-    all: fn(&AnyView, &App) -> Vec<Entity<SlideEditor>>,
+    active: fn(&AnyView, &App) -> Option<Entity<BaseEditor>>,
+    all: fn(&AnyView, &App) -> Vec<Entity<BaseEditor>>,
     save_session: fn(&AnyView, &App) -> bool,
     activate_path: fn(&AnyView, &Path, &mut Window, &mut App) -> bool,
 }
@@ -123,7 +123,7 @@ struct WindowEditorHostRegistry {
 impl Global for WindowEditorHostRegistry {}
 
 /// Register an outer [`WorkspaceEditorHost`] root view type so `ibis-office-shell`
-/// can discover and focus [`SlideEditor`] instances hosted inside it.
+/// can discover and focus [`BaseEditor`] instances hosted inside it.
 ///
 /// Idempotent: registering the same type more than once is a no-op.
 pub fn register_host<H: WorkspaceEditorHost>(cx: &mut App) {
@@ -166,19 +166,19 @@ pub fn register_host<H: WorkspaceEditorHost>(cx: &mut App) {
     });
 }
 
-/// Resolve the active [`SlideEditor`] inside `view` (either a standalone `SlideEditor`
+/// Resolve the active [`BaseEditor`] inside `view` (either a standalone `BaseEditor`
 /// or a registered [`WorkspaceEditorHost`]).
-pub fn active_in_view(view: &AnyView, cx: &App) -> Option<Entity<SlideEditor>> {
-    if let Ok(editor) = view.clone().downcast::<SlideEditor>() {
+pub fn active_in_view(view: &AnyView, cx: &App) -> Option<Entity<BaseEditor>> {
+    if let Ok(editor) = view.clone().downcast::<BaseEditor>() {
         return Some(editor);
     }
     let reg = cx.try_global::<WindowEditorHostRegistry>()?;
     reg.resolvers.iter().find_map(|r| (r.active)(view, cx))
 }
 
-/// Resolve every resident [`SlideEditor`] inside `view`.
-pub fn all_in_view(view: &AnyView, cx: &App) -> Vec<Entity<SlideEditor>> {
-    if let Ok(editor) = view.clone().downcast::<SlideEditor>() {
+/// Resolve every resident [`BaseEditor`] inside `view`.
+pub fn all_in_view(view: &AnyView, cx: &App) -> Vec<Entity<BaseEditor>> {
+    if let Ok(editor) = view.clone().downcast::<BaseEditor>() {
         return vec![editor];
     }
     let Some(reg) = cx.try_global::<WindowEditorHostRegistry>() else {
@@ -193,27 +193,27 @@ pub fn all_in_view(view: &AnyView, cx: &App) -> Vec<Entity<SlideEditor>> {
     Vec::new()
 }
 
-/// Resolve the active [`SlideEditor`] inside `root`.
-pub fn active_in_root(root: &Root, cx: &App) -> Option<Entity<SlideEditor>> {
+/// Resolve the active [`BaseEditor`] inside `root`.
+pub fn active_in_root(root: &Root, cx: &App) -> Option<Entity<BaseEditor>> {
     active_in_view(root.view(), cx)
 }
 
-/// Resolve every resident [`SlideEditor`] inside `root`.
-pub fn all_in_root(root: &Root, cx: &App) -> Vec<Entity<SlideEditor>> {
+/// Resolve every resident [`BaseEditor`] inside `root`.
+pub fn all_in_root(root: &Root, cx: &App) -> Vec<Entity<BaseEditor>> {
     all_in_view(root.view(), cx)
 }
 
-/// Resolve the active [`SlideEditor`] in `handle`, or `None` if unavailable/borrowed.
-pub fn active_in_window(handle: AnyWindowHandle, cx: &mut App) -> Option<Entity<SlideEditor>> {
+/// Resolve the active [`BaseEditor`] in `handle`, or `None` if unavailable/borrowed.
+pub fn active_in_window(handle: AnyWindowHandle, cx: &mut App) -> Option<Entity<BaseEditor>> {
     let root = handle.downcast::<Root>()?;
     root.update(cx, |root, _, cx| active_in_root(root, cx)).ok().flatten()
 }
 
-/// Resolve every resident [`SlideEditor`] in `handle`.
+/// Resolve every resident [`BaseEditor`] in `handle`.
 ///
 /// Returns `Err(())` when `handle` is a [`Root`] window that cannot currently be borrowed
 /// (so quit-safety checks never mistake a borrowed window for a clean one).
-pub fn all_in_window(handle: AnyWindowHandle, cx: &mut App) -> Result<Vec<Entity<SlideEditor>>, ()> {
+pub fn all_in_window(handle: AnyWindowHandle, cx: &mut App) -> Result<Vec<Entity<BaseEditor>>, ()> {
     let Some(root) = handle.downcast::<Root>() else {
         return Ok(Vec::new());
     };
@@ -261,8 +261,8 @@ pub fn activate_path_in_window(handle: AnyWindowHandle, path: &Path, cx: &mut Ap
     .unwrap_or(false)
 }
 
-/// Setup callback run on the initial [`SlideEditor`] of a newly opened window.
-pub type WindowSetup = Box<dyn FnOnce(&mut SlideEditor, &mut Window, &mut Context<SlideEditor>) + 'static>;
+/// Setup callback run on the initial [`BaseEditor`] of a newly opened window.
+pub type WindowSetup = Box<dyn FnOnce(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>) + 'static>;
 
 /// Implemented by an outer desktop workspace shell (such as `SoraneWorkspace`) so
 /// `ibis-office-shell::app` opens new windows and incoming files inside the workspace.

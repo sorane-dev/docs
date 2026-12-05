@@ -92,6 +92,8 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(tools_xlsx_set::edit_tools());
         all.extend(tools_xlsx_struct::edit_tools());
         all.extend(tools_xlsx_chart::edit_tools());
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        all.extend(crate::tools_xlsx_sql::tools());
         all.push(crate::tools_prefill::tool());
         all.push(crate::tools_prefill::apply_tool());
         all.push(crate::tools_delivery::validate_tool());
