@@ -151,8 +151,9 @@ flowchart LR
 ## 申請テンプレートを soraneSend で使う
 
 1. soraneDocs で元のブックを開き、対象シートを選ぶ。「フォーム入力支援」の「申請テンプレートの下書きを作成」を押す。
-2. 原本と照合し、`.procedure.md` の `intake_fields` に申請者が記入する項目を残す。必須条件や選択肢、審査担当の `review_fields`、本文の申請案内を編集して保存する。
-3. soraneSend の読み込み画面で保存したファイルを選び、受付項目と審査項目を確認して「申請台帳に登録」を押す。台帳から Spot の受付招待を作成できる。[soraneSend の読み込み画面](https://send.sorane.dev/app/#procedure-template)
+2. 原本と照合し、`.procedure.md` の `intake_fields` に申請者が記入する項目を残す。必須条件や選択肢、審査担当の `review_fields` を編集する。申請者への公開案内は `applicant_guide` に、項目ごとの記入例や注意は `input_help` に記載する。[申請テンプレートの作り方と書式](https://github.com/sorane-dev/send/blob/main/docs/procedure-template-ja.md)
+3. soraneSend の読み込み画面で保存したファイルを選び、「申請者として試す」で入力欄と確認画面を確認する。「申請台帳に登録」を押すと、台帳から Spot の受付招待を作成できる。[soraneSend の読み込み画面](https://send.sorane.dev/app/#procedure-template)
+4. 申請者は Spot のチャットで案内を尋ねながら回答する。一覧形式のフォームにも切り替えられる。確認画面で送信先と回答を見直し、本人が承認すると暗号化して送信する。
 
 候補は対象シートに一致するフォーム対応表、名前付きセル、既知の見出しの順に調べる。元のブックとセルの入力値は Docs に残る。フォームのパターンに合わない欄や他シートの項目は、原本を見ながら下書きに追記する。MCP では `app_get_procedure_template_draft` で同じ下書きを取得できる。
 
