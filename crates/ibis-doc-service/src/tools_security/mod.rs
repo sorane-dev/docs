@@ -302,12 +302,112 @@ fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
         ibis_formats::sensitivity::inspect_bytes_sensitivity(&bytes, file_name)
     };
     let dlp_verdict = ibis_formats::sensitivity::evaluate_ai_dlp(is_encrypted, label.as_ref(), false);
+    let classification_banner = label.as_ref().map(|l| l.format_banner_text());
     Ok(json!({
         "path": path.display().to_string(),
         "is_encrypted": is_encrypted,
         "sensitivity_label": label,
+        "classification_banner": classification_banner,
         "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
         "ai_dlp_verdict": dlp_verdict,
+    }))
+}
+
+fn set_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "pptx", "xlsx", "pdf", "md", "markdown"],
+        true,
+    )?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("docx")
+        .to_ascii_lowercase();
+    let out_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &[ext.as_str()],
+        false,
+    )?;
+
+    let opt_str = |key: &str| -> Option<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let explicit_level = match opt_str("level") {
+        Some(raw) => Some(
+            ibis_formats::sensitivity::SensitivityLevel::parse_exact(&raw).ok_or_else(|| {
+                ToolError::invalid(format!(
+                    "unknown level {raw:?}; expected public, internal, confidential, or restricted"
+                ))
+            })?,
+        ),
+        None => None,
+    };
+
+    let display_name = match (opt_str("sensitivity"), explicit_level) {
+        (Some(name), _) => name,
+        (None, Some(lvl)) => lvl.default_display_name().to_string(),
+        (None, None) => {
+            return Err(ToolError::invalid(
+                "provide at least 'sensitivity' (e.g. '社外秘' or 'Confidential') or 'level'",
+            ));
+        }
+    };
+
+    let mut label = ibis_formats::sensitivity::SensitivityLabel::from_name(&display_name);
+    if let Some(lvl) = explicit_level {
+        label.level = lvl;
+    }
+    label.distribution_scope = opt_str("distribution_scope");
+    label.distribution_purpose = opt_str("distribution_purpose");
+    label.handling_notice = opt_str("handling_notice");
+    label.owner = opt_str("owner");
+    label.valid_until = opt_str("valid_until");
+
+    let placement = match opt_str("placement") {
+        Some(raw) => ibis_formats::sensitivity::LabelPlacement::parse(&raw).ok_or_else(|| {
+            ToolError::invalid(format!(
+                "unknown placement {raw:?}; expected auto, badge, header, footer, header_and_footer, metadata_only, or none"
+            ))
+        })?,
+        None => ibis_formats::sensitivity::LabelPlacement::Auto,
+    };
+    let show_on_cover = args
+        .get("show_on_cover")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let opts = ibis_formats::sensitivity::ApplyLabelOptions {
+        label,
+        placement,
+        show_on_cover,
+        header_template: opt_str("header_template"),
+        footer_template: opt_str("footer_template"),
+    };
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let (out_bytes, report) =
+        ibis_formats::sensitivity::apply_classification_label(&bytes, file_name, &opts)
+            .map_err(ToolError::invalid)?;
+    write_new_copy(&out_path, &out_bytes)?;
+
+    let dlp_verdict =
+        ibis_formats::sensitivity::evaluate_ai_dlp(false, Some(&report.label), false);
+    Ok(json!({
+        "written": out_path.display().to_string(),
+        "bytes": out_bytes.len(),
+        "classification_banner": report.label.format_banner_text(),
+        "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
+        "report": report,
     }))
 }
 
@@ -417,7 +517,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_get_sensitivity_label",
-            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), custom sensitivity labels, encryption status, and default AI DLP guard verdict.",
+            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), custom sensitivity labels, distribution scope/purpose, handling notice, encryption status, and default AI DLP guard verdict.",
             access: Access::Read,
             returns_content: false,
             schema: &|| {
@@ -427,6 +527,33 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_sensitivity_label,
+        },
+        Tool {
+            name: "app_set_sensitivity_label",
+            description: "Idempotently embed sensitivity classification, distribution scope, distribution purpose, and handling notice as structured metadata and visual template labels (header/footer/badge) into a new copy of a .docx, .pptx, .xlsx, .pdf, or .md file. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source unencrypted .docx, .pptx, .xlsx, .pdf, or .md path.")),
+                        ("output_path", string("New destination path (same extension). The file must not exist.")),
+                        ("sensitivity", string("Human-readable classification name (e.g. '社外秘', '極秘', 'Confidential', 'TLP:AMBER'). Optional if level is supplied.")),
+                        ("level", string("Optional explicit classification level override: public, internal, confidential, or restricted.")),
+                        ("distribution_scope", string("Optional allowed distribution scope / audience (e.g. '経営会議メンバー限定', 'Acme Corp 担当者限り').")),
+                        ("distribution_purpose", string("Optional distribution / usage purpose (e.g. '第3四半期予算審議用', '見積審査用').")),
+                        ("handling_notice", string("Optional handling instruction (e.g. '無断転載・再配布・外部AI入力禁止').")),
+                        ("owner", string("Optional managing department or document owner.")),
+                        ("valid_until", string("Optional validity / retention date (e.g. '2027-03-31').")),
+                        ("placement", string("Visual label placement: auto (default), badge, header, footer, header_and_footer, metadata_only, or none.")),
+                        ("show_on_cover", boolean("Display the classification badge on PPTX cover/first slide (default true).")),
+                        ("header_template", string("Optional custom header template supporting {sensitivity}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {classification_banner}.")),
+                        ("footer_template", string("Optional custom footer template supporting {sensitivity}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {classification_banner}.")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: set_sensitivity_label,
         },
         Tool {
             name: "app_set_pdf_password",
@@ -480,26 +607,28 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_distribution_package",
-            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx): inspect risks, sanitize, stamp per-recipient forensic watermarks, encrypt each copy with a unique >=128-bit password, write a password-free audit manifest, and return separated out-of-band secrets.",
+            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, .json): inspect risks, sanitize, optionally embed per-recipient classification/scope/purpose labels, stamp forensic watermarks, encrypt each copy (age public key or unique >=128-bit password), write a password-free audit manifest, and return separated out-of-band secrets.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
                 object(
                     &[
-                        ("path", string("Source unencrypted .pdf, .docx, .xlsx, or .pptx path.")),
+                        ("path", string("Source unencrypted .pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, or .json path.")),
                         ("output_dir", string("Directory inside an allowed folder to receive recipient copies and manifest.")),
                         (
                             "recipients",
                             json!({
                                 "type": "array",
-                                "description": "Non-empty list of recipients ({ id, display_name?, recipient_did?, alias? }).",
+                                "description": "Non-empty list of recipients ({ id, display_name?, recipient_did?, alias?, public_keys?, distribution_scope? }).",
                                 "items": {
                                     "type": "object",
                                     "properties": {
                                         "id": { "type": "string" },
                                         "display_name": { "type": "string" },
                                         "recipient_did": { "type": "string" },
-                                        "alias": { "type": "string" }
+                                        "alias": { "type": "string" },
+                                        "public_keys": { "type": "array", "items": { "type": "string" } },
+                                        "distribution_scope": { "type": "string" }
                                     },
                                     "required": ["id"]
                                 }
@@ -509,7 +638,11 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance from embedded JPEG/PNG images during OOXML sanitization (default false, preserving Content Credentials).")),
                         ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
                         ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
-                        ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password (default true).")),
+                        ("sensitivity", string("Optional sensitivity classification name stamped into every copy (e.g. '社外秘').")),
+                        ("distribution_purpose", string("Optional distribution purpose recorded in manifest and embedded in copies (e.g. '見積審査用').")),
+                        ("handling_notice", string("Optional handling instruction embedded in copies (e.g. '再配布・外部AI入力禁止').")),
+                        ("embed_classification_label", boolean("Embed per-recipient classification metadata + visual labels in each copy (auto-enabled when sensitivity, distribution_purpose, handling_notice, or distribution_scope is set).")),
+                        ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password or recipient age public keys (default true).")),
                         ("preset", string("Password preset: compact96, standard128 (default), or high256.")),
                         ("allow_print", boolean("Allow printing for encrypted PDF copies (default true).")),
                         ("allow_copy", boolean("Allow copying for encrypted PDF copies (default false).")),
@@ -1154,5 +1287,87 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::read_to_string(&md_gpg_dec).unwrap(), content);
+    }
+
+    #[test]
+    fn set_sensitivity_label_tool_stamps_and_replaces_across_formats() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. PPTX: stamp internal -> upgrade to confidential (idempotent)
+        let pptx_src = dir.path().join("deck.pptx");
+        let pptx_v1 = dir.path().join("deck-v1.pptx");
+        let pptx_v2 = dir.path().join("deck-v2.pptx");
+        fs::write(&pptx_src, ibis_formats::blank_file(ibis_formats::Kind::Presentation).unwrap()).unwrap();
+
+        let res1 = svc
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": pptx_src.to_string_lossy(),
+                    "output_path": pptx_v1.to_string_lossy(),
+                    "sensitivity": "社内限り",
+                    "distribution_scope": "製品開発部",
+                    "distribution_purpose": "社内レビュー",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res1["report"]["format"], "pptx");
+        assert_eq!(res1["report"]["replaced_existing"], false);
+        assert_eq!(res1["ai_dlp_blocked_by_default"], false);
+
+        let res2 = svc
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": pptx_v1.to_string_lossy(),
+                    "output_path": pptx_v2.to_string_lossy(),
+                    "sensitivity": "社外秘",
+                    "distribution_scope": "経営会議メンバー限定",
+                    "distribution_purpose": "予算承認",
+                    "handling_notice": "再配布禁止",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res2["report"]["replaced_existing"], true);
+        assert_eq!(res2["ai_dlp_blocked_by_default"], true);
+        assert_eq!(
+            res2["classification_banner"],
+            "[社外秘] 配布範囲: 経営会議メンバー限定 ｜ 目的: 予算承認 ｜ 再配布禁止"
+        );
+
+        let got = svc
+            .call("app_get_sensitivity_label", &json!({ "path": pptx_v2.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(got["sensitivity_label"]["level"], "confidential");
+        assert_eq!(got["sensitivity_label"]["distribution_scope"], "経営会議メンバー限定");
+        assert_eq!(got["sensitivity_label"]["distribution_purpose"], "予算承認");
+        assert_eq!(got["sensitivity_label"]["handling_notice"], "再配布禁止");
+        assert_eq!(got["ai_dlp_blocked_by_default"], true);
+
+        // 2. PDF: Unicode /Info + visual ASCII banner
+        let pdf_src = dir.path().join("quote.pdf");
+        let pdf_labeled = dir.path().join("quote-labeled.pdf");
+        fs::write(&pdf_src, minimal_pdf()).unwrap();
+        let pdf_res = svc
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": pdf_src.to_string_lossy(),
+                    "output_path": pdf_labeled.to_string_lossy(),
+                    "sensitivity": "社外秘",
+                    "distribution_scope": "Acme Corp 担当者限り",
+                    "distribution_purpose": "見積審査用",
+                }),
+            )
+            .unwrap();
+        assert_eq!(pdf_res["report"]["format"], "pdf");
+        assert_eq!(pdf_res["report"]["visual_label_applied"], true);
+        let got_pdf = svc
+            .call("app_get_sensitivity_label", &json!({ "path": pdf_labeled.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(got_pdf["sensitivity_label"]["display_name"], "社外秘");
+        assert_eq!(got_pdf["sensitivity_label"]["distribution_scope"], "Acme Corp 担当者限り");
+        assert_eq!(got_pdf["sensitivity_label"]["distribution_purpose"], "見積審査用");
     }
 }

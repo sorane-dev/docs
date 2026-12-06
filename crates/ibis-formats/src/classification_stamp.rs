@@ -443,6 +443,13 @@ fn apply_to_pptx(
             })
             .map(|(id, _)| *id)
             .collect();
+        let mut next_id = slide
+            .shapes
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .unwrap_or(1000)
+            .saturating_add(1);
         if !managed_ids.is_empty() {
             replaced_existing = true;
             slide.shapes.retain(|s| !managed_ids.contains(&s.id));
@@ -455,13 +462,6 @@ fn apply_to_pptx(
             continue;
         }
 
-        let mut next_id = slide
-            .shapes
-            .iter()
-            .map(|s| s.id.0)
-            .max()
-            .unwrap_or(1000)
-            .saturating_add(1);
         let mut fresh_id = || {
             let id = ShapeId(next_id);
             next_id = next_id.saturating_add(1);

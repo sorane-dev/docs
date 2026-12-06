@@ -16867,7 +16867,7 @@ distribution_purpose: 第3四半期予算審議
 - 売上高: 前年比 +18%
 - 営業利益率: 22.4%
 ";
-        let opened_deck = open_presentation_markdown(md_deck.as_bytes().to_vec()).unwrap();
+        let opened_deck = open_markdown_presentation(md_deck.as_bytes().to_vec()).unwrap();
         assert_eq!(opened_deck.presentation.slides.len(), 2);
         for (idx, slide) in opened_deck.presentation.slides.iter().enumerate() {
             assert!(

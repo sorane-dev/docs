@@ -63,12 +63,19 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
                     .collect()
             })
             .unwrap_or_default();
+        let distribution_scope = entry
+            .get("distribution_scope")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         recipients.push(RecipientSpec {
             id,
             display_name,
             recipient_did,
             alias,
             public_keys,
+            distribution_scope,
         });
     }
 
@@ -83,6 +90,13 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
         .get("strip_image_provenance")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let opt_str = |key: &str| -> Option<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
     let opts = DistributionOptions {
         sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
         ooxml_sanitize,
@@ -101,6 +115,13 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
             annotate: false,
         },
         timestamp_label,
+        sensitivity: opt_str("sensitivity"),
+        distribution_purpose: opt_str("distribution_purpose"),
+        handling_notice: opt_str("handling_notice"),
+        embed_classification_label: args
+            .get("embed_classification_label")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
 
     let bytes = fs::read(&path)

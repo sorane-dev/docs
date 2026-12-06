@@ -35,6 +35,10 @@ pub struct RecipientSpec {
     /// `age-encryption.org/v1` public-key encryption (eliminating out-of-band password sharing).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_keys: Vec<String>,
+    /// Optional explicit distribution scope stamped into this recipient's copy
+    /// (defaults to `display_name` when classification label embedding is enabled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution_scope: Option<String>,
 }
 
 /// Options controlling [`prepare_distribution_packages`].
@@ -56,6 +60,16 @@ pub struct DistributionOptions {
     pub pdf_permissions: Permissions,
     /// Caller-supplied UTC date/timestamp string (e.g. `"2026-12-06"`).
     pub timestamp_label: String,
+    /// Optional sensitivity classification name stamped into each copy (e.g. `"社外秘"`).
+    pub sensitivity: Option<String>,
+    /// Optional distribution purpose stamped into each copy & manifest (e.g. `"見積審査用"`).
+    pub distribution_purpose: Option<String>,
+    /// Optional handling notice stamped into each copy (e.g. `"再配布・外部AI入力禁止"`).
+    pub handling_notice: Option<String>,
+    /// Embed per-recipient classification metadata + visual label on each distributed copy.
+    /// Automatically activated whenever `sensitivity`, `distribution_purpose`, `handling_notice`,
+    /// or a recipient's `distribution_scope` is specified.
+    pub embed_classification_label: bool,
 }
 
 impl Default for DistributionOptions {
@@ -74,6 +88,10 @@ impl Default for DistributionOptions {
                 annotate: false,
             },
             timestamp_label: String::new(),
+            sensitivity: None,
+            distribution_purpose: None,
+            handling_notice: None,
+            embed_classification_label: false,
         }
     }
 }
@@ -85,6 +103,8 @@ pub struct DistributionManifestEntry {
     pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipient_did: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution_scope: Option<String>,
     pub distribution_id: String,
     pub filename: String,
     pub bytes: usize,
@@ -94,6 +114,8 @@ pub struct DistributionManifestEntry {
     pub watermark_applied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark_text: Option<String>,
+    #[serde(default)]
+    pub classification_label_applied: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -106,6 +128,8 @@ pub struct DistributionManifest {
     pub source_sha256: String,
     pub format: String,
     pub sanitized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution_purpose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivity_label: Option<SensitivityLabel>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -319,7 +343,7 @@ pub fn prepare_distribution_packages(
         let mut watermark_text = None;
         let mut note = None;
 
-        let working = if opts.watermark {
+        let mut working = if opts.watermark {
             if is_pdf {
                 let (stamped, report) = page_ops::apply_watermark(
                     &base_bytes,
@@ -351,6 +375,48 @@ pub fn prepare_distribution_packages(
         } else {
             base_bytes.clone()
         };
+
+        let should_embed_label = opts.embed_classification_label
+            || opts.sensitivity.is_some()
+            || opts.distribution_purpose.is_some()
+            || opts.handling_notice.is_some()
+            || recipient.distribution_scope.is_some();
+        let resolved_scope = recipient
+            .distribution_scope
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| should_embed_label.then(|| recipient.display_name.clone()));
+        let mut classification_label_applied = false;
+        let can_stamp_label = is_pdf
+            || is_ooxml
+            || matches!(format.as_str(), "md" | "markdown");
+        if should_embed_label && can_stamp_label {
+            let mut per_recipient_label = if let Some(ref name) = opts.sensitivity {
+                SensitivityLabel::from_name(name)
+            } else if let Some(existing) = sensitivity_label.as_ref() {
+                existing.clone()
+            } else if !opts.watermark_prefix.trim().is_empty() {
+                SensitivityLabel::from_name(&opts.watermark_prefix)
+            } else {
+                SensitivityLabel::from_name("社外秘")
+            };
+            if let Some(ref scope) = resolved_scope {
+                per_recipient_label.distribution_scope = Some(scope.clone());
+            }
+            if let Some(ref purpose) = opts.distribution_purpose {
+                per_recipient_label.distribution_purpose = Some(purpose.clone());
+            }
+            if let Some(ref notice) = opts.handling_notice {
+                per_recipient_label.handling_notice = Some(notice.clone());
+            }
+            let (labeled, _) = crate::classification_stamp::apply_classification_label(
+                &working,
+                Some(&base_filename),
+                &crate::classification_stamp::ApplyLabelOptions::new(per_recipient_label),
+            )?;
+            working = labeled;
+            classification_label_applied = true;
+        }
 
         let (filename, final_bytes, password, encryption) = if opts.encrypt {
             if !recipient.public_keys.is_empty() {
@@ -430,6 +496,7 @@ pub fn prepare_distribution_packages(
             recipient_id: recipient.id.clone(),
             display_name: recipient.display_name.clone(),
             recipient_did: recipient.recipient_did.clone(),
+            distribution_scope: resolved_scope,
             distribution_id: dist_id,
             filename,
             bytes: final_bytes.len(),
@@ -437,6 +504,7 @@ pub fn prepare_distribution_packages(
             encryption,
             watermark_applied,
             watermark_text,
+            classification_label_applied,
             note,
         };
         entries.push(entry.clone());
@@ -453,6 +521,7 @@ pub fn prepare_distribution_packages(
         source_sha256,
         format,
         sanitized: opts.sanitize,
+        distribution_purpose: opts.distribution_purpose.clone(),
         sensitivity_label,
         ooxml_risks,
         pdf_risks,
@@ -529,6 +598,7 @@ mod tests {
                 recipient_did: Some("did:key:z6MkAlpha".to_string()),
                 alias: None,
                 public_keys: Vec::new(),
+                distribution_scope: None,
             },
             RecipientSpec {
                 id: "beta".to_string(),
@@ -536,6 +606,7 @@ mod tests {
                 recipient_did: Some("did:key:z6MkBeta".to_string()),
                 alias: None,
                 public_keys: Vec::new(),
+                distribution_scope: None,
             },
         ];
         let opts = DistributionOptions {
@@ -579,6 +650,7 @@ mod tests {
             recipient_did: None,
             alias: Some("audit@example.com".to_string()),
             public_keys: Vec::new(),
+            distribution_scope: Some("Audit Firm 担当者限り".to_string()),
         }];
         let batch = prepare_distribution_packages(
             &blank_docx,
@@ -586,6 +658,8 @@ mod tests {
             &recipients,
             &DistributionOptions {
                 timestamp_label: "2026-12-06".to_string(),
+                sensitivity: Some("社外秘".to_string()),
+                distribution_purpose: Some("外部監査提出用".to_string()),
                 ..Default::default()
             },
             &mut rng,
@@ -594,9 +668,18 @@ mod tests {
 
         let art = &batch.artifacts[0];
         assert!(art.manifest_entry.watermark_applied);
+        assert!(art.manifest_entry.classification_label_applied);
+        assert_eq!(art.manifest_entry.distribution_scope.as_deref(), Some("Audit Firm 担当者限り"));
+        assert_eq!(batch.manifest.distribution_purpose.as_deref(), Some("外部監査提出用"));
         assert_eq!(art.manifest_entry.encryption.as_deref(), Some("OOXML-Agile-AES-256"));
         let pw = art.password.as_deref().unwrap();
         let decrypted = crate::decrypt(&art.bytes, pw).expect("decrypt agile docx");
+        let label = crate::sensitivity::inspect_ooxml_sensitivity(&decrypted)
+            .unwrap()
+            .expect("embedded classification metadata");
+        assert_eq!(label.display_name, "社外秘");
+        assert_eq!(label.distribution_scope.as_deref(), Some("Audit Firm 担当者限り"));
+        assert_eq!(label.distribution_purpose.as_deref(), Some("外部監査提出用"));
         let reopened = crate::open(decrypted).expect("open decrypted docx");
         let wm = reopened
             .presentation
@@ -621,6 +704,7 @@ mod tests {
                 recipient_did: None,
                 alias: None,
                 public_keys: vec![alice_id.public_key.clone()],
+                distribution_scope: None,
             },
             RecipientSpec {
                 id: "bob".to_string(),
@@ -628,6 +712,7 @@ mod tests {
                 recipient_did: None,
                 alias: None,
                 public_keys: Vec::new(),
+                distribution_scope: None,
             },
         ];
 
