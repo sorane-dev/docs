@@ -108,7 +108,7 @@ pub mod sensitivity;
 pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;
-pub mod detached_sig;
+pub use sorane_pki::detached_sig;
 pub mod age_crypto;
 pub mod openpgp_sym;
 pub mod mail_merge;

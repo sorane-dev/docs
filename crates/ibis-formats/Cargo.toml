@@ -42,11 +42,11 @@ glam = "0.30"
 base64 = "0.22"
 chrono = "0.4"
 getrandom = { version = "0.4", features = ["wasm_js"] }
-cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
 ibis-doc-model.workspace = true
 sorane-format-kit.workspace = true
+sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
@@ -68,8 +68,6 @@ sha2 = "0.10"
 lewton = "0.10"
 serde-saphyr = "2.2"
 unicode-segmentation = "1.13.3"
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
-x509-ocsp = { version = "0.2.1", default-features = false }
 ovba = { version = "0.7", optional = true }
 ibis-pdf.workspace = true
 hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"], optional = true }
@@ -106,6 +104,7 @@ ibis-heic-web = { path = "../ibis-heic-web", optional = true }
 [dev-dependencies]
 ibis-test-support.workspace = true
 ibis-odf.workspace = true
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "ibis-office-roundtrip"

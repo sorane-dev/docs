@@ -17,7 +17,7 @@ const MAX_CERTIFICATES_PER_PATH: usize = 8;
 
 pub(super) fn candidate(data: &[u8]) -> bool {
     let head = &data[..data.len().min(16 * 1024)];
-    crate::format_util::matches_xml_root(head, |name, namespace| {
+    sorane_format_kit::matches_xml_root(head, |name, namespace| {
         (name == "TrustServiceStatusList" && namespace == TSL_NS)
             || (name == "SecuritySettings" && namespace.is_empty())
     })
@@ -27,18 +27,21 @@ pub(super) fn inspect(data: &[u8], query: &str, start: usize) -> Result<Option<O
     if data.len() > MAX_TRUST_LIST_BYTES {
         return Err("Trust-list XML must be 8 MiB or smaller".into());
     }
-    let doc = crate::xml::parse(data, 100_000).map_err(|error| match error {
-        crate::xml::ParseError::Encoding => "Trust-list XML must be UTF-8".into(),
-        crate::xml::ParseError::Xml(error) => error.to_string(),
-    })?;
+    let text = std::str::from_utf8(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))
+        .map_err(|_| "Trust-list XML must be UTF-8".to_string())?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 100_000,
+        ..roxmltree::ParsingOptions::default()
+    };
+    let doc = roxmltree::Document::parse_with_options(text, options)
+        .map_err(|error| error.to_string())?;
     let root = doc.root_element();
     let filter = Filter::new(query, start);
-    if crate::xml::has_element_name(
-        root,
-        crate::xml::name(Some(TSL_NS), "TrustServiceStatusList"),
-    ) {
+    if root.has_tag_name((TSL_NS, "TrustServiceStatusList")) {
         Ok(Some(etsi(root, data.len(), &filter)))
-    } else if crate::xml::has_element_name(root, crate::xml::name(None, "SecuritySettings"))
+    } else if root.tag_name().name() == "SecuritySettings"
+        && root.tag_name().namespace().is_none()
         && let Some(ids) = child(root, "TrustedIdentities")
     {
         Ok(Some(adobe(ids, data.len(), &filter)))
