@@ -389,7 +389,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
@@ -824,6 +826,7 @@ fn oid_label(oid: ObjectIdentifier) -> String {
         "2.5.29.32" => "Certificate Policies",
         "2.5.29.35" => "Authority Key Identifier",
         "2.5.29.37" => "Extended Key Usage",
+        oid if oid.starts_with(objects::mtc::MTC_DRAFT_OID_PREFIX) => "id-alg-mtcProof (draft)",
         _ => return value,
     };
     format!("{label} ({value})")
@@ -869,6 +872,11 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         let _ = writeln!(text, "  n{from} --> n{to}");
     }
     Some(text)
+}
+
+/// A compact Mermaid diagram of an MTC certificate's Merkle subtree inclusion path.
+pub fn mtc_merkle_graph(object: &Object) -> Option<String> {
+    objects::mtc::merkle_mermaid_graph(object)
 }
 
 fn graph_node(
