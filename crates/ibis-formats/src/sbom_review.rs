@@ -14,7 +14,9 @@ pub use crypto::is_cbom_inventory;
 mod build_search;
 mod ledger;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use build_search::search_xlsx as search_sbom_builds_xlsx;
+pub use build_search::{
+    search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
+};
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
 
 type Package = (String, String);
@@ -497,7 +499,9 @@ pub fn open_table(input: (&str, &[u8])) -> Result<Option<crate::Opened>, String>
     open_table_with_format(input).map(|table| table.map(|(opened, _)| opened))
 }
 
-pub fn open_table_with_format(input: (&str, &[u8])) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
+pub fn open_table_with_format(
+    input: (&str, &[u8]),
+) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
     let Ok(doc) = parse(input) else {
         return Ok(None);
     };
