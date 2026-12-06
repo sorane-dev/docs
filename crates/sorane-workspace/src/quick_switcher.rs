@@ -30,6 +30,7 @@ pub(crate) enum PaletteMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceCommand {
+    ToggleBaseView,
     ToggleSplitPane,
     MoveTabToOtherPane,
     TogglePinActiveTab,
@@ -83,6 +84,12 @@ pub(crate) struct QuickSwitcherState {
 }
 
 const ALL_COMMANDS: &[(WorkspaceCommand, &str, &str, Option<&str>)] = &[
+    (
+        WorkspaceCommand::ToggleBaseView,
+        "Live Base View を開く／閉じる (Live Base)",
+        "Vault 内の PDF・Markdown・XLSX・CSV を 1 枚の表で横断管理・サイドカー編集・XLSX 出力",
+        Some("⇧⌘D"),
+    ),
     (
         WorkspaceCommand::ToggleMarkdownSource,
         "Markdown ソース／分割ビューを切替 (Markdown Split)",
@@ -441,6 +448,13 @@ impl SoraneWorkspace {
         cx: &mut Context<Self>,
     ) {
         match cmd {
+            WorkspaceCommand::ToggleBaseView => {
+                if self.vault.is_none() {
+                    self.pick_vault_folder(window, cx);
+                }
+                self.base_view.open = !self.base_view.open;
+                cx.notify();
+            }
             WorkspaceCommand::ToggleSplitPane => self.toggle_split_pane(window, cx),
             WorkspaceCommand::MoveTabToOtherPane => self.move_active_tab_to_other_pane(window, cx),
             WorkspaceCommand::TogglePinActiveTab => self.toggle_pin_active_tab(cx),
