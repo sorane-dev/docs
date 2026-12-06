@@ -2,6 +2,7 @@
 //! Type-specific views. Parsing a claim does not establish its authenticity.
 
 mod cades;
+pub(super) mod mtc;
 pub(super) mod timeline;
 mod timestamp;
 
@@ -235,7 +236,7 @@ pub(super) fn certificate(value: &Certificate, data: &[u8], source: &str) -> Obj
         tbs.extensions.as_ref(),
         crypto_profile::OID_CT_PRECERT_SCTS,
     );
-
+    mtc::append_mtc_details(&mut object, value);
     extensions(
         &mut object,
         tbs.extensions.as_ref(),

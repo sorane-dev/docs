@@ -585,3 +585,152 @@ fn weak_legacy_sha1_certificate_reports_warning() {
             .any(|w| w.contains("sha1WithRSAEncryption"))
     );
 }
+fn build_mtc_proof_bytes(
+    start: u64,
+    end: u64,
+    siblings: &[[u8; 32]],
+    cosigs: &[(&[u8], usize)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&start.to_be_bytes());
+    out.extend_from_slice(&end.to_be_bytes());
+    let proof_len = (siblings.len() * 32) as u16;
+    out.extend_from_slice(&proof_len.to_be_bytes());
+    for s in siblings {
+        out.extend_from_slice(s);
+    }
+    let mut sigs_buf = Vec::new();
+    for &(id, sig_len) in cosigs {
+        sigs_buf.push(id.len() as u8);
+        sigs_buf.extend_from_slice(id);
+        sigs_buf.extend_from_slice(&(sig_len as u16).to_be_bytes());
+        sigs_buf.extend(std::iter::repeat_n(0xEE, sig_len));
+    }
+    out.extend_from_slice(&(sigs_buf.len() as u16).to_be_bytes());
+    out.extend_from_slice(&sigs_buf);
+    out
+}
+
+#[test]
+fn mtc_landmark_relative_certificate_decodes_proof_geometry_and_mermaid() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.1");
+    let proof_bytes = build_mtc_proof_bytes(4, 8, &[[0x11; 32], [0x22; 32]], &[]);
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[5]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+
+    let report = inspect(&cert.to_der().unwrap(), Some("landmark.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Signature algorithm"),
+        Some("id-alg-mtcProof (draft) (1.3.6.1.4.1.44363.47.1)")
+    );
+    assert_eq!(field("MTC mode"), Some("Landmark-relative (signatureless)"));
+    assert_eq!(field("MTC subtree range"), Some("[4, 8) · 4 entries"));
+    assert_eq!(field("MTC log index (serial)"), Some("5"));
+    assert!(
+        field("MTC proof geometry")
+            .unwrap()
+            .starts_with("Valid RFC 9162 subtree path")
+    );
+    assert!(obj.warnings.is_empty());
+
+    let proof_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC Merkle inclusion proof")
+        .unwrap();
+    assert_eq!(proof_table.rows.len(), 2);
+    assert_eq!(proof_table.rows[0][1], "Left sibling (p || r)");
+    assert_eq!(proof_table.rows[1][1], "Right sibling (r || p)");
+
+    let cmp_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC authentication overhead comparison")
+        .unwrap();
+    assert_eq!(cmp_table.rows.len(), 4);
+    assert_eq!(cmp_table.rows[0][1], proof_bytes.len().to_string());
+
+    let graph = ibis_formats::pki::mtc_merkle_graph(obj).unwrap();
+    assert!(graph.starts_with("flowchart BT\n"));
+    assert!(graph.contains("Leaf index 5"));
+    assert!(graph.contains("Landmark Subtree [4, 8)"));
+}
+
+#[test]
+fn mtc_standalone_cosigned_and_invalid_proof_are_reported() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.0");
+    // Subtree [8, 13): size 5, index 10 -> fn=2, sn=4 -> 3 steps (Right, Left, Right)
+    let proof_bytes = build_mtc_proof_bytes(
+        8,
+        13,
+        &[[0xAA; 32], [0xBB; 32], [0xCC; 32]],
+        &[(&[0x01, 0x02, 0x03], 64), (&[0x04, 0x05], 3309)],
+    );
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[10]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+
+    let report = inspect(&cert.to_der().unwrap(), Some("standalone.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    assert!(
+        obj.fields
+            .iter()
+            .any(|(k, v)| k == "MTC mode" && v == "Standalone (cosigned subtree)")
+    );
+    let cosig_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC cosigner signatures")
+        .unwrap();
+    assert_eq!(cosig_table.rows.len(), 2);
+    assert_eq!(cosig_table.rows[0][2], "64");
+    assert_eq!(cosig_table.rows[1][2], "3309");
+
+    // Out-of-range serial index triggers a geometry warning without failing inspection.
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[99]).unwrap();
+    let bad = inspect(&cert.to_der().unwrap(), Some("bad-index.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        bad.objects[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("outside subtree"))
+    );
+}

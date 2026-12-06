@@ -789,6 +789,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn oid_label(oid: ObjectIdentifier) -> String {
+    let value = oid.to_string();
+    if value.starts_with(objects::mtc::MTC_DRAFT_OID_PREFIX) {
+        return format!("id-alg-mtcProof (draft) ({value})");
+    }
     crypto_profile::oid_label(oid)
 }
 
@@ -837,6 +841,11 @@ pub fn trust_graph(object: &Object) -> Option<String> {
 /// A compact Mermaid diagram of a CMS / CAdES long-term signature preservation timeline.
 pub fn timeline_graph(object: &Object) -> Option<String> {
     objects::timeline::mermaid_graph(object)
+}
+
+/// A compact Mermaid diagram of an MTC certificate's Merkle subtree inclusion path.
+pub fn mtc_merkle_graph(object: &Object) -> Option<String> {
+    objects::mtc::merkle_mermaid_graph(object)
 }
 
 fn graph_node(
