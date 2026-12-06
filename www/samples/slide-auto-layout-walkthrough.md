@@ -1,172 +1,234 @@
 ---
 marp: true
-x-ibis-format: presentation
-theme: dads
-size: 16:9
 paginate: true
-_paginate: skip
-header: "soraneDocs — Full-Stack Markdown Presentation"
-footer: "docs.sorane.dev | Powered by ibisOffice"
-transition: fade 350ms
+theme: dads
+header: "soraneDocs / ibisOffice — Markdown Auto-Layout Walkthrough"
+footer: "Powered by ibisOffice Full-Stack Auto-Layout Engine"
 ---
 
-# soraneDocs 自動レイアウト・プレゼンテーション
+<!-- _paginate: false -->
 
-Markdown で構造を書くだけ。デジタル庁デザインシステム（`theme: dads`）をはじめ代表的デザインシステムに 1 行で対応。
+# Markdown から、フルスタックなプレゼン資料を自動生成
 
-上部の **[Source | Split | Visual]** で **Split** を開き、`theme: dads` を `dark` / `gov-uk` / `carbon` / `nord` に変えて試してみてください。
+座標計算はゼロ。Mermaid・D2・DOT・数式・表・ネイティブグラフ・チャット吹き出し・進捗ゲージ・QRコードまで、`theme: dads` 等の1行指定で編集可能な PowerPoint (`.pptx`) に一発変換します。
 
-<!-- ようこそ！表紙にはテーマ連動のグラデーション背景が自動適用されます。 -->
+<!--
+このデッキは soraneDocs / ibisOffice の自動レイアウト機能の全体像を 16 枚で紹介するウォークスルーです。
+画面上部の Split ビューを開くと、左ペインの Markdown を編集しながら右ペインで即座にスライド反映を確認できます。
+-->
 
 ---
 
 <!-- _animate: cards -->
 
-# 導入インパクト（KPI 自動レイアウト）
-
-### 0 px
-座標・枠サイズの手入力回数
-
-### 2.6x
-AI によるスライド作成スピード向上
+# ひと目で成果が伝わる KPI ダッシュボード
 
 ### 100%
-PowerPoint でそのまま編集可能
+ネイティブ編集可能な PowerPoint 図形・グラフ・数式
 
-<!-- 見出しが数値主体のカード群は、自動的に特大数字の KPI ダッシュボードカードとして配置されます。 -->
+### 7種+
+DADS・GOV.UK・USWDS・Carbon 等 1行でテーマ切替
+
+### 0 ms
+座標・余白・折り返しの手作業レイアウト時間
 
 ---
 
 <!-- _transition: morph 650ms -->
 
-# 従来と自動レイアウトの対比
+# なぜ「自動レイアウト」なのか？
 
-### Before（従来の手作業）
-- EMU 座標や枠サイズを毎回手計算
-- 日本語の折り返しで頻繁にはみ出し
-- 図解や数式は別ツールで画像化して貼付
+### 1. AI が迷わない
+- 見出しと箇条書きを書くだけ
+- 座標や余白の計算が不要
+- はみ出しを幾何診断で自動検知
 
-### After（soraneDocs 自動レイアウト）
-- 構造を Markdown で書くだけで最適配置
-- CJK 折り返し推定＋`normAutofit` で安全に縮小
-- Mermaid・PlantUML・OMML 数式がネイティブ編集可能
+### 2. PowerPoint 超えの表現力
+- Mermaid / PlantUML / D2 / DOT
+- ネイティブ OMML 数式 & グラフ
+- Diff・チャット・進捗バー・QR
 
-<!-- Before / After や 課題 / 解決策 の 2 セクションは、自動的に中央矢印付きの対比カードになります。次のスライドへは _transition: morph で滑らかに変形遷移します。 -->
-
----
-
-# 3 ステップの自動生成プロセス
-
-### Step 1: 構造を書く
-- 見出し・箇条書き・図を記述
-- 座標指定は一切不要
-
-### Step 2: 自動レイアウト
-- KPI・対比・カード・グリッドを自動選択
-- 配色・余白・折り返しを最適化
-
-### Step 3: 編集・共有
-- Split ビューで即時調整
-- `.pptx` / `.pdf` へネイティブ出力
-
-<!-- Step 1〜3 の連番見出しは、番号バッジ＋矢印コネクタ付きの横タイムラインになります。さらに _transition: morph で前スライドから滑らかに変形遷移します。 -->
+### 3. 100% 編集可能 PPTX
+- 画像焼き込みに頼らない
+- 書き出し後も文字・図形を修正可
+- スピーカーノートも完全保持
 
 ---
 
-# 構造から最適レイアウトを自動選択
+<!-- _transition: morph 650ms -->
 
-プレーンな Markdown を意味ブロックに分解し、文字量とビジュアルのアスペクト比から配置を決定します。
+# 従来の手作業 vs soraneDocs 自動レイアウト
+
+### 課題（Before）
+- テキストボックスの位置・幅を毎回手動調整
+- 図表は外部ツールで PNG 化して貼り直し
+- テーマ変更のたびに全スライドの配色を修正
+- AI 出力の余白崩れや文字はみ出しが目立つ
+
+### 解決策（After）
+- 構造から KPI・対比・工程・マトリクスを自動選択
+- Mermaid・D2・DOT・CSV からネイティブ図表を一発生成
+- `theme: dads` 等の 1 行で配色・書体を一括統一
+- 幾何診断（重なり・はみ出し・溢れ）で品質を自動検証
+
+---
+
+# 番号付きタイムラインも `Step 1` から自動生成
+
+### Step 1: 構成を記述
+Markdown で見出し・要点・図表・進捗を書くだけ
+
+### Step 2: テーマ選択
+`dads` / `carbon` / `nord` 等を 1 行指定
+
+### Step 3: 幾何診断
+重なり・はみ出し・密度を自動チェック
+
+### Step 4: PPTX 出力
+編集可能な PowerPoint として即配布・発表
+
+---
+
+# SWOT 分析も 2×2 マトリクスへ自動配置
+
+### 強み (S)
+- テキストだけで編集可能 PPTX を生成
+- WASM 完結・外部バイナリ不要
+
+### 弱み (W)
+- 既存スライド資産からの移行コスト
+
+### 機会 (O)
+- AI エージェントによる資料生成の急拡大
+- 行政・企業のデザインシステム標準化
+
+### 脅威 (T)
+- 従来型 WYSIWYG ツールへの強い慣性
+
+---
+
+<!-- _layout: layers -->
+
+# 3層アーキテクチャ（`_layout: layers`）
+
+### プレゼンテーション層
+- Markdown / Marp / Split ライブプレビュー・Web テーマ切替
+
+### 自動レイアウト & 幾何診断層
+- KPI・対比・工程・SWOT・ファネル・重なり／はみ出し自動検証
+
+### OOXML ネイティブ生成層
+- PowerPoint 図形・スマート表・埋め込み Excel グラフ・OMML 数式
+
+---
+
+# 横長フロー図（Mermaid）は自動でワイド配置
+
+短い 1 行リード文と横長図を組み合わせると、自動的に「上リード＋下フルワイド図」へ切り替わります。
 
 ```mermaid
 flowchart LR
-  MD["Markdown 原稿"] --> Parse["意味ブロック解析"]
-  Parse --> Select["自動レイアウト選択"]
-  Select --> Fit["日本語折り返し推定 & 縮小"]
-  Fit --> PPTX["編集可能な PPTX"]
+  MD[Markdown 執筆] --> PARSE[構造解析]
+  PARSE --> LAYOUT[自動レイアウト]
+  LAYOUT --> DIAG[幾何診断]
+  DIAG --> PPTX[編集可能 PPTX]
 ```
 
 ---
 
-<!-- _animate: bullets -->
+# D2 構成図・Graphviz DOT も純 Rust でネイティブ描画
 
-# PlantUML シーケンス図もテキストから即描画
+```d2
+direction: right
+user: "利用者 / AI"
+app: "soraneDocs (WASM)" {
+  editor: "Markdown Split"
+  engine: "Auto-Layout Engine"
+  editor -> engine: "AST"
+}
+user -> app.editor: "Markdown"
+```
 
-- 本文と図を並べるだけで **動的左右分割**
-  - テキスト量と図のアスペクト比から幅を最適化
-  - ネストした箇条書きの階層もそのまま再現
-- 図の修正はテキストを 1 行直すだけ
-  - PowerPoint で矢印や箱を揃え直す手間を削減
-- `<!-- _animate: bullets -->` でクリックごとの逐次表示にも対応
-
-```plantuml
-@startuml
-actor 利用者 as User
-participant "AI アシスタント" as AI
-participant "soraneDocs" as Docs
-
-User -> AI: 構成メモを渡す
-AI -> Docs: Markdown スライド生成
-Docs --> User: 自動レイアウト結果を即表示
-User -> Docs: Split ビューで微調整 & PPTX 保存
-@enduml
+```dot
+digraph pipeline {
+  rankdir=LR;
+  md [label="Markdown", shape=rounded];
+  svg [label="Vector SVG", shape=box];
+  ooxml [label="PPTX / DOCX", shape=cylinder];
+  md -> svg [label="D2 / DOT"];
+  svg -> ooxml [label="Embed"];
+}
 ```
 
 ---
 
-# Mermaid からネイティブ PowerPoint グラフへ
+# 複数ビジュアルは自動でバランス良く並列配置
 
-`pie` と `xychart-beta` は画像ではなく、PowerPoint 上で数値編集できるネイティブグラフに変換されます。
+Mermaid の `pie` や `xychart-beta`、`<!-- _chart: ... -->` 付き表は **PowerPoint で数値編集できるネイティブグラフ** になります。
 
 ```mermaid
-pie
-  title スライド作成時間の内訳
-  "構成・内容の検討" : 65
-  "図解・データ記述" : 25
-  "レイアウト微調整" : 10
+pie title プレゼン作成時間の内訳
+  "構成・ストーリー設計" : 45
+  "図表・データ記述" : 35
+  "最終レビュー" : 20
 ```
 
 ```mermaid
 xychart-beta
-  title "作成スピード比較（枚 / 時間）"
-  x-axis [従来手作業, テンプレート, 自動レイアウト]
-  y-axis "スライド枚数" 0 --> 30
-  bar [5, 11, 26]
-  line [5, 11, 26]
+  title "スライド作成スピード比較（枚/時）"
+  x-axis [従来手作業, テンプレ利用, soraneDocs自動]
+  y-axis "枚数" 0 --> 30
+  bar [4, 10, 26]
+  line [4, 10, 26]
 ```
 
 ---
 
-# 短い列はスリムに、説明列は広く — スマート表
+# 数値右寄せ・ステータス自動着色のスマート表
 
-列ごとの表示幅から列幅を比例配分し、テーマ連動のヘッダー配色とゼブラ行を自動適用します。
+列ごとの表示幅から列幅を比例配分し、数値列は自動右寄せ・ステータス語（`完了` / `進行中` / `リスク`）は自動バッジ配色します。
 
-| No. | レイアウト | 自動トリガー（指定不要） | 明示上書き | 主な用途 |
-| :---: | :--- | :--- | :--- | :--- |
-| 1 | KPI カード | 数値主体の `###` が 2〜4 個 | `_layout: kpi` | 成果指標・数値ハイライト |
-| 2 | 対比（Before/After） | `Before/After`・`課題/解決` の 2 列 | `_layout: compare` | 導入効果・比較提案 |
-| 3 | タイムライン | `Step 1` / `Phase 1` が 3〜5 個 | `_layout: timeline` | 工程・ロードマップ |
-| 4 | 自動カード | `###` セクションが 2〜4 個 | `_layout: cards` | 3 本柱・機能一覧 |
-| 5 | ワイドビジュアル | 短いリード＋横長図・4 列以上の表 | `_layout: visual-top` | 構成図・一覧表 |
+| 機能領域 | 自動対応数 | 完成度 | 状態 | 主な用途 |
+| :--- | --- | --- | --- | --- |
+| 構造自動レイアウト | 12 | 100% | 完了 | KPI・対比・工程・SWOT・階層 |
+| 図表・ビジュアル記法 | 9 | 100% | 完了 | Mermaid・PlantUML・D2・DOT・QR |
+| 組み込みデザインシステム | 7 | 100% | 完了 | DADS・GOV.UK・Carbon・Nord 等 |
+| 幾何レイアウト診断 | 6 | 100% | 完了 | はみ出し・重なり・溢れの自動検知 |
 
 ---
 
-# 数式・Callout・シンタックスハイライト付きコード
+# 数式・Callout・シンタックス & Diff ハイライト
 
-インライン数式 $E = mc^2$ やディスプレイ数式は、編集可能な **ネイティブ OMML 数式** として配置されます。
+インライン数式 $E = mc^2$ やディスプレイ数式は編集可能な **ネイティブ OMML 数式** として配置されます。
 
 $$
 \theta_{t+1} = \theta_t - \eta \nabla_\theta J(\theta_t)
 $$
 
-> [!TIP] ネイティブ編集可能なコードハイライト
-> コードブロックは画像化せず、キーワード・文字列・型・コメントを色分けした編集可能テキストとして PPTX に書き出します。
+> [!TIP] ネイティブ編集可能なコード & Diff ハイライト
+> コードや Unified Diff は画像化せず、色分けした編集可能テキストとして PPTX に書き出します。
 
-```rust
-// Markdown からネイティブ PPTX を生成
-pub fn build_deck(markdown: &[u8]) -> Result<Vec<u8>, Error> {
-    let bytes = import_markdown_to_pptx_bytes(markdown)?;
-    Ok(bytes) // すべての図形・数式・表が編集可能
-}
+```diff
+@@ -1,3 +1,3 @@
+ fn build_deck(markdown: &[u8]) -> Result<Vec<u8>, Error> {
+-    manual_layout_pptx(markdown)
++    import_markdown_to_pptx_bytes(markdown)
+ }
+```
+
+---
+
+# 対話吹き出し（`chat`）と進捗ゲージ（`progress`）
+
+```chat
+< ユーザー: チャットや進捗バーも Markdown だけで書けますか？
+> AI: はい！ネイティブ図形なので PowerPoint で後から自由に編集できます。
+```
+
+```progress
+自動レイアウト・図表エンジン: 100%
+デザインシステム（PPTX / DOCX）: 100%
+幾何レイアウト診断（AI連携）: 100%
 ```
 
 ---
@@ -193,12 +255,10 @@ pub fn build_deck(markdown: &[u8]) -> Result<Vec<u8>, Error> {
 
 # さあ、今すぐ試してみよう
 
-### 1. Split ビューでライブ編集
-- 画面上部の **[Split]** をクリック
-- 左ペインで `###`・Mermaid・数式・コードを書き換え
-- 右ペインのスライドが即座に再レイアウトされます
+画面上部の **[Split]** で左ペインを編集すると右ペインが即座に更新されます。先頭の `theme: dads` を `carbon`・`nord`・`gov-uk`・`academic` に変えてお試しください。
 
-### 2. PPTX へ書き出して活用
-- メニューから **PowerPoint (`.pptx`)** で保存
-- 図形・カード・表・グラフ・数式・アニメーションをそのまま編集可能
-- 他のサンプルはスタート画面（`?start=1`）からも開けます
+```link
+url: https://ibis.sorane.dev
+title: soraneDocs (Powered by ibisOffice)
+description: ブラウザ完結・WASM で動作する次世代ドキュメント＆スライド環境
+```

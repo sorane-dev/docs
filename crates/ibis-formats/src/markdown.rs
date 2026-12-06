@@ -15784,7 +15784,7 @@ pub fn build(n: usize) -> String {
         let data = std::fs::read(&path).expect("read walkthrough sample");
         let pptx = import_markdown_to_pptx_bytes(&data).expect("convert walkthrough deck to pptx");
         let deck = crate::read(&pptx).expect("read generated walkthrough pptx");
-        assert_eq!(deck.slides.len(), 12, "expected 12 walkthrough slides");
+        assert_eq!(deck.slides.len(), 16, "expected 16 walkthrough slides");
         for (idx, slide) in deck.slides.iter().enumerate() {
             for shape in &slide.shapes {
                 let f = shape.frame;
