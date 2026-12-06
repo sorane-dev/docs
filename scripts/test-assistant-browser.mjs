@@ -18,13 +18,16 @@ const interruptedText = '応答が途中で終了しました。もう一度お�
 const sse = (delta, finishReason, done = true) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\n${done ? 'data: [DONE]\n\n' : ''}`;
 
-async function assertBubbleCopies(page, text, xPositions, y) {
+async function assertBubbleCopies(page, text, xPositions, yPositions) {
+  const ys = Array.isArray(yPositions) ? yPositions : [yPositions];
   await page.evaluate(() => navigator.clipboard.writeText('clipboard before clicking copy'));
-  // Canvas controls have no DOM locator. Button width and x-position depend
-  // on the font that rendered the bubble.
-  for (const x of xPositions) {
-    await page.mouse.click(x, y);
-    if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text)) return;
+  // Canvas controls have no DOM locator. Button width and position depend
+  // on the font and Markdown layout that rendered the bubble.
+  for (const y of ys) {
+    for (const x of xPositions) {
+      await page.mouse.click(x, y);
+      if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text)) return;
+    }
   }
   assert.fail(`Copy button did not yield: ${text}`);
 }
@@ -151,10 +154,13 @@ try {
       await page.keyboard.press('Enter');
       await first;
 
+      const fullWidthCopyXs = [
+        890, 865, 915, 840, 940, 815, 790, 765, 740, 715, 690, 665, 640, 615, 590, 565, 540, 515, 490, 465,
+      ];
       if (interrupted) {
         // This is the only left-side message. A terminal failure must show a copyable error.
         await page.waitForTimeout(500);
-        await assertBubbleCopies(page, interruptedText, [630, 610, 620, 640, 650, 600, 660, 590, 670, 580, 680, 570, 690, 700, 710], 378);
+        await assertBubbleCopies(page, interruptedText, fullWidthCopyXs, [378, 390, 366, 402, 354, 414]);
         assert.equal(fetches, 0, 'an incomplete tool call must never open a document');
         assert.equal(requests, 1);
       } else {
@@ -175,7 +181,7 @@ try {
           // Return to the launcher's chat tab after the JTD opens in its own tab.
           await page.mouse.click(155, 16);
           await page.waitForTimeout(700);
-          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', [495, 485, 505, 475, 515, 465, 525, 455, 535], 483);
+          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', fullWidthCopyXs, [483, 495, 471, 507, 459, 519, 447]);
         }
 
       }
