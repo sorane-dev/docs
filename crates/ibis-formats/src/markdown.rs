@@ -44,7 +44,7 @@ mod obsidian;
 mod okf_metadata;
 mod qr;
 mod shape_text;
-mod slide_layout;
+pub(crate) mod slide_layout;
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.

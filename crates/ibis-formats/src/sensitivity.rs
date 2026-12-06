@@ -12,6 +12,10 @@ use ibis_ooxml::package::Package;
 use ibis_pdf::{CosObj, PdfContainer};
 use serde::{Deserialize, Serialize};
 
+pub use crate::classification_stamp::{
+    ApplyLabelOptions, ApplyLabelReport, apply_classification_label,
+};
+
 /// Canonical OOXML `docProps/custom.xml` and PDF `/Info` property names for Sorane
 /// classification & handling metadata.
 pub const PROP_SENSITIVITY: &str = "Sensitivity";

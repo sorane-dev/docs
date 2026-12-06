@@ -105,6 +105,7 @@ pub mod production_image;
 pub mod sanitize;
 pub mod sanitization_text;
 pub mod sensitivity;
+pub mod classification_stamp;
 pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;

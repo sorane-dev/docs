@@ -1,0 +1,943 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Format-agnostic, idempotent application of sensitivity classification and
+//! distribution scope/purpose metadata + visual labels across existing
+//! `.docx`, `.pptx`, `.xlsx`, `.pdf`, and `.md` files.
+
+use std::sync::Arc;
+
+use ibis_doc_model::{
+    Block, FlowAlign, FlowParagraph, FlowRun, FlowRunKind, FlowRunStyle, ParaFormat, Rgb,
+    RunFormat, ShapeId, ShapeKind,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::markdown::slide_layout::{
+    CLASSIFICATION_BADGE_SHAPE_NAME, CLASSIFICATION_FOOTER_SHAPE_NAME,
+    CLASSIFICATION_HEADER_SHAPE_NAME, classification_badge_shape, classification_banner_shape,
+};
+use crate::sensitivity::{
+    ALL_SORANE_PROPERTY_NAMES, LabelPlacement, SensitivityLabel, is_sensitivity_property_name,
+};
+
+/// Invisible U+2060 WORD JOINER marker prepended to Sorane-managed DOCX header/footer
+/// paragraphs and XLSX print headers/footers so subsequent re-labeling replaces the
+/// previous label idempotently without disturbing user-authored headers/footers.
+pub(crate) const MANAGED_TEXT_MARKER: char = '\u{2060}';
+
+/// Options controlling [`apply_classification_label`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyLabelOptions {
+    pub label: SensitivityLabel,
+    #[serde(default)]
+    pub placement: LabelPlacement,
+    /// Whether to place the visual badge on cover/first slides in PPTX (default `true`).
+    #[serde(default = "default_true")]
+    pub show_on_cover: bool,
+    /// Optional custom header template (supports `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_template: Option<String>,
+    /// Optional custom footer template (supports `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer_template: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl ApplyLabelOptions {
+    pub fn new(label: SensitivityLabel) -> Self {
+        Self {
+            label,
+            placement: LabelPlacement::Auto,
+            show_on_cover: true,
+            header_template: None,
+            footer_template: None,
+        }
+    }
+}
+
+/// Summary returned by [`apply_classification_label`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyLabelReport {
+    pub format: String,
+    pub label: SensitivityLabel,
+    pub placement: LabelPlacement,
+    pub metadata_written: bool,
+    pub visual_label_applied: bool,
+    pub visual_locations: Vec<String>,
+    pub replaced_existing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Idempotently embed sensitivity classification, distribution scope/purpose, and
+/// handling notice as both structured metadata and visual template labels in an
+/// existing `.docx`, `.pptx`, `.xlsx`, `.pdf`, or `.md` document.
+pub fn apply_classification_label(
+    bytes: &[u8],
+    filename: Option<&str>,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    if crate::is_encrypted(bytes) {
+        return Err(
+            "document is encrypted; decrypt before applying classification labels".to_string(),
+        );
+    }
+
+    let ext = filename
+        .and_then(|n| n.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if bytes.starts_with(b"%PDF-") || ext == "pdf" {
+        return apply_to_pdf(bytes, opts);
+    }
+    if bytes.starts_with(b"PK\x03\x04") || matches!(ext.as_str(), "docx" | "pptx" | "xlsx") {
+        return apply_to_ooxml(bytes, opts);
+    }
+    if matches!(ext.as_str(), "md" | "markdown")
+        || bytes.starts_with(b"---\n")
+        || bytes.starts_with(b"---\r\n")
+    {
+        return apply_to_markdown(bytes, opts);
+    }
+
+    Err(format!(
+        "unsupported format for classification labeling (ext={ext:?}); expected docx, pptx, xlsx, pdf, or md"
+    ))
+}
+
+fn apply_to_pdf(
+    bytes: &[u8],
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let label = &opts.label;
+    let placement = opts.placement;
+
+    let mut header_text = None;
+    let mut footer_text = None;
+    if placement.renders_visual() {
+        let want_header = matches!(
+            placement,
+            LabelPlacement::Auto
+                | LabelPlacement::Badge
+                | LabelPlacement::Header
+                | LabelPlacement::HeaderAndFooter
+        );
+        let want_footer = matches!(
+            placement,
+            LabelPlacement::Auto | LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
+        );
+        if want_header {
+            let text = opts
+                .header_template
+                .as_deref()
+                .map(|t| label.expand_template(t))
+                .unwrap_or_else(|| {
+                    if placement == LabelPlacement::Badge {
+                        format!("[{}]", label.level.ascii_tag())
+                    } else {
+                        label.format_ascii_banner_text()
+                    }
+                });
+            // If a custom template expanded to non-ASCII-only text, fall back to ASCII tag so
+            // Type1 Helvetica never drops the badge completely.
+            let has_ascii_alnum = text.chars().any(|c| c.is_ascii_alphanumeric());
+            header_text = Some(if has_ascii_alnum {
+                text
+            } else {
+                format!("[{}]", label.level.ascii_tag())
+            });
+        }
+        if want_footer {
+            let candidate = opts
+                .footer_template
+                .as_deref()
+                .map(|t| label.expand_template(t))
+                .unwrap_or_else(|| label.format_ascii_banner_text());
+            if placement != LabelPlacement::Auto || label.format_scope_purpose_line().is_some() {
+                let has_ascii_alnum = candidate.chars().any(|c| c.is_ascii_alphanumeric());
+                if has_ascii_alnum {
+                    footer_text = Some(candidate);
+                } else if placement != LabelPlacement::Auto {
+                    footer_text = Some(format!("[{}]", label.level.ascii_tag()));
+                }
+            }
+        }
+    }
+
+    let pdf_opts = ibis_pdf::page_ops::ClassificationBannerOptions {
+        header_text,
+        footer_text,
+        rgb: label.level.pdf_rgb(),
+        font_size_pt: 8.5,
+        info_entries: label.to_info_entries(),
+        remove_info_keys: ALL_SORANE_PROPERTY_NAMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    };
+    let (out, rep) = ibis_pdf::page_ops::apply_classification_banner(bytes, &pdf_opts)
+        .map_err(|e| e.to_string())?;
+
+    let mut visual_locations = Vec::new();
+    if rep.header_rendered.is_some() {
+        visual_locations.push("pdf_header".to_string());
+    }
+    if rep.footer_rendered.is_some() {
+        visual_locations.push("pdf_footer".to_string());
+    }
+    let has_non_ascii = !label.display_name.is_ascii()
+        || label.distribution_scope.as_deref().is_some_and(|s| !s.is_ascii())
+        || label.distribution_purpose.as_deref().is_some_and(|s| !s.is_ascii());
+    let note = if has_non_ascii && !visual_locations.is_empty() {
+        Some(
+            "Full Unicode classification metadata is stored in PDF /Info (UTF-16BE); raw PDF overlay banners use ASCII fallback."
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    Ok((
+        out,
+        ApplyLabelReport {
+            format: "pdf".to_string(),
+            label: label.clone(),
+            placement,
+            metadata_written: true,
+            visual_label_applied: !visual_locations.is_empty(),
+            visual_locations,
+            replaced_existing: rep.replaced_existing,
+            note,
+        },
+    ))
+}
+
+fn apply_to_ooxml(
+    bytes: &[u8],
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let mut opened = crate::open(bytes.to_vec()).map_err(|e| e.to_string())?;
+
+    if opened.presentation.flow.is_some() {
+        return apply_to_docx(&mut opened, opts);
+    }
+    if opened.presentation.workbook.is_some() {
+        return apply_to_xlsx(&mut opened, opts);
+    }
+    apply_to_pptx(&mut opened, opts)
+}
+
+fn paragraph_plain_text(p: &FlowParagraph) -> String {
+    let mut out = String::new();
+    for r in &p.runs {
+        if let FlowRunKind::Text(t) = &r.kind {
+            out.push_str(t);
+        }
+    }
+    out
+}
+
+fn is_managed_docx_label_block(block: &Block, previous_badge: Option<&str>) -> bool {
+    let Block::Paragraph(p) = block else {
+        return false;
+    };
+    let text = paragraph_plain_text(p);
+    if text.starts_with(MANAGED_TEXT_MARKER) {
+        return true;
+    }
+    if let Some(prev) = previous_badge {
+        let prefix = format!("[{prev}]");
+        if text.trim_start().starts_with(&prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_docx_label_paragraph(
+    flow: &mut ibis_doc_model::FlowDocument,
+    opts: &ApplyLabelOptions,
+    footer: bool,
+) -> FlowParagraph {
+    let label = &opts.label;
+    let style_name = if footer { "footer" } else { "header" };
+    let style = flow
+        .styles
+        .paragraph_style_named(style_name)
+        .map(str::to_string)
+        .or_else(|| flow.styles.default_paragraph.clone());
+    let badge_color = label.level.badge_colors().bg;
+
+    let custom_tpl = if footer {
+        opts.footer_template.as_deref()
+    } else {
+        opts.header_template.as_deref()
+    };
+
+    let runs = if let Some(tpl) = custom_tpl {
+        let expanded = label.expand_template(tpl);
+        let mut r = FlowRun::new(
+            FlowRunKind::Text(format!("{MANAGED_TEXT_MARKER}{expanded}")),
+            FlowRunStyle::default(),
+        );
+        r.format = RunFormat {
+            bold: Some(true),
+            size: Some(900),
+            color: Some(badge_color),
+            ..RunFormat::default()
+        };
+        vec![r]
+    } else {
+        let mut badge_run = FlowRun::new(
+            FlowRunKind::Text(format!("{MANAGED_TEXT_MARKER}[{}]", label.format_badge_text())),
+            FlowRunStyle::default(),
+        );
+        badge_run.format = RunFormat {
+            bold: Some(true),
+            size: Some(900),
+            color: Some(badge_color),
+            ..RunFormat::default()
+        };
+        let mut out = vec![badge_run];
+        if let Some(detail) = label.format_scope_purpose_line() {
+            let mut detail_run = FlowRun::new(
+                FlowRunKind::Text(format!(" {detail}")),
+                FlowRunStyle::default(),
+            );
+            detail_run.format = RunFormat {
+                size: Some(850),
+                color: Some(Rgb(0x4B5563)),
+                ..RunFormat::default()
+            };
+            out.push(detail_run);
+        }
+        out
+    };
+
+    let mut p = FlowParagraph {
+        id: flow.new_id(),
+        style,
+        direct: ParaFormat {
+            align: Some(if footer {
+                FlowAlign::Center
+            } else {
+                FlowAlign::Right
+            }),
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(&flow.styles);
+    p
+}
+
+fn apply_to_docx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let mut replaced_existing = false;
+    let mut visual_locations = Vec::new();
+    {
+        let flow_arc = opened
+            .presentation
+            .flow
+            .as_mut()
+            .ok_or_else(|| "not a DOCX document".to_string())?;
+        let flow = Arc::make_mut(flow_arc);
+        let previous = SensitivityLabel::from_doc_properties(&flow.properties);
+        let prev_badge = previous.as_ref().map(|l| l.format_badge_text());
+
+        opts.label.apply_to_doc_properties(&mut flow.properties);
+
+        let before_h = flow.header.len();
+        flow.header
+            .retain(|b| !is_managed_docx_label_block(b, prev_badge.as_deref()));
+        let before_f = flow.footer.len();
+        flow.footer
+            .retain(|b| !is_managed_docx_label_block(b, prev_badge.as_deref()));
+        if flow.header.len() != before_h || flow.footer.len() != before_f {
+            replaced_existing = true;
+        }
+
+        if opts.placement.renders_visual() {
+            let want_header = matches!(
+                opts.placement,
+                LabelPlacement::Auto
+                    | LabelPlacement::Badge
+                    | LabelPlacement::Header
+                    | LabelPlacement::HeaderAndFooter
+            );
+            let want_footer = matches!(
+                opts.placement,
+                LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
+            );
+            if want_header {
+                let p = build_docx_label_paragraph(flow, opts, false);
+                flow.header.insert(0, Block::Paragraph(p));
+                flow.linked[0] = false;
+                visual_locations.push("header".to_string());
+            }
+            if want_footer {
+                let p = build_docx_label_paragraph(flow, opts, true);
+                flow.footer.push(Block::Paragraph(p));
+                flow.linked[1] = false;
+                visual_locations.push("footer".to_string());
+            }
+        }
+    }
+
+    let saved = opened
+        .source
+        .save(&opened.presentation, crate::SaveOptions::default())
+        .map_err(|e| e.to_string())?;
+    Ok((
+        saved,
+        ApplyLabelReport {
+            format: "docx".to_string(),
+            label: opts.label.clone(),
+            placement: opts.placement,
+            metadata_written: true,
+            visual_label_applied: !visual_locations.is_empty(),
+            visual_locations,
+            replaced_existing,
+            note: None,
+        },
+    ))
+}
+
+fn apply_to_pptx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    opts.label
+        .apply_to_doc_properties(&mut opened.presentation.properties);
+
+    let slide_size = opened.presentation.slide_size;
+    let font = opened
+        .presentation
+        .theme_fonts
+        .as_ref()
+        .and_then(|tf| tf.minor.east_asian.clone().or_else(|| tf.minor.latin.clone()));
+    let mut replaced_existing = false;
+    let mut added_badge = false;
+    let mut added_header = false;
+    let mut added_footer = false;
+
+    for (idx, slide) in opened.presentation.slides.iter_mut().enumerate() {
+        let managed_ids: Vec<ShapeId> = slide
+            .shape_names
+            .iter()
+            .filter(|(_, name)| {
+                matches!(
+                    name.as_str(),
+                    CLASSIFICATION_BADGE_SHAPE_NAME
+                        | CLASSIFICATION_HEADER_SHAPE_NAME
+                        | CLASSIFICATION_FOOTER_SHAPE_NAME
+                )
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if !managed_ids.is_empty() {
+            replaced_existing = true;
+            slide.shapes.retain(|s| !managed_ids.contains(&s.id));
+            for id in managed_ids {
+                slide.shape_names.remove(&id);
+            }
+        }
+
+        if !opts.placement.renders_visual() || (idx == 0 && !opts.show_on_cover) {
+            continue;
+        }
+
+        let mut next_id = slide
+            .shapes
+            .iter()
+            .map(|s| s.id.0)
+            .max()
+            .unwrap_or(1000)
+            .saturating_add(1);
+        let mut fresh_id = || {
+            let id = ShapeId(next_id);
+            next_id = next_id.saturating_add(1);
+            id
+        };
+
+        if matches!(
+            opts.placement,
+            LabelPlacement::Auto
+                | LabelPlacement::Badge
+                | LabelPlacement::Header
+                | LabelPlacement::HeaderAndFooter
+        ) {
+            let bid = fresh_id();
+            slide.shapes.push(classification_badge_shape(
+                &opts.label,
+                slide_size,
+                font.as_deref(),
+                None,
+                bid,
+            ));
+            slide
+                .shape_names
+                .insert(bid, CLASSIFICATION_BADGE_SHAPE_NAME.to_string());
+            added_badge = true;
+        }
+
+        if matches!(
+            opts.placement,
+            LabelPlacement::Header | LabelPlacement::HeaderAndFooter
+        ) {
+            let text = opts
+                .header_template
+                .as_deref()
+                .map(|t| opts.label.expand_template(t))
+                .or_else(|| opts.label.format_scope_purpose_line())
+                .unwrap_or_else(|| opts.label.format_banner_text());
+            if !text.trim().is_empty() {
+                let hid = fresh_id();
+                slide.shapes.push(classification_banner_shape(
+                    &text,
+                    true,
+                    slide_size,
+                    font.as_deref(),
+                    opts.label.level.badge_colors().bg,
+                    hid,
+                ));
+                slide
+                    .shape_names
+                    .insert(hid, CLASSIFICATION_HEADER_SHAPE_NAME.to_string());
+                added_header = true;
+            }
+        }
+
+        if matches!(
+            opts.placement,
+            LabelPlacement::Auto | LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
+        ) {
+            let text = opts
+                .footer_template
+                .as_deref()
+                .map(|t| opts.label.expand_template(t))
+                .or_else(|| {
+                    if opts.placement == LabelPlacement::Footer {
+                        Some(opts.label.format_banner_text())
+                    } else {
+                        opts.label.format_scope_purpose_line()
+                    }
+                });
+            if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
+                let fid = fresh_id();
+                slide.shapes.push(classification_banner_shape(
+                    &text,
+                    false,
+                    slide_size,
+                    font.as_deref(),
+                    Rgb(0x4B5563),
+                    fid,
+                ));
+                slide
+                    .shape_names
+                    .insert(fid, CLASSIFICATION_FOOTER_SHAPE_NAME.to_string());
+                added_footer = true;
+            }
+        }
+    }
+
+    let mut visual_locations = Vec::new();
+    if added_badge {
+        visual_locations.push("slide_badge".to_string());
+    }
+    if added_header {
+        visual_locations.push("slide_header".to_string());
+    }
+    if added_footer {
+        visual_locations.push("slide_footer".to_string());
+    }
+
+    let saved = opened
+        .source
+        .save(&opened.presentation, crate::SaveOptions::default())
+        .map_err(|e| e.to_string())?;
+    Ok((
+        saved,
+        ApplyLabelReport {
+            format: "pptx".to_string(),
+            label: opts.label.clone(),
+            placement: opts.placement,
+            metadata_written: true,
+            visual_label_applied: !visual_locations.is_empty(),
+            visual_locations,
+            replaced_existing,
+            note: None,
+        },
+    ))
+}
+
+fn escape_excel_header_footer(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+fn apply_to_xlsx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    if let Some(wb_arc) = opened.presentation.workbook.as_mut() {
+        let wb = Arc::make_mut(wb_arc);
+        opts.label.apply_to_doc_properties(&mut wb.properties);
+    }
+
+    let mut replaced_existing = false;
+    let mut header_written = false;
+    let mut footer_written = false;
+
+    let want_header = opts.placement.renders_visual()
+        && matches!(
+            opts.placement,
+            LabelPlacement::Auto
+                | LabelPlacement::Badge
+                | LabelPlacement::Header
+                | LabelPlacement::HeaderAndFooter
+        );
+    let want_footer = opts.placement.renders_visual()
+        && matches!(
+            opts.placement,
+            LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
+        );
+
+    let header_str = opts
+        .header_template
+        .as_deref()
+        .map(|t| opts.label.expand_template(t))
+        .unwrap_or_else(|| opts.label.format_banner_text());
+    let footer_str = opts
+        .footer_template
+        .as_deref()
+        .map(|t| opts.label.expand_template(t))
+        .unwrap_or_else(|| opts.label.format_banner_text());
+
+    for slide in &mut opened.presentation.slides {
+        for shape in &mut slide.shapes {
+            if let ShapeKind::Sheet(sheet_arc) = &mut shape.kind {
+                let sheet = Arc::make_mut(sheet_arc);
+                if sheet
+                    .print
+                    .header_footer
+                    .odd_header
+                    .as_deref()
+                    .is_some_and(|s| s.contains(MANAGED_TEXT_MARKER))
+                {
+                    sheet.print.header_footer.odd_header = None;
+                    replaced_existing = true;
+                }
+                if sheet
+                    .print
+                    .header_footer
+                    .odd_footer
+                    .as_deref()
+                    .is_some_and(|s| s.contains(MANAGED_TEXT_MARKER))
+                {
+                    sheet.print.header_footer.odd_footer = None;
+                    replaced_existing = true;
+                }
+                if want_header {
+                    sheet.print.header_footer.odd_header = Some(format!(
+                        "&R{MANAGED_TEXT_MARKER}{}",
+                        escape_excel_header_footer(&header_str)
+                    ));
+                    header_written = true;
+                }
+                if want_footer {
+                    sheet.print.header_footer.odd_footer = Some(format!(
+                        "&C{MANAGED_TEXT_MARKER}{}",
+                        escape_excel_header_footer(&footer_str)
+                    ));
+                    footer_written = true;
+                }
+            }
+        }
+    }
+
+    let mut visual_locations = Vec::new();
+    if header_written {
+        visual_locations.push("sheet_print_header".to_string());
+    }
+    if footer_written {
+        visual_locations.push("sheet_print_footer".to_string());
+    }
+
+    let saved = opened
+        .source
+        .save(&opened.presentation, crate::SaveOptions::default())
+        .map_err(|e| e.to_string())?;
+    Ok((
+        saved,
+        ApplyLabelReport {
+            format: "xlsx".to_string(),
+            label: opts.label.clone(),
+            placement: opts.placement,
+            metadata_written: true,
+            visual_label_applied: !visual_locations.is_empty(),
+            visual_locations,
+            replaced_existing,
+            note: None,
+        },
+    ))
+}
+
+fn quote_yaml_scalar(value: &str) -> String {
+    if value.is_empty()
+        || value.starts_with(' ')
+        || value.ends_with(' ')
+        || value.contains(':')
+        || value.contains('#')
+        || value.contains('"')
+        || value.contains('\'')
+        || value.contains('\n')
+        || value.starts_with(['[', '{', '&', '*', '!', '|', '>', '%', '@', '`', '-'])
+    {
+        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        value.to_string()
+    }
+}
+
+fn is_managed_markdown_key(line: &str) -> bool {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return false;
+    }
+    let Some((k, _)) = line.split_once(':') else {
+        return false;
+    };
+    let key = k.trim();
+    let norm = key.to_ascii_lowercase().replace('-', "_");
+    is_sensitivity_property_name(key)
+        || matches!(
+            norm.as_str(),
+            "sensitivity"
+                | "sensitivity_level"
+                | "distribution_scope"
+                | "distribution_purpose"
+                | "handling_notice"
+                | "classification_owner"
+                | "label_owner"
+                | "valid_until"
+                | "label_placement"
+                | "classification_placement"
+                | "label_on_cover"
+                | "classification_on_cover"
+                | "show_label_on_cover"
+        )
+}
+
+fn apply_to_markdown(
+    bytes: &[u8],
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| "Markdown file is not valid UTF-8".to_string())?;
+    let (bom, text) = match raw.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", raw),
+    };
+
+    let mut replaced_existing = false;
+    let mut kept_fm_lines: Vec<String> = Vec::new();
+    let body: &str;
+
+    if let Some(after_open) = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))
+    {
+        let mut found_end = None;
+        let mut offset = 0usize;
+        for line in after_open.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if trimmed == "---" || trimmed == "..." {
+                found_end = Some((offset, offset + line.len()));
+                break;
+            }
+            offset += line.len();
+        }
+        if let Some((fm_end, body_start)) = found_end {
+            let fm_block = &after_open[..fm_end];
+            for line in fm_block.lines() {
+                if is_managed_markdown_key(line) {
+                    replaced_existing = true;
+                } else {
+                    kept_fm_lines.push(line.to_string());
+                }
+            }
+            body = &after_open[body_start..];
+        } else {
+            body = text;
+        }
+    } else {
+        body = text;
+    }
+
+    let label = &opts.label;
+    kept_fm_lines.push(format!(
+        "sensitivity: {}",
+        quote_yaml_scalar(&label.format_badge_text())
+    ));
+    if let Some(scope) = label.distribution_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("distribution_scope: {}", quote_yaml_scalar(scope)));
+    }
+    if let Some(purpose) = label.distribution_purpose.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("distribution_purpose: {}", quote_yaml_scalar(purpose)));
+    }
+    if let Some(notice) = label.handling_notice.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("handling_notice: {}", quote_yaml_scalar(notice)));
+    }
+    if let Some(owner) = label.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("classification_owner: {}", quote_yaml_scalar(owner)));
+    }
+    if let Some(until) = label.valid_until.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("valid_until: {}", quote_yaml_scalar(until)));
+    }
+    if opts.placement != LabelPlacement::Auto {
+        kept_fm_lines.push(format!("label_placement: {}", opts.placement.as_str()));
+    }
+    if !opts.show_on_cover {
+        kept_fm_lines.push("label_on_cover: false".to_string());
+    }
+
+    let mut out = String::with_capacity(raw.len() + 256);
+    out.push_str(bom);
+    out.push_str("---\n");
+    for line in &kept_fm_lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("---\n");
+    out.push_str(body);
+
+    Ok((
+        out.into_bytes(),
+        ApplyLabelReport {
+            format: "md".to_string(),
+            label: label.clone(),
+            placement: opts.placement,
+            metadata_written: true,
+            visual_label_applied: false,
+            visual_locations: vec!["frontmatter".to_string()],
+            replaced_existing,
+            note: Some(
+                "Classification metadata written to YAML frontmatter; visual labels render automatically when exporting to DOCX or PPTX."
+                    .to_string(),
+            ),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sensitivity::{SensitivityLevel, inspect_bytes_sensitivity};
+
+    fn sample_label(name: &str, scope: &str, purpose: &str) -> SensitivityLabel {
+        let mut l = SensitivityLabel::from_name(name);
+        l.distribution_scope = Some(scope.to_string());
+        l.distribution_purpose = Some(purpose.to_string());
+        l.handling_notice = Some("再配布禁止".to_string());
+        l
+    }
+
+    #[test]
+    fn applies_and_idempotently_replaces_labels_across_docx_pptx_xlsx_and_md() {
+        // 1. DOCX
+        let blank_docx = crate::blank::blank_file(crate::Kind::Document).unwrap();
+        let l1 = sample_label("社内限り", "開発部内", "設計レビュー");
+        let (docx1, r1) =
+            apply_classification_label(&blank_docx, Some("spec.docx"), &ApplyLabelOptions::new(l1))
+                .unwrap();
+        assert_eq!(r1.format, "docx");
+        assert!(!r1.replaced_existing);
+        assert!(r1.visual_label_applied);
+        let det1 = inspect_bytes_sensitivity(&docx1, Some("spec.docx")).unwrap();
+        assert_eq!(det1.level, SensitivityLevel::Internal);
+        assert_eq!(det1.distribution_scope.as_deref(), Some("開発部内"));
+
+        let l2 = sample_label("社外秘", "経営会議限定", "予算承認");
+        let (docx2, r2) =
+            apply_classification_label(&docx1, Some("spec.docx"), &ApplyLabelOptions::new(l2.clone()))
+                .unwrap();
+        assert!(r2.replaced_existing, "re-labeling DOCX should replace existing header");
+        let det2 = inspect_bytes_sensitivity(&docx2, Some("spec.docx")).unwrap();
+        assert_eq!(det2.level, SensitivityLevel::Confidential);
+        assert_eq!(det2.display_name, "社外秘");
+        assert_eq!(det2.distribution_purpose.as_deref(), Some("予算承認"));
+        let opened_docx2 = crate::open(docx2).unwrap();
+        assert_eq!(
+            opened_docx2.presentation.flow.as_ref().unwrap().header.len(),
+            1,
+            "header must not duplicate after re-labeling"
+        );
+
+        // 2. PPTX
+        let blank_pptx = crate::blank::blank_file(crate::Kind::Presentation).unwrap();
+        let (pptx1, pr1) = apply_classification_label(
+            &blank_pptx,
+            Some("deck.pptx"),
+            &ApplyLabelOptions::new(sample_label("社内限り", "営業部", "定例報告")),
+        )
+        .unwrap();
+        assert_eq!(pr1.format, "pptx");
+        assert!(!pr1.replaced_existing);
+        assert!(pr1.visual_locations.contains(&"slide_badge".to_string()));
+        assert!(pr1.visual_locations.contains(&"slide_footer".to_string()));
+
+        let (pptx2, pr2) =
+            apply_classification_label(&pptx1, Some("deck.pptx"), &ApplyLabelOptions::new(l2.clone()))
+                .unwrap();
+        assert!(pr2.replaced_existing, "re-labeling PPTX should replace old badge/footer shapes");
+        let opened_pptx2 = crate::open(pptx2.clone()).unwrap();
+        let badge_count = opened_pptx2.presentation.slides[0]
+            .shape_names
+            .values()
+            .filter(|n| n.as_str() == CLASSIFICATION_BADGE_SHAPE_NAME)
+            .count();
+        assert_eq!(badge_count, 1);
+        let det_pptx = inspect_bytes_sensitivity(&pptx2, Some("deck.pptx")).unwrap();
+        assert_eq!(det_pptx.display_name, "社外秘");
+        assert_eq!(det_pptx.distribution_scope.as_deref(), Some("経営会議限定"));
+
+        // 3. XLSX
+        let blank_xlsx = crate::blank::blank_file(crate::Kind::Workbook).unwrap();
+        let (xlsx1, xr1) =
+            apply_classification_label(&blank_xlsx, Some("budget.xlsx"), &ApplyLabelOptions::new(l2.clone()))
+                .unwrap();
+        assert_eq!(xr1.format, "xlsx");
+        assert!(xr1.visual_locations.contains(&"sheet_print_header".to_string()));
+        let det_xlsx = inspect_bytes_sensitivity(&xlsx1, Some("budget.xlsx")).unwrap();
+        assert_eq!(det_xlsx.display_name, "社外秘");
+        assert_eq!(det_xlsx.distribution_purpose.as_deref(), Some("予算承認"));
+
+        let (_xlsx2, xr2) =
+            apply_classification_label(&xlsx1, Some("budget.xlsx"), &ApplyLabelOptions::new(l2.clone()))
+                .unwrap();
+        assert!(xr2.replaced_existing);
+
+        // 4. Markdown
+        let md_src = b"---\ntitle: Architecture\nsensitivity: Internal\n---\n\n# Body\n";
+        let (md1, mr1) =
+            apply_classification_label(md_src, Some("arch.md"), &ApplyLabelOptions::new(l2))
+                .unwrap();
+        assert_eq!(mr1.format, "md");
+        assert!(mr1.replaced_existing);
+        let md_str = String::from_utf8(md1.clone()).unwrap();
+        assert!(md_str.contains("title: Architecture"));
+        assert!(md_str.contains("# Body"));
+        let det_md = inspect_bytes_sensitivity(&md1, Some("arch.md")).unwrap();
+        assert_eq!(det_md.display_name, "社外秘");
+        assert_eq!(det_md.distribution_scope.as_deref(), Some("経営会議限定"));
+        assert_eq!(det_md.distribution_purpose.as_deref(), Some("予算承認"));
+    }
+}
