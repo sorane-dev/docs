@@ -134,3 +134,30 @@ python3 scripts/verify-build-boms.py wasm "$evidence" "$source_sha" \
 python3 scripts/verify-build-boms.py wasm "$evidence" "$source_sha" \
   --public-web-base https://ibis.sorane.dev
 ```
+
+## 暗号危殆化（PQC 移行）レビュー台帳・実物突合・横断検索
+
+CBOM に対する NIST IR 8547 / CNSA 2.0 / CRYPTREC 基準のオフライン分類・HNDL（Harvest Now, Decrypt Later）優先度判定・版間引き継ぎレビュー台帳、および実物 PKI ファイル（X.509 / MTC / CAdES / PEM / Sigstore 等）との突き合わせを CLI・デスクトップ UI から実行できる。
+
+```sh
+# 1. PQC 移行リスク分類・HNDL 優先度付きレビュー台帳 XLSX を生成
+ibisOffice --export cbom-migration after/linux-x64-appimage.cbom.cdx.json \
+  --out-file crypto-migration-ledger.xlsx
+
+# 2. 実物 PKI ファイルから CycloneDX 1.6 CBOM ドラフト JSON を生成
+ibisOffice --export cbom-draft server-cert.cer \
+  --out-file observed-draft.cdx.json
+
+# 3. 申告 CBOM と実物 PKI ファイルの乖離チェック XLSX を生成
+ibisOffice --export cbom-reconcile \
+  --old-sbom after/linux-x64-appimage.cbom.cdx.json server-cert.cer \
+  --out-file crypto-reconcile.xlsx
+
+# 4. 複数ビルドの CBOM を横断して量子危殆化・PQC 資産を SQLite 集計
+cargo run --locked -p ibis-formats --example sbom_build_search -- \
+  --crypto quantum-vulnerable cross-build-crypto.xlsx \
+  before/linux-x64-appimage.cbom.cdx.json after/linux-x64-appimage.cbom.cdx.json
+```
+
+デスクトップ版では、CBOM を開いた状態の **ファイル** メニューから「PQC移行レビュー台帳を作成…」「実物PKIファイルと乖離チェック…」を実行でき、担当者や移行方針を記入した台帳は「CBOM移行台帳を新版で更新…」で次版 CBOM へ引き継げる。
+
