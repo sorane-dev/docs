@@ -147,3 +147,11 @@ flowchart LR
   - `ibis-office-shell`（デスクトップ Vault `MarkdownIndex` / `Folder`）および `sorane-workspace`（WASM Vault `Folder`）で `*.binding.json` / `*.view.json` / `*mapping.json` と対応する `.xml` / `.xlsx` / `.pdf` 証憑を自動インデックス。
   - `form_assist.rs` に `FieldProvenance::ExtractedDocument` と `evaluate_*_with_sources`（解決優先度: **VC > 抽出証憑（XML/XLSX/PDF） > Vault プロフィール > 既定値**）を追加。
   - `SoraneWorkspace` の Form Assist パネルに「抽出証憑」サマリー・アセット一覧・来歴バッジ（XML 署名未検証の明示含む）を統合し、XLSX / DOCX / PDF いずれのフォーム適用にも自動連携。ベンチマーク F で実証済み。
+
+## 申請テンプレートを soraneSend で使う
+
+1. soraneDocs で元のブックを開き、対象シートを選ぶ。「フォーム入力支援」の「申請テンプレートの下書きを作成」を押す。
+2. 原本と照合し、`.procedure.md` の `intake_fields` に申請者が記入する項目を残す。必須条件や選択肢、審査担当の `review_fields`、本文の申請案内を編集して保存する。
+3. soraneSend の読み込み画面で保存したファイルを選び、受付項目と審査項目を確認して「申請台帳に登録」を押す。台帳から Spot の受付招待を作成できる。[soraneSend の読み込み画面](https://send.sorane.dev/app/#procedure-template)
+
+候補は対象シートに一致するフォーム対応表、名前付きセル、既知の見出しの順に調べる。元のブックとセルの入力値は Docs に残る。フォームのパターンに合わない欄や他シートの項目は、原本を見ながら下書きに追記する。MCP では `app_get_procedure_template_draft` で同じ下書きを取得できる。

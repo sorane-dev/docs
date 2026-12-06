@@ -33,6 +33,14 @@ use crate::tools_xlsx::{find_sheet, sheets_of};
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
+            name: "app_get_procedure_template_draft",
+            description: "Create an editable soraneSend .procedure.md draft from the selected worksheet's named cells or detected form labels. Returns only field definitions and Markdown, without workbook answers; review before importing.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_procedure_draft,
+            run: get_procedure_draft,
+        },
+        Tool {
             name: "app_get_binding_schema",
             description: "Compile a BindingSpec (or legacy mapping.json / *.view.json / form_template adapter) into a Draft 2020-12 JSON Schema and normalized BindingSpec.",
             access: Access::Read,
@@ -113,6 +121,33 @@ fn spec_props() -> Vec<(&'static str, Value)> {
 fn schema_get_schema() -> Value {
     let props = spec_props();
     object(&props, &[])
+}
+
+fn schema_procedure_draft() -> Value {
+    object(&[
+        document_id(),
+        ("sheet", string("Worksheet name. Defaults to the active sheet or the first worksheet.")),
+        ("title", string("Optional procedure title. Defaults to the worksheet name.")),
+    ], &["document_id"])
+}
+
+fn get_procedure_draft(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let active_sheet = service.workbook_tool_context().active_sheet;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
+    let presentation = open.document.presentation();
+    let sheets = sheets_of(open)?;
+    let index = if let Some(name) = args.opt_str("sheet")? {
+        find_sheet(&sheets, name)?.0
+    } else {
+        sheets.iter()
+            .find(|(index, _, _)| Some(presentation.slides[*index].id) == active_sheet)
+            .or_else(|| sheets.first())
+            .ok_or_else(|| ToolError::new("no_such_sheet", "workbook has no worksheet"))?.0
+    };
+    let draft = ibis_formats::procedure_template::draft_from_sheet(
+        presentation, presentation.slides[index].id, None, args.opt_str("title")?,
+    ).ok_or_else(|| ToolError::new("no_such_sheet", "worksheet is unavailable"))?;
+    Ok(json!({ "filename": draft.filename, "markdown": draft.markdown, "field_count": draft.field_count }))
 }
 
 fn schema_extract() -> Value {

@@ -117,6 +117,7 @@ pub mod school_record_delivery;
 pub mod binding_ir;
 pub mod building_confirmation;
 pub mod form_assist;
+pub mod procedure_template;
 pub mod verifier_batch;
 pub mod form_data;
 pub mod form_fill;

@@ -84,6 +84,36 @@ fn save_blank_employment_xlsx(path: &Path) {
 }
 
 #[test]
+fn worksheet_to_procedure_draft_uses_labels_and_keeps_answers_in_workbook() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let path = dir.join("site-entry.xlsx");
+    std::fs::write(&path, include_bytes!("../../../test/fixtures/structured-preview/site-entry-form.xlsx")).unwrap();
+    let mut service = Service::new(&[dir], false, Limits::default());
+    let open = service.call("app_open_document", &json!({ "path": path })).unwrap();
+    let document_id = &open["document_id"];
+    service.call("xlsx_set_cells", &json!({
+        "document_id": document_id, "sheet": "入構申請", "range": "B4", "values": "架空花子",
+    })).unwrap();
+    let draft = service.call("app_get_procedure_template_draft", &json!({
+        "document_id": document_id, "sheet": "入構申請", "title": "入構申請: \"研修\"",
+    })).unwrap();
+    assert!(draft["filename"].as_str().unwrap().ends_with(".procedure.md"));
+    assert_eq!(draft["field_count"], 4);
+    let markdown = draft["markdown"].as_str().unwrap();
+    assert!(markdown.contains("schema: sorane.procedure.template.v1"));
+    assert!(markdown.contains(r#"title: "入構申請: \"研修\"""#));
+    assert!(markdown.contains("id: applicant_name"));
+    assert!(markdown.contains("# 原本 \"applicant_name\""));
+    assert!(markdown.contains("type: date"));
+    assert!(!markdown.contains("架空花子"));
+    let cells = service.call("xlsx_get_cells", &json!({
+        "document_id": document_id, "sheet": "入構申請", "range": "B4",
+    })).unwrap();
+    assert_eq!(cells["rows"][0][0], "架空花子");
+}
+
+#[test]
 fn mcp_case1_etax_xml_to_nta_acroform_pdf_end_to_end() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().canonicalize().unwrap();
