@@ -15,9 +15,9 @@ const MAX_ITEMS: usize = 8;
 const MAX_DOCUMENT_IMAGES: usize = 128;
 const MAX_SINGLE_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 const MANIFEST_TRUST: &str = include_str!("../../ibis-office-shell/data/c2pa/C2PA-TRUST-LIST.pem");
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 const TSA_TRUST: &str = include_str!("../../ibis-office-shell/data/c2pa/C2PA-TSA-TRUST-LIST.pem");
 
 /// Offline C2PA validation status for an inspected asset.
@@ -74,6 +74,7 @@ pub struct DocumentProvenanceReport {
     pub items: Vec<EmbeddedImageProvenance>,
 }
 
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 fn clean_caption(value: &str) -> String {
     let mut chars = value.chars().filter(|ch| {
         !ch.is_control() && !matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
@@ -85,6 +86,7 @@ fn clean_caption(value: &str) -> String {
     out
 }
 
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 fn is_ai_digital_source_type(uri: &str) -> bool {
     let lower = uri.to_ascii_lowercase().replace('_', "");
     lower.contains("algorithmicmedia")
@@ -122,7 +124,7 @@ pub fn detect_image_mime(bytes: &[u8], name_hint: Option<&str>) -> Option<&'stat
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 fn offline_settings(custom_trust_anchors_pem: Option<&str>) -> c2pa::Settings {
     use c2pa::settings::{TrustAnchor, TrustListKind};
 
@@ -158,7 +160,7 @@ fn offline_settings(custom_trust_anchors_pem: Option<&str>) -> c2pa::Settings {
     settings
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 fn inspect_asset_with_settings(
     location: &str,
     mime_type: &str,
@@ -293,7 +295,7 @@ fn inspect_asset_with_settings(
     }
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", not(feature = "c2pa-provenance")))]
 fn inspect_asset_wasm(
     location: &str,
     mime_type: &str,
@@ -319,11 +321,11 @@ pub fn inspect_image_bytes(
     mime_type: &str,
     bytes: &[u8],
 ) -> EmbeddedImageProvenance {
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
     {
         inspect_asset_with_settings(location, mime_type, bytes, offline_settings(None))
     }
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", not(feature = "c2pa-provenance")))]
     {
         inspect_asset_wasm(location, mime_type, bytes)
     }
@@ -403,14 +405,14 @@ fn inspect_ooxml_internal(
         if mime == "application/pdf" {
             continue;
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
         let item = inspect_asset_with_settings(
             &part,
             mime,
             &raw,
             offline_settings(custom_trust_anchors_pem),
         );
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", not(feature = "c2pa-provenance")))]
         let item = {
             let _ = custom_trust_anchors_pem;
             inspect_asset_wasm(&part, mime, &raw)
@@ -507,14 +509,14 @@ fn inspect_pdf_internal(
 
     let mut items = Vec::new();
     for (loc, mime, raw) in extracted {
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
         let item = inspect_asset_with_settings(
             &loc,
             mime,
             &raw,
             offline_settings(custom_trust_anchors_pem),
         );
-        #[cfg(target_family = "wasm")]
+        #[cfg(any(target_family = "wasm", not(feature = "c2pa-provenance")))]
         let item = {
             let _ = custom_trust_anchors_pem;
             inspect_asset_wasm(&loc, mime, &raw)

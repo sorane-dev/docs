@@ -18,6 +18,7 @@ full = [
     "pro-image",
     "dicom-native",
     "form-pdf",
+    "c2pa-provenance",
 ]
 geopackage-sqlite = ["dep:rusqlite"]
 hdf5 = ["dep:hdf5-pure"]
@@ -34,6 +35,7 @@ dicom-native = [
     "dep:jxl-oxide",
 ]
 form-pdf = ["dep:krilla", "dep:rustybuzz"]
+c2pa-provenance = ["dep:c2pa"]
 
 [dependencies]
 glam = "0.30"
@@ -87,7 +89,7 @@ krilla = { version = "=0.8.2", default-features = false, features = ["simple-tex
 rustybuzz = { version = "0.20.1", optional = true }
 tempfile = "3"
 wait-timeout = "0.2"
-c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"] }
+c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"], optional = true }
 ring = "0.17"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
