@@ -6,6 +6,7 @@
 //! `.mbox`, and `.dat` (TNEF / winmail.dat) without manual unpacking.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use ibis_formats::archive::{self, ArchiveEntry};
@@ -124,8 +125,7 @@ fn extract_entry(service: &mut Service, args: &Value) -> Result<Value, ToolError
             create_dirs_within(&service.allow_dirs, &out_dir, parent)?;
         }
         let resolved = paths::resolve(&service.allow_dirs, &dest.display().to_string(), &[], false)?;
-        fs::write(&resolved, &entry.bytes)
-            .map_err(|e| ToolError::new("internal", format!("{}: {e}", resolved.display())))?;
+        write_new_entry(&resolved, &entry.bytes)?;
         written.push(json!({
             "entry": entry.path,
             "written": resolved.display().to_string(),
@@ -134,6 +134,39 @@ fn extract_entry(service: &mut Service, args: &Value) -> Result<Value, ToolError
     }
 
     Ok(json!({ "extracted": written }))
+}
+
+/// Write an extracted member without following or replacing an existing path.
+/// Archive extraction is a copy operation: a pre-existing file, a symlink, or
+/// two archive names that normalize to the same destination must never be
+/// overwritten by later input.
+fn write_new_entry(output: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    let io_error = |error| ToolError::new("internal", format!("{}: {error}", output.display()));
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let parent = output
+            .parent()
+            .ok_or_else(|| ToolError::invalid("Invalid output path"))?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+        staged.write_all(bytes).map_err(io_error)?;
+        staged.persist_noclobber(output).map_err(|error| {
+            ToolError::invalid(format!(
+                "{} already exists: {}",
+                output.display(),
+                error.error
+            ))
+        })?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let mut file = fs::File::create_new(output).map_err(io_error)?;
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(output);
+            return Err(io_error(error));
+        }
+    }
+    Ok(())
 }
 
 /// Make the folders from `base` (a real path in an allowed folder) down to `dir`, one at a time, refusing a folder whose real path (through a
@@ -294,6 +327,56 @@ mod tests {
         // `..` is dropped: the entry lands inside the output folder.
         assert_eq!(fs::read(out_dir.join("escape.txt")).unwrap(), b"x");
         assert!(!dir.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn tools_archive_never_replaces_an_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("bundle.zip");
+        fs::write(&zip, stored_zip(&[("report.txt", b"archive")])).unwrap();
+        let out_dir = dir.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        let existing = out_dir.join("report.txt");
+        fs::write(&existing, b"keep").unwrap();
+
+        let mut svc = Service::new(
+            &[dir.path().canonicalize().unwrap()],
+            false,
+            Limits::default(),
+        );
+        let err = extract_entry(
+            &mut svc,
+            &json!({"path": zip.to_str().unwrap(), "output_dir": out_dir.to_str().unwrap()}),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("already exists"), "{err:?}");
+        assert_eq!(fs::read(existing).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn tools_archive_rejects_normalized_name_collisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("bundle.zip");
+        let archive_bytes = stored_zip(&[("report.txt", b"first"), ("../report.txt", b"second")]);
+        let first_entry = match read_container(&zip, &archive_bytes).unwrap() {
+            ContainerKind::Archive(entries) => entries[0].bytes.clone(),
+            ContainerKind::Email(_) => unreachable!(),
+        };
+        fs::write(&zip, archive_bytes).unwrap();
+        let out_dir = dir.path().join("out");
+
+        let mut svc = Service::new(
+            &[dir.path().canonicalize().unwrap()],
+            false,
+            Limits::default(),
+        );
+        let err = extract_entry(
+            &mut svc,
+            &json!({"path": zip.to_str().unwrap(), "output_dir": out_dir.to_str().unwrap()}),
+        )
+        .unwrap_err();
+        assert!(err.message.contains("already exists"), "{err:?}");
+        assert_eq!(fs::read(out_dir.join("report.txt")).unwrap(), first_entry);
     }
 
     #[cfg(unix)]
