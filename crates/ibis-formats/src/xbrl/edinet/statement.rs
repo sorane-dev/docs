@@ -567,6 +567,17 @@ mod tests {
 
     #[test]
     fn statement_uses_presentation_order_and_preferred_filer_labels() {
+        // The full workbook and slide round trips use more stack than a
+        // default Linux test worker in an unoptimized build.
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_statement_round_trip)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn check_statement_round_trip() {
         let manifest = r#"<manifest xmlns="http://disclosure.edinet-fsa.go.jp/2013/manifest"><list>
             <instance type="PublicDoc" preferredFilename="sample.xbrl"/></list></manifest>"#;
         let instance = r#"<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:f="urn:filer"
