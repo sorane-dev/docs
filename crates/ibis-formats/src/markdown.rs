@@ -10431,6 +10431,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             footer,
             theme,
             layout,
+            animate,
             classes,
         } = directives.parse_slide(chunk, is_marp)?;
         // Marp describes the outgoing boundary. A PPTX transition belongs to
@@ -10514,15 +10515,25 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 text_color,
             );
             let layout_hint = slide_layout::LayoutHint::resolve(layout.as_deref(), &classes);
+            let animate_mode = slide_layout::AnimateMode::resolve(animate.as_deref());
+            let has_explicit_theme = theme.as_deref().is_some_and(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "modern" | "dark" | "editorial" | "minimal"
+                )
+            });
             let ctx = slide_layout::AutoLayoutContext {
                 slide_index: idx,
                 slide_id,
                 slide_size,
                 slide_title,
                 layout_hint,
+                animate_mode,
                 palette: &palette,
                 ds_theme: ds_theme.as_ref(),
+                explicit_bg: background_color,
                 explicit_text: text_color,
+                has_explicit_theme,
                 has_header: header.is_some(),
                 has_footer: footer.is_some(),
             };
@@ -10533,6 +10544,13 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 &mut opened.source,
                 &mut fresh_shape_id,
             )?;
+            if opened.presentation.slides[idx].animations.is_empty() {
+                slide_layout::apply_slide_animations(
+                    &mut opened.presentation.slides[idx],
+                    animate_mode,
+                );
+            }
+            slide_layout::assign_auto_morph_names(&mut opened.presentation.slides, idx);
             if let Some(header_text) = &header {
                 opened.presentation.slides[idx].shapes.push(slide_layout::header_shape(
                     header_text,
@@ -15330,13 +15348,186 @@ Inverted dark background with a single directive.
     }
 
     #[test]
+    fn slide_auto_layout_kpi_timeline_compare_syntax_animation_and_morph() {
+        let md = r#"---
+marp: true
+theme: modern
+---
+
+# Expressive Deck
+
+Subtitle on gradient cover.
+
+---
+
+<!-- _animate: cards -->
+
+# Key Metrics
+
+### 98.4%
+Availability across regions
+
+### +42%
+Authoring speed increase
+
+### 0 ms
+Manual coordinate tuning
+
+---
+
+<!-- _transition: morph 650ms -->
+
+# Before and After
+
+### Before
+- Hand-tuned frames
+
+### After
+- Semantic auto-layout
+
+---
+
+# Delivery Roadmap
+
+### Step 1: Author
+- Write clean Markdown
+
+### Step 2: Layout
+- Engine arranges blocks
+
+### Step 3: Export
+- Native editable PPTX
+
+---
+
+<!-- _animate: bullets -->
+
+# Highlighted Code & Bullets
+
+- First point
+- Second point
+
+```rust
+// Native syntax highlight
+pub fn build(n: usize) -> String {
+    format!("slides: {}", n)
+}
+```
+"#
+        .as_bytes();
+        let pptx = import_markdown_to_pptx_bytes(md).expect("import_markdown_to_pptx_bytes");
+        let deck = crate::read(&pptx).expect("read pptx");
+        assert_eq!(deck.slides.len(), 5);
+
+        // Slide 0: gradient cover backdrop
+        assert!(
+            matches!(deck.slides[0].background, Fill::Linear { .. }),
+            "expected gradient cover backdrop, got {:?}",
+            deck.slides[0].background
+        );
+
+        // Slide 1: KPI cards with oversized metric font (>= 40pt) and card animations
+        let kpi_max_hp = deck.slides[1]
+            .shapes
+            .iter()
+            .skip(1)
+            .filter_map(|sh| sh.text_body())
+            .flat_map(|b| &b.paragraphs)
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| r.style.font_size)
+            .max()
+            .unwrap_or(0);
+        assert!(kpi_max_hp >= 4000, "expected oversized KPI metric font, got {kpi_max_hp}");
+        assert_eq!(deck.slides[1].animations.len(), 3, "expected 3 card animations");
+
+        // Slide 2: Compare layout has center arrow line
+        let compare_arrows = deck.slides[2]
+            .shapes
+            .iter()
+            .filter(|sh| matches!(sh.kind, ShapeKind::Line(_)))
+            .count();
+        assert_eq!(compare_arrows, 1, "expected 1 center compare arrow");
+
+        // Slide 3: Timeline has 3 circular badges + 2 arrow connectors + morph transition & auto morph names
+        let ellipses = deck.slides[3]
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse)
+                )
+            })
+            .count();
+        let timeline_arrows = deck.slides[3]
+            .shapes
+            .iter()
+            .filter(|sh| matches!(sh.kind, ShapeKind::Line(_)))
+            .count();
+        assert_eq!(ellipses, 3, "expected 3 numbered step badges");
+        assert_eq!(timeline_arrows, 2, "expected 2 timeline connector arrows");
+        assert_eq!(
+            deck.slides[3].transition.as_ref().map(|t| t.effect.as_str()),
+            Some("morph")
+        );
+        assert!(
+            deck.slides[3].shape_names.values().any(|n| n == "!!ibis-title"),
+            "expected auto-assigned !!ibis-title morph name on target slide"
+        );
+        assert!(
+            deck.slides[2].shape_names.values().any(|n| n == "!!ibis-title"),
+            "expected auto-assigned !!ibis-title morph name on preceding slide"
+        );
+
+        // Slide 4: syntax-highlighted code box uses multiple distinct colors, plus bullet animations
+        let code_colors: std::collections::HashSet<Rgb> = deck.slides[4]
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::RoundRect { .. })
+                )
+            })
+            .filter_map(|sh| sh.text_body())
+            .flat_map(|b| &b.paragraphs)
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| r.style.color)
+            .collect();
+        assert!(
+            code_colors.len() >= 3,
+            "expected multi-color syntax highlighting, got {} colors: {:?}",
+            code_colors.len(),
+            code_colors
+        );
+        assert!(
+            deck.slides[4].animations.len() >= 2,
+            "expected per-bullet animations, got {}",
+            deck.slides[4].animations.len()
+        );
+
+        // Layout diagnostics smoke check
+        let diags = slide_layout::diagnose_slide_layout(&deck.slides[1], 1);
+        assert!(diags.is_empty(), "concise KPI slide should have no density warnings: {diags:?}");
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            for shape in &slide.shapes {
+                let f = shape.frame;
+                assert!(f.x >= 0 && f.y >= 0, "slide {idx} negative frame {f:?}");
+                assert!(f.x + f.width <= deck.slide_size.width, "slide {idx} width overflow {f:?}");
+                assert!(f.y + f.height <= deck.slide_size.height, "slide {idx} height overflow {f:?}");
+            }
+        }
+    }
+
+    #[test]
     fn slide_auto_layout_walkthrough_sample_deck_builds_clean_pptx() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../www/samples/slide-auto-layout-walkthrough.md");
         let data = std::fs::read(&path).expect("read walkthrough sample");
         let pptx = import_markdown_to_pptx_bytes(&data).expect("convert walkthrough deck to pptx");
         let deck = crate::read(&pptx).expect("read generated walkthrough pptx");
-        assert_eq!(deck.slides.len(), 10, "expected 10 walkthrough slides");
+        assert_eq!(deck.slides.len(), 12, "expected 12 walkthrough slides");
         for (idx, slide) in deck.slides.iter().enumerate() {
             for shape in &slide.shapes {
                 let f = shape.frame;
