@@ -64,6 +64,28 @@ pub(super) struct SlidePalette {
     pub is_dark: bool,
 }
 
+/// Returns true if `name` matches one of the built-in theme / design-system presets.
+pub(super) fn is_builtin_theme_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "modern"
+            | "dark"
+            | "editorial"
+            | "minimal"
+            | "dads"
+            | "digital-agency"
+            | "digital_agency"
+            | "gov-uk"
+            | "govuk"
+            | "uswds"
+            | "carbon"
+            | "material"
+            | "m3"
+            | "nord"
+            | "academic"
+    )
+}
+
 impl SlidePalette {
     pub(super) fn resolve(
         ds_theme: Option<&DesignSystemTheme>,
@@ -74,9 +96,34 @@ impl SlidePalette {
     ) -> Self {
         let invert = classes.iter().any(|c| c == "invert");
         let preset = theme_name.map(|s| s.trim().to_ascii_lowercase());
-        let is_dark = invert || preset.as_deref() == Some("dark");
+        let is_dark_preset = matches!(preset.as_deref(), Some("dark" | "nord"));
+        let is_dark = invert || is_dark_preset;
 
-        let mut p = if is_dark {
+        let mut p = if preset.as_deref() == Some("nord") && !invert {
+            // Nord (Arctic dark palette for developer & technical presentations)
+            Self {
+                primary: Rgb(0x88C0D0),
+                secondary: Rgb(0xA3BE8C),
+                text: Rgb(0xECEFF4),
+                muted: Rgb(0xD8DEE9),
+                surface: Rgb(0x2E3440),
+                surface_subtle: Rgb(0x3B4252),
+                card_border: Rgb(0x4C566A),
+                code_bg: Rgb(0x242933),
+                code_text: Rgb(0xECEFF4),
+                table_header_bg: Rgb(0x434C5E),
+                table_header_text: Rgb(0xECEFF4),
+                table_stripe_bg: Rgb(0x3B4252),
+                table_border: Rgb(0x4C566A),
+                slide_bg: Some(Rgb(0x2E3440)),
+                heading_font: None,
+                body_font: None,
+                cover_title_hp: 4200,
+                title_hp: 2800,
+                body_hp: 1800,
+                is_dark: true,
+            }
+        } else if is_dark {
             Self {
                 primary: Rgb(0x60A5FA),
                 secondary: Rgb(0x34D399),
@@ -101,6 +148,144 @@ impl SlidePalette {
             }
         } else {
             match preset.as_deref() {
+                // Digital Agency Design System (DADS v2.1.0, @digital-go-jp/design-tokens, MIT)
+                Some("dads" | "digital-agency" | "digital_agency") => Self {
+                    primary: Rgb(0x0017C1),
+                    secondary: Rgb(0x0066BE),
+                    text: Rgb(0x1A1A1C),
+                    muted: Rgb(0x626264),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xE8F1FE),
+                    card_border: Rgb(0xC5D7FB),
+                    code_bg: Rgb(0xF2F2F4),
+                    code_text: Rgb(0x1A1A1C),
+                    table_header_bg: Rgb(0x0017C1),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF4F7FE),
+                    table_border: Rgb(0xD8D8DB),
+                    slide_bg: Some(Rgb::WHITE),
+                    heading_font: Some("Noto Sans JP".to_string()),
+                    body_font: Some("Noto Sans JP".to_string()),
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                // GOV.UK Design System (high-contrast civic standard)
+                Some("gov-uk" | "govuk") => Self {
+                    primary: Rgb(0x1D70B8),
+                    secondary: Rgb(0x00703C),
+                    text: Rgb(0x0B0C0C),
+                    muted: Rgb(0x505A5F),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xF3F2F1),
+                    card_border: Rgb(0xB1B4B6),
+                    code_bg: Rgb(0xF3F2F1),
+                    code_text: Rgb(0x0B0C0C),
+                    table_header_bg: Rgb(0x0B0C0C),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF3F2F1),
+                    table_border: Rgb(0xB1B4B6),
+                    slide_bg: Some(Rgb::WHITE),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                // U.S. Web Design System (USWDS)
+                Some("uswds") => Self {
+                    primary: Rgb(0x005EA2),
+                    secondary: Rgb(0xD83933),
+                    text: Rgb(0x1B1B1B),
+                    muted: Rgb(0x565C65),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xF0F0F0),
+                    card_border: Rgb(0xC9C9C9),
+                    code_bg: Rgb(0xF0F0F0),
+                    code_text: Rgb(0x162E51),
+                    table_header_bg: Rgb(0x162E51),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF0F4F8),
+                    table_border: Rgb(0xC9C9C9),
+                    slide_bg: Some(Rgb::WHITE),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                // IBM Carbon Design System
+                Some("carbon") => Self {
+                    primary: Rgb(0x0F62FE),
+                    secondary: Rgb(0x007D79),
+                    text: Rgb(0x161616),
+                    muted: Rgb(0x525252),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xF4F4F4),
+                    card_border: Rgb(0xE0E0E0),
+                    code_bg: Rgb(0xF4F4F4),
+                    code_text: Rgb(0x161616),
+                    table_header_bg: Rgb(0x161616),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF4F4F4),
+                    table_border: Rgb(0xE0E0E0),
+                    slide_bg: Some(Rgb::WHITE),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                // Material Design 3
+                Some("material" | "m3") => Self {
+                    primary: Rgb(0x6750A4),
+                    secondary: Rgb(0x625B71),
+                    text: Rgb(0x1D1B20),
+                    muted: Rgb(0x49454F),
+                    surface: Rgb(0xFEF7FF),
+                    surface_subtle: Rgb(0xF3EDF7),
+                    card_border: Rgb(0xCAC4D0),
+                    code_bg: Rgb(0xF3EDF7),
+                    code_text: Rgb(0x1D1B20),
+                    table_header_bg: Rgb(0x6750A4),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF3EDF7),
+                    table_border: Rgb(0xCAC4D0),
+                    slide_bg: Some(Rgb(0xFEF7FF)),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                // Academic / Research (Beamer-inspired burgundy & navy)
+                Some("academic") => Self {
+                    primary: Rgb(0x7C1D2A),
+                    secondary: Rgb(0x1E3A5F),
+                    text: Rgb(0x1F2937),
+                    muted: Rgb(0x4B5563),
+                    surface: Rgb(0xFDFCF9),
+                    surface_subtle: Rgb(0xF4EFE6),
+                    card_border: Rgb(0xDDD5C7),
+                    code_bg: Rgb(0xF4EFE6),
+                    code_text: Rgb(0x1F2937),
+                    table_header_bg: Rgb(0x7C1D2A),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF8F5F0),
+                    table_border: Rgb(0xDDD5C7),
+                    slide_bg: Some(Rgb(0xFDFCF9)),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4000,
+                    title_hp: 2700,
+                    body_hp: 1750,
+                    is_dark: false,
+                },
                 Some("editorial") => Self {
                     primary: Rgb(0x1E3A5F),
                     secondary: Rgb(0xB45309),
@@ -203,6 +388,27 @@ impl SlidePalette {
             p.text = fg;
         }
         p
+    }
+
+    /// Derive a 12-slot OOXML theme colour scheme so charts and PowerPoint's
+    /// native theme picker inherit the selected design system palette.
+    pub(super) fn to_ooxml_theme_colors(&self) -> Vec<(String, Rgb)> {
+        let mut colors = vec![
+            ("accent1".to_string(), self.primary),
+            ("accent2".to_string(), self.secondary),
+            ("accent3".to_string(), blend_rgb(self.primary, self.secondary, 50)),
+            ("accent4".to_string(), Rgb(0xD97706)),
+            ("accent5".to_string(), Rgb(0x7C3AED)),
+            ("accent6".to_string(), Rgb(0x059669)),
+            ("dk1".to_string(), if self.is_dark { Rgb(0x0F172A) } else { self.text }),
+            ("dk2".to_string(), self.muted),
+            ("folHlink".to_string(), self.secondary),
+            ("hlink".to_string(), self.primary),
+            ("lt1".to_string(), if self.is_dark { Rgb::WHITE } else { self.surface }),
+            ("lt2".to_string(), self.surface_subtle),
+        ];
+        colors.sort_by(|a, b| a.0.cmp(&b.0));
+        colors
     }
 
     fn effective_text_color(&self, explicit_text: Option<Rgb>, ds_theme: Option<&DesignSystemTheme>) -> Option<Rgb> {
@@ -2287,10 +2493,99 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_footer: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BgKind {
+    Full,
+    SplitLeft(i64),
+    SplitRight(i64),
+}
+
+fn parse_bg_directive(alt_text: &AltText) -> Option<BgKind> {
+    let raw = if !alt_text.description.is_empty() {
+        alt_text.description.as_str()
+    } else {
+        alt_text.title.as_str()
+    };
+    let mut tokens = raw.split_whitespace();
+    if !tokens.next()?.eq_ignore_ascii_case("bg") {
+        return None;
+    }
+    let mut kind = BgKind::Full;
+    for tok in tokens {
+        let low = tok.to_ascii_lowercase();
+        if low == "left" {
+            kind = BgKind::SplitLeft(45);
+        } else if let Some(rest) = low.strip_prefix("left:") {
+            let pct = rest.trim_end_matches('%').parse::<i64>().unwrap_or(45).clamp(25, 65);
+            kind = BgKind::SplitLeft(pct);
+        } else if low == "right" {
+            kind = BgKind::SplitRight(45);
+        } else if let Some(rest) = low.strip_prefix("right:") {
+            let pct = rest.trim_end_matches('%').parse::<i64>().unwrap_or(45).clamp(25, 65);
+            kind = BgKind::SplitRight(pct);
+        }
+    }
+    Some(kind)
+}
+
+fn make_picture_shape(
+    id: ShapeId,
+    frame: EmuRect,
+    media: MediaId,
+    alt_text: &AltText,
+) -> Shape {
+    Shape {
+        id,
+        frame,
+        rotation: 0,
+        flip_h: false,
+        flip_v: false,
+        kind: ShapeKind::Picture(Picture {
+            media,
+            crop: ibis_doc_model::Crop::default(),
+            stroke: None,
+            corner: 0,
+            duotone: None,
+            clear: None,
+            luminance: None,
+            clip: None,
+            shadow: None,
+            reflection: None,
+            soft_edge: None,
+            alt_text: alt_text.clone(),
+            decorative: false,
+            name: format!("Picture {}", id.0),
+            geometry: None,
+            effects: ibis_doc_model::BlipEffects::default(),
+            tile: None,
+            fill_rect: None,
+            artistic_effect: None,
+        }),
+        floating: None,
+    }
+}
+
+/// Fit `size` inside `rect`, allowing vector SVGs to scale up cleanly up to `max_scale`.
+fn fit_picture_in_rect(size: EmuSize, rect: EmuRect, max_scale: f64) -> EmuRect {
+    let w = size.width.max(1) as f64;
+    let h = size.height.max(1) as f64;
+    let rw = rect.width.max(1) as f64;
+    let rh = rect.height.max(1) as f64;
+    let scale = (rw / w).min(rh / h).min(max_scale);
+    let fw = (w * scale).round() as i64;
+    let fh = (h * scale).round() as i64;
+    EmuRect::new(
+        rect.x + (rect.width - fw) / 2,
+        rect.y + (rect.height - fh) / 2,
+        fw.max(1),
+        fh.max(1),
+    )
+}
+
 /// Lay out a non-positioned slide using the full-stack automatic layout engine.
 pub(super) fn layout_auto_slide(
     ctx: &AutoLayoutContext<'_>,
-    blocks: Vec<RichBlock<'_>>,
+    mut blocks: Vec<RichBlock<'_>>,
     presentation: &mut Presentation,
     source: &mut Source,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
@@ -2299,14 +2594,29 @@ pub(super) fn layout_auto_slide(
     let slide_size = ctx.slide_size;
     let palette = ctx.palette;
 
-    // 1. Cover / Section divider handling
+    // 0. Extract optional Marp-style background / split background image (`![bg ...](...)`)
+    let mut bg_image: Option<(BgKind, MediaId, EmuSize, AltText)> = None;
+    if let Some(pos) = blocks.iter().position(|b| {
+        matches!(b, RichBlock::Picture { alt_text, .. } if parse_bg_directive(alt_text).is_some())
+    }) {
+        if let RichBlock::Picture { media, size, alt_text } = blocks.remove(pos)
+            && let Some(kind) = parse_bg_directive(alt_text)
+        {
+            bg_image = Some((kind, media, size, alt_text.clone()));
+        }
+    }
+
+    // 1. Cover / Section divider handling (skipped when split-background is active)
+    let is_split_bg = matches!(bg_image, Some((BgKind::SplitLeft(_) | BgKind::SplitRight(_), ..)));
     let is_title_only = blocks.is_empty();
-    let is_cover = ctx.layout_hint == LayoutHint::Cover
-        || (ctx.layout_hint == LayoutHint::Auto
-            && idx == 0
-            && ctx.slide_title.is_some()
-            && (is_title_only || is_short_cover_or_section_body(&blocks)));
-    let is_section = !is_cover
+    let is_cover = !is_split_bg
+        && (ctx.layout_hint == LayoutHint::Cover
+            || (ctx.layout_hint == LayoutHint::Auto
+                && idx == 0
+                && ctx.slide_title.is_some()
+                && (is_title_only || is_short_cover_or_section_body(&blocks))));
+    let is_section = !is_split_bg
+        && !is_cover
         && (ctx.layout_hint == LayoutHint::Section
             || ctx.layout_hint == LayoutHint::Center
             || (ctx.layout_hint == LayoutHint::Auto
@@ -2316,11 +2626,20 @@ pub(super) fn layout_auto_slide(
 
     if is_cover || is_section {
         layout_cover_or_section(ctx, blocks, is_cover, presentation, fresh_shape_id);
+        if let Some((BgKind::Full, media, _size, alt_text)) = bg_image {
+            apply_full_bg_with_scrim(
+                &mut presentation.slides[idx],
+                slide_size,
+                media,
+                &alt_text,
+                fresh_shape_id,
+            );
+        }
         apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
         return Ok(());
     }
 
-    // 2. Place slide title at the top
+    // 2. Compute horizontal bounds (narrowed when split background is active)
     let top_offset = if ctx.has_header { 180_000 } else { 0 };
     let bottom_margin = if ctx.has_footer { 620_000 } else { CONTENT_BOTTOM_MARGIN };
     let content_y = if ctx.slide_title.is_some() {
@@ -2328,36 +2647,118 @@ pub(super) fn layout_auto_slide(
     } else {
         480_000 + top_offset
     };
-    let content_rect = scale_rect(
-        EmuRect::new(
-            MARGIN_X,
-            content_y,
-            STANDARD_W - MARGIN_X * 2,
-            (STANDARD_H - content_y - bottom_margin).max(1_200_000),
+
+    let (area_x, area_w, split_bg_shape) = match &bg_image {
+        Some((BgKind::SplitLeft(pct), media, size, alt_text)) => {
+            let bg_w = slide_size.width * *pct / 100;
+            let bg_rect = EmuRect::new(0, 0, bg_w, slide_size.height);
+            let is_svg = presentation.media(*media).is_some_and(|m| m.format == ibis_doc_model::MediaFormat::Svg);
+            let frame = if is_svg {
+                fit_picture_in_rect(*size, bg_rect, 2.2)
+            } else {
+                bg_rect
+            };
+            let pad = scale_x(420_000, slide_size);
+            let margin_r = scale_x(MARGIN_X, slide_size);
+            (
+                bg_w + pad,
+                (slide_size.width - bg_w - pad - margin_r).max(2_000_000),
+                Some(make_picture_shape(fresh_shape_id(), frame, *media, alt_text)),
+            )
+        }
+        Some((BgKind::SplitRight(pct), media, size, alt_text)) => {
+            let bg_w = slide_size.width * *pct / 100;
+            let bg_rect = EmuRect::new(slide_size.width - bg_w, 0, bg_w, slide_size.height);
+            let is_svg = presentation.media(*media).is_some_and(|m| m.format == ibis_doc_model::MediaFormat::Svg);
+            let frame = if is_svg {
+                fit_picture_in_rect(*size, bg_rect, 2.2)
+            } else {
+                bg_rect
+            };
+            let margin_l = scale_x(MARGIN_X, slide_size);
+            let pad = scale_x(420_000, slide_size);
+            (
+                margin_l,
+                (slide_size.width - bg_w - margin_l - pad).max(2_000_000),
+                Some(make_picture_shape(fresh_shape_id(), frame, *media, alt_text)),
+            )
+        }
+        _ => (
+            scale_x(MARGIN_X, slide_size),
+            slide_size.width - scale_x(MARGIN_X * 2, slide_size),
+            None,
         ),
-        slide_size,
+    };
+
+    let content_rect = EmuRect::new(
+        area_x,
+        scale_y(content_y, slide_size),
+        area_w,
+        scale_y((STANDARD_H - content_y - bottom_margin).max(1_200_000), slide_size),
     );
 
     if let Some(title_text) = &ctx.slide_title {
+        let title_frame = EmuRect::new(
+            area_x,
+            scale_y(TITLE_Y + top_offset, slide_size),
+            area_w,
+            scale_y(TITLE_H, slide_size),
+        );
         place_standard_title(
             &mut presentation.slides[idx],
             title_text,
-            scale_rect(
-                EmuRect::new(MARGIN_X, TITLE_Y + top_offset, STANDARD_W - MARGIN_X * 2, TITLE_H),
-                slide_size,
-            ),
+            title_frame,
             if idx == 0 { palette.cover_title_hp } else { palette.title_hp },
             palette,
             ctx.explicit_text,
             ctx.ds_theme,
         );
+        // Subtle accent divider bar beneath the content title
+        let div_frame = EmuRect::new(
+            area_x,
+            title_frame.y + title_frame.height + scale_y(30_000, slide_size),
+            scale_x(960_000, slide_size).min(area_w / 3),
+            scale_y(36_000, slide_size).max(24_000),
+        );
+        presentation.slides[idx].shapes.push(Shape::new(
+            fresh_shape_id(),
+            div_frame,
+            ShapeKind::Auto(AutoShape::new(
+                Geometry::Rect,
+                Fill::Solid(Color::opaque(palette.primary)),
+                None,
+            )),
+        ));
     }
+
+    if let Some(bg_sh) = split_bg_shape {
+        presentation.slides[idx].shapes.push(bg_sh);
+    }
+
+    // Full-slide background image + scrim for non-cover slides
+    let apply_full_bg = match bg_image {
+        Some((BgKind::Full, media, _size, alt_text)) => Some((media, alt_text)),
+        _ => None,
+    };
 
     // Remove unused body placeholder so we manage clean shapes
     let mut body_placeholder = {
-        let shapes = &mut presentation.slides[idx].shapes;
-        (shapes.len() > 1).then(|| shapes.remove(1))
+        let slide = &mut presentation.slides[idx];
+        let ph_pos = slide.shapes.iter().enumerate().skip(1).find_map(|(i, sh)| {
+            slide.placeholders.contains_key(&sh.id).then_some(i)
+        });
+        ph_pos.map(|i| slide.shapes.remove(i))
     };
+
+    if let Some((media, alt_text)) = apply_full_bg {
+        apply_full_bg_with_scrim(
+            &mut presentation.slides[idx],
+            slide_size,
+            media,
+            &alt_text,
+            fresh_shape_id,
+        );
+    }
 
     // 3. Vertical Japanese writing mode (`layout: vertical`)
     if ctx.layout_hint == LayoutHint::Vertical {
@@ -3157,41 +3558,48 @@ fn emit_visual_block(
         }
         RichBlock::Picture { media, size, alt_text } => {
             let sid = fresh_shape_id();
-            let frame = super::fit_size_in_rect(size, visual_frame);
+            let is_svg = presentation
+                .media(media)
+                .is_some_and(|m| m.format == ibis_doc_model::MediaFormat::Svg);
+            let inner_frame = if ctx.palette.is_dark && is_svg {
+                let pad = 100_000;
+                EmuRect::new(
+                    visual_frame.x + pad,
+                    visual_frame.y + pad,
+                    (visual_frame.width - pad * 2).max(200_000),
+                    (visual_frame.height - pad * 2).max(200_000),
+                )
+            } else {
+                visual_frame
+            };
+            let frame = fit_picture_in_rect(size, inner_frame, if is_svg { 2.2 } else { 1.0 });
+            if ctx.palette.is_dark && is_svg {
+                let pad = 80_000;
+                let card_frame = EmuRect::new(
+                    (frame.x - pad).max(visual_frame.x),
+                    (frame.y - pad).max(visual_frame.y),
+                    (frame.width + pad * 2).min(visual_frame.width),
+                    (frame.height + pad * 2).min(visual_frame.height),
+                );
+                let backdrop = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(Rgb(0xF8FAFC))),
+                    Some(solid_stroke(ctx.palette.card_border, 9_525)),
+                );
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    card_frame,
+                    ShapeKind::Auto(backdrop),
+                ));
+            }
             if !alt_text.title.is_empty() || !alt_text.description.is_empty() {
                 presentation.slides[idx]
                     .shape_alt_texts
                     .insert(sid, alt_text.clone());
             }
-            presentation.slides[idx].shapes.push(Shape {
-                id: sid,
-                frame,
-                rotation: 0,
-                flip_h: false,
-                flip_v: false,
-                kind: ShapeKind::Picture(Picture {
-                    media,
-                    crop: ibis_doc_model::Crop::default(),
-                    stroke: None,
-                    corner: 0,
-                    duotone: None,
-                    clear: None,
-                    luminance: None,
-                    clip: None,
-                    shadow: None,
-                    reflection: None,
-                    soft_edge: None,
-                    alt_text: alt_text.clone(),
-                    decorative: false,
-                    name: format!("Picture {}", sid.0),
-                    geometry: None,
-                    effects: ibis_doc_model::BlipEffects::default(),
-                    tile: None,
-                    fill_rect: None,
-                    artistic_effect: None,
-                }),
-                floating: None,
-            });
+            presentation.slides[idx]
+                .shapes
+                .push(make_picture_shape(sid, frame, media, alt_text));
         }
         RichBlock::Chart(src_chart) => {
             let sid = fresh_shape_id();
@@ -3230,10 +3638,25 @@ fn emit_visual_block(
                         &wb_pres,
                         &chart_data.series,
                     );
-                    chart.title = src_chart.title.clone();
+                    chart.title = match (chart.title.take(), &src_chart.title) {
+                        (Some(mut existing), Some(src_t)) => {
+                            existing.text = src_t.text.clone();
+                            existing.at = src_t.at;
+                            Some(existing)
+                        }
+                        (_, other) => other.clone(),
+                    };
                     super::copy_chart_group_topology(&mut chart, src_chart);
                     if is_mermaid && kind == NewChartKind::Pie {
-                        chart.legend = src_chart.legend.clone();
+                        chart.legend = match (chart.legend.take(), &src_chart.legend) {
+                            (Some(mut existing), Some(src_l)) => {
+                                existing.side = src_l.side;
+                                existing.source_position = src_l.source_position;
+                                existing.layout = None;
+                                Some(existing)
+                            }
+                            (_, other) => other.clone(),
+                        };
                     }
                     if is_mermaid || kind == NewChartKind::ClusteredBar {
                         super::apply_mermaid_value_range(&mut chart, super::chart_value_range(src_chart));
@@ -3260,3 +3683,42 @@ fn emit_visual_block(
     }
     Ok(())
 }
+
+/// Place a full-bleed background picture behind all slide content with a
+/// translucent dark scrim so foreground text remains legible.
+fn apply_full_bg_with_scrim(
+    slide: &mut ibis_doc_model::Slide,
+    slide_size: EmuSize,
+    media: MediaId,
+    alt_text: &AltText,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let full_rect = EmuRect::new(0, 0, slide_size.width, slide_size.height);
+    // Ensure foreground text on top of the scrim has light high-contrast color
+    for sh in &mut slide.shapes {
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            for p in &mut body.paragraphs {
+                for r in &mut p.runs {
+                    r.style.color = Some(Rgb::WHITE);
+                }
+            }
+        }
+    }
+    let pic = make_picture_shape(fresh_shape_id(), full_rect, media, alt_text);
+    let scrim = Shape::new(
+        fresh_shape_id(),
+        full_rect,
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color {
+                rgb: Rgb(0x0F172A),
+                alpha: 145,
+                theme: None,
+            }),
+            None,
+        )),
+    );
+    slide.shapes.insert(0, pic);
+    slide.shapes.insert(1, scrim);
+}
+

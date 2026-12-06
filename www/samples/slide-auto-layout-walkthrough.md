@@ -1,7 +1,7 @@
 ---
 marp: true
 x-ibis-format: presentation
-theme: modern
+theme: dads
 size: 16:9
 paginate: true
 _paginate: skip
@@ -12,9 +12,9 @@ transition: fade 350ms
 
 # soraneDocs 自動レイアウト・プレゼンテーション
 
-Markdown で構造を書くだけ。図解・数式・表・KPI・タイムラインまで、編集可能な PowerPoint として自動配置。
+Markdown で構造を書くだけ。デジタル庁デザインシステム（`theme: dads`）をはじめ代表的デザインシステムに 1 行で対応。
 
-上部の **[Source | Split | Visual]** で **Split** を選ぶと、ソースとスライドを並べてリアルタイム編集できます。
+上部の **[Source | Split | Visual]** で **Split** を開き、`theme: dads` を `dark` / `gov-uk` / `carbon` / `nord` に変えて試してみてください。
 
 <!-- ようこそ！表紙にはテーマ連動のグラデーション背景が自動適用されます。 -->
 

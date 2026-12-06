@@ -7927,14 +7927,61 @@ fn source_sha256(data: &[u8]) -> String {
 
 /// Create a versioned AI export tied to the exact input snapshot.
 pub fn export_ai_source(data: &[u8]) -> Result<serde_json::Value, Error> {
-    let presentation = crate::read(data)?;
+    let presentation = if is_presentation_markdown(data) {
+        open_markdown_presentation(data.to_vec())?.presentation
+    } else {
+        crate::read(data)?
+    };
     let mut result = if presentation.workbook.is_some() {
         export_ai_workbook(&presentation)?
-    } else {
+    } else if presentation.flow.is_some() {
         export_ai_document(&presentation)?
+    } else {
+        export_ai_presentation(&presentation)?
     };
     result["sourceSha256"] = serde_json::json!(source_sha256(data));
     Ok(result)
+}
+
+/// Export presentation structure, Markdown, and automatic layout quality
+/// diagnostics (`font_shrunk`, `dense_table`, `high_text_density`) for AI loops.
+pub fn export_ai_presentation(presentation: &Presentation) -> Result<serde_json::Value, Error> {
+    use serde_json::json;
+
+    let markdown = export_presentation_markdown(presentation);
+    let mut slides = Vec::with_capacity(presentation.slides.len());
+    let mut diagnostics = Vec::new();
+    for (idx, slide) in presentation.slides.iter().enumerate() {
+        let title = slide
+            .shapes
+            .first()
+            .and_then(|sh| sh.text_body())
+            .map(|b| b.text().trim().to_string())
+            .filter(|s| !s.is_empty());
+        slides.push(json!({
+            "index": idx,
+            "title": title,
+            "shapeCount": slide.shapes.len(),
+            "animationCount": slide.animations.len(),
+            "hasNotes": !slide.notes.trim().is_empty(),
+        }));
+        for diag in slide_layout::diagnose_slide_layout(slide, idx) {
+            diagnostics.push(json!({
+                "code": diag.kind,
+                "slideIndex": diag.slide_index,
+                "message": diag.message,
+            }));
+        }
+    }
+    Ok(json!({
+        "version": 1,
+        "kind": "presentation",
+        "slideCount": presentation.slides.len(),
+        "slideSize": [presentation.slide_size.width, presentation.slide_size.height],
+        "markdown": markdown,
+        "slides": slides,
+        "diagnostics": diagnostics,
+    }))
 }
 
 /// Resolve an AI citation against a fresh export of the exact original input.
@@ -10351,11 +10398,16 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     let raw_text = raw_text.trim_start_matches('\u{feff}');
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
+    let mut builtin_ds_name: Option<String> = None;
     let ds_theme = match frontmatter.and_then(extract_design_system_name) {
-        Some(ds_name) => {
-            let ds = crate::design_system::load(&ds_name, base_dir, system_design_systems_dir)?;
-            Some(ds.theme()?)
-        }
+        Some(ds_name) => match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
+            Ok(ds) => Some(ds.theme()?),
+            Err(_) if slide_layout::is_builtin_theme_name(&ds_name) => {
+                builtin_ds_name = Some(ds_name);
+                None
+            }
+            Err(err) => return Err(err),
+        },
         None => None,
     };
     let is_marp = frontmatter.is_some_and(marp::enabled);
@@ -10367,6 +10419,17 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     if let Some(theme) = &ds_theme {
         opened.presentation.theme_colors = theme.theme_colors.clone();
         opened.presentation.theme_fonts = Some(theme.theme_fonts.clone());
+    } else if let Some(preset) = builtin_ds_name.as_deref().or_else(|| {
+        frontmatter.and_then(|fm| {
+            fm.lines().find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                (k.trim() == "theme").then(|| v.trim().trim_matches(['"', '\'']))
+            })
+        })
+    }) && slide_layout::is_builtin_theme_name(preset)
+    {
+        let deck_palette = slide_layout::SlidePalette::resolve(None, Some(preset), &[], None, None);
+        opened.presentation.theme_colors = deck_palette.to_ooxml_theme_colors();
     }
     if let Some(size) = frontmatter.and_then(|fm| fm.lines().find_map(|line| line.strip_prefix("pptx_size:"))) {
         let [width, height]: [i64; 2] = serde_json::from_str(size)
@@ -10442,9 +10505,10 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             continue;
         };
 
+        let effective_theme = theme.as_deref().or(builtin_ds_name.as_deref());
         let palette = slide_layout::SlidePalette::resolve(
             ds_theme.as_ref(),
-            theme.as_deref(),
+            effective_theme,
             &classes,
             background_color,
             text_color,
@@ -10516,12 +10580,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             );
             let layout_hint = slide_layout::LayoutHint::resolve(layout.as_deref(), &classes);
             let animate_mode = slide_layout::AnimateMode::resolve(animate.as_deref());
-            let has_explicit_theme = theme.as_deref().is_some_and(|t| {
-                matches!(
-                    t.trim().to_ascii_lowercase().as_str(),
-                    "modern" | "dark" | "editorial" | "minimal"
-                )
-            });
+            let has_explicit_theme = effective_theme.is_some_and(slide_layout::is_builtin_theme_name);
             let ctx = slide_layout::AutoLayoutContext {
                 slide_index: idx,
                 slide_id,
@@ -10789,10 +10848,25 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                                     &wb_pres,
                                     &chart_data.series,
                                 );
-                                chart.title = src_chart.title.clone();
+                                chart.title = match (chart.title.take(), &src_chart.title) {
+                                    (Some(mut existing), Some(src_t)) => {
+                                        existing.text = src_t.text.clone();
+                                        existing.at = src_t.at;
+                                        Some(existing)
+                                    }
+                                    (_, other) => other.clone(),
+                                };
                                 copy_chart_group_topology(&mut chart, src_chart);
                                 if is_mermaid && kind == NewChartKind::Pie {
-                                    chart.legend = src_chart.legend.clone();
+                                    chart.legend = match (chart.legend.take(), &src_chart.legend) {
+                                        (Some(mut existing), Some(src_l)) => {
+                                            existing.side = src_l.side;
+                                            existing.source_position = src_l.source_position;
+                                            existing.layout = None;
+                                            Some(existing)
+                                        }
+                                        (_, other) => other.clone(),
+                                    };
                                 }
                                 if is_mermaid || kind == NewChartKind::ClusteredBar {
                                     apply_mermaid_value_range(&mut chart, chart_value_range(src_chart));
@@ -15542,5 +15616,100 @@ pub fn build(n: usize) -> String {
                 );
             }
         }
+    }
+
+    #[test]
+    fn slide_auto_layout_design_systems_bg_images_and_ai_diagnostics() {
+        // 1. Built-in Digital Agency Design System via `design_system: dads` (no disk folder required)
+        let dads_md = r#"---
+marp: true
+design_system: dads
+---
+
+# 行政デジタル化計画
+
+デジタル庁デザインシステム準拠
+
+---
+
+# 構成図
+
+```mermaid
+flowchart LR
+  A[申請] --> B[審査] --> C[交付]
+```
+"#
+        .as_bytes();
+        let opened = open_markdown_presentation(dads_md.to_vec()).expect("open dads deck");
+        assert!(
+            opened
+                .presentation
+                .theme_colors
+                .iter()
+                .any(|(k, rgb)| k == "accent1" && *rgb == Rgb(0x0017C1)),
+            "expected DADS accent1 #0017C1 in theme_colors: {:?}",
+            opened.presentation.theme_colors
+        );
+
+        // 2. Dark theme (`nord`) places a light backing card behind Mermaid SVG diagrams
+        let nord_md = r#"---
+marp: true
+theme: nord
+---
+
+# Dark Diagram
+
+```mermaid
+flowchart LR
+  Client --> Server
+```
+"#
+        .as_bytes();
+        let nord_pptx = import_markdown_to_pptx_bytes(nord_md).expect("nord pptx");
+        let nord_deck = crate::read(&nord_pptx).expect("read nord pptx");
+        let has_light_svg_card = nord_deck.slides[0].shapes.iter().any(|sh| {
+            matches!(
+                &sh.kind,
+                ShapeKind::Auto(auto)
+                    if matches!(auto.geometry, ibis_doc_model::Geometry::RoundRect { .. })
+                        && matches!(&auto.fill, Fill::Solid(c) if c.rgb == Rgb(0xF8FAFC))
+            )
+        });
+        assert!(has_light_svg_card, "expected light backing card behind SVG on dark nord slide");
+
+        // 3. Full background image (`![bg]`) with scrim and split background (`![bg left:40%]`)
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let bg_md = format!(
+            "---\nmarp: true\n---\n\n# Hero Cover\n\nSubtitle\n\n![bg](data:image/png;base64,{TINY_PNG_B64})\n\n---\n\n# Split Slide\n\n- Point A\n- Point B\n\n![bg left:40%](data:image/png;base64,{TINY_PNG_B64})\n"
+        );
+        let bg_pptx = import_markdown_to_pptx_bytes(bg_md.as_bytes()).expect("bg pptx");
+        let bg_deck = crate::read(&bg_pptx).expect("read bg pptx");
+        assert_eq!(bg_deck.slides.len(), 2);
+        assert!(matches!(bg_deck.slides[0].shapes[0].kind, ShapeKind::Picture(_)));
+        assert_eq!(bg_deck.slides[0].shapes[0].frame.width, bg_deck.slide_size.width);
+        assert!(matches!(bg_deck.slides[0].shapes[1].kind, ShapeKind::Auto(_)));
+        let split_pic = bg_deck.slides[1]
+            .shapes
+            .iter()
+            .find(|sh| matches!(sh.kind, ShapeKind::Picture(_)))
+            .expect("split picture");
+        assert_eq!(split_pic.frame.x, 0);
+        assert_eq!(split_pic.frame.width, bg_deck.slide_size.width * 40 / 100);
+        assert!(
+            bg_deck.slides[1].shapes[0].frame.x >= split_pic.frame.width,
+            "title should be placed to the right of split-left image"
+        );
+
+        // 4. `export_ai_source` returns structured presentation JSON with layout diagnostics
+        let dense_body = "非常に長い本文テキストがここに続きます。".repeat(25);
+        let dense_md = format!("---\nmarp: true\ntheme: gov-uk\n---\n\n# Dense Slide\n\n{dense_body}\n");
+        let ai_json = export_ai_source(dense_md.as_bytes()).expect("export_ai_source presentation");
+        assert_eq!(ai_json["kind"], "presentation");
+        assert_eq!(ai_json["slideCount"], 1);
+        let diags = ai_json["diagnostics"].as_array().expect("diagnostics array");
+        assert!(
+            diags.iter().any(|d| d["code"] == "high_text_density"),
+            "expected high_text_density diagnostic in ai-json: {diags:?}"
+        );
     }
 }
