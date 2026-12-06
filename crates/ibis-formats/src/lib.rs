@@ -92,12 +92,12 @@ pub use clip_poster::{clip_poster, screenshot_snapshot};
 mod chart;
 mod chart_ex;
 pub mod csv;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "dicom-native"))]
 pub mod dicom;
-#[cfg(target_family = "wasm")]
+#[cfg(not(all(not(target_family = "wasm"), feature = "dicom-native")))]
 #[path = "dicom_wasm.rs"]
 pub mod dicom;
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(test, not(target_family = "wasm"), feature = "dicom-native"))]
 #[path = "dicom_wasm.rs"]
 mod dicom_wasm_test;
 pub mod markdown_source_map;

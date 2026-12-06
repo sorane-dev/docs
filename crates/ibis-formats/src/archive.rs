@@ -3,6 +3,7 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Bounded archive inspection and extraction for `.lzh` (LHA), `.zip`, and `.7z` detection.
 
+#[cfg(feature = "archive-lzh")]
 use delharc::Read as _;
 
 use crate::{Error, Opened};
@@ -67,6 +68,12 @@ pub fn sanitize_rel_path(raw: &str) -> Option<String> {
     }
 }
 
+#[cfg(not(feature = "archive-lzh"))]
+pub fn extract_lzh(_data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
+    Err(Error::new("LZH archive extraction is disabled (enable `archive-lzh` feature)"))
+}
+
+#[cfg(feature = "archive-lzh")]
 pub fn extract_lzh(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     let mut reader = delharc::LhaDecodeReader::new(data)
         .map_err(|e| Error::new(format!("invalid LZH archive: {e:?}")))?;
@@ -139,12 +146,12 @@ pub fn extract_zip(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     Ok(entries)
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(not(all(not(target_family = "wasm"), feature = "archive-7z")))]
 pub fn extract_7z(_data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
-    Err(Error::new("7z archive extraction is not supported in the web version"))
+    Err(Error::new("7z archive extraction is not supported in this build"))
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "archive-7z"))]
 pub fn extract_7z(data: &[u8]) -> Result<Vec<ArchiveEntry>, Error> {
     let mut cursor = std::io::Cursor::new(data);
     let mut reader = sevenz_rust2::ArchiveReader::new(&mut cursor, sevenz_rust2::Password::empty())

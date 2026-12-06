@@ -26,6 +26,7 @@ pub struct VbaInspectionReport {
     pub migration_suggestions: Vec<String>,
 }
 
+#[cfg(feature = "vba")]
 fn analyze_vba_source(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     let lower = src.to_ascii_lowercase();
     let mut risks = Vec::new();
@@ -95,6 +96,13 @@ fn analyze_vba_source(src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
 }
 
 /// Inspect a raw `vbaProject.bin` CFB blob.
+#[cfg(not(feature = "vba"))]
+pub fn inspect_vba_project_bytes(_vba_bytes: &[u8]) -> Result<VbaInspectionReport, String> {
+    Err("VBA project inspection is disabled (enable `vba` feature)".to_string())
+}
+
+/// Inspect a raw `vbaProject.bin` CFB blob.
+#[cfg(feature = "vba")]
 pub fn inspect_vba_project_bytes(vba_bytes: &[u8]) -> Result<VbaInspectionReport, String> {
     let project = ovba::open_project(vba_bytes.to_vec())
         .map_err(|e| format!("failed to parse vbaProject.bin: {e:?}"))?;

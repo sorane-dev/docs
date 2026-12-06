@@ -23,11 +23,11 @@ pub(crate) fn preview(data: &[u8]) -> Result<(String, Option<String>), Error> {
             "GeoPackage: invalid SQLite header or application ID",
         ));
     }
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    #[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), feature = "geopackage-sqlite"))]
     return desktop::preview(data);
-    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-    Err(Error::new("GeoPackage preview requires the desktop app"))
+    #[cfg(not(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), feature = "geopackage-sqlite")))]
+    Err(Error::new("GeoPackage preview requires the desktop app with geopackage-sqlite feature"))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(any(target_os = "macos", target_os = "windows", target_os = "linux"), feature = "geopackage-sqlite"))]
 mod desktop;
