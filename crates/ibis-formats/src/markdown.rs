@@ -5842,6 +5842,12 @@ fn build_fenced_block(
         "browser" | "window" => build_browser_mock_block(content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
+        "bpmn" => match crate::bpmn::render(content.as_bytes()) {
+            Ok((svg, width, height)) => {
+                build_diagram_svg_paragraph(svg.into_bytes(), width, height, "__bpmn__", content, ctx)
+            }
+            Err(_) => build_styled_code_block(content, fence_info, ctx),
+        },
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
@@ -9393,6 +9399,10 @@ fn serialize_paragraph(
                 write_mermaid_fence(&look.alt_text.description, out);
                 return;
             }
+            FlowRunKind::Picture { look, .. } if look.alt_text.title == "__bpmn__" => {
+                write_named_fence("bpmn", &look.alt_text.description, out);
+                return;
+            }
             FlowRunKind::Picture { look, .. }
                 if look.alt_text.title == "__plantuml__"
                     || look.alt_text.title.starts_with("__plantuml__:") =>
@@ -9897,7 +9907,7 @@ fn write_mermaid_fence(source: &str, out: &mut String) {
     write_named_fence("mermaid", source, out);
 }
 
-fn write_named_fence(language: &str, source: &str, out: &mut String) {
+pub(crate) fn write_named_fence(language: &str, source: &str, out: &mut String) {
     let longest = source.lines().map(|line| {
         line.trim_start().bytes().take_while(|&byte| byte == b'`').count()
     }).max().unwrap_or(0);
@@ -11200,6 +11210,8 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         .unwrap_or(&pic.alt_text);
                     if alt.title == "__mermaid__" {
                         write_mermaid_fence(&alt.description, &mut out);
+                    } else if alt.title == "__bpmn__" {
+                        write_named_fence("bpmn", &alt.description, &mut out);
                     } else if alt.title == "__plantuml__" || alt.title.starts_with("__plantuml__:") {
                         let fence = alt
                             .title
