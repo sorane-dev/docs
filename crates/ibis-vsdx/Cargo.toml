@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 ibis-formats.workspace = true
-ibis-doc-model.workspace = true
+ibis-doc-model = { workspace = true, default-features = false }
 ibis-ooxml.workspace = true
 ibis-pdf = { path = "../ibis-pdf" }
 roxmltree = "0.21"

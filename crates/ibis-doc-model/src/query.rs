@@ -15,80 +15,80 @@ use std::collections::HashMap;
 use ibis_calc::input::{parse_date_in_order, DateOrder};
 use ibis_calc::{CellError, CellValue};
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod arrow_ipc_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use arrow_ipc_source::{read_arrow_ipc, read_arrow_ipc_dataset};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod avro_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use avro_source::read_avro;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod jet_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use jet_source::{JetBundleMode, is_jet_extension, jet_dataset_columns, jet_export_attachments, jet_export_bundle, jet_export_bundle_with_password, jet_export_html, jet_export_html_with_password, jet_export_sqlite, jet_export_sqlite_with_password, jet_inspect_form, jet_inspect_schema, jet_inspect_schema_with_password, jet_inspect_vba, jet_migration_markdown, jet_tables, jet_tables_with_password, jet_transpile_vba, jet_verify_sqlite, jet_verify_sqlite_with_password, read_jet_table_bounded, read_jet_table_bounded_with_password, transpile_vba_source_to_js};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod dbf_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use dbf_source::{dbf_export_sqlite, dbf_inspect_schema, is_dbf_extension};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod fixed_width_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use fixed_width_source::{FixedWidthField, fixed_width_export_sqlite, fixed_width_preview};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod bson_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use bson_source::{bson_export_sqlite, bson_inspect_schema, is_bson_extension};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod ese_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use ese_source::{ese_dataset_columns, ese_export_sqlite, ese_inspect_schema, ese_tables, is_ese_extension, read_ese_table_bounded};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod pst_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use pst_source::{is_pst_extension, pst_dataset_columns, pst_export_sqlite, pst_list_folders, read_pst_table_bounded};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod sqlite_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod access_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use access_source::{access_tables, access_tables_with_password, read_access_table, read_access_table_with_password};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod sql_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 mod sql_now;
 mod sql_def;
 pub use sql_def::{alias_for_file, match_files, valid_alias, SqlCheck, SqlInput, SqlInputKind, MAX_INPUTS};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use sql_source::{clean_temporary_databases, clean_temporary_databases_in, run_sql, run_sql_data, sql_input_data, SqlData, MAX_INPUT_BYTES};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux", target_family = "wasm")))]
 pub use sql_source::{run_sql_in_memory, validate_select, CheckResult, SqlRun};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use sqlite_source::{DATASET_MEMORY_LIMIT, DiskDataset, SqliteInputSchema, SqlitePredicate, SqliteQuerySession, SqliteRows, SqliteScalar, dataset_sql_type, read_sqlite_table, read_sqlite_table_bounded, sqlite_columns, sqlite_count, sqlite_dataset_columns, sqlite_execute, sqlite_query, sqlite_query_datasets, sqlite_tables, validate_sqlite_select};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod db_workbook;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use db_workbook::{DbBackend, DbTableBinding, DbWorkbookBinding, append_access_design_sheets, db_export_web_app, db_export_web_app_with_password, db_to_workbook, db_to_workbook_with_password, is_db_workbook_extension, is_sqlite_extension, jet_export_reports_html, save_access_workbook_as_sqlite, sync_workbook_to_sqlite, sync_workbook_to_sqlite_with_deletions, workbook_to_sqlite_file};
-#[cfg(all(feature = "report-profiling", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(feature = "report-profiling", all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 pub mod report_profile;
 mod book;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod parquet_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_stream_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 use parquet_source::RowEvent;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use csv_stream_source::MAX_TABLE_BYTES;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod json_lines_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod csv_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod log_source;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use json_lines_source::{JsonLinesField, JsonLinesFieldCatalog, JsonLinesPreviewCursor, JsonLinesRange, JsonLinesSamplePosition, json_array_choices, json_lines_fields, read_json_array, read_json_lines};
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub use parquet_source::{parquet_columns, parquet_dataset_columns, parquet_files_columns, parquet_folder_files, read_parquet_folder, read_parquet, read_parquet_bounded, read_parquet_columns, read_parquet_filtered, read_parquet_files, ParquetBound, ParquetColumn, ParquetPredicate};
 mod codec;
 mod cond;
@@ -1574,8 +1574,8 @@ mod tests_excel;
 #[cfg(test)]
 mod tests_m;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(test, all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 mod tests_external;
 
-#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(all(test, all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 mod tests_access;
