@@ -5842,12 +5842,7 @@ fn build_fenced_block(
         "browser" | "window" => build_browser_mock_block(content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
-        "bpmn" => match crate::bpmn::render(content.as_bytes()) {
-            Ok((svg, width, height)) => {
-                build_diagram_svg_paragraph(svg.into_bytes(), width, height, "__bpmn__", content, ctx)
-            }
-            Err(_) => build_styled_code_block(content, fence_info, ctx),
-        },
+        "bpmn" => build_bpmn_block(fence_info, content, ctx),
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
@@ -5859,6 +5854,16 @@ fn build_fenced_block(
         _ => build_styled_code_block(content, fence_info, ctx),
     };
     Ok(block)
+}
+
+#[inline(never)]
+fn build_bpmn_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    match crate::bpmn::render(content.as_bytes()) {
+        Ok((svg, width, height)) => {
+            build_diagram_svg_paragraph(svg.into_bytes(), width, height, "__bpmn__", content, ctx)
+        }
+        Err(_) => build_styled_code_block(content, fence_info, ctx),
+    }
 }
 
 #[inline(never)]
@@ -15823,6 +15828,18 @@ pub fn build(n: usize) -> String {
 
     #[test]
     fn slide_auto_layout_walkthrough_sample_deck_builds_clean_pptx() {
+        // The full fixture uses more than the default test stack on Linux debug builds.
+        let result = std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_slide_auto_layout_walkthrough)
+            .expect("start walkthrough test thread")
+            .join();
+        if let Err(panic) = result {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn check_slide_auto_layout_walkthrough() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../www/samples/slide-auto-layout-walkthrough.md");
         let data = std::fs::read(&path).expect("read walkthrough sample");
