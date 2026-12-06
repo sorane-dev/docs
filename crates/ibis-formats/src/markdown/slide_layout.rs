@@ -494,6 +494,7 @@ pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
         heading_before: Some(203_200),  // 16 pt
         heading_after: Some(76_200),    // 6 pt
         slide_size: None,
+        classification: None,
     }
 }
 
@@ -2509,6 +2510,119 @@ pub(super) fn footer_shape(
             ..Paragraph::default()
         }],
         insets: Insets { left: 0, right: 0, top: 20_000, bottom: 20_000 },
+        ..TextBody::default()
+    };
+    Shape::new(id, frame, ShapeKind::TextBox(body))
+}
+
+pub(crate) const CLASSIFICATION_BADGE_SHAPE_NAME: &str = "sorane:classification-badge";
+pub(crate) const CLASSIFICATION_HEADER_SHAPE_NAME: &str = "sorane:classification-header";
+pub(crate) const CLASSIFICATION_FOOTER_SHAPE_NAME: &str = "sorane:classification-footer";
+
+/// Estimate visual glyph width units (CJK/wide chars ≈ 1.85 units, ASCII ≈ 1.0 unit).
+fn visual_text_units(text: &str) -> f64 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 1.0 } else { 1.85 })
+        .sum()
+}
+
+/// Top-right pill badge displaying the document's sensitivity classification level.
+pub(crate) fn classification_badge_shape(
+    label: &crate::sensitivity::SensitivityLabel,
+    slide_size: EmuSize,
+    font: Option<&str>,
+    bg_override: Option<Rgb>,
+    id: ShapeId,
+) -> Shape {
+    let badge_text = label.format_badge_text();
+    let colors = label.level.badge_colors();
+    let bg = bg_override.unwrap_or(colors.bg);
+    let border = if bg_override.is_some() { bg } else { colors.border };
+
+    let units = visual_text_units(&badge_text).max(4.0);
+    let badge_w = ((units * 92_000.0) as i64 + 360_000).clamp(1_050_000, 3_800_000);
+    let badge_h = 285_000;
+    let frame = scale_rect(
+        EmuRect::new(STANDARD_W - MARGIN_X - badge_w, 72_000, badge_w, badge_h),
+        slide_size,
+    );
+
+    let body = TextBody {
+        paragraphs: vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: badge_text,
+                style: RunStyle {
+                    font_size: Some(1000),
+                    bold: Some(true),
+                    font: font.map(str::to_string),
+                    color: Some(colors.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        anchor: VerticalAnchor::Middle,
+        insets: Insets {
+            left: 80_000,
+            right: 80_000,
+            top: 20_000,
+            bottom: 20_000,
+        },
+        ..TextBody::default()
+    };
+
+    let mut pill = AutoShape::new(
+        Geometry::RoundRect { radius: 48_000 },
+        Fill::Solid(Color::opaque(bg)),
+        Some(solid_stroke(border, 9_525)),
+    );
+    pill.text = Some(body);
+    Shape::new(id, frame, ShapeKind::Auto(pill))
+}
+
+/// Compact classification header or footer bar displaying scope, purpose, and handling notice.
+pub(crate) fn classification_banner_shape(
+    text: &str,
+    is_header: bool,
+    slide_size: EmuSize,
+    font: Option<&str>,
+    color: Rgb,
+    id: ShapeId,
+) -> Shape {
+    let frame = if is_header {
+        scale_rect(
+            EmuRect::new(MARGIN_X, 72_000, STANDARD_W - MARGIN_X * 2 - 2_000_000, 260_000),
+            slide_size,
+        )
+    } else {
+        scale_rect(
+            EmuRect::new(MARGIN_X, STANDARD_H - 390_000, STANDARD_W * 78 / 100, 260_000),
+            slide_size,
+        )
+    };
+    let body = TextBody {
+        paragraphs: vec![Paragraph {
+            align: Some(TextAlign::Left),
+            runs: vec![Run {
+                text: text.to_string(),
+                style: RunStyle {
+                    font_size: Some(950),
+                    bold: Some(is_header),
+                    font: font.map(str::to_string),
+                    color: Some(color),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        anchor: VerticalAnchor::Middle,
+        insets: Insets {
+            left: 0,
+            right: 0,
+            top: 15_000,
+            bottom: 15_000,
+        },
         ..TextBody::default()
     };
     Shape::new(id, frame, ShapeKind::TextBox(body))

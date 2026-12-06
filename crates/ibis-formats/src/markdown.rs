@@ -2249,7 +2249,16 @@ fn is_document_frontmatter_key(key: &str) -> bool {
         "page.size" | "page.paper" | "page.orientation" | "page.margins" |
         "page.margins.top" | "page.margins.bottom" | "page.margins.left" | "page.margins.right" |
         "margins.top" | "margins.bottom" | "margins.left" | "margins.right" |
-        "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers"
+        "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers" |
+        "sensitivity" | "confidentiality" | "classification" | "security_classification" |
+        "securityclassification" | "sensitivity_level" | "distribution_scope" | "scope" |
+        "audience" | "distribution_purpose" | "purpose" | "handling_notice" | "handling" |
+        "classification_owner" | "label_owner" | "valid_until" | "label_placement" |
+        "classification_placement" | "label_on_cover" | "classification_on_cover" |
+        "show_label_on_cover" |
+        "機密区分" | "秘密度" | "機密レベル" | "分類" | "配布範囲" | "配布先" | "共有範囲" |
+        "配布目的" | "利用目的" | "目的" | "取扱注意" | "取扱条件" | "注意事項" |
+        "管理部門" | "文書管理部門" | "有効期限" | "保管期限"
     )
 }
 
@@ -2556,30 +2565,77 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
         }
     }
 
+    // Classification & handling metadata (sensitivity, distribution_scope, distribution_purpose, handling_notice)
+    let fm_class = crate::sensitivity::parse_frontmatter_classification(fm);
+    if let Some(ref label) = fm_class.label {
+        label.apply_to_doc_properties(&mut doc.properties);
+    }
+    let expand_classification = |raw: &str| -> String {
+        match fm_class.label.as_ref() {
+            Some(label) => label.expand_template(raw),
+            None => raw.to_string(),
+        }
+    };
+
     // Header & Footer
     if let Some(value) = map.get("even_and_odd_headers") {
         doc.even_and_odd = parse_bool(value);
     }
+    let mut has_explicit_header = false;
     if let Some(h) = map.get("header") {
         if !h.is_empty() {
-            let p = build_header_footer_paragraph(h, false, ctx);
+            let expanded = expand_classification(h);
+            let p = build_header_footer_paragraph(&expanded, false, ctx);
             doc.header = vec![Block::Paragraph(p)];
             doc.linked[0] = false;
+            has_explicit_header = true;
         }
     }
+    let mut has_explicit_footer = false;
     if let Some(f) = map.get("footer") {
         if !f.is_empty() {
-            let p = build_header_footer_paragraph(f, true, ctx);
+            let expanded = expand_classification(f);
+            let p = build_header_footer_paragraph(&expanded, true, ctx);
             doc.footer = vec![Block::Paragraph(p)];
             doc.linked[1] = false;
+            has_explicit_footer = true;
+        }
+    }
+
+    if let Some(ref label) = fm_class.label {
+        use crate::sensitivity::LabelPlacement;
+        let placement = fm_class.placement.unwrap_or(LabelPlacement::Auto);
+        if placement.renders_visual() {
+            let want_header = matches!(
+                placement,
+                LabelPlacement::Auto
+                    | LabelPlacement::Badge
+                    | LabelPlacement::Header
+                    | LabelPlacement::HeaderAndFooter
+            );
+            let want_footer = matches!(
+                placement,
+                LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
+            );
+            if want_header && !has_explicit_header {
+                let p = build_classification_docx_paragraph(label, false, ctx);
+                doc.header = vec![Block::Paragraph(p)];
+                doc.linked[0] = false;
+            }
+            if want_footer && !has_explicit_footer {
+                let p = build_classification_docx_paragraph(label, true, ctx);
+                doc.footer = vec![Block::Paragraph(p)];
+                doc.linked[1] = false;
+            }
         }
     }
 
     // Watermark
     if let Some(wm) = map.get("watermark") {
         if !wm.is_empty() {
+            let expanded = expand_classification(wm);
             doc.watermark = Some(Watermark {
-                text: wm.clone(),
+                text: expanded,
                 font: ctx
                     .styles
                     .defaults_run
@@ -2603,6 +2659,55 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
     if let Some(tc) = map.get("track_changes") {
         doc.track_changes = parse_bool(tc);
     }
+}
+
+fn build_classification_docx_paragraph(
+    label: &crate::sensitivity::SensitivityLabel,
+    footer: bool,
+    ctx: &mut ParseContext<'_>,
+) -> FlowParagraph {
+    let style_name = if footer { "footer" } else { "header" };
+    let style = ctx
+        .styles
+        .paragraph_style_named(style_name)
+        .map(str::to_string)
+        .or_else(|| ctx.styles.default_paragraph.clone());
+    let badge_color = label.level.badge_colors().bg;
+    let mut badge_run = FlowRun::new(
+        FlowRunKind::Text(format!("[{}]", label.format_badge_text())),
+        FlowRunStyle::default(),
+    );
+    badge_run.format = RunFormat {
+        bold: Some(true),
+        size: Some(900),
+        color: Some(badge_color),
+        ..RunFormat::default()
+    };
+    let mut runs = vec![badge_run];
+    if let Some(detail) = label.format_scope_purpose_line() {
+        let mut detail_run = FlowRun::new(
+            FlowRunKind::Text(format!(" {detail}")),
+            FlowRunStyle::default(),
+        );
+        detail_run.format = RunFormat {
+            size: Some(850),
+            color: Some(Rgb(0x4B5563)),
+            ..RunFormat::default()
+        };
+        runs.push(detail_run);
+    }
+    let mut p = FlowParagraph {
+        id: ctx.fresh_id(),
+        style,
+        direct: ParaFormat {
+            align: Some(if footer { FlowAlign::Center } else { FlowAlign::Right }),
+            ..ParaFormat::default()
+        },
+        runs,
+        ..FlowParagraph::default()
+    };
+    p.resolve(&ctx.styles);
+    p
 }
 
 fn build_header_footer_paragraph(
@@ -8958,6 +9063,42 @@ fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<SourceDiagnos
     if let Some(company) = props.company.as_deref().filter(|s| !s.is_empty()) {
         lines.push(format!("company: {}", quote_yaml_if_needed(company)));
     }
+    if let Some(label) = crate::sensitivity::SensitivityLabel::from_doc_properties(props) {
+        lines.push(format!(
+            "sensitivity: {}",
+            quote_yaml_if_needed(&label.display_name)
+        ));
+        if let Some(scope) = label.distribution_scope.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "distribution_scope: {}",
+                quote_yaml_if_needed(scope)
+            ));
+        }
+        if let Some(purpose) = label.distribution_purpose.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "distribution_purpose: {}",
+                quote_yaml_if_needed(purpose)
+            ));
+        }
+        if let Some(notice) = label.handling_notice.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "handling_notice: {}",
+                quote_yaml_if_needed(notice)
+            ));
+        }
+        if let Some(owner) = label.owner.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "classification_owner: {}",
+                quote_yaml_if_needed(owner)
+            ));
+        }
+        if let Some(until) = label.valid_until.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "valid_until: {}",
+                quote_yaml_if_needed(until)
+            ));
+        }
+    }
 
     if document_has_form_fields(doc) {
         lines.push(format!("page_grid: {}", doc.page.doc_grid_type.ooxml()));
@@ -10687,6 +10828,22 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         Chart(&'a Chart),
     }
 
+    let fm_class = frontmatter
+        .map(crate::sensitivity::parse_frontmatter_classification)
+        .unwrap_or_default();
+    let ds_class = ds_theme.as_ref().and_then(|t| t.classification.as_ref());
+    if let Some(ref label) = fm_class.label {
+        label.apply_to_doc_properties(&mut opened.presentation.properties);
+    }
+    let effective_placement = fm_class
+        .placement
+        .or_else(|| ds_class.and_then(|c| c.placement))
+        .unwrap_or(crate::sensitivity::LabelPlacement::Auto);
+    let show_label_on_cover = fm_class
+        .show_on_cover
+        .or_else(|| ds_class.and_then(|c| c.show_on_cover))
+        .unwrap_or(true);
+
     let mut directives = marp::Directives::new(frontmatter.unwrap_or_default());
     let mut outgoing_transition = None;
     for (idx, chunk) in slide_chunks.iter().enumerate() {
@@ -10708,6 +10865,14 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             chart,
             classes,
         } = directives.parse_slide(chunk, is_marp)?;
+        let header = header.map(|h| match fm_class.label.as_ref() {
+            Some(label) => label.expand_template(&h),
+            None => h,
+        });
+        let footer = footer.map(|f| match fm_class.label.as_ref() {
+            Some(label) => label.expand_template(&f),
+            None => f,
+        });
         // Marp describes the outgoing boundary. A PPTX transition belongs to
         // the slide entering across that boundary.
         let incoming_transition = std::mem::replace(&mut outgoing_transition, next_transition);
@@ -10792,6 +10957,31 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             let layout_hint = slide_layout::LayoutHint::resolve(layout.as_deref(), &classes);
             let animate_mode = slide_layout::AnimateMode::resolve(animate.as_deref());
             let has_explicit_theme = effective_theme.is_some_and(slide_layout::is_builtin_theme_name);
+            let will_have_auto_class_header = fm_class.label.is_some()
+                && effective_placement.renders_visual()
+                && matches!(
+                    effective_placement,
+                    crate::sensitivity::LabelPlacement::Auto
+                        | crate::sensitivity::LabelPlacement::Badge
+                        | crate::sensitivity::LabelPlacement::Header
+                        | crate::sensitivity::LabelPlacement::HeaderAndFooter
+                );
+            let will_have_auto_class_footer = fm_class.label.as_ref().is_some_and(|l| {
+                effective_placement.renders_visual()
+                    && matches!(
+                        effective_placement,
+                        crate::sensitivity::LabelPlacement::Auto
+                            | crate::sensitivity::LabelPlacement::Footer
+                            | crate::sensitivity::LabelPlacement::HeaderAndFooter
+                    )
+                    && (l.format_scope_purpose_line().is_some()
+                        || ds_class.and_then(|c| c.footer_template.as_ref()).is_some()
+                        || matches!(
+                            effective_placement,
+                            crate::sensitivity::LabelPlacement::Footer
+                                | crate::sensitivity::LabelPlacement::HeaderAndFooter
+                        ))
+            });
             let ctx = slide_layout::AutoLayoutContext {
                 slide_index: idx,
                 slide_id,
@@ -10805,8 +10995,8 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 explicit_bg: background_color,
                 explicit_text: text_color,
                 has_explicit_theme,
-                has_header: header.is_some(),
-                has_footer: footer.is_some(),
+                has_header: header.is_some() || will_have_auto_class_header,
+                has_footer: footer.is_some() || will_have_auto_class_footer,
             };
             let suppress_chrome = (has_explicit_theme
                 || matches!(layout_hint, slide_layout::LayoutHint::Cover | slide_layout::LayoutHint::Section))
@@ -10840,6 +11030,103 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                     &palette,
                     fresh_shape_id(),
                 ));
+            }
+            if let Some(ref label) = fm_class.label
+                && effective_placement.renders_visual()
+                && (!suppress_chrome || show_label_on_cover)
+            {
+                use crate::sensitivity::LabelPlacement;
+                let bg_override = ds_class
+                    .and_then(|c| c.badge_bg_overrides.get(&label.level).copied());
+                let font_ref = palette.body_font.as_deref();
+                if matches!(
+                    effective_placement,
+                    LabelPlacement::Auto
+                        | LabelPlacement::Badge
+                        | LabelPlacement::Header
+                        | LabelPlacement::HeaderAndFooter
+                ) {
+                    let badge_id = fresh_shape_id();
+                    opened.presentation.slides[idx].shapes.push(
+                        slide_layout::classification_badge_shape(
+                            label,
+                            slide_size,
+                            font_ref,
+                            bg_override,
+                            badge_id,
+                        ),
+                    );
+                    opened.presentation.slides[idx].shape_names.insert(
+                        badge_id,
+                        slide_layout::CLASSIFICATION_BADGE_SHAPE_NAME.to_string(),
+                    );
+                }
+                if header.is_none()
+                    && matches!(
+                        effective_placement,
+                        LabelPlacement::Header | LabelPlacement::HeaderAndFooter
+                    )
+                {
+                    let hdr_text = ds_class
+                        .and_then(|c| c.header_template.as_deref())
+                        .map(|t| label.expand_template(t))
+                        .or_else(|| label.format_scope_purpose_line())
+                        .unwrap_or_else(|| label.format_banner_text());
+                    if !hdr_text.trim().is_empty() {
+                        let hdr_id = fresh_shape_id();
+                        let color = bg_override.unwrap_or_else(|| label.level.badge_colors().bg);
+                        opened.presentation.slides[idx].shapes.push(
+                            slide_layout::classification_banner_shape(
+                                &hdr_text,
+                                true,
+                                slide_size,
+                                font_ref,
+                                color,
+                                hdr_id,
+                            ),
+                        );
+                        opened.presentation.slides[idx].shape_names.insert(
+                            hdr_id,
+                            slide_layout::CLASSIFICATION_HEADER_SHAPE_NAME.to_string(),
+                        );
+                    }
+                }
+                if footer.is_none()
+                    && matches!(
+                        effective_placement,
+                        LabelPlacement::Auto
+                            | LabelPlacement::Footer
+                            | LabelPlacement::HeaderAndFooter
+                    )
+                {
+                    let ftr_text = ds_class
+                        .and_then(|c| c.footer_template.as_deref())
+                        .map(|t| label.expand_template(t))
+                        .or_else(|| {
+                            if effective_placement == LabelPlacement::Footer {
+                                Some(label.format_banner_text())
+                            } else {
+                                label.format_scope_purpose_line()
+                            }
+                        });
+                    if let Some(ftr_text) = ftr_text.filter(|s| !s.trim().is_empty()) {
+                        let ftr_id = fresh_shape_id();
+                        opened.presentation.slides[idx].shapes.push(
+                            slide_layout::classification_banner_shape(
+                                &ftr_text,
+                                false,
+                                slide_size,
+                                font_ref,
+                                palette.muted,
+                                ftr_id,
+                            ),
+                        );
+                        opened.presentation.slides[idx].shape_names.insert(
+                            ftr_id,
+                            slide_layout::CLASSIFICATION_FOOTER_SHAPE_NAME.to_string(),
+                        );
+                    }
+                }
             }
             if !suppress_chrome && let Some(page) = page {
                 let page_color = text_color.or_else(|| palette.is_dark.then_some(palette.text));
@@ -11133,6 +11420,42 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
     let mut out = String::from("---\nmarp: true\nx-ibis-format: presentation\n");
     if let Some(preset) = marp::size_preset(p.slide_size) {
         out.push_str(&format!("size: {preset}\n"));
+    }
+    if let Some(label) = crate::sensitivity::SensitivityLabel::from_doc_properties(&p.properties) {
+        out.push_str(&format!(
+            "sensitivity: {}\n",
+            quote_yaml_if_needed(&label.display_name)
+        ));
+        if let Some(scope) = label.distribution_scope.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "distribution_scope: {}\n",
+                quote_yaml_if_needed(scope)
+            ));
+        }
+        if let Some(purpose) = label.distribution_purpose.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "distribution_purpose: {}\n",
+                quote_yaml_if_needed(purpose)
+            ));
+        }
+        if let Some(notice) = label.handling_notice.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "handling_notice: {}\n",
+                quote_yaml_if_needed(notice)
+            ));
+        }
+        if let Some(owner) = label.owner.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "classification_owner: {}\n",
+                quote_yaml_if_needed(owner)
+            ));
+        }
+        if let Some(until) = label.valid_until.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "valid_until: {}\n",
+                quote_yaml_if_needed(until)
+            ));
+        }
     }
     out.push_str(&format!("pptx_size: [{},{}]\n---\n\n", p.slide_size.width, p.slide_size.height));
     for (idx, slide) in p.slides.iter().enumerate() {
@@ -16446,5 +16769,140 @@ https://ibis.sorane.dev
                 .collect();
             assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
         }
+    }
+
+    #[test]
+    fn markdown_classification_embeds_metadata_and_template_labels_in_docx_and_pptx() {
+        // 1. Markdown -> DOCX auto classification header + custom.xml + roundtrip
+        let md_doc = "\
+---
+title: 予算審議メモ
+sensitivity: 社外秘
+distribution_scope: 経営会議メンバー限定
+distribution_purpose: 第3四半期予算審議用
+handling_notice: 再配布禁止
+---
+
+# 概要
+
+本文テキスト。
+";
+        let opened_doc = open_markdown(md_doc.as_bytes().to_vec()).unwrap();
+        let flow = opened_doc.presentation.flow.as_deref().expect("flow");
+        assert!(!flow.linked[0], "classification header should be populated");
+        let header_text: String = flow
+            .header
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(flow_paragraph_plain_text(p)),
+                _ => None,
+            })
+            .collect();
+        assert!(header_text.contains("[社外秘]"), "header={header_text}");
+        assert!(header_text.contains("経営会議メンバー限定"), "header={header_text}");
+        assert!(header_text.contains("第3四半期予算審議用"), "header={header_text}");
+
+        let saved_docx = opened_doc
+            .source
+            .save(&opened_doc.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let inspected_docx = crate::sensitivity::inspect_ooxml_sensitivity(&saved_docx)
+            .unwrap()
+            .expect("docx sensitivity metadata");
+        assert_eq!(inspected_docx.level, crate::sensitivity::SensitivityLevel::Confidential);
+        assert_eq!(inspected_docx.display_name, "社外秘");
+        assert_eq!(inspected_docx.distribution_scope.as_deref(), Some("経営会議メンバー限定"));
+        assert_eq!(inspected_docx.distribution_purpose.as_deref(), Some("第3四半期予算審議用"));
+        assert_eq!(inspected_docx.handling_notice.as_deref(), Some("再配布禁止"));
+
+        let roundtripped_md = export_docx_to_markdown(&saved_docx).unwrap();
+        assert!(roundtripped_md.contains("sensitivity: 社外秘"), "md={roundtripped_md}");
+        assert!(roundtripped_md.contains("distribution_scope: 経営会議メンバー限定"));
+        assert!(roundtripped_md.contains("distribution_purpose: 第3四半期予算審議用"));
+
+        // 2. Markdown -> DOCX explicit header template placeholder expansion
+        let md_tpl = "\
+---
+sensitivity: 極秘
+distribution_scope: 監査委員会
+distribution_purpose: 内部監査
+header: \"[{sensitivity}] {distribution_scope} / {distribution_purpose} - {page}\"
+---
+
+# 監査報告
+";
+        let opened_tpl = open_markdown(md_tpl.as_bytes().to_vec()).unwrap();
+        let tpl_header: String = opened_tpl
+            .presentation
+            .flow
+            .as_deref()
+            .unwrap()
+            .header
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(flow_paragraph_plain_text(p)),
+                _ => None,
+            })
+            .collect();
+        assert!(tpl_header.contains("[極秘] 監査委員会 / 内部監査"), "tpl_header={tpl_header}");
+
+        // 3. Markdown -> PPTX pill badge (incl. cover) + footer + custom.xml + export roundtrip
+        let md_deck = "\
+---
+marp: true
+theme: corporate
+sensitivity: 社外秘
+distribution_scope: 経営会議メンバー限定
+distribution_purpose: 第3四半期予算審議
+---
+
+# 第3四半期 業績報告
+
+経営会議向けサマリー
+
+---
+
+# 主要KPI
+
+- 売上高: 前年比 +18%
+- 営業利益率: 22.4%
+";
+        let opened_deck = open_presentation_markdown(md_deck.as_bytes().to_vec()).unwrap();
+        assert_eq!(opened_deck.presentation.slides.len(), 2);
+        for (idx, slide) in opened_deck.presentation.slides.iter().enumerate() {
+            assert!(
+                slide
+                    .shape_names
+                    .values()
+                    .any(|n| n == slide_layout::CLASSIFICATION_BADGE_SHAPE_NAME),
+                "slide {} missing classification badge",
+                idx + 1
+            );
+            assert!(
+                slide
+                    .shape_names
+                    .values()
+                    .any(|n| n == slide_layout::CLASSIFICATION_FOOTER_SHAPE_NAME),
+                "slide {} missing classification footer",
+                idx + 1
+            );
+        }
+
+        let saved_pptx = opened_deck
+            .source
+            .save(&opened_deck.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let inspected_pptx = crate::sensitivity::inspect_ooxml_sensitivity(&saved_pptx)
+            .unwrap()
+            .expect("pptx sensitivity metadata");
+        assert_eq!(inspected_pptx.level, crate::sensitivity::SensitivityLevel::Confidential);
+        assert_eq!(inspected_pptx.display_name, "社外秘");
+        assert_eq!(inspected_pptx.distribution_scope.as_deref(), Some("経営会議メンバー限定"));
+        assert_eq!(inspected_pptx.distribution_purpose.as_deref(), Some("第3四半期予算審議"));
+
+        let exported_deck_md = export_presentation_markdown(&opened_deck.presentation);
+        assert!(exported_deck_md.contains("sensitivity: 社外秘"));
+        assert!(exported_deck_md.contains("distribution_scope: 経営会議メンバー限定"));
+        assert!(exported_deck_md.contains("distribution_purpose: 第3四半期予算審議"));
     }
 }

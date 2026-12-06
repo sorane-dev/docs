@@ -165,6 +165,14 @@ fn is_directive(text: &str) -> bool {
                 | "layout"
                 | "animate"
                 | "chart"
+                | "sensitivity"
+                | "confidentiality"
+                | "classification"
+                | "distribution_scope"
+                | "distribution_purpose"
+                | "handling_notice"
+                | "label_placement"
+                | "label_on_cover"
         )
     })
 }
