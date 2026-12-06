@@ -40,7 +40,26 @@ pub struct RiskReport {
     pub comments_count: usize,
     pub tracked_changes_count: usize,
     pub speaker_notes_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pivot_cache_parts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub embedded_parts: Vec<String>,
     pub pii_findings: Vec<PiiFinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
+}
+
+/// Pre-publication / pre-distribution risk inspection summary for a PDF file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PdfRiskReport {
+    pub page_count: usize,
+    pub is_encrypted: bool,
+    pub info_fields: Vec<String>,
+    pub has_xmp_metadata: bool,
+    pub annotations_count: usize,
+    pub embedded_files: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,6 +156,9 @@ pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
         report.metadata.manager = first_child_text(&doc, root, "Manager");
     }
     report.metadata.has_custom_props = pkg.contains("docProps/custom.xml");
+    report.sensitivity_label = crate::sensitivity::inspect_ooxml_package_sensitivity(&pkg)
+        .ok()
+        .flatten();
 
     let part_names: Vec<String> = pkg.names().map(str::to_string).collect();
 
@@ -207,12 +229,96 @@ pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
             }
         }
 
+        // 5b. Pivot caches (XLSX) and embedded files/OLE objects (XLSX/DOCX/PPTX)
+        if name.starts_with("xl/pivotCache/") && name.ends_with(".xml") {
+            report.pivot_cache_parts.push(name.clone());
+        }
+        if name.starts_with("xl/embeddings/")
+            || name.starts_with("word/embeddings/")
+            || name.starts_with("ppt/embeddings/")
+        {
+            report.embedded_parts.push(name.clone());
+        }
+
         // 6. PII scan on text-bearing XML parts
         if is_text_scan_part(name)
             && let Ok(doc) = pkg.xml(name)
         {
             let text = collect_all_text(&doc);
             scan_pii_in_text(&text, name, &mut report.pii_findings);
+        }
+    }
+
+    Ok(report)
+}
+
+/// Inspect a PDF file for pre-distribution risks (metadata, XMP stream, annotations,
+/// embedded attachments, encryption status, and sensitivity label).
+pub fn inspect_pdf_risks(bytes: &[u8]) -> Result<PdfRiskReport, String> {
+    use ibis_pdf::{CosObj, PdfContainer, scene::collect_pages};
+
+    let mut container = match PdfContainer::from_bytes(bytes.to_vec()) {
+        Ok(c) => c,
+        Err(e) if e.kind() == ibis_pdf::ErrorKind::NeedsPassword => {
+            return Ok(PdfRiskReport {
+                is_encrypted: true,
+                ..Default::default()
+            });
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+
+    let pages = collect_pages(&mut container).map_err(|e| e.to_string())?;
+    let mut report = PdfRiskReport {
+        page_count: pages.len(),
+        is_encrypted: container.is_encrypted(),
+        sensitivity_label: crate::sensitivity::inspect_pdf_sensitivity(bytes)
+            .ok()
+            .flatten(),
+        ..Default::default()
+    };
+
+    let trailer = container.revisions()[container.latest_revision_index()]
+        .trailer
+        .clone();
+
+    if let Some(info_ref) = trailer.get(b"Info").cloned()
+        && let Ok(info_obj) = container.deref(&info_ref)
+        && let Some(info_dict) = info_obj.as_dict()
+    {
+        for (k, _) in info_dict.entries() {
+            report.info_fields.push(String::from_utf8_lossy(k).into_owned());
+        }
+    }
+
+    if let Some(root_ref) = trailer.get(b"Root").cloned()
+        && let Ok(root_obj) = container.deref(&root_ref)
+        && let Some(root_dict) = root_obj.as_dict()
+    {
+        report.has_xmp_metadata = root_dict.get(b"Metadata").is_some();
+        if let Some(names_ref) = root_dict.get(b"Names").cloned()
+            && let Ok(names_obj) = container.deref(&names_ref)
+            && let Some(names_dict) = names_obj.as_dict()
+            && let Some(ef_ref) = names_dict.get(b"EmbeddedFiles").cloned()
+            && let Ok(ef_obj) = container.deref(&ef_ref)
+            && let Some(ef_dict) = ef_obj.as_dict()
+            && let Some(arr) = ef_dict.get_array(b"Names")
+        {
+            for pair in arr.chunks(2) {
+                if let Some(CosObj::Str(name)) = pair.first() {
+                    report.embedded_files.push(name.to_text_lossy());
+                }
+            }
+        }
+    }
+
+    for page in &pages {
+        if let Ok(page_obj) = container.resolve(page.object_id)
+            && let Some(pdict) = page_obj.as_dict()
+            && let Some(annots_ref) = pdict.get(b"Annots").cloned()
+            && let Ok(CosObj::Array(annots)) = container.deref(&annots_ref)
+        {
+            report.annotations_count += annots.len();
         }
     }
 

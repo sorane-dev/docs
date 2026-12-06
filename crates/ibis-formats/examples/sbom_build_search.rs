@@ -8,9 +8,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         path::Path,
     };
 
-    let mut args = std::env::args_os().skip(1);
-    let usage = "Usage: sbom_build_search <package-url> <output.xlsx> <sbom.json>...";
-    let purl = args
+    let mut args = std::env::args_os().skip(1).peekable();
+    let usage = "Usage: sbom_build_search [--crypto] <package-url-or-crypto-query> <output.xlsx> <bom.json>...";
+    let crypto_mode = args.peek().is_some_and(|arg| arg == "--crypto");
+    if crypto_mode {
+        args.next();
+    }
+    let query = args
         .next()
         .and_then(|arg| arg.into_string().ok())
         .ok_or(usage)?;
@@ -32,14 +36,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .read_to_end(&mut bytes)?;
         remaining = remaining
             .checked_sub(bytes.len() as u64)
-            .ok_or("The combined SBOM inputs exceed 32 MiB")?;
+            .ok_or("The combined BOM inputs exceed 32 MiB")?;
         sources.push((path.to_string_lossy().into_owned(), bytes));
     }
     let inputs = sources
         .iter()
         .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
         .collect::<Vec<_>>();
-    let bytes = ibis_formats::sbom_review::search_sbom_builds_xlsx(&inputs, &purl)?;
+    let bytes = if crypto_mode {
+        ibis_formats::sbom_review::search_cbom_builds_xlsx(&inputs, &query)?
+    } else {
+        ibis_formats::sbom_review::search_sbom_builds_xlsx(&inputs, &query)?
+    };
     let parent = output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())

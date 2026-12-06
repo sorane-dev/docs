@@ -6,6 +6,7 @@
 //! the state's other fields.
 
 use crate::ext::*;
+use crate::table_compare::TableComparisonExtCrate as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
@@ -99,6 +100,7 @@ pub struct EditPanels {
     pub solver: Option<super::solver_panel::SolverPanel>,
     /// データ > データ分析…
     pub(crate) analysis: Option<super::analysis_panel::AnalysisPanel>,
+    pub(crate) table_comparison: Option<super::table_compare::TableComparison>,
     /// データ > 予測シート… (XLSX-ANALYSIS-020).
     pub(crate) forecast: Option<super::forecast_sheet::ForecastPanel>,
     /// データ > 統合…
@@ -221,6 +223,7 @@ impl EditPanels {
         self.filter_dialog = None;
         self.consolidate = None;
         self.analysis = None;
+        self.table_comparison = None;
         self.solver = None;
         self.ink = None;
         self.slicer_insert = None;
@@ -290,6 +293,7 @@ impl crate::shell::editor::BaseEditor {
             .or_else(|| self.text_columns_panel(cx).map(|panel| panel.modal_named("text_columns_panel")))
             .or_else(|| self.import_text_panel(cx).map(|panel| panel.modal_named("import_text_panel")))
             .or_else(|| self.queries_panel(cx))
+            .or_else(|| self.table_comparison_panel(cx))
             .or_else(|| self.cells_dialog_panel(cx).map(|panel| panel.modal_named("cells_dialog_panel")))
             .or_else(|| self.external_links_panel(cx).map(|panel| panel.modal_named("external_links_panel")))
             .or_else(|| self.goto_special_panel(cx).map(|panel| panel.modal_named("goto_special_panel")))

@@ -7,11 +7,11 @@
 //! RC4 (40 to 128 bits, revisions 2 to 4), AES-128 (AESV2) and AES-256 (AESV3, revisions 5 and 6), with the crypt
 //! filters of `/CF`, `/StmF` and `/StrF`. A file that needs a user password reports so.
 
-use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::NoPadding};
+use aes::cipher::{BlockDecryptMut, BlockEncrypt, BlockEncryptMut, KeyInit, KeyIvInit, block_padding::NoPadding, generic_array::GenericArray};
 use md5::{Digest as _, Md5};
 use sha2::{Sha256, Sha384, Sha512};
 
-use crate::cos::{CosDict, CosObj, MAX_OBJECT_DEPTH, ObjectId};
+use crate::cos::{CosDict, CosObj, CosString, MAX_OBJECT_DEPTH, ObjectId};
 use crate::{Error, ErrorKind, Result};
 
 /// The padding string of Algorithm 2 (ISO 32000-2 7.6.4.3.2): the empty password, padded.
@@ -55,9 +55,146 @@ pub struct Permissions {
 
 impl Permissions {
     pub const ALL: Permissions = Permissions { print: true, modify: true, copy: true, annotate: true };
+
+    /// Restrictive read-only view permissions (no print, modify, copy, or annotate).
+    pub const RESTRICTED: Permissions = Permissions { print: false, modify: false, copy: false, annotate: false };
+
+    /// Encode permissions into the ISO 32000-2 Table 22 signed 32-bit `/P` bitmask.
+    pub fn to_pdf_flags(self) -> i32 {
+        // Bits 7-8 (0xC0) and bits 13-32 (0xFFFF_F000) are reserved and must be 1; bits 1-2 must be 0.
+        let mut bits: u32 = 0xFFFF_F0C0;
+        if self.print {
+            // Bit 3 (print) + Bit 12 (high-resolution print)
+            bits |= (1 << 2) | (1 << 11);
+        }
+        if self.modify {
+            // Bit 4 (modify) + Bit 9 (fill forms) + Bit 11 (assemble)
+            bits |= (1 << 3) | (1 << 8) | (1 << 10);
+        }
+        if self.copy {
+            // Bit 5 (copy) + Bit 10 (extract for accessibility)
+            bits |= (1 << 4) | (1 << 9);
+        }
+        if self.annotate {
+            // Bit 6 (annotations/forms) + Bit 9 (fill forms)
+            bits |= (1 << 5) | (1 << 8);
+        }
+        bits as i32
+    }
 }
 
 impl Decryptor {
+    /// Construct a fresh ISO 32000-2 Revision 6 (V=5, R=6, AES-256 / AESV3) `/Encrypt`
+    /// dictionary and matching [`Decryptor`] for encrypting a PDF.
+    ///
+    /// If `owner_password` is `None`, a 32-byte random owner password is generated from
+    /// `random` so user restrictions cannot be bypassed with an empty owner password.
+    pub fn build_aes256_r6(
+        user_password: &str,
+        owner_password: Option<&str>,
+        permissions: Permissions,
+        encrypt_metadata: bool,
+        random: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<(Self, CosDict)> {
+        let mut fek = [0u8; 32];
+        random(&mut fek);
+
+        let u_pw = utf8_password(user_password, true);
+        let mut u_val_salt = [0u8; 8];
+        let mut u_key_salt = [0u8; 8];
+        random(&mut u_val_salt);
+        random(&mut u_key_salt);
+
+        // Algorithm 8: /U and /UE
+        let u_hash = hash_rev6(&u_pw, &u_val_salt, b"");
+        let mut u = Vec::with_capacity(48);
+        u.extend_from_slice(&u_hash[..32]);
+        u.extend_from_slice(&u_val_salt);
+        u.extend_from_slice(&u_key_salt);
+
+        let u_key = hash_rev6(&u_pw, &u_key_salt, b"");
+        let mut ue = fek;
+        cbc::Encryptor::<aes::Aes256>::new_from_slices(&u_key[..32], &[0u8; 16])
+            .map_err(|_| Error::new("failed to initialize AES-256 user key encryptor"))?
+            .encrypt_padded_mut::<NoPadding>(&mut ue, 32)
+            .map_err(|_| Error::new("failed to encrypt PDF user file key"))?;
+
+        // Algorithm 9: /O and /OE
+        let o_pw = match owner_password {
+            Some(pw) => utf8_password(pw, true),
+            None => {
+                let mut raw = [0u8; 32];
+                random(&mut raw);
+                // Map into printable ASCII (0x21..=0x7E) so it is valid UTF-8.
+                raw.iter().map(|&b| 0x21 + (b % 94)).collect()
+            }
+        };
+        let mut o_val_salt = [0u8; 8];
+        let mut o_key_salt = [0u8; 8];
+        random(&mut o_val_salt);
+        random(&mut o_key_salt);
+
+        let o_hash = hash_rev6(&o_pw, &o_val_salt, &u);
+        let mut o = Vec::with_capacity(48);
+        o.extend_from_slice(&o_hash[..32]);
+        o.extend_from_slice(&o_val_salt);
+        o.extend_from_slice(&o_key_salt);
+
+        let o_key = hash_rev6(&o_pw, &o_key_salt, &u);
+        let mut oe = fek;
+        cbc::Encryptor::<aes::Aes256>::new_from_slices(&o_key[..32], &[0u8; 16])
+            .map_err(|_| Error::new("failed to initialize AES-256 owner key encryptor"))?
+            .encrypt_padded_mut::<NoPadding>(&mut oe, 32)
+            .map_err(|_| Error::new("failed to encrypt PDF owner file key"))?;
+
+        // Algorithm 10: /Perms (16 bytes, AES-256-ECB encrypted with FEK)
+        let p = permissions.to_pdf_flags();
+        let mut perms = [0u8; 16];
+        perms[0..4].copy_from_slice(&(p as u32).to_le_bytes());
+        perms[4..8].copy_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        perms[8] = if encrypt_metadata { b'T' } else { b'F' };
+        perms[9..12].copy_from_slice(b"adb");
+        random(&mut perms[12..16]);
+        let cipher = aes::Aes256::new_from_slice(&fek)
+            .map_err(|_| Error::new("failed to initialize AES-256 perms encryptor"))?;
+        cipher.encrypt_block(GenericArray::from_mut_slice(&mut perms));
+
+        let mut std_cf = CosDict::new();
+        std_cf.set(b"Type".to_vec(), CosObj::Name(b"CryptFilter".to_vec()));
+        std_cf.set(b"AuthEvent".to_vec(), CosObj::Name(b"DocOpen".to_vec()));
+        std_cf.set(b"CFM".to_vec(), CosObj::Name(b"AESV3".to_vec()));
+        std_cf.set(b"Length".to_vec(), CosObj::Int(32));
+
+        let mut cf = CosDict::new();
+        cf.set(b"StdCF".to_vec(), CosObj::Dict(std_cf));
+
+        let mut dict = CosDict::new();
+        dict.set(b"Filter".to_vec(), CosObj::Name(b"Standard".to_vec()));
+        dict.set(b"V".to_vec(), CosObj::Int(5));
+        dict.set(b"R".to_vec(), CosObj::Int(6));
+        dict.set(b"Length".to_vec(), CosObj::Int(256));
+        dict.set(b"P".to_vec(), CosObj::Int(i64::from(p)));
+        dict.set(b"EncryptMetadata".to_vec(), CosObj::Bool(encrypt_metadata));
+        dict.set(b"U".to_vec(), CosObj::Str(CosString::Hex(u)));
+        dict.set(b"UE".to_vec(), CosObj::Str(CosString::Hex(ue.to_vec())));
+        dict.set(b"O".to_vec(), CosObj::Str(CosString::Hex(o)));
+        dict.set(b"OE".to_vec(), CosObj::Str(CosString::Hex(oe.to_vec())));
+        dict.set(b"Perms".to_vec(), CosObj::Str(CosString::Hex(perms.to_vec())));
+        dict.set(b"StmF".to_vec(), CosObj::Name(b"StdCF".to_vec()));
+        dict.set(b"StrF".to_vec(), CosObj::Name(b"StdCF".to_vec()));
+        dict.set(b"CF".to_vec(), CosObj::Dict(cf));
+
+        let decryptor = Self {
+            key: fek.to_vec(),
+            strings: Method::AesV3,
+            streams: Method::AesV3,
+            encrypt_metadata,
+            permissions: p,
+            owner: false,
+        };
+        Ok((decryptor, dict))
+    }
+
     /// What the password the file was opened with allows.
     pub fn permissions(&self) -> Permissions {
         if self.owner {
@@ -210,8 +347,8 @@ impl Decryptor {
         match method {
             Method::Identity => data.to_vec(),
             Method::Rc4 => rc4(&self.object_key(id, false), data),
-            Method::AesV2 => aes_cbc_encrypt(&self.object_key(id, true), data),
-            Method::AesV3 => aes_cbc_encrypt(&self.key, data),
+            Method::AesV2 => aes_cbc_encrypt(&self.object_key(id, true), id, data),
+            Method::AesV3 => aes_cbc_encrypt(&self.key, id, data),
         }
     }
 
@@ -427,10 +564,18 @@ fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// AES-CBC with PKCS#7 padding and the 16-byte IV in front. The IV is taken from a hash of the key and the data (the file is
-/// written again for the same data, and the IV is not a secret).
-fn aes_cbc_encrypt(key: &[u8], data: &[u8]) -> Vec<u8> {
-    let iv: [u8; 16] = Md5::new().chain_update(key).chain_update(data).finalize().into();
+/// AES-CBC with PKCS#7 padding and the 16-byte IV in front. The IV is derived via SHA-256
+/// from the key, the object identifier, and the plaintext so rewrites remain reproducible while
+/// distinct objects never reuse an IV.
+fn aes_cbc_encrypt(key: &[u8], id: ObjectId, data: &[u8]) -> Vec<u8> {
+    let digest = Sha256::new()
+        .chain_update(b"ibis-pdf-cbc-iv-v1")
+        .chain_update(key)
+        .chain_update(id.num.to_le_bytes())
+        .chain_update(id.generation.to_le_bytes())
+        .chain_update(data)
+        .finalize();
+    let iv: [u8; 16] = digest[..16].try_into().expect("16 bytes");
     let pad = 16 - data.len() % 16;
     let mut body = data.to_vec();
     body.extend(std::iter::repeat_n(pad as u8, pad));

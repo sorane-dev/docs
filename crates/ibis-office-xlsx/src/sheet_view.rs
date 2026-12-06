@@ -566,7 +566,7 @@ pub fn sheet_element(sheet: &Arc<Sheet>, frame: EmuRect, scale: f32, res: &Resou
                     let total: f32 = shaped.iter().map(piece_width).sum();
                     let count = shaped.len();
                     let trailing = t.pieces.last().is_some_and(|p| p.advance.is_none() && p.text.ends_with(' '));
-                    let (mut x, gap) = compute_text_x(t.align, t.left, t.right, total, count, trailing, t.rotation, px_per_point);
+                    let (mut x, gap) = compute_text_x(t.align, t.left, t.right, total, count, trailing, t.rotation, *sheet.printed, px_per_point);
                     let d_px = 1.0 / window.scale_factor();
                     let (clip_left, clip_top, clip_w, clip_h) = t.clip;
                     let (start, end) = (x.max(clip_left), (x + total + gap * count.saturating_sub(1) as f32).min(clip_left + clip_w));
@@ -3056,7 +3056,7 @@ fn measure_printed_text_regions(sheet: &Sheet, res: &Resources) -> Vec<EmuRect> 
                 }).sum();
                 let count = item.pieces.len();
                 let trailing = item.pieces.last().is_some_and(|p| p.advance.is_none() && p.text.ends_with(' '));
-                let (x, gap) = compute_text_x(item.align, item.left, item.right, width, count, trailing, item.rotation, 1.0);
+                let (x, gap) = compute_text_x(item.align, item.left, item.right, width, count, trailing, item.rotation, *sheet.printed, 1.0);
                 let left = x.max(item.clip.0);
                 let right = (x + width + gap * count.saturating_sub(1) as f32).min(item.clip.0 + item.clip.2);
                 if right > left && item.clip.3 > 0.0 && (left < item.cell.0 || right > item.cell.1) {
@@ -4604,7 +4604,7 @@ pub(crate) fn edit_layout(ts: &WindowTextSystem, sheet: &Sheet, default_style: O
             .collect();
         let sum: f32 = shaped.iter().map(|(_, w)| *w).sum();
         let trailing = t.pieces.last().is_some_and(|p| p.advance.is_none() && p.text.ends_with(' '));
-        let (mut x, _) = compute_text_x(t.align, t.left, t.right, sum, shaped.len(), trailing, 0, px_per_point);
+        let (mut x, _) = compute_text_x(t.align, t.left, t.right, sum, shaped.len(), trailing, 0, false, px_per_point);
         x -= origin.0;
         let x0 = x;
         let mut pieces = Vec::new();
@@ -4623,7 +4623,7 @@ pub(crate) fn edit_layout(ts: &WindowTextSystem, sheet: &Sheet, default_style: O
         let mut one = Vec::new();
         text_items(&probe, px_per_point, &measure, &mut one);
         if let Some(t) = one.first() {
-            let (x0, _) = compute_text_x(t.align, t.left, t.right, 0.0, 1, false, 0, px_per_point);
+            let (x0, _) = compute_text_x(t.align, t.left, t.right, 0.0, 1, false, 0, false, px_per_point);
             lines.push(EditLine { pieces: Vec::new(), baseline: t.baseline - origin.1, ascent: ascent * t.font_size, descent: font.descent * t.font_size, start: 0, end: 0, x0: x0 - origin.0 });
         }
     }
@@ -4737,9 +4737,10 @@ fn starts_right_to_left(text: &str) -> bool {
 /// wide in a cell from 7 to 89 pt starts at 34, a number 51 pt wide in one
 /// from 407 to 489 at 422). Vertical text (rotation 255) is a point left
 /// and on a whole pixel (measured on XALN-00311/00312).
-fn compute_text_x(align: CellAlign, left: f32, right: f32, total: f32, count: usize, trailing: bool, rotation: u8, px_per_point: f32) -> (f32, f32) {
+fn compute_text_x(align: CellAlign, left: f32, right: f32, total: f32, count: usize, trailing: bool, rotation: u8, printed: bool, px_per_point: f32) -> (f32, f32) {
     match align {
         CellAlign::Right => (right - total, 0.0),
+        CellAlign::Center | CellAlign::CenterAcross if rotation == 255 && printed => ((left + right - total) / 2.0 + STACKED_CENTRE_SHIFT_PT * px_per_point, 0.0),
         CellAlign::Center | CellAlign::CenterAcross if rotation == 255 => (((left + right - total) / 2.0 - 1.0 * px_per_point).round(), 0.0),
         CellAlign::Center | CellAlign::CenterAcross => ((((left + right - total) / 2.0) / px_per_point + 1e-3).floor() * px_per_point, 0.0),
         // Spread: the room shared between the pieces, and after a line's
@@ -5173,7 +5174,7 @@ ghi".into(), kind: CellKind::Text, general: None,
         assert_eq!(item.align, CellAlign::Distributed);
         assert_eq!(item.pieces.len(), 9, "one piece a character");
         let total: f32 = item.pieces.iter().map(|p| measure(&p.text, &item.font, p.size)).sum();
-        let (x, gap) = super::compute_text_x(item.align, item.left, item.right, total, item.pieces.len(), false, 0, 1.);
+        let (x, gap) = super::compute_text_x(item.align, item.left, item.right, total, item.pieces.len(), false, 0, false, 1.);
         // Nine characters of 10 in a cell of 200 (less its padding): the room between them is shared.
         assert!(gap > 1.0, "the characters are not spread (gap {gap})");
         let end = x + total + gap * 8.0;
@@ -5422,7 +5423,7 @@ ghi".into(), kind: CellKind::Text, general: None,
         let x_of = |c: CellText| {
             let mut out = Vec::new();
             text_items(&c, 1., &measure, &mut out);
-            compute_text_x(out[0].align, out[0].left, out[0].right, 30., 1, false, out[0].rotation, 1.).0
+            compute_text_x(out[0].align, out[0].left, out[0].right, 30., 1, false, out[0].rotation, false, 1.).0
         };
         let start = 10. + TEXT_PAD_LEFT_PT + TEXT_LEFT_OFFSET_PX;
         let end = 110. - TEXT_PAD_RIGHT_PT;

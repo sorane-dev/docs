@@ -27,6 +27,9 @@ pub struct Loaded {
     pub(crate) editable_import: Option<EditableImport>,
     pub jtd_original: Option<Vec<u8>>,
     pub jtd_gallery: bool,
+    /// Precomputed omitted-content summary from the 8 MiB `file-read` thread so opening a JTD
+    /// never re-parses the container on Android's 1 MiB main thread.
+    pub jtd_omissions: Option<ibis_jtd::OmittedContent>,
     pub structured_preview: bool,
     /// An XML file read as a list of its fields. Saving asks where to write the result.
     pub(crate) xml_document_preview: bool,
@@ -37,6 +40,7 @@ pub struct Loaded {
     pub(crate) image_provenance: Option<crate::image_provenance::Report>,
     pub(crate) exr_exposure: Option<ibis_formats::production_image::ExrExposure>,
     pub(crate) csv_stream: Option<std::sync::mpsc::Receiver<ibis_formats::CsvProgressiveChunk>>,
+    pub(crate) sensitivity_label: Option<ibis_formats::sensitivity::SensitivityLabel>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -48,8 +52,8 @@ fn read_only_preview(opened: ibis_formats::Opened, structured_bytes: Option<std:
     Loaded {
         presentation: opened.presentation, source: std::sync::Arc::new(opened.source),
         password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None,
-        jtd_original: None, jtd_gallery: false, structured_preview: true, xml_document_preview: false, structured_bytes, bom_source: None, card_evidence: None,
-        exr_exposure: None, image_provenance: None,
+        jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: true, xml_document_preview: false, structured_bytes, bom_source: None, card_evidence: None,
+        exr_exposure: None, image_provenance: None, sensitivity_label: None,
     }
 }
 
@@ -403,7 +407,7 @@ fn load_production_image(
     image_provenance: Option<crate::image_provenance::Report>,
 ) -> Loaded {
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance }
+    Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure, image_provenance, sensitivity_label: None }
 }
 
 /// Run `read` for the file at `path`. One file's reader going wrong must close that file only: every window shares this
@@ -624,6 +628,21 @@ mod stack_tests {
         assert_eq!(loaded.source.original_csv_bytes().unwrap().as_ref(), bytes);
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn jtd_read_precomputes_omissions_from_a_small_stack() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/jtd/synthetic.jtd");
+        let loaded = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || super::read_file(&path))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap();
+        assert!(loaded.jtd_original.is_some());
+        assert!(!loaded.jtd_gallery);
+        assert!(loaded.jtd_omissions.is_some());
+    }
 }
 
 /// Imports that can be edited and saved to a new OOXML file.
@@ -814,7 +833,7 @@ fn read_big_package(path: &std::path::Path) -> Option<Loaded> {
     let total_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_ms:.1} ms (opened by position, the file is not held in memory)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Some(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None })
+    Some(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None })
 }
 
 /// The most of a log shown (the end of it: the lines are in time order).
@@ -967,7 +986,12 @@ fn read_file_data(
     let preview_import = PreviewImport::detect(extension, &data);
     if crate::fixed_layout::is_fixed_layout(extension, &data) {
         let opened = crate::fixed_layout::open_fixed_layout(data.into(), password)?;
-        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        let sensitivity_label = opened
+            .presentation
+            .pdf_bytes
+            .as_deref()
+            .and_then(|pdf| ibis_formats::sensitivity::inspect_pdf_sensitivity(pdf).ok().flatten());
+        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label });
     }
     let extension = path.extension().and_then(|e| e.to_str());
     if let Some((opened, exr_exposure)) = ibis_formats::production_image::open_with_exposure(extension, &data)? {
@@ -976,10 +1000,13 @@ fn read_file_data(
     }
     if preview_import == Some(PreviewImport::Jtd) || ibis_jtd::is_jtd(&data) {
         let (presentation, jtd_gallery) = crate::jtd_preview::read(&data)?;
+        let jtd_omissions = (!jtd_gallery)
+            .then(|| ibis_jtd::omitted_content(&data).ok())
+            .flatten();
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
         crate::render::preload::Preload::start_for_next(&presentation);
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: Some(data), jtd_gallery, jtd_omissions, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label: None });
     }
     let standard_encryption = ibis_formats::ibis_ooxml::encryption::is_standard_encrypted(&data);
     let read_fs_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
@@ -992,12 +1019,13 @@ fn read_file_data(
         data = ibis_formats::decrypt(&data, password).map_err(|e| if e == ibis_formats::DecryptError::WrongPassword { WRONG_PASSWORD.to_string() } else { e.to_string() })?;
         used = Some(password.to_string());
     }
+    let file_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let sensitivity_label = ibis_formats::sensitivity::inspect_bytes_sensitivity(&data, Some(&file_name));
     let open_t0 = crate::clock::Instant::now();
     // An old binary file (.xls, .ppt, .doc): read by its content, not by its extension.
     let is_legacy_binary = ibis_formats::is_legacy_binary(&data) || was_word_97;
     let mut opened_import = None;
     let mut bom_source = None;
-    let file_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
     let named_table = extension.is_some_and(ibis_formats::Kind::is_text_table_extension);
     let common = ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
         if was_word_97 || named_table {
@@ -1019,11 +1047,14 @@ fn read_file_data(
         Some(CommonOpen::XmlDocumentPreview(opened)) => {
             let mut loaded = read_only_preview(opened, Some(std::sync::Arc::new(data)));
             loaded.xml_document_preview = true;
+            loaded.sensitivity_label = sensitivity_label;
             return Ok(loaded);
         }
         Some(CommonOpen::PkiPreview(opened)) => return Ok(read_only_preview(opened, None)),
         Some(CommonOpen::StructuredPreview(opened)) => {
-            return Ok(read_only_preview(opened, Some(std::sync::Arc::new(data))));
+            let mut loaded = read_only_preview(opened, Some(std::sync::Arc::new(data)));
+            loaded.sensitivity_label = sensitivity_label;
+            return Ok(loaded);
         }
         Some(CommonOpen::Standard { opened, editable_import, bom_format, .. }) => {
             opened_import = editable_import;
@@ -1069,7 +1100,7 @@ fn read_file_data(
     let total_file_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!("ibisOffice timing: read_file total: {total_file_ms:.1} ms (fs::read: {read_fs_ms:.1} ms, open: {open_ms:.1} ms)");
     crate::render::preload::Preload::start_for_next(&opened.presentation);
-    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None })
+    Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label })
 }
 
 /// Tell every format that the file at `path` could not be parsed (in the order of their registration, as they were told
