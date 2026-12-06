@@ -855,13 +855,17 @@ pub(super) fn convert_flow_paragraph(
                 });
             }
             FlowRunKind::Math { math, display } => {
-                let plain = math
-                    .run_text()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(" ")
-                    .to_string();
+                let linear = math.linear();
+                let plain = if linear.is_empty() {
+                    math.run_text()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(" ")
+                        .to_string()
+                } else {
+                    linear
+                };
                 let math_size = if *display {
-                    (base_size * 120 / 100).min(2800)
+                    (base_size * 135 / 100).clamp(2200, 2800)
                 } else {
                     base_size
                 };
@@ -869,6 +873,7 @@ pub(super) fn convert_flow_paragraph(
                     text: plain,
                     style: RunStyle {
                         font_size: Some(math_size),
+                        font: Some("Cambria Math".to_string()),
                         color: default_color,
                         math: Some(Box::new(math.clone())),
                         math_inline: !display,
@@ -4510,10 +4515,19 @@ fn layout_vertical_stack(
                     presentation.slides[idx].shapes.push(shape);
                 }
             }
-            FlowItem::DisplayMath { paragraph } => {
+            FlowItem::DisplayMath { mut paragraph } => {
+                let math_hp = paragraph
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.style.font_size)
+                    .max()
+                    .unwrap_or(2400);
+                paragraph.end_style.font_size = Some(math_hp);
                 let mut paras = vec![paragraph];
-                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1200);
-                let body = make_text_body(paras, VerticalAnchor::Middle, Insets::default());
+                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1400);
+                let mut body = make_text_body(paras, VerticalAnchor::Middle, Insets::default());
+                body.style.font_size = math_hp;
+                body.style.align = TextAlign::Center;
                 presentation.slides[idx]
                     .shapes
                     .push(Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body)));

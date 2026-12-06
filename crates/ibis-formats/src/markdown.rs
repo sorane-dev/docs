@@ -15814,6 +15814,28 @@ pub fn build(n: usize) -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../www/samples/slide-auto-layout-walkthrough.md");
         let data = std::fs::read(&path).expect("read walkthrough sample");
+        // Verify live in-memory open (used by Web/Split preview) populates math.linear() & Cambria Math
+        let live = open_markdown_presentation(data.clone()).expect("open walkthrough live");
+        let live_math_runs: Vec<_> = live.presentation.slides[11]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .flat_map(|b| b.paragraphs.iter())
+            .flat_map(|p| p.runs.iter())
+            .filter(|r| r.style.math.is_some())
+            .collect();
+        assert!(live_math_runs.len() >= 2, "expected inline and display math runs on slide 12");
+        for r in &live_math_runs {
+            assert!(
+                !r.text.trim().is_empty(),
+                "live math run must have non-whitespace linear text for rich_text rendering: {r:?}"
+            );
+            assert_eq!(
+                r.style.font.as_deref(),
+                Some("Cambria Math"),
+                "live math run must use Cambria Math font: {r:?}"
+            );
+        }
         let pptx = import_markdown_to_pptx_bytes(&data).expect("convert walkthrough deck to pptx");
         let deck = crate::read(&pptx).expect("read generated walkthrough pptx");
         assert_eq!(deck.slides.len(), 16, "expected 16 walkthrough slides");
