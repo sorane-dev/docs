@@ -1458,8 +1458,10 @@ pub fn workbook_to_sqlite_file(
     }))
 }
 
-fn escape_html_script_json(raw: &str) -> String {
-    raw.replace("</", "<\\/")
+pub(super) fn escape_html_script_json(raw: &str) -> String {
+    raw.replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 /// Phase 4: Generate a self-contained interactive Web CRUD prototype (HTML + CSS + JS)
@@ -2194,7 +2196,11 @@ function renderReport(idx) {{
     page.className = "page";
     const hdr = document.createElement("div");
     hdr.className = "page-header";
-    hdr.innerHTML = `<span>${{form.name || "Report"}} (${{recSrc || "Unbound"}})</span><span>Page ${{rIdx + 1}} / ${{rows.length}}</span>`;
+    const reportName = document.createElement("span");
+    reportName.textContent = `${{form.name || "Report"}} (${{recSrc || "Unbound"}})`;
+    const pageNumber = document.createElement("span");
+    pageNumber.textContent = `Page ${{rIdx + 1}} / ${{rows.length}}`;
+    hdr.append(reportName, pageNumber);
     page.appendChild(hdr);
     const canvas = document.createElement("div");
     canvas.className = "canvas";
@@ -2255,6 +2261,16 @@ if (BUNDLE.forms.length > 0) renderReport(0); else renderReport(-1);
 mod tests {
     use super::*;
     use crate::query::sqlite_source::sqlite_execute;
+
+    #[test]
+    fn embedded_json_cannot_close_a_script_element() {
+        let value = json!({"text": "</ScRiPt><script>alert(1)</script>\u{2028}\u{2029}"});
+        let escaped = escape_html_script_json(&serde_json::to_string(&value).unwrap());
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(!escaped.contains('\u{2029}'));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&escaped).unwrap(), value);
+    }
 
     fn temp_path(stem: &str, ext: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()

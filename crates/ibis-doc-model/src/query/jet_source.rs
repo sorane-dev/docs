@@ -2870,9 +2870,9 @@ pub fn jet_export_html_with_password(
         ));
     }
     let bundle = jet_export_bundle_with_password(jet_path, JetBundleMode::Full, max_rows_per_table, password)?;
-    let bundle_json = serde_json::to_string(&bundle)
-        .map_err(|e| e.to_string())?
-        .replace("</", "<\\/");
+    let bundle_json = super::db_workbook::escape_html_script_json(
+        &serde_json::to_string(&bundle).map_err(|e| e.to_string())?,
+    );
     let html = include_str!("jet_html_template.html").replace("__JET_BUNDLE_JSON__", &bundle_json);
     if let Some(parent) = output_path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -3117,6 +3117,12 @@ mod tests {
         let html_body = std::fs::read_to_string(&html_out).unwrap();
         assert!(html_body.contains("Access Reverse-Engineering Explorer"));
         assert!(html_body.contains("\"Orders\""));
+
+        let report_out = dir.path().join("reports.html");
+        crate::query::jet_export_reports_html(&mdb_path, &report_out, None, 50, false, None).unwrap();
+        let report_body = std::fs::read_to_string(&report_out).unwrap();
+        assert!(report_body.contains("reportName.textContent"));
+        assert!(!report_body.contains("hdr.innerHTML"));
 
         // 4. Generate Markdown + Mermaid ER migration spec
         let md = jet_migration_markdown(&mdb_path).unwrap();
