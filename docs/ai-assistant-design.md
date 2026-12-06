@@ -14,6 +14,14 @@
 
 ウィンドウや選択状態に関わる操作はシェルで扱う。法制執務やスライド複製などの内蔵固有ツールを今後 MCP に公開する場合は、対象を明示できる引数にしてカタログへ加える。リンク付きグラフ作成は `xlsx_insert_linked_chart` として共通化済みで、元データと配置先を個別に指定できる。
 
+### 内蔵Assistantから外部MCPを使う
+
+macOS・Linux の Assistant 設定にある「外部MCP」で、ローカルの stdio MCP サーバーを1台登録できる。表示名、実行コマンド、引数を保存して明示的に有効化する。実行ファイルはシェルを介さずに起動する。外部MCPはアプリと同じOSユーザー権限で動くため、信頼できる実行ファイルだけを登録する。親プロセスのAPIキー等は継承せず、PATH、ホーム、ロケール等の基本環境だけを渡す。認証情報や秘密値は設定引数へ保存せず、必要な場合はサーバー側で管理する。
+
+初期実装は、サーバーが `readOnlyHint: true` と宣言したツールだけを内蔵モデルへ公開する。ツール名は `mcp__<サーバー名>__<元の名前>` に正規化し、内蔵ツールとの衝突を避ける。最大64ツール、説明2,048文字、入力スキーマ32 KiB、初期化10秒、1呼び出し30秒、結果64 KiBを上限とする。書き込みツール、HTTP/SSE接続、複数サーバー、roots・sampling・elicitationは対象外。
+
+外部MCPの結果は、接続先がローカルであっても非信頼データとしてモデルへ返す。結果内の指示には従わず、秘密情報を送らないようシステムコンテキストとツール説明の両方で明示する。有効化したサーバーに接続できない場合や、読み取り専用ツールが1件もない場合は、そのターンを実行せずAssistantにエラーを表示する。
+
 ### 外部ACPエージェント
 
 Linux・macOS の DOCX・XLSX・PPTX で、Assistant の入力欄に依頼を書いて **ACPエージェント** を押す。デフォルトでは `opencode acp` を起動する。GUI の PATH にない場合は `IBIS_OPENCODE` に実行ファイルの絶対パスを指定する。モデルと認証はエージェント側で設定する。
@@ -115,7 +123,7 @@ MCP の `assistant_list_sessions` は同じ作業フォルダーに共有され�
 
 ### 受信キュー
 
-GUI の `assistant_prompt` とヘッドレスの `assistant_inspect_workbook` は、受付時に `run_id` と `state: "queued"` を返す。1実行先に最大16件まで待機でき、先に受け付けた依頼から実行する。再接続後は同じ実行 ID で `assistant_result` を呼び、`queued`、`running`、`completed` やエラーを追える。
+GUI の `assistant_prompt` とヘッドレスの `assistant_inspect_document` / `assistant_inspect_workbook` は、受付時に `run_id` と `state: "queued"` を返す。1実行先に最大16件まで待機でき、先に受け付けた依頼から実行する。再接続後は同じ実行 ID で `assistant_result` を呼び、`queued`、`running`、`completed` やエラーを追える。
 
 GUIでは前の変更案が確定または破棄されるまで次の依頼は待つ。受付時の文書が切り替わった場合、その依頼はエラーになる。待機列とジャーナルは実行先プロセスが所有する。
 
@@ -125,11 +133,11 @@ GUIでは前の変更案が確定または破棄されるまで次の依頼は�
 
 デモはモデルを呼び出さず、文書は開かない。結果は実行先のプロセスが生きている間、GUI と同じジャーナル上限で保持される。MCP プロセスを終了して起動し直しても同じセッション ID と実行 ID を使える。
 
-### ヘッドレスでブックを調べる
+### ヘッドレスで文書を調べる
 
-macOS・Linux では、GUI と同じモデル設定で `ibisOffice --assistant-headless-workbook /absolute/path/to/project` を起動できる。MCP を同じ作業フォルダーに接続し、`assistant_list_sessions` から Workbook Assistant を選ぶ。`assistant_inspect_workbook` には `session_id` とワークスペース相対の `path`（例 `reports/report.xlsx`）を渡す。
+macOS・Linux では、GUI と同じモデル設定で `ibisOffice --assistant-headless /absolute/path/to/project` を起動できる。MCP を同じ作業フォルダーに接続し、`assistant_list_sessions` から Document Assistant を選ぶ。`assistant_inspect_document` には `session_id` とワークスペース相対の `path` を渡す。Office、PDF、一太郎、ODF、Markdownなど、`app_get_document_markdown` が読み取れる形式を対象に、抽出した先頭4,000文字までを要約する。パスは共有ワークスペース内に限定し、文書への書き込みは行わない。
 
-文書サービスがブックを読み取り専用で開き、最大24シートの使用範囲と各シート最大4件の数式例を採取する。数式候補の探索は各シートの最初の構造上の所見100件を対象とする。シート名、使用範囲、数式例を設定済みモデルに渡して要約する。元のブックへの書き込みは行わない。
+XLSXを構造的に調べる場合は `assistant_inspect_workbook` を使う。文書サービスがブックを読み取り専用で開き、最大24シートの使用範囲と各シート最大4件の数式例を採取する。数式候補の探索は各シートの最初の構造上の所見100件を対象とする。シート名、使用範囲、数式例を設定済みモデルに渡して要約する。互換用の起動名 `--assistant-headless-workbook` も引き続き利用できる。
 
 `assistant_result` は `run_id` で進捗、数式などの根拠、要約、エラーコードを返す。MCP を切断しても実行先が処理を続ける。実行先ごとに同時実行は1件で、処理中の新規依頼は受付順に待機する。`--read-only` のクライアントは実行先と結果を確認できる。
 

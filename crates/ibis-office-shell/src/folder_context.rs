@@ -546,11 +546,11 @@ const OFFICE_READS: &[&str] = &[
 ];
 
 pub(crate) fn tools() -> [ToolDefinition; 8] {
-    let tool = |name, description, properties, required| ToolDefinition {
+    let tool = |name: &str, description: &str, properties, required| ToolDefinition {
         kind: "function",
         function: ToolFunctionDef {
-            name,
-            description,
+            name: name.into(),
+            description: description.into(),
             parameters: json!({
                 "type": "object", "properties": properties, "required": required, "additionalProperties": false
             }),

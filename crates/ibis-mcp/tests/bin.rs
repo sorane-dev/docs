@@ -87,6 +87,47 @@ fn headless_assistant_results_survive_mcp_client_exit() {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
+fn document_assistant_extracts_supported_files_without_writing() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("notes.md"), "# Meeting\n\nDecisions are final.\n").unwrap();
+    let (evidence_tx, evidence_rx) = mpsc::channel();
+    let (endpoint, worker) = ibis_mcp::workbook_assistant::start(folder.path(), move |evidence| {
+        evidence_tx.send(evidence.clone()).unwrap();
+        Ok("Document summary".into())
+    }).unwrap();
+    let call = |name, arguments| assistant_call(folder.path(), name, arguments);
+    let sessions = call("assistant_list_sessions", json!({}));
+    let session = &sessions["structuredContent"]["sessions"][0];
+    assert_eq!(session["label"], "Document Assistant");
+    assert!(session["operations"].as_array().unwrap().contains(&json!("assistant_inspect_document")));
+    let id = &session["session_id"];
+    assert_eq!(call("assistant_inspect_document", json!({"session_id":id,"path":"../notes.md"}))["isError"], true);
+    let accepted = call("assistant_inspect_document", json!({"session_id":id,"path":"notes.md"}));
+    let run = &accepted["structuredContent"]["run_id"];
+    assert!(run.is_u64(), "{accepted}");
+    let evidence = evidence_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(evidence["format"], "markdown");
+    assert!(evidence["markdown"].as_str().unwrap().contains("Decisions are final."));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = call("assistant_result", json!({"session_id":id,"run_id":run}));
+        if result["structuredContent"]["summary"]["state"] == "completed" {
+            assert!(result["structuredContent"]["events"].as_array().unwrap().iter().any(|event| event["text"] == "Document summary"));
+            break;
+        }
+        assert!(Instant::now() < deadline, "{result}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(std::fs::read_to_string(folder.path().join("notes.md")).unwrap(), "# Meeting\n\nDecisions are final.\n");
+    drop(endpoint);
+    worker.join().unwrap();
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
 fn workbook_assistant_reports_queue_progress_and_failures_across_client_processes() {
     use std::sync::{Mutex, mpsc};
     use std::time::{Duration, Instant};
@@ -112,7 +153,8 @@ fn workbook_assistant_reports_queue_progress_and_failures_across_client_processe
     let listed = call("assistant_list_sessions", json!({}));
     let session = &listed["structuredContent"]["sessions"][0];
     let id = &session["session_id"];
-    assert_eq!(session["label"], "Workbook Assistant");
+    assert_eq!(session["label"], "Document Assistant");
+    assert!(session["operations"].as_array().unwrap().contains(&json!("assistant_inspect_document")));
     assert!(session["operations"].as_array().unwrap().contains(&json!("assistant_inspect_workbook")));
     let send = |path| call("assistant_inspect_workbook", json!({"session_id":id,"path":path}));
     assert_eq!(send("../report.xlsx")["isError"], true);

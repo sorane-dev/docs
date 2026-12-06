@@ -28,8 +28,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "get_workbook_context",
-                description: "Get the active worksheet and current selection. Use xlsx_list_sheets for workbook contents.",
+                name: "get_workbook_context".into(),
+                description: "Get the active worksheet and current selection. Use xlsx_list_sheets for workbook contents.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {},
@@ -40,8 +40,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "select_range",
-                description: "Move the active selection in the spreadsheet UI to an A1 range (and optionally switch sheet).",
+                name: "select_range".into(),
+                description: "Move the active selection in the spreadsheet UI to an A1 range (and optionally switch sheet).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -56,8 +56,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "switch_sheet",
-                description: "Switch the active sheet in the workbook UI to the specified sheet name.",
+                name: "switch_sheet".into(),
+                description: "Switch the active sheet in the workbook UI to the specified sheet name.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -71,8 +71,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "insert_rows_or_cols",
-                description: "Insert rows or columns at a 1-based row number or column letter (e.g. row '3' or column 'B').",
+                name: "insert_rows_or_cols".into(),
+                description: "Insert rows or columns at a 1-based row number or column letter (e.g. row '3' or column 'B').".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -89,8 +89,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "delete_rows_or_cols",
-                description: "Delete rows or columns starting at a 1-based row or column index.",
+                name: "delete_rows_or_cols".into(),
+                description: "Delete rows or columns starting at a 1-based row or column index.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -107,8 +107,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "merge_cells",
-                description: "Merge or unmerge a rectangular cell range.",
+                name: "merge_cells".into(),
+                description: "Merge or unmerge a rectangular cell range.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -125,8 +125,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "audit_formulas",
-                description: "Scan all sheets (or a specific sheet) for formula or value errors (#REF!, #DIV/0!, #VALUE!, #NAME?, #N/A, etc.).",
+                name: "audit_formulas".into(),
+                description: "Scan all sheets (or a specific sheet) for formula or value errors (#REF!, #DIV/0!, #VALUE!, #NAME?, #N/A, etc.).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -139,8 +139,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "set_axis_size",
-                description: "Set row height or column width in points for a 1-based range of rows or columns.",
+                name: "set_axis_size".into(),
+                description: "Set row height or column width in points for a 1-based range of rows or columns.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -158,8 +158,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "set_cell_comment",
-                description: "Add, update, or clear a note/comment on a cell.",
+                name: "set_cell_comment".into(),
+                description: "Add, update, or clear a note/comment on a cell.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -175,8 +175,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "inspect_vc_bindings",
-                description: "Inspect SD-JWT Verifiable Credential bindings (claim.*, sd.*, disclose.*) on a worksheet.",
+                name: "inspect_vc_bindings".into(),
+                description: "Inspect SD-JWT Verifiable Credential bindings (claim.*, sd.*, disclose.*) on a worksheet.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -189,8 +189,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "apply_vc_template",
-                description: "Populate a worksheet with a built-in SD-JWT VC template ('pid' for EUDI PID / JPKI, 'mdl' for ISO 18013-5 mDL, 'employee' for 社員証, 'enrollment' for 在学証明書, or 'completion' for 修了証明書).",
+                name: "apply_vc_template".into(),
+                description: "Populate a worksheet with a built-in SD-JWT VC template ('pid' for EUDI PID / JPKI, 'mdl' for ISO 18013-5 mDL, 'employee' for 社員証, 'enrollment' for 在学証明書, or 'completion' for 修了証明書).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -205,8 +205,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "infer_vc_schema",
-                description: "Infer a portable SD-JWT VC schema JSON from the current worksheet layout, optionally applying bindings to the sheet.",
+                name: "infer_vc_schema".into(),
+                description: "Infer a portable SD-JWT VC schema JSON from the current worksheet layout, optionally applying bindings to the sheet.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -221,8 +221,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "bind_vc_claim",
-                description: "Bind a cell or range on a worksheet as an SD-JWT VC claim (selective sd.<path> with disclose checkbox, or mandatory claim.<path>).",
+                name: "bind_vc_claim".into(),
+                description: "Bind a cell or range on a worksheet as an SD-JWT VC claim (selective sd.<path> with disclose checkbox, or mandatory claim.<path>).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -239,8 +239,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "issue_vc_preview",
-                description: "Issue an SD-JWT or ISO/IEC 18013-5 mDOC Verifiable Credential preview from the worksheet bindings using the local demo issuer key. Optionally override which selective claims are disclosed.",
+                name: "issue_vc_preview".into(),
+                description: "Issue an SD-JWT or ISO/IEC 18013-5 mDOC Verifiable Credential preview from the worksheet bindings using the local demo issuer key. Optionally override which selective claims are disclosed.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -262,8 +262,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "parse_vc_token",
-                description: "Parse and inspect an SD-JWT or ISO 18013-5 mdoc token string, optionally importing its claims onto the current worksheet.",
+                name: "parse_vc_token".into(),
+                description: "Parse and inspect an SD-JWT or ISO 18013-5 mdoc token string, optionally importing its claims onto the current worksheet.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -280,8 +280,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "prepare_oid4vp_presentation",
-                description: "Parse an OID4VP Authorization Request (openid4vp:// URL or JSON with dcql_query / presentation_definition), match requested claims against the worksheet, and generate a Key Binding JWT vp_token (sd-jwt) or ISO 18013-5 DeviceResponse (mdoc) preview.",
+                name: "prepare_oid4vp_presentation".into(),
+                description: "Parse an OID4VP Authorization Request (openid4vp:// URL or JSON with dcql_query / presentation_definition), match requested claims against the worksheet, and generate a Key Binding JWT vp_token (sd-jwt) or ISO 18013-5 DeviceResponse (mdoc) preview.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -299,8 +299,8 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "get_vc_public_keys",
-                description: "Inspect the active VC issuer and holder ES256 public JWKs (never exposes private key material) so Verifiers can verify issued SD-JWTs, mDOCs, or KB-JWTs.",
+                name: "get_vc_public_keys".into(),
+                description: "Inspect the active VC issuer and holder ES256 public JWKs (never exposes private key material) so Verifiers can verify issued SD-JWTs, mDOCs, or KB-JWTs.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -359,8 +359,8 @@ fn editor_tool_definition(descriptor: &ibis_doc_service::Tool, active_sheet: boo
     ToolDefinition {
         kind: "function",
         function: ToolFunctionDef {
-            name: descriptor.name,
-            description: descriptor.description,
+            name: descriptor.name.into(),
+            description: descriptor.description.into(),
             parameters,
         },
     }
@@ -543,8 +543,8 @@ pub(crate) fn source_tool_definitions(markdown: bool) -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "read_editable_source",
-                description: "Read an active Markdown document or the source of the selected Mermaid image. Returns a target token for a subsequent edit and chart concept choices for EDINET report sources.",
+                name: "read_editable_source".into(),
+                description: "Read an active Markdown document or the source of the selected Mermaid image. Returns a target token for a subsequent edit and chart concept choices for EDINET report sources.".into(),
                 parameters: json!({
                     "type": "object", "required": ["kind"], "additionalProperties": false,
                     "properties": {
@@ -558,8 +558,8 @@ pub(crate) fn source_tool_definitions(markdown: bool) -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "replace_source_text",
-                description: "Replace one unique, exact fragment of editable source. First read it with read_editable_source and pass its target token. This stages an edit for review.",
+                name: "replace_source_text".into(),
+                description: "Replace one unique, exact fragment of editable source. First read it with read_editable_source and pass its target token. This stages an edit for review.".into(),
                 parameters: json!({
                     "type": "object", "required": ["kind", "target", "expected", "replacement"], "additionalProperties": false,
                     "properties": {
@@ -593,8 +593,8 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "select_slide",
-                description: "Switch the active slide in the presentation UI.",
+                name: "select_slide".into(),
+                description: "Switch the active slide in the presentation UI.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -608,8 +608,8 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "duplicate_slide",
-                description: "Duplicate a slide and insert the copy right after it.",
+                name: "duplicate_slide".into(),
+                description: "Duplicate a slide and insert the copy right after it.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -622,8 +622,8 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "insert_text_box",
-                description: "Insert a new text box shape on a slide using percentage coordinates (0-100).",
+                name: "insert_text_box".into(),
+                description: "Insert a new text box shape on a slide using percentage coordinates (0-100).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -644,8 +644,8 @@ pub fn pptx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "set_shape_fill",
-                description: "Set the fill color of a shape, or clear the fill with null.",
+                name: "set_shape_fill".into(),
+                description: "Set the fill color of a shape, or clear the fill with null.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -672,8 +672,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "export_active_lawtext",
-                description: "Export the currently open document as Lawtext plain text and return its law title, law number, and article count.",
+                name: "export_active_lawtext".into(),
+                description: "Export the currently open document as Lawtext plain text and return its law title, law number, and article count.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {},
@@ -684,8 +684,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "generate_lawtext_5set",
-                description: "Generate five Japanese legislative Markdown drafts (要綱, 法律案, 理由, 新旧対照表, 参照条文) with AmendmentIr, reverse-application verification, lint findings, and optional AI drafting prompts from old and new Lawtext or e-Gov XML. If new_lawtext is omitted, the active document is used as the new version.",
+                name: "generate_lawtext_5set".into(),
+                description: "Generate five Japanese legislative Markdown drafts (要綱, 法律案, 理由, 新旧対照表, 参照条文) with AmendmentIr, reverse-application verification, lint findings, and optional AI drafting prompts from old and new Lawtext or e-Gov XML. If new_lawtext is omitted, the active document is used as the new version.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -702,8 +702,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "verify_lawtext_aratame",
-                description: "Verify a 改め文 (amendment text) by applying it to old_lawtext (or the loaded baseline) and comparing the simulated result against expected_new_lawtext (defaults to the active document).",
+                name: "verify_lawtext_aratame".into(),
+                description: "Verify a 改め文 (amendment text) by applying it to old_lawtext (or the loaded baseline) and comparing the simulated result against expected_new_lawtext (defaults to the active document).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -719,8 +719,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "lint_lawtext",
-                description: "Run static legislative drafting lint checks (dangling internal references, renumbered/deleted ripple references, conjunction hierarchy 及び/並びに・又は/若しくは, duplicate abbreviations, and article numbering) on the active document or provided Lawtext/XML.",
+                name: "lint_lawtext".into(),
+                description: "Run static legislative drafting lint checks (dangling internal references, renumbered/deleted ripple references, conjunction hierarchy 及び/並びに・又は/若しくは, duplicate abbreviations, and article numbering) on the active document or provided Lawtext/XML.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -734,8 +734,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "search_egov_law",
-                description: "Search public Japanese statutes by keyword at an explicit reference date. Read-only. Returns a page of match excerpts, source URLs, and revision IDs. Search hits are candidates, not an exhaustive list of affected provisions.",
+                name: "search_egov_law".into(),
+                description: "Search public Japanese statutes by keyword at an explicit reference date. Read-only. Returns a page of match excerpts, source URLs, and revision IDs. Search hits are candidates, not an exhaustive list of affected provisions.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -752,8 +752,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "fetch_egov_law",
-                description: "Fetch an official Japanese statute XML from e-Gov 法令 API v2 by title, law number, law ID, or exact revision ID, convert it to Lawtext, and optionally set it as the baseline (現行法令) for 5-set generation.",
+                name: "fetch_egov_law".into(),
+                description: "Fetch an official Japanese statute XML from e-Gov 法令 API v2 by title, law number, law ID, or exact revision ID, convert it to Lawtext, and optionally set it as the baseline (現行法令) for 5-set generation.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -770,8 +770,8 @@ pub fn docx_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "open_markdown_document",
-                description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.",
+                name: "open_markdown_document".into(),
+                description: "Open a generated Markdown document (such as 新旧対照表, 改め文, 参照条文, 法律案要綱, or 理由) in ibisOffice as a DOCX document. Opens in a new tab by default; only use target='window' when the user explicitly requests a new window.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1130,8 +1130,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "list_vault_and_samples",
-                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in soraneDocs sample documents (including Ichitaro .jtd on Web and built-in help/samples/*).",
+                name: "list_vault_and_samples".into(),
+                description: "List available documents in the user's connected Vault (Google Drive / GitHub / local folder) and built-in soraneDocs sample documents (including Ichitaro .jtd on Web and built-in help/samples/*).".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {}
@@ -1141,8 +1141,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "search_vault",
-                description: "Search the user's Vault filenames and hydrated text content for a keyword.",
+                name: "search_vault".into(),
+                description: "Search the user's Vault filenames and hydrated text content for a keyword.".into(),
                 parameters: json!({
                     "type": "object",
                     "required": ["query"],
@@ -1156,8 +1156,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "open_document",
-                description: "Open a document listed in the sample catalog or Vault. Use url for a Web sample and path for built-in samples, help guides, or local files.",
+                name: "open_document".into(),
+                description: "Open a document listed in the sample catalog or Vault. Use url for a Web sample and path for built-in samples, help guides, or local files.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1171,8 +1171,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "create_note",
-                description: "Create a new Markdown note in the Vault with an auto-generated filename and open it in the editor without prompting the user for a path.",
+                name: "create_note".into(),
+                description: "Create a new Markdown note in the Vault with an auto-generated filename and open it in the editor without prompting the user for a path.".into(),
                 parameters: json!({
                     "type": "object",
                     "required": ["title"],
@@ -1186,8 +1186,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "start_electronic_filing",
-                description: "Explain how to prepare and check a filing document in soraneDocs.",
+                name: "start_electronic_filing".into(),
+                description: "Explain how to prepare and check a filing document in soraneDocs.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {
@@ -1199,8 +1199,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "search_sorane_help",
-                description: "Search built-in soraneDocs help guides, supported formats (including Ichitaro .jtd, Lawtext, electronic filing, MCP/ACP), samples, and built-in skills by keyword.",
+                name: "search_sorane_help".into(),
+                description: "Search built-in soraneDocs help guides, supported formats (including Ichitaro .jtd, Lawtext, electronic filing, MCP/ACP), samples, and built-in skills by keyword.".into(),
                 parameters: json!({
                     "type": "object",
                     "required": ["query"],
@@ -1214,8 +1214,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "read_sorane_help",
-                description: "Read a built-in soraneDocs help guide (e.g. 'help/electronic-filing.md', 'help/office-and-lawtext.md', 'help/ai-assistant-and-mcp.md') or built-in Agent Skill (e.g. 'skill:japanese-documents', 'skill:electronic-filing').",
+                name: "read_sorane_help".into(),
+                description: "Read a built-in soraneDocs help guide (e.g. 'help/electronic-filing.md', 'help/office-and-lawtext.md', 'help/ai-assistant-and-mcp.md') or built-in Agent Skill (e.g. 'skill:japanese-documents', 'skill:electronic-filing').".into(),
                 parameters: json!({
                     "type": "object",
                     "required": ["path"],
@@ -1228,8 +1228,8 @@ pub fn launcher_tool_definitions() -> Vec<ToolDefinition> {
         ToolDefinition {
             kind: "function",
             function: ToolFunctionDef {
-                name: "list_sorane_skills",
-                description: "List available built-in and workspace Agent Skills in soraneDocs with their descriptions.",
+                name: "list_sorane_skills".into(),
+                description: "List available built-in and workspace Agent Skills in soraneDocs with their descriptions.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {}
@@ -1261,7 +1261,7 @@ A --> C
         let defs = launcher_tool_definitions();
         assert_eq!(defs.len(), 8);
         for def in &defs {
-            assert!(is_launcher_tool(def.function.name));
+            assert!(is_launcher_tool(&def.function.name));
         }
         assert!(!is_launcher_tool("unknown_tool"));
     }

@@ -85,33 +85,35 @@ fn modern_mcp_results_follow_the_requested_version() {
     let answers = talk(empty_service(), &[
         request(1, "server/discover", json!({})),
         modern(2, "resources/list", json!({})),
-        modern(3, "resources/read", json!({ "uri": "sorane://harness/overview" })),
-        modern(4, "prompts/list", json!({})),
-        modern(5, "prompts/get", json!({ "name": "japanese-documents" })),
-        modern(6, "tools/call", json!({ "name": "app_list_documents" })),
-        modern(7, "tools/call", json!({ "name": "app_open_document" })),
-        modern(8, "tools/call", json!({ "name": "no_such_tool" })),
-        modern(9, "ping", json!({})),
-        request(10, "tools/list", json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } })),
+        modern(3, "resources/templates/list", json!({})),
+        modern(4, "resources/read", json!({ "uri": "sorane://harness/overview" })),
+        modern(5, "prompts/list", json!({})),
+        modern(6, "prompts/get", json!({ "name": "japanese-documents" })),
+        modern(7, "tools/call", json!({ "name": "app_list_documents" })),
+        modern(8, "tools/call", json!({ "name": "app_open_document" })),
+        modern(9, "tools/call", json!({ "name": "no_such_tool" })),
+        modern(10, "ping", json!({})),
+        request(11, "tools/list", json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2025-11-25" } })),
     ]);
-    for answer in &answers[..4] {
+    for answer in &answers[..5] {
         assert_eq!(answer["result"]["resultType"], "complete");
         assert_eq!(answer["result"]["cacheScope"], "private");
         assert_eq!(answer["result"]["ttlMs"], 0);
     }
-    assert!(answers[2]["result"]["contents"].is_array());
-    assert!(answers[4]["result"]["messages"].is_array());
-    for answer in [&answers[4], &answers[5], &answers[6], &answers[8]] {
+    assert_eq!(answers[2]["result"]["resourceTemplates"], json!([]));
+    assert!(answers[3]["result"]["contents"].is_array());
+    assert!(answers[5]["result"]["messages"].is_array());
+    for answer in [&answers[5], &answers[6], &answers[7], &answers[9]] {
         let result = answer["result"].as_object().unwrap();
         assert_eq!(result["resultType"], "complete");
         assert!(!result.contains_key("cacheScope"));
         assert!(!result.contains_key("ttlMs"));
     }
-    assert_eq!(answers[5]["result"]["isError"], false);
-    assert_eq!(answers[6]["result"]["isError"], true);
-    assert_eq!(answers[7]["error"]["code"], -32602);
-    assert!(answers[7].get("result").is_none());
-    let legacy = answers[9]["result"].as_object().unwrap();
+    assert_eq!(answers[6]["result"]["isError"], false);
+    assert_eq!(answers[7]["result"]["isError"], true);
+    assert_eq!(answers[8]["error"]["code"], -32602);
+    assert!(answers[8].get("result").is_none());
+    let legacy = answers[10]["result"].as_object().unwrap();
     assert!(legacy["tools"].is_array());
     assert_eq!(legacy.len(), 1);
 }
