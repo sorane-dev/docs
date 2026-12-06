@@ -495,7 +495,7 @@ pub fn verify_credential_batch(
 }
 
 fn escape_md_cell(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 fn col_letters(mut index_zero: usize) -> String {

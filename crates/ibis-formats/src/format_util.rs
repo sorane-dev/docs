@@ -117,6 +117,10 @@ pub(crate) struct SvgCanvas {
 }
 
 impl SvgCanvas {
+    pub(crate) fn empty_placeholder() -> String {
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string()
+    }
+
     pub(crate) fn new(width: f64, height: f64, background: &str) -> Self {
         let mut buf = String::with_capacity(2048);
         buf.push_str(&format!(
@@ -128,13 +132,18 @@ impl SvgCanvas {
         Self { buf, width }
     }
 
-    pub(crate) fn with_dark_header(mut self, title: &str) -> Self {
+    pub(crate) fn with_dark_header(self, title: &str) -> Self {
+        self.with_header(title, 36.0, "#0f172a")
+    }
+
+    pub(crate) fn with_header(mut self, title: &str, height: f64, fill: &str) -> Self {
         self.buf.push_str(&format!(
-            "<rect x=\"0\" y=\"0\" width=\"{:.0}\" height=\"36\" fill=\"#0f172a\"/>\n",
+            "<rect x=\"0\" y=\"0\" width=\"{:.0}\" height=\"{height:.0}\" fill=\"{fill}\"/>\n",
             self.width
         ));
+        let text_y = (height * 0.64).round();
         self.buf.push_str(&format!(
-            "<text x=\"16\" y=\"23\" fill=\"#f8fafc\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\">{}</text>\n",
+            "<text x=\"16\" y=\"{text_y:.0}\" fill=\"#f8fafc\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\">{}</text>\n",
             escape_xml(title)
         ));
         self
@@ -144,6 +153,10 @@ impl SvgCanvas {
         self.buf.push_str(fragment);
     }
 
+    pub(crate) fn body_mut(&mut self) -> &mut String {
+        &mut self.buf
+    }
+
     pub(crate) fn finish(mut self) -> String {
         self.buf.push_str("</svg>\n");
         self.buf
@@ -151,6 +164,7 @@ impl SvgCanvas {
 }
 
 pub(crate) fn decode_text_auto(data: &[u8]) -> String {
+    let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
     if let Ok(s) = std::str::from_utf8(data) {
         return s.to_string();
     }

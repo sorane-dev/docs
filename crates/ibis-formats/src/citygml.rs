@@ -251,9 +251,7 @@ use crate::format_util::escape_xml;
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let report = inspect_citygml(data)?;
     if report.footprints.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let mut bbox = crate::format_util::BBox2D::new();
@@ -263,9 +261,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         }
     }
     if !bbox.is_valid() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
     let (min_x, max_y) = (bbox.min_x, bbox.max_y);
     let dx = bbox.width();
@@ -292,14 +288,10 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         .unwrap_or("CityGML / PLATEAU 2D Footprint");
     let badge = if report.is_plateau { "PLATEAU" } else { "CityGML" };
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.2} {vh:.2}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.2}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{badge}] {} ({} 地物)</text>\n",
-        escape_xml(title),
-        report.footprints.len()
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#f8fafc").with_dark_header(
+        &format!("[{badge}] {title} ({} 地物)", report.footprints.len()),
     );
+    let out = canvas.body_mut();
 
     // 建物以外の地物を先に描画し、建物を上に重ねる
     for pass in 0..2 {
@@ -447,8 +439,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         lx += 94.0;
     }
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// CityGML / PLATEAU GML の検査結果を Markdown で返す。

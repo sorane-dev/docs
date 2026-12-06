@@ -434,9 +434,7 @@ fn render_gantt(summary: &ProjectSummary) -> Result<String, Error> {
         .collect();
 
     if dated_tasks.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let min_date = dated_tasks.iter().map(|x| x.1).min().unwrap();
@@ -452,14 +450,10 @@ fn render_gantt(summary: &ProjectSummary) -> Result<String, Error> {
     let footer_h = 40.0;
     let vh = header_h + dated_tasks.len() as f64 * row_h + footer_h;
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[Gantt] {} ({} タスク)</text>\n",
-        escape_xml(&summary.title),
-        summary.tasks.len()
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#f8fafc").with_dark_header(
+        &format!("[Gantt] {} ({} タスク)", summary.title, summary.tasks.len()),
     );
+    let out = canvas.body_mut();
 
     // Date axis header & vertical grid lines
     let mid_date = min_date + chrono::Duration::days((total_days / 2.0) as i64);
@@ -559,8 +553,7 @@ fn render_gantt(summary: &ProjectSummary) -> Result<String, Error> {
         ly + 9.0
     ));
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders a Microsoft Project file as a structured Markdown summary.

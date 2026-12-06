@@ -118,12 +118,7 @@ pub fn inspect_vba_project_bytes(vba_bytes: &[u8]) -> Result<VbaInspectionReport
         let src_bytes = project
             .module_source_raw(&module.name)
             .map_err(|e| format!("failed to read module {}: {e:?}", module.name))?;
-        let source_code = if let Ok(s) = std::str::from_utf8(&src_bytes) {
-            s.to_string()
-        } else {
-            let (decoded, _, _) = encoding_rs::SHIFT_JIS.decode(&src_bytes);
-            decoded.into_owned()
-        };
+        let source_code = crate::format_util::decode_text_auto(&src_bytes);
         let (risk_flags, detected_patterns, suggestions) = analyze_vba_source(&source_code);
         for s in suggestions {
             all_suggestions.insert(s);

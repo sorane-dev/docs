@@ -239,12 +239,7 @@ fn escape_md(s: &str) -> String {
 }
 
 fn decode_utf8_or_sjis(bytes: &[u8]) -> String {
-    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if let Ok(s) = std::str::from_utf8(stripped) {
-        return s.to_string();
-    }
-    let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(stripped);
-    cow.into_owned()
+    crate::format_util::decode_text_auto(bytes)
 }
 
 fn parse_csv_rows(text: &str) -> Vec<Vec<String>> {
