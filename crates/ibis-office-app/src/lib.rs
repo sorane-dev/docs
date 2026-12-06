@@ -885,6 +885,11 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
     {
         return Err("--export sbom-table requires one JSON input and --out-file <report.xlsx>".into());
     }
+    if args.export.as_deref() == Some("cbom-migration")
+        && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
+    {
+        return Err("--export cbom-migration requires one JSON input and --out-file <report.xlsx>".into());
+    }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
     if matches!(args.export.as_deref(), Some("gis-xlsx" | "gis-html")) {
@@ -1169,6 +1174,12 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let path = args.path.as_deref().ok_or("SBOM table requires one JSON input")?;
         let (name, bytes) = read_sbom_input(path)?;
         let report = ibis_formats::sbom_review::table_xlsx((name.as_ref(), &bytes))?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if format == "cbom-migration" {
+        let path = args.path.as_deref().ok_or("CBOM migration ledger requires one JSON input")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let report = ibis_formats::sbom_review::cbom_migration_xlsx((name.as_ref(), &bytes))?;
         return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-review" {
