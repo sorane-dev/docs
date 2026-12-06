@@ -31,6 +31,7 @@
 //!   - CriticMarkup Tracked Changes & Comments: `{++insert++}`, `{--delete--}`, `{~~old~>new~~}`, `{>>author: comment<<}`
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
+mod diagrams;
 mod marp;
 mod metafile_preview;
 
@@ -3939,52 +3940,7 @@ fn parse_blocks_at_quote_depth(
             } else {
                 content_lines.join("\n")
             };
-            match lang.split_whitespace().next().unwrap_or("") {
-                "math" | "latex" | "tex" => {
-                    blocks.push(build_display_math_block(&content, None, ctx));
-                }
-                "chart" => {
-                    blocks.push(build_chart_block(&content, ctx)?);
-                }
-                "mermaid" => {
-                    blocks.push(build_mermaid_block(&content, ctx)?);
-                }
-                "plantuml" | "puml" => {
-                    let fence_lang = lang.split_whitespace().next().unwrap_or("plantuml");
-                    blocks.push(build_plantuml_block(fence_lang, fence_info, &content, ctx));
-                }
-                "svg" => {
-                    blocks.push(build_svg_block(&content, ctx));
-                }
-                "qr" | "qrcode" => {
-                    blocks.push(build_qr_block(&content, ctx));
-                }
-                "csv" | "tsv" => {
-                    let delim = if lang.split_whitespace().next() == Some("tsv") { '\t' } else { ',' };
-                    if let Some(tbl) = build_csv_table_block(&content, delim, ctx, 0) {
-                        blocks.push(tbl);
-                    } else {
-                        let mut block = build_code_block(&content, ctx);
-                        if let Block::Paragraph(paragraph) = &mut block
-                            && let Some(style) = ctx.code_language_style(fence_info)
-                        {
-                            paragraph.style = Some(style);
-                            paragraph.resolve(&ctx.styles);
-                        }
-                        blocks.push(block);
-                    }
-                }
-                _ => {
-                    let mut block = build_code_block(&content, ctx);
-                    if let Block::Paragraph(paragraph) = &mut block
-                        && let Some(style) = ctx.code_language_style(fence_info)
-                    {
-                        paragraph.style = Some(style);
-                        paragraph.resolve(&ctx.styles);
-                    }
-                    blocks.push(block);
-                }
-            }
+            blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
             continue;
         }
 
@@ -5867,6 +5823,49 @@ fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
     (720, 420)
 }
 
+#[inline(never)]
+fn build_fenced_block(
+    lang: &str,
+    fence_info: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Result<Block, Error> {
+    let first = lang.split_whitespace().next().unwrap_or("");
+    let block = match first {
+        "math" | "latex" | "tex" => build_display_math_block(content, None, ctx),
+        "chart" => build_chart_block(content, ctx)?,
+        "mermaid" => build_mermaid_block(content, ctx)?,
+        "plantuml" | "puml" => build_plantuml_block(first, fence_info, content, ctx),
+        "svg" => build_svg_block(content, ctx),
+        "qr" | "qrcode" => build_qr_block(content, ctx),
+        "dot" | "graphviz" => build_dot_block(content, ctx),
+        "d2" => build_d2_block(content, ctx),
+        "csv" | "tsv" => {
+            let delim = if first == "tsv" { '\t' } else { ',' };
+            if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
+                tbl
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
+        _ => build_styled_code_block(content, fence_info, ctx),
+    };
+    Ok(block)
+}
+
+#[inline(never)]
+fn build_styled_code_block(content: &str, fence_info: &str, ctx: &mut ParseContext<'_>) -> Block {
+    let mut block = build_code_block(content, ctx);
+    if let Block::Paragraph(paragraph) = &mut block
+        && let Some(style) = ctx.code_language_style(fence_info)
+    {
+        paragraph.style = Some(style);
+        paragraph.resolve(&ctx.styles);
+    }
+    block
+}
+
+#[inline(never)]
 fn build_svg_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     let trimmed = content.trim();
     if !trimmed.contains("<svg") {
@@ -5876,9 +5875,28 @@ fn build_svg_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     build_diagram_svg_paragraph(trimmed.as_bytes().to_vec(), w, h, "__svg__", trimmed, ctx)
 }
 
+#[inline(never)]
 fn build_qr_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     if let Some((bytes, w, h)) = qr::render_qr_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__qr__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_dot_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = diagrams::render_dot_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__dot__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_d2_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
     } else {
         build_code_block(content, ctx)
     }
@@ -5914,6 +5932,7 @@ fn parse_delimited_line(line: &str, delim: char) -> Vec<String> {
     cells
 }
 
+#[inline(never)]
 fn build_csv_table_block(
     content: &str,
     delim: char,
@@ -16165,6 +16184,56 @@ soraneDocs
 
         // All 6 slides pass geometric layout diagnostics cleanly
         for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_graphviz_dot_and_d2_diagrams() {
+        let md = r#"---
+marp: true
+theme: carbon
+---
+
+# Graphviz DOT 依存関係図
+
+```dot
+digraph deps {
+  rankdir=LR;
+  cli [label="CLI", shape=rounded];
+  core [label="Layout Engine", shape=box];
+  pptx [label="PPTX Writer", shape=cylinder];
+  cli -> core [label="Markdown"];
+  core -> pptx [label="Shapes"];
+}
+```
+
+---
+
+# D2 クラウド構成図
+
+```d2
+direction: right
+user: "利用者"
+cloud: "Cloudflare + WASM" {
+  ui: "soraneDocs UI"
+  engine: "ibisOffice Engine"
+  ui -> engine: "WASM"
+}
+user -> cloud.ui: "HTTPS"
+```
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dot & d2 deck");
+        let deck = crate::read(&pptx).expect("read dot & d2 pptx");
+        assert_eq!(deck.slides.len(), 2);
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let has_svg_pic = slide.shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture(_)));
+            assert!(has_svg_pic, "expected rendered diagram SVG picture on slide {}", idx + 1);
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
                 .iter()

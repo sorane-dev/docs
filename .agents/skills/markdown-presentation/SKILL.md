@@ -89,8 +89,10 @@ Use numeric `###` headings for metrics—the engine automatically promotes them 
 ### 2. Before / After Comparisons & Arrow Timelines
 Write paired `Before` / `After` (or `課題` / `解決策`) headings for an arrow-bridged comparison, or `Step 1` / `Step 2` / `Step 3` for a numbered horizontal timeline with arrow connectors.
 
-### 3. Mermaid, PlantUML, Inline SVG, QR Codes & Table-to-Chart
-Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. Beyond Mermaid/PlantUML:
+### 3. Mermaid, PlantUML, Graphviz (DOT), D2, Inline SVG, QR Codes & Table-to-Chart
+Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. Beyond Mermaid/PlantUML:
+- ```` ```dot ```` / ```` ```graphviz ```` — pure-Rust Graphviz DOT renderer (`digraph`/`graph`, `rankdir`, `subgraph cluster_*`, `shape`, edge labels/styles)
+- ```` ```d2 ```` — pure-Rust D2 architecture diagram renderer (`direction`, nested containers `{ ... }`, `shape: cylinder|diamond|circle`, labeled/chained edges)
 - ```` ```svg ```` — embed custom vector SVG diagrams/icons directly (auto-upscaled cleanly, with automatic light backing card on dark slides)
 - ```` ```qr ```` / ```` ```qrcode ```` — pure-Rust vector QR code (line 1 = URL/payload, optional line 2 = caption below)
 - ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart
