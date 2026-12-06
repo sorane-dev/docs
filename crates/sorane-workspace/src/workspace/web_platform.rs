@@ -375,18 +375,6 @@ impl Folder {
         false
     }
 
-    pub fn resolve_file_path(&self, relative: &str) -> Result<PathBuf, String> {
-        let path = Path::new(relative);
-        if !path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
-            || relative.is_empty()
-            || relative.contains('\\')
-            || !self.files.iter().any(|file| file == relative)
-        {
-            return Err(format!("File is not in the vault: {relative}"));
-        }
-        Ok(self.root.join(path))
-    }
-
     pub fn relative_path_for(&self, path: &Path) -> Option<String> {
         if let Ok(stripped) = path.strip_prefix(&self.root) {
             let rel = stripped.to_string_lossy().replace('\\', "/");
@@ -403,6 +391,18 @@ impl Folder {
 
     pub fn matches_query(&self, rel: &str, query: &str) -> bool {
         rel.to_lowercase().contains(query)
+    }
+
+    pub fn resolve_file_path(&self, relative: &str) -> Result<PathBuf, String> {
+        let trimmed = relative.trim().trim_start_matches('/');
+        if trimmed.is_empty()
+            || Path::new(trimmed)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("invalid relative path: {relative}"));
+        }
+        Ok(self.root.join(trimmed))
     }
 
     pub fn search_content(&self, query: &str, limit: usize) -> Vec<ContentSearchHit> {
