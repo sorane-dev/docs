@@ -12,7 +12,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, input::{Input,
 use gpui_kit::*;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewResult, BaseViewSpec, PropertyCrosswalk, SortDirection,
-    VaultObjectRecord, evaluate_base_view,
+    VaultObjectRecord, default_column_label, evaluate_base_view, suggest_property_merges,
 };
 
 use crate::workspace::SoraneWorkspace;
@@ -240,6 +240,22 @@ pub fn render_live_base_view(
         .items_center()
         .child(
             div()
+                .id("base-save-view-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child("ビュー保存")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.save_current_base_view(window, cx);
+                })),
+        )
+        .child(
+            div()
                 .id("base-export-xlsx-btn")
                 .px_2()
                 .py(px(3.))
@@ -327,7 +343,8 @@ pub fn render_live_base_view(
         );
     }
 
-    let filter_bar = v_flex()
+    let suggestions = suggest_property_merges(objects, crosswalk);
+    let mut filter_bar = v_flex()
         .w_full()
         .px_3()
         .py_2()
@@ -337,6 +354,46 @@ pub fn render_live_base_view(
         .bg(theme.background)
         .child(Input::new(&ws.base_view.search_input).small())
         .child(chip_row);
+
+    if !suggestions.is_empty() {
+        let mut cw_row = h_flex().gap_1().flex_wrap().items_center().child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("語彙統合提案:"),
+        );
+        for (idx, cand) in suggestions.iter().take(4).enumerate() {
+            let alias = cand.alias_key.clone();
+            let canonical = cand.canonical_key.clone();
+            let label = default_column_label(&canonical).to_owned();
+            cw_row = cw_row.child(
+                div()
+                    .id(ElementId::Name(format!("base-cw-suggest-{idx}").into()))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(format!(
+                        "{} → {} ({}件)",
+                        cand.alias_key, cand.canonical_key, cand.affected_count
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.accept_crosswalk_suggestion(
+                            &canonical,
+                            &alias,
+                            Some(&label),
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+        }
+        filter_bar = filter_bar.child(cw_row);
+    }
 
     // Table header row
     let mut col_header = h_flex()
@@ -466,7 +523,10 @@ pub fn render_live_base_view(
 
     if let Some(sel_path) = ws.base_view.selected_row_path.as_ref() {
         let sel_obj = objects.iter().find(|o| &o.path == sel_path);
-        let sidecar_badge = if sel_obj.and_then(|o| o.sidecar_path.as_ref()).is_some() {
+        let is_md = sel_obj.is_some_and(|o| o.kind == BaseObjectKind::Markdown);
+        let sidecar_badge = if is_md {
+            "Markdown Frontmatter 直接更新（本文保持）"
+        } else if sel_obj.and_then(|o| o.sidecar_path.as_ref()).is_some() {
             "サイドカー有 (.meta.md)"
         } else {
             "保存で .meta.md を自動作成（元ファイル無改変）"

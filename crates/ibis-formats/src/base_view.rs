@@ -1688,6 +1688,413 @@ fn sanitize_sheet_name(name: &str) -> String {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 1B: Dynamic Crosswalk serialization, merge suggestions, surgical MD edit
+// ---------------------------------------------------------------------------
+
+/// Render a [`PropertyCrosswalk`] as an OKF v0.3 `type: ontology-crosswalk` Markdown note.
+pub fn render_property_crosswalk(cw: &PropertyCrosswalk) -> String {
+    let mut out = String::from("---\ntype: ontology-crosswalk\n");
+    let title = if cw.title.trim().is_empty() {
+        "Vault 共通語彙 (Crosswalk)"
+    } else {
+        cw.title.trim()
+    };
+    out.push_str(&format!("title: {}\n", yaml_quote(title)));
+    out.push_str("properties:\n");
+    for (key, def) in &cw.properties {
+        out.push_str(&format!("  {key}:\n"));
+        if let Some(label) = &def.label {
+            if !label.trim().is_empty() {
+                out.push_str(&format!("    label: {}\n", yaml_quote(label)));
+            }
+        }
+        if let Some(vt) = &def.value_type {
+            if !vt.trim().is_empty() {
+                out.push_str(&format!("    value_type: {}\n", yaml_quote(vt)));
+            }
+        }
+        if !def.aliases.is_empty() {
+            let list = def
+                .aliases
+                .iter()
+                .map(|a| yaml_quote(a))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("    aliases: [{list}]\n"));
+        }
+        if !def.options.is_empty() {
+            let list = def
+                .options
+                .iter()
+                .map(|o| yaml_quote(o))
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!("    options: [{list}]\n"));
+        }
+    }
+    out.push_str("---\n\nこのノートは Live Base View の動的語彙マッピング（Crosswalk）定義です。\n");
+    out
+}
+
+/// Suggested merge from an observed alias key into a canonical property key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyMergeCandidate {
+    pub alias_key: String,
+    pub canonical_key: String,
+    pub reason: String,
+    pub affected_count: usize,
+}
+
+/// Collect non-builtin property keys observed across Vault objects, sorted by frequency.
+pub fn collect_observed_property_keys(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let skip: BTreeSet<&str> = [
+        "title",
+        "path",
+        "kind",
+        "updated_at",
+        "tags",
+        "page_count",
+        "row_count_est",
+        "sheet_count",
+        "column_count",
+        "columns",
+        "sheets",
+    ]
+    .into_iter()
+    .collect();
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path) {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        for key in obj.properties.keys() {
+            let canonical = crosswalk
+                .map(|cw| cw.canonical_key_for(key))
+                .unwrap_or_else(|| key.clone());
+            if !skip.contains(canonical.as_str()) && seen.insert(canonical.clone()) {
+                *counts.entry(canonical).or_default() += 1;
+            }
+        }
+    }
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list
+}
+
+/// Suggest unmerged property alias candidates based on common Japanese/English synonym clusters.
+pub fn suggest_property_merges(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> Vec<PropertyMergeCandidate> {
+    const SYNONYM_GROUPS: &[(&str, &[&str], &str)] = &[
+        (
+            "topic",
+            &["category", "subject", "theme", "テーマ", "分類", "分野", "トピック"],
+            "トピック/分類系の同義プロパティ",
+        ),
+        (
+            "status",
+            &["state", "stage", "progress", "進捗", "状態", "ステータス"],
+            "ステータス/進捗系の同義プロパティ",
+        ),
+        (
+            "author",
+            &["creator", "owner", "assignee", "作成者", "著者", "担当者"],
+            "作成者/担当者系の同義プロパティ",
+        ),
+        (
+            "organization",
+            &["company", "client", "vendor", "org", "会社名", "法人名", "取引先", "顧客名"],
+            "法人/取引先系の同義プロパティ",
+        ),
+        (
+            "date",
+            &["created", "published", "issued_at", "日付", "作成日", "発行日"],
+            "日付系の同義プロパティ",
+        ),
+    ];
+
+    let mut raw_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path) {
+            continue;
+        }
+        for key in obj.properties.keys() {
+            *raw_counts.entry(key.clone()).or_default() += 1;
+        }
+    }
+
+    let mut suggestions = Vec::new();
+    for (canonical, aliases, reason) in SYNONYM_GROUPS {
+        for &alias in *aliases {
+            let norm_alias = normalize_key(alias);
+            let Some(&count) = raw_counts.get(&norm_alias) else {
+                continue;
+            };
+            if crosswalk.is_some_and(|cw| cw.canonical_key_for(&norm_alias) == *canonical) {
+                continue;
+            }
+            suggestions.push(PropertyMergeCandidate {
+                alias_key: norm_alias,
+                canonical_key: (*canonical).to_owned(),
+                reason: (*reason).to_owned(),
+                affected_count: count,
+            });
+        }
+    }
+    suggestions.sort_by(|a, b| {
+        b.affected_count
+            .cmp(&a.affected_count)
+            .then_with(|| a.alias_key.cmp(&b.alias_key))
+    });
+    suggestions
+}
+
+/// Surgically update YAML frontmatter properties in a Markdown note while preserving the body verbatim.
+pub fn update_markdown_frontmatter_props(
+    markdown: &str,
+    updates: &BTreeMap<String, Option<PropertyValue>>,
+    tags: Option<&[String]>,
+) -> String {
+    let (mut existing_fm, body) = split_frontmatter_and_body(markdown);
+    for (key, maybe_val) in updates {
+        let norm = normalize_key(key);
+        if norm.is_empty() {
+            continue;
+        }
+        match maybe_val {
+            Some(val) => {
+                existing_fm.insert(norm, val.to_json());
+            }
+            None => {
+                existing_fm.remove(&norm);
+            }
+        }
+    }
+    if let Some(tag_list) = tags {
+        let cleaned: Vec<Value> = tag_list
+            .iter()
+            .map(|t| t.trim().trim_start_matches('#'))
+            .filter(|t| !t.is_empty())
+            .map(|t| Value::String(t.to_owned()))
+            .collect();
+        if cleaned.is_empty() {
+            existing_fm.remove("tags");
+        } else {
+            existing_fm.insert("tags".to_owned(), Value::Array(cleaned));
+        }
+    }
+
+    let mut out = String::from("---\n");
+    for (k, v) in &existing_fm {
+        write_yaml_kv(&mut out, k, v);
+    }
+    out.push_str("---\n");
+    out.push_str(body);
+    out
+}
+
+fn split_frontmatter_and_body(markdown: &str) -> (Map<String, Value>, &str) {
+    let Some(after) = markdown
+        .strip_prefix("---\n")
+        .or_else(|| markdown.strip_prefix("---\r\n"))
+    else {
+        return (Map::new(), markdown);
+    };
+    let mut offset = 0usize;
+    for line in after.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            let yaml_slice = &after[..offset];
+            let body = &after[offset + line.len()..];
+            let map = serde_saphyr::from_str::<Map<String, Value>>(yaml_slice).unwrap_or_default();
+            return (map, body);
+        }
+        offset += line.len();
+    }
+    (Map::new(), markdown)
+}
+
+fn write_yaml_kv(out: &mut String, key: &str, value: &Value) {
+    match value {
+        Value::Null => {}
+        Value::Bool(b) => out.push_str(&format!("{key}: {b}\n")),
+        Value::Number(n) => out.push_str(&format!("{key}: {n}\n")),
+        Value::String(s) => out.push_str(&format!("{key}: {}\n", yaml_quote(s))),
+        Value::Array(items) => {
+            if items.is_empty() {
+                out.push_str(&format!("{key}: []\n"));
+            } else {
+                out.push_str(&format!("{key}:\n"));
+                for item in items {
+                    match item {
+                        Value::String(s) => out.push_str(&format!("  - {}\n", yaml_quote(s))),
+                        Value::Number(n) => out.push_str(&format!("  - {n}\n")),
+                        Value::Bool(b) => out.push_str(&format!("  - {b}\n")),
+                        other => out.push_str(&format!("  - {}\n", yaml_quote(&other.to_string()))),
+                    }
+                }
+            }
+        }
+        Value::Object(_) => {
+            if let Ok(rendered) = serde_json::to_string(value) {
+                out.push_str(&format!("{key}: {rendered}\n"));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 1C: Related context links across multi-format Vault objects
+// ---------------------------------------------------------------------------
+
+/// A contextually related Vault file surfaced in the Right Dock for any document kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedObjectHit {
+    pub path: String,
+    pub title: String,
+    pub kind: BaseObjectKind,
+    pub score: u32,
+    pub reasons: Vec<String>,
+}
+
+/// Find Vault objects related to `target` via shared topic (crosswalk-aware), shared tags,
+/// shared organization/author, same folder, or normalized title/keyword overlap.
+pub fn find_related_objects(
+    target: &VaultObjectRecord,
+    all: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    limit: usize,
+) -> Vec<RelatedObjectHit> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let target_topic = target
+        .resolve_value("topic", crosswalk)
+        .map(|v| normalize_token(&v.display_text()));
+    let target_org = target
+        .resolve_value("organization", crosswalk)
+        .map(|v| normalize_token(&v.display_text()));
+    let target_tags: BTreeSet<String> = target
+        .tags
+        .iter()
+        .map(|t| normalize_token(t))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let target_folder = target.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let target_tokens = extract_significant_tokens(&target.title);
+
+    let mut hits = Vec::new();
+    for cand in all {
+        if cand.path == target.path || is_sidecar_meta_path(&cand.path) {
+            continue;
+        }
+        let mut score = 0u32;
+        let mut reasons = Vec::new();
+
+        if let (Some(tt), Some(ct_val)) = (
+            target_topic.as_deref(),
+            cand.resolve_value("topic", crosswalk),
+        ) {
+            let ct = normalize_token(&ct_val.display_text());
+            if !tt.is_empty() && tt == ct {
+                score += 40;
+                reasons.push(format!("トピック一致: {}", ct_val.display_text()));
+            }
+        }
+
+        if let (Some(to), Some(co_val)) = (
+            target_org.as_deref(),
+            cand.resolve_value("organization", crosswalk),
+        ) {
+            let co = normalize_token(&co_val.display_text());
+            if !to.is_empty() && to == co {
+                score += 45;
+                reasons.push(format!("組織一致: {}", co_val.display_text()));
+            }
+        }
+
+        let shared_tags: Vec<&String> = cand
+            .tags
+            .iter()
+            .filter(|t| target_tags.contains(&normalize_token(t)))
+            .collect();
+        if !shared_tags.is_empty() {
+            score += (shared_tags.len().min(3) as u32) * 20;
+            let preview = shared_tags
+                .iter()
+                .take(2)
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            reasons.push(format!("共通タグ: {preview}"));
+        }
+
+        let cand_tokens = extract_significant_tokens(&cand.title);
+        let shared_words: Vec<&String> = target_tokens
+            .iter()
+            .filter(|w| cand_tokens.contains(*w))
+            .collect();
+        if !shared_words.is_empty() {
+            score += (shared_words.len().min(3) as u32) * 15;
+            reasons.push(format!("関連語: {}", shared_words[0]));
+        }
+
+        let cand_folder = cand.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        if !target_folder.is_empty() && target_folder == cand_folder && score > 0 {
+            score += 5;
+        } else if !target_folder.is_empty() && target_folder == cand_folder {
+            score += 8;
+            reasons.push(format!("同フォルダ: {target_folder}"));
+        }
+
+        if score > 0 {
+            hits.push(RelatedObjectHit {
+                path: cand.path.clone(),
+                title: cand.title.clone(),
+                kind: cand.kind,
+                score,
+                reasons,
+            });
+        }
+    }
+
+    hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    hits.truncate(limit);
+    hits
+}
+
+fn normalize_token(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let mapped = match ch {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+            '\u{3000}' => ' ',
+            other => other,
+        };
+        for lower in mapped.to_lowercase() {
+            if !lower.is_whitespace() && !matches!(lower, '-' | '_' | '・' | '/' | '\\') {
+                out.push(lower);
+            }
+        }
+    }
+    out.replace("株式会社", "")
+        .replace("(株)", "")
+        .replace("㈱", "")
+}
+
+fn extract_significant_tokens(title: &str) -> BTreeSet<String> {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .map(normalize_token)
+        .filter(|w| w.chars().count() >= 3)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1821,4 +2228,62 @@ mod tests {
         assert_eq!(meta.get("column_count"), Some(&PropertyValue::Number(3.0)));
         assert_eq!(meta.get("row_count_est"), Some(&PropertyValue::Number(2.0)));
     }
+
+    #[test]
+    fn suggests_property_merges_and_roundtrips_crosswalk() {
+        let objects = sample_research_objects();
+        let suggestions = suggest_property_merges(&objects, None);
+        assert!(
+            suggestions
+                .iter()
+                .any(|s| s.alias_key == "category" && s.canonical_key == "topic")
+        );
+
+        let mut cw = PropertyCrosswalk {
+            path: "ontology-crosswalk.md".into(),
+            title: "研究語彙".into(),
+            properties: BTreeMap::new(),
+        };
+        cw.properties.insert(
+            "topic".into(),
+            CrosswalkPropertyDef {
+                label: Some("トピック".into()),
+                value_type: Some("text".into()),
+                aliases: vec!["category".into()],
+                options: Vec::new(),
+            },
+        );
+        let rendered = render_property_crosswalk(&cw);
+        let reparsed = parse_property_crosswalk("ontology-crosswalk.md", &rendered)
+            .unwrap()
+            .expect("reparsed crosswalk");
+        assert_eq!(reparsed.canonical_key_for("category"), "topic");
+        // Once merged, category is no longer suggested.
+        let after = suggest_property_merges(&objects, Some(&reparsed));
+        assert!(!after.iter().any(|s| s.alias_key == "category"));
+    }
+
+    #[test]
+    fn surgically_updates_markdown_frontmatter_without_touching_body() {
+        let src = "---\ntype: research-note\ntitle: 比較メモ\nstatus: 未読\n---\n\n# 本文\nここは変更しない。\n";
+        let mut updates = BTreeMap::new();
+        updates.insert("status".into(), Some(PropertyValue::Text("引用済".into())));
+        updates.insert("topic".into(), Some(PropertyValue::Text("Ontology".into())));
+        let updated = update_markdown_frontmatter_props(src, &updates, Some(&["research".into()]));
+        assert!(updated.contains("status: \"引用済\""));
+        assert!(updated.contains("topic: \"Ontology\""));
+        assert!(updated.contains("# 本文\nここは変更しない。\n"));
+        assert!(updated.contains("type: \"research-note\""));
+    }
+
+    #[test]
+    fn finds_related_objects_across_pdf_and_markdown_via_crosswalk_and_tags() {
+        let objects = sample_research_objects();
+        let pdf = &objects[0];
+        let hits = find_related_objects(pdf, &objects, None, 5);
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].path, "notes/comparison.md");
+        assert!(hits[0].reasons.iter().any(|r| r.contains("#research")));
+    }
 }
+

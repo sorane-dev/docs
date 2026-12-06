@@ -456,6 +456,13 @@ impl MarkdownIndex {
             &credentials,
             &extracted_sources,
         );
+        if let Err(err) = vault_db::sync_base_sql_tables(
+            &folder.root,
+            &base_objects,
+            merged_crosswalk.as_ref(),
+        ) {
+            log::warn!("Failed to sync vault base SQL tables: {err}");
+        }
 
         Self {
             entries,

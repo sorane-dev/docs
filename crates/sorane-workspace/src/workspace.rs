@@ -3656,6 +3656,110 @@ impl SoraneWorkspace {
                             );
                         }
                     }
+
+                    // Phase 1C: Multi-format Live Context (related PDF / XLSX / CSV / MD via
+                    // shared topic, organization, tags, or normalized title tokens).
+                    let related = vault.related_objects_for(rel, 8);
+                    content = content.child(
+                        div()
+                            .px_1()
+                            .pt_2()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(format!("関連コンテキスト ({})", related.len())),
+                    );
+                    if related.is_empty() {
+                        content = content.child(
+                            div()
+                                .px_1()
+                                .pb_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("共通トピック・タグ・関連語を持つ他ファイルはありません。"),
+                        );
+                    } else {
+                        for (idx, hit) in related.into_iter().enumerate() {
+                            let full = vault.root().join(&hit.path);
+                            let split_path = full.clone();
+                            let reason_text = hit.reasons.join(" · ");
+                            content = content.child(
+                                v_flex()
+                                    .id(SharedString::from(format!("ws-related:{idx}:{}", hit.path)))
+                                    .cursor_pointer()
+                                    .px_1p5()
+                                    .py_1()
+                                    .gap(px(2.))
+                                    .rounded(px(4.))
+                                    .hover(|h| h.bg(theme.list_hover))
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .gap_1()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                h_flex()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .px_1()
+                                                            .rounded(px(3.))
+                                                            .bg(theme.secondary)
+                                                            .text_size(px(9.5))
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(hit.kind.badge()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(theme.foreground)
+                                                            .child(hit.title),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "ws-rel-split:{idx}"
+                                                    )))
+                                                    .px(px(4.))
+                                                    .rounded(px(3.))
+                                                    .text_size(px(10.))
+                                                    .text_color(theme.muted_foreground)
+                                                    .hover(|h| {
+                                                        h.bg(theme.background)
+                                                            .text_color(theme.foreground)
+                                                    })
+                                                    .child("◫")
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.open_path_in_split_pane(
+                                                            split_path.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    })),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(reason_text),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open_path_in_active_pane(full.clone(), window, cx);
+                                    })),
+                            );
+                        }
+                    }
                 }
                 (None, _) => {
                     content = content.child(
@@ -6149,18 +6253,87 @@ impl SoraneWorkspace {
             .filter(|s| !s.is_empty())
             .collect();
 
-        match vault.save_sidecar_meta(&target_rel, Some(&status), Some(&topic), &tags, None) {
+        match vault.save_object_meta(&target_rel, Some(&status), Some(&topic), &tags, None) {
             Ok(saved_path) => {
                 let name = saved_path
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("sidecar.meta.md")
+                    .unwrap_or("metadata.md")
                     .to_owned();
                 self.refresh_vault_folder(window, cx);
-                self.base_view.status_message = Some(format!("サイドカーを保存しました: {name}"));
+                self.base_view.status_message = Some(format!("属性を保存しました: {name}"));
             }
             Err(err) => {
-                self.base_view.status_message = Some(format!("サイドカー保存に失敗: {err}"));
+                self.base_view.status_message = Some(format!("属性保存に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn accept_crosswalk_suggestion(
+        &mut self,
+        canonical_key: &str,
+        alias_key: &str,
+        label: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        match vault.save_crosswalk_alias(canonical_key, alias_key, label) {
+            Ok(saved_path) => {
+                let name = saved_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("ontology-crosswalk.md")
+                    .to_owned();
+                self.refresh_vault_folder(window, cx);
+                self.base_view.status_message = Some(format!(
+                    "語彙統合を保存しました: {alias_key} → {canonical_key} ({name})"
+                ));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("語彙統合の保存に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_current_base_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let mut spec = self.base_view.effective_spec(vault.base_views());
+        let file_name = if !spec.path.is_empty() && spec.path.ends_with(".base.md") {
+            spec.path.clone()
+        } else {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if spec.title == "Vault Base" {
+                spec.title = format!("カスタムビュー {ts}");
+            }
+            format!("view-{ts}.base.md")
+        };
+        match vault.save_base_view(&file_name, &spec) {
+            Ok(saved_path) => {
+                let rel = saved_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&file_name)
+                    .to_owned();
+                self.refresh_vault_folder(window, cx);
+                self.base_view.selected_view_path = Some(rel.clone());
+                self.base_view.status_message = Some(format!("ビューを保存しました: {rel}"));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("ビュー保存に失敗: {err}"));
             }
         }
         cx.notify();
