@@ -148,6 +148,7 @@ pub(crate) mod timeline_insert;
 pub mod toolbar;
 pub(crate) mod advanced_filter;
 pub(crate) mod analysis_panel;
+mod table_compare;
 pub(crate) mod solver_panel;
 pub(crate) mod autocorrect;
 // The pen and recognition code is shared by the three formats: shell/ink.rs (kept under this name for this directory and its tests).

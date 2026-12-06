@@ -14,6 +14,7 @@ use ibis_doc_model::{
 use crate::shell::chrome::{Handler, MenuEntry, MenuItem, Menus, Submenu, ToolButton, ToolItem};
 use crate::shell::editor::BaseEditor;
 use crate::ext::*;
+use crate::table_compare::TableComparisonExtCrate as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
@@ -2979,6 +2980,14 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
         }
     }
     menus.connect("xlsx.data-analysis", |this, window, cx| this.open_analysis_panel(window, cx));
+    let mut compare: MenuEntry = MenuItem::tr("xlsx.compare.add").icon("bar_chart")
+        .on(|this, window, cx| this.pin_table_comparison(window, cx)).into();
+    for (_, entries) in menus.menus.iter_mut() {
+        match insert_after(entries, "xlsx.data-analysis", compare) {
+            Ok(()) => break,
+            Err(back) => compare = back,
+        }
+    }
     let mut solver: MenuEntry = MenuItem::tr("xlsx.solver").icon("functions").on(|this, window, cx| this.open_solver_panel(window, cx)).into();
     for (_, entries) in menus.menus.iter_mut() {
         match insert_after(entries, "xlsx.data-analysis", solver) {

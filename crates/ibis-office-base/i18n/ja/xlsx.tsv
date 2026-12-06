@@ -3307,6 +3307,29 @@ query.report-quotient-excluded-both	対象外の理由：増減の符号とグ�
 query.report-quotient-subtotal-direction	符号のみ（{count}件） {total} {unit}
 query.report-quotient-subtotal-name	名前のみ（{count}件） {total} {unit}
 query.report-quotient-subtotal-both	両方（{count}件） {total} {unit}
+xlsx.compare.add	比較に追加
+xlsx.compare.title	データの比較
+xlsx.compare.scope	{table} · 集計範囲はテーブル全体
+xlsx.compare.entity	比較する項目
+xlsx.compare.metric	指標（合計）
+xlsx.compare.breakdown	内訳の項目
+xlsx.compare.none	なし
+xlsx.compare.select-row	テーブルのデータ行か、その行を参照するグラフの棒を選択してください。
+xlsx.compare.same-table	比較中のテーブルから対象を選択してください。
+xlsx.compare.limit	比較できる対象は3件までです。追加するには、比較から1件外してください。
+xlsx.compare.empty-key	「比較する項目」に値がある行を選択してください。
+xlsx.compare.table-unavailable	比較元のテーブルが見つかりません。
+xlsx.compare.column-unavailable	比較に使う列を選び直してください。
+xlsx.compare.blank-category	内訳の値なし
+xlsx.compare.baseline	基準
+xlsx.compare.set-baseline	基準にする
+xlsx.compare.remove	外す
+xlsx.compare.delta	差 {delta}（{rate}）
+xlsx.compare.counts	数値 {count}件 · 集計外 {skipped}件
+xlsx.compare.details	内訳
+xlsx.compare.detail-delta	{value}（差 {delta}）
+xlsx.compare.previous	前へ
+xlsx.compare.next	次へ
 query.report-chart-preview-on-sheet	シートに更新候補の図を表示中です。棒を選ぶと候補の根拠セルが表示されます。
 query.report-chart-preview-evidence	更新候補の図の根拠
 xlsx.reconcile-datasets.title	外部名寄せデータセット…

@@ -3310,6 +3310,29 @@ query.report-quotient-excluded-both	Excluded by contribution direction and group
 query.report-quotient-subtotal-direction	Direction only ({count}): {total} {unit}
 query.report-quotient-subtotal-name	Name only ({count}): {total} {unit}
 query.report-quotient-subtotal-both	Both conditions ({count}): {total} {unit}
+xlsx.compare.add	Add to Comparison
+xlsx.compare.title	Data Comparison
+xlsx.compare.scope	{table} · Entire table
+xlsx.compare.entity	Compare by
+xlsx.compare.metric	Measure (sum)
+xlsx.compare.breakdown	Break down by
+xlsx.compare.none	None
+xlsx.compare.select-row	Select a table data row or a chart bar linked to that row.
+xlsx.compare.same-table	Select a value from the table you are comparing.
+xlsx.compare.limit	You can compare up to three values. Remove one to add another.
+xlsx.compare.empty-key	Select a row with a value in the comparison column.
+xlsx.compare.table-unavailable	The source table is unavailable.
+xlsx.compare.column-unavailable	Select the comparison columns again.
+xlsx.compare.blank-category	No category value
+xlsx.compare.baseline	Baseline
+xlsx.compare.set-baseline	Set Baseline
+xlsx.compare.remove	Remove
+xlsx.compare.delta	Δ {delta} ({rate})
+xlsx.compare.counts	{count} numeric · {skipped} excluded
+xlsx.compare.details	Breakdown
+xlsx.compare.detail-delta	{value} (Δ {delta})
+xlsx.compare.previous	Previous
+xlsx.compare.next	Next
 query.report-chart-preview-on-sheet	The sheet shows proposed charts. Select a bar to see its proposed source cells.
 query.report-chart-preview-evidence	Proposed chart evidence
 xlsx.reconcile-datasets.title	External Reconcile Datasets…

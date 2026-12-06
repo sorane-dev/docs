@@ -473,6 +473,7 @@ pub struct BaseEditor {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) assistant_socket: Option<ibis_mcp::assistant_endpoint::SocketLifetime>,
     pub ai_assistant: Option<crate::ai_assistant::AiAssistantState>,
+    pub(crate) assistant_sidebar_suspended: bool,
     pub inline_completion: crate::markdown_split::InlineCompletionState,
     pub compact_viewport: bool,
     _zoom_subscription: Subscription,
@@ -1026,6 +1027,7 @@ impl BaseEditor {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             assistant_socket: None,
             ai_assistant: None,
+            assistant_sidebar_suspended: false,
             inline_completion: Default::default(),
             compact_viewport: false,
             _zoom_subscription: zoom_subscription,
