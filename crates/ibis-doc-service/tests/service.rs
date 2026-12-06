@@ -45,6 +45,7 @@ fn mcp_catalog_names_follow_the_naming_rule() {
         "app_unregister_reconcile_dataset",
         "app_reconcile_status",
         "app_query_vault_base",
+        "app_unify_vault_entity_variants",
         "app_validate_building_confirmation",
         "app_convert_icba_building_xml",
         "app_prefill_building_xlsx",
