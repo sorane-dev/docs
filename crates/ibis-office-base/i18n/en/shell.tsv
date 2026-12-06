@@ -2636,3 +2636,11 @@ password.strength.fair	Strength: Fair (~{bits} bits; 80+ bits recommended)
 password.strength.strong	Strength: Strong (~{bits} bits)
 password.strength.very-strong	Strength: Very strong (~{bits} bits)
 password.weak-warning	This password is short or easy to guess. Consider using "Generate strong password".
+shell.infobar.sensitivity.title	Sensitivity: {label}
+shell.infobar.sensitivity.message	External AI assistant transmission is blocked by default for this document to prevent data leaks.
+shell.infobar.sensitivity.message-allowed	External AI assistant transmission is temporarily allowed for this session.
+shell.infobar.sensitivity.allow-ai	Allow AI for this session
+shell.infobar.sensitivity.block-ai	Block AI again
+shell.ai.dlp.blocked-password	Data leak prevention (DLP): Password-protected documents are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.blocked-label	Data leak prevention (DLP): Documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.blocked-both	Data leak prevention (DLP): Password-protected documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.

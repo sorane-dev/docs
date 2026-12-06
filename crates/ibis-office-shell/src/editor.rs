@@ -574,6 +574,10 @@ pub struct BaseEditor {
     /// what is saved is protected again with it.
     #[cfg(not(target_family = "wasm"))]
     pub protection_password: Option<String>,
+    /// Detected sensitivity / confidentiality label on the open document (e.g. Microsoft Purview `MSIP_Label_*`).
+    pub sensitivity_label: Option<ibis_formats::sensitivity::SensitivityLabel>,
+    /// Explicit per-document session override permitting external AI transmission on a protected/confidential document.
+    pub ai_dlp_override: bool,
     /// The colours picked lately from a palette, the last first (for the palette's row of them).
     pub recent_colors: Vec<ibis_doc_model::Rgb>,
     pub(crate) design_token_colors: Vec<(String, ibis_doc_model::Rgb)>,
@@ -1087,6 +1091,8 @@ impl BaseEditor {
             recent_files: crate::recent_files::load(),
             #[cfg(not(target_family = "wasm"))]
             protection_password: None,
+            sensitivity_label: None,
+            ai_dlp_override: false,
             recent_colors: Vec::new(),
             design_token_colors: Vec::new(),
             last_colors: Default::default(),
@@ -1769,6 +1775,8 @@ impl BaseEditor {
             self.path = None;
             self.protection_password = None;
         }
+        self.sensitivity_label = None;
+        self.ai_dlp_override = false;
         self.zoom = with_format!(self, initial_zoom(self));
         // A document's and a presentation's zoom is the file's (Word's `w:zoom`, PowerPoint's slide view scale); a file that has none, and a new
         // file, take the zoom the last window was at (GitHub issue #237). A workbook's zoom is its sheets' own.
@@ -3090,6 +3098,8 @@ impl BaseEditor {
                         this.refresh_window_title(window);
                         this.watch.known = stamp_before_read;
                         this.protection_password = loaded.password.clone();
+                        this.sensitivity_label = loaded.sensitivity_label.clone();
+                        this.ai_dlp_override = false;
                     }
                     this.set_production_image_view(production_image, loaded.exr_exposure);
                     this.image_sequence = sequence;
@@ -3904,6 +3914,8 @@ impl BaseEditor {
         let standard_source_path = self.standard_source_path.clone();
         #[cfg(not(target_family = "wasm"))]
         let protection_password = self.protection_password.clone();
+        let sensitivity_label = self.sensitivity_label.clone();
+        let ai_dlp_override = self.ai_dlp_override;
         let jtd_original = self.jtd.original.clone();
         let jtd_omissions = self.jtd.omissions;
         let jtd_gallery = self.jtd.gallery;
@@ -3949,6 +3961,8 @@ impl BaseEditor {
                 editor.structured_preview = structured_preview;
                 #[cfg(not(target_family = "wasm"))]
                 { editor.standard_source_path = standard_source_path; editor.protection_password = protection_password; editor.bom_source = bom_source; }
+                editor.sensitivity_label = sensitivity_label;
+                editor.ai_dlp_override = ai_dlp_override;
                 editor.jtd.original = jtd_original;
                 editor.jtd.omissions = jtd_omissions;
                 editor.jtd.gallery = jtd_gallery;
@@ -6671,6 +6685,8 @@ impl BaseEditor {
                 recent_files: _,
                 #[cfg(not(target_family = "wasm"))]
                 protection_password: _,
+                sensitivity_label: _,
+                ai_dlp_override: _,
                 recent_colors: _,
                 design_token_colors: _,
                 last_colors: _,

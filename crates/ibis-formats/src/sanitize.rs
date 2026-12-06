@@ -41,6 +41,8 @@ pub struct RiskReport {
     pub tracked_changes_count: usize,
     pub speaker_notes_count: usize,
     pub pii_findings: Vec<PiiFinding>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,6 +139,9 @@ pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
         report.metadata.manager = first_child_text(&doc, root, "Manager");
     }
     report.metadata.has_custom_props = pkg.contains("docProps/custom.xml");
+    report.sensitivity_label = crate::sensitivity::inspect_ooxml_package_sensitivity(&pkg)
+        .ok()
+        .flatten();
 
     let part_names: Vec<String> = pkg.names().map(str::to_string).collect();
 

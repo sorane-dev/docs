@@ -279,6 +279,38 @@ fn set_pdf_password(service: &mut Service, args: &Value) -> Result<Value, ToolEr
     Ok(out)
 }
 
+fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx", "pdf", "md", "markdown"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let is_pdf_encrypted = bytes.starts_with(b"%PDF-")
+        && PdfContainer::from_bytes(bytes.clone())
+            .err()
+            .is_some_and(|e| e.kind() == ibis_pdf::ErrorKind::NeedsPassword);
+    let is_ooxml_encrypted = ibis_formats::is_encrypted(&bytes);
+    let is_encrypted = is_pdf_encrypted || is_ooxml_encrypted;
+
+    let label = if is_encrypted {
+        None
+    } else {
+        ibis_formats::sensitivity::inspect_bytes_sensitivity(&bytes, file_name)
+    };
+    let dlp_verdict = ibis_formats::sensitivity::evaluate_ai_dlp(is_encrypted, label.as_ref(), false);
+    Ok(json!({
+        "path": path.display().to_string(),
+        "is_encrypted": is_encrypted,
+        "sensitivity_label": label,
+        "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
+        "ai_dlp_verdict": dlp_verdict,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -297,6 +329,19 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_password_strength,
+        },
+        Tool {
+            name: "app_get_sensitivity_label",
+            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), custom sensitivity labels, encryption status, and default AI DLP guard verdict.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[("path", string("Readable .docx, .xlsx, .pptx, .pdf, or .md file path."))],
+                    &["path"],
+                )
+            },
+            run: get_sensitivity_label,
         },
         Tool {
             name: "app_set_pdf_password",
@@ -425,5 +470,40 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.message.contains("strength"));
+    }
+
+    #[test]
+    fn sensitivity_label_tool_detects_labels_and_encrypted_dlp_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let md_path = dir.path().join("board.md");
+        fs::write(&md_path, "---\ntitle: Board\nsensitivity: 社外秘\n---\n\nSecret content\n").unwrap();
+        let pdf_path = dir.path().join("plain.pdf");
+        let enc_pdf_path = dir.path().join("protected.pdf");
+        fs::write(&pdf_path, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let md_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": md_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(md_res["sensitivity_label"]["level"], "confidential");
+        assert_eq!(md_res["sensitivity_label"]["display_name"], "社外秘");
+        assert_eq!(md_res["ai_dlp_blocked_by_default"], true);
+
+        let plain_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": pdf_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(plain_res["is_encrypted"], false);
+        assert_eq!(plain_res["ai_dlp_blocked_by_default"], false);
+
+        svc.call(
+            "app_set_pdf_password",
+            &json!({ "path": pdf_path.to_string_lossy(), "output_path": enc_pdf_path.to_string_lossy() }),
+        )
+        .unwrap();
+        let enc_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": enc_pdf_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(enc_res["is_encrypted"], true);
+        assert_eq!(enc_res["ai_dlp_blocked_by_default"], true);
     }
 }

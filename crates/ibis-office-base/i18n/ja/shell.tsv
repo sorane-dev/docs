@@ -2634,3 +2634,11 @@ password.strength.fair	強度: 普通（約 {bits} bit・推奨 80 bit 以上）
 password.strength.strong	強度: 強い（約 {bits} bit）
 password.strength.very-strong	強度: 非常に強い（約 {bits} bit）
 password.weak-warning	短い、または推測されやすいパスワードです。「強いパスワードを生成」の利用を推奨します。
+shell.infobar.sensitivity.title	機密区分: {label}
+shell.infobar.sensitivity.message	情報漏洩防止のため、この文書では外部 AI アシスタントへの送信が既定で遮断されています。
+shell.infobar.sensitivity.message-allowed	このセッションでは外部 AI アシスタントへの送信が一時許可されています。
+shell.infobar.sensitivity.allow-ai	このセッションのみ AI 送信を許可
+shell.infobar.sensitivity.block-ai	AI 送信を再び遮断
+shell.ai.dlp.blocked-password	情報漏洩防止（DLP）: パスワード保護された文書は既定で外部 AI に送信されません。送信するには上部の情報バーまたは明示的な許可で解除してください。
+shell.ai.dlp.blocked-label	情報漏洩防止（DLP）: 機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
+shell.ai.dlp.blocked-both	情報漏洩防止（DLP）: パスワード保護かつ機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
