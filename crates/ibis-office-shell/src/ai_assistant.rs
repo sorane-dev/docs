@@ -6053,7 +6053,7 @@ impl BaseEditor {
         let law_baseline = self.ai_assistant.as_mut()
             .map_or(&mut fallback, |panel| &mut panel.pending_old_lawtext);
         let (mut result, commands, label) = Self::stage_document_tool(kind, format, call, turn, law_baseline);
-        if kind == AiDocKind::Pptx && name == "pptx_inspect_layout"
+        if kind == AiDocKind::Pptx && name == "pptx_get_slide_layout"
             && self.file_id == turn.file_id && self.presentation() == &turn.base
             && let Ok(mut report) = serde_json::from_str::<serde_json::Value>(&result)
             && let Some(index) = report["slide"].as_u64().and_then(|number| usize::try_from(number).ok())

@@ -26,7 +26,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: get_slide,
         },
         Tool {
-            name: "pptx_inspect_layout",
+            name: "pptx_get_slide_layout",
             description: "Check a slide's current draft before and after layout or text edits. Returns canvas size, visible shape bounds outside the slide, and potential overlaps in points. Bounds checks do not measure text fit or painted pixels.",
             access: Access::Read,
             returns_content: true,

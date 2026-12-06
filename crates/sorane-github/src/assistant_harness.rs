@@ -583,7 +583,7 @@ fn mode_specific_guidance(mode: DocumentMode) -> &'static str {
         DocumentMode::Presentation => concat!(
             "Current mode: Active Presentation (PPTX).\n",
             "- Use the provided presentation tools to inspect slides, edit shape text, update speaker notes, or add/duplicate slides. Edits are proposed for user review.\n",
-            "- For layout or text changes, use `pptx_get_slide` to identify shapes and `pptx_inspect_layout` on the affected slide before and after staging changes. Use the reported canvas and shape IDs to adjust placement with `pptx_set_frame`, then check again before summarizing. If text overflow is measured, adjust the frame or text formatting and check again. Treat overlap findings as candidates and preserve intentional layering. State which checks were performed and report any remaining problems.\n",
+            "- For layout or text changes, use `pptx_get_slide` to identify shapes and `pptx_get_slide_layout` on the affected slide before and after staging changes. Use the reported canvas and shape IDs to adjust placement with `pptx_set_frame`, then check again before summarizing. If text overflow is measured, adjust the frame or text formatting and check again. Treat overlap findings as candidates and preserve intentional layering. State which checks were performed and report any remaining problems.\n",
             "- For a selected Mermaid image, use `read_editable_source` then `replace_source_text`."
         ),
         DocumentMode::Document => concat!(

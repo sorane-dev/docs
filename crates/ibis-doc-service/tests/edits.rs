@@ -455,7 +455,7 @@ fn pptx_layout_inspection_reads_staged_geometry_and_rechecks_after_repair() {
         "frame": {"x": right - 80.0, "y": bottom - 40.0, "width": 90, "height": 60}
     }));
 
-    let (report, commands) = call("pptx_inspect_layout", json!({"slide": 1}));
+    let (report, commands) = call("pptx_get_slide_layout", json!({"slide": 1}));
     assert!(commands.is_empty());
     assert_eq!(report["canvas"], json!({"width_pt": right, "height_pt": bottom}));
     assert_eq!(report["out_of_bounds_count"], 1);
@@ -469,7 +469,7 @@ fn pptx_layout_inspection_reads_staged_geometry_and_rechecks_after_repair() {
     call("pptx_set_frame", json!({"slide": 1, "frames": [
         {"shape": front["shape"], "x": right - 235.0, "y": bottom - 80.0, "width": 90, "height": 60}
     ]}));
-    let (repaired, commands) = call("pptx_inspect_layout", json!({"slide": 1}));
+    let (repaired, commands) = call("pptx_get_slide_layout", json!({"slide": 1}));
     assert!(commands.is_empty());
     assert_eq!(repaired["out_of_bounds_count"], 0);
     assert!(repaired["possible_overlaps"].as_array().unwrap().iter().all(|pair|
