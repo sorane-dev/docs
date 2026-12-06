@@ -195,6 +195,28 @@ flowchart LR
 - Markdown Frontmatter のインライン編集（本文無改変の外科的更新）と Binding IR 経由の XLSX 書き戻し
 - ビュー定義（`*.base.md`）の GUI 保存・切り替え・カード／グループ表示
 
-### Phase 1C（Turso SQL & コンテキスト統合）
-- `vault://` 仮想データセットとして `SqliteQuerySession` に接続（Vault × 外部 CSV/Access/Parquet の SQL JOIN と `QueryReport` 化）
-- 個別ファイル閲覧時の右ドック「関連コンテキストパネル」（`FIELDMATCH` によるゆるい名寄せリンク）
+### Phase 1C（完了：Turso SQL & コンテキスト統合）
+- `vault_db` v5 にフラットな SQL 向けテーブル `vault_base_summary` / `vault_object_props` を同期し、Turso `SqliteQuerySession` から外部 CSV / Access / Parquet とそのまま SQL `JOIN` 可能にした。
+- 右ドックの `Backlinks` パネルにマルチフォーマット「関連コンテキスト（Live Context）」セクションを統合。
+
+### Phase 2（完了：横断 Entity Resolution・Data Health・Lineage・Actionable Reconcile）
+- `resolve_vault_entities` / `synthesize_entity_record` / `audit_vault_data_health` により、フォルダ横断の日本語表記ゆれ名寄せ・Golden Record 合成（値衝突検知）・スキーマドリフト／鮮度低下／孤立サイドカー監査を実装。
+- `plan_entity_unification` + `Folder::unify_entity_variants` により、Markdown Frontmatter 外科的更新＋非破壊サイドカー更新で表記ゆれをプレビュー付き一括統一。
+- `build_vault_lineage` / `impact_analysis_for` / `render_lineage_mermaid` により、サイドカー・Crosswalk・提出レシート・共有エンティティの型付き Lineage と Mermaid `flowchart LR` 生成を実現。
+- `golden_record_to_prefill_payload` でエンティティの Golden Record を Binding IR（`app_get_binding_plan`）互換ペイロードへ変換。
+
+### Phase 3（完了：Actionable Ontology・JSON-LD・MCP ツール 10 種）
+- 宣言的 OKF `type: ontology-action`（`OntologyActionSpec`）とエンティティ別アクション照合（`match_actions_for_entity`）を追加。
+- Schema.org / Dublin Core 互換の JSON-LD エクスポート（`export_ontology_jsonld`）をコア・MCP・Live Base View UI に実装。
+- `crates/ibis-doc-service/src/tools_ontology.rs` に `--allow-dir` 境界付きの 10 MCP ツールを公開：
+  1. `app_get_vault_ontology_summary`
+  2. `app_query_vault_base`
+  3. `app_get_vault_entity_clusters`
+  4. `app_get_vault_data_health`
+  5. `app_get_vault_lineage`
+  6. `app_list_vault_ontology_actions`
+  7. `app_export_vault_ontology_jsonld`
+  8. `app_apply_vault_crosswalk_alias`
+  9. `app_unify_vault_entity_variants`
+  10. `app_export_vault_base_xlsx`
+

@@ -18,15 +18,16 @@ use std::time::UNIX_EPOCH;
 
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewSpec, CrosswalkPropertyDef, DEFAULT_ENTITY_KEYS,
-    FileMetaSidecar, PropertyCrosswalk, PropertySourceLayer, PropertyValue, SortDirection,
-    VaultObjectRecord, audit_vault_data_health, build_vault_lineage, collect_observed_property_keys,
-    evaluate_base_view, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
+    FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
+    SortDirection, VaultObjectRecord, audit_vault_data_health, build_vault_lineage,
+    collect_observed_property_keys, evaluate_base_view, export_base_view_xlsx,
+    export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
     extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
-    impact_analysis_for, normalize_key, parse_base_view_markdown, parse_file_meta_sidecar,
-    parse_obsidian_base_yaml, parse_property_crosswalk, plan_entity_unification,
-    render_file_meta_sidecar, render_lineage_mermaid, render_property_crosswalk,
-    resolve_vault_entities, suggest_property_merges, synthesize_entity_record,
-    update_markdown_frontmatter_props,
+    impact_analysis_for, match_actions_for_entity, normalize_key, parse_base_view_markdown,
+    parse_file_meta_sidecar, parse_obsidian_base_yaml, parse_ontology_action_markdown,
+    parse_property_crosswalk, plan_entity_unification, render_file_meta_sidecar,
+    render_lineage_mermaid, render_property_crosswalk, resolve_vault_entities,
+    suggest_property_merges, synthesize_entity_record, update_markdown_frontmatter_props,
 };
 use serde_json::{Value, json};
 
@@ -81,6 +82,22 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: get_lineage,
         },
         Tool {
+            name: "app_list_vault_ontology_actions",
+            description: "List declarative OKF `type: ontology-action` definitions in a Vault and optionally match applicable actions + prefill payload for a resolved entity canonical_id.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_list_actions,
+            run: list_ontology_actions,
+        },
+        Tool {
+            name: "app_export_vault_ontology_jsonld",
+            description: "Export the Vault's dynamic ontology (Crosswalk vocabulary, multi-format objects, and resolved entity clusters) as standard JSON-LD (@context + @graph) aligned with Schema.org and Dublin Core.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_vault_folder_only,
+            run: export_vault_jsonld,
+        },
+        Tool {
             name: "app_apply_vault_crosswalk_alias",
             description: "Persist an approved dynamic Crosswalk alias mapping (alias_key -> canonical_key) into the Vault's OKF `type: ontology-crosswalk` Markdown note under allowed directories.",
             access: Access::File,
@@ -95,6 +112,14 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: true,
             schema: &schema_unify_variants,
             run: unify_entity_variants,
+        },
+        Tool {
+            name: "app_export_vault_base_xlsx",
+            description: "Evaluate a Vault Base View query and export the resulting multi-format table to a new Excel/Google-Sheets-compatible .xlsx file under allowed directories (refuses to overwrite existing files).",
+            access: Access::File,
+            returns_content: false,
+            schema: &schema_export_base_xlsx,
+            run: export_vault_base_xlsx,
         },
     ]
 }
@@ -277,6 +302,54 @@ fn schema_unify_variants() -> Value {
     )
 }
 
+fn schema_list_actions() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "canonical_id",
+                string("Optional entity canonical_id to match applicable actions and return a prefill_payload."),
+            ),
+        ],
+        &["vault_dir"],
+    )
+}
+
+fn schema_export_base_xlsx() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "output_path",
+                string("Destination .xlsx file path under --allow-dir (must not already exist)."),
+            ),
+            (
+                "view_path",
+                string("Optional Vault-relative path to a *.base.md or .base view definition."),
+            ),
+            (
+                "kind",
+                string("Optional file kind filter: markdown, pdf, xlsx, docx, pptx, csv, xml, credential."),
+            ),
+            (
+                "folder",
+                string("Optional Vault-relative subfolder filter."),
+            ),
+            (
+                "search",
+                string("Optional free-text search filter."),
+            ),
+        ],
+        &["vault_dir", "output_path"],
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Vault lightweight scanner (bounded, read-only, no external DB dependency)
 // ---------------------------------------------------------------------------
@@ -285,6 +358,7 @@ struct ScannedVault {
     objects: Vec<VaultObjectRecord>,
     views: Vec<BaseViewSpec>,
     crosswalk: Option<PropertyCrosswalk>,
+    actions: Vec<OntologyActionSpec>,
     truncated: bool,
 }
 
@@ -309,6 +383,7 @@ fn scan_vault_folder(root: &Path) -> ScannedVault {
     let mut views = Vec::new();
     let mut sidecars: BTreeMap<String, FileMetaSidecar> = BTreeMap::new();
     let mut merged_cw: Option<PropertyCrosswalk> = None;
+    let mut actions = Vec::new();
 
     struct RawItem {
         relative: String,
@@ -363,6 +438,9 @@ fn scan_vault_folder(root: &Path) -> ScannedVault {
                         Some(existing) => existing.merge(&cw),
                         None => merged_cw = Some(cw),
                     }
+                }
+                if let Ok(Some(act)) = parse_ontology_action_markdown(&relative, &content) {
+                    actions.push(act);
                 }
             }
         } else if ext == "base" && size_bytes <= 512 * 1024 {
@@ -462,10 +540,12 @@ fn scan_vault_folder(root: &Path) -> ScannedVault {
         objects.push(rec);
     }
 
+    actions.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     ScannedVault {
         objects,
         views,
         crosswalk: merged_cw,
+        actions,
         truncated,
     }
 }
@@ -877,6 +957,107 @@ fn unify_entity_variants(service: &mut Service, args: &Value) -> Result<Value, T
     }))
 }
 
+fn list_ontology_actions(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let root = resolve_vault_dir(service, args)?;
+    let scanned = scan_vault_folder(&root);
+    let canonical_id = args
+        .opt_str("canonical_id")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut matched_actions = scanned.actions.clone();
+    let mut prefill_payload: Option<Value> = None;
+    if let Some(cid) = canonical_id {
+        let clusters = resolve_vault_entities(
+            &scanned.objects,
+            scanned.crosswalk.as_ref(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let Some(cluster) = clusters.iter().find(|c| c.canonical_id == cid) else {
+            return Err(ToolError::invalid(format!("entity cluster not found: {cid}")));
+        };
+        let golden = synthesize_entity_record(cluster, &scanned.objects, scanned.crosswalk.as_ref());
+        matched_actions = match_actions_for_entity(&golden, &scanned.actions);
+        prefill_payload = Some(golden_record_to_prefill_payload(&golden));
+    }
+
+    Ok(json!({
+        "vault_dir": paths::shown(&root),
+        "canonical_id": canonical_id,
+        "action_count": matched_actions.len(),
+        "actions": matched_actions,
+        "builtin_actions": [
+            {"id": "unify_variants", "tool": "app_unify_vault_entity_variants"},
+            {"id": "export_base_xlsx", "tool": "app_export_vault_base_xlsx"},
+            {"id": "export_jsonld", "tool": "app_export_vault_ontology_jsonld"}
+        ],
+        "prefill_payload": prefill_payload,
+    }))
+}
+
+fn export_vault_jsonld(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let root = resolve_vault_dir(service, args)?;
+    let scanned = scan_vault_folder(&root);
+    let clusters = resolve_vault_entities(
+        &scanned.objects,
+        scanned.crosswalk.as_ref(),
+        DEFAULT_ENTITY_KEYS,
+    );
+    let jsonld = export_ontology_jsonld(&scanned.objects, scanned.crosswalk.as_ref(), &clusters);
+    Ok(json!({
+        "vault_dir": paths::shown(&root),
+        "object_count": scanned.objects.len(),
+        "entity_cluster_count": clusters.len(),
+        "jsonld": jsonld,
+    }))
+}
+
+fn export_vault_base_xlsx(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let root = resolve_vault_dir(service, args)?;
+    let out_raw = args.str_arg("output_path")?;
+    let out_path = paths::resolve(&service.allow_dirs, out_raw, &["xlsx"], false)?;
+    if out_path.exists() {
+        return Err(ToolError::invalid(format!(
+            "output file already exists (refusing to overwrite): {}",
+            paths::shown(&out_path)
+        )));
+    }
+
+    let scanned = scan_vault_folder(&root);
+    let mut spec = args
+        .opt_str("view_path")?
+        .and_then(|vp| scanned.views.iter().find(|v| v.path == vp))
+        .cloned()
+        .unwrap_or_else(BaseViewSpec::default_all);
+    if let Some(kind_str) = args.opt_str("kind")? {
+        let kind = BaseObjectKind::parse_str(kind_str)
+            .ok_or_else(|| ToolError::invalid(format!("unknown kind: {kind_str}")))?;
+        spec.source.kinds = vec![kind];
+    }
+    if let Some(folder) = args.opt_str("folder")? {
+        if !folder.trim().is_empty() {
+            spec.source.folders = vec![folder.trim().to_owned()];
+        }
+    }
+    let search = args.opt_str("search")?.unwrap_or("");
+    let result = evaluate_base_view(&scanned.objects, &spec, scanned.crosswalk.as_ref(), search);
+    let bytes = export_base_view_xlsx(&result, &result.title)
+        .map_err(|err| ToolError::new("export_error", err.to_string()))?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| ToolError::new("io_error", format!("failed to create dir: {err}")))?;
+    }
+    std::fs::write(&out_path, &bytes)
+        .map_err(|err| ToolError::new("io_error", format!("failed to write xlsx: {err}")))?;
+
+    Ok(json!({
+        "output_path": paths::shown(&out_path),
+        "title": result.title,
+        "row_count": result.rows.len(),
+        "bytes": bytes.len(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -888,6 +1069,7 @@ mod tests {
         let root = dir.path();
         std::fs::create_dir_all(root.join("notes")).unwrap();
         std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::create_dir_all(root.join("actions")).unwrap();
 
         std::fs::write(
             root.join("notes/a.md"),
@@ -900,13 +1082,18 @@ mod tests {
         )
         .unwrap();
         std::fs::write(root.join("data/sample.csv"), "id,val\n1,10\n2,20\n").unwrap();
+        std::fs::write(
+            root.join("actions/fill-cert.md"),
+            "---\ntype: ontology-action\nid: fill-employment-cert\ntitle: 就労証明書を作成\naction_kind: binding_prefill\ntarget_entity_keys: [organization]\nbinding_spec_path: forms/employment.binding.json\n---\n",
+        )
+        .unwrap();
 
         let mut svc = Service::new(&[root.to_path_buf()], false, Limits::default());
         let dir_str = root.to_str().unwrap();
 
         // 1. Summary detects unmerged `category` -> `topic`
         let summary = get_ontology_summary(&mut svc, &json!({"vault_dir": dir_str})).unwrap();
-        assert_eq!(summary["total_objects"], 3);
+        assert_eq!(summary["total_objects"], 4);
         assert!(
             summary["merge_suggestions"]
                 .as_array()
@@ -1003,5 +1190,53 @@ mod tests {
         let note_b_after = std::fs::read_to_string(root.join("notes/b.md")).unwrap();
         assert!(note_b_after.contains("Body B"));
         assert!(note_b_after.contains("株式会社ソラネ"));
+
+        // 8. List declarative ontology actions matched to the organization entity
+        let actions = list_ontology_actions(
+            &mut svc,
+            &json!({"vault_dir": dir_str, "canonical_id": cid}),
+        )
+        .unwrap();
+        assert_eq!(actions["action_count"], 1);
+        assert_eq!(actions["actions"][0]["id"], "fill-employment-cert");
+        assert_eq!(
+            actions["prefill_payload"]["data"]["organization"],
+            "株式会社ソラネ"
+        );
+
+        // 9. Export standard JSON-LD (@context + @graph)
+        let jsonld = export_vault_jsonld(&mut svc, &json!({"vault_dir": dir_str})).unwrap();
+        assert_eq!(jsonld["jsonld"]["@context"]["schema"], "https://schema.org/");
+        assert!(
+            jsonld["jsonld"]["@graph"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["@type"] == "schema:Organization")
+        );
+
+        // 10. Export Base View to a new .xlsx file (and refuse overwrite)
+        let out_xlsx = root.join("exported-base.xlsx");
+        let exported = export_vault_base_xlsx(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "output_path": out_xlsx.to_str().unwrap(),
+                "kind": "markdown"
+            }),
+        )
+        .unwrap();
+        assert!(out_xlsx.is_file());
+        assert!(exported["row_count"].as_u64().unwrap() >= 2);
+        assert!(
+            export_vault_base_xlsx(
+                &mut svc,
+                &json!({
+                    "vault_dir": dir_str,
+                    "output_path": out_xlsx.to_str().unwrap()
+                }),
+            )
+            .is_err()
+        );
     }
 }

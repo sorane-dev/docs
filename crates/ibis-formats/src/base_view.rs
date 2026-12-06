@@ -2788,6 +2788,252 @@ pub fn golden_record_to_prefill_payload(record: &GoldenEntityRecord) -> Value {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Phase 3: Declarative Ontology Actions (OKF) & JSON-LD Interoperability
+// ---------------------------------------------------------------------------
+
+/// Kind of deterministic action attached to an ontology entity or document type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OntologyActionKind {
+    BindingPrefill,
+    ExportBaseXlsx,
+    UnifyVariants,
+    SidecarTag,
+}
+
+impl OntologyActionKind {
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "binding_prefill" | "prefill" | "form_fill" => Some(Self::BindingPrefill),
+            "export_base_xlsx" | "export_xlsx" | "xlsx" => Some(Self::ExportBaseXlsx),
+            "unify_variants" | "reconcile" | "unify" => Some(Self::UnifyVariants),
+            "sidecar_tag" | "tag" | "annotate" => Some(Self::SidecarTag),
+            _ => None,
+        }
+    }
+}
+
+/// Declarative OKF `type: ontology-action` definition binding an entity/document type to
+/// a deterministic soraneDocs action (Binding IR prefill, Base XLSX export, variant unify, etc.).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OntologyActionSpec {
+    pub path: String,
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub action_kind: OntologyActionKind,
+    #[serde(default)]
+    pub target_entity_keys: Vec<String>,
+    #[serde(default)]
+    pub target_doc_types: Vec<String>,
+    #[serde(default)]
+    pub binding_spec_path: Option<String>,
+    #[serde(default)]
+    pub template_path: Option<String>,
+}
+
+/// Parse an OKF `type: ontology-action` Markdown note.
+pub fn parse_ontology_action_markdown(
+    path: &str,
+    text: &str,
+) -> Result<Option<OntologyActionSpec>, Error> {
+    let Some(fm) = okf::frontmatter_map(text)? else {
+        return Ok(None);
+    };
+    let is_action = fm
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("ontology-action"));
+    if !is_action {
+        return Ok(None);
+    }
+
+    let action_kind = fm
+        .get("action_kind")
+        .or_else(|| fm.get("action"))
+        .and_then(Value::as_str)
+        .and_then(OntologyActionKind::parse_str)
+        .unwrap_or(OntologyActionKind::BindingPrefill);
+    let id = fm
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| normalize_key(&file_stem_title(path)));
+    let title = fm
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| file_stem_title(path));
+    let description = fm
+        .get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_owned();
+    let target_entity_keys = string_list(fm.get("target_entity_keys"))
+        .into_iter()
+        .map(|k| normalize_key(&k))
+        .filter(|k| !k.is_empty())
+        .collect();
+    let target_doc_types = string_list(fm.get("target_doc_types"));
+    let binding_spec_path = fm
+        .get("binding_spec_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let template_path = fm
+        .get("template_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Ok(Some(OntologyActionSpec {
+        path: path.to_owned(),
+        id,
+        title,
+        description,
+        action_kind,
+        target_entity_keys,
+        target_doc_types,
+        binding_spec_path,
+        template_path,
+    }))
+}
+
+/// Filter [`OntologyActionSpec`]s applicable to a resolved [`GoldenEntityRecord`].
+pub fn match_actions_for_entity(
+    record: &GoldenEntityRecord,
+    actions: &[OntologyActionSpec],
+) -> Vec<OntologyActionSpec> {
+    let norm_key = normalize_key(&record.property_key);
+    actions
+        .iter()
+        .filter(|a| {
+            a.target_entity_keys.is_empty()
+                || a.target_entity_keys
+                    .iter()
+                    .any(|k| normalize_key(k) == norm_key)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Export the Vault's dynamic ontology (Crosswalk vocabulary, multi-format objects, and
+/// resolved entity clusters) as standard JSON-LD (`@context` + `@graph`) aligned with
+/// Schema.org and Dublin Core.
+pub fn export_ontology_jsonld(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    clusters: &[EntityCluster],
+) -> Value {
+    let mut context = Map::new();
+    context.insert("schema".into(), Value::String("https://schema.org/".into()));
+    context.insert("dcterms".into(), Value::String("http://purl.org/dc/terms/".into()));
+    context.insert("sorane".into(), Value::String("https://sorane.dev/ontology#".into()));
+    context.insert("title".into(), Value::String("dcterms:title".into()));
+    context.insert("author".into(), Value::String("dcterms:creator".into()));
+    context.insert("topic".into(), Value::String("dcterms:subject".into()));
+    context.insert("organization".into(), Value::String("schema:Organization".into()));
+    context.insert("status".into(), Value::String("sorane:status".into()));
+    context.insert("tags".into(), Value::String("schema:keywords".into()));
+    context.insert("format".into(), Value::String("dcterms:format".into()));
+    context.insert("sidecar".into(), Value::String("sorane:sidecar".into()));
+    context.insert("aliases".into(), Value::String("schema:alternateName".into()));
+    if let Some(cw) = crosswalk {
+        for key in cw.properties.keys() {
+            if !context.contains_key(key) {
+                context.insert(key.clone(), Value::String(format!("sorane:{key}")));
+            }
+        }
+    }
+
+    let mut graph: Vec<Value> = Vec::new();
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path) {
+            continue;
+        }
+        let mut node = Map::new();
+        node.insert("@id".into(), Value::String(format!("vault:{}", obj.path)));
+        let schema_type = match obj.kind {
+            BaseObjectKind::Pdf | BaseObjectKind::Docx | BaseObjectKind::Markdown => {
+                "schema:DigitalDocument"
+            }
+            BaseObjectKind::Xlsx | BaseObjectKind::Csv => "schema:Dataset",
+            _ => "schema:CreativeWork",
+        };
+        node.insert("@type".into(), Value::String(schema_type.into()));
+        node.insert("title".into(), Value::String(obj.title.clone()));
+        node.insert("format".into(), Value::String(obj.kind.as_str().into()));
+        if let Some(dt) = &obj.doc_type {
+            node.insert("sorane:docType".into(), Value::String(dt.clone()));
+        }
+        if let Some(sc) = &obj.sidecar_path {
+            node.insert("sidecar".into(), Value::String(format!("vault:{sc}")));
+        }
+        if !obj.tags.is_empty() {
+            node.insert(
+                "tags".into(),
+                Value::Array(obj.tags.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        for (raw_key, prop) in &obj.properties {
+            let canonical = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_key))
+                .unwrap_or_else(|| raw_key.clone());
+            if !node.contains_key(&canonical) {
+                node.insert(canonical, prop.value.to_json());
+            }
+        }
+        graph.push(Value::Object(node));
+    }
+
+    for cluster in clusters {
+        let mut entity = Map::new();
+        entity.insert(
+            "@id".into(),
+            Value::String(format!("sorane:entity/{}", cluster.canonical_id)),
+        );
+        let etype = match cluster.property_key.as_str() {
+            "organization" => "schema:Organization",
+            "author" => "schema:Person",
+            "topic" => "schema:DefinedTerm",
+            _ => "schema:Thing",
+        };
+        entity.insert("@type".into(), Value::String(etype.into()));
+        entity.insert("title".into(), Value::String(cluster.canonical_label.clone()));
+        if cluster.variants.len() > 1 {
+            entity.insert(
+                "aliases".into(),
+                Value::Array(cluster.variants.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        entity.insert(
+            "sorane:mentions".into(),
+            Value::Array(
+                cluster
+                    .mentions
+                    .iter()
+                    .map(|m| Value::String(format!("vault:{}", m.path)))
+                    .collect(),
+            ),
+        );
+        graph.push(Value::Object(entity));
+    }
+
+    serde_json::json!({
+        "@context": Value::Object(context),
+        "@graph": Value::Array(graph),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3128,6 +3374,33 @@ mod tests {
         let payload = golden_record_to_prefill_payload(&golden);
         assert_eq!(payload["data"]["organization"], "株式会社ソラネ");
         assert_eq!(payload["has_conflicts"], true);
+    }
+
+    #[test]
+    fn parses_ontology_action_and_exports_jsonld_graph() {
+        let action_md = "---\ntype: ontology-action\nid: fill-employment-cert\ntitle: 就労証明書を作成\naction_kind: binding_prefill\ntarget_entity_keys: [organization]\nbinding_spec_path: forms/employment.binding.json\ntemplate_path: forms/employment.xlsx\n---\n";
+        let action = parse_ontology_action_markdown("actions/employment.md", action_md)
+            .unwrap()
+            .expect("action should parse");
+        assert_eq!(action.id, "fill-employment-cert");
+        assert_eq!(action.action_kind, OntologyActionKind::BindingPrefill);
+
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        let golden = synthesize_entity_record(&clusters[0], &objects, None);
+        let matched = match_actions_for_entity(&golden, &[action]);
+        assert_eq!(matched.len(), 1);
+
+        let jsonld = export_ontology_jsonld(&objects, None, &clusters);
+        assert_eq!(jsonld["@context"]["schema"], "https://schema.org/");
+        let graph = jsonld["@graph"].as_array().unwrap();
+        assert!(graph.iter().any(|n| n["@id"] == "vault:refs/ontology_2026.pdf"));
+        assert!(graph.iter().any(|n| n["@type"] == "schema:Organization"));
     }
 }
 

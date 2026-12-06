@@ -3348,6 +3348,65 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn export_active_ontology_jsonld(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let clusters = ibis_formats::base_view::resolve_vault_entities(
+            vault.base_objects(),
+            vault.merged_crosswalk(),
+            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+        );
+        let jsonld = ibis_formats::base_view::export_ontology_jsonld(
+            vault.base_objects(),
+            vault.merged_crosswalk(),
+            &clusters,
+        );
+        let rendered = match serde_json::to_string_pretty(&jsonld) {
+            Ok(s) => s,
+            Err(err) => {
+                self.base_view.status_message = Some(format!("JSON-LD 生成に失敗: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let file_name = format!("ontology-export-{ts}.json");
+            let out_path = vault.root().join(&file_name);
+            match std::fs::write(&out_path, rendered.as_bytes()) {
+                Ok(()) => {
+                    self.refresh_vault_folder(window, cx);
+                    self.base_view.full_width = false;
+                    self.open_path_in_active_pane(out_path, window, cx);
+                    self.base_view.status_message = Some(format!(
+                        "JSON-LD を書き出しました: {file_name} (クラスタ {} 件)",
+                        clusters.len()
+                    ));
+                }
+                Err(err) => {
+                    self.base_view.status_message = Some(format!("ファイル保存に失敗: {err}"));
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (rendered, window);
+            self.base_view.status_message =
+                Some("WASM 環境でのローカル JSON-LD 書き出しは今後対応予定です".to_owned());
+        }
+        cx.notify();
+    }
+
     fn is_chat_launch_mode(&self, cx: &App) -> bool {
         self.panes.len() == 1
             && self.panes[0].tabs.len() == 1

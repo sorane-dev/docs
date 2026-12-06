@@ -310,6 +310,22 @@ pub fn render_live_base_view(
         )
         .child(
             div()
+                .id("base-export-jsonld-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child("JSON-LD")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.export_active_ontology_jsonld(window, cx);
+                })),
+        )
+        .child(
+            div()
                 .id("base-toggle-width-btn")
                 .px_2()
                 .py(px(3.))
