@@ -4157,7 +4157,7 @@ impl BaseEditor {
                 }
                 if name == "search_egov_law" {
                     let arguments = serde_json::from_value(args).map_err(|error| error.to_string())?;
-                    let value = crate::ai_client::search_egov_law(arguments)?;
+                    let value = crate::egov_law_client::search_egov_law(arguments)?;
                     if evidence.len() < 8 { evidence.insert("Evidence: search_egov_law".into()); }
                     return Ok(value);
                 }
@@ -4912,7 +4912,7 @@ impl BaseEditor {
                                 let args = serde_json::from_str::<crate::ai_tools::SearchEgovLawArgs>(&call.function.arguments);
                                 let result = match args {
                                     Ok(args) => cx.background_executor().spawn(async move {
-                                        crate::ai_client::search_egov_law(args)
+                                        crate::egov_law_client::search_egov_law(args)
                                     }).await,
                                     Err(error) => Err(format!("invalid arguments: {error}")),
                                 };
@@ -7565,7 +7565,7 @@ impl BaseEditor {
                         None,
                         format!("✗ fetch_egov_law: {e}"),
                     ),
-                    Ok(a) => match crate::ai_client::fetch_egov_law_xml(
+                    Ok(a) => match crate::egov_law_client::fetch_egov_law_xml(
                         a.law_title.as_deref(),
                         a.law_num.as_deref(),
                         a.law_revision_id.as_deref().or(a.law_id.as_deref()),

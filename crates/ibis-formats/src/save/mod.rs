@@ -285,14 +285,9 @@ fn open_progressive_impl(
         return Ok((opened, None));
     }
     if crate::publisher::is_publisher(&data) {
-        let mut md = crate::publisher::to_markdown(&data)?;
-        if let Ok(svg) = crate::publisher::to_svg(&data) {
-            if svg.contains("<rect") || svg.contains("<path") {
-                let b64 = crate::markdown::encode_base64(svg.as_bytes());
-                md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
-            }
-        }
-        let opened = crate::markdown::open_markdown(md.into_bytes())?;
+        let md = crate::publisher::to_markdown(&data)?;
+        let svg = crate::publisher::to_svg(&data).ok();
+        let opened = open_format_preview(md, svg)?;
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
@@ -302,14 +297,9 @@ fn open_progressive_impl(
         return Ok((opened, None));
     }
     if crate::vsd::is_vsd(&data) {
-        let mut md = crate::vsd::to_markdown(&data)?;
-        if let Ok(svg) = crate::vsd::to_svg(&data) {
-            if svg.contains("<rect") || svg.contains("<path") {
-                let b64 = crate::markdown::encode_base64(svg.as_bytes());
-                md = format!("![ベクタープレビュー](data:image/svg+xml;base64,{b64})\n\n{md}");
-            }
-        }
-        let opened = crate::markdown::open_markdown(md.into_bytes())?;
+        let md = crate::vsd::to_markdown(&data)?;
+        let svg = crate::vsd::to_svg(&data).ok();
+        let opened = open_format_preview(md, svg)?;
         crate::progress::fraction(1.0);
         return Ok((opened, None));
     }
@@ -365,13 +355,6 @@ fn open_progressive_impl(
 
         if crate::uke::is_uke(&data) {
             let opened = crate::uke::open_uke(&data)?;
-            crate::progress::fraction(1.0);
-            return Ok((opened, None));
-        }
-
-        if crate::hdf5::is_hdf5(&data) {
-            let markdown = crate::hdf5::to_markdown(&data)?;
-            let opened = crate::markdown::open_markdown(markdown.into_bytes())?;
             crate::progress::fraction(1.0);
             return Ok((opened, None));
         }

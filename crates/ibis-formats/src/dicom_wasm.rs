@@ -903,19 +903,7 @@ fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
     let mut crc_buf = Vec::with_capacity(4 + data.len());
     crc_buf.extend_from_slice(chunk_type);
     crc_buf.extend_from_slice(data);
-    out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
+    out.extend_from_slice(&ibis_ooxml::zip::crc32(&crc_buf).to_be_bytes());
 }
 
 #[cfg(test)]

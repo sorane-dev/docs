@@ -814,24 +814,12 @@ mod tests {
     use super::*;
 
     fn build_stored_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
-        fn crc32(data: &[u8]) -> u32 {
-            let mut crc = 0xFFFF_FFFFu32;
-            for &b in data {
-                crc ^= b as u32;
-                for _ in 0..8 {
-                    let mask = (crc & 1).wrapping_neg();
-                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-                }
-            }
-            !crc
-        }
-
         let mut out = Vec::new();
         let mut central = Vec::new();
         for &(name, content) in files {
             let offset = out.len() as u32;
             let name_bytes = name.as_bytes();
-            let crc = crc32(content);
+            let crc = ibis_ooxml::zip::crc32(content);
             let size = content.len() as u32;
 
             // Local file header

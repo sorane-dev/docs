@@ -9419,7 +9419,6 @@ dependencies = [
  "tiff",
  "tiny-skia 0.11.4",
  "unicode-segmentation",
- "ureq",
  "url",
  "wait-timeout",
  "x509-cert",
@@ -10004,6 +10003,19 @@ dependencies = [
  "image",
  "log",
  "tiny-skia 0.11.4",
+]
+
+[[package]]
+name = "ibis-xml-discovery"
+version = "0.8.0"
+dependencies = [
+ "ibis-formats",
+ "ibis-ooxml",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]

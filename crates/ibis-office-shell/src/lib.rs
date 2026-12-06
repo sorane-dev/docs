@@ -31,6 +31,7 @@ mod ai_history;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod assistant_socket;
 pub mod ai_client;
+pub(crate) mod egov_law_client;
 #[cfg(not(target_family = "wasm"))]
 pub mod mobile_google;
 pub mod ai_tools;
