@@ -262,12 +262,12 @@ fn read_capped(reader: impl std::io::Read) -> Option<Vec<u8>> {
     (out.len() as u64 <= MAX_DECODED).then_some(out)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn zstd_decode(compressed: &[u8]) -> Option<Vec<u8>> {
     read_capped(zstd::stream::read::Decoder::new(compressed).ok()?)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 fn zstd_decode(compressed: &[u8]) -> Option<Vec<u8>> {
     read_capped(ruzstd::decoding::StreamingDecoder::new(compressed).ok()?)
 }

@@ -7,7 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-ibis-doc-model.workspace = true
+ibis-doc-model = { path = "../ibis-doc-model", default-features = false }
 ibis-formats.workspace = true
 ibis-ooxml.workspace = true
 # LHA (LH5) decompression for the compressed .jttc / .jtdc form (MIT OR Apache-2.0).
