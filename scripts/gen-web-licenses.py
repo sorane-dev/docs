@@ -31,7 +31,7 @@ BUILDS = {
     "web": (os.path.join(ROOT, "www", "license.md"), "wasm32-unknown-unknown", "Web 版"),
     "macos": (os.path.join(ROOT, "crates", "ibis-office-app", "macos", "license.md"), "aarch64-apple-darwin", "macOS 版"),
     "linux": (os.path.join(ROOT, "crates", "ibis-office-app", "linux", "license.md"), os.environ.get("IBIS_LINUX_TARGET", "x86_64-unknown-linux-gnu"), "Linux 版"),
-    "android": (os.path.join(ROOT, "target", "third-party-android.md"), "aarch64-linux-android", "Android 版"),
+    "android": (os.path.join(ROOT, "target", "third-party-android.md"), os.environ.get("IBIS_ANDROID_TARGET", "aarch64-linux-android"), "Android 版"),
     "ios": (os.path.join(ROOT, "target", "third-party-ios.md"), os.environ.get("IBIS_IOS_TARGET", "aarch64-apple-ios"), "iOS 版"),
     "windows": (os.path.join(ROOT, "crates", "ibis-office-app", "windows", "license.md"), "x86_64-pc-windows-msvc", "Windows 版"),
 }

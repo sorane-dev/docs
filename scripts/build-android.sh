@@ -6,7 +6,11 @@ cd "$(dirname "$0")/.."
 
 BUILD_MODE=preview
 BUILD_AAB=0
+BUILD_APK=1
 REQUIRE_RELEASE_KEYSTORE=0
+EMULATOR=0
+ANDROID_ABI=arm64-v8a
+RUST_TARGET=aarch64-linux-android
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -18,8 +22,22 @@ while [[ $# -gt 0 ]]; do
       BUILD_MODE=debug
       shift
       ;;
+    --emulator)
+      EMULATOR=1
+      case "${2:-}" in
+        arm64-v8a) ;;
+        x86_64) ANDROID_ABI=x86_64; RUST_TARGET=x86_64-linux-android ;;
+        *) echo "Use --emulator arm64-v8a or --emulator x86_64" >&2; exit 2 ;;
+      esac
+      shift 2
+      ;;
     --aab)
       BUILD_AAB=1
+      shift
+      ;;
+    --aab-only)
+      BUILD_AAB=1
+      BUILD_APK=0
       shift
       ;;
     --require-release-keystore)
@@ -28,11 +46,16 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "Unknown option: $1" >&2
-      echo "Usage: $0 [--release | --debug-rust] [--aab] [--require-release-keystore]" >&2
+      echo "Usage: $0 [--release | --debug-rust] [--emulator arm64-v8a|x86_64] [--aab | --aab-only] [--require-release-keystore]" >&2
       exit 2
       ;;
   esac
 done
+
+if [[ "$EMULATOR" == 1 && ( "$BUILD_MODE" == release || "$BUILD_AAB" == 1 || "$REQUIRE_RELEASE_KEYSTORE" == 1 ) ]]; then
+  echo "The emulator APK cannot be built as a distribution package." >&2
+  exit 2
+fi
 
 if [[ -z "${ANDROID_HOME:-}" ]]; then
   if [[ -d "$HOME/Library/Android/sdk" ]]; then
@@ -87,12 +110,16 @@ if [[ "$BUILD_MODE" != "debug" ]]; then
   TARGET_PROFILE=release
 fi
 
-echo "Building Android arm64 ($TARGET_PROFILE) versionName=$ANDROID_VERSION_NAME versionCode=$ANDROID_VERSION_CODE"
+echo "Building Android $ANDROID_ABI ($TARGET_PROFILE) versionName=$ANDROID_VERSION_NAME versionCode=$ANDROID_VERSION_CODE"
 
-echo "1. Building libibis_office_app.so (arm64-v8a, $TARGET_PROFILE)..."
+echo "1. Building libibis_office_app.so ($ANDROID_ABI, $TARGET_PROFILE)..."
 export IBIS_THIRD_PARTY_NOTICES="$PWD/target/third-party-android.md"
-python3 scripts/gen-web-licenses.py android
-ANDROID_RUSTFLAGS="${CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
+IBIS_ANDROID_TARGET="$RUST_TARGET" python3 scripts/gen-web-licenses.py android
+RUSTFLAGS_VAR=CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS
+if [[ "$RUST_TARGET" == x86_64-linux-android ]]; then
+  RUSTFLAGS_VAR=CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS
+fi
+ANDROID_RUSTFLAGS="${!RUSTFLAGS_VAR:-} -C link-arg=-Wl,-z,max-page-size=16384"
 if [[ "$TARGET_PROFILE" == "release" ]]; then
   export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-z}"
   export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-fat}"
@@ -104,18 +131,18 @@ if [[ "$TARGET_PROFILE" == "release" ]]; then
   REMAP="--remap-path-prefix=$HOME/.cargo/registry/src=crates.io --remap-path-prefix=$HOME/.cargo/git/checkouts=git --remap-path-prefix=$HOME/.rustup=rustup --remap-path-prefix=$(pwd)=."
   ANDROID_RUSTFLAGS="$ANDROID_RUSTFLAGS $REMAP -C link-arg=-Wl,--gc-sections -C link-arg=-Wl,--icf=all -C link-arg=-Wl,--pack-dyn-relocs=android"
 fi
-export CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$ANDROID_RUSTFLAGS"
-cargo ndk -t arm64-v8a build --locked -p ibis-office-app --no-default-features --lib ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"}
+export "$RUSTFLAGS_VAR=$ANDROID_RUSTFLAGS"
+cargo ndk -t "$ANDROID_ABI" build --locked -p ibis-office-app --no-default-features --lib ${PROFILE_FLAG[@]+"${PROFILE_FLAG[@]}"}
 
-SO_PATH="target/aarch64-linux-android/$TARGET_PROFILE/libibis_office_app.so"
+SO_PATH="target/$RUST_TARGET/$TARGET_PROFILE/libibis_office_app.so"
 OUT_DIR="target/android-apk"
 rm -rf "$OUT_DIR"
-mkdir -p "$OUT_DIR/lib/arm64-v8a"
+mkdir -p "$OUT_DIR/lib/$ANDROID_ABI"
 
 echo "2. Stripping shared library and checking 16 KB ELF alignment..."
-"$STRIP" --strip-unneeded -o "$OUT_DIR/lib/arm64-v8a/libibis_office_app.so" "$SO_PATH"
+"$STRIP" --strip-unneeded -o "$OUT_DIR/lib/$ANDROID_ABI/libibis_office_app.so" "$SO_PATH"
 if [[ -n "${READELF:-}" && -x "$READELF" ]]; then
-  python3 - "$READELF" "$OUT_DIR/lib/arm64-v8a/libibis_office_app.so" <<'PY'
+  python3 - "$READELF" "$OUT_DIR/lib/$ANDROID_ABI/libibis_office_app.so" <<'PY'
 import subprocess, sys
 readelf, so_path = sys.argv[1], sys.argv[2]
 out = subprocess.check_output([readelf, "-lW", so_path], text=True)
@@ -162,35 +189,53 @@ echo "3. Packaging Android app with Gradle..."
 mkdir -p "$OUT_DIR/assets/licenses"
 cp "$IBIS_THIRD_PARTY_NOTICES" "$OUT_DIR/assets/licenses/third-party-licenses.md"
 cp crates/ibis-office-app/fonts/OFL.txt "$OUT_DIR/assets/licenses/IBM-Plex-OFL.txt"
-GRADLE_TASKS=(assembleRelease)
+GRADLE_TASKS=()
+if [[ "$BUILD_APK" == "1" ]]; then
+  GRADLE_TASKS+=(assembleRelease)
+fi
+GRADLE_EMULATOR=()
+if [[ "$EMULATOR" == 1 ]]; then
+  # The debug variant permits adb run-as to stage sample documents in the app sandbox.
+  GRADLE_TASKS=(assembleDebug)
+  GRADLE_EMULATOR=(-PpreviewAbi="$ANDROID_ABI")
+fi
 if [[ "$BUILD_AAB" == "1" ]]; then
   GRADLE_TASKS+=(bundleRelease)
 fi
-"$GRADLE_BIN" -p apps/android --no-daemon \
+"$GRADLE_BIN" -p apps/android --no-daemon --stacktrace \
   -PcompileSdk="$ANDROID_COMPILE_SDK" \
   -PappVersionCode="$ANDROID_VERSION_CODE" \
   -PappVersionName="$ANDROID_VERSION_NAME" \
-  "${GRADLE_TASKS[@]}"
-UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-unsigned.apk"
-"$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
-
-APK_NAME="ibis-office-debug.apk"
-if [[ "$BUILD_MODE" == "release" ]]; then
-  APK_NAME="ibis-office-android-arm64.apk"
+  ${GRADLE_EMULATOR[@]+"${GRADLE_EMULATOR[@]}"} "${GRADLE_TASKS[@]}"
+if [[ "$EMULATOR" == 1 ]]; then
+  APK="$OUT_DIR/gradle/outputs/apk/debug/sorane-docs-android-debug.apk"
+  "$BUILD_TOOLS/apksigner" verify "$APK"
+  cp "$APK" "$OUT_DIR/ibis-office-emulator.apk"
+  echo "Built: $OUT_DIR/ibis-office-emulator.apk"
+  exit 0
 fi
+if [[ "$BUILD_APK" == "1" ]]; then
+  UNSIGNED_APK="$OUT_DIR/gradle/outputs/apk/release/sorane-docs-android-release-unsigned.apk"
+  "$BUILD_TOOLS/zipalign" -c -P 16 4 "$UNSIGNED_APK"
 
-"$BUILD_TOOLS/apksigner" sign \
-  --ks "$KEYSTORE" \
-  --ks-key-alias "$KEY_ALIAS" \
-  --ks-pass "pass:$KEYSTORE_PASS" \
-  --key-pass "pass:$KEY_PASS" \
-  --out "$OUT_DIR/$APK_NAME" \
-  "$UNSIGNED_APK"
+  APK_NAME="ibis-office-debug.apk"
+  if [[ "$BUILD_MODE" == "release" ]]; then
+    APK_NAME="ibis-office-android-arm64.apk"
+  fi
 
-"$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
+  "$BUILD_TOOLS/apksigner" sign \
+    --ks "$KEYSTORE" \
+    --ks-key-alias "$KEY_ALIAS" \
+    --ks-pass "pass:$KEYSTORE_PASS" \
+    --key-pass "pass:$KEY_PASS" \
+    --out "$OUT_DIR/$APK_NAME" \
+    "$UNSIGNED_APK"
 
-ls -lh "$OUT_DIR/$APK_NAME"
-echo "Built: $OUT_DIR/$APK_NAME"
+  "$BUILD_TOOLS/apksigner" verify "$OUT_DIR/$APK_NAME"
+
+  ls -lh "$OUT_DIR/$APK_NAME"
+  echo "Built: $OUT_DIR/$APK_NAME"
+fi
 
 if [[ "$BUILD_AAB" == "1" ]]; then
   echo "4. Signing and verifying Android App Bundle (AAB)..."
@@ -219,7 +264,8 @@ if [[ "$BUILD_AAB" == "1" ]]; then
 
   jarsigner -verify "$OUT_DIR/$AAB_NAME" >/dev/null
   "${BUNDLETOOL_CMD[@]}" validate --bundle="$OUT_DIR/$AAB_NAME"
-  "${BUNDLETOOL_CMD[@]}" dump manifest --bundle="$OUT_DIR/$AAB_NAME" | grep -q "android:versionCode=\"${ANDROID_VERSION_CODE}\"" || {
+  manifest=$("${BUNDLETOOL_CMD[@]}" dump manifest --bundle="$OUT_DIR/$AAB_NAME")
+  grep -Fq "android:versionCode=\"${ANDROID_VERSION_CODE}\"" <<< "$manifest" || {
     echo "AAB manifest did not contain expected android:versionCode=${ANDROID_VERSION_CODE}" >&2
     exit 1
   }

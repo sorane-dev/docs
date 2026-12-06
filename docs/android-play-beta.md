@@ -69,7 +69,7 @@ Gradle を別の場所にインストールした場合は `GRADLE_BIN` に実�
 ANDROID_KEYSTORE_PATH=/path/to/sorane-docs-upload.jks \
 ANDROID_KEY_ALIAS=sorane-upload \
 ANDROID_KEYSTORE_PASS='...' \
-scripts/build-android.sh --release --aab --require-release-keystore
+scripts/build-android.sh --release --aab-only --require-release-keystore
 ```
 
 
