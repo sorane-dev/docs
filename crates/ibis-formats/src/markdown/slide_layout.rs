@@ -13,12 +13,14 @@
 use std::collections::HashMap;
 
 use ibis_doc_model::{
-    AltText, AutoShape, Block, Bullet, CellBorders, Chart, ChartType, Color, Emu, EmuRect, EmuSize,
-    Fill, FlowAlign, FlowParagraph, FlowRunKind, FlowTable, Geometry, Insets, LineAlignment,
-    LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef, MediaId, Paragraph, Picture,
-    Presentation, Rgb, Run, RunStyle, Shadow, Shape, ShapeId, ShapeKind, SlideId, SlideLink,
-    Strike, Stroke, Table, TableCell, TableRow, TableStyleOptions, TextAlign, TextAutofit,
-    TextBody, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
+    AltText, Animation, AnimationAfterEffect, AnimationClass, AnimationLook, AnimationRepeat,
+    AnimationStart, AnimationTrigger, AutoShape, Block, Bullet, CellBorders, Chart, ChartType,
+    Color, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowParagraph, FlowRunKind, FlowTable,
+    Geometry, GradientStop, Insets, LineAlignment, LineCap, LineCompound, LineDash, LineEnd,
+    LineJoin, ListRef, MediaId, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shadow,
+    Shape, ShapeId, ShapeKind, SlideId, SlideLink, Strike, Stroke, Table, TableCell, TableRow,
+    TableStyleOptions, TextAlign, TextAutofit, TextBody, TileAlign, VerticalAnchor, VerticalKind,
+    VerticalMerge,
 };
 
 use crate::design_system::DesignSystemTheme;
@@ -235,6 +237,9 @@ pub(super) enum LayoutHint {
     Section,
     Cards,
     Columns,
+    Kpi,
+    Timeline,
+    Compare,
     Split,
     VisualLeft,
     VisualTop,
@@ -250,7 +255,10 @@ impl LayoutHint {
                 "cover" | "title" => return Self::Cover,
                 "section" | "divider" | "lead" => return Self::Section,
                 "cards" | "card" => return Self::Cards,
-                "columns" | "cols" | "cols-2" | "cols-3" | "compare" => return Self::Columns,
+                "columns" | "cols" | "cols-2" | "cols-3" => return Self::Columns,
+                "kpi" | "stats" | "metrics" => return Self::Kpi,
+                "timeline" | "steps" | "process" | "roadmap" => return Self::Timeline,
+                "compare" | "versus" | "before-after" => return Self::Compare,
                 "split" | "visual-right" => return Self::Split,
                 "visual-left" | "left" => return Self::VisualLeft,
                 "visual-top" | "wide" | "stack" => return Self::VisualTop,
@@ -265,6 +273,9 @@ impl LayoutHint {
                 "lead" => return Self::Section,
                 "cards" => return Self::Cards,
                 "columns" | "cols-2" | "cols-3" => return Self::Columns,
+                "kpi" | "stats" => return Self::Kpi,
+                "timeline" | "steps" => return Self::Timeline,
+                "compare" => return Self::Compare,
                 "visual-left" => return Self::VisualLeft,
                 "visual-top" | "wide" => return Self::VisualTop,
                 "grid" => return Self::Grid,
@@ -274,6 +285,26 @@ impl LayoutHint {
             }
         }
         Self::Auto
+    }
+}
+
+/// Optional progressive reveal animation mode (`animate:` / `_animate:`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AnimateMode {
+    None,
+    Bullets,
+    Cards,
+    Fade,
+}
+
+impl AnimateMode {
+    pub(super) fn resolve(raw: Option<&str>) -> Self {
+        match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("bullets" | "list" | "items") => Self::Bullets,
+            Some("cards" | "steps" | "columns") => Self::Cards,
+            Some("fade" | "all" | "shapes") => Self::Fade,
+            _ => Self::None,
+        }
     }
 }
 
@@ -785,9 +816,21 @@ pub(super) fn extract_rich_blocks<'a>(
                     continue;
                 }
 
-                // 4. Fenced code block (merge consecutive code paragraphs)
+                // 4. Fenced code block (merge consecutive code paragraphs, preserving line breaks)
                 if is_code_style(p.style.as_deref()) {
-                    let raw = super::flow_paragraph_plain_text(p);
+                    let extract_code_text = |para: &FlowParagraph| -> String {
+                        let mut out = String::new();
+                        for run in &para.runs {
+                            match &run.kind {
+                                FlowRunKind::Text(t) => out.push_str(t),
+                                FlowRunKind::LineBreak => out.push('\n'),
+                                FlowRunKind::Tab => out.push_str("    "),
+                                _ => {}
+                            }
+                        }
+                        out
+                    };
+                    let raw = extract_code_text(p);
                     if super::is_literal_mermaid_fence(&raw) {
                         if let Some(para) = convert_flow_paragraph(
                             p, palette, ds_theme, explicit_text, None, None, None, None,
@@ -808,7 +851,7 @@ pub(super) fn extract_rich_blocks<'a>(
                         if let Block::Paragraph(next_p) = body_blocks[i]
                             && is_code_style(next_p.style.as_deref())
                         {
-                            let next_raw = super::flow_paragraph_plain_text(next_p);
+                            let next_raw = extract_code_text(next_p);
                             if super::is_literal_mermaid_fence(&next_raw) {
                                 break;
                             }
@@ -1261,6 +1304,161 @@ fn build_quote_shapes(
     ]
 }
 
+fn is_code_keyword(word: &str, lang: &str) -> bool {
+    match lang {
+        "rust" | "rs" => matches!(
+            word,
+            "fn" | "let" | "mut" | "pub" | "struct" | "enum" | "impl" | "trait" | "match"
+                | "if" | "else" | "for" | "while" | "loop" | "return" | "use" | "mod"
+                | "const" | "static" | "async" | "await" | "where" | "type" | "in" | "as"
+                | "true" | "false" | "self" | "Self" | "super"
+        ),
+        "ts" | "tsx" | "js" | "jsx" | "typescript" | "javascript" => matches!(
+            word,
+            "const" | "let" | "var" | "function" | "return" | "if" | "else" | "for" | "while"
+                | "async" | "await" | "import" | "export" | "from" | "class" | "interface"
+                | "type" | "new" | "try" | "catch" | "throw" | "true" | "false" | "null"
+                | "undefined"
+        ),
+        "py" | "python" => matches!(
+            word,
+            "def" | "class" | "return" | "if" | "elif" | "else" | "for" | "while" | "import"
+                | "from" | "as" | "with" | "try" | "except" | "async" | "await" | "in" | "not"
+                | "and" | "or" | "True" | "False" | "None"
+        ),
+        "sql" => matches!(
+            word.to_ascii_uppercase().as_str(),
+            "SELECT" | "FROM" | "WHERE" | "JOIN" | "LEFT" | "INNER" | "ON" | "GROUP" | "BY"
+                | "ORDER" | "LIMIT" | "INSERT" | "INTO" | "VALUES" | "UPDATE" | "SET"
+                | "DELETE" | "AS" | "AND" | "OR" | "NOT" | "NULL" | "COUNT" | "SUM"
+        ),
+        _ => matches!(
+            word,
+            "fn" | "let" | "const" | "function" | "def" | "class" | "return" | "if" | "else"
+                | "for" | "while" | "import" | "export" | "true" | "false"
+        ),
+    }
+}
+
+fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePalette) -> Vec<Run> {
+    if line.is_empty() {
+        return vec![Run {
+            text: " ".to_string(),
+            style: RunStyle {
+                font_size: Some(base_hp),
+                font: Some("Consolas".to_string()),
+                color: Some(palette.code_text),
+                ..RunStyle::default()
+            },
+        }];
+    }
+
+    let (kw_col, str_col, cmt_col, num_col, type_col) = if palette.is_dark {
+        (Rgb(0xC084FC), Rgb(0x34D399), Rgb(0x94A3B8), Rgb(0xFBBF24), Rgb(0x38BDF8))
+    } else {
+        (Rgb(0x7C3AED), Rgb(0x047857), Rgb(0x64748B), Rgb(0xB45309), Rgb(0x0369A1))
+    };
+
+    let make_run = |text: String, color: Rgb, bold: bool, italic: bool| Run {
+        text,
+        style: RunStyle {
+            font_size: Some(base_hp),
+            font: Some("Consolas".to_string()),
+            color: Some(color),
+            bold: bold.then_some(true),
+            italic: italic.then_some(true),
+            ..RunStyle::default()
+        },
+    };
+
+    // Whole-line comments (Markdown HTML comment, hash comment for py/sh/yaml, //, --)
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("<!--")
+        || trimmed.starts_with("//")
+        || (matches!(lang, "py" | "python" | "sh" | "bash" | "yaml" | "yml" | "toml") && trimmed.starts_with('#'))
+        || (lang == "sql" && trimmed.starts_with("--"))
+    {
+        return vec![make_run(line.to_string(), cmt_col, false, true)];
+    }
+
+    let mut runs = Vec::new();
+    let chars: Vec<char> = line.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+
+    while i < len {
+        // Inline // comment
+        if i + 1 < len && chars[i] == '/' && chars[i + 1] == '/' {
+            let rest: String = chars[i..].iter().collect();
+            runs.push(make_run(rest, cmt_col, false, true));
+            break;
+        }
+        // String literal
+        if matches!(chars[i], '"' | '\'' | '`') {
+            let quote = chars[i];
+            let start = i;
+            i += 1;
+            while i < len {
+                if chars[i] == '\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let lit: String = chars[start..i].iter().collect();
+            runs.push(make_run(lit, str_col, false, false));
+            continue;
+        }
+        // Number literal
+        if chars[i].is_ascii_digit()
+            && (i == 0 || (!chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '_'))
+        {
+            let start = i;
+            while i < len && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '.' | '_')) {
+                i += 1;
+            }
+            let num: String = chars[start..i].iter().collect();
+            runs.push(make_run(num, num_col, false, false));
+            continue;
+        }
+        // Identifier / keyword / type
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < len && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            if is_code_keyword(&word, lang) {
+                runs.push(make_run(word, kw_col, true, false));
+            } else if word.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && word.chars().any(|c| c.is_ascii_lowercase())
+            {
+                runs.push(make_run(word, type_col, false, false));
+            } else {
+                runs.push(make_run(word, palette.code_text, false, false));
+            }
+            continue;
+        }
+        // Punctuation / whitespace run
+        let start = i;
+        while i < len
+            && !matches!(chars[i], '"' | '\'' | '`')
+            && !chars[i].is_ascii_alphanumeric()
+            && chars[i] != '_'
+            && !(i + 1 < len && chars[i] == '/' && chars[i + 1] == '/')
+        {
+            i += 1;
+        }
+        let plain: String = chars[start..i].iter().collect();
+        runs.push(make_run(plain, palette.code_text, false, false));
+    }
+    runs
+}
+
 fn build_code_shape(
     frame: EmuRect,
     language: Option<&str>,
@@ -1276,6 +1474,7 @@ fn build_code_shape(
     } else {
         1400
     };
+    let lang_norm = language.unwrap_or("").trim().to_ascii_lowercase();
     let mut paragraphs = Vec::new();
     if let Some(lang) = language {
         paragraphs.push(Paragraph {
@@ -1285,7 +1484,7 @@ fn build_code_shape(
                     font_size: Some(1000),
                     bold: Some(true),
                     font: Some("Consolas".to_string()),
-                    color: Some(palette.muted),
+                    color: Some(palette.primary),
                     ..RunStyle::default()
                 },
             }],
@@ -1295,15 +1494,7 @@ fn build_code_shape(
     }
     for line in code.lines() {
         paragraphs.push(Paragraph {
-            runs: vec![Run {
-                text: if line.is_empty() { " ".to_string() } else { line.to_string() },
-                style: RunStyle {
-                    font_size: Some(base_hp),
-                    font: Some("Consolas".to_string()),
-                    color: Some(palette.code_text),
-                    ..RunStyle::default()
-                },
-            }],
+            runs: highlight_code_line(line, &lang_norm, base_hp, palette),
             space_after: 80,
             ..Paragraph::default()
         });
@@ -1473,11 +1664,313 @@ fn group_card_sections(blocks: &[RichBlock<'_>]) -> Option<Vec<Vec<Paragraph>>> 
             }
         }
     }
-    if (2..=4).contains(&sections.len()) && sections.iter().all(|s| s.len() >= 2) {
+    if (2..=5).contains(&sections.len()) && sections.iter().all(|s| s.len() >= 2) {
         Some(sections)
     } else {
         None
     }
+}
+
+fn section_heading_text(section: &[Paragraph]) -> String {
+    section
+        .first()
+        .map(Paragraph::text)
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Returns true when a heading looks like a KPI metric (e.g. `98.4%`, `+42%`,
+/// `2.6x`, `1,200件`, `$5M`, `0ms`, `10枚`).
+fn looks_like_kpi_heading(heading: &str) -> bool {
+    let trimmed = heading.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 14 {
+        return false;
+    }
+    let digits = trimmed.chars().filter(char::is_ascii_digit).count();
+    let total = trimmed.chars().count();
+    if digits == 0 {
+        return false;
+    }
+    // Reject numbered list-like headings such as "1. Intro" or "Step 1"
+    if trimmed.contains(". ") || trimmed.to_ascii_lowercase().starts_with("step ")
+        || trimmed.to_ascii_lowercase().starts_with("phase ")
+    {
+        return false;
+    }
+    let starts_metric = trimmed.starts_with("最大")
+        || trimmed.chars().next().is_some_and(|c| {
+            c.is_ascii_digit() || matches!(c, '+' | '-' | '$' | '¥' | '€' | '約' | '<' | '>')
+        });
+    starts_metric && (digits * 3 >= total || (total <= 6 && digits * 4 >= total))
+}
+
+fn looks_like_kpi_sections(sections: &[Vec<Paragraph>]) -> bool {
+    (2..=4).contains(&sections.len())
+        && sections
+            .iter()
+            .all(|s| looks_like_kpi_heading(&section_heading_text(s)))
+}
+
+fn looks_like_timeline_sections(sections: &[Vec<Paragraph>]) -> bool {
+    if !(3..=5).contains(&sections.len()) {
+        return false;
+    }
+    let is_step_heading = |h: &str| {
+        let low = h.trim().to_ascii_lowercase();
+        low.starts_with("step ")
+            || low.starts_with("phase ")
+            || low.starts_with("stage ")
+            || low.starts_with("q1")
+            || low.starts_with("q2")
+            || low.starts_with("q3")
+            || low.starts_with("q4")
+            || h.trim().starts_with("ステップ")
+            || h.trim().starts_with("フェーズ")
+            || h.trim().starts_with(['①', '②', '③', '④', '⑤'])
+    };
+    sections.iter().all(|s| is_step_heading(&section_heading_text(s)))
+}
+
+fn looks_like_compare_pair(sections: &[Vec<Paragraph>]) -> bool {
+    if sections.len() != 2 {
+        return false;
+    }
+    let left = section_heading_text(&sections[0]).to_ascii_lowercase();
+    let right = section_heading_text(&sections[1]).to_ascii_lowercase();
+    let pairs = [
+        ("before", "after"),
+        ("old", "new"),
+        ("problem", "solution"),
+        ("pros", "cons"),
+        ("従来", "強化"),
+        ("従来", "新"),
+        ("従来", "自動"),
+        ("課題", "解決"),
+        ("現状", "理想"),
+        ("現状", "目標"),
+        ("問題", "対策"),
+        ("メリット", "デメリット"),
+    ];
+    pairs
+        .iter()
+        .any(|(a, b)| (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a)))
+}
+
+fn build_arrow_line(
+    x1: Emu,
+    y: Emu,
+    x2: Emu,
+    color: Rgb,
+    width: Emu,
+    id: ShapeId,
+) -> Shape {
+    let mut stroke = solid_stroke(color, width);
+    stroke.tail = LineEnd::Triangle(ibis_doc_model::EndSize { width: 1, length: 1 });
+    let frame = EmuRect::new(x1, y, (x2 - x1).max(40_000), 1);
+    Shape::new(id, frame, ShapeKind::Line(stroke))
+}
+
+fn build_kpi_card_shapes(
+    frame: EmuRect,
+    mut paragraphs: Vec<Paragraph>,
+    palette: &SlidePalette,
+    accent_color: Rgb,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    if let Some(metric) = paragraphs.first_mut() {
+        metric.align = Some(TextAlign::Center);
+        metric.space_before = 200;
+        metric.space_after = 500;
+        for r in &mut metric.runs {
+            r.style.font_size = Some(4600);
+            r.style.bold = Some(true);
+            r.style.color = Some(accent_color);
+        }
+    }
+    for body_p in paragraphs.iter_mut().skip(1) {
+        body_p.align = Some(TextAlign::Center);
+        body_p.bullet = None;
+        body_p.margin_left = 0;
+        body_p.indent = 0;
+        body_p.space_after = 300;
+        for r in &mut body_p.runs {
+            if r.style.bold != Some(true) {
+                r.style.color = Some(palette.muted);
+            }
+        }
+    }
+    let insets = Insets {
+        left: 160_000,
+        right: 160_000,
+        top: 220_000,
+        bottom: 180_000,
+    };
+    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 1200);
+
+    let mut card = AutoShape::new(
+        Geometry::RoundRect { radius: 10_000 },
+        Fill::Solid(Color::opaque(palette.surface_subtle)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    card.shadow = Some(subtle_card_shadow(palette.is_dark));
+    card.text = Some(make_text_body(paragraphs, VerticalAnchor::Middle, insets));
+
+    let accent_bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(accent_color)),
+        None,
+    );
+    let bar_frame = EmuRect::new(
+        frame.x + 160_000,
+        frame.y + 42_000,
+        (frame.width - 320_000).max(100_000),
+        56_000,
+    );
+    vec![
+        Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card)),
+        Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(accent_bar)),
+    ]
+}
+
+fn layout_timeline_sections(
+    sections: Vec<Vec<Paragraph>>,
+    content_rect: EmuRect,
+    slide_size: EmuSize,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let n = sections.len() as i64;
+    let gap = scale_x(200_000, slide_size);
+    let col_w = (content_rect.width - gap * (n - 1)) / n;
+    let badge_d = scale_y(540_000, slide_size).min(col_w / 2);
+    let badge_y = content_rect.y + scale_y(60_000, slide_size);
+    let card_y = badge_y + badge_d + scale_y(200_000, slide_size);
+    let card_h = (content_rect.y + content_rect.height - card_y).max(1_000_000);
+
+    let mut shapes = Vec::new();
+    let accents = [palette.primary, palette.secondary, palette.primary, palette.secondary, palette.primary];
+
+    for (i, paras) in sections.into_iter().enumerate() {
+        let col_x = content_rect.x + i as i64 * (col_w + gap);
+        let badge_x = col_x + (col_w - badge_d) / 2;
+        let accent = accents[i % accents.len()];
+
+        // Connector arrow to next step badge
+        if (i as i64) + 1 < n {
+            let next_col_x = content_rect.x + (i as i64 + 1) * (col_w + gap);
+            let next_badge_x = next_col_x + (col_w - badge_d) / 2;
+            let line_x1 = badge_x + badge_d + 40_000;
+            let line_x2 = next_badge_x - 40_000;
+            if line_x2 > line_x1 + 30_000 {
+                shapes.push(build_arrow_line(
+                    line_x1,
+                    badge_y + badge_d / 2,
+                    line_x2,
+                    palette.muted,
+                    19_050, // 1.5 pt
+                    fresh_shape_id(),
+                ));
+            }
+        }
+
+        // Circular step badge
+        let mut badge = AutoShape::new(
+            Geometry::Ellipse,
+            Fill::Solid(Color::opaque(accent)),
+            None,
+        );
+        badge.text = Some(TextBody {
+            paragraphs: vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: format!("{}", i + 1),
+                    style: RunStyle {
+                        font_size: Some(2000),
+                        bold: Some(true),
+                        color: Some(Rgb::WHITE),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            anchor: VerticalAnchor::Middle,
+            insets: Insets { left: 0, right: 0, top: 0, bottom: 0 },
+            ..TextBody::default()
+        });
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(badge_x, badge_y, badge_d, badge_d),
+            ShapeKind::Auto(badge),
+        ));
+
+        // Step card below badge
+        let card_rect = EmuRect::new(col_x, card_y, col_w, card_h);
+        shapes.extend(build_card_shapes(
+            card_rect,
+            paras,
+            palette,
+            true,
+            accent,
+            fresh_shape_id,
+        ));
+    }
+    shapes
+}
+
+fn layout_compare_sections(
+    sections: Vec<Vec<Paragraph>>,
+    content_rect: EmuRect,
+    slide_size: EmuSize,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let arrow_gap = scale_x(520_000, slide_size);
+    let col_w = (content_rect.width - arrow_gap) / 2;
+    let left_rect = EmuRect::new(content_rect.x, content_rect.y, col_w, content_rect.height);
+    let right_rect = EmuRect::new(
+        content_rect.x + col_w + arrow_gap,
+        content_rect.y,
+        col_w,
+        content_rect.height,
+    );
+
+    let left_accent = if palette.is_dark { Rgb(0xF59E0B) } else { Rgb(0xD97706) };
+    let right_accent = palette.primary;
+
+    let mut iter = sections.into_iter();
+    let left_paras = iter.next().unwrap_or_default();
+    let right_paras = iter.next().unwrap_or_default();
+
+    let mut shapes = Vec::new();
+    shapes.extend(build_card_shapes(
+        left_rect,
+        left_paras,
+        palette,
+        true,
+        left_accent,
+        fresh_shape_id,
+    ));
+    // Center transformation arrow
+    let arrow_y = content_rect.y + content_rect.height / 2;
+    let pad = arrow_gap / 5;
+    shapes.push(build_arrow_line(
+        left_rect.x + left_rect.width + pad,
+        arrow_y,
+        right_rect.x - pad,
+        palette.primary,
+        28_575, // 2.25 pt
+        fresh_shape_id(),
+    ));
+    shapes.extend(build_card_shapes(
+        right_rect,
+        right_paras,
+        palette,
+        true,
+        right_accent,
+        fresh_shape_id,
+    ));
+    shapes
 }
 
 fn is_short_cover_or_section_body(blocks: &[RichBlock<'_>]) -> bool {
@@ -1571,6 +2064,210 @@ fn estimate_rich_block_height(block: &RichBlock<'_>, width: Emu) -> Emu {
 }
 
 // ============================================================================
+// Progressive animations, auto-morph naming, and layout diagnostics
+// ============================================================================
+
+fn fade_entrance_animation(shape: ShapeId, paragraph: Option<(u32, u32)>) -> Animation {
+    Animation {
+        shape,
+        class: AnimationClass::Entrance,
+        start: AnimationStart::OnClick,
+        look: AnimationLook::Fade,
+        delay: 0,
+        duration: 350,
+        preset: (10, 0),
+        repeat_count: AnimationRepeat::None,
+        auto_reverse: false,
+        rewind: false,
+        accel: 0,
+        decel: 0,
+        after_effect: AnimationAfterEffect::Hold,
+        trigger: AnimationTrigger::None,
+        paragraph,
+        chars: None,
+        text_unit: None,
+        path: Vec::new(),
+        chart_element: None,
+        chart_build: None,
+        dgm_element: None,
+        dgm_build: None,
+        behaviors: Vec::new(),
+        group_pivot: None,
+    }
+}
+
+pub(super) fn apply_slide_animations(slide: &mut ibis_doc_model::Slide, mode: AnimateMode) {
+    match mode {
+        AnimateMode::None => {}
+        AnimateMode::Bullets => {
+            for shape in slide.shapes.iter().skip(1) {
+                if let Some(body) = shape.text_body() {
+                    let bullet_indices: Vec<u32> = body
+                        .paragraphs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, p)| p.bullet.is_some())
+                        .map(|(i, _)| i as u32)
+                        .collect();
+                    if !bullet_indices.is_empty() {
+                        for idx in bullet_indices {
+                            slide
+                                .animations
+                                .push(fade_entrance_animation(shape.id, Some((idx, idx))));
+                        }
+                    } else if body.paragraphs.len() > 1 {
+                        for idx in 0..body.paragraphs.len() as u32 {
+                            slide
+                                .animations
+                                .push(fade_entrance_animation(shape.id, Some((idx, idx))));
+                        }
+                    }
+                }
+            }
+        }
+        AnimateMode::Cards => {
+            for shape in slide.shapes.iter().skip(1) {
+                let is_card = matches!(
+                    &shape.kind,
+                    ShapeKind::Auto(auto)
+                        if matches!(auto.geometry, Geometry::RoundRect { .. }) && auto.text.is_some()
+                );
+                if is_card {
+                    slide.animations.push(fade_entrance_animation(shape.id, None));
+                }
+            }
+        }
+        AnimateMode::Fade => {
+            for shape in slide.shapes.iter().skip(1) {
+                let is_decor = matches!(
+                    &shape.kind,
+                    ShapeKind::Auto(auto) if auto.text.is_none()
+                );
+                if !is_decor {
+                    slide.animations.push(fade_entrance_animation(shape.id, None));
+                }
+            }
+        }
+    }
+}
+
+/// Assign deterministic `!!ibis-...` Morph shape names on `slides[idx]` and
+/// `slides[idx - 1]` when `slides[idx]` uses a `"morph"` transition.
+pub(super) fn assign_auto_morph_names(slides: &mut [ibis_doc_model::Slide], idx: usize) {
+    let is_morph = slides
+        .get(idx)
+        .and_then(|s| s.transition.as_ref())
+        .is_some_and(|t| t.effect == "morph");
+    if !is_morph || idx == 0 {
+        return;
+    }
+    let tag_slide = |slide: &mut ibis_doc_model::Slide| {
+        let has_explicit_morph = |names: &HashMap<ShapeId, String>, id: ShapeId| {
+            names.get(&id).is_some_and(|n| n.starts_with("!!"))
+        };
+        if let Some(first) = slide.shapes.first()
+            && !has_explicit_morph(&slide.shape_names, first.id)
+        {
+            slide.shape_names.insert(first.id, "!!ibis-title".to_string());
+        }
+        let mut card_i = 0usize;
+        let mut visual_i = 0usize;
+        for shape in slide.shapes.iter().skip(1) {
+            if has_explicit_morph(&slide.shape_names, shape.id) {
+                continue;
+            }
+            match &shape.kind {
+                ShapeKind::Auto(auto)
+                    if matches!(auto.geometry, Geometry::RoundRect { .. }) && auto.text.is_some() =>
+                {
+                    slide
+                        .shape_names
+                        .insert(shape.id, format!("!!ibis-card-{card_i}"));
+                    card_i += 1;
+                }
+                ShapeKind::Picture(_) | ShapeKind::Chart(_) | ShapeKind::Table(_) => {
+                    slide
+                        .shape_names
+                        .insert(shape.id, format!("!!ibis-visual-{visual_i}"));
+                    visual_i += 1;
+                }
+                _ => {}
+            }
+        }
+    };
+    tag_slide(&mut slides[idx - 1]);
+    tag_slide(&mut slides[idx]);
+}
+
+/// Structured layout quality diagnostic for AI / Split-view feedback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct SlideLayoutDiagnostic {
+    pub slide_index: usize,
+    pub kind: &'static str,
+    pub message: String,
+}
+
+/// Inspect a laid-out slide and report potential density or readability issues.
+#[allow(dead_code)]
+pub fn diagnose_slide_layout(slide: &ibis_doc_model::Slide, slide_index: usize) -> Vec<SlideLayoutDiagnostic> {
+    let mut diags = Vec::new();
+    let mut total_chars = 0usize;
+    let mut min_body_hp = u32::MAX;
+    for shape in slide.shapes.iter().skip(1) {
+        if let Some(body) = shape.text_body() {
+            for p in &body.paragraphs {
+                for r in &p.runs {
+                    total_chars += r.text.chars().count();
+                    if let Some(sz) = r.style.font_size
+                        && sz < min_body_hp
+                    {
+                        min_body_hp = sz;
+                    }
+                }
+            }
+        }
+        if let ShapeKind::Table(tbl) = &shape.kind
+            && (tbl.rows.len() > 9 || tbl.columns.len() > 7)
+        {
+            diags.push(SlideLayoutDiagnostic {
+                slide_index,
+                kind: "dense_table",
+                message: format!(
+                    "Slide {} has a dense table ({}x{}); consider summarizing or splitting.",
+                    slide_index + 1,
+                    tbl.rows.len(),
+                    tbl.columns.len()
+                ),
+            });
+        }
+    }
+    if min_body_hp < 1200 {
+        diags.push(SlideLayoutDiagnostic {
+            slide_index,
+            kind: "font_shrunk",
+            message: format!(
+                "Slide {} shrank body text to {:.1}pt to avoid overflow; consider splitting content.",
+                slide_index + 1,
+                f64::from(min_body_hp) / 100.0
+            ),
+        });
+    }
+    if total_chars > 420 {
+        diags.push(SlideLayoutDiagnostic {
+            slide_index,
+            kind: "high_text_density",
+            message: format!(
+                "Slide {} has {} characters; concise slides under ~300 characters read better.",
+                slide_index + 1,
+                total_chars
+            ),
+        });
+    }
+    diags
+}
+
+// ============================================================================
 // Main auto-layout entry point
 // ============================================================================
 
@@ -1580,9 +2277,12 @@ pub(super) struct AutoLayoutContext<'a> {
     pub slide_size: EmuSize,
     pub slide_title: Option<String>,
     pub layout_hint: LayoutHint,
+    pub animate_mode: AnimateMode,
     pub palette: &'a SlidePalette,
     pub ds_theme: Option<&'a DesignSystemTheme>,
+    pub explicit_bg: Option<Rgb>,
     pub explicit_text: Option<Rgb>,
+    pub has_explicit_theme: bool,
     pub has_header: bool,
     pub has_footer: bool,
 }
@@ -1616,6 +2316,7 @@ pub(super) fn layout_auto_slide(
 
     if is_cover || is_section {
         layout_cover_or_section(ctx, blocks, is_cover, presentation, fresh_shape_id);
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
         return Ok(());
     }
 
@@ -1696,32 +2397,98 @@ pub(super) fn layout_auto_slide(
             fresh_shape_id,
         );
         presentation.slides[idx].shapes.push(shape);
+        apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
         return Ok(());
     }
 
-    // 4. Auto Cards / Columns (2..=4 subheading-led sections)
-    if matches!(ctx.layout_hint, LayoutHint::Auto | LayoutHint::Cards | LayoutHint::Columns)
-        && let Some(sections) = group_card_sections(&blocks)
+    // 4. Structured multi-section layouts: KPI / Timeline / Compare / Auto-Cards / Columns
+    if matches!(
+        ctx.layout_hint,
+        LayoutHint::Auto
+            | LayoutHint::Cards
+            | LayoutHint::Columns
+            | LayoutHint::Kpi
+            | LayoutHint::Timeline
+            | LayoutHint::Compare
+    ) && let Some(sections) = group_card_sections(&blocks)
     {
-        let use_cards = ctx.layout_hint != LayoutHint::Columns;
-        let n = sections.len() as i64;
-        let gap = scale_x(COLUMN_GAP, slide_size);
-        let col_w = (content_rect.width - gap * (n - 1)) / n;
-        let accents = [palette.primary, palette.secondary, palette.primary, palette.secondary];
-        for (i, paras) in sections.into_iter().enumerate() {
-            let x = content_rect.x + i as i64 * (col_w + gap);
-            let card_rect = EmuRect::new(x, content_rect.y, col_w, content_rect.height);
-            let shapes = build_card_shapes(
-                card_rect,
-                paras,
+        if ctx.layout_hint == LayoutHint::Kpi
+            || (ctx.layout_hint == LayoutHint::Auto && looks_like_kpi_sections(&sections))
+        {
+            let n = sections.len() as i64;
+            let gap = scale_x(COLUMN_GAP, slide_size);
+            let col_w = (content_rect.width - gap * (n - 1)) / n;
+            let card_h = (content_rect.height * 78 / 100).max(2_400_000);
+            let card_y = content_rect.y + (content_rect.height - card_h) / 2;
+            let accents = [palette.primary, palette.secondary, palette.primary, palette.secondary];
+            for (i, paras) in sections.into_iter().enumerate() {
+                let x = content_rect.x + i as i64 * (col_w + gap);
+                let card_rect = EmuRect::new(x, card_y, col_w, card_h);
+                let shapes = build_kpi_card_shapes(
+                    card_rect,
+                    paras,
+                    palette,
+                    accents[i % accents.len()],
+                    fresh_shape_id,
+                );
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
+        if ctx.layout_hint == LayoutHint::Timeline
+            || (ctx.layout_hint == LayoutHint::Auto && looks_like_timeline_sections(&sections))
+        {
+            let shapes = layout_timeline_sections(
+                sections,
+                content_rect,
+                slide_size,
                 palette,
-                use_cards,
-                accents[i % accents.len()],
                 fresh_shape_id,
             );
             presentation.slides[idx].shapes.extend(shapes);
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
         }
-        return Ok(());
+
+        if (ctx.layout_hint == LayoutHint::Compare && sections.len() == 2)
+            || (ctx.layout_hint == LayoutHint::Auto && looks_like_compare_pair(&sections))
+        {
+            let shapes = layout_compare_sections(
+                sections,
+                content_rect,
+                slide_size,
+                palette,
+                fresh_shape_id,
+            );
+            presentation.slides[idx].shapes.extend(shapes);
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
+        if sections.len() <= 4 {
+            let use_cards = ctx.layout_hint != LayoutHint::Columns;
+            let n = sections.len() as i64;
+            let gap = scale_x(COLUMN_GAP, slide_size);
+            let col_w = (content_rect.width - gap * (n - 1)) / n;
+            let accents = [palette.primary, palette.secondary, palette.primary, palette.secondary];
+            for (i, paras) in sections.into_iter().enumerate() {
+                let x = content_rect.x + i as i64 * (col_w + gap);
+                let card_rect = EmuRect::new(x, content_rect.y, col_w, content_rect.height);
+                let shapes = build_card_shapes(
+                    card_rect,
+                    paras,
+                    palette,
+                    use_cards,
+                    accents[i % accents.len()],
+                    fresh_shape_id,
+                );
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
     }
 
     // 5. Partition into non-visual (text/callout/code/math) and visual blocks
@@ -1935,6 +2702,24 @@ fn layout_cover_or_section(
     let slide_size = ctx.slide_size;
     let palette = ctx.palette;
     let slide = &mut presentation.slides[idx];
+
+    // Apply a subtle linear gradient backdrop on themed covers/sections when
+    // no explicit solid backgroundColor was specified.
+    if ctx.explicit_bg.is_none() && ctx.has_explicit_theme && !blocks.is_empty() {
+        let (start_rgb, end_rgb) = if palette.is_dark {
+            (palette.surface, blend_rgb(palette.surface, palette.primary, 18))
+        } else {
+            (palette.surface, blend_rgb(palette.surface, palette.primary, 8))
+        };
+        slide.background = Fill::Linear {
+            angle: 8_100_000, // 135 deg
+            scaled: true,
+            stops: vec![
+                GradientStop { position: 0, color: Color::opaque(start_rgb) },
+                GradientStop { position: 100_000, color: Color::opaque(end_rgb) },
+            ],
+        };
+    }
 
     // Title-only cover/section preserves the placeholder frame for full
     // compatibility with existing Marp title-only slides and round-trip tests.
