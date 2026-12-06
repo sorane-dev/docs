@@ -445,6 +445,282 @@ pub(super) fn render_qr_svg(content: &str) -> Option<(Vec<u8>, u32, u32)> {
     Some((svg.into_bytes(), total_w as u32, total_h as u32))
 }
 
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn extract_host(url: &str) -> &str {
+    let stripped = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))
+        .unwrap_or(url.trim());
+    stripped.split('/').next().unwrap_or(stripped)
+}
+
+/// Render a fenced ```` ```link ```` / ```` ```url ```` block into a crisp Web link card
+/// SVG with domain badge, title, description, URL, and embedded scannable QR code.
+pub(super) fn render_link_card_svg(content: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let mut url: Option<String> = None;
+    let mut title: Option<String> = None;
+    let mut desc: Option<String> = None;
+    let mut positional: Vec<&str> = Vec::new();
+    for raw in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some((k, v)) = raw.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().trim_matches(['"', '\'']).to_string();
+            match key.as_str() {
+                "url" | "href" | "link" => url = Some(val),
+                "title" | "name" => title = Some(val),
+                "description" | "desc" | "summary" => desc = Some(val),
+                _ => positional.push(raw),
+            }
+        } else {
+            positional.push(raw);
+        }
+    }
+    for p in positional {
+        if url.is_none() && (p.starts_with("http://") || p.starts_with("https://")) {
+            url = Some(p.to_string());
+        } else if title.is_none() {
+            title = Some(p.to_string());
+        } else if desc.is_none() {
+            desc = Some(p.to_string());
+        }
+    }
+    let url = url?;
+    let host = extract_host(&url);
+    let title_str = title.as_deref().unwrap_or(host);
+    let desc_str = desc.as_deref().unwrap_or("");
+    let matrix = encode_qr_matrix(url.as_bytes())?;
+
+    let w = 780usize;
+    let h = 220usize;
+    let qr_box = 164usize;
+    let qr_x = w - qr_box - 28;
+    let qr_y = (h - qr_box) / 2;
+    let n = matrix.len();
+    let mod_f = (qr_box as f64 - 16.0) / n as f64;
+
+    let mut svg = String::with_capacity(n * n * 16 + 1024);
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">"#,
+    );
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="2" y="2" width="{}" height="{}" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>"##,
+        w - 4,
+        h - 4
+    );
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="2" y="2" width="10" height="{}" rx="5" fill="#0017C1"/>"##,
+        h - 4
+    );
+    // Domain pill
+    let host_esc = xml_escape(host);
+    let pill_w = (host.chars().count() * 9 + 28).clamp(96, 360);
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="34" y="26" width="{pill_w}" height="28" rx="14" fill="#EEF2FF"/>"##,
+    );
+    let _ = writeln!(
+        svg,
+        r##"  <text x="48" y="45" font-family="sans-serif" font-size="13" font-weight="700" fill="#0017C1">{host_esc}</text>"##,
+    );
+    // Title
+    let title_esc = xml_escape(title_str);
+    let _ = writeln!(
+        svg,
+        r##"  <text x="34" y="96" font-family="sans-serif" font-size="24" font-weight="700" fill="#0F172A">{title_esc}</text>"##,
+    );
+    // Description
+    if !desc_str.is_empty() {
+        let desc_esc = xml_escape(desc_str);
+        let _ = writeln!(
+            svg,
+            r##"  <text x="34" y="132" font-family="sans-serif" font-size="15" fill="#475569">{desc_esc}</text>"##,
+        );
+    }
+    // Footer URL
+    let url_esc = xml_escape(&url);
+    let _ = writeln!(
+        svg,
+        r##"  <text x="34" y="186" font-family="monospace, sans-serif" font-size="13" fill="#64748B">{url_esc}</text>"##,
+    );
+    // Embedded QR box
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="{qr_x}" y="{qr_y}" width="{qr_box}" height="{qr_box}" rx="10" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>"##,
+    );
+    let mut path = String::with_capacity(n * n * 10);
+    for (r, row) in matrix.iter().enumerate() {
+        let y = qr_y as f64 + 8.0 + r as f64 * mod_f;
+        let mut c = 0usize;
+        while c < n {
+            if row[c] {
+                let start = c;
+                while c < n && row[c] {
+                    c += 1;
+                }
+                let x = qr_x as f64 + 8.0 + start as f64 * mod_f;
+                let bw = (c - start) as f64 * mod_f;
+                let _ = write!(path, "M{x:.2},{y:.2}h{bw:.2}v{mod_f:.2}h-{bw:.2}z");
+            } else {
+                c += 1;
+            }
+        }
+    }
+    let _ = writeln!(svg, r##"  <path d="{path}" fill="#0F172A"/>"##);
+    svg.push_str("</svg>\n");
+    Some((svg.into_bytes(), w as u32, h as u32))
+}
+
+/// Render a fenced ```` ```browser ```` / ```` ```window ```` block into a macOS-style
+/// browser window frame SVG with URL bar, optional body lines, and QR shortcut.
+pub(super) fn render_browser_mock_svg(content: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let lines: Vec<&str> = content.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let (url, body_lines) = if lines[0].starts_with("http://") || lines[0].starts_with("https://") {
+        (lines[0], &lines[1..])
+    } else if let Some(rest) = lines[0].strip_prefix("url:").or_else(|| lines[0].strip_prefix("URL:")) {
+        (rest.trim(), &lines[1..])
+    } else {
+        ("https://docs.sorane.dev", &lines[..])
+    };
+    let w = 840usize;
+    let chrome_h = 48usize;
+    let body_h = (body_lines.len().max(3) * 42 + 120).clamp(240, 420);
+    let h = chrome_h + body_h;
+
+    let mut svg = String::with_capacity(2048);
+    let _ = writeln!(
+        svg,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">"#,
+    );
+    // Outer window card
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="2" y="2" width="{}" height="{}" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>"##,
+        w - 4,
+        h - 4
+    );
+    // Top browser chrome bar
+    let _ = writeln!(
+        svg,
+        r##"  <path d="M2,16 Q2,2 16,2 H{} Q{},2 {},16 V{chrome_h} H2 Z" fill="#F1F5F9"/>"##,
+        w - 16,
+        w - 2,
+        w - 2
+    );
+    let _ = writeln!(
+        svg,
+        r##"  <line x1="2" y1="{chrome_h}" x2="{}" y2="{chrome_h}" stroke="#CBD5E1" stroke-width="1.5"/>"##,
+        w - 2
+    );
+    // Traffic-light dots
+    let _ = writeln!(svg, r##"  <circle cx="24" cy="25" r="6" fill="#EF4444"/>"##);
+    let _ = writeln!(svg, r##"  <circle cx="44" cy="25" r="6" fill="#F59E0B"/>"##);
+    let _ = writeln!(svg, r##"  <circle cx="64" cy="25" r="6" fill="#22C55E"/>"##);
+    // Address bar
+    let bar_w = w - 160;
+    let _ = writeln!(
+        svg,
+        r##"  <rect x="92" y="11" width="{bar_w}" height="26" rx="13" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>"##,
+    );
+    let url_esc = xml_escape(url);
+    let _ = writeln!(
+        svg,
+        r##"  <text x="110" y="29" font-family="monospace, sans-serif" font-size="13" fill="#475569">{url_esc}</text>"##,
+    );
+
+    // Body content inside browser viewport
+    let mut y = chrome_h + 52;
+    if body_lines.is_empty() {
+        let host_esc = xml_escape(extract_host(url));
+        let _ = writeln!(
+            svg,
+            r##"  <text x="48" y="{y}" font-family="sans-serif" font-size="26" font-weight="700" fill="#0F172A">{host_esc}</text>"##,
+        );
+        let _ = writeln!(
+            svg,
+            r##"  <text x="48" y="{}" font-family="sans-serif" font-size="15" fill="#64748B">{url_esc}</text>"##,
+            y + 38
+        );
+    } else {
+        for (idx, line) in body_lines.iter().take(7).enumerate() {
+            let text_esc = xml_escape(line.trim_start_matches(['#', '-', '*', ' ']));
+            if idx == 0 {
+                let _ = writeln!(
+                    svg,
+                    r##"  <text x="48" y="{y}" font-family="sans-serif" font-size="24" font-weight="700" fill="#0F172A">{text_esc}</text>"##,
+                );
+                y += 44;
+            } else {
+                let is_bullet = line.starts_with("- ") || line.starts_with("* ");
+                if is_bullet {
+                    let _ = writeln!(
+                        svg,
+                        r##"  <circle cx="54" cy="{}" r="4" fill="#0017C1"/>"##,
+                        y - 5
+                    );
+                    let _ = writeln!(
+                        svg,
+                        r##"  <text x="70" y="{y}" font-family="sans-serif" font-size="16" fill="#334155">{text_esc}</text>"##,
+                    );
+                } else {
+                    let _ = writeln!(
+                        svg,
+                        r##"  <text x="48" y="{y}" font-family="sans-serif" font-size="16" fill="#334155">{text_esc}</text>"##,
+                    );
+                }
+                y += 34;
+            }
+        }
+    }
+
+    // Small QR badge in bottom-right of viewport for live URL access
+    if let Some(matrix) = encode_qr_matrix(url.as_bytes()) {
+        let qr_sz = 116usize;
+        let qx = w - qr_sz - 28;
+        let qy = h - qr_sz - 24;
+        let n = matrix.len();
+        let mod_f = (qr_sz as f64 - 12.0) / n as f64;
+        let _ = writeln!(
+            svg,
+            r##"  <rect x="{qx}" y="{qy}" width="{qr_sz}" height="{qr_sz}" rx="8" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1"/>"##,
+        );
+        let mut path = String::with_capacity(n * n * 10);
+        for (r, row) in matrix.iter().enumerate() {
+            let py = qy as f64 + 6.0 + r as f64 * mod_f;
+            let mut c = 0usize;
+            while c < n {
+                if row[c] {
+                    let start = c;
+                    while c < n && row[c] {
+                        c += 1;
+                    }
+                    let px = qx as f64 + 6.0 + start as f64 * mod_f;
+                    let bw = (c - start) as f64 * mod_f;
+                    let _ = write!(path, "M{px:.2},{py:.2}h{bw:.2}v{mod_f:.2}h-{bw:.2}z");
+                } else {
+                    c += 1;
+                }
+            }
+        }
+        let _ = writeln!(svg, r##"  <path d="{path}" fill="#0F172A"/>"##);
+    }
+
+    svg.push_str("</svg>\n");
+    Some((svg.into_bytes(), w as u32, h as u32))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,5 +743,19 @@ mod tests {
         assert!(text.contains("<svg"));
         assert!(text.contains("soraneDocs"));
         assert!(h > w);
+
+        let (link_svg, lw, lh) = render_link_card_svg(
+            "url: https://ibis.sorane.dev\ntitle: soraneDocs\ndescription: Markdown to native PPTX",
+        )
+        .expect("link card svg");
+        let link_text = String::from_utf8(link_svg).expect("utf8");
+        assert!(link_text.contains("soraneDocs") && lw > lh);
+
+        let (br_svg, bw, bh) = render_browser_mock_svg(
+            "https://ibis.sorane.dev\n# soraneDocs Live\n- Split preview\n- Native PPTX export",
+        )
+        .expect("browser mock svg");
+        let br_text = String::from_utf8(br_svg).expect("utf8");
+        assert!(br_text.contains("ibis.sorane.dev") && bw > bh);
     }
 }

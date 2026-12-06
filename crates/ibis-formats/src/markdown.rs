@@ -5838,6 +5838,8 @@ fn build_fenced_block(
         "plantuml" | "puml" => build_plantuml_block(first, fence_info, content, ctx),
         "svg" => build_svg_block(content, ctx),
         "qr" | "qrcode" => build_qr_block(content, ctx),
+        "link" | "url" => build_link_card_block(content, ctx),
+        "browser" | "window" => build_browser_mock_block(content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
         "csv" | "tsv" => {
@@ -5879,6 +5881,24 @@ fn build_svg_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
 fn build_qr_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
     if let Some((bytes, w, h)) = qr::render_qr_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__qr__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_link_card_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = qr::render_link_card_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__link__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_browser_mock_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = qr::render_browser_mock_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__browser__", content.trim(), ctx)
     } else {
         build_code_block(content, ctx)
     }
@@ -16234,6 +16254,137 @@ user -> cloud.ui: "HTTPS"
         for (idx, slide) in deck.slides.iter().enumerate() {
             let has_svg_pic = slide.shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture(_)));
             assert!(has_svg_pic, "expected rendered diagram SVG picture on slide {}", idx + 1);
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_chat_progress_link_browser_funnel_and_pullquote() {
+        let md = r#"---
+marp: true
+theme: dads
+---
+
+# 対話デモ（チャット吹き出し）
+
+```chat
+< ユーザー: Markdownだけでプレゼンが作れますか？
+> AI: はい。見出しとテキストを書くだけで自動配置します。
+< ユーザー: PowerPointで編集できますか？
+> AI: すべてネイティブ図形なのでそのまま編集できます。
+```
+
+---
+
+# プロジェクト進捗ゲージ
+
+```progress
+自動レイアウト基盤: 100%
+デザインシステム対応: 95%
+MCP 自己検証ループ: 60%
+上流 Issue 提案: 20%
+```
+
+---
+
+# Web リンクカード & ブラウザモック
+
+```link
+url: https://ibis.sorane.dev
+title: soraneDocs
+description: Markdown からネイティブ編集可能 PPTX を生成
+```
+
+```browser
+https://ibis.sorane.dev
+# soraneDocs Live Split
+- Markdown 編集と即時プレビュー
+- ワンクリックでテーマ切替
+```
+
+---
+
+<!-- _layout: funnel -->
+
+# 導入ファネル
+
+### 認知（10,000）
+- 記事・SNS・OSS 公開
+
+### 試用（3,200）
+- ブラウザでサンプルを即時体験
+
+### 導入（850）
+- チーム資料作成へ定着
+
+---
+
+# プルクォート（出典自動右寄せ）
+
+> デザインは見た目だけではない。どう機能するかだ。
+> — スティーブ・ジョブズ
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert idioms deck");
+        let deck = crate::read(&pptx).expect("read idioms pptx");
+        assert_eq!(deck.slides.len(), 5);
+
+        // Slide 1: 4 chat turns => 4 Ellipse avatars + 4 RoundRect speech bubbles
+        let ellipses = deck.slides[0]
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse)))
+            .count();
+        assert_eq!(ellipses, 4, "expected 4 circular speaker avatars");
+
+        // Slide 2: 4 progress items => percentage labels including 100% and 20%
+        let s2_text: String = deck.slides[1]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(s2_text.contains("100%") && s2_text.contains("20%"));
+
+        // Slide 3: Link card SVG + Browser mock SVG
+        let s3_pics = deck.slides[2]
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+            .count();
+        assert_eq!(s3_pics, 2, "expected link card and browser mock SVGs");
+
+        // Slide 4: Funnel bands narrow progressively from top to bottom
+        let funnel_bands: Vec<_> = deck.slides[3]
+            .shapes
+            .iter()
+            .skip(1)
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if a.text.is_some()))
+            .collect();
+        assert_eq!(funnel_bands.len(), 3);
+        assert!(funnel_bands[0].frame.width > funnel_bands[1].frame.width);
+        assert!(funnel_bands[1].frame.width > funnel_bands[2].frame.width);
+
+        // Slide 5: Pull-quote attribution right-aligned
+        let quote_box = deck.slides[4]
+            .shapes
+            .iter()
+            .skip(1)
+            .find_map(|s| s.text_body())
+            .expect("quote text body");
+        assert_eq!(
+            quote_box.paragraphs.last().and_then(|p| p.align),
+            Some(ibis_doc_model::TextAlign::Right),
+            "pull-quote attribution should be right-aligned"
+        );
+
+        // Zero geometric issues across all 5 slides
+        for (idx, slide) in deck.slides.iter().enumerate() {
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
                 .iter()

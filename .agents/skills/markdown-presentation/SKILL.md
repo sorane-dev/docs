@@ -95,10 +95,14 @@ Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) au
 - ```` ```d2 ```` — pure-Rust D2 architecture diagram renderer (`direction`, nested containers `{ ... }`, `shape: cylinder|diamond|circle`, labeled/chained edges)
 - ```` ```svg ```` — embed custom vector SVG diagrams/icons directly (auto-upscaled cleanly, with automatic light backing card on dark slides)
 - ```` ```qr ```` / ```` ```qrcode ```` — pure-Rust vector QR code (line 1 = URL/payload, optional line 2 = caption below)
+- ```` ```link ```` / ```` ```url ```` — Web link card with domain badge, title, description, URL, and embedded scannable QR code
+- ```` ```browser ```` / ```` ```window ```` — macOS-style browser window frame with URL bar, content lines, and QR shortcut
+- ```` ```chat ```` — native editable left/right speech bubbles with circular speaker avatar badges (`< Name: msg` / `> Name: msg`)
+- ```` ```progress ```` — native editable horizontal progress bars with percentage labels (`Label: 85%`)
 - ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart
 - `<!-- _chart: column "四半期売上" -->` / `bar` / `line` / `pie` — converts a numeric Markdown/CSV table into a native editable OOXML chart
 
-Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes.
+Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes. Blockquotes ending with `— Author` automatically style as magazine pull-quotes with right-aligned attribution.
 
 ### 4. Native LaTeX Math (OMML)
 Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
@@ -120,12 +124,13 @@ Add `<!-- _layout: vertical -->` on a slide to render native East Asian vertical
 
 Override automatic detection on a single slide (`_`) or from that slide onward (no `_`):
 
-- `<!-- _layout: cover | section | kpi | matrix | layers | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+- `<!-- _layout: cover | section | kpi | matrix | layers | funnel | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
   - `matrix` (or 4 `###` SWOT headings `強み/弱み/機会/脅威` / `Strengths/Weaknesses/Opportunities/Threats`) creates a color-coded 2×2 quadrant grid
   - `layers` creates full-width horizontal architectural bands stacked top-to-bottom
+  - `funnel` creates centered tapered conversion/pyramid bands narrowing from top to bottom
 - `<!-- _animate: bullets | cards | fade | none -->`
 - `<!-- _chart: column | bar | line | pie ["Title"] -->`
-- `<!-- _class: lead | invert | kpi | matrix | layers | timeline | compare | cards | columns | vertical -->`
+- `<!-- _class: lead | invert | kpi | matrix | layers | funnel | timeline | compare | cards | columns | vertical -->`
 - `<!-- _backgroundColor: #0F172A -->` / `<!-- _color: #F8FAFC -->`
 - `<!-- _header: "..." -->` / `<!-- _footer: "..." -->` / `<!-- _paginate: false | skip | hold -->`
 - `<!-- _transition: fade 400ms | push 500ms | wipe 500ms | morph 650ms -->`
