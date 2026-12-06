@@ -2948,7 +2948,9 @@ mod android_entry {
         if let Some(budget) = gpui_kit::gpu_memory::budget() {
             ibis_office_base::picture_cache::set_gpu_budget(budget, true);
         }
-        let app = super::Application::with_platform(std::rc::Rc::clone(&platform))
+        let app = super::Application::with_platform(
+            std::rc::Rc::clone(&platform) as std::rc::Rc<dyn gpui_kit::Platform>,
+        )
             .with_assets(crate::shell::icons::Assets::new(""));
         let mut fonts: Vec<std::borrow::Cow<'static, [u8]>> =
             vec![std::borrow::Cow::Borrowed(UI_FONT)];
