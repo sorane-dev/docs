@@ -389,7 +389,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
@@ -869,6 +871,11 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         let _ = writeln!(text, "  n{from} --> n{to}");
     }
     Some(text)
+}
+
+/// A compact Mermaid diagram of a CMS / CAdES long-term signature preservation timeline.
+pub fn timeline_graph(object: &Object) -> Option<String> {
+    objects::timeline::mermaid_graph(object)
 }
 
 fn graph_node(

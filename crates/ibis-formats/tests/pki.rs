@@ -141,6 +141,20 @@ fn pdf_signature_cms_uses_same_typed_view() {
     }]);
     assert_eq!(report.objects[0].kind, Kind::Cms);
     assert!(!report.objects[0].embedded.is_empty());
+    assert!(
+        report.objects[0]
+            .tables
+            .iter()
+            .any(|t| t.title == "Long-term preservation timeline")
+    );
+    let graph = ibis_formats::pki::timeline_graph(&report.objects[0]).unwrap();
+    assert!(graph.starts_with("flowchart TD\n"));
+    assert!(
+        report.objects[0]
+            .fields
+            .iter()
+            .any(|(k, _)| k == "Preservation profile")
+    );
 }
 
 #[test]
