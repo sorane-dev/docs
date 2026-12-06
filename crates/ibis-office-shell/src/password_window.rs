@@ -7,6 +7,8 @@
 //! Windows and Linux, the primary button first, Cancel last); Enter / Ctrl+Enter and Escape are the dialog's own.
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
+use ibis_ooxml::password_policy::{PasswordPreset, PasswordStrength, assess_password, generate_password};
+use zeroize::Zeroize;
 
 use crate::chrome::{ActionButtonKind, ActionDefinition, SidebarPanel};
 use crate::editor::BaseEditor;
@@ -29,7 +31,17 @@ pub struct PasswordState {
     mode: Mode,
     first: Entity<InputState>,
     second: Entity<InputState>,
+    generated: Option<String>,
+    notice: Option<SharedString>,
     error: Option<SharedString>,
+}
+
+impl Drop for PasswordState {
+    fn drop(&mut self) {
+        if let Some(ref mut pw) = self.generated {
+            pw.zeroize();
+        }
+    }
 }
 
 impl PasswordState {
@@ -50,7 +62,7 @@ impl BaseEditor {
         let first = masked("_shell.password", window, cx);
         let second = masked("_shell.confirm-password", window, cx);
         first.update(cx, |input, cx| input.focus(window, cx));
-        self.password_dialog = Some(PasswordState { mode, first, second, error: None });
+        self.password_dialog = Some(PasswordState { mode, first, second, generated: None, notice: None, error: None });
         self.sidebar_open = true;
         cx.notify();
     }
@@ -85,6 +97,42 @@ impl BaseEditor {
         let password = password.to_string();
         first.update(cx, |input, cx| input.set_value(password, window, cx));
         self.accept_password_dialog(window, cx);
+    }
+
+    /// Generate a >=128-bit CSPRNG password and populate both fields of the active dialog.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn generate_strong_password_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((first, second)) = self.password_dialog.as_ref().map(|s| (s.first.clone(), s.second.clone())) else { return };
+        let mut failed = false;
+        let pw = generate_password(PasswordPreset::Standard128, &mut |buf| {
+            if getrandom::fill(buf).is_err() {
+                failed = true;
+            }
+        });
+        if failed {
+            return self.password_error(i18n::text("_shell.passwords-cannot-be-set-in-this-environment"), cx);
+        }
+        first.update(cx, |input, cx| input.set_value(pw.clone(), window, cx));
+        second.update(cx, |input, cx| input.set_value(pw.clone(), window, cx));
+        if let Some(state) = self.password_dialog.as_mut() {
+            if let Some(ref mut old) = state.generated {
+                old.zeroize();
+            }
+            state.generated = Some(pw);
+            state.notice = None;
+            state.error = None;
+        }
+        cx.notify();
+    }
+
+    /// Copy the generated password to the clipboard so the user can send it via an out-of-band channel.
+    fn copy_generated_password_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(pw) = self.password_dialog.as_ref().and_then(|s| s.generated.clone()) else { return };
+        cx.write_to_clipboard(ClipboardItem::new_string(pw));
+        if let Some(state) = self.password_dialog.as_mut() {
+            state.notice = Some(i18n::text("password.copied"));
+        }
+        cx.notify();
     }
 
     /// Whether the password window shows an error line (tests).
@@ -160,6 +208,8 @@ impl BaseEditor {
         let modify = matches!(state.mode, Mode::Modify | Mode::SetModify { .. });
         let read_only_choice = matches!(state.mode, Mode::Modify);
         let (first, second) = (state.first.clone(), state.second.clone());
+        let generated = state.generated.clone();
+        let notice = state.notice.clone();
         let error = state.error.clone();
         let (title, message) = match (setting, modify) {
             (true, true) => ("pptx.password-window.set-password-modify", "pptx.password-window.password-needed-edit-file"),
@@ -168,8 +218,88 @@ impl BaseEditor {
             (false, false) => ("_shell.enter-password", "_shell.this-file-is-protected-by-a-password"),
         };
         let mut body = crate::chrome::panel_form().child(div().child(i18n::text(message))).child(crate::chrome::transient_text_field(&first).full_width());
+        let current_password = if setting { first.read(cx).value().to_string() } else { String::new() };
+        let show_generated = setting && generated.as_deref() == Some(current_password.as_str()) && !current_password.is_empty();
         if setting {
             body = body.child(crate::chrome::transient_text_field(&second).full_width());
+            if !current_password.is_empty() {
+                let assessment = assess_password(&current_password);
+                let bits = assessment.entropy_bits.round() as u32;
+                let (strength_key, strength_color) = match assessment.strength {
+                    PasswordStrength::Weak => ("password.strength.weak", 0xC62828),
+                    PasswordStrength::Fair => ("password.strength.fair", 0xB26A00),
+                    PasswordStrength::Strong => ("password.strength.strong", 0x2E7D32),
+                    PasswordStrength::VeryStrong => ("password.strength.very-strong", 0x1B5E20),
+                };
+                body = body.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(strength_color))
+                        .child(i18n::format(strength_key, &[("bits", &bits)])),
+                );
+                if !assessment.meets_recommended {
+                    body = body.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0xB26A00))
+                            .child(i18n::text("password.weak-warning")),
+                    );
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let mut helper_row = div().flex().flex_row().flex_wrap().items_center().gap_2().child(
+                    div()
+                        .id("password-generate")
+                        .px_2()
+                        .py_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(rgb(crate::chrome::BORDER))
+                        .bg(rgb(0xffffff))
+                        .text_xs()
+                        .text_color(rgb(crate::chrome::TEXT))
+                        .cursor_pointer()
+                        .child(i18n::text("password.generate-strong"))
+                        .on_click(cx.listener(|e, _, w, cx| e.generate_strong_password_dialog(w, cx))),
+                );
+                if show_generated {
+                    helper_row = helper_row.child(
+                        div()
+                            .id("password-copy")
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(rgb(crate::chrome::BORDER))
+                            .bg(rgb(0xffffff))
+                            .text_xs()
+                            .text_color(rgb(crate::chrome::TEXT))
+                            .cursor_pointer()
+                            .child(i18n::text("password.copy"))
+                            .on_click(cx.listener(|e, _, _, cx| e.copy_generated_password_dialog(cx))),
+                    );
+                }
+                body = body.child(helper_row);
+            }
+            if show_generated && let Some(ref pw) = generated {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_sm()
+                        .bg(rgb(crate::chrome::APP_BG))
+                        .border_1()
+                        .border_color(rgb(crate::chrome::BORDER))
+                        .child(div().text_xs().text_color(rgb(crate::chrome::TEXT_SECONDARY)).child(i18n::text("password.generated-hint")))
+                        .child(div().text_xs().child(pw.clone())),
+                );
+            }
+            if let Some(note) = notice {
+                body = body.child(div().text_xs().text_color(rgb(0x2E7D32)).child(note));
+            }
             body = body.child(div().text_xs().text_color(rgb(crate::chrome::TEXT_SECONDARY)).child(i18n::text("_shell.a-forgotten-password-cannot-be-recovered")));
         }
         body = body.children(crate::chrome::panel_message(error.as_deref().unwrap_or("")));

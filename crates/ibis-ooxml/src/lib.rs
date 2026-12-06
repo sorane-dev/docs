@@ -26,6 +26,7 @@ pub mod modify_password;
 pub mod nesting;
 pub mod ocsp;
 pub mod package;
+pub mod password_policy;
 pub mod signatures;
 pub mod signature;
 pub mod xml;

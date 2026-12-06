@@ -2625,3 +2625,12 @@ shell.ai.doing.apply	{object}を適用しています
 shell.ai.doing.read	{object}を読んでいます
 shell.ai.doing.other	文書を処理しています
 shell.ai.progress.n	処理中 {n}…
+password.generate-strong	強いパスワードを生成
+password.copy	コピー
+password.copied	パスワードをクリップボードにコピーしました（別経路で共有してください）。
+password.generated-hint	生成されたパスワード（別経路または soraneSend で共有してください）:
+password.strength.weak	強度: 弱い（約 {bits} bit・推奨 80 bit 以上）
+password.strength.fair	強度: 普通（約 {bits} bit・推奨 80 bit 以上）
+password.strength.strong	強度: 強い（約 {bits} bit）
+password.strength.very-strong	強度: 非常に強い（約 {bits} bit）
+password.weak-warning	短い、または推測されやすいパスワードです。「強いパスワードを生成」の利用を推奨します。

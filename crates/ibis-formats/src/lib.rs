@@ -253,6 +253,7 @@ pub fn write_xls_report(presentation: &Presentation) -> Result<(Vec<u8>, XlsRepo
 
 /// Password-protected files: whether `data` is one, its package opened with a password, a package protected.
 pub use ibis_ooxml::encryption::{encrypt, DecryptError};
+pub use ibis_ooxml::password_policy;
 
 /// Whether `data` is protected with a password: a package kept encrypted, or an old workbook (`.xls`), presentation (`.ppt`) or document (`.doc`) with RC4.
 pub fn is_encrypted(data: &[u8]) -> bool {

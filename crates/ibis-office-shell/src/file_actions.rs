@@ -944,9 +944,17 @@ impl BaseEditor {
         let (stem, mut ext) = self.name_parts();
         if self.is_jtd_read_only() { ext = "docx".into(); }
         let own_args = with_format!(self, export_args(self));
+        let export_password = (!printing).then(|| self.protection_password.clone()).flatten();
         Ok(Box::new(move || {
+            struct TempDirGuard(std::path::PathBuf);
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
             let dir = ibis_doc_model::app_temp::app_temp_dir().join(format!("ibisoffice-export-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
+            let _guard = TempDirGuard(dir.clone());
             let out = dir.join("out");
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let file = dir.join(format!("{stem}.{ext}"));
@@ -972,7 +980,28 @@ impl BaseEditor {
                 .map(|e| e.path())
                 .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")))
                 .ok_or(crate::i18n::text("_shell.could-not-create-the-pdf").to_string())?;
-            let data = std::fs::read(&made).map_err(|e| e.to_string())?;
+            let mut data = std::fs::read(&made).map_err(|e| e.to_string())?;
+            // Preserve password protection on PDF export (avoid silent plaintext downgrade).
+            if let Some(mut password) = export_password {
+                let mut rng_failed = false;
+                let sealed = ibis_pdf::PdfContainer::encrypt_bytes_aes256(
+                    data,
+                    &password,
+                    None,
+                    ibis_pdf::Permissions::ALL,
+                    true,
+                    &mut |buf| {
+                        if getrandom::fill(buf).is_err() {
+                            rng_failed = true;
+                        }
+                    },
+                );
+                zeroize::Zeroize::zeroize(&mut password);
+                if rng_failed {
+                    return Err(crate::i18n::text("_shell.passwords-cannot-be-set-in-this-environment").to_string());
+                }
+                data = sealed.map_err(|e| e.to_string())?;
+            }
             let mut dest = pdf;
             if let Err(e) = crate::save::write_replacing(&dest, &data) {
                 if !printing {
@@ -996,7 +1025,6 @@ impl BaseEditor {
                     return Err(crate::i18n::format("file.cannot-write", &[("path", &dest.display()), ("error", &e)]));
                 }
             }
-            let _ = std::fs::remove_dir_all(&dir);
             Ok(dest)
         }))
     }

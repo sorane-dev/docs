@@ -2627,3 +2627,12 @@ shell.ai.doing.apply	Applying: {object}
 shell.ai.doing.read	Reading: {object}
 shell.ai.doing.other	Working on the document
 shell.ai.progress.n	Processing {n}…
+password.generate-strong	Generate strong password
+password.copy	Copy
+password.copied	Password copied to clipboard (share via a separate secure channel).
+password.generated-hint	Generated password (share via a separate channel or soraneSend):
+password.strength.weak	Strength: Weak (~{bits} bits; 80+ bits recommended)
+password.strength.fair	Strength: Fair (~{bits} bits; 80+ bits recommended)
+password.strength.strong	Strength: Strong (~{bits} bits)
+password.strength.very-strong	Strength: Very strong (~{bits} bits)
+password.weak-warning	This password is short or easy to guess. Consider using "Generate strong password".
