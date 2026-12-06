@@ -8597,10 +8597,13 @@ impl BaseEditor {
                         .overflow_y_scroll().text_xs().whitespace_normal().child(skill.instructions.clone())))
             })
         };
+        let composer_control_size = px(ibis_office_base::touch_mode::control_size(32.));
         let footer = v_flex()
             .children(rewrite_button)
             .gap_2()
             .w_full()
+            .px_1()
+            .pb_1()
             .child(Textarea::new(&prompt_input).small());
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let footer = footer.children(skill_picker);
@@ -8615,6 +8618,9 @@ impl BaseEditor {
                             Button::new("ai-assistant-stop")
                                 .danger()
                                 .small()
+                                .h(composer_control_size)
+                                .min_h(composer_control_size)
+                                .min_w(composer_control_size)
                                 .label("停止")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.stop_ai_assistant(cx);
@@ -8680,6 +8686,9 @@ impl BaseEditor {
                             Button::new("ai-assistant-voice")
                                 .outline()
                                 .small()
+                                .h(composer_control_size)
+                                .min_h(composer_control_size)
+                                .min_w(composer_control_size)
                                 .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
                                 .label("音声")
                                 .on_click(cx.listener(|_, _, _, _| {
@@ -8695,6 +8704,9 @@ impl BaseEditor {
                                     Button::new("ai-assistant-voice-mute")
                                         .outline()
                                         .small()
+                                        .h(composer_control_size)
+                                        .min_h(composer_control_size)
+                                        .min_w(composer_control_size)
                                         .label(if live_muted { "解除" } else { "ミュート" })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.toggle_android_live_mute(cx);
@@ -8707,6 +8719,9 @@ impl BaseEditor {
                                 Button::new("ai-assistant-voice")
                                     .outline()
                                     .small()
+                                    .h(composer_control_size)
+                                    .min_h(composer_control_size)
+                                    .min_w(composer_control_size)
                                     .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
                                     .label(if live_active { "音声停止" } else { "音声" })
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -8718,6 +8733,9 @@ impl BaseEditor {
                             Button::new("ai-assistant-send")
                                 .primary()
                                 .small()
+                                .h(composer_control_size)
+                                .min_h(composer_control_size)
+                                .min_w(composer_control_size)
                                 .label("送信")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.send_ai_assistant_prompt(window, cx);
@@ -9143,10 +9161,15 @@ impl BaseEditor {
             composer = composer.child(att_row);
         }
 
+        let composer_control_size = px(ibis_office_base::touch_mode::control_size(32.));
         let attach_btn = Button::new("start-chat-attach")
             .outline()
             .small()
+            .h(composer_control_size)
+            .min_h(composer_control_size)
+            .min_w(composer_control_size)
             .disabled(streaming)
+            .accessibility_label("ファイルを添付")
             .icon(gpui_kit::component::Icon::new(crate::icons::Material("attachment")).size(px(16.)))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.pick_chat_attachments(window, cx);
@@ -9156,12 +9179,18 @@ impl BaseEditor {
             Button::new("start-chat-stop")
                 .outline()
                 .small()
+                .h(composer_control_size)
+                .min_h(composer_control_size)
+                .min_w(composer_control_size)
                 .label("停止")
                 .on_click(cx.listener(|this, _, _, cx| this.stop_ai_assistant(cx)))
         } else {
             Button::new("start-chat-send")
                 .primary()
                 .small()
+                .h(composer_control_size)
+                .min_h(composer_control_size)
+                .min_w(composer_control_size)
                 .disabled(!can_send)
                 .label("送信")
                 .on_click(cx.listener(|this, _, window, cx| this.send_ai_assistant_prompt(window, cx)))
@@ -9172,7 +9201,11 @@ impl BaseEditor {
             Button::new("start-chat-voice")
                 .outline()
                 .small()
+                .h(composer_control_size)
+                .min_h(composer_control_size)
+                .min_w(composer_control_size)
                 .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
+                .label("音声")
                 .on_click(cx.listener(|_, _, _, _| {
                     crate::web::trigger_start_action("open-gemini-live");
                 })),
@@ -9182,6 +9215,9 @@ impl BaseEditor {
             Button::new("start-chat-voice")
                 .outline()
                 .small()
+                .h(composer_control_size)
+                .min_h(composer_control_size)
+                .min_w(composer_control_size)
                 .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
                 .label(if panel.android_live_voice.active { "停止" } else { "音声" })
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -9210,6 +9246,9 @@ impl BaseEditor {
                         Button::new("start-chat-voice-mute")
                             .outline()
                             .xsmall()
+                            .h(composer_control_size)
+                            .min_h(composer_control_size)
+                            .min_w(composer_control_size)
                             .label(if live_muted { "ミュート解除" } else { "ミュート" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_android_live_mute(cx);
@@ -9227,6 +9266,8 @@ impl BaseEditor {
                 .w_full()
                 .items_end()
                 .gap_2()
+                .px_1()
+                .pb_1()
                 .children(attach_btn)
                 .children(voice_btn)
                 .child(div().flex_1().min_w_0().child(Textarea::new(&panel.prompt_input).small()))
