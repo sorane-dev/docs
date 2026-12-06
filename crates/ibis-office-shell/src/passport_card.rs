@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-use p256::{AffinePoint, ProjectivePoint, EncodedPoint, Scalar};
-use p256::elliptic_curve::{Field, PrimeField, group::Group, sec1::{FromEncodedPoint, ToEncodedPoint}};
+use p256::{AffinePoint, ProjectivePoint, Sec1Point, Scalar};
+use p256::elliptic_curve::{Field, PrimeField, group::Group, sec1::{FromSec1Point, ToSec1Point}};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -838,11 +838,11 @@ fn pad_scalar<const N: usize>(bytes: &[u8]) -> Result<[u8; N], String> {
 }
 
 fn decode_p256(bytes: &[u8]) -> Result<AffinePoint, String> {
-    let point = EncodedPoint::from_bytes(bytes).map_err(|_| "Invalid PACE P-256 point")?;
+    let point = Sec1Point::from_bytes(bytes).map_err(|_| "Invalid PACE P-256 point")?;
     if bytes.len() != 65 {
         return Err("Expected an uncompressed PACE P-256 point".into());
     }
-    Option::<AffinePoint>::from(AffinePoint::from_encoded_point(&point))
+    Option::<AffinePoint>::from(AffinePoint::from_sec1_point(&point))
         .ok_or_else(|| "PACE P-256 point is off curve".into())
 }
 
@@ -850,7 +850,7 @@ fn encode_p256(point: ProjectivePoint) -> Result<Vec<u8>, String> {
     if bool::from(point.is_identity()) {
         return Err("PACE P-256 result is the identity".into());
     }
-    Ok(point.to_affine().to_encoded_point(false).as_bytes().to_vec())
+    Ok(point.to_affine().to_sec1_point(false).as_bytes().to_vec())
 }
 
 fn decode_bp512(bytes: &[u8]) -> Result<bp512::AffinePoint, String> {

@@ -11,6 +11,6 @@ ibis-ooxml.workspace = true
 ibis-pdf = { path = "../ibis-pdf" }
 roxmltree = "0.21"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-sm2 = { version = "0.13", default-features = false, features = ["dsa", "pkcs8", "alloc"] }
+sm2 = { version = "0.14", default-features = false, features = ["dsa", "pkcs8", "alloc"] }
 sm3 = { version = "0.4", default-features = false }
 base64 = "0.22"

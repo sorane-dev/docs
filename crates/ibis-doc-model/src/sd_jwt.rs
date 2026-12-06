@@ -589,7 +589,7 @@ impl Es256KeyPair {
     /// Creates an `Es256KeyPair` from a 32-byte big-endian private scalar `d`, computing `(x, y) = d * G`.
     pub fn from_secret_bytes(d: [u8; 32]) -> Option<Self> {
         let secret = p256::ecdsa::SigningKey::from_slice(&d).ok()?;
-        let point = secret.verifying_key().to_encoded_point(false);
+        let point = secret.verifying_key().to_sec1_point(false);
         Some(Self {
             d,
             x: point.x()?.as_slice().try_into().ok()?,

@@ -10,7 +10,7 @@ publish.workspace = true
 report-profiling = []
 
 [dependencies]
-p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 zeroize = "1"
 ibis-calc.workspace = true
 ibis-m-lang.workspace = true
