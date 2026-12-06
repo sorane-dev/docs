@@ -92,18 +92,61 @@ fn log_for(version: &str) -> Option<Log> {
     Some(Log::new(paths::log_file()?, version))
 }
 
-/// ヘルプ > 更新のログを表示: show `updater.log` in Finder (Explorer).
-pub(crate) fn reveal_log(cx: &mut App) {
-    let Some(path) = paths::log_file() else { return };
-    if !path.exists() {
-        // Nothing logged yet: show the folder it will be in.
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-            crate::external::open_with_system(dir, cx);
-        }
+thread_local! {
+    /// The last thing 更新のログを表示 said instead of showing the log (for the tests).
+    static LOG_NOTICE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What 更新のログを表示 last said instead of showing the log (the tests').
+pub fn log_notice_for_test() -> Option<String> {
+    LOG_NOTICE.with(|n| n.borrow().clone())
+}
+
+/// ヘルプ > 更新のログを表示: show `updater.log` in a document window (K0125). Not the folder: a copy of its text, read only, with no file (`BaseEditor::update_log`), so that
+/// nothing written there can overwrite the log and the update process can go on appending to it, truncating it and removing it. Pressed again, the window that has it reads the log
+/// again and comes to the front. No log yet (or an empty one), or one that cannot be read: it says so and opens nothing, makes no folder and no file.
+pub fn reveal_log(cx: &mut App) {
+    LOG_NOTICE.with(|n| *n.borrow_mut() = None);
+    let notice = |cx: &mut App, text: String| {
+        LOG_NOTICE.with(|n| *n.borrow_mut() = Some(text.clone()));
+        cx.spawn(async move |cx: &mut AsyncApp| {
+            prompt(cx, PromptLevel::Info, i18n::text("help.update-log").to_string(), text, vec![PromptButton::ok("OK")]).await;
+        })
+        .detach();
+    };
+    let Some(path) = paths::log_file() else {
+        notice(cx, i18n::text("fix.update.log-none").to_string());
         return;
+    };
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => {}
+        Ok(meta) if meta.is_file() => return notice(cx, i18n::text("fix.update.log-none").to_string()),
+        Ok(_) => return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &"not a file")])),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return notice(cx, i18n::text("fix.update.log-none").to_string()),
+        Err(e) => return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &e.to_string())])),
     }
-    crate::external::reveal_path(&path, cx);
+    // A log that cannot be opened for reading is told before a window is made for it.
+    if let Err(e) = std::fs::File::open(&path) {
+        return notice(cx, i18n::format("fix.update.log-unreadable", &[("reason", &e.to_string())]));
+    }
+    // The window that shows it already: read again, in front.
+    for window in cx.windows() {
+        let Some(root) = window.downcast::<gpui_kit::component::Root>() else { continue };
+        let editor = root.update(cx, |root, _, _| root.view().clone().downcast::<crate::editor::BaseEditor>().ok()).ok().flatten();
+        if let Some(editor) = editor
+            && editor.read(cx).update_log
+        {
+            let again = path.clone();
+            window
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    editor.update(cx, |e, cx| e.open_path(again, None, window, cx))
+                })
+                .ok();
+            return;
+        }
+    }
+    crate::app::open_path_in_app(path, cx);
 }
 
 // ---- Start-up ----------------------------------------------------------
@@ -366,6 +409,17 @@ fn background_check(cx: &mut App, ask: bool, delay: Duration) {
     }
 }
 
+fn signed_artifact_target(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("macos", "aarch64") => Some("macos-arm64"),
+        ("macos", "x86_64") => Some("macos-x64"),
+        ("windows", "x86_64") => Some("windows-x64"),
+        ("linux", "x86_64") => Some("linux-x64-appimage"),
+        ("linux", "aarch64") => Some("linux-arm64-appimage"),
+        _ => None,
+    }
+}
+
 /// The steps up to the downloaded zip (run off the main thread).
 fn check() -> Found {
     cleanup_old_files();
@@ -376,10 +430,8 @@ fn check() -> Found {
     let sig_text = match fetch_bounded(&format!("{MANIFEST_URL}.sig"), 256) { Ok(v) => v, Err(_) => return Found::Failed };
     let Some(sig) = decode_hex::<64>(sig_text.trim()) else { return Found::Failed };
     let now = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) { Ok(v) => v.as_secs(), Err(_) => return Found::Failed };
-    let target = match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => "macos-arm64", ("macos", "x86_64") => "macos-x64",
-        ("windows", "x86_64") => "windows-x64", ("linux", "x86_64") => "linux-x64-appimage",
-        ("linux", "aarch64") => "linux-arm64-appimage", _ => return Found::Failed,
+    let Some(target) = signed_artifact_target(std::env::consts::OS, std::env::consts::ARCH) else {
+        return Found::Failed;
     };
     let manifest = match ibis_office_updater::update_transport::select_update(manifest_text.as_bytes(), &sig, &key, now, target, CURRENT) {
         Ok(Some(v)) => v, Ok(None) => return Found::Nothing, Err(_) => return Found::Failed,
@@ -888,7 +940,7 @@ fn start_updater(log: &Log, version: &str, unpacked: &Unpacked, _artifact: Optio
         .arg("--workdir")
         .arg(&workdir)
         // Not inside the folder being replaced (Windows cannot rename a folder a process is in) or the one being removed.
-        .current_dir(std::env::temp_dir())
+        .current_dir(std::env::temp_dir()) // temp-ok: only the folder the child starts in, nothing is made there
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if !crate::external::may_launch(|| format!("the updater {}", unpacked.updater.display())) {
@@ -908,5 +960,16 @@ mod tests {
         assert!(decode_hex::<2>("0f").is_none());
         assert!(decode_hex::<2>("xxff").is_none());
         assert!(decode_hex::<2>("éff").is_none());
+    }
+
+    #[test]
+    fn updates_require_a_supported_artifact_target() {
+        use super::signed_artifact_target;
+        assert_eq!(signed_artifact_target("windows", "x86_64"), Some("windows-x64"));
+        assert_eq!(signed_artifact_target("windows", "aarch64"), None);
+        assert_eq!(signed_artifact_target("macos", "aarch64"), Some("macos-arm64"));
+        assert_eq!(signed_artifact_target("macos", "x86_64"), Some("macos-x64"));
+        assert_eq!(signed_artifact_target("linux", "x86_64"), Some("linux-x64-appimage"));
+        assert_eq!(signed_artifact_target("linux", "aarch64"), Some("linux-arm64-appimage"));
     }
 }

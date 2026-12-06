@@ -13,14 +13,14 @@
 use gpui_kit::{AnyWindowHandle, App, BorrowAppContext as _, EntityId, Global, SharedString, WeakEntity};
 use ibis_formats::Kind;
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 /// A document window.
 #[derive(Clone)]
 pub struct OpenDocument {
     pub window: AnyWindowHandle,
     pub id: EntityId,
-    pub editor: WeakEntity<SlideEditor>,
+    pub editor: WeakEntity<BaseEditor>,
     /// The name the Window menu shows (the file's name, with `:2` for a second window on it).
     pub name: SharedString,
     pub kind: Kind,
@@ -40,6 +40,18 @@ pub struct OpenDocuments {
 impl Global for OpenDocuments {}
 
 impl OpenDocuments {
+    /// Sync the resident editors in an embedded workspace window. The workspace owns
+    /// activation because several editor tabs share the same platform window.
+    pub fn sync_workspace_editor(cx: &mut App, window: AnyWindowHandle, editor: &gpui_kit::Entity<BaseEditor>, activated: bool) {
+        let id = editor.entity_id();
+        let content = editor.read(cx);
+        if content.has_document {
+            Self::sync(cx, window, id, editor.downgrade(), content.window_menu_label(), content.kind(), content.is_dirty(), activated);
+        } else {
+            Self::unregister(cx, id);
+        }
+    }
+
     fn ensure(cx: &mut App) {
         if cx.try_global::<OpenDocuments>().is_none() {
             cx.set_global(OpenDocuments::default());
@@ -56,7 +68,7 @@ impl OpenDocuments {
     /// window at the last frame and is now), which makes it the most recently used. Every window is redrawn when the
     /// table changed, so that the lists they show (the Window menu's) follow it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn sync(cx: &mut App, window: AnyWindowHandle, id: EntityId, editor: WeakEntity<SlideEditor>, name: SharedString, kind: Kind, dirty: bool, activated: bool) {
+    pub(crate) fn sync(cx: &mut App, window: AnyWindowHandle, id: EntityId, editor: WeakEntity<BaseEditor>, name: SharedString, kind: Kind, dirty: bool, activated: bool) {
         Self::ensure(cx);
         let changed = cx.update_global::<OpenDocuments, _>(|docs, _| {
             docs.docs.retain(|d| d.editor.upgrade().is_some() || d.id == id);
@@ -93,7 +105,7 @@ impl OpenDocuments {
 
     /// Redraw every document window (after the table changed).
     fn redraw_all(cx: &mut App) {
-        let editors: Vec<WeakEntity<SlideEditor>> = Self::read(cx).into_iter().map(|d| d.editor).collect();
+        let editors: Vec<WeakEntity<BaseEditor>> = Self::read(cx).into_iter().map(|d| d.editor).collect();
         cx.defer(move |cx| {
             for editor in editors {
                 editor.update(cx, |_, cx| cx.notify()).ok();

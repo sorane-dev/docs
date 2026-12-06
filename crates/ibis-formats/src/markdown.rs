@@ -44,6 +44,49 @@ mod okf_metadata;
 mod shape_text;
 pub mod roundtrip;
 
+/// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
+#[doc(hidden)]
+pub fn normalised_html(text: &str) -> String {
+    use pulldown_cmark::{Options, Parser, html};
+    let mut out = String::new();
+    html::push_html(&mut out, Parser::new_ext(text, Options::empty()));
+    let mut normalised = String::new();
+    let mut rest = out.as_str();
+    while !rest.is_empty() {
+        let (flow, pre, after) = match rest.find("<pre") {
+            Some(start) => match rest[start..].find("</pre>") {
+                Some(end) => (&rest[..start], &rest[start..start + end + 6], &rest[start + end + 6..]),
+                None => (&rest[..start], &rest[start..], ""),
+            },
+            None => (rest, "", ""),
+        };
+        let mut previous_space = false;
+        for c in flow.chars() {
+            if c.is_whitespace() {
+                if !previous_space {
+                    normalised.push(' ');
+                }
+                previous_space = true;
+            } else {
+                normalised.push(c);
+                previous_space = false;
+            }
+        }
+        normalised.push_str(pre);
+        rest = after;
+    }
+    // A space next to a tag is not told from none.
+    normalised.replace("> ", ">").replace(" <", "<")
+}
+
+/// The typeface used when typing an inline code span.
+pub const CODE_FONT: &str = "Courier New";
+
+/// Both the current code font and the font saved by earlier versions.
+pub fn is_code_font(font: Option<&str>) -> bool {
+    matches!(font, Some(CODE_FONT | "Consolas"))
+}
+
 pub const LAW_SENTENCE_COMMENT: &str = "<!-- ibis-law-sentences ";
 
 fn is_law_profile(metadata: &str) -> bool {
@@ -10132,7 +10175,7 @@ fn format_text_run(text: &str, fmt: &RunFormat, is_link: bool) -> String {
         return String::new();
     }
     // Inline code detection
-    if fmt.font.as_deref() == Some("Consolas") && fmt.highlight.is_some_and(|h| h.is_some()) {
+    if is_code_font(fmt.font.as_deref()) && fmt.highlight.is_some_and(|h| h.is_some()) {
         return format_markdown_code_span(text);
     }
 
@@ -10187,6 +10230,7 @@ struct MarkdownShapePlacement {
     flip_h: bool,
     flip_v: bool,
     auto_shape: Option<ibis_doc_model::AutoShape>,
+    morph_name: Option<String>,
 }
 
 fn parse_markdown_shape_placement(text: &str) -> Result<MarkdownShapePlacement, Error> {
@@ -10227,10 +10271,19 @@ fn parse_markdown_shape_placement(text: &str) -> Result<MarkdownShapePlacement, 
     } else {
         None
     };
-    Ok(MarkdownShapePlacement { frame, rotation, flip_h: flip("flip_h")?, flip_v: flip("flip_v")?, auto_shape })
+    let morph_name = data.get("morph_name").map(|name| {
+        name.as_str().filter(|name| name.starts_with("!!")).map(str::to_owned).ok_or_else(invalid)
+    }).transpose()?;
+    Ok(MarkdownShapePlacement {
+        frame, rotation, flip_h: flip("flip_h")?, flip_v: flip("flip_v")?, auto_shape, morph_name,
+    })
 }
 
-fn write_markdown_shape_placement(out: &mut String, shape: &ibis_doc_model::Shape) {
+fn write_markdown_shape_placement(
+    out: &mut String,
+    shape: &ibis_doc_model::Shape,
+    name: Option<&String>,
+) {
     use ibis_doc_model::Geometry;
     let EmuRect { x, y, width, height } = shape.frame;
     let mut data = serde_json::json!({ "frame": [x, y, width, height] });
@@ -10260,9 +10313,21 @@ fn write_markdown_shape_placement(out: &mut String, shape: &ibis_doc_model::Shap
             }
         }
     }
+    if let Some(name) = name.filter(|name| name.starts_with("!!")) {
+        data["morph_name"] = name.as_str().into();
+    }
     out.push_str(PPTX_SHAPE_MARKER);
-    out.push_str(&data.to_string());
+    out.push_str(&data.to_string().replace("-->", "\\u002d->"));
     out.push_str(" -->\n\n");
+}
+
+/// Scale the default slide layout to the document canvas, leaving positioned
+/// shapes (explicit Markdown coordinates) in their original units.
+fn scale_auto_slide_frame(frame: EmuRect, slide: EmuSize) -> EmuRect {
+    let standard = EmuSize::WIDESCREEN;
+    let x = |value| value * slide.width / standard.width;
+    let y = |value| value * slide.height / standard.height;
+    EmuRect::new(x(frame.x), y(frame.y), x(frame.width), y(frame.height))
 }
 
 /// Open a Markdown document as a PowerPoint presentation, resolving relative image paths against `base_dir`.
@@ -10348,12 +10413,18 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         Chart(&'a Chart),
     }
 
-    let mut pagination = marp::Pagination::new(frontmatter.unwrap_or_default());
+    let mut directives = marp::Directives::new(frontmatter.filter(|_| is_marp).unwrap_or_default());
+    let mut outgoing_transition = None;
     for (idx, chunk) in slide_chunks.iter().enumerate() {
         let positioned = chunk.starts_with(PPTX_SLIDE_MARKER);
         let chunk = chunk.strip_prefix(PPTX_SLIDE_MARKER).unwrap_or(chunk);
-        let (clean_chunk, notes, page) = pagination.parse_slide(chunk, is_marp);
-        let parsed = open_markdown_with_base_dir(clean_chunk.into_bytes(), base_dir)?;
+        let marp::SlideDirectives {
+            body, notes, page, outgoing_transition: next_transition, pptx_transition, background_color, text_color,
+        } = directives.parse_slide(chunk, is_marp)?;
+        // Marp describes the outgoing boundary. A PPTX transition belongs to
+        // the slide entering across that boundary.
+        let incoming_transition = std::mem::replace(&mut outgoing_transition, next_transition);
+        let parsed = open_markdown_with_base_dir(body.into_bytes(), base_dir)?;
         let Some(flow) = parsed.presentation.flow.as_ref() else {
             continue;
         };
@@ -10369,6 +10440,10 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             &mut fresh_shape_id,
         )?;
         let mut new_slide = new_slide;
+        new_slide.transition = pptx_transition.or(incoming_transition);
+        if let Some(color) = background_color {
+            new_slide.background = Fill::Solid(ibis_doc_model::Color::opaque(color));
+        }
         if positioned {
             new_slide.shapes.clear();
             new_slide.placeholders.clear();
@@ -10443,7 +10518,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         }
                     }
                     if visuals.is_empty()
-                        && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme.as_ref())
+                        && let Some(paragraph) = flow_paragraph_to_slide_paragraph(p, ds_theme.as_ref(), text_color)
                     {
                         if let Some((SlideBlock::Text(paragraphs), _)) = blocks.last_mut() {
                             paragraphs.push(paragraph);
@@ -10478,18 +10553,35 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 _ => None,
             })
             .sum();
-        let has_visuals = blocks.iter().any(|(block, _)| !matches!(block, SlideBlock::Text(_)));
+        let visual_count = blocks.iter().filter(|(block, placement)| {
+            placement.is_none() && !matches!(block, SlideBlock::Text(_))
+        }).count() as i64;
+        let slide_size = opened.presentation.slide_size;
 
-        // Populate title placeholder (shape 0).
+        // Keep the title above generated content. A title-only cover can
+        // retain the layout's larger, vertically centered placeholder.
+        let slide = &mut opened.presentation.slides[idx];
         if let Some(title_text) = slide_title {
-            if let Some(sh) = opened.presentation.slides[idx].shapes.get_mut(0) {
+            if let Some(sh) = slide.shapes.first_mut() {
+                let title_rect = if blocks.is_empty() {
+                    sh.frame
+                } else {
+                    EmuRect::new(762_000, 300_000, 10_668_000, 1_100_000)
+                };
+                let frame = scale_auto_slide_frame(title_rect, slide_size);
+                if frame != sh.frame {
+                    sh.frame = frame;
+                    if let Some(placeholder) = slide.placeholders.get_mut(&sh.id) {
+                        placeholder.own_frame = true;
+                    }
+                }
                 if let Some(body) = shape_text_body_mut(&mut sh.kind) {
                     let title_size = match &ds_theme {
                         Some(theme) => if idx == 0 { theme.slide_cover_title_hp } else { theme.slide_title_hp },
                         None => if idx == 0 { 4000 } else { 2800 },
                     };
                     let title_font = ds_theme.as_ref().and_then(|theme| theme.heading_font.clone());
-                    let title_color = ds_theme.as_ref().map(|theme| theme.primary);
+                    let title_color = text_color.or_else(|| ds_theme.as_ref().map(|theme| theme.primary));
                     body.paragraphs = vec![ibis_doc_model::Paragraph {
                         runs: vec![ibis_doc_model::Run {
                             text: title_text,
@@ -10507,26 +10599,45 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             }
         }
 
-        let text_width = if has_visuals { 5_100_000 } else { 10_668_000 };
-        let visual_frame = if text_lines == 0 {
+        let text_width = if visual_count > 0 { 5_100_000 } else { 10_668_000 };
+        let visual_column = scale_auto_slide_frame(if text_lines == 0 {
             EmuRect::new(762_000, 1_550_000, 10_668_000, 4_750_000)
         } else {
             EmuRect::new(6_160_000, 1_550_000, 5_270_000, 4_750_000)
-        };
+        }, slide_size);
+        let visual_count = visual_count.max(1);
+        let visual_gap = (visual_column.height / 25).min(visual_column.height / visual_count / 4);
+        let visual_height = visual_column.height - visual_gap * (visual_count - 1);
         let shapes = &mut opened.presentation.slides[idx].shapes;
         let mut body_placeholder = (shapes.len() > 1).then(|| shapes.remove(1));
         // Interleaved visuals split the text into multiple shapes. Share the original
         // text column between them, counting explicit line breaks in literal fences.
         let mut used_lines = 0;
+        let mut visual_index = 0;
         for (block, mut placement) in blocks {
             let before = opened.presentation.slides[idx].shapes.len();
-            let visual_frame = placement.as_ref().map_or(visual_frame, |placement| placement.frame);
+            let visual_frame = if let Some(placement) = &placement {
+                placement.frame
+            } else if matches!(block, SlideBlock::Text(_)) {
+                visual_column
+            } else {
+                let top = visual_height * visual_index / visual_count;
+                visual_index += 1;
+                let bottom = visual_height * visual_index / visual_count;
+                EmuRect::new(
+                    visual_column.x, visual_column.y + top + visual_gap * (visual_index - 1),
+                    visual_column.width, bottom - top,
+                )
+            };
             match block {
                 SlideBlock::Text(paragraphs) => {
                     let top = 4_750_000 * used_lines / text_lines.max(1);
                     used_lines += line_count(&paragraphs);
                     let bottom = 4_750_000 * used_lines / text_lines.max(1);
-                    let frame = EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top);
+                    let frame = scale_auto_slide_frame(
+                        EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top),
+                        slide_size,
+                    );
                     let mut shape = body_placeholder.take().unwrap_or_else(|| ibis_doc_model::Shape {
                         id: fresh_shape_id(),
                         frame,
@@ -10536,7 +10647,12 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         kind: ShapeKind::TextBox(Default::default()),
                         floating: None,
                     });
-                    shape.frame = frame;
+                    if shape.frame != frame {
+                        shape.frame = frame;
+                        if let Some(placeholder) = opened.presentation.slides[idx].placeholders.get_mut(&shape.id) {
+                            placeholder.own_frame = true;
+                        }
+                    }
                     if let Some(mut auto) = placement.as_mut().and_then(|place| place.auto_shape.take()) {
                         if !paragraphs.is_empty() {
                             auto.text = Some(ibis_doc_model::TextBody { paragraphs, ..Default::default() });
@@ -10657,7 +10773,11 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 }
             }
             if let Some(placement) = placement {
-                let shape = &mut opened.presentation.slides[idx].shapes[before];
+                let slide = &mut opened.presentation.slides[idx];
+                let shape = &mut slide.shapes[before];
+                if let Some(name) = placement.morph_name {
+                    slide.shape_names.insert(shape.id, name);
+                }
                 shape.frame = placement.frame;
                 shape.rotation = placement.rotation;
                 shape.flip_h = placement.flip_h;
@@ -10668,7 +10788,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         if let Some(page) = page.filter(|_| !positioned) {
             let size = opened.presentation.slide_size;
             opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
-                page, size, fresh_shape_id(),
+                page, size, fresh_shape_id(), text_color,
             ));
         }
 
@@ -10694,10 +10814,37 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
         }
         out.push_str(PPTX_SLIDE_MARKER);
         out.push_str("\n\n");
+        if let Some(transition) = slide.transition.as_ref()
+            && (idx == 0 || marp::needs_pptx_transition(transition))
+        {
+            marp::write_pptx_transition(transition, &mut out);
+        }
+        if let Some(transition) = p.slides.get(idx + 1).and_then(|next| next.transition.as_ref())
+            && !marp::needs_pptx_transition(transition)
+        {
+            marp::write_transition(transition, &mut out);
+        }
+        if let Fill::Solid(color) = &slide.background
+            && color.alpha == u8::MAX && color.rgb != Rgb::WHITE
+        {
+            out.push_str(&format!("<!-- _backgroundColor: #{:06X} -->\n\n", color.rgb.0));
+        }
+        let mut text_colors = slide.shapes.iter()
+            .filter_map(|shape| shape.text_body())
+            .flat_map(|body| &body.paragraphs)
+            .flat_map(|paragraph| &paragraph.runs)
+            .filter(|run| !run.text.trim().is_empty())
+            .map(|run| if run.style.fill.is_none() { run.style.color } else { None });
+        if let Some(Some(color)) = text_colors.next()
+            && color != Rgb::BLACK
+            && text_colors.all(|candidate| candidate == Some(color))
+        {
+            out.push_str(&format!("<!-- _color: #{:06X} -->\n\n", color.0));
+        }
         let mut emitted_title = false;
         for shape in &slide.shapes {
             let position = out.len();
-            write_markdown_shape_placement(&mut out, shape);
+            write_markdown_shape_placement(&mut out, shape, slide.shape_names.get(&shape.id));
             match &shape.kind {
                 ShapeKind::TextBox(body) | ShapeKind::Auto(ibis_doc_model::AutoShape { text: Some(body), .. }) => {
                     let mut paragraphs = body.paragraphs.as_slice();
@@ -10900,6 +11047,7 @@ pub(crate) fn flow_paragraph_plain_text(p: &FlowParagraph) -> String {
 fn flow_paragraph_to_slide_paragraph(
     p: &FlowParagraph,
     ds_theme: Option<&crate::design_system::DesignSystemTheme>,
+    text_color: Option<Rgb>,
 ) -> Option<ibis_doc_model::Paragraph> {
     let mut code = String::new();
     for run in &p.runs {
@@ -10919,7 +11067,7 @@ fn flow_paragraph_to_slide_paragraph(
 
     let body_size = ds_theme.map_or(1800, |theme| theme.slide_body_hp);
     let body_font = ds_theme.and_then(|theme| theme.body_font.clone());
-    let body_color = ds_theme.map(|theme| theme.text);
+    let body_color = text_color.or_else(|| ds_theme.map(|theme| theme.text));
     let mut runs: Vec<ibis_doc_model::Run> = Vec::new();
     for r in &p.runs {
         if let FlowRunKind::Text(t) = &r.kind {
@@ -11043,7 +11191,7 @@ fn flow_table_to_slide_table(
             cells.push(ibis_doc_model::TableCell {
                 text: ibis_doc_model::TextBody {
                     paragraphs: cell.blocks.iter().filter_map(|block| match block {
-                        Block::Paragraph(paragraph) => flow_paragraph_to_slide_paragraph(paragraph, ds_theme),
+                        Block::Paragraph(paragraph) => flow_paragraph_to_slide_paragraph(paragraph, ds_theme, None),
                         _ => None,
                     }).collect(),
                     ..ibis_doc_model::TextBody::default()
@@ -11068,6 +11216,7 @@ fn flow_table_to_slide_table(
             ..Default::default()
         },
         style_id: None,
+        right_to_left: false,
     }
 }
 
@@ -13493,7 +13642,7 @@ _paginate: skip
         let pptx = import_markdown_to_pptx_bytes(source).unwrap();
         let presentation = crate::read(&pptx).unwrap();
         let numbers = |deck: &Presentation| {
-            let frame = marp::page_number_shape(1, deck.slide_size, ShapeId(1)).frame;
+            let frame = marp::page_number_shape(1, deck.slide_size, ShapeId(1), None).frame;
             deck.slides.iter().map(|slide| {
                 slide.shapes.iter().find(|shape| shape.frame == frame)
                     .and_then(|shape| shape.text_body())
@@ -13506,6 +13655,191 @@ _paginate: skip
         let markdown = export_presentation_markdown(&presentation);
         let rebuilt = import_markdown_to_pptx_bytes(markdown.as_bytes()).unwrap();
         assert_eq!(numbers(&crate::read(&rebuilt).unwrap()), expected);
+    }
+
+    #[test]
+    fn marp_transitions_round_trip_on_the_correct_slide_boundary() {
+        let markdown = br"---
+marp: true
+transition: fade
+_transition: push 250ms
+---
+
+# Cover
+
+---
+
+# Overview
+
+<!-- _transition: none -->
+
+---
+
+# Detail
+
+<!-- notes: transition: this belongs in the speaker notes -->
+
+---
+
+<!-- transition: wipe 1.25s -->
+
+# Comparison
+
+---
+
+# Result
+
+---
+
+<!-- _transition: fade 9s -->
+
+# Last
+";
+        let transitions = |deck: &Presentation| {
+            deck.slides.iter().map(|slide| {
+                slide.transition.as_ref().map(|transition| (transition.effect.clone(), transition.duration))
+            }).collect::<Vec<_>>()
+        };
+        let expected = [
+            None,
+            Some(("push".to_string(), 250)),
+            None,
+            Some(("fade".to_string(), 500)),
+            Some(("wipe".to_string(), 1250)),
+            Some(("wipe".to_string(), 1250)),
+        ];
+        let pptx = import_markdown_to_pptx_bytes(markdown).unwrap();
+        let deck = crate::read(&pptx).unwrap();
+        assert_eq!(transitions(&deck), expected);
+        assert_eq!(deck.slides[2].notes, "transition: this belongs in the speaker notes");
+
+        let exported = export_presentation_markdown(&deck);
+        assert!(exported.contains("<!-- _transition: push 250ms -->"));
+        assert!(exported.contains("<!-- _transition: fade 500ms -->"));
+        assert!(exported.contains("<!-- _transition: wipe 1250ms -->"));
+        let pptx = import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap();
+        assert_eq!(transitions(&crate::read(&pptx).unwrap()), expected);
+    }
+
+    #[test]
+    fn marp_preserves_pptx_specific_transition_properties() {
+        use ibis_doc_model::model::Transition;
+
+        let mut deck = open_markdown_presentation(b"---\nmarp: true\n---\n# First\n---\n# Second".to_vec())
+            .unwrap().presentation;
+        deck.slides[0].transition = Some(Transition { duration: 350, ..Transition::new("fade") });
+        deck.slides[1].transition = Some(Transition {
+            direction: Some("byChar".into()),
+            duration: 650,
+            on_click: false,
+            after: Some(2000),
+            ..Transition::new("morph")
+        });
+        for slide in &mut deck.slides {
+            slide.shape_names.insert(slide.shapes[0].id, "!!Highlight".into());
+        }
+        let exported = export_presentation_markdown(&deck);
+        assert_eq!(exported.matches("<!-- pptx-transition:").count(), 2);
+        let saved = crate::read(&import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap()).unwrap();
+        let first = saved.slides[0].transition.as_ref().unwrap();
+        assert_eq!((&*first.effect, first.duration), ("fade", 350));
+        assert_eq!(saved.slides[1].transition, deck.slides[1].transition);
+        for slide in &saved.slides {
+            assert_eq!(slide.shape_names.get(&slide.shapes[0].id).map(String::as_str), Some("!!Highlight"));
+        }
+    }
+
+    #[test]
+    fn marp_auto_layout_fits_narrow_slides_with_multiple_visuals() {
+        let input = br"---
+marp: true
+size: 4:3
+---
+
+# Compare
+
+Left-hand explanation.
+
+| Name |
+| ---- |
+| First |
+
+The context continues.
+
+| Name |
+| ---- |
+| Second |
+";
+        let deck = crate::read(&import_markdown_to_pptx_bytes(input).unwrap()).unwrap();
+        let slide = &deck.slides[0];
+        let tables: Vec<_> = slide.shapes.iter()
+            .filter(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+            .map(|shape| shape.frame).collect();
+        assert_eq!(tables.len(), 2);
+        assert!(tables[0].y + tables[0].height < tables[1].y);
+        let title = slide.shapes[0].frame;
+        assert!(title.y + title.height < tables[0].y);
+        for shape in &slide.shapes {
+            let frame = shape.frame;
+            assert!(frame.x >= 0 && frame.y >= 0);
+            assert!(frame.x + frame.width <= deck.slide_size.width, "{frame:?}");
+            assert!(frame.y + frame.height <= deck.slide_size.height, "{frame:?}");
+        }
+    }
+
+    #[test]
+    fn marp_slide_colors_round_trip_with_local_and_persistent_scope() {
+        let markdown = br"---
+marp: true
+backgroundColor: '#123'
+color: '#fff'
+paginate: true
+---
+
+# Cover
+
+---
+
+<!-- _backgroundColor: '#FFF' -->
+<!-- _color: '#123456' -->
+
+# Overview
+
+---
+
+<!-- backgroundColor: '#3a4' -->
+
+# Detail
+
+---
+
+# Result
+";
+        let colors = |deck: &Presentation| {
+            deck.slides.iter().map(|slide| {
+                let Fill::Solid(background) = &slide.background else { panic!("expected solid background") };
+                let text: Vec<_> = slide.shapes.iter().filter_map(|shape| shape.text_body())
+                    .flat_map(|body| &body.paragraphs).flat_map(|paragraph| &paragraph.runs)
+                    .filter(|run| !run.text.is_empty()).map(|run| run.style.color).collect();
+                assert_eq!(text.len(), 2, "title and page number are visible and editable");
+                assert_eq!(text[0], text[1]);
+                (background.rgb, text[0])
+            }).collect::<Vec<_>>()
+        };
+        let expected = [
+            (Rgb(0x112233), Some(Rgb::WHITE)),
+            (Rgb::WHITE, Some(Rgb(0x123456))),
+            (Rgb(0x33aa44), Some(Rgb::WHITE)),
+            (Rgb(0x33aa44), Some(Rgb::WHITE)),
+        ];
+        let pptx = import_markdown_to_pptx_bytes(markdown).unwrap();
+        let deck = crate::read(&pptx).unwrap();
+        assert_eq!(colors(&deck), expected);
+        let exported = export_presentation_markdown(&deck);
+        assert!(exported.contains("<!-- _backgroundColor: #112233 -->"));
+        assert!(exported.contains("<!-- _color: #FFFFFF -->"));
+        let pptx = import_markdown_to_pptx_bytes(exported.as_bytes()).unwrap();
+        assert_eq!(colors(&crate::read(&pptx).unwrap()), expected);
     }
 
     #[test]

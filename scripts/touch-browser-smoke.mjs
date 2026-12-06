@@ -21,7 +21,9 @@ const browser = await chromium.launch({
 // event). Remove them so the page takes the `<input type=file>` path that
 // mobile browsers use.
 async function newMobilePage(options) {
-  const page = await browser.newPage(options);
+  // Synthetic fixtures are supplied by Playwright request handlers.
+  const page = await browser.newPage({ ...options, serviceWorkers: 'block' });
+  page.setDefaultTimeout(30_000);
   await page.addInitScript(() => {
     for (const name of ['showOpenFilePicker', 'showSaveFilePicker', 'showDirectoryPicker']) {
       delete window[name];
@@ -99,7 +101,7 @@ try {
   const tap = async (send, id, x, y) => {
     await Promise.all([send('touchStart', [pt(id, x, y)]), send('touchEnd', [])]);
   };
-  const zoomLabel = () => page.screenshot({ clip: { x: 937, y: 742, width: 50, height: 26 } });
+  const zoomLabel = () => page.screenshot({ clip: { x: 920, y: 742, width: 38, height: 23 } });
   const workspace = () => page.screenshot({ clip: { x: 40, y: 150, width: 800, height: 500 } });
   const settle = () => page.waitForTimeout(1000);
   const waitForZoom = async (baseline, equal, message) => {
@@ -138,7 +140,7 @@ try {
   ]);
   await waitForZoom(initialZoom, true, 'inverse pinch must restore the displayed zoom');
 
-  await tap(touch, 5, 916, 755);
+  await tap(touch, 5, 894, 750);
   await waitForZoom(initialZoom, false, 'one-finger tap must activate the zoom button');
 
   const beforeScroll = await workspace();
@@ -262,16 +264,15 @@ try {
   const forward = await displacement(startView, downView, -1);
   const reverse = await displacement(downView, restoredView, 1);
   const stationary = await displacement(startView, startView, -1);
-  assert(forward.score > 0.5 && forward.foreground > 1000, `phone swipe up must move document pixels upward: ${JSON.stringify(forward)}`);
-  assert(reverse.score > 0.5 && reverse.foreground > 1000, `phone swipe down must move document pixels downward: ${JSON.stringify(reverse)}`);
+  // At high zoom the overlapping region can contain only the last line of text.
+  const minimumForeground = 600;
+  assert(forward.score > 0.5 && forward.foreground > minimumForeground, `phone swipe up must move document pixels upward: ${JSON.stringify(forward)}`);
+  assert(reverse.score > 0.5 && reverse.foreground > minimumForeground, `phone swipe down must move document pixels downward: ${JSON.stringify(reverse)}`);
   assert(stationary.score < 0.5, `stationary document pixels must not count as a scroll: ${JSON.stringify(stationary)}`);
-  // The Top App Bar Edit toggle switches the phone to editing mode.
-  const topBarEdit = () => phone.screenshot({ clip: { x: 325, y: 4, width: 60, height: 40 } });
-  const beforeEdit = await topBarEdit();
+  // The bottom viewing controls include the Edit button.
   if (process.env.IBIS_TOUCH_ARTIFACTS) await phone.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/phone-before.png` });
-  await tap(phoneTouch, 8, 353, 24);
-  await phone.waitForTimeout(800);
-  assert(!beforeEdit.equals(await topBarEdit()), 'phone Edit toggle must activate editing mode');
+  await tap(phoneTouch, 8, 285, 808);
+  await phone.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
   if (process.env.IBIS_TOUCH_ARTIFACTS) await phone.screenshot({ path: `${process.env.IBIS_TOUCH_ARTIFACTS}/phone-after.png` });
   assert.deepEqual(failures, [], 'phone interactions must not panic');
   await phone.context().close();
@@ -290,6 +291,12 @@ try {
   const viewerCdp = await viewer.context().newCDPSession(viewer);
   const viewerTouch = (type, touchPoints) => viewerCdp.send('Input.dispatchTouchEvent', { type, touchPoints });
   const viewerMirror = viewer.locator('textarea');
+  const editFromViewerMenu = async id => {
+    await tap(viewerTouch, id, 362, 24);
+    await viewer.waitForTimeout(650);
+    await tap(viewerTouch, id + 1, 277, 262);
+    await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
+  };
   await tap(viewerTouch, 99, 120, 150);
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'viewing must not open the virtual keyboard');
   const viewerChooser = viewer.waitForEvent('filechooser', { timeout: 15_000 });
@@ -299,10 +306,7 @@ try {
   await (await viewerChooser).setFiles('www/samples/sorane-welcome.docx');
   await viewer.waitForTimeout(1000);
 
-  await tap(viewerTouch, 101, 362, 24); // Open overflow menu (⋯)
-  await viewer.waitForTimeout(250);
-  await tap(viewerTouch, 111, 277, 262); // Edit
-  await viewer.waitForTimeout(500);
+  await editFromViewerMenu(111);
   await tap(viewerTouch, 102, 120, 112);
   await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
   await viewer.keyboard.insertText('Mode switch test');
@@ -313,10 +317,7 @@ try {
   await tap(viewerTouch, 104, 120, 112);
   assert.equal(await viewerMirror.getAttribute('inputmode'), 'none', 'returning to viewing must suppress the keyboard');
 
-  await tap(viewerTouch, 105, 362, 24); // Open overflow menu (⋯)
-  await viewer.waitForTimeout(250);
-  await tap(viewerTouch, 112, 277, 262); // Edit again
-  await viewer.waitForTimeout(500);
+  await editFromViewerMenu(113);
   await tap(viewerTouch, 106, 120, 112);
   await viewer.waitForFunction(() => document.querySelector('textarea')?.inputMode === 'text');
   await viewer.waitForFunction(() => document.querySelector('textarea')?.value.includes('Mode switch test'), null, { timeout: 5000 });

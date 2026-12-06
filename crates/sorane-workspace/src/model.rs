@@ -441,6 +441,7 @@ pub fn badge_for_path_and_kind(path: Option<&Path>, kind: Kind) -> &'static str 
         Kind::Workbook => "XLS",
         Kind::Presentation => "PPT",
         Kind::Pdf => "PDF",
+        Kind::Diagram => "VSDX",
     }
 }
 

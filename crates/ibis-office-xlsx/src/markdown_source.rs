@@ -22,7 +22,7 @@ use gpui_kit::*;
 use ibis_doc_model::{Command, SheetState, SlideId};
 
 use crate::ext::*;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
     DEFAULT_SPLIT_RATIO, MarkdownSplitHost, MarkdownViewMode, SOURCE_TO_VISUAL_DEBOUNCE_MS,
     SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS, clamp_split_ratio,
@@ -30,7 +30,7 @@ use crate::shell::markdown_split::{
 };
 
 #[ibis_office_macros::editor_ext(XlsxMarkdown)]
-impl SlideEditor {
+impl BaseEditor {
     /// Current Markdown view mode for this workbook (`Visual`, `Split`, or `Source`).
     pub(crate) fn xlsx_markdown_view_mode(&self) -> MarkdownViewMode {
         self.sheet_state()

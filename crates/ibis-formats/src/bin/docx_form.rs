@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use base64::{Engine, engine::general_purpose::STANDARD};
-use ibis_formats::form_template;
+use ibis_formats::{form_data, form_template};
 use std::{error::Error, fs, io::Write, path::Path};
 
 fn read_value(path: &Path) -> Result<serde_json::Value, Box<dyn Error>> {
@@ -100,7 +100,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             let document = generate(command, Path::new(template), &read_value(Path::new(definition))?, &read_value(Path::new(record))?)?;
             fs::OpenOptions::new().write(true).create_new(true).open(output)?.write_all(&document)?;
         }
-        _ => return Err("usage: docx_form export-md|compile-md INPUT OUTPUT | docx_form inspect|inspect-md TEMPLATE | docx_form check|check-html|check-md TEMPLATE FORM RECORD | docx_form fill|fill-html|fill-md TEMPLATE FORM RECORD OUTPUT | docx_form preview-html-claims LAYOUT FORM RECORD MAPPING | docx_form review-html-claims LAYOUT FORM RECORD MAPPING OUTPUT | docx_form inspect-pdf|check-pdf|fill-pdf …".into()),
+        // A definition (JSON) for the template's tagged fields, every one `text`; edit the types by hand.
+        [command, template, form_id] if command == "make-definition" => {
+            let definition = form_template::make_definition(&fs::read(template)?, &form_id.to_string_lossy())?;
+            println!("{}", serde_json::to_string_pretty(&definition)?);
+        }
+        // The header row of the CSV for this form (a blank sheet to fill in).
+        [command, definition] if command == "csv-header" => {
+            print!("{}", form_data::records_to_csv(&read_value(Path::new(definition))?, &[])?);
+        }
+        _ => return Err("usage: docx_form export-md|compile-md INPUT OUTPUT | docx_form inspect|inspect-md TEMPLATE | docx_form check|check-html|check-md TEMPLATE FORM RECORD | docx_form fill|fill-html|fill-md TEMPLATE FORM RECORD OUTPUT | docx_form make-definition TEMPLATE FORM_ID | docx_form csv-header FORM | docx_form preview-html-claims LAYOUT FORM RECORD MAPPING | docx_form review-html-claims LAYOUT FORM RECORD MAPPING OUTPUT | docx_form inspect-pdf|check-pdf|fill-pdf …".into()),
     }
     Ok(())
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ibis-office-shell"
-description = "What every format of ibisOffice shares: the editor window (SlideEditor), its menus, toolbars, sidebars and dialogs, the shape, chart and text editing common to the formats, and the format drivers' interface."
+description = "What every format of ibisOffice shares: the editor window (BaseEditor), its menus, toolbars, sidebars and dialogs, the shape, chart and text editing common to the formats, and the format drivers' interface."
 license = "AGPL-3.0-only"
 version.workspace = true
 edition.workspace = true
@@ -17,6 +17,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 ibis-xdw.workspace = true
 ibis-calc.workspace = true
 ibis-office-base.workspace = true
+# The JSON of the AI services (requests, the list of models, the error codes). Already in the tree (MIT OR Apache-2.0).
+serde_json = "1"
+hmac = "0.12"
 ibis-office-render.workspace = true
 # The ePassport CSCA chain (csca.rs): the X.509 parser and the certificate signature check ibis-ooxml already has.
 ibis-ooxml.workspace = true
@@ -44,7 +47,6 @@ lsp-types = "0.97"
 sorane-github.workspace = true
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # ICC profiles for CMYK colours (pure Rust; BSD-3-Clause OR Apache-2.0; also in the tree through `image`).
 moxcms = "0.8"
 # The glyphs of a font embedded in a pasted PDF (pdf_picture.rs). Already in the tree (MIT OR Apache-2.0).
@@ -85,6 +87,8 @@ image = { version = "0.25", default-features = false, features = ["png", "gif", 
 getrandom = "0.3"
 ring = "0.17"
 url = "2"
+# The AI keys' seal (ai/key_seal.rs, 2026-12-01): AES-256-GCM (already in the build through turso) and base64 (as ibis-formats').
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 same-file = "1"
 ibis-office-updater = { path = "../ibis-office-updater" }
 notify = "7"
@@ -101,7 +105,9 @@ core-graphics = "0.24"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.61.3", features = ["Foundation", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Playback", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_UI_Shell"] }
+# The Explorer thumbnail and preview handlers' registration (設定 > 拡張子の関連付け, K0106).
+ibis-office-shellext = { path = "../ibis-office-shellext" }
+windows = { version = "0.61.3", features = ["Foundation", "Graphics_DirectX_Direct3D11", "Media_Core", "Media_Playback", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_System_Com", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_UI_Shell", "Win32_Security_Cryptography", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
 gpui-pre-windows = { version = "=0.3.6", features = ["test-support"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -134,6 +140,11 @@ default = ["export"]
 # The scenario tests' driver (scenario.rs) and the probes the chrome records for them; ibis-office-app's `scenarios`
 # turns it on.
 scenarios = ["export", "ibis-office-base/scenarios", "ibis-office-render/scenarios"]
+# The browser version's test build (ibis-office-app's `web-test`): the probe of `web_probe.rs`, for the heights of the parts.
+web-test = []
+# The settings window's 「スクロール感」 section (the eight numbers of the coasting and the bounce, `momentum_settings`) and the use of the values saved from it (K0153 item 4): not in the default build, which runs on the
+# defaults; turn it on to tune them on a phone. ibis-office-app's `momentum-tuning` turns it on.
+momentum-tuning = []
 # The headless drawing (cfg(headless_export), set by build.rs); ibis-office-app's `export` turns it on.
 export = ["dep:gpui-pre-platform", "dep:gpui-pre-windows", "dep:gpui-pre-wgpu", "dep:miniz_oxide", "dep:krilla", "dep:usvg", "dep:gpui-pre-macos", "ibis-office-render/export"]
 # Pure-Rust Whisper speech-to-text inference engine (desktop only).

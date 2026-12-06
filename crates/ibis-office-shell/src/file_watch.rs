@@ -52,6 +52,12 @@ impl DiskStamp {
         Some(stamp)
     }
 
+    /// The file at `path` just after it was written as a stream whose bytes had the content hash `hash` (`content_hash_update`).
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn after_write_hash(path: &std::path::Path, hash: u64) -> Option<Self> {
+        Some(Self { hash: Some(hash), ..Self::stat(path)? })
+    }
+
     pub(crate) fn same_stat(&self, other: &Self) -> bool {
         self.modified == other.modified && self.len == other.len
     }
@@ -59,10 +65,11 @@ impl DiskStamp {
 
 /// FNV-1a, 64 bits: to tell whether a file's content is what this window wrote (not a safeguard against anyone).
 pub(crate) fn content_hash(bytes: &[u8]) -> u64 {
-    extend_content_hash(0xcbf2_9ce4_8422_2325, bytes)
+    content_hash_update(0xcbf2_9ce4_8422_2325, bytes)
 }
 
-fn extend_content_hash(hash: u64, bytes: &[u8]) -> u64 {
+/// `content_hash` of what comes after `hash`'s bytes too (start from `0xcbf29ce484222325`): the hash of a file written in pieces.
+pub(crate) fn content_hash_update(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, |hash, &byte| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
@@ -75,7 +82,7 @@ fn hash_file(path: &std::path::Path) -> std::io::Result<u64> {
     loop {
         match file.read(&mut buffer) {
             Ok(0) => return Ok(hash),
-            Ok(len) => hash = extend_content_hash(hash, &buffer[..len]),
+            Ok(len) => hash = content_hash_update(hash, &buffer[..len]),
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         }
@@ -98,7 +105,7 @@ pub struct ExternalWatch {
 }
 
 #[cfg(target_family = "wasm")]
-impl crate::editor::SlideEditor {
+impl crate::editor::BaseEditor {
     /// There is no watching in the browser.
     pub(crate) fn dismiss_external_update_if_open(&mut self, _: &mut gpui_kit::Context<Self>) -> bool {
         false
@@ -122,7 +129,7 @@ mod desktop {
 
     use super::DiskStamp;
     use crate::chrome::{ActionButtonKind, ActionDefinition, action_bar};
-    use crate::editor::SlideEditor;
+    use crate::editor::BaseEditor;
     use crate::i18n::text;
 
     /// A burst of events (a save is a few writes and a rename) is taken as one, this long after the first.
@@ -206,7 +213,7 @@ mod desktop {
         }
     }
 
-    impl SlideEditor {
+    impl BaseEditor {
         /// Whether the file on disk was changed by another app since this window read or wrote it; if so,
         /// ask (unless that very change was already asked about).
         pub fn check_external_update(&mut self, cx: &mut Context<Self>) {

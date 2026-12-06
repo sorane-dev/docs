@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::{editor::SlideEditor, i18n::text};
+use crate::{editor::BaseEditor, i18n::text};
 
 pub(crate) mod assistant;
 mod commit_changes;
@@ -389,7 +389,7 @@ fn unified_diff(old: &str, new: &str, old_label: &str, new_label: &str) -> Strin
         .to_string()
 }
 
-impl SlideEditor {
+impl BaseEditor {
     fn git_toggle_dir(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.git_workspace.as_mut().filter(|s| !s.busy) else {
             return;
@@ -710,7 +710,7 @@ impl SlideEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let show = move |editor: &mut SlideEditor, window: &mut Window, cx: &mut Context<SlideEditor>| {
+        let show = move |editor: &mut BaseEditor, window: &mut Window, cx: &mut Context<BaseEditor>| {
             editor.load(opened.presentation, name.into(), window, cx);
             editor.git_preview = location;
             editor.standard_read_only = true;

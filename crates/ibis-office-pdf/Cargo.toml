@@ -30,3 +30,4 @@ ocr-gpu = ["ocr", "ibis-ocr/gpu-wgpu"]
 
 [dev-dependencies]
 ibis-ooxml.workspace = true
+encoding_rs = "0.8"

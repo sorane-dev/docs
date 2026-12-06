@@ -39,3 +39,8 @@ fn a_run_of_one_space_is_kept() {
     let p = pptx_with(r#"<a:p><a:r><a:rPr lang="en-US"/><a:t>soon</a:t></a:r><a:r><a:rPr lang="en-US"/><a:t> </a:t></a:r><a:r><a:rPr lang="en-US" b="1"/><a:t>as</a:t></a:r></a:p>"#);
     assert_eq!(probe(&p).paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect::<String>(), "soon as");
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

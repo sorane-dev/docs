@@ -139,3 +139,8 @@ fn a_changed_part_is_seen() {
     let changed = package.save(ibis_ooxml::SaveOptions::default()).unwrap();
     assert!(!ibis_ooxml::canon::diff_packages(&data, &changed, &[]).unwrap().is_same());
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing", "corpus-report", "github-issue", "private"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

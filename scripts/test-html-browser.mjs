@@ -7,9 +7,9 @@ import { wasmVersion } from './browser-test-version.mjs';
 
 const url = process.env.IBIS_HTML_TEST_URL ?? 'http://127.0.0.1:8794/editor.html?open=./samples/sorane-welcome.docx';
 const executablePath = process.env.IBIS_CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const browser = await chromium.launch({ executablePath, headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--disable-gpu-sandbox'] });
+const browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'] });
 try {
-  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, acceptDownloads: true });
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, locale: 'ja-JP', acceptDownloads: true });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => {
@@ -26,16 +26,26 @@ try {
   await page.goto(url);
   await page.waitForFunction(() => !document.querySelector('#status'), null, { timeout: 180_000 });
   await page.waitForTimeout(3000);
-  await page.mouse.click(260, 278);
+  // Wait for the editor's text input to pick up the title before typing.
+  for (const [x, y] of [[260, 278], [265, 287], [290, 294]]) {
+    await page.mouse.click(x, y, { delay: 80 });
+    await page.waitForTimeout(500);
+    if ((await page.locator('textarea').inputValue()).includes('へようこそ')) break;
+  }
+  await page.waitForFunction(() => document.activeElement?.value.includes('へようこそ'));
   await page.keyboard.insertText('HTML<&検証');
   await page.waitForTimeout(500);
   assert((await page.locator('textarea').inputValue()).includes('HTML<&検証'), 'test edit must reach the editor');
 
-  await page.mouse.click(145, 49); // File
-  await page.mouse.move(230, 295); // Export submenu
+  await page.mouse.move(157, 50);
+  await page.mouse.click(157, 50, { delay: 80 }); // File
+  await page.mouse.move(230, 323); // Export submenu
   await page.waitForTimeout(700);
+  if (process.env.IBIS_HTML_ARTIFACTS) {
+    await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/docx-export-menu.png` });
+  }
   const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
-  await page.mouse.click(520, 494); // Web page (.html)
+  await page.mouse.click(520, 523); // Web page (.html)
   const download = await downloadPromise;
   assert.equal(download.suggestedFilename(), 'sorane-welcome.html');
   assert.equal(await download.failure(), null);

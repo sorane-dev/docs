@@ -1,5 +1,7 @@
 # 指導要録送付を起点とした汎用電子申請・双方向メッセージング基盤仕様（案）
 
+> この文書は学籍文書の業務ペイロードと検証を定義する。soraneDocs での暗号化配送は今後の連携対象とする。[soraneSend との分担](design/soranesend-integration.md)
+
 ## 1. 背景と目的
 
 文部科学省・デジタル庁の「教育DXロードマップ（2025年6月）」「文部科学省 教育データ標準 5.1」「次世代校務DXガイドブック（2025年3月）」では、学校・自治体間における転学・進学時の法定手続（指導要録、健康診断票、在籍証明等）について、以下の要件が示されている。
@@ -19,7 +21,7 @@
 | --- | --- | --- |
 | **様式・構造化データ** | 指導要録フィールド定義（型・`maxChars`・`templateSha256`）と DOCX/HTML/PDF 差し込み | [`docs/form-template-ja.md`](form-template-ja.md), [`test/fixtures/docx-form/full-school-record/`](../test/fixtures/docx-form/full-school-record/README.md) |
 | **誤送信・PII 点検** | 非表示シート・メモ・他生徒データの混入検知 | [`crates/ibis-formats/src/pii_preflight.rs`](../crates/ibis-formats/src/pii_preflight.rs) |
-| **ゼロ知識配送・主体認証** | `did:jwk` 署名、COSE Sign1 検証、OIDC / VC / Passkey エイリアスバインド | [`worker/delivery-relay.ts`](../worker/delivery-relay.ts), [`worker/vc-verifier.ts`](../worker/vc-verifier.ts) |
+| **ゼロ知識配送・主体認証** | `did:jwk` 署名、COSE Sign1 検証、OIDC / VC / Passkey エイリアスバインド | [soraneSend プロトコル](https://github.com/sorane-dev/send/blob/main/docs/design/distributed-document-delivery-ja.md) |
 | **台帳取り込み・整形** | 受領データの表計算展開、名寄せ（`FIELDMATCH`）、JSON/XML/CSV 変換 | [`crates/ibis-formats/src/structured_preview/workbook.rs`](../crates/ibis-formats/src/structured_preview/workbook.rs), [`crates/ibis-office-xlsx/src/reconcile_datasets.rs`](../crates/ibis-office-xlsx/src/reconcile_datasets.rs) |
 
 ---
@@ -28,7 +30,7 @@
 
 ### 3.1 送付パッケージ構造（暗号化 `DeliveryEnvelope` ペイロード）
 
-`worker/delivery-relay.ts` で配送される暗号化エンベロープ内に、以下の JSON バンドルを格納する。
+soraneSend 連携では、暗号化エンベロープの業務ペイロードに以下の JSON バンドルを格納する。
 
 ```json
 {

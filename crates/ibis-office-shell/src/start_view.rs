@@ -15,7 +15,7 @@ use crate::palette::rgb;
 use std::cell::{Cell, RefCell};
 
 use crate::actions::Open;
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 use crate::icons::Material;
 use gpui_kit::component::Icon;
 
@@ -427,7 +427,7 @@ fn request_panel(muted: Hsla) -> Div {
         .child(div().text_color(muted).child(report))
 }
 
-impl SlideEditor {
+impl BaseEditor {
     pub fn is_start_history_mode(&self) -> bool {
         START_HISTORY_EDITORS.with(|set| set.borrow().contains(&self.file_id))
     }
@@ -510,6 +510,8 @@ impl SlideEditor {
             .child(Icon::new(Material("folder_open")).size(px(18.)).text_color(rgb(LINK_COLOR)))
             .child(crate::i18n::text("start.open"))
             .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx)));
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let open = crate::scenario::button_probe::observe_control(open, "start-open".into());
         #[cfg(target_os = "macos")]
         let scan_card = Some(crate::chrome::action_button("start-card-scan")
             .label(crate::i18n::text("card-scan.title"))
@@ -1438,11 +1440,8 @@ impl SlideEditor {
             .hover(|s| s.bg(rgb(0xf0f4f9)))
             .child(div().relative().child(page).child(badge))
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)));
-        #[cfg(all(feature = "scenarios", any(target_os = "macos", target_os = "linux")))]
-        let tile = tile.relative().child(gpui_kit::canvas(
-            |_, _, _| (),
-            move |bounds, _, _, _| crate::scenario::button_probe::record_bounds(&id, bounds),
-        ).absolute().inset_0());
+        #[cfg(any(all(feature = "scenarios", any(target_os = "macos", target_os = "linux", windows)), all(feature = "web-test", target_family = "wasm")))]
+        let tile = crate::scenario::button_probe::observe_control(tile, id.into());
         tile.into_any_element()
     }
 

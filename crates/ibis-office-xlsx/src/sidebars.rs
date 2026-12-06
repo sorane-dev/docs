@@ -7,26 +7,17 @@
 use crate::shell::sidebars::SidebarGroup as G;
 use crate::shell::sidebars::SidebarKind::{Pane, Task};
 use crate::shell::sidebars::SidebarSlot::Right;
-use crate::shell::sidebars::{SidebarDef, always, by_format, chart, frame, open_comments, pivot, sheet_table, sidebar_def};
+use crate::shell::sidebars::{SidebarDef, ai_assistant, open_ai_assistant, always, by_format, chart, frame, open_comments, pivot, sheet_table, sidebar_def};
 
 use crate::ext::*;
 
 fn open_variant_input(
-    this: &mut crate::shell::editor::SlideEditor,
+    this: &mut crate::shell::editor::BaseEditor,
     _: &'static str,
     window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::Context<crate::shell::editor::SlideEditor>,
+    cx: &mut gpui_kit::Context<crate::shell::editor::BaseEditor>,
 ) {
     this.open_variant_input(window, cx);
-}
-
-fn open_ai_assistant(
-    this: &mut crate::shell::editor::SlideEditor,
-    _: &'static str,
-    window: &mut gpui_kit::Window,
-    cx: &mut gpui_kit::Context<crate::shell::editor::SlideEditor>,
-) {
-    this.open_ai_assistant_panel(window, cx);
 }
 
 pub(crate) const SIDEBARS: &[SidebarDef] = &[
@@ -52,7 +43,7 @@ pub(crate) const SIDEBARS: &[SidebarDef] = &[
     sidebar_def!("sidebar.data-cleanse", "sidebar.data-cleanse", Right, G::Review, Pane, panels: &["data_cleanse_panel"], cmd: Some("xlsx.data-cleanse.title"), open: None, start: true, available: always, key: None, toolbar: None),
     // Right pane: drawing and settings.
     sidebar_def!("sidebar.ink", "sidebar.ink", Right, G::Tools, Pane, panels: &["ink_panel"], cmd: Some("xlsx.ink"), open: Some(by_format), start: false, available: always, key: None, toolbar: None),
-    sidebar_def!("sidebar.ai-assistant", "sidebar.ai-assistant", Right, G::Tools, Pane, panels: &["ai_assistant_panel"], cmd: Some("xlsx.ai-assistant"), open: Some(open_ai_assistant), start: true, available: always, key: None, toolbar: None),
+    sidebar_def!("sidebar.ai-assistant", "sidebar.ai-assistant", Right, G::Tools, Pane, panels: &[], cmd: None, open: Some(open_ai_assistant), start: false, available: ai_assistant, key: None, toolbar: None),
     // Settings dialogs the pane chain shows without a dialog wrapper (their own commands open them; the menu leaves them out).
     sidebar_def!("sidebar.sort", "sidebar.sort", Right, G::Tools, Task, panels: &["sort_panel"], cmd: None, open: None, start: false, available: always, key: None, toolbar: None),
     sidebar_def!("sidebar.filter", "sidebar.filter", Right, G::Tools, Task, panels: &["filter_dialog_panel"], cmd: None, open: None, start: false, available: always, key: None, toolbar: None),

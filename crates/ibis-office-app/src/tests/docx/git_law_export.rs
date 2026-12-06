@@ -77,6 +77,7 @@ pub(super) fn run() {
             out_dir: scratch.path().to_owned(),
             name: "comparison".into(),
             width: 1920,
+            dpi: 0,
             slides: Vec::new(),
             layout: false,
             file_name: Some("comparison.docx".into()),

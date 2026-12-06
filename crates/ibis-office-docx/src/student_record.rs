@@ -2,6 +2,7 @@
 // Copyright (c) ibis inc.
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
+#[cfg(not(target_family = "wasm"))]
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
@@ -9,7 +10,7 @@ use ibis_doc_model::FlowPos;
 
 use crate::ext::*;
 use crate::shell::chrome::SidebarPanel;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::i18n::text;
 
 #[cfg(not(target_family = "wasm"))]
@@ -51,7 +52,7 @@ impl FormInput {
 }
 
 #[ibis_office_macros::editor_ext(StudentRecordExt)]
-impl SlideEditor {
+impl BaseEditor {
     pub(crate) fn open_student_record(&mut self, cx: &mut Context<Self>) {
         self.close_doc_panels();
         let Some(state) = self.doc_state_mut() else {
@@ -353,31 +354,6 @@ impl SlideEditor {
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.set_caret(at, false, cx);
                             editor.scroll_to_caret(cx);
-                        })),
-                );
-            }
-            #[cfg(target_family = "wasm")]
-            {
-                use crate::shell::chrome::action_button;
-                body = body.child(
-                    action_button("student-record-confirm-send")
-                        .small()
-                        .label(text("docx.student-record.confirm-send"))
-                        .on_click(cx.listener(move |editor, _, _, _| {
-                            let title = editor
-                                .file_path()
-                                .as_deref()
-                                .and_then(|p| p.file_name())
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "school-record.docx".to_owned());
-                            let attachment_bytes = editor.current_bytes().ok();
-                            crate::shell::web::open_school_record_delivery(
-                                &title,
-                                &name_text,
-                                &birth_date_text,
-                                &next_school_text,
-                                attachment_bytes.as_deref(),
-                            );
                         })),
                 );
             }

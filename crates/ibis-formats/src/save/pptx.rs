@@ -374,7 +374,9 @@ pub(crate) fn write_changes<'a>(package: &mut Package, map: &SourceMap, baseline
     // New slides' placeholders are found where they were written.
     let extended;
     let map = if ids(baseline) != ids(current) {
-        let added = write_slide_list(package, map, baseline, current, &old_slides, &mut targets, new_slides)?;
+        let added = write_slide_list(
+            package, map, baseline, current, &old_slides, &mut targets, new_slides, &mut backgrounds,
+        )?;
         if added.is_empty() {
             map
         } else {
@@ -1072,6 +1074,7 @@ fn write_slide_list<'a>(
     old_slides: &HashMap<SlideId, &'a Slide>,
     targets: &mut [Target<'a>],
     new_slides: &'a HashMap<SlideId, NewSlide>,
+    backgrounds: &mut Vec<(String, ibis_doc_model::Fill, ibis_doc_model::Fill)>,
 ) -> Result<Vec<(ShapeId, ShapeSource)>, Error> {
     let mut added = Vec::new();
     let main = map.presentation.clone();
@@ -1105,7 +1108,7 @@ fn write_slide_list<'a>(
                         if let Some(l) = slide.layout.and_then(|id| current.layout(id))
                             && l.background != slide.background
                         {
-                            return Err(unsupported("新しいスライドの背景の変更"));
+                            backgrounds.push((part.clone(), l.background.clone(), slide.background.clone()));
                         }
                         blank_slide_part(package, &layout, &part, template.is_some())?
                     }
@@ -1262,6 +1265,7 @@ fn copy_slide_part(package: &mut Package, from: &str, to: &str) -> Result<(), Er
 /// Copy part `from` (its bytes, content type and relationships) to `to`.
 /// Targets of owned relationships are copied too (once, by `copies`); a
 /// relationship back to a part being copied points to its copy.
+// limit-ok: walks the parts of a package that `Package::read` checked
 fn copy_part(package: &mut Package, from: &str, to: &str, copies: &mut HashMap<String, String>) -> Result<(), Error> {
     let bytes = package.read(from)?;
     package.set_bytes(to, bytes);
@@ -1456,6 +1460,7 @@ pub(crate) fn relative(from: &str, to: &str) -> String {
     let from_dir: Vec<&str> = dir_of(from).split('/').filter(|s| !s.is_empty()).collect();
     let to_parts: Vec<&str> = to.split('/').collect();
     let common = from_dir.iter().zip(&to_parts).take_while(|(a, b)| a == b).count().min(to_parts.len() - 1);
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut out: Vec<&str> = vec![".."; from_dir.len() - common];
     out.extend(&to_parts[common..]);
     out.join("/")

@@ -12,6 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 import xml.etree.ElementTree as ET
+import uuid
 import zipfile
 
 from bom_payload import file_components, sha256, zip_components
@@ -325,7 +326,13 @@ def main():
         if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a", encoding="utf-8") as output:
                 output.write(f"**{name}** · {args.platform} · `{record['source_sha']}`\n")
+
+    image_hash = sbom["metadata"]["component"]["hashes"][0]["content"]
     for kind, data in (("sbom", sbom), ("cbom", cbom)):
+        # actions/attest-sbom requires a CycloneDX serialNumber. Rebuilding a
+        # BOM for the same package, target, and kind produces the same UUID.
+        package_key = f"https://github.com/sorane-dev/docs/{args.platform}/{kind}/{image_hash}"
+        data["serialNumber"] = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, package_key)}"
         path = args.output / f"{args.platform}.{kind}.cdx.json"
         path.write_text(
             json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

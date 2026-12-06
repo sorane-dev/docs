@@ -23,7 +23,7 @@ use gpui_kit::*;
 use ibis_doc_model::Command;
 
 use crate::ext::*;
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::markdown_split::{
     DEFAULT_SPLIT_RATIO, MarkdownSplitHost, MarkdownViewMode, SOURCE_TO_VISUAL_DEBOUNCE_MS,
     SplitViewCallbacks, SyncAuthority, VISUAL_TO_SOURCE_DEBOUNCE_MS, clamp_split_ratio,
@@ -31,7 +31,7 @@ use crate::shell::markdown_split::{
 };
 
 #[ibis_office_macros::editor_ext(PptxMarkdown)]
-impl SlideEditor {
+impl BaseEditor {
     /// Current Markdown view mode for this presentation (`Visual`, `Split`, or `Source`).
     pub(crate) fn pptx_markdown_view_mode(&self) -> MarkdownViewMode {
         self.pptx()

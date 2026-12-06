@@ -94,7 +94,7 @@ public class IbisActivity extends NativeActivity {
     private Uri pendingOpenUri = null;
     private final ConcurrentHashMap<String, Uri> exportUriByTempPath = new ConcurrentHashMap<>();
     private volatile GeminiLiveSession liveSession = null;
-    private LocalAssistantDialog localAssistant;
+    private final LocalAssistant localAssistant = new LocalAssistant(this);
     private volatile PendingLiveStart pendingLiveStart = null;
 
     public static native void nativeOnFilePicked(long requestId, String path);
@@ -110,13 +110,20 @@ public class IbisActivity extends NativeActivity {
     public static native void nativeOnImeEnter();
     public static native void nativeOnGeminiLiveEvent(String eventJson);
 
-    public void showLocalAssistant() {
+    public static native void nativeOnLocalAssistantResult(long id, boolean success, String text);
+
+    public void runLocalAssistant(long id, String prompt) {
         runOnUiThread(() -> {
-            if (!isFinishing() && !isDestroyed() && localAssistant == null) {
-                localAssistant = new LocalAssistantDialog(this, () -> localAssistant = null);
-                localAssistant.show();
+            if (isFinishing() || isDestroyed()) {
+                nativeOnLocalAssistantResult(id, false, "端末内モデルを起動できませんでした。");
+            } else {
+                localAssistant.start(id, prompt);
             }
         });
+    }
+
+    public void cancelLocalAssistant(long id) {
+        runOnUiThread(() -> localAssistant.cancel(id));
     }
 
     @Override
@@ -775,9 +782,7 @@ public class IbisActivity extends NativeActivity {
 
     @Override
     protected void onDestroy() {
-        if (localAssistant != null) {
-            localAssistant.close();
-        }
+        localAssistant.close();
         stopGeminiLive();
         super.onDestroy();
     }

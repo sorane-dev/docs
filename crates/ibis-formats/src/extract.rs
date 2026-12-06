@@ -40,6 +40,7 @@ pub fn extract_to_markdown(extension: Option<&str>, data: &[u8]) -> Result<Extra
         crate::Kind::Document => "document",
         crate::Kind::Presentation => "presentation",
         crate::Kind::Pdf => "pdf",
+        crate::Kind::Diagram => "diagram",
     };
     let page_count = if format == "presentation" {
         Some(opened.presentation.slides.len())

@@ -32,12 +32,12 @@ WANT=$(awk -F'\t' '$1 == "wasm" { sub(/\r$/, "", $2); print $2 }' crates/build-v
 
 WEB_FILES=(
   editor.html main.js boot.js host-loader.js chunked-fetch.js subset-fetch.js ifc-workspace.js
-  build-info.js brand.js ibisoffice-host.js ibisoffice-host.d.ts license.md
+  language.js build-info.js brand.js ibisoffice-host.js ibisoffice-host.d.ts license.md
   wasm-loader.js heic-worker.js
   sorane-files-save.js sorane-ai.js favicon.svg
 )
 for f in "${WEB_FILES[@]}" pkg/ibis_office_app.js pkg/ibis_office_app_bg.manifest.json \
-         assets/icons assets/artborders/ECMA-NOTICE.txt; do
+         i18n/de.tsv assets/icons assets/artborders/ECMA-NOTICE.txt; do
   [[ -e www/$f ]] || { echo "www/$f is missing; build www/ first: scripts/build-web.sh --release" >&2; exit 1; }
 done
 
@@ -52,7 +52,7 @@ import hashlib, os, sys, zipfile
 out, name, *web_files = sys.argv[1:]
 # The archive's index directly opens the embeddable editor.
 files = [os.path.join("www", f) for f in web_files]
-for top in ("pkg", "assets"):
+for top in ("pkg", "assets", "i18n"):
     for root, _dirs, names in os.walk(os.path.join("www", top)):
         for n in names:
             if n == ".DS_Store" or (top == "pkg" and n.endswith(".d.ts")):

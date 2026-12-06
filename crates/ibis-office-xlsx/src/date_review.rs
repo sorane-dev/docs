@@ -4,7 +4,7 @@
 use crate::ext::*;
 use crate::shell::{
     chrome::{ActionButtonKind, ActionDefinition, SidebarPanel, action_bar},
-    editor::SlideEditor,
+    editor::BaseEditor,
     i18n::text,
 };
 use gpui_kit::component::v_flex;
@@ -61,7 +61,7 @@ fn candidates(sheet: &Sheet, range: CellRange) -> Vec<Candidate> {
 }
 
 #[ibis_office_macros::editor_ext(DateReview)]
-impl SlideEditor {
+impl BaseEditor {
     pub fn open_sheet_date_review(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.commit_cell_edit(cx);
         let Some(range) = self.selected_range() else {

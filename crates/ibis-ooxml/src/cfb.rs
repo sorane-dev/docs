@@ -463,6 +463,7 @@ pub fn write_with_clsid(items: &[Item], clsid: [u8; 16]) -> Vec<u8> {
                 mini_fat.push(if i + 1 == count { END } else { mini_fat.len() as u32 + 1 });
             }
             mini_stream.extend_from_slice(&node.data);
+            // limit-ok: the size of the compound file written, which follows the streams given (in memory)
             mini_stream.resize(mini_stream.len().next_multiple_of(MINI_SECTOR), 0);
         }
     }
@@ -485,6 +486,7 @@ pub fn write_with_clsid(items: &[Item], clsid: [u8; 16]) -> Vec<u8> {
         difat_sectors = need_difat;
     }
     // Where each goes: directory, mini FAT, mini stream, big streams, FAT, DIFAT.
+    // limit-ok: the size of the compound file written, which follows the streams given (in memory)
     let mut fat: Vec<u32> = vec![NOSTREAM; (data_sectors + fat_sectors + difat_sectors).next_multiple_of(per_fat)];
     let mut next_sector = 0u32;
     let mut allocate = |fat: &mut Vec<u32>, count: usize| -> u32 {
@@ -517,12 +519,14 @@ pub fn write_with_clsid(items: &[Item], clsid: [u8; 16]) -> Vec<u8> {
     nodes[0].start = if mini_stream.is_empty() { END } else { mini_stream_start };
     // The file.
     let total = 1 + data_sectors + fat_sectors + difat_sectors;
+    // limit-ok: the size of the compound file written, which follows the streams given (in memory)
     let mut out = vec![0u8; total * SECTOR];
     let put = |out: &mut [u8], sector: u32, bytes: &[u8]| {
         let at = (sector as usize + 1) * SECTOR;
         out[at..at + bytes.len()].copy_from_slice(bytes);
     };
     // The directory.
+    // limit-ok: the size of the compound file written, which follows the streams given (in memory)
     let mut dir = Vec::with_capacity(dir_sectors * SECTOR);
     for node in &nodes {
         let mut e = [0u8; 128];
@@ -554,6 +558,7 @@ pub fn write_with_clsid(items: &[Item], clsid: [u8; 16]) -> Vec<u8> {
     put(&mut out, dir_start, &dir);
     if mini_fat_sectors > 0 {
         let mut bytes: Vec<u8> = mini_fat.iter().flat_map(|v| v.to_le_bytes()).collect();
+        // limit-ok: the size of the compound file written, which follows the streams given (in memory)
         bytes.resize(mini_fat_sectors * SECTOR, 0xFF);
         put(&mut out, mini_fat_start, &bytes);
     }

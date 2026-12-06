@@ -72,7 +72,7 @@ fn a_picture_in_an_ods_is_on_the_sheet() {
     // 4.232 cm by 2.645 cm.
     let (_, frame) = got[0];
     assert!((frame.width - 1_523_520).abs() < 400 && (frame.height - 952_200).abs() < 400, "{frame:?}");
-    let original = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/editing/xlsx-sales.xlsx")).unwrap();
+    let Some(original) = ibis_doc_model::test_fixture::bytes("editing/xlsx-sales.xlsx") else { return };
     let want = pictures(&ibis_odf::read(&original).unwrap());
     assert_eq!(want.len(), got.len(), "{want:?}");
     assert_eq!(want[0].0, got[0].0, "the same sheet");

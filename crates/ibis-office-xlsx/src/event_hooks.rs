@@ -7,7 +7,7 @@ use gpui_kit::*;
 
 use ibis_doc_model::{CellRange, Chart, Presentation, ShapeKind, SlideId};
 
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::sheet_ui::resolve_workbook_reference;
 use crate::ext::*;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -16,7 +16,7 @@ use crate::query_report_panel::QueryReportPanelExtCrate as _;
 pub(crate) const COHORT_LINK_MARKER: &str = "ibis:cohort";
 
 #[ibis_office_macros::editor_ext(EventHooks)]
-impl SlideEditor {
+impl BaseEditor {
     /// The pointer moved: the workbook's drags (the Draw panel's pen stroke first).
     pub(crate) fn xlsx_pointer_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.ink_move(event.position, event.pressed_button == Some(MouseButton::Left), cx) {

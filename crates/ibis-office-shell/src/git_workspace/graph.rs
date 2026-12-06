@@ -12,7 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{GitWorkspace, Result, entries, short, working_tree::git};
-use crate::{editor::SlideEditor, i18n::text};
+use crate::{editor::BaseEditor, i18n::text};
 
 const PAGE: usize = 40;
 
@@ -515,7 +515,7 @@ impl SyncAction {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     fn git_load_graph(
         &mut self,
         action: Option<SyncAction>,

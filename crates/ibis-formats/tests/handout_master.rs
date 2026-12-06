@@ -83,6 +83,7 @@ fn nothing_edited_keeps_the_places() {
 #[test]
 #[ignore = "Requires a file with a handout master; set IBIS_HANDOUT"]
 fn a_real_handout_master_comes_back() {
+    if !fixtures_present() { return; }
     let data = std::fs::read(std::env::var("IBIS_HANDOUT").unwrap()).unwrap();
     let before = handout_master::layout(&data).unwrap();
     assert!(!before.places.is_empty());
@@ -117,4 +118,9 @@ fn the_background_set_on_the_page_is_the_handout_masters() {
     let back2 = handout_master::apply(&back, &edited).unwrap();
     let after = ibis_formats::open(handout_master::build(&back2).unwrap()).unwrap();
     assert_eq!(after.presentation.slides[0].background, blue, "kept");
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

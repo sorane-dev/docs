@@ -1,14 +1,52 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/279)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use super::*;
-use chrono::NaiveDate;
 
-fn parse_due(text: &str) -> Option<NaiveDate> {
-    ["%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日"]
-        .into_iter()
-        .find_map(|format| NaiveDate::parse_from_str(text.trim(), format).ok())
+/// A calendar day (year, month, day). Compared field by field, so the earlier day is the smaller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Day(i64, u32, u32);
+
+impl Day {
+    /// The day, if the month and the day exist in that year (a real calendar day: 2026-02-30 is none).
+    fn new(year: i64, month: u32, day: u32) -> Option<Self> {
+        use ibis_calc::eval::convert::{civil_from_days, days_from_civil};
+        if !(0..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+            return None;
+        }
+        let normalised = civil_from_days(days_from_civil(year, i64::from(month), i64::from(day)));
+        (normalised == (year, month, day)).then_some(Self(year, month, day))
+    }
+}
+
+impl std::fmt::Display for Day {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.0, self.1, self.2)
+    }
+}
+
+/// A due date written as `YYYY-MM-DD`, `YYYY/MM/DD` or `YYYY年M月D日`.
+fn parse_due(text: &str) -> Option<Day> {
+    let text = text.trim();
+    let number = |part: &str| (!part.is_empty() && part.len() <= 4 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u32>().ok()).flatten();
+    let parts: Vec<&str> = if let Some(rest) = text.strip_suffix('日') {
+        let (year, rest) = rest.split_once('年')?;
+        let (month, day) = rest.split_once('月')?;
+        vec![year, month, day]
+    } else {
+        let separator = if text.contains('-') { '-' } else { '/' };
+        text.split(separator).collect()
+    };
+    let [year, month, day] = parts.as_slice() else { return None };
+    Day::new(i64::from(number(year)?), number(month)?, number(day)?)
+}
+
+/// Today, from the clock the calculation engine uses (not the system clock directly: it is the same on the web).
+fn today() -> Option<Day> {
+    let serial = ibis_calc::eval::convert::today_serial(false)?;
+    let (year, month, day) = ibis_calc::eval::convert::date_from_serial(serial, false);
+    Day::new(year, month, day)
 }
 
 pub(super) fn due_text(sheet: &Sheet, row: u32, column: u32, date1904: bool) -> Option<String> {
@@ -26,10 +64,10 @@ pub(super) fn due_text(sheet: &Sheet, row: u32, column: u32, date1904: bool) -> 
     }
     let (year, month, day) =
         ibis_calc::eval::convert::date_from_serial(serial.floor() as i64, date1904);
-    Some(NaiveDate::from_ymd_opt(year.try_into().ok()?, month, day)?.to_string())
+    Some(Day::new(year, month, day)?.to_string())
 }
 
-fn reasons(item: &Previous, today: NaiveDate) -> Vec<&'static str> {
+fn reasons(item: &Previous, today: Day) -> Vec<&'static str> {
     let [owner, due, decision, _, _, flag] = &item.tracking;
     let decision = decision.trim().to_ascii_lowercase();
     let deferred = matches!(
@@ -71,7 +109,7 @@ fn reasons(item: &Previous, today: NaiveDate) -> Vec<&'static str> {
 }
 
 /// Build a snapshot for a specific date without changing the source review.
-fn action_queue_xlsx(book: &Presentation, today: NaiveDate) -> Result<Vec<u8>, String> {
+fn action_queue_xlsx(book: &Presentation, today: Day) -> Result<Vec<u8>, String> {
     let rows = previous(book)?
         .into_iter()
         .filter_map(|(((ecosystem, package), id), item)| {
@@ -109,7 +147,7 @@ fn action_queue_xlsx(book: &Presentation, today: NaiveDate) -> Result<Vec<u8>, S
 
 /// Build an action queue using the local date.
 pub fn open_action_queue(book: &Presentation) -> Result<crate::Opened, String> {
-    let bytes = action_queue_xlsx(book, chrono::Local::now().date_naive())?;
+    let bytes = action_queue_xlsx(book, today().ok_or("The date of today is not known")?)?;
     crate::open(bytes).map_err(|err| err.to_string())
 }
 

@@ -14,6 +14,9 @@
 //! `text_bullets_and_runs.rs`）。
 //! 崩れが残っている試験（赤）はここに置いたままにする。
 
+#[path = "common/fixtures.rs"]
+mod fixtures;
+
 use ibis_doc_model::{CfKind, EMU_PER_POINT, EmuRect, Presentation, Sheet, ShapeKind, Slide, sheet_calc::sheet_of_slide};
 
 fn path(name: &str) -> std::path::PathBuf {

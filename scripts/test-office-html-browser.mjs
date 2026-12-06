@@ -9,10 +9,10 @@ import { wasmVersion } from './browser-test-version.mjs';
 const root = process.env.IBIS_HTML_TEST_ROOT ?? 'http://127.0.0.1:8795';
 const executablePath = process.env.IBIS_CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 for (const ext of ['xlsx', 'pptx']) {
-  const browser = await chromium.launch({ executablePath, headless: true, args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--disable-gpu-sandbox'] });
+  const browser = await chromium.launch({ executablePath, headless: true, args: ['--disable-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'] });
   try {
     const errors = [];
-    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, acceptDownloads: true });
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 }, deviceScaleFactor: 1, locale: 'ja-JP', acceptDownloads: true });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error' && /panicked|RuntimeError|RefCell already borrowed/.test(message.text())) errors.push(message.text()); });
     await page.addInitScript(version => {
@@ -27,7 +27,17 @@ for (const ext of ['xlsx', 'pptx']) {
     await page.waitForTimeout(3000);
     console.log(`Editing and exporting ${ext}`);
     if (ext === 'xlsx') {
-      await page.mouse.click(70, 165);
+      // Jump to a blank cell through the name box, then edit without clicking
+      // the grid again. Enter must not jump past H4 to the next row.
+      await page.mouse.click(70, 194);
+      await page.waitForTimeout(350);
+      await page.mouse.click(50, 150);
+      await page.waitForTimeout(250);
+      await page.keyboard.press('ControlOrMeta+a');
+      await page.keyboard.insertText('H4');
+      await page.waitForTimeout(250);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
       await page.keyboard.press('F2');
       await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
       await page.keyboard.type('ExcelEdit', { delay: 80 });
@@ -37,24 +47,29 @@ for (const ext of ['xlsx', 'pptx']) {
       await page.waitForTimeout(500);
     } else {
       // Give the canvas a frame to select the shape before entering text mode.
-      await page.mouse.click(470, 196);
-      await page.waitForTimeout(800);
-      await page.mouse.dblclick(470, 196, { delay: 90 });
-      await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
-      await page.waitForTimeout(500);
-      await page.keyboard.insertText('Slide編集');
-      await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('Slide編集'));
+      for (const x of [470, 438, 398]) {
+        await page.mouse.dblclick(x, 196, { delay: 100 });
+        await page.waitForTimeout(650);
+        if ((await page.locator('textarea').inputValue()).includes('日本語')) break;
+      }
+      await page.waitForFunction(() => document.activeElement?.value.includes('日本語'));
+      await page.keyboard.type('Slide', { delay: 100 });
+      await page.keyboard.insertText('編集');
+      await page.waitForTimeout(600);
+      await page.waitForFunction(() => document.activeElement?.value.includes('Slide編集'));
+      await page.keyboard.press('Escape');
     }
 
-    await page.mouse.click(145, 49);
-    await page.mouse.move(230, ext === 'xlsx' ? 323 : 295);
+    await page.mouse.move(157, 50);
+    await page.mouse.click(157, 50, { delay: 80 });
+    await page.mouse.move(230, ext === 'xlsx' ? 351 : 323);
     await page.waitForTimeout(700);
     if (process.env.IBIS_HTML_ARTIFACTS) {
       await page.screenshot({ path: `${process.env.IBIS_HTML_ARTIFACTS}/${ext}-export-menu.png` });
     }
     const downloadPromise = page.waitForEvent('download', { timeout: 15_000 });
     // The workbook export is below the current-sheet HTML, whole-book XLS, JSON and XML items.
-    await page.mouse.click(520, ext === 'xlsx' ? 711 : 494);
+    await page.mouse.click(520, ext === 'xlsx' ? 747 : 579);
     const download = await downloadPromise;
     assert.equal(download.suggestedFilename(), 'html-export.html');
     assert.equal(await download.failure(), null);
@@ -78,9 +93,19 @@ for (const ext of ['xlsx', 'pptx']) {
       assert.equal(await workbook.failure(), null);
       const parts = unzipSync(await readFile(await workbook.path()));
       assert.ok(parts['xl/workbook.xml'] && parts['xl/worksheets/sheet2.xml']);
-      const cellXml = ['xl/worksheets/sheet1.xml', 'xl/sharedStrings.xml']
-        .map(name => new TextDecoder().decode(parts[name])).join('');
-      assert.ok(cellXml.includes('ExcelEdit'), 'the XLSX copy contains the edit made through the link');
+      const decoder = new TextDecoder();
+      const editedCell = await page.evaluate(({ sheetXml, stringsXml }) => {
+        const parser = new DOMParser();
+        const sheet = parser.parseFromString(sheetXml, 'application/xml');
+        const cell = sheet.querySelector('c[r="H4"]');
+        if (cell?.getAttribute('t') !== 's') return cell?.textContent;
+        const strings = parser.parseFromString(stringsXml, 'application/xml');
+        return strings.getElementsByTagName('si')[Number(cell.querySelector('v').textContent)]?.textContent;
+      }, {
+        sheetXml: decoder.decode(parts['xl/worksheets/sheet1.xml']),
+        stringsXml: decoder.decode(parts['xl/sharedStrings.xml']),
+      });
+      assert.equal(editedCell, 'ExcelEdit', 'the XLSX copy retains the edit in the cell named before pressing Enter');
     }
     assert.deepEqual(errors, []);
     await page.close();
@@ -89,8 +114,20 @@ for (const ext of ['xlsx', 'pptx']) {
     assert((await preview.locator('body').innerText()).includes(ext === 'xlsx' ? 'ExcelEdit' : 'Slide編集'));
     if (ext === 'pptx') {
       assert.equal(await preview.locator('.slide').count(), 2);
-      await preview.locator('img').first().evaluate(image => image.decode());
-      assert(await preview.locator('img').first().evaluate(image => image.naturalWidth > 0));
+      assert(await preview.evaluate(async () => {
+        const shapes = document.querySelectorAll('.slide *');
+        for (const shape of shapes) {
+          const image = getComputedStyle(shape).backgroundImage;
+          const png = image.match(/^url\("?(data:image\/png;base64,[^\")]+)"?\)$/)?.[1];
+          if (png) {
+            const probe = new Image();
+            probe.src = png;
+            await probe.decode();
+            return probe.naturalWidth > 0;
+          }
+        }
+        return false;
+      }), 'the exported image layer must decode in the browser');
     } else {
       assert.equal(await preview.locator('table').count(), 2);
     }

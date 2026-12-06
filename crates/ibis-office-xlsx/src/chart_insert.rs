@@ -12,7 +12,7 @@ use ibis_doc_model::{CellRange, CellValue, Command, EmuRect};
 use ibis_formats::NewChartKind;
 
 use crate::shell::chrome::{MenuEntry, MenuItem, PRIMARY_BUTTON_BG, SidebarPanel};
-use crate::shell::editor::SlideEditor;
+use crate::shell::editor::BaseEditor;
 use crate::shell::palette::rgb;
 use crate::ext::*;
 
@@ -28,27 +28,212 @@ pub(crate) fn chart_items() -> Vec<MenuEntry> {
     // 「おすすめグラフ...」 first, then every kind as a picture (a 4:3 chart of the selected cells over its name),
     // three to a row (K0032, `menu_tiles.rs`).
     let mut items = vec![
-        MenuItem::new("xlsx.recommended-charts", crate::shell::i18n::text("xlsx.recommended-charts.menu")).icon("insert_chart").on(|this: &mut SlideEditor, window, cx| this.open_recommended_charts(window, cx)).into(),
+        MenuItem::new("xlsx.recommended-charts", crate::shell::i18n::text("xlsx.recommended-charts.menu")).icon("insert_chart").on(|this: &mut BaseEditor, window, cx| this.open_recommended_charts(window, cx)).into(),
         MenuEntry::Separator,
     ];
-    items.extend(crate::shell::chart_insert::chart_items_with_thumbs(SlideEditor::insert_sheet_chart, Some(SlideEditor::chart_kind_thumbnail)));
+    items.extend(crate::shell::chart_insert::chart_items_with_thumbs(BaseEditor::insert_sheet_chart, Some(BaseEditor::chart_kind_thumbnail)));
     // The kinds of Excel 2016 (chartEx), a workbook's only: over the selected cells.
-    items.extend(crate::shell::chart_insert::chart_ex_items_with_thumbs(SlideEditor::insert_sheet_chart, SlideEditor::chart_kind_thumbnail));
+    items.extend(crate::shell::chart_insert::chart_ex_items_with_thumbs(BaseEditor::insert_sheet_chart, BaseEditor::chart_kind_thumbnail));
     items
+}
+
+/// A chartEx chart over one column: its heading (if text) names the series, the numbers below are its values.
+fn ex_refs_of_column(current: &ibis_doc_model::Presentation, sheet: &str, range: CellRange) -> Option<Vec<ibis_formats::SeriesRefs>> {
+    if range.last_column != range.first_column {
+        return None;
+    }
+    let model = ibis_formats::sheet_of(current, sheet)?;
+    let heading = matches!(model.cell(range.first_row, range.first_column).map(|c| &c.value), Some(ibis_doc_model::CellValue::Text(_)));
+    let first = range.first_row + u32::from(heading);
+    if first > range.last_row {
+        return None;
+    }
+    let one = |r0: u32, r1: u32| ibis_formats::format_ref(sheet, CellRange { first_row: r0, last_row: r1, ..range });
+    Some(vec![ibis_formats::SeriesRefs { name: heading.then(|| one(range.first_row, range.first_row)), categories: None, values: Some(one(first, range.last_row)), ..Default::default() }])
+}
+
+/// A hierarchy for a treemap or a sunburst: a column of text for each level, the last column the sizes, under a
+/// heading row if the sizes' heading is text. The categories are all the columns before the last.
+fn ex_refs_of_hierarchy(current: &ibis_doc_model::Presentation, sheet: &str, range: CellRange) -> Option<Vec<ibis_formats::SeriesRefs>> {
+    if range.last_column <= range.first_column {
+        return None;
+    }
+    let model = ibis_formats::sheet_of(current, sheet)?;
+    let size_column = range.last_column;
+    let heading = matches!(model.cell(range.first_row, size_column).map(|c| &c.value), Some(ibis_doc_model::CellValue::Text(_)));
+    let first = range.first_row + u32::from(heading);
+    if first > range.last_row {
+        return None;
+    }
+    let sizes_are_numbers = (first..=range.last_row).all(|r| matches!(model.cell(r, size_column).map(|c| &c.value), Some(ibis_doc_model::CellValue::Number(_)) | None));
+    if !sizes_are_numbers {
+        return None;
+    }
+    let part = |r0: u32, c0: u32, r1: u32, c1: u32| ibis_formats::format_ref(sheet, CellRange { first_row: r0, first_column: c0, last_row: r1, last_column: c1 });
+    Some(vec![ibis_formats::SeriesRefs {
+        name: heading.then(|| part(range.first_row, size_column, range.first_row, size_column)),
+        categories: Some(part(first, range.first_column, range.last_row, size_column - 1)),
+        values: Some(part(first, size_column, range.last_row, size_column)),
+        ..Default::default()
+    }])
+}
+
+/// Fallback series references for any range that has at least one numeric cell (#137).
+/// Handles single-column, single-row, headerless numeric ranges, and repeats columns when a chart kind
+/// (such as Bubble or Stock) requires multiple value series.
+// limit-ok: at most the columns of the sheet (16,384) or 5
+fn fallback_series_refs(
+    current: &ibis_doc_model::Presentation,
+    sheet: &str,
+    range: CellRange,
+    kind: NewChartKind,
+    by_columns: bool,
+) -> Option<Vec<ibis_formats::SeriesRefs>> {
+    let model = ibis_formats::sheet_of(current, sheet)?;
+    let is_number = |r: u32, c: u32| matches!(model.cell(r, c).map(|x| &x.value), Some(CellValue::Number(_)));
+    let has_any_number = (range.first_row..=range.last_row).any(|r| (range.first_column..=range.last_column).any(|c| is_number(r, c)));
+    if !has_any_number {
+        return None;
+    }
+    let (r0, c0, r1, c1) = (range.first_row, range.first_column, range.last_row, range.last_column);
+    let one = |ra: u32, ca: u32, rb: u32, cb: u32| ibis_formats::format_ref(sheet, CellRange { first_row: ra, first_column: ca, last_row: rb, last_column: cb });
+
+    if by_columns {
+        let has_header = r1 > r0 && (c0..=c1).any(|c| !is_number(r0, c)) && (c0..=c1).any(|c| (r0 + 1..=r1).any(|r| is_number(r, c)));
+        let data_r0 = if has_header { r0 + 1 } else { r0 };
+        let has_cat_col = c1 > c0 && (data_r0..=r1).all(|r| !is_number(r, c0));
+        let val_c0 = if has_cat_col { c0 + 1 } else { c0 };
+        let cat_ref = has_cat_col.then(|| one(data_r0, c0, r1, c0));
+        let mut num_cols: Vec<u32> = (val_c0..=c1).filter(|&c| (data_r0..=r1).any(|r| is_number(r, c))).collect();
+        if num_cols.is_empty() {
+            num_cols.push(val_c0);
+        }
+        let needed = match kind {
+            NewChartKind::StockHLC => 3,
+            NewChartKind::StockOHLC | NewChartKind::StockVHLC => 4,
+            NewChartKind::StockVOHLC => 5,
+            NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis | NewChartKind::ComboAreaColumn => 2,
+            _ if kind.is_chart_ex() => 1,
+            _ => num_cols.len(),
+        };
+        let mut out = Vec::with_capacity(needed.max(1));
+        for k in 0..needed.max(1) {
+            let c = num_cols[k % num_cols.len()];
+            let val_ref = one(data_r0, c, r1, c);
+            let size_ref = if matches!(kind, NewChartKind::Bubble) {
+                let sc = num_cols.get(k + 1).copied().unwrap_or(c);
+                Some(one(data_r0, sc, r1, sc))
+            } else {
+                None
+            };
+            out.push(ibis_formats::SeriesRefs {
+                name: has_header.then(|| one(r0, c, r0, c)),
+                categories: cat_ref.clone(),
+                values: Some(val_ref),
+                sizes: size_ref,
+            });
+        }
+        Some(out)
+    } else {
+        let has_header = c1 > c0 && !is_number(r0, c0) && (c0 + 1..=c1).any(|c| is_number(r0, c));
+        let data_c0 = if has_header { c0 + 1 } else { c0 };
+        let val_ref = one(r0, data_c0, r0, c1);
+        let needed = match kind {
+            NewChartKind::StockHLC => 3,
+            NewChartKind::StockOHLC | NewChartKind::StockVHLC => 4,
+            NewChartKind::StockVOHLC => 5,
+            NewChartKind::ComboColumnLine | NewChartKind::ComboColumnLineSecondaryAxis | NewChartKind::ComboAreaColumn => 2,
+            _ => 1,
+        };
+        let mut out = Vec::with_capacity(needed);
+        for _ in 0..needed {
+            out.push(ibis_formats::SeriesRefs {
+                name: has_header.then(|| one(r0, c0, r0, c0)),
+                categories: None,
+                values: Some(val_ref.clone()),
+                sizes: matches!(kind, NewChartKind::Bubble).then(|| val_ref.clone()),
+            });
+        }
+        Some(out)
+    }
 }
 
 /// The most rows and columns a picture of a chart reads (`chart_preview_range`).
 const PREVIEW_ROWS: u32 = 24;
 const PREVIEW_COLUMNS: u32 = 12;
 
+/// The pictures of the 挿入 > グラフ menu (#203): the menu has 52 of them, each a chart made, saved and read again (about 6 ms), which held the menu's first frame for 0.6 s. They are made off the window's thread, in parallel (a copy
+/// of the workbook goes with each), and drawn as they come: an empty tile that asks for the next frame stands for a picture not made yet. Where there are no threads (the web) they are made in the frames, as the time
+/// allows (a bucket of `PREVIEW_BUCKET_MS` that fills half a millisecond for each that passes).
+const PREVIEW_BUCKET_MS: f64 = 24.0;
+
+/// What `chart_preview_within_budget` found: the picture (or that there is none to draw), that its turn has not come yet, or the job that makes it (started by the tile that stands for it).
+enum Preview {
+    Ready(Option<std::sync::Arc<ibis_doc_model::Chart>>),
+    Later,
+    #[cfg(not(target_family = "wasm"))]
+    Job(PreviewJob),
+}
+
+/// Everything a picture is made from, with the workbook copied (it goes to another thread).
+#[cfg(not(target_family = "wasm"))]
+struct PreviewJob {
+    key: PreviewKey,
+    source: std::sync::Arc<ibis_formats::Source>,
+    current: ibis_doc_model::Presentation,
+    slide: ibis_doc_model::SlideId,
+    frame: EmuRect,
+    kind: NewChartKind,
+    refs: Vec<ibis_formats::SeriesRefs>,
+    last_row: u32,
+}
+
 type PreviewKey = (String, u32, u64);
+
+/// The pictures made, by kind, shape and cells (kept while the cells, the kind and the shape do not change), and the keys of those being made now.
+static PREVIEWS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PreviewKey, Option<std::sync::Arc<ibis_doc_model::Chart>>>>> = std::sync::LazyLock::new(Default::default);
+static PREVIEWS_PENDING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PreviewKey>>> = std::sync::LazyLock::new(Default::default);
+
+fn remember_preview(key: PreviewKey, chart: Option<std::sync::Arc<ibis_doc_model::Chart>>) {
+    let mut cache = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() > 256 {
+        cache.clear();
+    }
+    cache.insert(key, chart);
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl PreviewJob {
+    /// Make the picture on a thread of the background executor and keep it; the tile asks for frames until it is there.
+    fn start(self, cx: &mut App) {
+        if !PREVIEWS_PENDING.lock().unwrap_or_else(|e| e.into_inner()).insert(self.key.clone()) {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                // A shape id of its own for each picture (the source keeps the new chart under it while it is made), out of the way of the document's.
+                let id = ibis_doc_model::ShapeId(u64::MAX - NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4096);
+                let made = self.source.new_sheet_chart_preview(&self.current, self.slide, id, self.frame, self.kind, self.refs, self.last_row).ok();
+                self.source.forget_new_chart(id);
+                let chart = match made {
+                    Some(ibis_doc_model::Shape { kind: ibis_doc_model::ShapeKind::Chart(chart), .. }) => Some(std::sync::Arc::new(*chart)),
+                    _ => None,
+                };
+                remember_preview(self.key.clone(), chart);
+                PREVIEWS_PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+            })
+            .detach();
+    }
+}
+
 thread_local! {
-    /// The charts of `chart_preview`, by kind, shape and cells.
-    static PREVIEWS: std::cell::RefCell<std::collections::HashMap<PreviewKey, Option<std::rc::Rc<ibis_doc_model::Chart>>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The time the budget of the frames still allows (milliseconds) and when it was last worked out (where there are no threads).
+    static PREVIEW_TIME: std::cell::Cell<(f64, Option<crate::clock::Instant>)> = const { std::cell::Cell::new((PREVIEW_BUCKET_MS, None)) };
 }
 
 #[ibis_office_macros::editor_ext(ChartInsert)]
-impl SlideEditor {
+impl BaseEditor {
     /// The cells a chart is made of: the selected range, or (a single cell
     /// selected) the table around it. If that range has no numeric cells,
     /// falls back to the sheet's used numeric region if any (#137).
@@ -209,8 +394,16 @@ impl SlideEditor {
         if !single {
             let range = self.chart_preview_range();
             // A kind the cells do not draw (a Pareto chart of text) is the fixed picture, not an empty one.
-            if let Some(chart) = self.chart_preview(kind, range, EmuRect::new(0, 0, 4_572_000, 3_429_000), 3.0 / 4.0).filter(|c| c.groups.iter().any(|g| g.series.iter().any(|s| !s.values.is_empty()))) {
-                return crate::shell::chart_insert::chart_preview_view(self, &crate::shell::chart_insert::chart_without_preview_chrome((*chart).clone()), width, 3.0 / 4.0);
+            match self.chart_preview_within_budget(kind, range, EmuRect::new(0, 0, 4_572_000, 3_429_000), 3.0 / 4.0, true) {
+                // Its turn has not come: an empty tile that asks for the next frame, where the picture is made (#203).
+                Preview::Later => return waiting_tile(None),
+                #[cfg(not(target_family = "wasm"))]
+                Preview::Job(job) => return waiting_tile(Some(job)),
+                Preview::Ready(chart) => {
+                    if let Some(chart) = chart.filter(|c| c.groups.iter().any(|g| g.series.iter().any(|s| !s.values.is_empty()))) {
+                        return crate::shell::chart_insert::chart_preview_view(self, &crate::shell::chart_insert::chart_without_preview_chrome((*chart).clone()), width, 3.0 / 4.0);
+                    }
+                }
             }
         }
         crate::shell::chart_insert::kind_thumbnail(self, "xlsx", kind, width, || crate::shell::chart_insert::blank_presentation_chart(kind))
@@ -218,28 +411,53 @@ impl SlideEditor {
 
     /// The chart `kind` makes of `range` (kept while the cells, the kind and the shape do not change: the menu draws
     /// dozens of them on every frame).
-    fn chart_preview(&self, kind: NewChartKind, range: CellRange, frame: EmuRect, ratio: f32) -> Option<std::rc::Rc<ibis_doc_model::Chart>> {
-        let source = self.source.as_ref()?;
+    fn chart_preview(&self, kind: NewChartKind, range: CellRange, frame: EmuRect, ratio: f32) -> Option<std::sync::Arc<ibis_doc_model::Chart>> {
+        match self.chart_preview_within_budget(kind, range, frame, ratio, false) {
+            Preview::Ready(chart) => chart,
+            _ => None,
+        }
+    }
+
+    /// `chart_preview`, or (`budgeted`, the menu's pictures) a job that makes it off the window's thread, or `Later` where there are no threads and the time of the frames is used up.
+    fn chart_preview_within_budget(&self, kind: NewChartKind, range: CellRange, frame: EmuRect, ratio: f32, budgeted: bool) -> Preview {
+        let Some(source) = self.source.as_ref() else { return Preview::Ready(None) };
         let name = self.slide().name.clone().unwrap_or_default();
         let key = (format!("{kind:?}"), ratio.to_bits(), self.chart_data_fingerprint(&name, range));
-        if let Some(found) = PREVIEWS.with(|cache| cache.borrow().get(&key).cloned()) {
-            return found;
+        if let Some(found) = PREVIEWS.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+            return Preview::Ready(found);
         }
         let sheet = ibis_formats::quote_sheet(&name);
         let refs = ibis_formats::refs_for_new_chart(self.presentation(), &sheet, range, kind);
+        #[cfg(not(target_family = "wasm"))]
+        if budgeted {
+            if PREVIEWS_PENDING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key) {
+                return Preview::Later;
+            }
+            return Preview::Job(PreviewJob { key, source: source.clone(), current: self.presentation().clone(), slide: self.current_slide, frame, kind, refs, last_row: range.last_row });
+        }
+        let now = crate::clock::Instant::now();
+        if budgeted {
+            let (left, last) = PREVIEW_TIME.with(std::cell::Cell::get);
+            let refilled = last.map_or(PREVIEW_BUCKET_MS, |t| (left + t.elapsed().as_secs_f64() * 500.0).min(PREVIEW_BUCKET_MS));
+            PREVIEW_TIME.with(|t| t.set((refilled, Some(now))));
+            if refilled <= 0.0 {
+                return Preview::Later;
+            }
+        }
         let made = source.new_sheet_chart_preview(self.presentation(), self.current_slide, ibis_doc_model::ShapeId(u64::MAX), frame, kind, refs, range.last_row).ok();
         let chart = match made {
-            Some(ibis_doc_model::Shape { kind: ibis_doc_model::ShapeKind::Chart(chart), .. }) => Some(std::rc::Rc::new(*chart)),
+            Some(ibis_doc_model::Shape { kind: ibis_doc_model::ShapeKind::Chart(chart), .. }) => Some(std::sync::Arc::new(*chart)),
             _ => None,
         };
-        PREVIEWS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if cache.len() > 256 {
-                cache.clear();
-            }
-            cache.insert(key, chart.clone());
-        });
-        chart
+        remember_preview(key, chart.clone());
+        if budgeted {
+            let spent = now.elapsed().as_secs_f64() * 1000.0;
+            PREVIEW_TIME.with(|t| {
+                let (left, _) = t.get();
+                t.set((left - spent, Some(crate::clock::Instant::now())));
+            });
+        }
+        Preview::Ready(chart)
     }
 
     /// A number that changes when the sheet's name, the range or a cell of the range (the first 512) does.
@@ -392,3 +610,20 @@ pub(crate) const COLOR_PALETTES: [(&str, &[u32]); 10] = [
     ("_xlsx.monochrome-5", crate::shell::chart_panel::PALETTE_COLORS[8]),
     ("_xlsx.monochrome-6", crate::shell::chart_panel::PALETTE_COLORS[9]),
 ];
+
+/// The empty tile of a picture that is not made yet (`Preview`): it starts the job it holds, once, when it is drawn, and asks for the next frame until the picture is there.
+#[cfg(not(target_family = "wasm"))]
+fn waiting_tile(job: Option<PreviewJob>) -> AnyElement {
+    let job = std::cell::Cell::new(job);
+    div().size_full().bg(rgb(0xf5f5f5)).child(canvas(|_, _, _| (), move |_, _, window, cx| {
+        if let Some(job) = job.take() {
+            job.start(cx);
+        }
+        window.request_animation_frame();
+    }).size_full()).into_any_element()
+}
+
+#[cfg(target_family = "wasm")]
+fn waiting_tile(_job: Option<()>) -> AnyElement {
+    div().size_full().bg(rgb(0xf5f5f5)).child(canvas(|_, _, _| (), |_, _, window, _| window.request_animation_frame()).size_full()).into_any_element()
+}

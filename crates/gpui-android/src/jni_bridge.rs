@@ -7,7 +7,7 @@ use jni::JNIEnv;
 use jni::JavaVM;
 use jni::NativeMethod;
 use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
-use jni::sys::jlong;
+use jni::sys::{jboolean, jlong};
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock};
 
 #[derive(Debug)]
 pub enum ImeBridgeEvent {
+    /// The system's Back (K0133 item 12): the activity's `onBackPressed` or its `OnBackInvokedCallback`.
+    Back,
     Commit(String),
     Composing(String),
     Backspace,
@@ -70,6 +72,7 @@ struct BridgeState {
     open_paths: Mutex<VecDeque<String>>,
     ime_queue: Mutex<VecDeque<ImeBridgeEvent>>,
     gemini_live_queue: Mutex<VecDeque<String>>,
+    local_assistant_waiters: Mutex<HashMap<i64, oneshot::Sender<Result<String, String>>>>,
 }
 
 static BRIDGE: OnceLock<Arc<BridgeState>> = OnceLock::new();
@@ -136,6 +139,16 @@ pub fn init(app: &AndroidApp) {
                     fn_ptr: native_on_keyboard_changed as *mut std::ffi::c_void,
                 },
                 NativeMethod {
+                    name: "nativeOnBack".into(),
+                    sig: "()V".into(),
+                    fn_ptr: native_on_back as *mut std::ffi::c_void,
+                },
+                NativeMethod {
+                    name: "nativeOnImeKey".into(),
+                    sig: "(II)Z".into(),
+                    fn_ptr: native_on_ime_key as *mut std::ffi::c_void,
+                },
+                NativeMethod {
                     name: "nativeOnImeEnter".into(),
                     sig: "()V".into(),
                     fn_ptr: native_on_ime_enter as *mut std::ffi::c_void,
@@ -144,6 +157,11 @@ pub fn init(app: &AndroidApp) {
                     name: "nativeOnGeminiLiveEvent".into(),
                     sig: "(Ljava/lang/String;)V".into(),
                     fn_ptr: native_on_gemini_live_event as *mut std::ffi::c_void,
+                },
+                NativeMethod {
+                    name: "nativeOnLocalAssistantResult".into(),
+                    sig: "(JZLjava/lang/String;)V".into(),
+                    fn_ptr: native_on_local_assistant_result as *mut std::ffi::c_void,
                 },
             ];
             if let Err(err) = env.register_native_methods(&class, &methods) {
@@ -165,8 +183,10 @@ pub fn init(app: &AndroidApp) {
         open_paths: Mutex::new(VecDeque::new()),
         ime_queue: Mutex::new(VecDeque::new()),
         gemini_live_queue: Mutex::new(VecDeque::new()),
+        local_assistant_waiters: Mutex::new(HashMap::new()),
     });
     let _ = BRIDGE.set(state);
+    // The methods are registered and the queues exist: the activity may now hand over the files it copied while this thread was starting (K0135: it used to call nativeOnOpenPath too early).
     with_env(|env, activity| {
         env.call_method(activity, "onNativeReady", "()V", &[])?;
         Ok(())
@@ -190,9 +210,41 @@ where
     }
 }
 
+/// The `EditorInfo.inputType` the activity's input view asks the keyboard for (K0148 item 16: the number pad for a field of numbers); the keyboard is started again on it.
+pub fn set_input_type(input_type: i32) {
+    with_env(|env, activity| {
+        env.call_method(activity, "setInputType", "(I)V", &[input_type.into()])?;
+        Ok(())
+    });
+}
+
 pub fn show_keyboard() {
     with_env(|env, activity| {
         env.call_method(activity, "showKeyboard", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// Puts the task at the back (K0133 item 12: the Back of the start window goes to the home screen or the app before, and the process stays).
+pub fn move_task_to_back() {
+    with_env(|env, activity| {
+        env.call_method(activity, "moveToBack", "()V", &[])?;
+        Ok(())
+    });
+}
+
+/// The colours (0xRRGGBB) of the system's bars above and below the window: the status bar's and the navigation bar's (K0133 item 11: the title row's colour reaches the top edge, the notch's sides).
+pub fn set_edge_colors(top: u32, bottom: u32) {
+    with_env(|env, activity| {
+        env.call_method(activity, "setEdgeColors", "(II)V", &[(top as i32).into(), (bottom as i32).into()])?;
+        Ok(())
+    });
+}
+
+/// The first frame has been drawn: the logo the activity lays over the surface until then goes (K0133 item 20).
+pub fn hide_splash() {
+    with_env(|env, activity| {
+        env.call_method(activity, "hideSplash", "()V", &[])?;
         Ok(())
     });
 }
@@ -246,6 +298,28 @@ pub fn share_text(subject: &str, text: &str) {
         )?;
         Ok(())
     });
+}
+
+/// The device's API level (`android.os.Build.VERSION.SDK_INT`); 0 when it cannot be read.
+pub fn sdk_int() -> u32 {
+    with_env(|env, _| {
+        let value = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+        Ok(value.max(0) as u32)
+    })
+    .unwrap_or(0)
+}
+
+/// Start the system screen `action` on `data_uri` (K0111: the app's "Open by default" settings). `Err` when it cannot be started.
+pub fn open_settings_screen(action: &str, data_uri: &str) -> Result<(), String> {
+    let started = with_env(|env, activity| {
+        let jaction = env.new_string(action)?;
+        let jdata = env.new_string(data_uri)?;
+        env.call_method(activity, "openSettingsScreen", "(Ljava/lang/String;Ljava/lang/String;)Z", &[JValue::Object(&jaction), JValue::Object(&jdata)])?.z()
+    });
+    match started {
+        Some(true) => Ok(()),
+        _ => Err(format!("could not open {action}")),
+    }
 }
 
 pub fn get_clipboard_text() -> Option<String> {
@@ -574,6 +648,19 @@ extern "system" fn native_on_ime_composing(
     }
 }
 
+/// A key event of the soft keyboard's input connection that is not Backspace or Enter (the number pad's digits come this way): its text is committed. `true`: it was taken.
+extern "system" fn native_on_ime_key(_env: JNIEnv<'_>, _class: JClass<'_>, key_code: i32, unicode: i32) -> jni::sys::jboolean {
+    let Some(text) = crate::ime_key::text_for_key(key_code, unicode) else {
+        return 0;
+    };
+    log::info!("ibis-android: ime key event {key_code} -> commit {text:?}");
+    if let Some(state) = BRIDGE.get() {
+        state.ime_queue.lock().push_back(ImeBridgeEvent::Commit(text));
+        state.waker.wake();
+    }
+    1
+}
+
 extern "system" fn native_on_ime_backspace(_env: JNIEnv<'_>, _class: JClass<'_>) {
     if let Some(state) = BRIDGE.get() {
         state.ime_queue.lock().push_back(ImeBridgeEvent::Backspace);
@@ -597,7 +684,7 @@ pub fn set_safe_area_fn(f: SafeAreaFn) {
     let _ = SAFE_AREA.set(f);
 }
 
-extern "system" fn native_safe_area<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>, raw: jni::objects::JIntArray<'a>, density: f32) -> jni::sys::jfloatArray {
+extern "system" fn native_safe_area<'a>(env: JNIEnv<'a>, _class: JClass<'a>, raw: jni::objects::JIntArray<'a>, density: f32) -> jni::sys::jfloatArray {
     let mut buffer = [0i32; 13];
     if !matches!(env.get_array_length(&raw), Ok(13)) || env.get_int_array_region(&raw, 0, &mut buffer).is_err() {
         return std::ptr::null_mut();
@@ -617,6 +704,13 @@ extern "system" fn native_safe_area<'a>(mut env: JNIEnv<'a>, _class: JClass<'a>,
             array.into_raw()
         }
         Err(_) => std::ptr::null_mut(),
+    }
+}
+
+extern "system" fn native_on_back(_env: JNIEnv<'_>, _class: JClass<'_>) {
+    if let Some(state) = BRIDGE.get() {
+        state.ime_queue.lock().push_back(ImeBridgeEvent::Back);
+        state.waker.wake();
     }
 }
 
@@ -640,12 +734,55 @@ extern "system" fn native_on_keyboard_changed(_env: JNIEnv<'_>, _class: JClass<'
     }
 }
 
-pub fn show_local_assistant() -> bool {
+pub async fn run_local_assistant(prompt: &str) -> Result<String, String> {
+    let state = BRIDGE.get().ok_or("端末内モデルを起動できませんでした。")?;
+    let id = state.next_request_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    state.local_assistant_waiters.lock().insert(id, tx);
+
+    struct Request(i64);
+    impl Drop for Request {
+        fn drop(&mut self) {
+            let Some(state) = BRIDGE.get() else { return };
+            if state.local_assistant_waiters.lock().remove(&self.0).is_some() {
+                with_env(|env, activity| {
+                    env.call_method(activity, "cancelLocalAssistant", "(J)V", &[JValue::Long(self.0)])?;
+                    Ok(())
+                });
+            }
+        }
+    }
+    let _request = Request(id);
+
     with_env(|env, activity| {
-        env.call_method(activity, "showLocalAssistant", "()V", &[])?;
+        let prompt = env.new_string(prompt)?;
+        env.call_method(
+            activity,
+            "runLocalAssistant",
+            "(JLjava/lang/String;)V",
+            &[JValue::Long(id), JValue::Object(&prompt)],
+        )?;
         Ok(())
     })
-    .is_some()
+    .ok_or("端末内モデルを起動できませんでした。")?;
+
+    rx.await.map_err(|_| "端末内モデルの処理を終了しました。".to_string())?
+}
+
+extern "system" fn native_on_local_assistant_result(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    id: jlong,
+    success: jboolean,
+    text: JString<'_>,
+) {
+    let Some(state) = BRIDGE.get() else { return };
+    let Some(tx) = state.local_assistant_waiters.lock().remove(&id) else { return };
+    let result = env.get_string(&text)
+        .map(String::from)
+        .map_err(|_| "端末内モデルの応答を読み取れませんでした。".to_string())
+        .and_then(|text| if success != 0 { Ok(text) } else { Err(text) });
+    let _ = tx.send(result);
 }
 
 pub fn start_gemini_live(host: &str, port: i32, path: &str, bearer_token: &str, setup_json: &str) -> bool {

@@ -539,7 +539,7 @@ impl Tree {
     }
 }
 
-pub(crate) type EditorTarget = (WeakEntity<crate::editor::SlideEditor>, AnyWindowHandle, u64);
+pub(crate) type EditorTarget = (WeakEntity<crate::editor::BaseEditor>, AnyWindowHandle, u64);
 
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct InventoryTarget {
@@ -1788,7 +1788,7 @@ pub(crate) fn has_row_schema(path: &std::path::Path) -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl crate::editor::SlideEditor {
+impl crate::editor::BaseEditor {
     pub(crate) fn open_bom_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.bom_source.clone() else {
             return;

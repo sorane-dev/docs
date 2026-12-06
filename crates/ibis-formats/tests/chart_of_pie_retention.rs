@@ -132,6 +132,7 @@ fn check(xlsx: bool) {
 #[test]
 #[ignore="Requires existing native corpus; set IBIS_CHART_CORPUS and run with --include-ignored"]
 fn existing_native_of_pie_corpus_twelve_groups_hold_source_settings() {
+    if !fixtures_present() { return; }
     let root=std::path::PathBuf::from(std::env::var("IBIS_CHART_CORPUS").expect("existing corpus directory"));
     for file in ["pptx-PCHT.pptx","xlsx-XCHT.xlsx"] {
         let opened=ibis_formats::open(std::fs::read(root.join(file)).unwrap()).unwrap();let groups:Vec<_>=opened.presentation.slides.iter().flat_map(|s|&s.shapes).filter_map(|s|match &s.kind {ShapeKind::Chart(c)=>Some(c.groups.iter().filter(|g|matches!(g.kind,ChartType::OfPie {..}))),_=>None}).flatten().collect();assert_eq!(groups.len(),6);
@@ -139,4 +140,9 @@ fn existing_native_of_pie_corpus_twelve_groups_hold_source_settings() {
             assert_eq!(g.kind,ChartType::OfPie {kind:Some(kind)});assert_eq!(g.of_pie.as_ref(),Some(&OfPieSettings {split:Some(split),second_size:Some(75),gap_width:Some(100),vary_colors:Some(true),connector:Some(None),..empty()}));assert_eq!(g.series.len(),1);assert_eq!(g.series[0].values,vec![Some(Number(4.3)),Some(Number(2.5)),Some(Number(3.5)),Some(Number(4.5))]);assert_eq!(g.series[0].categories.len(),4);
         }
     }
+}
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
 }

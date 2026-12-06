@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use gpui_kit::{Font, FontStyle, FontWeight, SharedString, TextSystem};
-use ibis_pdf::interpret::{CidCollection, FallbackFontRequest, FontResolver};
+use crate::entry::{CidCollection, FallbackFontRequest, FontResolver};
 
 const JA_SERIF_CANDIDATES: &[&str] = &[
     "Hiragino Mincho ProN",

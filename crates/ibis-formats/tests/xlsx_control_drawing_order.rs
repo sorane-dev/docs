@@ -70,3 +70,8 @@ fn regex_lite_find(xml: &str, start: &str, end: &str) -> String {
     let to = at + xml[at..].find(end).expect("the end") + end.len();
     xml[at..to].to_string()
 }
+
+/// The company's own test files this file reads (`test/<folder>`): in a tree that has none of them the tests say so and end (`ibis_doc_model::test_fixture`, GitHub issue #348).
+fn fixtures_present() -> bool {
+    ["editing"].iter().all(|f| ibis_doc_model::test_fixture::folder(f).is_some())
+}

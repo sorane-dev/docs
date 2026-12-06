@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Copyright (c) ibis inc.
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/292)
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 
 use ibis_pdf::{DisplayCmd, PageScene, scene::PathCmd};
 use ibis_vsdx::VsdxContainer;
 
-fn open(bytes: &'static [u8]) -> VsdxContainer {
+mod common;
+
+/// The drawing `name` from the samples folder, or `None` when it has not been downloaded.
+fn open(name: &str) -> Option<VsdxContainer> {
+    let bytes = common::sample(name)?;
     assert!(ibis_vsdx::is_vsdx(bytes));
-    VsdxContainer::from_bytes(bytes.into()).unwrap()
+    Some(VsdxContainer::from_bytes(bytes.into()).unwrap())
 }
 
 fn assert_label(scene: &PageScene, label: &str) {
@@ -28,7 +32,7 @@ fn near(actual: f32, expected: f32) -> bool {
 
 #[test]
 fn refund_flowchart_renders_shapes_connector_and_labels() {
-    let document = open(include_bytes!("fixtures/01-basic-flowchart.vsdx"));
+    let Some(document) = open("01-basic-flowchart.vsdx") else { return };
     assert_eq!(document.page_infos().len(), 1);
     let scene = document.interpret_page_scene(0).unwrap();
     assert_label(&scene, "Customer Refund Process");
@@ -57,7 +61,7 @@ fn refund_flowchart_renders_shapes_connector_and_labels() {
 
 #[test]
 fn handbook_keeps_page_order_and_mixed_page_sizes() {
-    let document = open(include_bytes!("fixtures/08-multi-page-handbook.vsdx"));
+    let Some(document) = open("08-multi-page-handbook.vsdx") else { return };
     let pages = document.page_infos();
     assert_eq!(pages.len(), 3);
     assert!(pages[0].crop_box.width() > pages[0].crop_box.height());
@@ -92,7 +96,7 @@ fn handbook_keeps_page_order_and_mixed_page_sizes() {
 fn sample_details_keep_their_styles_and_geometry() {
     use ibis_pdf::scene::TextAnchor;
 
-    let document = open(include_bytes!("fixtures/01-basic-flowchart.vsdx"));
+    let Some(document) = open("01-basic-flowchart.vsdx") else { return };
     let scene = document.interpret_page_scene(0).unwrap();
     let display = &scene.display_list;
     assert!(display.iter().any(|cmd| matches!(cmd,
@@ -141,7 +145,7 @@ fn sample_details_keep_their_styles_and_geometry() {
 
 #[test]
 fn chinese_flowchart_wraps_at_a_legal_boundary_and_keeps_search_positions() {
-    let document = open(include_bytes!("fixtures/07-zh-flowchart.vsdx"));
+    let Some(document) = open("07-zh-flowchart.vsdx") else { return };
     assert_eq!(document.page_infos().len(), 1);
     let scene = document.interpret_page_scene(0).unwrap();
     for label in [
@@ -186,7 +190,7 @@ fn chinese_flowchart_wraps_at_a_legal_boundary_and_keeps_search_positions() {
 
 #[test]
 fn architecture_keeps_nested_containers_behind_their_diagram_objects() {
-    let document = open(include_bytes!("fixtures/06-grouped-architecture.vsdx"));
+    let Some(document) = open("06-grouped-architecture.vsdx") else { return };
     let scene = document.interpret_page_scene(0).unwrap();
     for label in [
         "Streaming Platform",
@@ -223,7 +227,7 @@ fn architecture_keeps_nested_containers_behind_their_diagram_objects() {
 
 #[test]
 fn embedded_icons_keep_their_pixels_positions_and_reused_relationship() {
-    let document = open(include_bytes!("fixtures/09-embedded-media-icons.vsdx"));
+    let Some(document) = open("09-embedded-media-icons.vsdx") else { return };
     let scene = document.interpret_page_scene(0).unwrap();
     let icons: Vec<_> = scene
         .display_list
@@ -260,12 +264,8 @@ fn embedded_icons_keep_their_pixels_positions_and_reused_relationship() {
 fn rotated_embedded_icon_keeps_its_center_and_transparent_corners() {
     use ibis_ooxml::zip::{Archive, EntryMeta, Writer};
 
-    let input = Archive::new(
-        include_bytes!("fixtures/09-embedded-media-icons.vsdx")
-            .as_slice()
-            .into(),
-    )
-    .unwrap();
+    let Some(bytes) = common::sample("09-embedded-media-icons.vsdx") else { return };
+    let input = Archive::new(bytes.into()).unwrap();
     let mut zip = Writer::new();
     for entry in input
         .entries()

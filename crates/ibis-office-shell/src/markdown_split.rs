@@ -27,7 +27,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::SlideId;
 
-use crate::editor::SlideEditor;
+use crate::editor::BaseEditor;
 
 pub const MARKDOWN_SOURCE_CONTEXT: &str = "MarkdownSource";
 pub const SOURCE_TO_VISUAL_DEBOUNCE_MS: u64 = 250;
@@ -1846,17 +1846,17 @@ fn resolve_spans(
 }
 
 // ---------------------------------------------------------------------------
-// SlideEditor Shared Helpers & Split UI Components
+// BaseEditor Shared Helpers & Split UI Components
 // ---------------------------------------------------------------------------
 
 /// Callbacks for rendering a shared Markdown Split view on top of any format's `MarkdownSplitHost`.
 pub struct SplitViewCallbacks {
-    pub on_select_mode: Rc<dyn Fn(&mut SlideEditor, MarkdownViewMode, &mut Window, &mut Context<SlideEditor>)>,
-    pub on_toggle_sync_scroll: Rc<dyn Fn(&mut SlideEditor, &mut Context<SlideEditor>)>,
-    pub on_reset_split_ratio: Rc<dyn Fn(&mut SlideEditor, &mut Context<SlideEditor>)>,
-    pub on_start_split_drag: Rc<dyn Fn(&mut SlideEditor, f32, &mut Context<SlideEditor>)>,
-    pub on_move_split_drag: Rc<dyn Fn(&mut SlideEditor, f32, &mut Context<SlideEditor>)>,
-    pub on_end_split_drag: Rc<dyn Fn(&mut SlideEditor, &mut Context<SlideEditor>)>,
+    pub on_select_mode: Rc<dyn Fn(&mut BaseEditor, MarkdownViewMode, &mut Window, &mut Context<BaseEditor>)>,
+    pub on_toggle_sync_scroll: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>,
+    pub on_reset_split_ratio: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>,
+    pub on_start_split_drag: Rc<dyn Fn(&mut BaseEditor, f32, &mut Context<BaseEditor>)>,
+    pub on_move_split_drag: Rc<dyn Fn(&mut BaseEditor, f32, &mut Context<BaseEditor>)>,
+    pub on_end_split_drag: Rc<dyn Fn(&mut BaseEditor, &mut Context<BaseEditor>)>,
 }
 
 /// Extract a leading YAML frontmatter block (`---\n...\n---\n`) including trailing blank lines,
@@ -1899,8 +1899,8 @@ pub fn preserve_workbook_frontmatter(prev_text: &str, exported: String) -> Strin
     out
 }
 
-impl SlideEditor {
-    /// Current file path on native platforms (`None` on wasm where `SlideEditor::path` does not exist).
+impl BaseEditor {
+    /// Current file path on native platforms (`None` on wasm where `BaseEditor::path` does not exist).
     pub fn current_path(&self) -> Option<&std::path::Path> {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -2069,7 +2069,7 @@ impl SlideEditor {
         let mode_btn = |suffix: &'static str,
                         label_key: &'static str,
                         target: MarkdownViewMode,
-                        handler: Rc<dyn Fn(&mut SlideEditor, MarkdownViewMode, &mut Window, &mut Context<SlideEditor>)>| {
+                        handler: Rc<dyn Fn(&mut BaseEditor, MarkdownViewMode, &mut Window, &mut Context<BaseEditor>)>| {
             let active = mode == target;
             div()
                 .id(SharedString::from(format!("{id_prefix}-{suffix}")))
@@ -2574,7 +2574,7 @@ impl SlideEditor {
 }
 
 struct CopilotInlineCompletionProvider {
-    slide_editor: WeakEntity<SlideEditor>,
+    slide_editor: WeakEntity<BaseEditor>,
     immediate_once: Rc<Cell<bool>>,
 }
 
@@ -2681,7 +2681,7 @@ impl CompletionProvider for CopilotInlineCompletionProvider {
     }
 }
 
-impl SlideEditor {
+impl BaseEditor {
     /// Render the shared Split container: left Markdown source pane + draggable divider + right Visual pane.
     pub fn render_shared_markdown_split_container(
         &self,

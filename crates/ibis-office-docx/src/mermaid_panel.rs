@@ -12,7 +12,7 @@ use ibis_doc_model::{
 use ibis_formats::mermaid::{MermaidOutput, render_mermaid};
 
 use crate::ext::*;
-use crate::shell::{chrome, editor::SlideEditor, i18n::text};
+use crate::shell::{chrome, editor::BaseEditor, i18n::text};
 
 const MARKER: &str = "__mermaid__";
 
@@ -25,7 +25,7 @@ pub(crate) struct MermaidEdit {
 }
 
 #[ibis_office_macros::editor_ext(MermaidPanel)]
-impl SlideEditor {
+impl BaseEditor {
     fn mermaid_picture_at(&self, at: FlowPos) -> Option<(MediaId, EmuSize, &PictureLook)> {
         let paragraph = self.paragraph_of(at.para)?;
         let mut offset = 0;

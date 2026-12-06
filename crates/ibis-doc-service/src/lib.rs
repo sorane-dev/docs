@@ -12,6 +12,7 @@ mod a1;
 mod edit;
 mod error;
 mod git_read;
+mod live;
 mod paths;
 mod picture_file;
 mod service;
@@ -54,10 +55,14 @@ pub use tools_wallet::run_cli as compare_presentation;
 mod tools_xlsx_read;
 mod tools_xlsx_set;
 mod tools_xlsx_struct;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+mod tools_xlsx_sql;
 mod tools_xlsx_chart;
 
 pub use catalog::{Access, Tool, catalog, document_tools};
 pub use error::ToolError;
+pub use live::{MAX_ASSISTANT_PROMPT, LiveDocument, LiveDocuments, LiveHost, LiveInfo, LivePolicy};
+pub use service::{RemoteLink, is_window_document_id};
 pub use service::{DraftToolContext, Limits, Service, run_draft_tool};
 
 pub use tools_xlsx::WorkbookToolContext;

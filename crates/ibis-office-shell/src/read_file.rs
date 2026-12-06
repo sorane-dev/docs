@@ -28,6 +28,7 @@ pub struct Loaded {
     pub jtd_original: Option<Vec<u8>>,
     pub jtd_gallery: bool,
     pub structured_preview: bool,
+    /// An XML file read as a list of its fields. Saving asks where to write the result.
     pub(crate) xml_document_preview: bool,
     #[cfg(not(target_family = "wasm"))]
     pub(crate) card_evidence: Option<crate::card_evidence::CardEvidencePreview>,
@@ -139,7 +140,10 @@ pub(crate) fn open_document_bytes_with_password(
         let opened = ibis_formats::oasys::open(data, &notice)?;
         return Ok(Some(CommonOpen::StructuredPreview(opened)));
     }
-    let external_document_format = DocxConvertFormat::from_path(virtual_path);
+    let external_document_format = DocxConvertFormat::from_path(virtual_path)
+        .and_then(|format| format.by_content(data))
+        .filter(|format| *format != DocxConvertFormat::Txt
+            || !(ibis_formats::dpc::is_dpc_ef(data) || ibis_formats::uke::is_uke(data)));
     let editable_import = EditableImport::detect(extension, data).filter(|format| {
         matches!(format, EditableImport::Hancom(_) | EditableImport::Uot | EditableImport::Epub | EditableImport::WordPerfect)
             || matches!(external_document_format, None | Some(DocxConvertFormat::Odt))
@@ -339,9 +343,17 @@ pub(crate) fn open_markdown_bytes(
 }
 
 /// What `read_file` says when the file is protected and needs its password.
-pub const NEEDS_PASSWORD: &str = "\u{1}needs-password";
+pub const NEEDS_PASSWORD: &str = crate::fixed_layout::NEEDS_PASSWORD;
 /// What it says when the password given is not the file's.
-pub const WRONG_PASSWORD: &str = "\u{1}wrong-password";
+pub const WRONG_PASSWORD: &str = crate::fixed_layout::WRONG_PASSWORD;
+
+pub use crate::fixed_layout::readable;
+
+/// What to say of a file read for something that cannot ask for a password (a comparison, a combination): that it is protected, when it is (an Office file with a password, an OpenDocument file with
+/// an encryption), else `None` (GitHub issue #347).
+pub fn protected_message(data: &[u8]) -> Option<String> {
+    (ibis_formats::is_encrypted(data) || ibis_odf::is_encrypted(data)).then(|| crate::i18n::text("_shell.this-file-is-protected-with-a-password").to_string())
+}
 
 /// The file at `path`, read and parsed. Its pictures and fonts start
 /// decoding on other threads (`preload`).
@@ -453,6 +465,7 @@ mod stack_tests {
 
     #[test]
     fn xml_open_prioritizes_detected_reports_and_keeps_generic_fallback() {
+        let dir = tempfile::tempdir().unwrap();
         let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
         let project = include_bytes!("../../../www/samples/project-plan-sample.xml");
         let cals = br#"<?xml version="1.0"?><INDEX_D><DRAWING>Example</DRAWING></INDEX_D>"#;
@@ -466,13 +479,12 @@ mod stack_tests {
             ("delivery.xml", cals.as_slice(), "電子納品管理XML"),
             ("map.xml", kml.as_slice(), "Station"),
         ] {
-            let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
-                super::open_document_bytes(name, None, data).unwrap()
-            else {
-                panic!("expected specialist preview for {name}");
-            };
+            let path = dir.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            let loaded = super::read_file(&path).unwrap();
+            assert!(loaded.xml_document_preview, "expected specialist preview for {name}");
             let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
-                &opened.presentation,
+                &loaded.presentation,
             ).unwrap();
             assert!(markdown.contains(expected), "{name}: {markdown}");
         }
@@ -482,8 +494,11 @@ mod stack_tests {
             xmlns:gpx="http://www.topografix.com/GPX/1/1">
             <value>42</value>
         </data>"#;
-        let opened = super::open_document_bytes("generic.xml", None, generic).unwrap();
-        assert!(matches!(opened, Some(super::CommonOpen::StructuredPreview(_))));
+        let path = dir.path().join("generic.xml");
+        std::fs::write(&path, generic).unwrap();
+        let loaded = super::read_file(&path).unwrap();
+        assert!(loaded.structured_preview);
+        assert!(!loaded.xml_document_preview);
     }
 
     #[test]
@@ -497,13 +512,12 @@ mod stack_tests {
             "entries": [{ "kind": "field", "label": "Company", "path": ["demo:CompanyName"] }]
         }"#).unwrap();
         let bytes = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
-        let Some(super::CommonOpen::XmlDocumentPreview(opened)) =
-            super::open_document_bytes("report.xml", Some(dir.path()), bytes).unwrap()
-        else {
-            panic!("expected the configured XML preview");
-        };
+        let path = dir.path().join("report.xml");
+        std::fs::write(&path, bytes).unwrap();
+        let loaded = super::read_file(&path).unwrap();
+        assert!(loaded.xml_document_preview, "expected the configured XML preview");
         let markdown = ibis_formats::markdown::export_document_markdown_with_metafile_previews(
-            &opened.presentation,
+            &loaded.presentation,
         ).unwrap();
         assert!(markdown.contains("Custom XML review"), "{markdown}");
     }
@@ -761,6 +775,71 @@ fn fixed_layout(raw: std::sync::Arc<[u8]>, page_boxes: &[(f32, f32)]) -> ibis_do
 #[cfg(target_os = "macos")]
 pub(crate) const NEEDS_CARD_PASSKEY: &str = "\u{1}card-passkey";
 
+/// From this size an Office package (docx, xlsx, pptx, ...) is opened from its file by position, not read into memory whole (#323 (d)): below it, reading the file in one go is faster, and
+/// it is what was always done. 64 MiB is the design's start; the start-up measurements (`scripts/startup-bench.ps1`, MT04) say where the two meet. `IBIS_POSITIONED_READ_FROM` (bytes) sets
+/// it for those measurements.
+pub const POSITIONED_READ_FROM: u64 = 64 << 20;
+
+fn positioned_read_from() -> u64 {
+    std::env::var("IBIS_POSITIONED_READ_FROM").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(POSITIONED_READ_FROM)
+}
+
+/// Whether `path`'s extension is one of an Office package of the three kinds (the macro, template and show forms too).
+fn is_office_package_name(path: &std::path::Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "docx" | "docm" | "dotx" | "dotm" | "xlsx" | "xlsm" | "xltx" | "xltm" | "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm"))
+}
+
+/// A big Office package opened by position (see `POSITIONED_READ_FROM`): `None` when the file is smaller, or not a package this reads that way (an encrypted file, a legacy one, a zip that is
+/// not Office's): the caller reads it whole as for any other file.
+#[cfg(not(target_family = "wasm"))]
+fn read_big_package(path: &std::path::Path) -> Option<Loaded> {
+    if !is_office_package_name(path) || std::fs::metadata(path).ok()?.len() < positioned_read_from() {
+        return None;
+    }
+    let read_t0 = crate::clock::Instant::now();
+    // The volatile cells calculated again on open (CELL("filename") among them) need the file's path, as in the other way of opening.
+    let mut opened = match ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || ibis_formats::open_package_file(path)) {
+        Ok(opened) => opened,
+        Err(error) => {
+            log::info!("{}: not opened by position ({error}); read whole", path.display());
+            return None;
+        }
+    };
+    timing::mark("read");
+    timing::mark("parsed");
+    for (_, driver) in crate::format::drivers() {
+        driver.note_opened(path);
+    }
+    opened.presentation.opened_from_legacy = false;
+    let total_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
+    eprintln!("ibisOffice timing: read_file total: {total_ms:.1} ms (opened by position, the file is not held in memory)");
+    crate::render::preload::Preload::start_for_next(&opened.presentation);
+    Some(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, csv_stream: None, jtd_original: None, jtd_gallery: false, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None })
+}
+
+/// The most of a log shown (the end of it: the lines are in time order).
+const LOG_SHOWN_BYTES: usize = 2 * 1024 * 1024;
+
+/// The text of a log file for reading: UTF-16 with a mark is decoded, else UTF-8 with the replacement character for what is not; a BOM and control characters other than the tab and
+/// line ends are left out; the lines end with a line feed; past `LOG_SHOWN_BYTES` the last of it, from the start of a line.
+pub(crate) fn log_text(data: &[u8]) -> String {
+    let data = if data.len() > LOG_SHOWN_BYTES {
+        let tail = &data[data.len() - LOG_SHOWN_BYTES..];
+        tail.iter().position(|&b| b == b'\n').map_or(tail, |at| &tail[at + 1..])
+    } else {
+        data
+    };
+    let text = if data.starts_with(&[0xFF, 0xFE]) || data.starts_with(&[0xFE, 0xFF]) {
+        let be = data[0] == 0xFE;
+        let units: Vec<u16> = data[2..].chunks_exact(2).map(|c| if be { u16::from_be_bytes([c[0], c[1]]) } else { u16::from_le_bytes([c[0], c[1]]) }).collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data)).into_owned()
+    };
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect()
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn read_card_evidence_bytes(path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
@@ -783,6 +862,9 @@ pub(crate) fn load_card_preview(evidence: crate::card_evidence::CardEvidencePrev
 #[cfg(not(target_family = "wasm"))]
 fn read_file_unguarded(path: &std::path::Path, password: Option<&str>, csv_encoding: ibis_formats::csv::TextEncoding) -> Result<Loaded, String> {
     timing::mark_read_start();
+    if let Some(loaded) = read_big_package(path) {
+        return Ok(loaded);
+    }
     let read_t0 = crate::clock::Instant::now();
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sorid")) {
         use crate::card_evidence::{PASSKEY_EVIDENCE_HEADER, is_evidence_file, preview};
@@ -883,18 +965,16 @@ fn read_file_data(
         return Ok(read_only_preview(opened, None));
     }
     let preview_import = PreviewImport::detect(extension, &data);
-    if let Some(PreviewImport::FixedLayout(format)) = preview_import {
-        let presentation = format.read(data.into())?;
-        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
-        let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
-        return Ok(Loaded { presentation, source: std::sync::Arc::new(source), password: None, standard_encryption: false, editable_import: None, import_warning: None, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
+    if crate::fixed_layout::is_fixed_layout(extension, &data) {
+        let opened = crate::fixed_layout::open_fixed_layout(data.into(), password)?;
+        return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None });
     }
     let extension = path.extension().and_then(|e| e.to_str());
     if let Some((opened, exr_exposure)) = ibis_formats::production_image::open_with_exposure(extension, &data)? {
         let image_provenance = extension.and_then(|ext| crate::image_provenance::inspect(ext, &data));
         return Ok(load_production_image(opened, exr_exposure, image_provenance));
     }
-    if preview_import == Some(PreviewImport::Jtd) {
+    if preview_import == Some(PreviewImport::Jtd) || ibis_jtd::is_jtd(&data) {
         let (presentation, jtd_gallery) = crate::jtd_preview::read(&data)?;
         let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).map_err(|e| e.to_string())?;
         let source = ibis_formats::open(blank).map_err(|e| e.to_string())?.source;
@@ -905,6 +985,8 @@ fn read_file_data(
     let read_fs_ms = read_t0.elapsed().as_secs_f64() * 1000.0;
     timing::mark("read");
     let mut used = None;
+    // An encrypted Word 97-2003 document is read as the .docx `decrypt` makes of it (its extension no longer tells what it is).
+    let was_word_97 = ibis_formats::is_encrypted_word_97(&data);
     if ibis_formats::is_encrypted(&data) {
         let Some(password) = password else { return Err(NEEDS_PASSWORD.to_string()) };
         data = ibis_formats::decrypt(&data, password).map_err(|e| if e == ibis_formats::DecryptError::WrongPassword { WRONG_PASSWORD.to_string() } else { e.to_string() })?;
@@ -912,11 +994,21 @@ fn read_file_data(
     }
     let open_t0 = crate::clock::Instant::now();
     // An old binary file (.xls, .ppt, .doc): read by its content, not by its extension.
-    let is_legacy_binary = ibis_formats::is_legacy_binary(&data);
+    let is_legacy_binary = ibis_formats::is_legacy_binary(&data) || was_word_97;
     let mut opened_import = None;
     let mut bom_source = None;
     let file_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+    let named_table = extension.is_some_and(ibis_formats::Kind::is_text_table_extension);
     let common = ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
+        if was_word_97 || named_table {
+            return Ok(None);
+        }
+        if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("log")) {
+            let data = log_text(&data);
+            let opened = ibis_formats::docx_convert::import_docx_format(data.as_bytes(), ibis_formats::docx_convert::DocxConvertFormat::Txt)
+                .map_err(|error| error.to_string())?;
+            return Ok(Some(CommonOpen::Standard { opened, editable_import: None, bom_format: None, is_law: false }));
+        }
         open_document_bytes_with_password(&file_name, path.parent(), &data, password)
     }).map_err(|e| {
         note_open_failed(path);
@@ -954,7 +1046,12 @@ fn read_file_data(
         None => {
             // The volatile cells calculated again on open (CELL("filename") among them) need the file's path.
             ibis_calc::eval::convert::with_opening_file(Some(path.to_string_lossy().into_owned()), || {
-                ibis_formats::open_progressive_with_options(data, 100_000, crate::settings_dialog::csv_font().as_ref(), csv_encoding)
+                let font = crate::settings_dialog::csv_font();
+                if named_table {
+                    ibis_formats::open_progressive_table_with_encoding(data, 100_000, font.as_ref(), csv_encoding)
+                } else {
+                    ibis_formats::open_progressive_with_options(data, 100_000, font.as_ref(), csv_encoding)
+                }
             })
             .map_err(|e| {
                 note_open_failed(path);
@@ -989,4 +1086,63 @@ fn note_open_failed(path: &std::path::Path) {
 #[cfg(not(target_family = "wasm"))]
 pub fn register_query_workbook_loader() {
     ibis_doc_model::query::set_workbook_loader(|path| read_file(std::path::Path::new(path)).map(|loaded| loaded.presentation));
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod hancom_tests {
+    #[test]
+    fn a_hwpx_file_opens_as_a_word_document() {
+        let package = r#"<package xmlns="http://www.idpf.org/2007/opf/"><manifest><item id="a" href="section0.xml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+        let section = r#"<hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph"><hp:p><hp:run><hp:t>신청서</hp:t></hp:run></hp:p></hs:sec>"#;
+        let mut writer = ibis_formats::ibis_ooxml::zip::Writer::new();
+        for (name, data) in [("mimetype", b"application/hwp+zip".as_slice()), ("Contents/content.hpf", package.as_bytes()), ("Contents/section0.xml", section.as_bytes())] {
+            writer.add(name, Default::default(), data).unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("ibis-hancom-{}.hwpx", std::process::id()));
+        std::fs::write(&path, writer.finish().unwrap()).unwrap();
+        let loaded = super::read_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!(ibis_formats::Kind::of(&loaded.presentation), ibis_formats::Kind::Document);
+        let flow = loaded.presentation.flow.as_ref().unwrap();
+        assert!(matches!(&flow.body[0], ibis_doc_model::Block::Paragraph(p) if p.text() == "신청서"));
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod sbom_tests {
+    #[test]
+    fn osv_and_cyclonedx_json_open_as_editable_workbooks() {
+        for (name, refreshable) in [("old.osv.json", true), ("old.cdx.json", false)] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/sbom-review").join(name);
+            let loaded = super::read_file(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(ibis_formats::Kind::of(&loaded.presentation), ibis_formats::Kind::Workbook, "{name}");
+            assert_eq!(ibis_formats::sbom_review::can_refresh(&loaded.presentation), refreshable, "{name}");
+        }
+        // Another JSON file is read as it was.
+        let path = std::env::temp_dir().join(format!("ibis-plain-{}.json", std::process::id()));
+        std::fs::write(&path, br#"{"hello":"world"}"#).unwrap();
+        let loaded = super::read_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(loaded.is_ok_and(|l| ibis_formats::sbom_review::can_refresh(&l.presentation) == false));
+    }
+}
+
+#[cfg(test)]
+mod log_text_tests {
+    use super::log_text;
+
+    /// K0125: a log is text for reading.
+    #[test]
+    fn a_log_is_read_as_lines_of_text() {
+        assert_eq!(log_text(b"\xEF\xBB\xBFone\r\ntwo\rthree\nfo\0ur\n"), "one\ntwo\nthree\nfour\n");
+        assert_eq!(log_text(b"ba\xFFd"), "ba\u{FFFD}d");
+        assert_eq!(log_text(&[0xFF, 0xFE, b'a', 0, b'\n', 0]), "a\n");
+        // Past 2 MiB: the end of it, from the start of a line; a single line has no start to find and shows its end.
+        let line = "2026-11-30 13:00:00 info a line\n";
+        let big = line.repeat(5 * 1024 * 1024 / line.len());
+        let shown = log_text(big.as_bytes());
+        assert!(shown.len() <= 2 * 1024 * 1024 && shown.len() > 2 * 1024 * 1024 - line.len() * 2 && shown.starts_with("2026-11-30"));
+        assert_eq!(log_text("x".repeat(5 * 1024 * 1024).as_bytes()).len(), 2 * 1024 * 1024);
+    }
 }

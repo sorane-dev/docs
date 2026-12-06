@@ -239,7 +239,7 @@ fn collect_field_signatures(
     visited: &mut std::collections::HashSet<ObjectId>,
     depth: usize,
 ) -> Result<()> {
-    if depth > 64 || !visited.insert(field_id) {
+    if depth > crate::cos::MAX_OBJECT_DEPTH || !visited.insert(field_id) {
         return Ok(());
     }
     let field_obj = container.resolve(field_id)?;

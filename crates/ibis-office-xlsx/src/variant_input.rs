@@ -3,7 +3,7 @@
 
 use crate::ext::*;
 use crate::shell::{
-    editor::SlideEditor,
+    editor::BaseEditor,
     variant_input::{VariantInputActions, is_one_character},
 };
 use gpui_kit::*;
@@ -29,7 +29,7 @@ fn selected_character(
 }
 
 #[ibis_office_macros::editor_ext(VariantInput)]
-impl SlideEditor {
+impl BaseEditor {
     pub fn open_variant_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let word = if let Some(edit) = self.cell_edit() {
             selected_character(edit).map(|(_, value)| value)

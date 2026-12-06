@@ -23,6 +23,7 @@ const HEAD: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
 const DEFAULT_SCHEME: [u32; 8] = [0xFFFFFF, 0x000000, 0x808080, 0x000000, 0xBBE0E3, 0x333399, 0x00CCCC, 0x3333CC];
 
 fn esc(s: &str) -> String {
+    // limit-ok: sized by what is already in memory (a length of something read, not a number the file declares)
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -150,11 +151,8 @@ impl Ctx<'_> {
 
     /// The master formatting of a level of a kind of text: the master's over the document's default.
     fn level_style(&self, kind: u32, level: u16) -> (Pf, Cf) {
-        // A text style has five levels at most (`parse_master_style`; MS-PPT 2.9.35 TextMasterStyleAtom), and a paragraph's indent
-        // level is to be under 5 (MS-PPT 2.9.42 TextPFRun.indentLevel). Every level past the fifth has no style of its own and takes
-        // what it inherits from the level above, so the sixth and all below it come out the same: the level is held at 5, which keeps
-        // the walk up the levels short when a damaged file gives a level up to 65535.
-        let level = level.min(MAX_LEVEL);
+        // The styles have five levels ([MS-PPT], `MAX_INDENT_LEVEL`): a deeper level is the deepest one (GitHub issue #350: each level asked the level above three times, so a level of 40 took for ever).
+        let level = level.min(crate::ppt::MAX_INDENT_LEVEL);
         // A kind without styles of its own takes those of the kind it is a size of.
         let family = match kind {
             6 => 0,
@@ -188,8 +186,7 @@ impl Ctx<'_> {
         // level gives no bullet flag, and PowerPoint's pptx of it has the check marks of the paragraphs' bullet character).
         // The character format of a level the style leaves out is the one of the level above too (154.ppt: the body style gives 24 pt to the
         // first level and none to the second and third, 20 pt to the fourth; PowerPoint's own pptx of it has 24, 24, 24, 20, 20...).
-        // The level above, worked out once: each of the inheritances below takes from it (three walks up per level made the time
-        // grow as 3^level).
+        // (The level above is worked out once: it is asked for by the three rules below.)
         let above = (level > 0).then(|| self.level_style(kind, level - 1));
         if let Some((_, above)) = &above {
             cf = cf.over(above);
@@ -1029,6 +1026,7 @@ pub(crate) fn to_pptx_of(ir: crate::ppt::PptIr) -> Result<Vec<u8>, Error> {
             Some(x) => x,
             None => {
                 // PowerPoint 97 to 2000: only the effect of each shape.
+// limit-ok: the shapes are the tree `read_group_nested` made, at most `MAX_ELEMENT_NESTING` groups deep
                 fn gather(shapes: &[crate::ppt::ShapeIr], out: &mut Vec<(u32, crate::ppt_timing::Anim)>) {
                     for s in shapes {
                         if let Some(a) = s.anim {

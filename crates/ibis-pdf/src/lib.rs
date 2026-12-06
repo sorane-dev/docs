@@ -7,6 +7,8 @@
 //! No UI or platform dependencies: shared by desktop and browser (wasm) builds.
 
 pub mod acroform;
+#[cfg(feature = "interpret")]
+pub mod cjk_font;
 pub mod container;
 pub mod cos;
 pub mod crypt;
@@ -28,7 +30,8 @@ mod signature_timestamp;
 pub mod signing;
 pub mod xref;
 
-pub use container::{PdfContainer, SaveMode};
+pub use container::{Encryption, PdfContainer, SaveMode};
+pub use crypt::Permissions;
 pub use cos::{CosDict, CosObj, CosString, ObjectId, StreamData};
 pub use scene::{CharBox, DisplayCmd, PageInfo, PageScene, PageTextIndex, PdfRect};
 pub use signature::{ByteRangeStatus, SignatureRecord, SubFilter};
@@ -36,15 +39,33 @@ pub use xref::{Revision, XrefEntry};
 
 /// Errors returned when parsing or writing a PDF container.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error(String);
+pub struct Error(String, ErrorKind);
+
+/// What kind of failure an `Error` is: a password the file asks for (GitHub issue #352) is told from the rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    Other,
+    /// The file is encrypted and needs a password to open (none was given).
+    NeedsPassword,
+    /// A password was given and it opens the file neither as the user's nor as the owner's.
+    WrongPassword,
+}
 
 impl Error {
     pub fn new(message: impl Into<String>) -> Self {
-        Self(message.into())
+        Self(message.into(), ErrorKind::Other)
+    }
+
+    pub fn with_kind(message: impl Into<String>, kind: ErrorKind) -> Self {
+        Self(message.into(), kind)
     }
 
     pub fn message(&self) -> &str {
         &self.0
+    }
+
+    pub fn kind(&self) -> ErrorKind {
+        self.1
     }
 }
 

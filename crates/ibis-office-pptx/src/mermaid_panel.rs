@@ -10,7 +10,7 @@ use ibis_doc_model::{
 use ibis_formats::mermaid::{MermaidOutput, render_mermaid};
 
 use crate::ext::*;
-use crate::shell::{chrome, editor::SlideEditor, i18n::text};
+use crate::shell::{chrome, editor::BaseEditor, i18n::text};
 
 pub(crate) struct MermaidEdit {
     slide: SlideId,
@@ -22,7 +22,7 @@ pub(crate) struct MermaidEdit {
 }
 
 #[ibis_office_macros::editor_ext(MermaidPanel)]
-impl SlideEditor {
+impl BaseEditor {
     fn mermaid_picture(&self, slide: SlideId, shape: ShapeId) -> Option<(&Picture, EmuRect, &str)> {
         let slide = self.presentation().slide(slide)?;
         let object = slide.shape(shape)?;
