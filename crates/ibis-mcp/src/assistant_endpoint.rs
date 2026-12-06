@@ -97,7 +97,7 @@ impl BoundSocket {
 
     pub fn start(
         self,
-        queue_operation: &'static str,
+        queue_operations: &'static [&'static str],
         mut dispatch: impl FnMut(Request, &mpsc::Sender<Value>) -> io::Result<()> + Send + 'static,
     ) -> (SocketLifetime, mpsc::Sender<Value>, thread::JoinHandle<()>) {
         let (output, events) = mpsc::channel();
@@ -119,7 +119,7 @@ impl BoundSocket {
                             &mut journal,
                             &events,
                             &mut inbox,
-                            queue_operation,
+                            queue_operations,
                         );
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -135,7 +135,7 @@ impl BoundSocket {
 
 pub fn start_demo(workspace: &Path) -> io::Result<(SocketLifetime, thread::JoinHandle<()>)> {
     let socket = BoundSocket::bind_workspace(workspace)?;
-    let (lifetime, _events, worker) = socket.start("prompt", move |(request, _, answer), events| {
+    let (lifetime, _events, worker) = socket.start(&["prompt"], move |(request, _, answer), events| {
         let response = match request["op"].as_str() {
             Some("status") => json!({
                 "kind":"headless","label":"Assistant demo","path":null,"document_ready":false,"streaming":false,
@@ -344,7 +344,7 @@ fn respond(
     journal: &mut Journal,
     events: &mpsc::Receiver<Value>,
     inbox: &mut Inbox,
-    queue_operation: &str,
+    queue_operations: &[&str],
 ) -> io::Result<()> {
     // The listener is nonblocking. Accepted sockets may inherit that mode.
     stream.set_nonblocking(false)?;
@@ -361,7 +361,7 @@ fn respond(
     let response = if request["op"] == "result" {
         journal.record(events.try_iter());
         journal.result(&request)
-    } else if request["op"] == queue_operation {
+    } else if request["op"].as_str().is_some_and(|op| queue_operations.contains(&op)) {
         inbox.enqueue(request, dispatch, journal)?
     } else {
         let status = request["op"] == "status";
@@ -395,7 +395,7 @@ mod tests {
             };
             respond(
                 server, &mut dispatch, &mut Journal::default(), &events,
-                &mut Inbox::default(), "prompt",
+                &mut Inbox::default(), &["prompt"],
             ).unwrap();
         });
         client.write_all(b"{\"op\":\"analysis_preview_diff\"}\n").unwrap();

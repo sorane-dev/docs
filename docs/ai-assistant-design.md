@@ -115,7 +115,7 @@ MCP の `assistant_list_sessions` は同じ作業フォルダーに共有され�
 
 ### 受信キュー
 
-GUI の `assistant_prompt` とヘッドレスの `assistant_inspect_workbook` は、受付時に `run_id` と `state: "queued"` を返す。1実行先に最大16件まで待機でき、先に受け付けた依頼から実行する。再接続後は同じ実行 ID で `assistant_result` を呼び、`queued`、`running`、`completed` やエラーを追える。
+GUI の `assistant_prompt` とヘッドレスの `assistant_inspect_document` / `assistant_inspect_workbook` は、受付時に `run_id` と `state: "queued"` を返す。1実行先に最大16件まで待機でき、先に受け付けた依頼から実行する。再接続後は同じ実行 ID で `assistant_result` を呼び、`queued`、`running`、`completed` やエラーを追える。
 
 GUIでは前の変更案が確定または破棄されるまで次の依頼は待つ。受付時の文書が切り替わった場合、その依頼はエラーになる。待機列とジャーナルは実行先プロセスが所有する。
 
@@ -125,11 +125,11 @@ GUIでは前の変更案が確定または破棄されるまで次の依頼は�
 
 デモはモデルを呼び出さず、文書は開かない。結果は実行先のプロセスが生きている間、GUI と同じジャーナル上限で保持される。MCP プロセスを終了して起動し直しても同じセッション ID と実行 ID を使える。
 
-### ヘッドレスでブックを調べる
+### ヘッドレスで文書を調べる
 
-macOS・Linux では、GUI と同じモデル設定で `ibisOffice --assistant-headless-workbook /absolute/path/to/project` を起動できる。MCP を同じ作業フォルダーに接続し、`assistant_list_sessions` から Workbook Assistant を選ぶ。`assistant_inspect_workbook` には `session_id` とワークスペース相対の `path`（例 `reports/report.xlsx`）を渡す。
+macOS・Linux では、GUI と同じモデル設定で `ibisOffice --assistant-headless /absolute/path/to/project` を起動できる。MCP を同じ作業フォルダーに接続し、`assistant_list_sessions` から Document Assistant を選ぶ。`assistant_inspect_document` には `session_id` とワークスペース相対の `path` を渡す。Office、PDF、一太郎、ODF、Markdownなど、`app_get_document_markdown` が読み取れる形式を対象に、抽出した先頭4,000文字までを要約する。パスは共有ワークスペース内に限定し、文書への書き込みは行わない。
 
-文書サービスがブックを読み取り専用で開き、最大24シートの使用範囲と各シート最大4件の数式例を採取する。数式候補の探索は各シートの最初の構造上の所見100件を対象とする。シート名、使用範囲、数式例を設定済みモデルに渡して要約する。元のブックへの書き込みは行わない。
+XLSXを構造的に調べる場合は `assistant_inspect_workbook` を使う。文書サービスがブックを読み取り専用で開き、最大24シートの使用範囲と各シート最大4件の数式例を採取する。数式候補の探索は各シートの最初の構造上の所見100件を対象とする。シート名、使用範囲、数式例を設定済みモデルに渡して要約する。互換用の起動名 `--assistant-headless-workbook` も引き続き利用できる。
 
 `assistant_result` は `run_id` で進捗、数式などの根拠、要約、エラーコードを返す。MCP を切断しても実行先が処理を続ける。実行先ごとに同時実行は1件で、処理中の新規依頼は受付順に待機する。`--read-only` のクライアントは実行先と結果を確認できる。
 

@@ -43,6 +43,12 @@ const TOOLS: &[(&str, &str, &str, bool)] = &[
         false,
     ),
     (
+        "assistant_inspect_document",
+        "inspect_document",
+        "Queue a read-only document inspection on a headless Document Assistant. Pass a supported document path relative to the workspace and use assistant_result to follow the run.",
+        false,
+    ),
+    (
         "assistant_inspect_workbook",
         "inspect_workbook",
         "Queue a workbook inspection on a headless Workbook Assistant. Pass an XLSX path relative to the workspace and use assistant_result to follow the run.",
@@ -72,14 +78,14 @@ impl LiveAssistant {
             "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
             "annotations":{"readOnlyHint":true}
         }));
-        discovery.into_iter().chain(TOOLS.iter().filter(move |tool| (!self.read_only || tool.3) && (workspace || tool.1 != "inspect_workbook")).map(move |(name, op, description, read)| {
+        discovery.into_iter().chain(TOOLS.iter().filter(move |tool| (!self.read_only || tool.3) && (workspace || !matches!(tool.1, "inspect_document" | "inspect_workbook"))).map(move |(name, op, description, read)| {
             let (mut properties, mut required) = match *op {
                 "analysis_preview_diff" => (json!({"shape_id":{"type":"integer","minimum":0},"series":{"type":"string"},"category":{"type":"string"},"contributor_key":{"type":"string","minLength":1},"table":{"type":"string","minLength":1},"metric":{"type":"string","minLength":1},"applied":{"type":"boolean"},"remainder_offset":{"type":"integer","minimum":0},"excluded_offset":{"type":"integer","minimum":0},"excluded_reason":{"type":"string","enum":["direction","name","both"]},"contribution_direction":{"type":"string","enum":["all","increase","decrease"]},"group_query":{"type":"string"}}), json!([])),
                 "chart_drill_down" => (json!({"contributor_key":{"type":"string","minLength":1}}), json!([])),
                 "preview_analysis" => (json!({"parameter_values":{"type":"object","minProperties":1,"maxProperties":12,"additionalProperties":{"type":["string","number"]}}}), json!(["parameter_values"])),
                 "prompt" => (json!({"text":{"type":"string","minLength":1},"skill":{"type":"string","minLength":1,"maxLength":64},"harness":{"enum":["builtin","acp"]}}), json!(["text"])),
                 "result" => (json!({"run_id":{"type":"integer","minimum":0},"after":{"type":"integer","minimum":0}}), json!(["run_id"])),
-                "inspect_workbook" => (json!({"path":{"type":"string","minLength":1}}), json!(["path"])),
+                "inspect_document" | "inspect_workbook" => (json!({"path":{"type":"string","minLength":1}}), json!(["path"])),
                 "apply" | "cancel" => (json!({"run_id":{"type":"integer","minimum":0}}), json!(["run_id"])),
                 _ => (json!({}), json!([])),
             };
@@ -103,7 +109,7 @@ impl LiveAssistant {
         let (_, op, _, _) = TOOLS
             .iter()
             .find(|tool| tool.0 == name && (!self.read_only || tool.3)
-                && (matches!(self.endpoint, Endpoint::Workspace(_)) || tool.1 != "inspect_workbook"))?;
+                && (matches!(self.endpoint, Endpoint::Workspace(_)) || !matches!(tool.1, "inspect_document" | "inspect_workbook")))?;
         Some(self.request(op, args))
     }
 
@@ -134,7 +140,7 @@ impl LiveAssistant {
             "prompt" => &["text", "skill", "harness"],
             "result" => &["run_id", "after"],
             "apply" | "cancel" => &["run_id"],
-            "inspect_workbook" => &["path"],
+            "inspect_document" | "inspect_workbook" => &["path"],
             _ => &[],
         };
         if args
