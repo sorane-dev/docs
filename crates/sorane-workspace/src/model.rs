@@ -399,6 +399,13 @@ pub fn chrome_policy_for(
             ext.as_str(),
             "pdf" | "jtd" | "jtt" | "jttc" | "xdw" | "xbd" | "ofd" | "xps" | "oxps" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "svg" | "exr" | "dpx"
         )
+        || ibis_formats::format_registry::FORMATS.iter().any(|fmt| {
+            fmt.preview.is_some()
+                && fmt
+                    .extensions
+                    .iter()
+                    .any(|registered| registered.eq_ignore_ascii_case(ext.as_str()))
+        })
     {
         EmbeddedChromePolicy::workspace_viewer()
     } else {
@@ -423,13 +430,19 @@ pub fn badge_for_path_and_kind(path: Option<&Path>, kind: Kind) -> &'static str 
                 _ => "MD",
             };
         }
-        if ext.eq_ignore_ascii_case("jtd") || ext.eq_ignore_ascii_case("jtt") {
+        if ext.eq_ignore_ascii_case("jtd")
+            || ext.eq_ignore_ascii_case("jtt")
+            || ext.eq_ignore_ascii_case("jttc")
+        {
             return "JTD";
         }
         if ext.eq_ignore_ascii_case("pdf") {
             return "PDF";
         }
-        if ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("tsv") {
+        if ext.eq_ignore_ascii_case("csv")
+            || ext.eq_ignore_ascii_case("tsv")
+            || ext.eq_ignore_ascii_case("tab")
+        {
             return "CSV";
         }
         if ext.eq_ignore_ascii_case("lawtext") || ext.eq_ignore_ascii_case("xml") {
