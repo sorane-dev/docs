@@ -48,6 +48,8 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
 ];
 
 mod impact;
+mod observed;
+pub use observed::{cbom_draft_from_files, reconcile_cbom_with_files_xlsx};
 
 struct CryptoInventory {
     assets: Vec<Row>,

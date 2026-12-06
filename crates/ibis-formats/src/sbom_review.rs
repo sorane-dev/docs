@@ -8,8 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 mod crypto;
+pub use crypto::cbom_draft_from_files;
 pub use crypto::compare_xlsx as compare_cbom_xlsx;
 pub use crypto::is_cbom_inventory;
+pub use crypto::reconcile_cbom_with_files_xlsx;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
@@ -497,7 +499,9 @@ pub fn open_table(input: (&str, &[u8])) -> Result<Option<crate::Opened>, String>
     open_table_with_format(input).map(|table| table.map(|(opened, _)| opened))
 }
 
-pub fn open_table_with_format(input: (&str, &[u8])) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
+pub fn open_table_with_format(
+    input: (&str, &[u8]),
+) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
     let Ok(doc) = parse(input) else {
         return Ok(None);
     };
