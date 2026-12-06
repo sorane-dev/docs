@@ -10,8 +10,8 @@ use ibis_doc_model::ai_sheet::{
 };
 use ibis_doc_model::command::Command;
 use ibis_doc_model::model::SlideId;
-use ibis_doc_model::sd_jwt::Es256KeyPair;
-use ibis_doc_model::sd_jwt_binding::{ClaimValue, SdJwtTemplateKind};
+use sorane_vc::sd_jwt::Es256KeyPair;
+use sorane_vc::sd_jwt_binding::{ClaimValue, SdJwtTemplateKind};
 use ibis_doc_model::sheet::CellRange;
 use ibis_doc_model::sheet_command::Axis;
 use serde::Deserialize;

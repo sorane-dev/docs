@@ -4,11 +4,8 @@
 
 use std::sync::Arc;
 
-use ibis_doc_model::{
-    CellKind, CellStyle, CellValue, ClaimValue, ControlKind, DefinedName, Document, EmuRect,
-    FormControl, Presentation, Shape, ShapeId, ShapeKind, Sheet, SheetCell, Slide, SlideId,
-    Workbook, WorkbookSheet, extract_sheet_claims,
-};
+use ibis_doc_model::{CellKind, CellStyle, CellValue, ControlKind, DefinedName, Document, EmuRect, FormControl, Presentation, Shape, ShapeId, ShapeKind, Sheet, SheetCell, Slide, SlideId, Workbook, WorkbookSheet};
+use sorane_vc::{ClaimValue, extract_sheet_claims};
 
 fn put_cell(sheet: &mut Sheet, row: u32, column: u32, value: CellValue, text: &str, style: u32) {
     let mut cells = (*sheet.cells).clone();
@@ -214,7 +211,7 @@ fn set_disclose_commands_updates_checkbox_control_and_linked_cell() {
 
 #[test]
 fn rfc7515_es256_jwk_and_signature_verification() {
-    use ibis_doc_model::{Es256KeyPair, base64url_decode, verify_es256};
+    use sorane_vc::{Es256KeyPair, base64url_decode, verify_es256};
 
     // RFC 7515 Appendix A.3.1 private JWK
     let rfc7515_jwk = r#"{
@@ -239,10 +236,7 @@ fn rfc7515_es256_jwk_and_signature_verification() {
 
 #[test]
 fn issues_rfc9901_sd_jwt_with_nested_digests_and_selective_presentation() {
-    use ibis_doc_model::{
-        Es256KeyPair, SdJwtOptions, base64url_decode, issue_sd_jwt, issue_sheet_sd_jwt,
-        verify_es256,
-    };
+    use sorane_vc::{Es256KeyPair, SdJwtOptions, base64url_decode, issue_sd_jwt, issue_sheet_sd_jwt, verify_es256};
 
     let (pres, slide_id, _chk_id) = sample_presentation();
     let issuer_key = Es256KeyPair::demo_issuer_key();
@@ -309,10 +303,7 @@ fn issues_rfc9901_sd_jwt_with_nested_digests_and_selective_presentation() {
 
 #[test]
 fn oid4vp_request_synchronizes_sheet_checkboxes_and_issues_kb_jwt() {
-    use ibis_doc_model::{
-        Es256KeyPair, Oid4vpRequest, SdJwtOptions, base64url_decode, base64url_encode,
-        issue_sheet_sd_jwt, sha256, verify_es256,
-    };
+    use sorane_vc::{Es256KeyPair, Oid4vpRequest, SdJwtOptions, base64url_decode, base64url_encode, issue_sheet_sd_jwt, sha256, verify_es256};
 
     // 1. Parse OID4VP URI with URL-encoded DCQL query
     let dcql_uri = "openid4vp://?client_id=https%3A%2F%2Fverifier.example.org%2Fcb&nonce=nonce-xyz-987&dcql_query=%7B%22credentials%22%3A%5B%7B%22id%22%3A%22pid%22%2C%22claims%22%3A%5B%7B%22path%22%3A%5B%22given_name%22%5D%7D%2C%7B%22path%22%3A%5B%22address%22%2C%22region%22%5D%7D%5D%7D%5D%7D";
@@ -406,10 +397,8 @@ fn oid4vp_request_synchronizes_sheet_checkboxes_and_issues_kb_jwt() {
 
 #[test]
 fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
-    use ibis_doc_model::{
-        CellRange, Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, bind_range_as_sd_claim_commands,
-        build_sd_jwt_template_commands, issue_sheet_sd_jwt,
-    };
+    use ibis_doc_model::CellRange;
+    use sorane_vc::{Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let mut doc = Document::new(pres);
@@ -535,10 +524,7 @@ fn pid_and_iso18013_mdl_templates_and_range_bindings_roundtrip() {
 
 #[test]
 fn japanese_business_presets_roundtrip() {
-    use ibis_doc_model::{
-        Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, build_sd_jwt_template_commands,
-        issue_sheet_sd_jwt,
-    };
+    use sorane_vc::{Es256KeyPair, SdJwtOptions, SdJwtTemplateKind, build_sd_jwt_template_commands, issue_sheet_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let mut doc = Document::new(pres);
@@ -591,10 +577,7 @@ fn japanese_business_presets_roundtrip() {
 
 #[test]
 fn present_existing_sd_jwt_and_direct_post_body_roundtrip() {
-    use ibis_doc_model::{
-        Es256KeyPair, Oid4vpRequest, SdJwtOptions, issue_sheet_sd_jwt,
-        list_sd_jwt_disclosure_paths, parse_sd_jwt, present_existing_sd_jwt,
-    };
+    use sorane_vc::{Es256KeyPair, Oid4vpRequest, SdJwtOptions, issue_sheet_sd_jwt, list_sd_jwt_disclosure_paths, parse_sd_jwt, present_existing_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let issuer_key = Es256KeyPair::demo_issuer_key();
@@ -654,10 +637,7 @@ fn present_existing_sd_jwt_and_direct_post_body_roundtrip() {
 
 #[test]
 fn external_signer_kb_jwt_matches_issue_kb_jwt() {
-    use ibis_doc_model::{
-        Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input,
-        issue_kb_jwt, issue_sheet_sd_jwt, parse_sd_jwt,
-    };
+    use sorane_vc::{Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_kb_jwt, issue_sheet_sd_jwt, parse_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let issuer = Es256KeyPair::demo_issuer_key();
@@ -693,11 +673,7 @@ fn external_signer_kb_jwt_matches_issue_kb_jwt() {
 
 #[test]
 fn external_signer_re_presents_existing_sd_jwt() {
-    use ibis_doc_model::{
-        Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input,
-        issue_sheet_sd_jwt, parse_sd_jwt, prepare_existing_sd_jwt_for_external_signer,
-        present_existing_sd_jwt,
-    };
+    use sorane_vc::{Es256KeyPair, SdJwtOptions, assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, issue_sheet_sd_jwt, parse_sd_jwt, prepare_existing_sd_jwt_for_external_signer, present_existing_sd_jwt};
 
     let (pres, slide_id, _) = sample_presentation();
     let issuer = Es256KeyPair::demo_issuer_key();
@@ -747,7 +723,7 @@ fn external_signer_re_presents_existing_sd_jwt() {
 
 #[test]
 fn presentation_audience_refuses_placeholder_or_missing_client_id() {
-    use ibis_doc_model::{Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID};
+    use sorane_vc::{Oid4vpRequest, PLACEHOLDER_VERIFIER_CLIENT_ID};
 
     // A request that names claims and a nonce but no verifier parses, but cannot be presented.
     let no_client = Oid4vpRequest::parse(r#"{"nonce":"abc","dcql_query":{"credentials":[{"id":"c","claims":[{"path":["family_name"]}]}]}}"#)
@@ -766,8 +742,8 @@ fn presentation_audience_refuses_placeholder_or_missing_client_id() {
 #[test]
 fn oid4vp_multi_credential_dcql_and_split_wallet_partition() {
     use std::collections::BTreeMap;
-    use ibis_doc_model::Oid4vpRequest;
-    use ibis_doc_model::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE;
+    use sorane_vc::Oid4vpRequest;
+    use sorane_vc::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE;
 
     let req_json = format!(
         r#"{{

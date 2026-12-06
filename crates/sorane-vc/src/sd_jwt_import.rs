@@ -3,14 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::command::Command;
-use crate::model::{Presentation, SlideId};
+use ibis_doc_model::command::Command;
+use ibis_doc_model::model::{Presentation, SlideId};
 use crate::sd_jwt::{Es256KeyPair, base64url_decode, base64url_encode, sha256, verify_es256};
 use crate::sd_jwt_binding::{
     ClaimValue, abs_cell_ref, clear_sd_jwt_bindings_commands, slide_sheet_formula_prefix,
 };
-use crate::sheet::{CellStyle, CellValue};
-use crate::sheet_command::{CellInput, PutCell, SheetCommand};
+use ibis_doc_model::sheet::{CellStyle, CellValue};
+use ibis_doc_model::sheet_command::{CellInput, PutCell, SheetCommand};
 
 /// Source credential format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

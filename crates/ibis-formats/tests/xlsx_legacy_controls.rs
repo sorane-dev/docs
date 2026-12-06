@@ -193,10 +193,8 @@ fn custom_control_name_roundtrips_for_modern_and_legacy_controls() {
 
 #[test]
 fn synthetic_xlsx_sd_jwt_bindings_roundtrip() {
-    use ibis_doc_model::{
-        CellEdit, CellInput, CellRange, CellValue, ClaimValue, Command, Document,
-        EmuRect, SheetCommand, StyleChange, extract_sheet_claims,
-    };
+    use ibis_doc_model::{CellEdit, CellInput, CellRange, CellValue, Command, Document, EmuRect, SheetCommand, StyleChange};
+    use sorane_vc::{ClaimValue, extract_sheet_claims};
 
     let opened = ibis_formats::open(ibis_formats::blank_file(ibis_formats::Kind::Workbook).unwrap()).unwrap();
     let slide = opened.presentation.slides[0].id;

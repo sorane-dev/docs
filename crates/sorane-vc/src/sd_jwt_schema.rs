@@ -2,15 +2,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::command::Command;
-use crate::model::{Presentation, SlideId};
+use ibis_doc_model::command::Command;
+use ibis_doc_model::model::{Presentation, SlideId};
 use crate::sd_jwt_binding::{
     BindingSource, ClaimValue, abs_cell_ref, clear_sd_jwt_bindings_commands,
     extract_sheet_claims, slide_sheet_formula_prefix,
 };
-use crate::sheet::{CellStyle, CellValue};
-use crate::sheet_calc::sheet_of_slide;
-use crate::sheet_command::{CellInput, PutCell, SheetCommand};
+use ibis_doc_model::sheet::{CellStyle, CellValue};
+use ibis_doc_model::sheet_calc::sheet_of_slide;
+use ibis_doc_model::sheet_command::{CellInput, PutCell, SheetCommand};
 
 /// Supported claim value types in an `SdJwtSchema`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{Presentation, SlideId};
+use ibis_doc_model::model::{Presentation, SlideId};
 use crate::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings, extract_sheet_claims};
 
 // ---------------------------------------------------------------------------

@@ -5,10 +5,7 @@
 //! My Number Card (JPKI-AP / Card-AP / Surface-AP) ISO 7816-4 APDU reader,
 //! BER-TLV / ASN.1 parser, and native PC/SC transport (macOS / Windows / Linux).
 
-use ibis_doc_model::{
-    HolderPasskeyBindingPayload, HolderPasskeyBindingProof, MyNumberCardClaims,
-    base64url_encode, rsa_public_jwk,
-};
+use sorane_vc::{HolderPasskeyBindingPayload, HolderPasskeyBindingProof, MyNumberCardClaims, base64url_encode, rsa_public_jwk};
 
 pub const AID_JPKI_AP: [u8; 10] = [0xD3, 0x92, 0xF0, 0x00, 0x26, 0x01, 0x00, 0x00, 0x00, 0x01];
 pub const AID_CARD_AP: [u8; 10] = [0xD3, 0x92, 0x10, 0x00, 0x31, 0x00, 0x01, 0x01, 0x04, 0x08];
@@ -95,7 +92,7 @@ pub fn select_df(transport: &mut dyn CardTransport, aid: &[u8]) -> Result<(), St
     check_sw(&select_df_response(transport, aid)?, "SELECT DF")
 }
 
-pub(crate) fn select_df_response(
+pub fn select_df_response(
     transport: &mut dyn CardTransport,
     aid: &[u8],
 ) -> Result<ApduResponse, String> {
@@ -433,7 +430,7 @@ pub fn populate_surface_claims(claims: &mut MyNumberCardClaims, ef0002: &[u8]) {
 }
 
 /// Read the JPKI signature certificate and its issuer certificate without verifying a PIN.
-pub(crate) fn read_jpki_sign_certificates(
+pub fn read_jpki_sign_certificates(
     transport: &mut dyn CardTransport,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
     select_df(transport, &AID_JPKI_AP)?;
@@ -468,7 +465,7 @@ pub fn sign_with_jpki_sign_key(
     Ok((resp.data, sign_cert, sign_ca_cert))
 }
 
-pub(crate) fn validate_pin4(pin: &str) -> Result<(), String> {
+pub fn validate_pin4(pin: &str) -> Result<(), String> {
     if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
         return Err("The card PIN must be four ASCII digits".into());
     }
@@ -561,7 +558,7 @@ pub fn read_mynumber_attributes(
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn validate_surface_code_b(code: &str) -> Result<(), String> {
+pub fn validate_surface_code_b(code: &str) -> Result<(), String> {
     if code.len() != 14 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err("Enter all 14 digits of My Number Card verification code B".into());
     }
@@ -659,7 +656,7 @@ pub fn read_mynumber_card(
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 pub mod pcsc_native {
-    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ffi::{CStr, CString, c_char};
     use super::CardTransport;
 
     #[cfg(target_os = "macos")]
@@ -1030,7 +1027,7 @@ pub mod mobile_nfc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ibis_doc_model::{Es256KeyPair, sha256_digest_info};
+    use sorane_vc::{Es256KeyPair, sha256_digest_info};
 
     struct MockCard {
         selected_df: Vec<u8>,

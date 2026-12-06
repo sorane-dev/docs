@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 gpui-kit.workspace = true
 ibis-doc-model.workspace = true
+sorane-vc.workspace = true
 ibis-formats.workspace = true
 ibis-lawtext.workspace = true
 ibis-office-shell.workspace = true

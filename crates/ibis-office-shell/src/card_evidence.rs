@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use ibis_doc_model::SlideId;
-use ibis_doc_model::sd_jwt::{
+use sorane_vc::sd_jwt::{
     Es256KeyPair, SdJwtOptions, base64url_decode, base64url_encode, issue_sd_jwt,
     list_sd_jwt_disclosure_paths, present_existing_sd_jwt,
 };
-use ibis_doc_model::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings};
-use ibis_doc_model::sd_jwt_mdoc::{
+use sorane_vc::sd_jwt_binding::{BoundClaim, ClaimValue, SheetClaimBindings};
+use sorane_vc::sd_jwt_mdoc::{
     DeviceKeySigner, MdocOptions, P256PublicKey, ParsedIssuerSignedMdoc, issue_holder_bound_mdoc,
     issue_holder_bound_mdoc_with_public_key, present_holder_bound_mdoc,
 };
@@ -442,7 +442,7 @@ pub(crate) fn capture_cose_mdoc(
         storage_key,
         storage_kid,
     )?;
-    let parsed = ibis_doc_model::sd_jwt_mdoc::parse_issuer_signed_mdoc(&issuer_signed)?;
+    let parsed = sorane_vc::sd_jwt_mdoc::parse_issuer_signed_mdoc(&issuer_signed)?;
     let preview = preview_from_parsed_mdoc(parsed)?;
     Ok((sealed, preview))
 }
@@ -709,7 +709,7 @@ fn preview_from_parsed_mdoc(parsed: ParsedIssuerSignedMdoc) -> Result<CardEviden
 }
 
 fn preview_record(record: Record) -> Result<CardEvidencePreview, String> {
-    use ibis_doc_model::sd_jwt_import::parse_sd_jwt;
+    use sorane_vc::sd_jwt_import::parse_sd_jwt;
 
     let parsed = parse_sd_jwt(&record.sd_jwt, None)?;
     if parsed.digests_total != parsed.digests_verified || parsed.vct_or_doctype != record.kind.vct()
@@ -965,7 +965,7 @@ pub fn issue_sd_jwt_from_card_claims(
     let mut opts = SdJwtOptions::default();
     opts.default_iat = Some(now_unix);
     opts.holder_public_jwk = Some(holder.key.to_public_jwk());
-    let out = ibis_doc_model::issue_sd_jwt(&bindings, &opts, &issuer.key);
+    let out = sorane_vc::issue_sd_jwt(&bindings, &opts, &issuer.key);
     (out.sd_jwt_all, count)
 }
 
@@ -1013,8 +1013,8 @@ pub fn read_card_to_sd_jwt_native(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ibis_doc_model::sd_jwt::{base64url_decode, sha256, verify_es256};
-    use ibis_doc_model::sd_jwt_import::{CborValue, decode_cbor, encode_cbor, parse_sd_jwt};
+    use sorane_vc::sd_jwt::{base64url_decode, sha256, verify_es256};
+    use sorane_vc::sd_jwt_import::{CborValue, decode_cbor, encode_cbor, parse_sd_jwt};
 
     const PASSPHRASE: &str = "synthetic card fixture passphrase";
     const NUMBER: &str = "000000000000";
@@ -1483,14 +1483,14 @@ mod tests {
 
     #[test]
     fn cose_mdoc_capture_preview_and_hardware_signed_presentation() {
-        use ibis_doc_model::sd_jwt_mdoc::{DeviceKeySigner, verify_mdoc_device_signature};
+        use sorane_vc::sd_jwt_mdoc::{DeviceKeySigner, verify_mdoc_device_signature};
 
         let issuer_key = Es256KeyPair::from_secret_bytes([7; 32]).unwrap();
         let cert = include_bytes!("../test/identity/signer.der");
         let bundle_json = serde_json::json!({
             "issuer": "https://issuer.example",
             "issuer_jwk": serde_json::from_str::<serde_json::Value>(&issuer_key.to_private_jwk_json()).unwrap(),
-            "signer_chain_der_b64": [ibis_doc_model::sd_jwt::base64url_encode(cert)],
+            "signer_chain_der_b64": [sorane_vc::sd_jwt::base64url_encode(cert)],
         })
         .to_string();
         let issuer = Issuer::from_bundle_json(&bundle_json).unwrap();
@@ -1514,7 +1514,7 @@ mod tests {
         .unwrap();
         assert!(captured_preview.cose_mdoc);
         assert!(!captured_preview.ephemeral);
-        assert!(ibis_doc_model::sd_jwt_mdoc::is_cose_encrypt0(&sealed));
+        assert!(sorane_vc::sd_jwt_mdoc::is_cose_encrypt0(&sealed));
         assert!(
             !sealed
                 .windows(NUMBER.len())

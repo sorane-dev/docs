@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use ibis_doc_model::sd_jwt_binding::ClaimValue;
-use ibis_doc_model::sd_jwt_import::{
+use sorane_vc::sd_jwt_binding::ClaimValue;
+use sorane_vc::sd_jwt_import::{
     ParsedCredentialFormat, parse_sd_jwt, parse_single_mdoc_bytes, parse_single_mdoc_text,
 };
 use serde::{Deserialize, Serialize};

@@ -169,7 +169,7 @@ fn civil_datetime_from_unix(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
 
 /// Computes lowercase hex SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
-    let digest = ibis_doc_model::sd_jwt::sha256(data);
+    let digest = sorane_vc::sd_jwt::sha256(data);
     let mut out = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write as _;

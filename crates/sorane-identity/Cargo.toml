@@ -1,0 +1,33 @@
+[package]
+name = "sorane-identity"
+description = "JPKI (MyNumber), Japanese Driver's License (JPDL), ICAO 9303 Passport (BAC/PACE/Passive Auth), and CSCA Master List verification for soraneDocs."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes = { version = "0.8", features = ["zeroize"] }
+cmac = "0.7"
+crypto-bigint = "0.7"
+encoding_rs = "0.8"
+getrandom = "0.3"
+ibis-ooxml.workspace = true
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
+sha1 = { version = "0.10", features = ["oid"] }
+sha2 = { version = "0.10", features = ["oid"] }
+sorane-vc.workspace = true
+subtle = "2"
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
+[target.'cfg(target_os = "android")'.dependencies]
+gpui-android = { path = "../gpui-android" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+gpui-ios = { path = "../gpui-ios" }

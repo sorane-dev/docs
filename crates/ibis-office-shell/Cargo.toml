@@ -7,11 +7,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-aes = { version = "0.8", features = ["zeroize"] }
-cmac = "0.7"
 sha1 = { version = "0.10", features = ["oid"] }
-crypto-bigint = "0.7"
-subtle = "2"
 zeroize = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
 ibis-xdw.workspace = true
@@ -21,15 +17,12 @@ ibis-office-base.workspace = true
 serde_json = "1"
 hmac = "0.12"
 ibis-office-render.workspace = true
-# The ePassport CSCA chain (csca.rs): the X.509 parser and the certificate signature check ibis-ooxml already has.
 ibis-ooxml.workspace = true
 x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
-# Passive Authentication signatures (passport_signature.rs): the same crates ibis-ooxml verifies certificates with.
-rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
-p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
-p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.10", features = ["oid"] }
 ibis-doc-model.workspace = true
+sorane-vc.workspace = true
+sorane-identity.workspace = true
 ibis-formats.workspace = true
 ibis-jtd.workspace = true
 ibis-lawtext.workspace = true

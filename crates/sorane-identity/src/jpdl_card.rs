@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use ibis_doc_model::{DriversLicenseClaims, base64url_encode};
+use sorane_vc::{DriversLicenseClaims, base64url_encode};
 
 use crate::jpki_card::{
     CardTransport, parse_ber_tlvs, read_binary_all, select_df, select_ef, transmit_auto, verify_pin,

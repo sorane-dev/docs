@@ -27,10 +27,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ibis_doc_model::{
-    Oid4vpRequest, SdJwtOptions, extract_sheet_claims, issue_sd_jwt,
-    list_sd_jwt_disclosure_paths, present_existing_sd_jwt,
-};
+use sorane_vc::{Oid4vpRequest, SdJwtOptions, extract_sheet_claims, issue_sd_jwt, list_sd_jwt_disclosure_paths, present_existing_sd_jwt};
 use ibis_formats::Kind;
 use ibis_formats::binding_ir::{TrustLevel, VaultExtractedSource};
 use ibis_formats::form_assist::{
@@ -223,7 +220,7 @@ enum WasmSubmissionInputs {
         source_paths: Vec<String>,
     },
     ActiveSheet {
-        bindings: ibis_doc_model::SheetClaimBindings,
+        bindings: sorane_vc::SheetClaimBindings,
         source_paths: Vec<String>,
     },
 }
@@ -234,10 +231,7 @@ async fn build_wasm_prepared_submission(
     req: &Oid4vpRequest,
     now: i64,
 ) -> Result<PreparedSubmission, String> {
-    use ibis_doc_model::{
-        assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input,
-        prepare_existing_sd_jwt_for_external_signer,
-    };
+    use sorane_vc::{assemble_kb_jwt_from_raw_sig, build_kb_jwt_signing_input, prepare_existing_sd_jwt_for_external_signer};
     use ibis_office_shell::vc_transport::{
         KeyStorageBackend, load_webcrypto_holder_info, sign_with_webcrypto_holder,
     };

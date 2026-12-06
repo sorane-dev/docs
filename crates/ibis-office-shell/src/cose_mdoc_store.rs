@@ -13,13 +13,13 @@
 
 use std::collections::BTreeSet;
 
-use ibis_doc_model::sd_jwt_mdoc::{
+use sorane_vc::sd_jwt_mdoc::{
     DeviceKeySigner, MdocOptions, ParsedIssuerSignedMdoc, cose_encrypt0_aad,
     cose_encrypt0_protected_a256gcm, decode_cose_encrypt0, encode_cose_encrypt0, is_cose_encrypt0,
     parse_issuer_signed_mdoc, present_holder_bound_mdoc_with_signer,
 };
 #[cfg(any(target_os = "android", target_os = "ios", target_os = "macos"))]
-use ibis_doc_model::sd_jwt_mdoc::{P256PublicKey, der_ecdsa_p256_to_raw};
+use sorane_vc::sd_jwt_mdoc::{P256PublicKey, der_ecdsa_p256_to_raw};
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use zeroize::Zeroizing;
 
@@ -297,10 +297,10 @@ mod tests {
     use std::collections::BTreeMap;
 
     use ibis_doc_model::SlideId;
-    use ibis_doc_model::sd_jwt::Es256KeyPair;
-    use ibis_doc_model::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
-    use ibis_doc_model::sd_jwt_import::parse_mdoc_bytes;
-    use ibis_doc_model::sd_jwt_mdoc::{
+    use sorane_vc::sd_jwt::Es256KeyPair;
+    use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
+    use sorane_vc::sd_jwt_import::parse_mdoc_bytes;
+    use sorane_vc::sd_jwt_mdoc::{
         P256PublicKey, issue_holder_bound_mdoc_with_public_key, verify_mdoc_device_signature,
     };
 

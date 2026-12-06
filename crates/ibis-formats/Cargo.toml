@@ -45,6 +45,7 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
 ibis-doc-model.workspace = true
+sorane-vc.workspace = true
 sorane-format-kit.workspace = true
 sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
