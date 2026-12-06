@@ -379,6 +379,45 @@ impl Resources {
         (measure, widest)
     }
 
+    /// The text area and its laid-out content, in points. Covers ordinary horizontal,
+    /// single-column text. The caller excludes slides with wrapping obstacles or linked boxes.
+    pub fn measure_shape_text_fit(&self, shape: &Shape, text: &gpui_kit::WindowTextSystem) -> Option<([f32; 2], [f32; 2])> {
+        let body = shape.text_body()?;
+        if body.vertical || body.sideways != 0 || body.rotation != 0 || body.upright
+            || body.warp.is_some() || body.columns > 1 || body.anchor_center
+        {
+            return None;
+        }
+        let (width, height) = (shape.frame.width as f64, shape.frame.height as f64);
+        let (width, height) = match &shape.kind {
+            ShapeKind::Auto(auto) => {
+                let (left, top, right, bottom) = auto.geometry.text_rect(width, height);
+                (right - left, bottom - top)
+            }
+            ShapeKind::TextBox(_) => (width, height),
+            _ => return None,
+        };
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let fitted = fit_insets(body, width, height);
+        let body = fitted.as_ref().unwrap_or(body);
+        let insets = &body.insets;
+        let room = [
+            (((width - insets.left as f64 - insets.right as f64) / EMU_PER_POINT as f64).max(0.0)) as f32,
+            (((height - insets.top as f64 - insets.bottom as f64) / EMU_PER_POINT as f64).max(0.0)) as f32,
+        ];
+        let mut content = [0.0f32; 2];
+        for (i, paragraph) in body.paragraphs.iter().enumerate() {
+            let (measure, widest) = self.measure_paragraph_widest(
+                body, paragraph, width, i == 0, i + 1 == body.paragraphs.len(), 1.0, None, text,
+            );
+            content[0] = content[0].max(widest);
+            content[1] += measure.before + measure.after + measure.lines.iter().map(|line| line.2).sum::<f32>();
+        }
+        Some((room, content))
+    }
+
     /// Where each character of `body`'s text is, without painting it: the box (left, top, width, height) of every character of
     /// every paragraph, in pixels from the top left of the text area, `width` EMU wide, at `px_per_point` pixels to a point. Left,
     /// centre and right alignment are applied; a justified line is set as left (what the morph transition needs: where a word

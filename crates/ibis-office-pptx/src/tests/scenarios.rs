@@ -9331,6 +9331,28 @@ pub(crate) fn picture_fill_and_background_picture() {
     assert!(matches!(re_auto.fill, Fill::Image(_)));
 }
 
+pub(crate) fn assistant_measures_text_fit_with_slide_fonts() {
+    use ibis_doc_model::{EmuRect, Shape, ShapeId};
+    let mut scenario = Scenario::new_document(ibis_formats::Kind::Presentation);
+    scenario.with(|editor, _| {
+        let text = editor.resources.window_text_system();
+        let mut shape = Shape::text_box(
+            ShapeId(1),
+            EmuRect::new(0, 0, 60 * 12_700, 16 * 12_700),
+            "顧客向けの発表資料です。\nThis paragraph also needs room.",
+        );
+        let (room, laid_out) = editor.resources.measure_shape_text_fit(&shape, &text).unwrap();
+        assert!(laid_out[1] > room[1], "{laid_out:?} should exceed {room:?}");
+
+        shape.frame = EmuRect::new(0, 0, 360 * 12_700, 140 * 12_700);
+        let (room, laid_out) = editor.resources.measure_shape_text_fit(&shape, &text).unwrap();
+        assert!(laid_out[0] <= room[0] && laid_out[1] <= room[1]);
+
+        shape.text_body_mut().unwrap().columns = 2;
+        assert!(editor.resources.measure_shape_text_fit(&shape, &text).is_none());
+    });
+}
+
 pub(crate) fn export_slide_to_png() {
     let mut s = Scenario::open("test/editing/pptx-plan.pptx");
     let out_dir = std::env::temp_dir().join(format!("ibisoffice-test-export-{}", std::process::id()));
@@ -16562,6 +16584,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
         ("pptx::group_and_ungroup_shapes", group_and_ungroup_shapes),
         ("pptx::group_copy_paste_and_duplicate", group_copy_paste_and_duplicate),
         ("pptx::picture_fill_and_background_picture", picture_fill_and_background_picture),
+        ("pptx::assistant_measures_text_fit_with_slide_fonts", assistant_measures_text_fit_with_slide_fonts),
         ("pptx::export_slide_to_png", export_slide_to_png),
         ("pptx::export_png_uses_custom_slide_size", export_png_uses_custom_slide_size),
         ("pptx::export_presentation_to_animated_gif", export_presentation_to_animated_gif),

@@ -26,6 +26,14 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: get_slide,
         },
         Tool {
+            name: "pptx_inspect_layout",
+            description: "Check a slide's current draft before and after layout or text edits. Returns canvas size, visible shape bounds outside the slide, and potential overlaps in points. Bounds checks do not measure text fit or painted pixels.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &|| object(&[document_id(), ("slide", integer("The slide's number, from 1."))], &["document_id", "slide"]),
+            run: inspect_layout,
+        },
+        Tool {
             name: "pptx_get_shape_text",
             description: "The paragraphs of a shape's text with the formatting of each run.",
             access: Access::Read,
@@ -137,6 +145,91 @@ fn get_slide(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         walk(g, &mut groups);
     }
     Ok(json!({ "slide": number, "slide_id": slide.id.0, "hidden": slide.hidden, "shapes": shapes, "groups": groups }))
+}
+
+fn inspect_layout(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    // Ignore subpixel contacts. Keep dense slides from producing unbounded results or pair checks.
+    const TOLERANCE_PT: f64 = 0.25;
+    const MAX_FINDINGS: usize = 40;
+    const MAX_OVERLAP_SHAPES: usize = 256;
+
+    let number = args.usize_arg("slide")?;
+    let open = service.tool_document(args.str_arg("document_id")?)?;
+    let presentation = presentation_of(open)?;
+    let slide = slide_at(presentation, number)?;
+    let size = presentation.size_of(slide);
+    let width = size.width as f64 / EMU_PER_POINT;
+    let height = size.height as f64 / EMU_PER_POINT;
+    let mut out_of_bounds = Vec::new();
+    let mut out_of_bounds_count = 0;
+    let mut overlap_candidates = Vec::new();
+    let mut overlap_candidate_count = 0;
+
+    for shape in &slide.shapes {
+        if slide.hidden_shapes.contains(&shape.id) {
+            continue;
+        }
+        // The model's visual envelope accounts for rotation and auto-shape outline and shadow.
+        let [left, top, right, bottom] = shape.link_box(shape.frame).map(|v| v / EMU_PER_POINT);
+        let overflow = [(-left).max(0.0), (-top).max(0.0), (right - width).max(0.0), (bottom - height).max(0.0)];
+        if overflow.iter().any(|value| *value > TOLERANCE_PT) {
+            out_of_bounds_count += 1;
+            if out_of_bounds.len() < MAX_FINDINGS {
+                let [left, top, right, bottom] = overflow;
+                out_of_bounds.push(json!({
+                    "shape_id": shape.id.0, "left_pt": left, "top_pt": top,
+                    "right_pt": right, "bottom_pt": bottom,
+                }));
+            }
+        }
+        // Compare only on-canvas areas. Connectors and lines routinely cross other objects.
+        let clipped = [left.max(0.0), top.max(0.0), right.min(width), bottom.min(height)];
+        if !matches!(shape.kind, ShapeKind::Line(_))
+            && clipped[2] - clipped[0] > TOLERANCE_PT
+            && clipped[3] - clipped[1] > TOLERANCE_PT
+        {
+            overlap_candidate_count += 1;
+            if overlap_candidates.len() < MAX_OVERLAP_SHAPES {
+                overlap_candidates.push((shape.id, clipped));
+            }
+        }
+    }
+
+    let mut possible_overlaps = Vec::new();
+    let mut possible_overlap_count = 0;
+    for (i, &(front, [fl, ft, fr, fb])) in overlap_candidates.iter().enumerate() {
+        for &(back, [bl, bt, br, bb]) in &overlap_candidates[..i] {
+            // A container behind its contents is an ordinary layout pattern.
+            if bl <= fl && bt <= ft && br >= fr && bb >= fb {
+                continue;
+            }
+            let intersection_width = fr.min(br) - fl.max(bl);
+            let intersection_height = fb.min(bb) - ft.max(bt);
+            if intersection_width > TOLERANCE_PT && intersection_height > TOLERANCE_PT {
+                possible_overlap_count += 1;
+                if possible_overlaps.len() < MAX_FINDINGS {
+                    possible_overlaps.push(json!({
+                        "front_shape_id": front.0, "back_shape_id": back.0,
+                        "width_pt": intersection_width, "height_pt": intersection_height,
+                    }));
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "slide": number, "slide_id": slide.id.0,
+        "canvas": { "width_pt": width, "height_pt": height },
+        "out_of_bounds": out_of_bounds,
+        "out_of_bounds_count": out_of_bounds_count,
+        "possible_overlaps": possible_overlaps,
+        "possible_overlap_count": possible_overlap_count,
+        "overlap_candidates_checked": overlap_candidates.len(),
+        "overlap_candidates_total": overlap_candidate_count,
+        "findings_truncated": out_of_bounds.len() < out_of_bounds_count || possible_overlaps.len() < possible_overlap_count,
+        "measurement": "shape_envelopes",
+        "text_fit_checked": false,
+    }))
 }
 
 /// The solid fill of a shape, as a colour (see [`colour_json`]); `null` for no fill or another kind of fill.
