@@ -194,7 +194,7 @@ pub(crate) fn open_document_bytes_with_password(
         return Ok(Some(CommonOpen::PkiPreview(opened)));
     }
     if extension.is_some_and(|ext| {
-        ["xml", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx"]
+        ["xml", "bpmn", "xbrl", "mspdi", "etax", "xtx", "gml", "citygml", "kml", "gpx"]
             .iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
     }) {
         #[cfg(not(target_family = "wasm"))]
@@ -472,6 +472,7 @@ mod stack_tests {
         let dir = tempfile::tempdir().unwrap();
         let xbrl = include_bytes!("../../../www/samples/financial-report-sample.xbrl");
         let project = include_bytes!("../../../www/samples/project-plan-sample.xml");
+        let bpmn = include_bytes!("../../ibis-formats/tests/bpmn/workflow.bpmn");
         let cals = br#"<?xml version="1.0"?><INDEX_D><DRAWING>Example</DRAWING></INDEX_D>"#;
         let kml = br#"<k:kml xmlns:k="http://www.opengis.net/kml/2.2">
             <k:Placemark><k:name>Station</k:name><k:Point><k:coordinates>139,35</k:coordinates></k:Point></k:Placemark>
@@ -482,6 +483,7 @@ mod stack_tests {
             ("project.xml", project.as_slice(), "現地調査"),
             ("delivery.xml", cals.as_slice(), "電子納品管理XML"),
             ("map.xml", kml.as_slice(), "Station"),
+            ("workflow.BPMN", bpmn.as_slice(), "```bpmn\n"),
         ] {
             let path = dir.path().join(name);
             std::fs::write(&path, data).unwrap();

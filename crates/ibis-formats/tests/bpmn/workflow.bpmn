@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<m:definitions xmlns:m="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:b="http://www.omg.org/spec/BPMN/20100524/DI"
+  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+  id="Definitions" targetNamespace="urn:example:workflow">
+  <m:process id="Process" isExecutable="false">
+    <m:laneSet id="Lanes">
+      <m:lane id="Lane" name="担当課">
+        <m:flowNodeRef>Start</m:flowNodeRef>
+        <m:flowNodeRef>Check</m:flowNodeRef>
+        <m:flowNodeRef>End</m:flowNodeRef>
+      </m:lane>
+    </m:laneSet>
+    <m:startEvent id="Start">
+      <m:messageEventDefinition id="MessageReceived"/>
+    </m:startEvent>
+    <m:userTask id="Check" name="申請の確認 &amp; 登録"/>
+    <m:endEvent id="End"/>
+    <m:sequenceFlow id="Begin" sourceRef="Start" targetRef="Check"/>
+    <m:sequenceFlow id="Finish" sourceRef="Check" targetRef="End"/>
+  </m:process>
+  <m:collaboration id="Collaboration">
+    <m:participant id="External" name="送信元"/>
+    <m:participant id="Municipality" name="自治体" processRef="Process"/>
+    <m:messageFlow id="Send" name="申請データ" sourceRef="External" targetRef="Start"/>
+  </m:collaboration>
+  <b:BPMNDiagram id="Diagram" name="申請受付">
+    <b:BPMNPlane id="Plane" bpmnElement="Collaboration">
+      <b:BPMNShape id="External_di" bpmnElement="External" isHorizontal="true"><dc:Bounds x="0" y="0" width="440" height="36"/></b:BPMNShape>
+      <b:BPMNShape id="Municipality_di" bpmnElement="Municipality" isHorizontal="true"><dc:Bounds x="0" y="90" width="440" height="130"/></b:BPMNShape>
+      <b:BPMNShape id="Lane_di" bpmnElement="Lane" isHorizontal="true"><dc:Bounds x="28" y="90" width="412" height="130"/></b:BPMNShape>
+      <b:BPMNShape id="Start_di" bpmnElement="Start"><dc:Bounds x="85" y="133" width="32" height="32"/></b:BPMNShape>
+      <b:BPMNShape id="Check_di" bpmnElement="Check"><dc:Bounds x="175" y="123" width="150" height="52"/></b:BPMNShape>
+      <b:BPMNShape id="End_di" bpmnElement="End"><dc:Bounds x="370" y="133" width="32" height="32"/></b:BPMNShape>
+      <b:BPMNEdge id="Begin_di" bpmnElement="Begin"><di:waypoint x="117" y="149"/><di:waypoint x="175" y="149"/></b:BPMNEdge>
+      <b:BPMNEdge id="Finish_di" bpmnElement="Finish"><di:waypoint x="325" y="149"/><di:waypoint x="370" y="149"/></b:BPMNEdge>
+      <b:BPMNEdge id="Send_di" bpmnElement="Send"><di:waypoint x="101" y="36"/><di:waypoint x="101" y="133"/>
+        <b:BPMNLabel><dc:Bounds x="114" y="52" width="84" height="22"/></b:BPMNLabel>
+      </b:BPMNEdge>
+    </b:BPMNPlane>
+  </b:BPMNDiagram>
+</m:definitions>

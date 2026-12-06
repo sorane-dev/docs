@@ -21,7 +21,7 @@ impl CodeFormat {
         match extension.to_ascii_lowercase().as_str() {
             "json" | "jsonld" => Some(Self::Json),
             "jsonl" | "ndjson" => Some(Self::Jsonl),
-            "xml" | "xbrl" | "mspdi" | "etax" | "xtx" | "gml" | "citygml" | "kml" | "gpx"
+            "xml" | "bpmn" | "xbrl" | "mspdi" | "etax" | "xtx" | "gml" | "citygml" | "kml" | "gpx"
             | "rdf" | "owl" => Some(Self::Xml),
             "yaml" | "yml" => Some(Self::Yaml),
             "toml" => Some(Self::Toml),
