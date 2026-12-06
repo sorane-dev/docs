@@ -68,6 +68,8 @@ usvg = { version = "=0.46.0", default-features = false, features = ["text", "sys
 gix = { version = "0.90", default-features = false, features = ["sha1"] }
 similar = { version = "2.7", default-features = false, features = ["text"] }
 turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "ios", target_family = "wasm")))'.dependencies]
 # Offline English spell checking (Apache-2.0; pulls in burn via harper-brill, excluded on Wasm/macOS/iOS where OS or no checker is used).

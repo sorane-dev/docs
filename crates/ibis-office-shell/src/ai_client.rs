@@ -305,8 +305,8 @@ pub struct ToolDefinition {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ToolFunctionDef {
-    pub name: &'static str,
-    pub description: &'static str,
+    pub name: String,
+    pub description: String,
     pub parameters: Value,
 }
 
@@ -3066,8 +3066,8 @@ mod tests {
             vec![ToolDefinition {
                 kind: "function",
                 function: ToolFunctionDef {
-                    name: "search_egov_law",
-                    description: "Search",
+                    name: "search_egov_law".into(),
+                    description: "Search".into(),
                     parameters: json!({"type":"object"}),
                 },
             }],
