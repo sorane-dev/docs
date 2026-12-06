@@ -8161,6 +8161,38 @@ pub fn export_ai_presentation(presentation: &Presentation) -> Result<serde_json:
     }))
 }
 
+/// Run geometric (`out_of_bounds`, `shape_overlap`, `text_overflow`) and
+/// readability (`font_shrunk`, `dense_table`, `high_text_density`) diagnostics
+/// on a presentation (or a single 0-based `slide_filter` slide).
+pub fn diagnose_presentation_layout(
+    presentation: &Presentation,
+    slide_filter: Option<usize>,
+) -> serde_json::Value {
+    use serde_json::json;
+
+    let mut diagnostics = Vec::new();
+    for (idx, slide) in presentation.slides.iter().enumerate() {
+        if slide_filter.is_some_and(|want| want != idx) {
+            continue;
+        }
+        for diag in slide_layout::diagnose_slide_layout_with_size(slide, idx, presentation.slide_size) {
+            diagnostics.push(json!({
+                "code": diag.kind,
+                "slide": diag.slide_index + 1,
+                "slideIndex": diag.slide_index,
+                "message": diag.message,
+            }));
+        }
+    }
+    json!({
+        "slideCount": presentation.slides.len(),
+        "slideSize": [presentation.slide_size.width, presentation.slide_size.height],
+        "issueCount": diagnostics.len(),
+        "healthy": diagnostics.is_empty(),
+        "diagnostics": diagnostics,
+    })
+}
+
 /// Resolve an AI citation against a fresh export of the exact original input.
 pub fn locate_ai_source(data: &[u8], query: &serde_json::Value) -> Result<serde_json::Value, Error> {
     if query["version"].as_u64() != Some(1) {
