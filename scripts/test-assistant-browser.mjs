@@ -132,7 +132,7 @@ try {
         }
       });
 
-      await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 150_000 });
+      await page.goto(new URL('/?start=1', origin).href, { waitUntil: 'domcontentloaded', timeout: 150_000 });
       await page.waitForFunction(() => !document.querySelector('#status'), null, { timeout: 180_000 });
       await page.waitForFunction(key => localStorage.getItem('ibisOffice.ai.model') === key, model, { timeout: 90_000 });
       await page.evaluate(() => {
