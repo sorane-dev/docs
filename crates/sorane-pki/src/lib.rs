@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Local, read-only inspection of public PKI documents.
 
+pub mod age_crypto;
 mod asn1;
 mod attestation;
 mod crypto_profile;
 pub mod detached_sig;
 mod keys;
 mod objects;
+pub mod openpgp_sym;
 mod trusted_list;
 
 use std::fmt::Write;
