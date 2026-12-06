@@ -2,6 +2,7 @@
 //! Type-specific views. Parsing a claim does not establish its authenticity.
 
 mod cades;
+pub(super) mod timeline;
 mod timestamp;
 
 use cms::{
@@ -849,6 +850,9 @@ fn content_info_at_depth(value: ContentInfo, size: usize, source: &str, depth: u
                 ),
             }
         }
+    }
+    if depth == 0 {
+        timeline::append_timeline(&mut object);
     }
     object
 }

@@ -834,6 +834,11 @@ pub fn trust_graph(object: &Object) -> Option<String> {
     Some(text)
 }
 
+/// A compact Mermaid diagram of a CMS / CAdES long-term signature preservation timeline.
+pub fn timeline_graph(object: &Object) -> Option<String> {
+    objects::timeline::mermaid_graph(object)
+}
+
 fn graph_node(
     text: &mut String,
     nodes: &mut std::collections::BTreeMap<Vec<String>, usize>,
