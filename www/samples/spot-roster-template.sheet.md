@@ -19,7 +19,7 @@ ibis-workbook: true
 | 記録ID | 氏名 | 生年月日 | 携帯電話番号 | 住所 | 拠点 | 要配慮事項 | 入力補助者 | グループID | 本人確認 | 提出時刻 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | record_id | answers.name | answers.birth_date | answers.phone | answers.address | answers.shelter | answers.needs | answers.input_helper | answers.group_id | verification.trust_status | submitted_at |
-| =FILTER(Raw!A2:A1000,Raw!A2:A1000<>"") | =SORANE.JSONTABLE(FILTER(Raw!C2:C1000,Raw!C2:C1000<>""),B2:K2) | | | | | | | | | |
+| <!-- xlsx-formula:{"formula":"=FILTER(Raw!A2:A1000,Raw!A2:A1000\u003c\u003e\"\",\"\")","spill":"A3"} --> | <!-- xlsx-formula:{"formula":"=SORANE.JSONTABLE(FILTER(Raw!C2:C1000,Raw!C2:C1000\u003c\u003e\"\",\"\"),B2:K2)","spill":"B3"} --> | | | | | | | | | |
 
 <!-- ibis-sheet: 突合・抽出 -->
 
@@ -27,7 +27,7 @@ ibis-workbook: true
 
 | 対象氏名 | 基準氏名 | 判定 |
 | --- | --- | ---: |
-| =FILTER(一覧!B3:B1000,一覧!B3:B1000<>"") | 高橋 一郎 | =SORANE.FIELDMATCH(A2:A4,B2,"name") |
+| <!-- xlsx-formula:{"formula":"=FILTER(一覧!B3:B1001,一覧!B3:B1001\u003c\u003e\"\",\"\")","spill":"A2"} --> | 高橋 一郎 | <!-- xlsx-formula:{"formula":"=IF(A2=\"\",\"\",SORANE.FIELDMATCH(A2#,B2,\"name\"))","spill":"C2"} --> |
 
 <!-- ibis-sheet: 集計 -->
 
@@ -35,4 +35,4 @@ ibis-workbook: true
 
 | 拠点 | 人数 | 本人確認済 |
 | --- | ---: | ---: |
-| =UNIQUE(FILTER(一覧!F3:F1000,一覧!F3:F1000<>"")) | =COUNTIF(一覧!F3:F1000,A2#) | =COUNTIFS(一覧!F3:F1000,A2#,一覧!J3:J1000,"verified") |
+| <!-- xlsx-formula:{"formula":"=UNIQUE(FILTER(一覧!F3:F1001,一覧!F3:F1001\u003c\u003e\"\",\"\"))","spill":"A2"} --> | <!-- xlsx-formula:{"formula":"=MAP(A2#,LAMBDA(site,IF(site=\"\",\"\",COUNTIF(一覧!F3:F1001,site))))","spill":"B2"} --> | <!-- xlsx-formula:{"formula":"=MAP(A2#,LAMBDA(site,IF(site=\"\",\"\",COUNTIFS(一覧!F3:F1001,site,一覧!J3:J1001,\"verified\"))))","spill":"C2"} --> |
