@@ -2,6 +2,7 @@
 //! Local, read-only inspection of public PKI documents.
 
 mod asn1;
+mod keys;
 mod objects;
 mod trusted_list;
 
@@ -39,6 +40,9 @@ pub const EXTENSIONS: &[&str] = &[
     "req",
     "asn1",
     "acrobatsecuritysettings",
+    "jwk",
+    "jwks",
+    "pub",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -59,6 +63,9 @@ pub enum Kind {
     PublicKey,
     TrustedList,
     AdobeTrustList,
+    JwkSet,
+    SshKey,
+    SshCertificate,
     Asn1,
 }
 
@@ -77,6 +84,9 @@ impl Kind {
             Self::PublicKey => "Public key (SubjectPublicKeyInfo)",
             Self::TrustedList => "ETSI Trusted List",
             Self::AdobeTrustList => "Adobe trust list",
+            Self::JwkSet => "JSON Web Key (JWK / JWKS)",
+            Self::SshKey => "OpenSSH public key",
+            Self::SshCertificate => "OpenSSH certificate",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -95,6 +105,9 @@ impl Kind {
             Self::PublicKey => &["pub", "pem", "der"],
             Self::TrustedList => &["xml"],
             Self::AdobeTrustList => &["xml", "acrobatsecuritysettings"],
+            Self::JwkSet => &["jwk", "jwks", "json"],
+            Self::SshKey => &["pub"],
+            Self::SshCertificate => &["pub"],
             Self::Asn1 => &[],
         }
     }
@@ -259,11 +272,12 @@ pub fn inspect_page(
     let trimmed = trim_ascii(data);
     let xml = trusted_list::candidate(trimmed);
     let pem = pem_label(trimmed).is_some();
-    if !(xml || pem || hinted || data.first() == Some(&0x30)) {
+    let key_doc = keys::candidate(trimmed);
+    if !(xml || pem || key_doc || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pem {
+        return if hinted || xml || pem || key_doc {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -281,6 +295,11 @@ pub fn inspect_page(
             return Ok(None);
         };
         vec![object]
+    } else if key_doc {
+        let Some(objects) = keys::inspect(trimmed)? else {
+            return Ok(None);
+        };
+        objects
     } else if pem {
         decode_pem(trimmed, serial, start)?
     } else if data.first() == Some(&0x30)
@@ -310,7 +329,7 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pem,
+        file_offsets: !xml && !pem && !key_doc,
         warnings: Vec::new(),
         objects,
     }))
@@ -389,7 +408,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
