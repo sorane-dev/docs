@@ -76,6 +76,10 @@ fn sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             .get("strip_image_provenance")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.strip_image_provenance),
+        preserve_sensitivity_metadata: args
+            .get("preserve_sensitivity_metadata")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.preserve_sensitivity_metadata),
     };
 
     let bytes =
@@ -188,6 +192,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("accept_tracked_changes", boolean("Accept insertions and remove deletions in DOCX (default true).")),
                         ("remove_speaker_notes", boolean("Remove speaker notes in PPTX (default false).")),
                         ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance metadata from embedded JPEG/PNG images (default false, preserving Content Credentials).")),
+                        ("preserve_sensitivity_metadata", boolean("Preserve sensitivity / distribution / handling custom properties (MSIP_Label_*, Sensitivity, Sorane_Distribution*, etc.) when strip_metadata is true (default true).")),
                     ],
                     &["path", "output_path"],
                 )

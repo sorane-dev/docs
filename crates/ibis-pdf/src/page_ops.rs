@@ -1728,3 +1728,403 @@ fn escape_pdf_literal(s: &str) -> String {
     }
     out
 }
+
+const CLASSIFICATION_STREAM_MARKER: &[u8] = b"% sorane-classification-label";
+
+/// Options for idempotently writing classification `/Info` metadata and optional
+/// top/bottom visual classification banners onto every page of a PDF.
+#[derive(Clone, Debug)]
+pub struct ClassificationBannerOptions {
+    /// Optional top banner text (ASCII-sanitized for PDF Type1 Helvetica-Bold).
+    pub header_text: Option<String>,
+    /// Optional bottom banner text (ASCII-sanitized for PDF Type1 Helvetica-Bold).
+    pub footer_text: Option<String>,
+    /// RGB color in `[0.0, 1.0]` used for the badge/banner bar and text.
+    pub rgb: [f32; 3],
+    /// Banner font size in PDF points (default `8.5`).
+    pub font_size_pt: f32,
+    /// Full Unicode `/Info` metadata entries (encoded as UTF-16BE when non-ASCII).
+    pub info_entries: Vec<(String, String)>,
+    /// `/Info` keys to remove before writing `info_entries` (used when clearing stale fields).
+    pub remove_info_keys: Vec<String>,
+}
+
+impl Default for ClassificationBannerOptions {
+    fn default() -> Self {
+        Self {
+            header_text: None,
+            footer_text: None,
+            rgb: [0.76, 0.25, 0.05],
+            font_size_pt: 8.5,
+            info_entries: Vec::new(),
+            remove_info_keys: Vec::new(),
+        }
+    }
+}
+
+/// Summary returned by [`apply_classification_banner`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassificationBannerReport {
+    pub stamped_pages: usize,
+    pub replaced_existing: bool,
+    pub header_rendered: Option<String>,
+    pub footer_rendered: Option<String>,
+}
+
+fn is_classification_banner_stream(container: &mut PdfContainer, obj: &CosObj) -> bool {
+    let CosObj::Ref(id) = obj else {
+        return false;
+    };
+    let Ok(CosObj::Stream { dict, data }) = container.resolve(*id) else {
+        return false;
+    };
+    let Ok(decoded) = container.decode_stream(&dict, &data) else {
+        return false;
+    };
+    decoded.starts_with(CLASSIFICATION_STREAM_MARKER)
+}
+
+/// Idempotently write classification `/Info` metadata and optional top/bottom visual
+/// banners on every page of a PDF. Re-applying replaces any previous
+/// `% sorane-classification-label` stream instead of stacking duplicate banners.
+pub fn apply_classification_banner(
+    bytes: &[u8],
+    opts: &ClassificationBannerOptions,
+) -> Result<(Vec<u8>, ClassificationBannerReport)> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    if pages.is_empty() {
+        return Err(Error::new("PDF contains no pages"));
+    }
+
+    let font_size = opts.font_size_pt.clamp(6.0, 20.0);
+    let r = opts.rgb[0].clamp(0.0, 1.0);
+    let g = opts.rgb[1].clamp(0.0, 1.0);
+    let b = opts.rgb[2].clamp(0.0, 1.0);
+
+    let header_visual = opts
+        .header_text
+        .as_deref()
+        .map(|s| sanitize_pdf_ascii_opt(s))
+        .filter(|s| !s.is_empty());
+    let footer_visual = opts
+        .footer_text
+        .as_deref()
+        .map(|s| sanitize_pdf_ascii_opt(s))
+        .filter(|s| !s.is_empty());
+
+    let needs_visual = header_visual.is_some() || footer_visual.is_some();
+    let font_id = if needs_visual {
+        let mut font_dict = CosDict::new();
+        font_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        font_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+        font_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"Helvetica-Bold".to_vec()));
+        Some(container.alloc_object(CosObj::Dict(font_dict)))
+    } else {
+        None
+    };
+
+    let mut replaced_existing = false;
+    let mut stamped_pages = 0usize;
+
+    for page_info in &pages {
+        let page_id = page_info.object_id;
+        let page_obj = container.resolve(page_id)?;
+        let mut page_dict = page_obj
+            .as_dict()
+            .cloned()
+            .ok_or_else(|| Error::new("page is not a dictionary"))?;
+
+        let mut existing_refs = Vec::new();
+        if let Some(existing) = page_dict.get(b"Contents").cloned() {
+            match existing {
+                CosObj::Ref(ref_id) => {
+                    let resolved = container.resolve(ref_id)?;
+                    if let CosObj::Array(arr) = resolved {
+                        existing_refs.extend(arr);
+                    } else {
+                        existing_refs.push(CosObj::Ref(ref_id));
+                    }
+                }
+                CosObj::Array(arr) => existing_refs.extend(arr),
+                _ => {}
+            }
+        }
+
+        let mut kept_refs = Vec::with_capacity(existing_refs.len());
+        for item in existing_refs {
+            if is_classification_banner_stream(&mut container, &item) {
+                replaced_existing = true;
+            } else {
+                kept_refs.push(item);
+            }
+        }
+
+        if let Some(fid) = font_id {
+            let mut res_dict = match page_dict.get(b"Resources").cloned() {
+                Some(obj) => container
+                    .deref(&obj)
+                    .ok()
+                    .and_then(|o| o.as_dict().cloned())
+                    .unwrap_or_default(),
+                None => CosDict::new(),
+            };
+            let mut fonts = match res_dict.get(b"Font").cloned() {
+                Some(obj) => container
+                    .deref(&obj)
+                    .ok()
+                    .and_then(|o| o.as_dict().cloned())
+                    .unwrap_or_default(),
+                None => CosDict::new(),
+            };
+            fonts.set(b"F_SoraneCL".to_vec(), CosObj::Ref(fid));
+            res_dict.set(b"Font".to_vec(), CosObj::Dict(fonts));
+            page_dict.set(b"Resources".to_vec(), CosObj::Dict(res_dict));
+
+            let cb = page_info.crop_box;
+            let page_w = (cb.x1 - cb.x0).max(100.0);
+            let mut ops = String::from("% sorane-classification-label\nq\n");
+
+            if let Some(ref hdr) = header_visual {
+                let est_w = ((hdr.len() as f32) * font_size * 0.56).min(page_w - 36.0);
+                let pill_w = (est_w + 16.0).min(page_w - 24.0);
+                let pill_h = font_size + 7.0;
+                let pill_x = cb.x1 - pill_w - 14.0;
+                let pill_y = cb.y1 - pill_h - 8.0;
+                ops.push_str(&format!(
+                    "{r:.3} {g:.3} {b:.3} rg {pill_x:.2} {pill_y:.2} {pill_w:.2} {pill_h:.2} re f\n"
+                ));
+                let tx = pill_x + 8.0;
+                let ty = pill_y + 4.0;
+                ops.push_str(&format!(
+                    "1 1 1 rg BT /F_SoraneCL {font_size:.1} Tf {tx:.2} {ty:.2} Td ({}) Tj ET\n",
+                    escape_pdf_literal(hdr)
+                ));
+            }
+            if let Some(ref ftr) = footer_visual {
+                let est_w = ((ftr.len() as f32) * font_size * 0.54).min(page_w - 28.0);
+                let tx = (cb.x0 + (page_w - est_w) * 0.5).max(cb.x0 + 14.0);
+                let ty = cb.y0 + 10.0;
+                ops.push_str(&format!(
+                    "{r:.3} {g:.3} {b:.3} rg BT /F_SoraneCL {font_size:.1} Tf {tx:.2} {ty:.2} Td ({}) Tj ET\n",
+                    escape_pdf_literal(ftr)
+                ));
+            }
+            ops.push_str("Q\n");
+
+            let compressed = miniz_oxide::deflate::compress_to_vec_zlib(ops.as_bytes(), 6);
+            let mut sdict = CosDict::new();
+            sdict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+            sdict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+            let banner_stream_id = container.alloc_object(CosObj::Stream {
+                dict: sdict,
+                data: StreamData::Owned {
+                    bytes: compressed,
+                    encoded: true,
+                },
+            });
+
+            if !kept_refs.is_empty() {
+                let mut prefix_dict = CosDict::new();
+                prefix_dict.set(b"Length".to_vec(), CosObj::Int(2));
+                let prefix_id = container.alloc_object(CosObj::Stream {
+                    dict: prefix_dict,
+                    data: StreamData::Owned {
+                        bytes: b"q\n".to_vec(),
+                        encoded: false,
+                    },
+                });
+                let mut suffix_dict = CosDict::new();
+                suffix_dict.set(b"Length".to_vec(), CosObj::Int(2));
+                let suffix_id = container.alloc_object(CosObj::Stream {
+                    dict: suffix_dict,
+                    data: StreamData::Owned {
+                        bytes: b"\nQ".to_vec(),
+                        encoded: false,
+                    },
+                });
+                let mut wrapped = Vec::with_capacity(kept_refs.len() + 3);
+                wrapped.push(CosObj::Ref(prefix_id));
+                wrapped.extend(kept_refs);
+                wrapped.push(CosObj::Ref(suffix_id));
+                wrapped.push(CosObj::Ref(banner_stream_id));
+                page_dict.set(b"Contents".to_vec(), CosObj::Array(wrapped));
+            } else {
+                page_dict.set(b"Contents".to_vec(), CosObj::Array(vec![CosObj::Ref(banner_stream_id)]));
+            }
+            stamped_pages += 1;
+            container.set_object(page_id, CosObj::Dict(page_dict));
+        } else if replaced_existing {
+            page_dict.set(b"Contents".to_vec(), CosObj::Array(kept_refs));
+            container.set_object(page_id, CosObj::Dict(page_dict));
+        }
+    }
+
+    let stamped_bytes = container.save(crate::container::SaveMode::FullRewrite)?;
+    let final_bytes = if !opts.info_entries.is_empty() || !opts.remove_info_keys.is_empty() {
+        update_pdf_info_entries(&stamped_bytes, &opts.info_entries, &opts.remove_info_keys)?
+    } else {
+        stamped_bytes
+    };
+
+    Ok((
+        final_bytes,
+        ClassificationBannerReport {
+            stamped_pages,
+            replaced_existing,
+            header_rendered: header_visual,
+            footer_rendered: footer_visual,
+        },
+    ))
+}
+
+fn sanitize_pdf_ascii_opt(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn update_pdf_info_entries(
+    bytes: &[u8],
+    entries: &[(String, String)],
+    remove_keys: &[String],
+) -> Result<Vec<u8>> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let latest_trailer = container.revisions()[container.latest_revision_index()]
+        .trailer
+        .clone();
+
+    let mut info_dict = match latest_trailer.get(b"Info").cloned() {
+        Some(obj) => container
+            .deref(&obj)
+            .ok()
+            .and_then(|o| o.as_dict().cloned())
+            .unwrap_or_default(),
+        None => CosDict::new(),
+    };
+
+    for key in remove_keys {
+        info_dict.remove(key.as_bytes());
+    }
+    for (k, v) in entries {
+        if !k.is_empty() && !v.is_empty() {
+            info_dict.set(k.as_bytes().to_vec(), CosObj::Str(encode_pdf_text_string(v)));
+        }
+    }
+
+    let pages = collect_pages(&mut container)?;
+    let mut builder = PdfBuilder::new();
+    let mut id_map = HashMap::new();
+    let pages_id = builder.alloc(CosObj::Null);
+    let mut new_kids = Vec::with_capacity(pages.len());
+    for page in &pages {
+        let new_pid = builder.clone_object(&mut container, page.object_id, &mut id_map, true)?;
+        if let Some(CosObj::Dict(d)) = builder.objects.get_mut(&new_pid) {
+            d.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        }
+        new_kids.push(CosObj::Ref(new_pid));
+    }
+    let mut pages_dict = CosDict::new();
+    pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+    pages_dict.set(b"Count".to_vec(), CosObj::Int(new_kids.len() as i64));
+    pages_dict.set(b"Kids".to_vec(), CosObj::Array(new_kids));
+    builder.set(pages_id, CosObj::Dict(pages_dict));
+
+    let mut catalog = CosDict::new();
+    catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+    catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+    let root_id = builder.alloc(CosObj::Dict(catalog));
+    let info_id = if info_dict.entries().is_empty() {
+        None
+    } else {
+        Some(builder.alloc(CosObj::Dict(info_dict)))
+    };
+    Ok(builder.finish(root_id, info_id))
+}
+
+#[cfg(test)]
+mod classification_banner_tests {
+    use super::*;
+
+    #[test]
+    fn classification_banner_stamps_info_and_replaces_idempotently() {
+        let mut builder = PdfBuilder::new();
+        let pages_id = builder.alloc(CosObj::Null);
+        let mut pdict = CosDict::new();
+        pdict.set(b"Type".to_vec(), CosObj::Name(b"Page".to_vec()));
+        pdict.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        pdict.set(
+            b"MediaBox".to_vec(),
+            rect_to_cos_array(PdfRect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 595.0,
+                y1: 842.0,
+            }),
+        );
+        let pid = builder.alloc(CosObj::Dict(pdict));
+        let mut pages_dict = CosDict::new();
+        pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+        pages_dict.set(b"Count".to_vec(), CosObj::Int(1));
+        pages_dict.set(b"Kids".to_vec(), CosObj::Array(vec![CosObj::Ref(pid)]));
+        builder.set(pages_id, CosObj::Dict(pages_dict));
+        let mut catalog = CosDict::new();
+        catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+        catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+        let root_id = builder.alloc(CosObj::Dict(catalog));
+        let base_pdf = builder.finish(root_id, None);
+
+        let (v1, rep1) = apply_classification_banner(
+            &base_pdf,
+            &ClassificationBannerOptions {
+                header_text: Some("[INTERNAL]".to_string()),
+                footer_text: Some("Scope: Engineering".to_string()),
+                info_entries: vec![
+                    ("Sensitivity".to_string(), "社内限り".to_string()),
+                    ("Sorane_DistributionScope".to_string(), "開発部限り".to_string()),
+                ],
+                ..ClassificationBannerOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rep1.stamped_pages, 1);
+        assert!(!rep1.replaced_existing);
+
+        let (v2, rep2) = apply_classification_banner(
+            &v1,
+            &ClassificationBannerOptions {
+                header_text: Some("[CONFIDENTIAL]".to_string()),
+                footer_text: Some("Scope: Board | Purpose: Budget".to_string()),
+                info_entries: vec![
+                    ("Sensitivity".to_string(), "社外秘".to_string()),
+                    ("Sorane_DistributionScope".to_string(), "経営会議メンバー限定".to_string()),
+                    ("Sorane_DistributionPurpose".to_string(), "予算審議用".to_string()),
+                ],
+                ..ClassificationBannerOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(rep2.stamped_pages, 1);
+        assert!(rep2.replaced_existing);
+
+        // Verify only a single classification banner stream remains on page 1.
+        let mut c = PdfContainer::from_bytes(v2).unwrap();
+        let pages = collect_pages(&mut c).unwrap();
+        let page_obj = c.resolve(pages[0].object_id).unwrap();
+        let contents = page_obj.as_dict().unwrap().get(b"Contents").unwrap().clone();
+        let arr = match contents {
+            CosObj::Array(a) => a,
+            other => vec![other],
+        };
+        let marker_count = arr
+            .iter()
+            .filter(|o| is_classification_banner_stream(&mut c, o))
+            .count();
+        assert_eq!(marker_count, 1);
+    }
+}
+

@@ -64,6 +64,10 @@ pub struct PdfRiskReport {
     pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SanitizeOptions {
     pub strip_metadata: bool,
@@ -76,6 +80,11 @@ pub struct SanitizeOptions {
     /// Defaults to `false` so legitimate Content Credentials are preserved unless opted in.
     #[serde(default)]
     pub strip_image_provenance: bool,
+    /// Preserve sensitivity / distribution / handling custom properties (`MSIP_Label_*`,
+    /// `Sensitivity`, `Sorane_Distribution*`, etc.) when `strip_metadata` is enabled.
+    /// Defaults to `true` so sanitization does not accidentally drop DLP classification labels.
+    #[serde(default = "default_true")]
+    pub preserve_sensitivity_metadata: bool,
 }
 
 impl Default for SanitizeOptions {
@@ -88,6 +97,7 @@ impl Default for SanitizeOptions {
             accept_tracked_changes: true,
             remove_speaker_notes: false,
             strip_image_provenance: false,
+            preserve_sensitivity_metadata: true,
         }
     }
 }
@@ -103,6 +113,8 @@ pub struct SanitizeResult {
     pub removed_speaker_notes: usize,
     #[serde(default)]
     pub stripped_image_provenance_count: usize,
+    #[serde(default)]
+    pub preserved_sensitivity_properties_count: usize,
 }
 
 fn detect_format(pkg: &Package) -> &'static str {
@@ -374,9 +386,45 @@ pub fn sanitize_ooxml(bytes: &[u8], opts: SanitizeOptions) -> Result<(Vec<u8>, S
             }
         }
         if pkg.contains("docProps/custom.xml") {
-            pkg.remove("docProps/custom.xml");
-            let _ = pkg.remove_override("docProps/custom.xml");
-            res.cleared_metadata_fields += 1;
+            let mut drop_whole_part = true;
+            if opts.preserve_sensitivity_metadata
+                && let Ok(doc) = pkg.xml_mut("docProps/custom.xml")
+                && let Some(root) = doc.root_element()
+            {
+                let mut kept = 0usize;
+                let mut to_remove = Vec::new();
+                for prop in doc.children_named(root, "property") {
+                    let is_sens = doc
+                        .attr(prop, "name")
+                        .is_some_and(crate::sensitivity::is_sensitivity_property_name);
+                    if is_sens {
+                        kept += 1;
+                    } else {
+                        to_remove.push(prop);
+                    }
+                }
+                if kept > 0 {
+                    drop_whole_part = false;
+                    let removed = to_remove.len();
+                    for node in to_remove {
+                        doc.detach(node);
+                    }
+                    // Renumber pid attributes sequentially starting from 2 per ECMA-376.
+                    let remaining: Vec<NodeId> = doc.children_named(root, "property").collect();
+                    for (idx, prop) in remaining.into_iter().enumerate() {
+                        doc.set_attr(prop, "pid", &(idx + 2).to_string());
+                    }
+                    res.preserved_sensitivity_properties_count = kept;
+                    if removed > 0 {
+                        res.cleared_metadata_fields += removed;
+                    }
+                }
+            }
+            if drop_whole_part {
+                pkg.remove("docProps/custom.xml");
+                let _ = pkg.remove_override("docProps/custom.xml");
+                res.cleared_metadata_fields += 1;
+            }
         }
     }
 
@@ -704,6 +752,7 @@ mod tests {
                 accept_tracked_changes: true,
                 remove_speaker_notes: false,
                 strip_image_provenance: false,
+                preserve_sensitivity_metadata: true,
             },
         )
         .unwrap();
@@ -717,5 +766,41 @@ mod tests {
         assert!(after.hidden_sheets.is_empty());
         assert_eq!(after.hidden_rows_count, 0);
         assert_eq!(after.comments_count, 0);
+    }
+
+    #[test]
+    fn sanitize_preserves_sensitivity_but_strips_other_custom_properties() {
+        let mut pkg = Package::open(make_test_xlsx()).unwrap();
+        let custom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+            xmlns:vt="http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes">
+  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="2" name="InternalProjectSecret"><vt:lpwstr>ProjectOrion</vt:lpwstr></property>
+  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="3" name="Sensitivity"><vt:lpwstr>社外秘</vt:lpwstr></property>
+  <property fmtid="{D5CDD505-2E9C-101B-9397-08002B2CF9AE}" pid="4" name="Sorane_DistributionScope"><vt:lpwstr>経営会議限定</vt:lpwstr></property>
+</Properties>"#;
+        pkg.set_bytes("docProps/custom.xml", custom.as_bytes().to_vec());
+        let with_custom = pkg.save(SaveOptions::default()).unwrap();
+
+        let (preserved_bytes, res) = sanitize_ooxml(&with_custom, SanitizeOptions::default()).unwrap();
+        assert_eq!(res.preserved_sensitivity_properties_count, 2);
+        let label = crate::sensitivity::inspect_ooxml_sensitivity(&preserved_bytes)
+            .unwrap()
+            .expect("sensitivity label must survive default sanitization");
+        assert_eq!(label.display_name, "社外秘");
+        assert_eq!(label.distribution_scope.as_deref(), Some("経営会議限定"));
+        let preserved_pkg = Package::open(preserved_bytes).unwrap();
+        let custom_text = String::from_utf8(preserved_pkg.read("docProps/custom.xml").unwrap()).unwrap();
+        assert!(!custom_text.contains("InternalProjectSecret"));
+
+        let (stripped_bytes, res_strip) = sanitize_ooxml(
+            &with_custom,
+            SanitizeOptions {
+                preserve_sensitivity_metadata: false,
+                ..SanitizeOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res_strip.preserved_sensitivity_properties_count, 0);
+        assert!(crate::sensitivity::inspect_ooxml_sensitivity(&stripped_bytes).unwrap().is_none());
     }
 }
