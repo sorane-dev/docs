@@ -868,3 +868,157 @@ fn sigstore_bundle_decodes_fulcio_cert_rekor_tlog_slsa_and_mermaid() {
         .is_none()
     );
 }
+#[test]
+fn jwks_redacts_private_material_and_classifies_pqc_and_weak_keys() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    // 1024-bit RSA modulus (MSB set -> 1024 bits)
+    let mut rsa1024_n = vec![0x80u8];
+    rsa1024_n.extend(std::iter::repeat_n(0x11u8, 127));
+    let n_b64 = URL_SAFE_NO_PAD.encode(&rsa1024_n);
+    let secret_marker = "SUPER_SECRET_PRIVATE_EXPONENT_MUST_NOT_LEAK";
+    let pqc_pub = URL_SAFE_NO_PAD.encode([0xABu8; 1952]);
+
+    let jwks = serde_json::json!({
+        "keys": [
+            {
+                "kty": "RSA",
+                "kid": "legacy-rsa",
+                "use": "sig",
+                "alg": "RS256",
+                "n": n_b64,
+                "e": "AQAB",
+                "d": secret_marker
+            },
+            {
+                "kty": "AKP",
+                "kid": "pqc-signing",
+                "alg": "ML-DSA-65",
+                "pub": pqc_pub
+            },
+            {
+                "kty": "EC",
+                "kid": "ec-key",
+                "crv": "P-256",
+                "x": "AAAA",
+                "y": "BBBB"
+            }
+        ]
+    });
+
+    let serialized = jwks.to_string();
+    let report = inspect(serialized.as_bytes(), Some("keys.jwks"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    assert_eq!(obj.kind, Kind::JwkSet);
+
+    // Ensure private key material never appears anywhere in the serialized report.
+    let report_json = serde_json::to_string(&report).unwrap();
+    assert!(!report_json.contains(secret_marker));
+    assert!(obj.warnings.iter().any(|w| w.contains("redacted")));
+    assert!(obj.warnings.iter().any(|w| w.contains("weak")));
+
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "JWK Set keys")
+        .unwrap();
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[0][4], "1024 bits");
+    assert_eq!(table.rows[0][5], "Private / symmetric (redacted)");
+    assert_eq!(table.rows[0][6], "Legacy / weak");
+    assert_eq!(table.rows[1][4], "1952 bytes (pub)");
+    assert_eq!(table.rows[1][6], "Post-quantum");
+    assert_eq!(table.rows[2][6], "Classical (quantum-vulnerable)");
+}
+
+fn push_ssh_str(buf: &mut Vec<u8>, data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
+}
+
+#[test]
+fn openssh_public_keys_and_certificates_decode_attributes_and_warn_on_legacy() {
+    // 1. OpenSSH Ed25519 + legacy DSA public keys
+    let mut ed_blob = Vec::new();
+    push_ssh_str(&mut ed_blob, b"ssh-ed25519");
+    push_ssh_str(&mut ed_blob, &[0x42u8; 32]);
+
+    let mut dsa_blob = Vec::new();
+    push_ssh_str(&mut dsa_blob, b"ssh-dss");
+    push_ssh_str(&mut dsa_blob, &[0x01; 128]);
+
+    let authorized = format!(
+        "ssh-ed25519 {} alice@example\nssh-dss {} legacy@example\n",
+        STANDARD.encode(&ed_blob),
+        STANDARD.encode(&dsa_blob),
+    );
+    let report = inspect(authorized.as_bytes(), Some("id_ed25519.pub"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects.len(), 2);
+    assert_eq!(report.objects[0].kind, Kind::SshKey);
+    assert!(
+        report.objects[0]
+            .fields
+            .iter()
+            .any(|(k, v)| k == "Fingerprint (SHA-256)" && v.starts_with("SHA256:"))
+    );
+    assert!(
+        report.objects[1]
+            .warnings
+            .iter()
+            .any(|w| w.contains("ssh-dss"))
+    );
+
+    // 2. OpenSSH Ed25519 user certificate signed with legacy ssh-rsa
+    let mut cert_blob = Vec::new();
+    push_ssh_str(&mut cert_blob, b"ssh-ed25519-cert-v01@openssh.com");
+    push_ssh_str(&mut cert_blob, &[0x99; 32]); // nonce
+    push_ssh_str(&mut cert_blob, &[0x42; 32]); // ed25519 pubkey
+    cert_blob.extend_from_slice(&42u64.to_be_bytes()); // serial
+    cert_blob.extend_from_slice(&1u32.to_be_bytes()); // user cert
+    push_ssh_str(&mut cert_blob, b"alice-2026"); // key_id
+    let mut principals = Vec::new();
+    push_ssh_str(&mut principals, b"alice");
+    push_ssh_str(&mut principals, b"deploy");
+    push_ssh_str(&mut cert_blob, &principals);
+    cert_blob.extend_from_slice(&1_767_225_600u64.to_be_bytes()); // 2026-01-01 00:00:00 UTC
+    cert_blob.extend_from_slice(&1_767_312_000u64.to_be_bytes()); // 2026-01-02 00:00:00 UTC
+    push_ssh_str(&mut cert_blob, &[]); // critical options
+    let mut exts = Vec::new();
+    push_ssh_str(&mut exts, b"permit-pty");
+    push_ssh_str(&mut exts, &[]);
+    push_ssh_str(&mut cert_blob, &exts);
+    push_ssh_str(&mut cert_blob, &[]); // reserved
+    push_ssh_str(&mut cert_blob, &ed_blob); // signing CA key
+    let mut sig = Vec::new();
+    push_ssh_str(&mut sig, b"ssh-rsa");
+    push_ssh_str(&mut sig, &[0xCC; 256]);
+    push_ssh_str(&mut cert_blob, &sig);
+
+    let cert_line = format!(
+        "ssh-ed25519-cert-v01@openssh.com {} cert@example\n",
+        STANDARD.encode(&cert_blob)
+    );
+    let cert_report = inspect(cert_line.as_bytes(), Some("id_ed25519-cert.pub"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &cert_report.objects[0];
+    assert_eq!(obj.kind, Kind::SshCertificate);
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(field("Certificate type"), Some("User certificate (1)"));
+    assert_eq!(field("Key ID"), Some("alice-2026"));
+    assert_eq!(field("Valid principals"), Some("alice, deploy"));
+    assert_eq!(field("Valid after (UTC)"), Some("2026-01-01 00:00:00 UTC"));
+    assert_eq!(field("Valid before (UTC)"), Some("2026-01-02 00:00:00 UTC"));
+    assert_eq!(field("Extensions"), Some("permit-pty"));
+    assert_eq!(field("Cryptographic profile"), Some("Legacy / weak"));
+    assert!(obj.warnings.iter().any(|w| w.contains("ssh-rsa")));
+}

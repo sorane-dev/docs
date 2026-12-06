@@ -4,6 +4,7 @@
 mod asn1;
 mod attestation;
 mod crypto_profile;
+mod keys;
 mod objects;
 mod trusted_list;
 
@@ -43,6 +44,9 @@ pub const EXTENSIONS: &[&str] = &[
     "acrobatsecuritysettings",
     "sigstore",
     "intoto",
+    "jwk",
+    "jwks",
+    "pub",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -65,6 +69,9 @@ pub enum Kind {
     AdobeTrustList,
     SigstoreBundle,
     InTotoAttestation,
+    JwkSet,
+    SshKey,
+    SshCertificate,
     Asn1,
 }
 
@@ -85,6 +92,9 @@ impl Kind {
             Self::AdobeTrustList => "Adobe trust list",
             Self::SigstoreBundle => "Sigstore Bundle",
             Self::InTotoAttestation => "in-toto Attestation",
+            Self::JwkSet => "JSON Web Key (JWK / JWKS)",
+            Self::SshKey => "OpenSSH public key",
+            Self::SshCertificate => "OpenSSH certificate",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -105,6 +115,9 @@ impl Kind {
             Self::AdobeTrustList => &["xml", "acrobatsecuritysettings"],
             Self::SigstoreBundle => &["sigstore", "json", "jsonl"],
             Self::InTotoAttestation => &["intoto", "json", "jsonl"],
+            Self::JwkSet => &["jwk", "jwks", "json"],
+            Self::SshKey => &["pub"],
+            Self::SshCertificate => &["pub"],
             Self::Asn1 => &[],
         }
     }
@@ -270,11 +283,12 @@ pub fn inspect_page(
     let xml = trusted_list::candidate(trimmed);
     let pem = pem_label(trimmed).is_some();
     let att = attestation::candidate(trimmed);
-    if !(xml || pem || att || hinted || data.first() == Some(&0x30)) {
+    let key_doc = keys::candidate(trimmed);
+    if !(xml || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pem || att {
+        return if hinted || xml || pem || att || key_doc {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -294,6 +308,11 @@ pub fn inspect_page(
         vec![object]
     } else if att {
         let Some(objects) = attestation::inspect(trimmed)? else {
+            return Ok(None);
+        };
+        objects
+    } else if key_doc {
+        let Some(objects) = keys::inspect(trimmed)? else {
             return Ok(None);
         };
         objects
@@ -326,7 +345,7 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pem && !att,
+        file_offsets: !xml && !pem && !att && !key_doc,
         warnings: Vec::new(),
         objects,
     }))
