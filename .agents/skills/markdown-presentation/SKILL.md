@@ -89,17 +89,20 @@ Use numeric `###` headings for metrics—the engine automatically promotes them 
 ### 2. Before / After Comparisons & Arrow Timelines
 Write paired `Before` / `After` (or `課題` / `解決策`) headings for an arrow-bridged comparison, or `Step 1` / `Step 2` / `Step 3` for a numbered horizontal timeline with arrow connectors.
 
-### 3. Mermaid, PlantUML & Table-to-Chart
-Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. You can also turn any numeric Markdown table directly into a native editable chart with a single directive:
-- `<!-- _chart: column "四半期売上" -->` / `<!-- _chart: bar -->` / `<!-- _chart: line -->` / `<!-- _chart: pie -->`
+### 3. Mermaid, PlantUML, Inline SVG, QR Codes & Table-to-Chart
+Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. Beyond Mermaid/PlantUML:
+- ```` ```svg ```` — embed custom vector SVG diagrams/icons directly (auto-upscaled cleanly, with automatic light backing card on dark slides)
+- ```` ```qr ```` / ```` ```qrcode ```` — pure-Rust vector QR code (line 1 = URL/payload, optional line 2 = caption below)
+- ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart
+- `<!-- _chart: column "四半期売上" -->` / `bar` / `line` / `pie` — converts a numeric Markdown/CSV table into a native editable OOXML chart
 
-Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red).
+Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes.
 
 ### 4. Native LaTeX Math (OMML)
 Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
 
-### 5. Callout Cards & Syntax-Highlighted Code Boxes
-GitHub / Obsidian callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, or custom `x-ibis-blocks`) render as rounded cards with a colored left accent bar. Fenced code blocks (`rust`, `ts`, `js`, `py`, `sql`, `sh`, `yaml`, `markdown`, etc.) render in a rounded monospace box with a language badge and **native multi-color syntax highlighting** (editable text runs, light/dark aware).
+### 5. Callout Cards, Syntax-Highlighted Code & Unified Diffs
+GitHub / Obsidian callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, or custom `x-ibis-blocks`) render as rounded cards with a colored left accent bar. Fenced code blocks (`rust`, `ts`, `js`, `py`, `sql`, `sh`, `yaml`, `markdown`, `diff`/`patch`, etc.) render in a rounded monospace box with a language badge and **native multi-color syntax highlighting** (including red/green `+`/`-` and cyan `@@` diff highlighting, light/dark aware).
 
 ### 6. Progressive Animations & Auto-Morph
 Add motion with single-line directives:
@@ -115,10 +118,12 @@ Add `<!-- _layout: vertical -->` on a slide to render native East Asian vertical
 
 Override automatic detection on a single slide (`_`) or from that slide onward (no `_`):
 
-- `<!-- _layout: cover | section | kpi | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+- `<!-- _layout: cover | section | kpi | matrix | layers | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
+  - `matrix` (or 4 `###` SWOT headings `強み/弱み/機会/脅威` / `Strengths/Weaknesses/Opportunities/Threats`) creates a color-coded 2×2 quadrant grid
+  - `layers` creates full-width horizontal architectural bands stacked top-to-bottom
 - `<!-- _animate: bullets | cards | fade | none -->`
 - `<!-- _chart: column | bar | line | pie ["Title"] -->`
-- `<!-- _class: lead | invert | kpi | timeline | compare | cards | columns | vertical -->`
+- `<!-- _class: lead | invert | kpi | matrix | layers | timeline | compare | cards | columns | vertical -->`
 - `<!-- _backgroundColor: #0F172A -->` / `<!-- _color: #F8FAFC -->`
 - `<!-- _header: "..." -->` / `<!-- _footer: "..." -->` / `<!-- _paginate: false | skip | hold -->`
 - `<!-- _transition: fade 400ms | push 500ms | wipe 500ms | morph 650ms -->`
@@ -126,7 +131,7 @@ Override automatic detection on a single slide (`_`) or from that slide onward (
 
 ## Quality Checklist Before Finishing
 
-1. **Rhythm & variety:** Alternate between KPI/card slides, timelines/comparisons, diagram/chart slides, and section dividers so consecutive slides do not share the same visual silhouette.
-2. **Card symmetry:** Keep Auto-Card / KPI slides to 2–4 `###` sections (Timeline to 3–5) with balanced bullet counts.
+1. **Rhythm & variety:** Alternate between KPI/card slides, 2×2 matrix/layers, timelines/comparisons, diagram/chart slides, and section dividers so consecutive slides do not share the same visual silhouette.
+2. **Card symmetry:** Keep Auto-Card / KPI slides to 2–4 `###` sections (Timeline/Layers to 3–5, Matrix to 4) with balanced bullet counts.
 3. **Diagram readability:** Keep Mermaid/PlantUML nodes concise (4–7 nodes per diagram). Use `flowchart LR` for wide horizontal slides.
 4. **Verify output:** Run `--export ai-json` to check `diagnostics` (`out_of_bounds`, `shape_overlap`, `text_overflow`, `font_shrunk`, `dense_table`, `high_text_density`), and open in soraneDocs **Split** mode (`Source | Split | Visual`) or export with `--export pptx` / `--export png` to visually inspect margins, contrast, and diagram proportions.

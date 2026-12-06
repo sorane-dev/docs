@@ -519,6 +519,8 @@ pub(super) enum LayoutHint {
     Kpi,
     Timeline,
     Compare,
+    Matrix,
+    Layers,
     Split,
     VisualLeft,
     VisualTop,
@@ -538,6 +540,8 @@ impl LayoutHint {
                 "kpi" | "stats" | "metrics" => return Self::Kpi,
                 "timeline" | "steps" | "process" | "roadmap" => return Self::Timeline,
                 "compare" | "versus" | "before-after" => return Self::Compare,
+                "matrix" | "swot" | "quadrant" | "2x2" => return Self::Matrix,
+                "layers" | "layer" | "architecture" | "funnel" => return Self::Layers,
                 "split" | "visual-right" => return Self::Split,
                 "visual-left" | "left" => return Self::VisualLeft,
                 "visual-top" | "wide" | "stack" => return Self::VisualTop,
@@ -555,6 +559,8 @@ impl LayoutHint {
                 "kpi" | "stats" => return Self::Kpi,
                 "timeline" | "steps" => return Self::Timeline,
                 "compare" => return Self::Compare,
+                "matrix" | "swot" => return Self::Matrix,
+                "layers" | "architecture" => return Self::Layers,
                 "visual-left" => return Self::VisualLeft,
                 "visual-top" | "wide" => return Self::VisualTop,
                 "grid" => return Self::Grid,
@@ -712,10 +718,7 @@ fn is_code_style(style: Option<&str>) -> bool {
 }
 
 fn code_language_from_style(style: Option<&str>) -> Option<String> {
-    let s = style?;
-    let suffix = s.strip_prefix(super::MARKDOWN_CODE_STYLE_PREFIX)?;
-    let lang = suffix.trim_start_matches(['-', ':', ' ']).trim();
-    (!lang.is_empty()).then(|| lang.to_owned())
+    super::markdown_code_language(style)
 }
 
 fn is_quote_style(style: Option<&str>) -> bool {
@@ -882,11 +885,17 @@ pub(super) fn convert_flow_paragraph(
                 });
             }
             FlowRunKind::CheckBox { checked, .. } => {
+                let color = if *checked {
+                    if palette.is_dark { Rgb(0x4ADE80) } else { Rgb(0x16A34A) }
+                } else {
+                    palette.muted
+                };
                 runs.push(Run {
                     text: if *checked { "☑ " } else { "☐ " }.to_string(),
                     style: RunStyle {
                         font_size: Some(base_size),
-                        color: Some(palette.primary),
+                        bold: checked.then_some(true),
+                        color: Some(color),
                         ..RunStyle::default()
                     },
                 });
@@ -899,7 +908,13 @@ pub(super) fn convert_flow_paragraph(
         return None;
     }
 
-    let (bullet, level, margin_left, indent) = if let Some(ListRef { num_id, level }) = p.list {
+    let starts_with_checkbox = p
+        .runs
+        .first()
+        .is_some_and(|r| matches!(r.kind, FlowRunKind::CheckBox { .. }));
+    let (bullet, level, margin_left, indent) = if starts_with_checkbox {
+        (None, 0, 0, 0)
+    } else if let Some(ListRef { num_id, level }) = p.list {
         let lvl = level.min(4) as u8;
         let glyph = if num_id == 2 {
             "1.".to_string()
@@ -1879,6 +1894,28 @@ fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePale
         },
     };
 
+    // Unified diff / patch highlighting
+    if matches!(lang, "diff" | "patch") {
+        let (add_col, del_col, hunk_col) = if palette.is_dark {
+            (Rgb(0x4ADE80), Rgb(0xF87171), Rgb(0x38BDF8))
+        } else {
+            (Rgb(0x15803D), Rgb(0xB91C1C), Rgb(0x0369A1))
+        };
+        if line.starts_with("@@") {
+            return vec![make_run(line.to_string(), hunk_col, true, false)];
+        }
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+            return vec![make_run(line.to_string(), cmt_col, true, false)];
+        }
+        if line.starts_with('+') {
+            return vec![make_run(line.to_string(), add_col, true, false)];
+        }
+        if line.starts_with('-') {
+            return vec![make_run(line.to_string(), del_col, true, false)];
+        }
+        return vec![make_run(line.to_string(), palette.code_text, false, false)];
+    }
+
     // Whole-line comments (Markdown HTML comment, hash comment for py/sh/yaml, //, --)
     let trimmed = line.trim_start();
     if trimmed.starts_with("<!--")
@@ -2265,6 +2302,20 @@ fn looks_like_compare_pair(sections: &[Vec<Paragraph>]) -> bool {
     pairs
         .iter()
         .any(|(a, b)| (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a)))
+}
+
+fn looks_like_swot_matrix(sections: &[Vec<Paragraph>]) -> bool {
+    if sections.len() != 4 {
+        return false;
+    }
+    let headings: Vec<String> = sections
+        .iter()
+        .map(|s| section_heading_text(s).to_ascii_lowercase())
+        .collect();
+    let has = |kws: &[&str]| headings.iter().any(|h| kws.iter().any(|k| h.contains(k)));
+    let en_swot = has(&["strength"]) && has(&["weakness"]) && has(&["opportunit"]) && has(&["threat"]);
+    let ja_swot = has(&["強み"]) && has(&["弱み"]) && has(&["機会"]) && has(&["脅威"]);
+    en_swot || ja_swot
 }
 
 fn build_arrow_line(
@@ -3270,7 +3321,7 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 4. Structured multi-section layouts: KPI / Timeline / Compare / Auto-Cards / Columns
+    // 4. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
     if matches!(
         ctx.layout_hint,
         LayoutHint::Auto
@@ -3279,8 +3330,107 @@ pub(super) fn layout_auto_slide(
             | LayoutHint::Kpi
             | LayoutHint::Timeline
             | LayoutHint::Compare
+            | LayoutHint::Matrix
+            | LayoutHint::Layers
     ) && let Some(sections) = group_card_sections(&blocks)
     {
+        if (ctx.layout_hint == LayoutHint::Matrix && sections.len() == 4)
+            || (ctx.layout_hint == LayoutHint::Auto && looks_like_swot_matrix(&sections))
+        {
+            let gap_x = scale_x(COLUMN_GAP, slide_size);
+            let gap_y = scale_y(BLOCK_GAP, slide_size);
+            let cell_w = (content_rect.width - gap_x) / 2;
+            let cell_h = (content_rect.height - gap_y) / 2;
+            let accents = [
+                palette.primary,
+                Rgb(0xD97706),
+                palette.secondary,
+                Rgb(0xDC2626),
+            ];
+            for (i, paras) in sections.into_iter().enumerate() {
+                let col = (i % 2) as i64;
+                let row = (i / 2) as i64;
+                let card_rect = EmuRect::new(
+                    content_rect.x + col * (cell_w + gap_x),
+                    content_rect.y + row * (cell_h + gap_y),
+                    cell_w,
+                    cell_h,
+                );
+                let shapes = build_card_shapes(
+                    card_rect,
+                    paras,
+                    palette,
+                    true,
+                    accents[i % accents.len()],
+                    fresh_shape_id,
+                );
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
+        if ctx.layout_hint == LayoutHint::Layers {
+            let n = sections.len() as i64;
+            let gap_y = scale_y(BLOCK_GAP * 75 / 100, slide_size);
+            let band_h = ((content_rect.height - gap_y * (n - 1)) / n).max(600_000);
+            let label_w = (content_rect.width * 26 / 100).clamp(2_200_000, 3_400_000);
+            let body_w = (content_rect.width - label_w - 80_000).max(1_000_000);
+            for (i, mut paras) in sections.into_iter().enumerate() {
+                let y = content_rect.y + i as i64 * (band_h + gap_y);
+                let pct = if n <= 1 { 0 } else { (i as u32 * 70) / (n as u32 - 1) };
+                let band_accent = blend_rgb(palette.primary, palette.secondary, pct);
+
+                let heading_para = if !paras.is_empty() {
+                    let mut h = paras.remove(0);
+                    h.align = Some(TextAlign::Center);
+                    h.space_before = 0;
+                    h.space_after = 0;
+                    for r in &mut h.runs {
+                        r.style.color = Some(Rgb::WHITE);
+                        r.style.bold = Some(true);
+                        r.style.font_size = Some(r.style.font_size.unwrap_or(1800).min(1900));
+                    }
+                    h
+                } else {
+                    Paragraph::default()
+                };
+
+                let label_rect = EmuRect::new(content_rect.x, y, label_w, band_h);
+                let mut label_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(band_accent)),
+                    None,
+                );
+                let mut label_paras = vec![heading_para];
+                let label_insets = Insets { left: 100_000, right: 100_000, top: 60_000, bottom: 60_000 };
+                autofit_paragraphs(&mut label_paras, label_rect.width, label_rect.height, label_insets, 1100);
+                label_card.text = Some(make_text_body(label_paras, VerticalAnchor::Middle, label_insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    label_rect,
+                    ShapeKind::Auto(label_card),
+                ));
+
+                let body_rect = EmuRect::new(content_rect.x + label_w + 80_000, y, body_w, band_h);
+                let body_insets = Insets { left: 160_000, right: 160_000, top: 70_000, bottom: 70_000 };
+                autofit_paragraphs(&mut paras, body_rect.width, body_rect.height, body_insets, 1100);
+                let mut body_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(palette.surface_subtle)),
+                    Some(solid_stroke(palette.card_border, 9_525)),
+                );
+                body_card.text = Some(make_text_body(paras, VerticalAnchor::Middle, body_insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    body_rect,
+                    ShapeKind::Auto(body_card),
+                ));
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
         if ctx.layout_hint == LayoutHint::Kpi
             || (ctx.layout_hint == LayoutHint::Auto && looks_like_kpi_sections(&sections))
         {
@@ -3861,8 +4011,8 @@ fn layout_vertical_stack(
     };
 
     // Fast path: single text flow occupies the entire area with autofit
-    if items.len() == 1
-        && let FlowItem::TextFlow(mut paras) = items.pop().unwrap()
+    if items.len() == 1 && matches!(items[0], FlowItem::TextFlow(_))
+        && let Some(FlowItem::TextFlow(mut paras)) = items.pop()
     {
         autofit_paragraphs(&mut paras, area.width, area.height, default_box_insets, 1100);
         let shape = take_or_new_textbox(
