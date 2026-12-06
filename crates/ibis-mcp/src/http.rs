@@ -28,6 +28,9 @@ use crate::protocol::Server;
 
 /// The path the server answers on.
 const PATH: &str = "/mcp";
+const LATEST_PROTOCOL_VERSION: &str = "2026-07-28";
+const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
+const HEADER_MISMATCH: i64 = -32020;
 
 /// What the HTTP server is told.
 #[derive(Clone, Debug)]
@@ -199,6 +202,40 @@ fn header_value(request: &Request, name: &str) -> Option<String> {
     request.headers().iter().find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string())
 }
 
+/// Validate the standard request headers introduced by MCP 2026-07-28 (SEP-2243).
+/// Older clients do not send them, so they remain valid on the negotiated 2025 transport.
+fn validate_standard_headers(body: &Value, mcp_method: Option<&str>, mcp_name: Option<&str>) -> Result<(), String> {
+    let Some(method) = body.get("method").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let params = body.get("params").unwrap_or(&Value::Null);
+    let modern = method == "server/discover"
+        || params.get("_meta").and_then(|meta| meta.get(VERSION_KEY)).and_then(Value::as_str) == Some(LATEST_PROTOCOL_VERSION);
+    if !modern {
+        return Ok(());
+    }
+    if mcp_method.map(str::trim) != Some(method) {
+        return Err("Mcp-Method does not match the JSON-RPC method".into());
+    }
+    let expected_name = params.get("name").or_else(|| params.get("uri")).and_then(Value::as_str);
+    if let Some(expected_name) = expected_name
+        && mcp_name.map(str::trim) != Some(expected_name)
+    {
+        return Err("Mcp-Name does not match the JSON-RPC name or URI".into());
+    }
+    Ok(())
+}
+
+fn header_mismatch(body: &Value, message: &str) -> String {
+    let id = body.get("id").cloned().unwrap_or(Value::Null);
+    serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": HEADER_MISMATCH, "message": "HeaderMismatch", "data": { "detail": message } }
+    })
+    .to_string()
+}
+
 /// Answer with a short plain reason (or the JSON `body`).
 fn respond(request: Request, status: u16, reason: &str, body: Option<String>) {
     let json = body.is_some();
@@ -232,6 +269,11 @@ fn serve_request(config: &HttpConfig, work: &Sender<(String, Sender<Option<Strin
     let Ok(text) = String::from_utf8(body) else {
         return respond(request, 400, "the body is not UTF-8", None);
     };
+    if let Ok(message) = serde_json::from_str::<Value>(&text)
+        && let Err(detail) = validate_standard_headers(&message, header_value(&request, "Mcp-Method").as_deref(), header_value(&request, "Mcp-Name").as_deref())
+    {
+        return respond(request, 400, "header mismatch", Some(header_mismatch(&message, &detail)));
+    }
     let (answer, wait) = mpsc::channel();
     if work.send((text, answer)).is_err() {
         return respond(request, 500, "the server is stopping", None);
@@ -306,5 +348,25 @@ mod tests {
         load.done();
         assert!(!load.admit(&config, t0 + Duration::from_secs(30)), "three in the minute");
         assert!(load.admit(&config, t0 + Duration::from_secs(61)), "the minute has passed");
+    }
+
+    #[test]
+    fn modern_standard_headers_match_method_and_name() {
+        let modern = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "app_list_documents",
+                "_meta": { "io.modelcontextprotocol/protocolVersion": LATEST_PROTOCOL_VERSION },
+            },
+        });
+        assert_eq!(validate_standard_headers(&modern, Some("tools/call"), Some("app_list_documents")), Ok(()));
+        assert!(validate_standard_headers(&modern, None, Some("app_list_documents")).is_err());
+        assert!(validate_standard_headers(&modern, Some("TOOLS/CALL"), Some("app_list_documents")).is_err());
+        assert!(validate_standard_headers(&modern, Some("tools/call"), None).is_err());
+        assert!(validate_standard_headers(&modern, Some("tools/call"), Some("another_tool")).is_err());
+        let legacy = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
+        assert_eq!(validate_standard_headers(&legacy, None, None), Ok(()));
     }
 }

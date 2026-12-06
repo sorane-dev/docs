@@ -102,7 +102,7 @@ impl Server {
         let mut response = self.request(id, method, &params);
         if modern && let Some(result) = response.get_mut("result").and_then(Value::as_object_mut) {
             result.entry("resultType").or_insert_with(|| json!("complete"));
-            if matches!(method, "server/discover" | "tools/list" | "resources/list" | "resources/read" | "prompts/list") {
+            if matches!(method, "server/discover" | "tools/list" | "resources/list" | "resources/templates/list" | "resources/read" | "prompts/list") {
                 // Catalog and resource responses can depend on the server's access settings.
                 result.insert("cacheScope".into(), json!("private"));
                 result.insert("ttlMs".into(), json!(0));
@@ -151,6 +151,7 @@ impl Server {
             }
             "tools/call" => self.call(id, params),
             "resources/list" => ok(json!({ "resources": Self::list_resources() })),
+            "resources/templates/list" => ok(json!({ "resourceTemplates": [] })),
             "resources/read" => self.read_resource(id, params),
             "prompts/list" => ok(json!({ "prompts": Self::list_prompts() })),
             "prompts/get" => self.get_prompt(id, params),

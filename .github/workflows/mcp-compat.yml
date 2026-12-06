@@ -1,0 +1,41 @@
+name: MCP compatibility
+on:
+  push:
+    branches: [sorane]
+    paths:
+      - 'crates/ibis-mcp/**'
+      - 'crates/ibis-doc-service/**'
+      - 'Cargo.lock'
+      - 'scripts/check-mcp-conformance.sh'
+      - '.github/workflows/mcp-compat.yml'
+  pull_request:
+    paths:
+      - 'crates/ibis-mcp/**'
+      - 'crates/ibis-doc-service/**'
+      - 'Cargo.lock'
+      - 'scripts/check-mcp-conformance.sh'
+      - '.github/workflows/mcp-compat.yml'
+permissions:
+  contents: read
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-28
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - run: cargo test --locked -p ibis-mcp
+      - run: cargo build --locked -p ibis-mcp --bin ibisOffice-mcp
+      - name: Check MCP 2025-11-25 and 2026-07-28 compatibility
+        run: bash scripts/check-mcp-conformance.sh

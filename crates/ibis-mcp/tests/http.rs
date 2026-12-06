@@ -80,8 +80,16 @@ fn post(port: u16, host: &str, extra: &str, body: &str) -> (u16, String) {
 }
 
 fn rpc(port: u16, id: u64, method: &str, params: Value) -> Value {
+    let modern = method == "server/discover"
+        || params["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28";
+    let headers = if modern {
+        let name = params.get("name").or_else(|| params.get("uri")).and_then(Value::as_str);
+        format!("Mcp-Method: {method}\r\n{}", name.map_or_else(String::new, |name| format!("Mcp-Name: {name}\r\n")))
+    } else {
+        String::new()
+    };
     let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
-    let (status, answer) = post(port, &format!("127.0.0.1:{port}"), "", &body);
+    let (status, answer) = post(port, &format!("127.0.0.1:{port}"), &headers, &body);
     assert_eq!(status, 200, "{answer}");
     serde_json::from_str(&answer).unwrap()
 }
@@ -156,6 +164,32 @@ fn http_read_only_offers_no_writing_tool() {
     let list = tools["result"]["tools"].as_array().unwrap();
     assert!(list.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
     assert_eq!(call(server.port, 2, "docx_insert_text", json!({}))["error"]["code"], -32602);
+}
+
+#[test]
+fn http_modern_requests_require_matching_standard_headers() {
+    let server = start(Service::new(&[], true, Limits::default()), HttpConfig::default());
+    let port = server.port;
+    let params = json!({
+        "name": "app_list_documents",
+        "arguments": {},
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+    });
+    let body = json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": params }).to_string();
+    for headers in [
+        "Mcp-Name: app_list_documents\r\n",
+        "Mcp-Method: TOOLS/CALL\r\nMcp-Name: app_list_documents\r\n",
+        "Mcp-Method: tools/call\r\n",
+        "Mcp-Method: tools/call\r\nMcp-Name: another_tool\r\n",
+    ] {
+        let (status, answer) = post(port, &format!("127.0.0.1:{port}"), headers, &body);
+        assert_eq!(status, 400, "{headers}: {answer}");
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(answer["id"], 42);
+        assert_eq!(answer["error"]["code"], -32020);
+    }
+    let (status, answer) = post(port, &format!("127.0.0.1:{port}"), "mcp-method: tools/call\r\nMCP-NAME: app_list_documents\r\n", &body);
+    assert_eq!(status, 200, "{answer}");
 }
 
 #[test]
