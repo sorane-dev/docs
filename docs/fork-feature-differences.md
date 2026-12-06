@@ -1,6 +1,18 @@
 # soraneDocs と upstream ibisOffice（main）の差分
 
-2026-12-01 時点。比較対象は upstream [`ibisjp/ibis-office` (`main`)](https://github.com/ibisjp/ibis-office)（[`a82e96c3`](https://github.com/ibisjp/ibis-office/commit/a82e96c3)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)（2026-12-01 統合時点）。
+2026-12-06 時点。比較対象は upstream [`ibisjp/ibis-office`](https://github.com/ibisjp/ibis-office)（`v0.8.11` 配布物および本リポジトリ `main` 追跡コミット [`a82e96c3`](https://github.com/ibisjp/ibis-office/commit/a82e96c3)）と [`sorane-dev/docs` (`sorane`)](https://github.com/sorane-dev/docs)。
+
+## 配布物・コード規模の目安
+
+| 対象 | ibisOffice (`v0.8.11`) | soraneDocs (`sorane` CI) | 差分目安 |
+| --- | ---: | ---: | ---: |
+| macOS | 66.64 MiB (`.zip`) | 80.28 MiB (`desktop-ci-macos-arm64`※) | +13.6 MiB (+20%) |
+| Linux AppImage | 74.56 MiB (`.AppImage`) | 95.79 MiB (`desktop-ci-linux-x64`※) | +21.2 MiB (+28%) |
+| Windows x64 | 93.27 MiB (`.zip`) | 97.90 MiB (`desktop-ci-windows-x64`※) | +4.6 MiB (+5%) |
+| Web (WASM + glue) | 48.05 MiB (`Web.zip`) | 56.57 MiB (`wasm-ci-bom`※) | +8.5 MiB (+18%) |
+| Android / iOS | — | 39.68 MiB / 57.36 MiB※ | Fork 独自 |
+
+※ `soraneDocs` 側の CI アーティファクトには CycloneDX SBOM/CBOM・`build-info.json` 等を含みます。Web 配信全体（フォントチャンク・ギャラリー含む `tested-web-assets`）は約 150 MiB です。ソースコードは `sorane` 時点で 46 クレート（うち Fork 独自 18 クレート）・Rust 約 126.5 万行となっています。
 
 ## upstream 統合後の継承状況
 
@@ -14,12 +26,12 @@
 
 ### 重複実装の確認・整理
 
-表計算の機械可読性チェックは upstream のパネルに統一し、fork 独自のファイル検査・JSON/CSV 出力は廃止済み。また、旧 R2 動的フォントサブセット配信も `631403f` で廃止し、upstream 由来の `tools/ibis-font-subsetter` による静的フォントチャンク配信へ統一している。
+表計算の機械可読性チェックは upstream のパネルに統一し、fork 独自のファイル検査・JSON/CSV 出力は廃止済み。また、旧 R2 動的フォントサブセット配信も `631403f` で廃止し、upstream 由来の `tools/ibis-font-subsetter` による静的フォントチャンク配信へ統一している。旧レガシー文書配信機能も `#474` で削除し、暗号化文書配信は [`sorane-dev/send`](https://github.com/sorane-dev/send) へ分離した。
 
 | 比較した機能 | soraneDocs 側で引き続き維持・拡張している処理 |
 | --- | --- |
 | HTML 書き出し | upstream の表計算メニューは現在のシートを出力する。Web 用処理は可視シートをまとめて出力し、スライドも構造化 HTML に変換する（[browser-html-export.md](browser-html-export.md)）。 |
-| Markdown・Mermaid・PlantUML | 複数形式での Markdown 入出力、ブロック単位 `SourceMap` 双方向同期、Mermaid 原文保持、および Mermaid IR を共有した PlantUML 18 図種のオフライン SVG 描画を扱う。 |
+| Markdown・Mermaid・PlantUML・Marp | 複数形式での Markdown 入出力、ブロック単位 `SourceMap` 双方向同期、Marp スライド作成、Mermaid 原文保持、および Mermaid IR を共有した PlantUML 18 図種のオフライン SVG 描画を扱う。 |
 | ODF 読み込み | 入れ子になった領域の読み込み、繰り返し列と非表示行列の処理を追加している。 |
 
 ### soraneDocs 側の主な機能差分
@@ -27,18 +39,25 @@
 | 領域 | soraneDocs 側の追加・拡張 | 確認箇所 |
 | --- | --- | --- |
 | ナレッジワークスペース & Binding IR | Obsidian 風デスクトップシェル `SoraneWorkspace`（ペイン分割、タブ固定・履歴、コマンドパレット、デイリーノート、Wiki リンク、OKF v0.3、タグブラウザ、Outgoing Links、Local Graph、Outline、Office インスペクタ、Git ドック）。さらに統一 Binding IR（XLSX/XML/PDF AcroForm/DOCX 双方向バインディング）と Vault 抽出ソースを統合した Form Assist を搭載。 | `crates/sorane-workspace`、`crates/ibis-formats/src/binding_ir/`、[設計書](design/desktop-workspace-ui.md)、[Binding IR 設計](design/binding-ir-architecture.md) |
-| Markdown・Mermaid・PlantUML | CommonMark 0.31.2 全 652 例検証、ブロック単位 `SourceMap` と WYSIWYG 外科的書き戻し、双方向カーソル/スクロール同期。Mermaid 描画資産を共有した PlantUML（UML 全般・Mindmap/WBS/Gantt・C4/JSON/YAML/EBNF/nwdiag・軽量テーマ）のオフライン SVG 描画。 | [Markdown リファレンス](markdown-reference-ja.md)、[Mermaid 互換性](mermaid-compatibility.md)、[PlantUML 変換・対応境界](plantuml-sequence-conversion.md) |
-| 一太郎・OASYS・Visio・UOF・WordPerfect・DocuWorks・Hancom・EPUB | 一太郎（`.jtd`/`.jtt`/`.jttc`）、OASYS（オンライン署名 `.bin`・OASYS/Win `.oas`/`.oa2`）、Visio (`.vsdx`)、UOF (`.uot`)、WordPerfect (`.wpd`) + WPG 2、DocuWorks (`.xdw`/`.xbd`)、Hancom (`.hwp`/`.hwpx`)、EPUB 3、JustSystems レガシー（`.jhd`/`.jsd` 等）。 | [JTD プレビュー](jtd-preview.md)、`crates/ibis-formats/src/oasys.rs`、`crates/ibis-vsdx`、`crates/ibis-formats/src/{uot,wpd,epub,hwp,hwpx}.rs` |
-| CAD・BIM・GIS・GeoTIFF・構造化プレビュー | DXF、SXF（`.sfc`/`.p21`）、JWW、IFC、CityGML、J-LandXML（地形 TIN・中心線形の直線・円曲線・クロソイドの平面図、測点と縦横断の照合）、国土地理院 基盤地図情報 GML（単体・ZIP）、GeoTIFF（座標・符号付きラスタ）、GeoJSON、Shapefile/DBF、KML/KMZ、GPX、GTFS。制作素材画像（HEIC/DPX/Cineon/OpenEXR/JPEG 2000）、Access (`.mdb`/`.accdb`)、Parquet/Arrow IPC/JSONL/YAML/TOML/Jupyter/RDF の構造化プレビュー。 | `crates/ibis-formats/src/{cad,ifc,citygml,landxml,fgd,gis,gtfs,access,structured_preview}.rs`、[画像プレビュー](production-image-preview-ja.md) |
-| BI・外部データ・分析 | Power Query M 言語インタプリタ（`crates/ibis-m-lang`）、Turso/SQLite による CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite の結合クエリ・Excel テーブル書き出し・一括更新・スキーマ変更検知・品質チェックゲート。コホート分析、統計パネル、予測シート、ソルバー、文字コード保持 CSV 上書き保存。 | `crates/ibis-m-lang`、`crates/ibis-doc-service/src/tools_sqlite.rs`、[CSV 保存](design/csv-in-place-encoding.md) |
+| Markdown・Mermaid・PlantUML・Marp | CommonMark 0.31.2 全 652 例検証、ブロック単位 `SourceMap` と WYSIWYG 外科的書き戻し、双方向カーソル/スクロール同期、Marp スライド作成。Mermaid 描画資産を共有した PlantUML（UML 全般・Mindmap/WBS/Gantt・C4/JSON/YAML/EBNF/nwdiag・軽量テーマ）のオフライン SVG 描画。 | [Markdown リファレンス](markdown-reference-ja.md)、[Mermaid 互換性](mermaid-compatibility.md)、[PlantUML 変換・対応境界](plantuml-sequence-conversion.md) |
+| 一太郎・OASYS・Visio・UOF・WordPerfect・IDML・DocuWorks・Hancom・EPUB | 一太郎（`.jtd`/`.jtt`/`.jttc`）、OASYS（オンライン署名 `.bin`・OASYS/Win `.oas`/`.oa2`）、Visio (`.vsdx`)、UOF (`.uot`)、WordPerfect (`.wpd`) + WPG 2、Adobe InDesign IDML、DocuWorks (`.xdw`/`.xbd`)、Hancom (`.hwp`/`.hwpx`)、EPUB 3、JustSystems レガシー（`.jhd`/`.jsd` 等）。 | [JTD プレビュー](jtd-preview.md)、`crates/ibis-formats/src/{oasys,uot,wpd,idml,epub,hwp,hwpx}.rs`、`crates/ibis-vsdx` |
+| CAD・BIM・GIS・GeoTIFF・構造化プレビュー | DXF、SXF（`.sfc`/`.p21`）、JWW、IFC、CityGML、J-LandXML（地形 TIN・中心線形の直線・円曲線・クロソイドの平面図、測点と縦横断の照合）、国土地理院 基盤地図情報 GML（単体・ZIP）、GeoTIFF（座標・符号付きラスタ）、GeoJSON、Shapefile/DBF、KML/KMZ、GPX、GTFS。制作素材画像（HEIC/DPX/Cineon/OpenEXR/JPEG 2000）、Access (`.mdb`/`.accdb`)、Parquet/Arrow IPC/JSONL（ShareGPT 等の AI データセット検査含む）/YAML/TOML/Jupyter/RDF の構造化プレビュー。 | `crates/ibis-formats/src/{cad,ifc,citygml,landxml,fgd,gis,gtfs,access,structured_preview}.rs`、[画像プレビュー](production-image-preview-ja.md) |
+| BI・外部データ・EDINET・分析 | Power Query M 言語インタプリタ（`crates/ibis-m-lang`）、Turso/SQLite による CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite の結合クエリ・Excel テーブル書き出し・一括更新・スキーマ変更検知・品質チェックゲート。EDINET 財務データからのポータブル Markdown レポート／スライド生成と Assistant プレビュー。コホート分析、統計パネル、予測シート、ソルバー、文字コード保持 CSV 上書き保存。 | `crates/ibis-m-lang`、`crates/ibis-doc-service/src/tools_sqlite.rs`、[CSV 保存](design/csv-in-place-encoding.md) |
+| 暗号危殆化対応・PKI / CBOM インスペクタ | ローカル完結の PKI インスペクタ拡張：PQC / Hybrid / Catalyst OID・量子耐性属性・CT SCT 拡張、長期署名（CAdES / PDF CMS・RFC 3161 タイムスタンプ）の危殆化タイムライン＆Mermaid 可視化、IETF PLANTS マークル木証明書（MTC）包含パス可視化、Sigstore Bundle / GitHub Artifact Attestations (`.intoto.jsonl`) / in-toto SLSA 来歴インスペクタ、JWK/JWKS（秘密鍵秘匿）・OpenSSH 公開鍵／証明書インスペクタ。CBOM 拡張：NIST IR 8547 / CNSA 2.0 / CRYPTREC 基準の PQC 移行リスク分類・HNDL 優先度・版間引き継ぎ移行レビュー台帳（`--export cbom-migration`）、実物 PKI からの CBOM ドラフト生成＆申告 CBOM 乖離チェック、複数ビルド横断 SQLite 暗号資産検索。 | `crates/ibis-formats/src/pki/`、`crates/ibis-formats/src/sbom_review/`、[署名検査](signature-inspection.md) |
 | 測量点群 | LAS/LAZ の平面図、ファイルに記録された座標参照系、点数、標高範囲、分類別の件数。 | `crates/ibis-formats/src/point_cloud.rs` |
 | 名簿・日本語データ・Reconcile | `FIELDMATCH` 系の氏名・異体字・読み・住所・日付・識別番号等の突合、`ExternalReconcileRegistry` の法人・氏名・異体字・電話番号ドメイン拡張、ABR 住所照合、日付レビュー、異体字辞書、行政 PUP/外字確認と Unicode/IVS 正規化。 | [サンプル](samples/field-match.xlsx)、[異体字調査](design/variant-review-upstream-assessment.md) |
 | 建築確認申請ワークフロー | 共通物件データ検証、確認申請書 DOCX・建築工事届／省エネ仕様表 XLSX 差し込み（既存セル・書式保持）、ICBA 確認申請 XML 双方向変換・補正差分比較、IFC メタデータ抽出。 | [建築確認フォーム](building-confirmation-forms-ja.md)、[ICBA XML](building-icba-xml-ja.md)、[CAD/BIM ロードマップ](building-cad-bim-roadmap-ja.md) |
 | 法令・医療 | e-Gov 法令 XML／Lawtext 双方向変換・新旧対照表。UKE/DPC、FHIR/CDA/HL7 v2、非診断用 DICOM（Non-SaMD 範囲）の取り込み・閲覧。 | [法令五点セット](lawtext-five-set-ja.md)、[医療拡張](design/medical-domain-extension.md) |
 | 署名・資格情報・Spot・IC カード | 文書電子署名検査、画像 C2PA 検証、SD-JWT・mDOC・OID4VP 連携、ネイティブ IC カード読み取り、Spot のフォーム受付と名簿出力。 | [soraneSend との分担](design/soranesend-integration.md) |
-| AI アシスタント・MCP 拡張 | デスクトップ OpenAI 互換 API 連携の Assistant サイドバー、Web 版 Assistant Gemini OAuth。`ibis-mcp` / `ibis-doc-service` での SQLite・ピボット・チャート・プレフィル・建築確認・Binding IR・学籍文書検証・CAD/GIS 抽出・ウォレット MCP ツール群とライブ Assistant 再接続ブリッジ。加えて M365→GWS 移行支援として PDF 結合/分割/回転/墨消し（`pdf_*`）、提出前検査・サニタイズ（`doc_inspect_risks`/`doc_sanitize`）、DOCX 差し込み印刷（`docx_mail_merge`）、回収ファイル串刺し集計（`xlsx_consolidate_*`）、Shift_JIS ZIP 復号・メール/アーカイブ展開（`archive_*`）、2ファイル新旧比較（`doc_compare`）、VBA マクロ静的解析（`vba_inspect`）を搭載。 | [アシスタント設計](ai-assistant-design.md)、[MCP ガイド](mcp-ja.md) |
+| AI アシスタント・MCP 拡張 | デスクトップ OpenAI 互換 API 連携の Assistant サイドバー、Web 版 Assistant Gemini OAuth、外部の読み取り専用 MCP ツール接続、編集前後のヘッドレス文書／スライドレイアウト検査。`ibis-mcp` / `ibis-doc-service` での SQLite・ピボット・チャート・プレフィル・建築確認・Binding IR・学籍文書検証・CAD/GIS 抽出・ウォレット MCP ツール群とライブ Assistant 再接続ブリッジ。加えて M365→GWS 移行支援として PDF 結合/分割/回転/墨消し（`pdf_*`）、提出前検査・サニタイズ（`doc_inspect_risks`/`doc_sanitize`）、DOCX 差し込み印刷（`docx_mail_merge`）、回収ファイル串刺し集計（`xlsx_consolidate_*`）、Shift_JIS ZIP 復号・メール/アーカイブ展開（`archive_*`）、2ファイル新旧比較（`doc_compare`）、VBA マクロ静的解析（`vba_inspect`）を搭載。 | [アシスタント設計](ai-assistant-design.md)、[MCP ガイド](mcp-ja.md) |
 | Web・PWA・認証・配信 | `docs.sorane.dev` / `ibis.sorane.dev` での PWA オフラインローカルファイル対応、GitHub App Vault 連携、Google アカウントログイン・Google Drive 保存、macOS Passkey Associated Domains、構造化 HTML 書き出し、Wasm Brotli 単一/分割配信、静的日本語フォントサブセット。 | [PWA](pwa-ja.md)、[HTML 出力](browser-html-export.md)、[埋め込み](web-embedding-ja.md)、[Wasm 配信](web-wasm-delivery.md) |
-| デスクトップ・モバイル・Pocket・CI | `soraneDocs` ブランディング、Android（`gpui-android`、Play 内部トラック自動配信）/ iOS（`gpui-ios`）移植、M5Stack Cardputer Zero 向け Slint 軽量版（`crates/sorane-pocket`）、CycloneDX 1.6 SBOM/CBOM 生成、Linux AppImage の GitHub Artifact Attestations 来歴署名。 | [開発者ガイド](developer-guide-ja.md)、[運用](fork-workflow.md)、[Cardputer Zero](cardputer-zero.md)、[サプライチェーン検証](supply-chain-fit-gap.md) |
+| デスクトップ・モバイル・Pocket・CI | `soraneDocs` ブランディング、Android（`gpui-android`、Play 内部トラック自動配信）/ iOS（`gpui-ios`）移植、Android・iPhone・iPad・macOS のストア向け画面自動撮影 CI、M5Stack Cardputer Zero 向け Slint 軽量版（`crates/sorane-pocket`）、CycloneDX 1.6 SBOM/CBOM 生成、Linux AppImage の GitHub Artifact Attestations 来歴署名。 | [開発者ガイド](developer-guide-ja.md)、[運用](fork-workflow.md)、[ストア素材・ベータ案内](store-beta-ja.md)、[Cardputer Zero](cardputer-zero.md)、[サプライチェーン検証](supply-chain-fit-gap.md) |
+
+### WordPerfect の互換性
+
+WordPerfect 6 系（`.wpd`・`.wp6`）を開き、編集可能な DOCX へ別名保存できます。本文・段落・改ページ・基本書式、表の行列構造・結合セル・罫線・背景色を確認済みです。埋め込み図は行内・浮動配置を保持します。WPG 2 ではビットマップと基本図形の混在、グループの回転・拡大縮小、ベジェ曲線・円弧、穴のある複合パス、破線、線形・円形・楕円形のグラデーションを検証しました。
+
+WPG 図は DOCX 内で PNG 画像になります。未対応レコードがあると埋め込み図全体が欠落する場合があり、開くときに欠落件数を通知します。暗号化文書や 6 系以外の読み込みは対象外です。アンカー付き線形塗りは合成 WPD で図全体の座標に固定する挙動を確認しました。WordPerfect／Corel Presentations の元表示との照合は未実施で、一部の複合パスやグラデーションは LibreOffice の描画とも異なります。検証範囲は対象サンプルと macOS 版での DOCX 別名保存・再オープンです。
 
 ### GeoPackage の閲覧
 
