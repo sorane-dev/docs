@@ -16,6 +16,8 @@ use crate::shell::editor::BaseEditor;
 use crate::ext::*;
 use crate::table_compare::TableComparisonExtCrate as _;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use crate::table_compare::recipe::ComparisonRecipeExtCrate as _;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use crate::prefill_panel::PrefillPanelCrate as _;
 
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
@@ -2986,6 +2988,25 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
         match insert_after(entries, "xlsx.data-analysis", compare) {
             Ok(()) => break,
             Err(back) => compare = back,
+        }
+    }
+    let mut view: MenuEntry = MenuItem::tr("xlsx.compare.show").icon("bar_chart")
+        .on(|this, _, cx| this.show_comparison_view(cx)).into();
+    for (_, entries) in menus.menus.iter_mut() {
+        match insert_after(entries, "xlsx.compare.add", view) {
+            Ok(()) => break,
+            Err(back) => view = back,
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let mut recipe: MenuEntry = MenuItem::tr("xlsx.compare.recipe-open").icon("bar_chart")
+            .on(|this, window, cx| this.open_comparison_recipe(window, cx)).into();
+        for (_, entries) in menus.menus.iter_mut() {
+            match insert_after(entries, "xlsx.compare.show", recipe) {
+                Ok(()) => break,
+                Err(back) => recipe = back,
+            }
         }
     }
     let mut solver: MenuEntry = MenuItem::tr("xlsx.solver").icon("functions").on(|this, window, cx| this.open_solver_panel(window, cx)).into();

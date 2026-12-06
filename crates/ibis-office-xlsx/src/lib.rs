@@ -797,12 +797,26 @@ impl FormatEditor for Workbook {
 
     fn live_analysis(editor: &mut BaseEditor, values: Option<&serde_json::Value>, cx: &mut Context<BaseEditor>) -> serde_json::Value {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        return crate::query_report_panel::QueryReportPanelExtCrate::live_report_analysis(editor, values, cx);
+        {
+            let mut result = crate::query_report_panel::QueryReportPanelExtCrate::live_report_analysis(editor, values, cx);
+            if values.is_none() && let Some(comparison) = Self::table_comparison_context(editor) {
+                result["table_comparison"] = comparison;
+            }
+            result
+        }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             let _ = (editor, values, cx);
             serde_json::json!({"error":"Live analysis is only available on desktop"})
         }
+    }
+
+    fn table_comparison_context(editor: &BaseEditor) -> Option<serde_json::Value> {
+        table_compare::TableComparisonExtCrate::table_comparison_context(editor)
+    }
+
+    fn preview_table_comparison(editor: &mut BaseEditor, request: &serde_json::Value, cx: &mut Context<BaseEditor>) -> serde_json::Value {
+        table_compare::TableComparisonExtCrate::preview_table_comparison(editor, request, cx)
     }
 
     fn preview_assistant_report_refresh(

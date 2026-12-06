@@ -22,7 +22,8 @@ pub(crate) struct LiveAssistant {
 const TOOLS: &[(&str, &str, &str, bool)] = &[
     ("assistant_analysis_preview_diff", "analysis_preview_diff", "Read the three largest comparable category changes per chart in the live report preview. Pass a chart shape ID, series label and category label together to read the applied and proposed drill-down for that point. Alternatively pass table and metric for a saved report comparison, with an optional contributor_key. Rate and average comparisons rank up to ten groups by absolute net contribution and include the sum across all groups and the Other subtotal. Pass a non-negative remainder_offset (starting at zero) to page through Other, including evidence. Use contribution_direction and group_query to create a filtered ranking while keeping full totals. Use excluded_offset with an active filter to page through excluded groups, reasons and evidence. Use excluded_reason to page only the direction, name, or both bucket. Pass a ranked key as contributor_key to read its source cells. Use applied=true with a key to read its current evidence row.", true),
     ("assistant_chart_drill_down", "chart_drill_down", "Read the selected chart bar’s value, its workbook drill-down destination, and directly linked evidence. Select a bar in the shared live workbook. The response uses the same proposed snapshot while SQL report preview charts are displayed. Optionally specify contributor_key for an evidence row.", true),
-    ("assistant_analysis_context", "analysis_context", "Read the live workbook's selected chart bar, applied parameters, and current report preview status.", true),
+    ("assistant_analysis_context", "analysis_context", "Read the live workbook's selected chart bar, applied parameters, report preview, and pinned table comparison.", true),
+    ("assistant_preview_table_comparison", "preview_table_comparison", ibis_doc_service::comparison_view::PREVIEW_DESCRIPTION, false),
     ("assistant_preview_analysis", "preview_analysis", "Preview report parameter changes in the live workbook using its open SQL Report Refresh panel and files assigned by the user. Does not apply; the user reviews and applies in the GUI.", false),
     (
         "assistant_status",
@@ -83,6 +84,7 @@ impl LiveAssistant {
                 "analysis_preview_diff" => (json!({"shape_id":{"type":"integer","minimum":0},"series":{"type":"string"},"category":{"type":"string"},"contributor_key":{"type":"string","minLength":1},"table":{"type":"string","minLength":1},"metric":{"type":"string","minLength":1},"applied":{"type":"boolean"},"remainder_offset":{"type":"integer","minimum":0},"excluded_offset":{"type":"integer","minimum":0},"excluded_reason":{"type":"string","enum":["direction","name","both"]},"contribution_direction":{"type":"string","enum":["all","increase","decrease"]},"group_query":{"type":"string"}}), json!([])),
                 "chart_drill_down" => (json!({"contributor_key":{"type":"string","minLength":1}}), json!([])),
                 "preview_analysis" => (json!({"parameter_values":{"type":"object","minProperties":1,"maxProperties":12,"additionalProperties":{"type":["string","number"]}}}), json!(["parameter_values"])),
+                "preview_table_comparison" => (ibis_doc_service::comparison_view::preview_properties(), json!(["context_id"])),
                 "prompt" => (json!({"text":{"type":"string","minLength":1},"skill":{"type":"string","minLength":1,"maxLength":64},"harness":{"enum":["builtin","acp"]}}), json!(["text"])),
                 "result" => (json!({"run_id":{"type":"integer","minimum":0},"after":{"type":"integer","minimum":0}}), json!(["run_id"])),
                 "inspect_document" | "inspect_workbook" => (json!({"path":{"type":"string","minLength":1}}), json!(["path"])),
@@ -137,6 +139,7 @@ impl LiveAssistant {
             "analysis_preview_diff" => &["shape_id", "series", "category", "contributor_key", "table", "metric", "applied", "remainder_offset", "excluded_offset", "excluded_reason", "contribution_direction", "group_query"],
             "chart_drill_down" => &["contributor_key"],
             "preview_analysis" => &["parameter_values"],
+            "preview_table_comparison" => &["context_id", "baseline", "metric", "breakdown", "filters", "measure", "reference"],
             "prompt" => &["text", "skill", "harness"],
             "result" => &["run_id", "after"],
             "apply" | "cancel" => &["run_id"],
@@ -254,6 +257,7 @@ mod tests {
             json!("assistant_status"), json!("assistant_result"),
         ]);
         assert!(assistant.call("assistant_preview_analysis", None).is_none());
+        assert!(assistant.call("assistant_preview_table_comparison", None).is_none());
         assert!(assistant.call("assistant_reset", None).is_none());
         assert!(
             assistant

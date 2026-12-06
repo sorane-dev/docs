@@ -378,6 +378,10 @@ pub trait FormatEditor {
     fn live_analysis(_editor: &mut BaseEditor, _values: Option<&serde_json::Value>, _cx: &mut Context<BaseEditor>) -> serde_json::Value {
         serde_json::json!({"error":"Live analysis requires a worksheet"})
     }
+    fn table_comparison_context(_editor: &BaseEditor) -> Option<serde_json::Value> { None }
+    fn preview_table_comparison(_editor: &mut BaseEditor, _request: &serde_json::Value, _cx: &mut Context<BaseEditor>) -> serde_json::Value {
+        serde_json::json!({"error":"Data Comparison requires a worksheet"})
+    }
     fn preview_assistant_report_refresh(_editor: &mut BaseEditor, _table: &str, _files: std::collections::BTreeMap<String, std::path::PathBuf>, _cx: &mut Context<BaseEditor>) {}
     fn ai_replacement_target(_editor: &BaseEditor) -> Option<crate::ai_assistant::AiReplacementTarget> { None }
     fn apply_ai_replacement(_editor: &mut BaseEditor, _target: &crate::ai_assistant::AiReplacementTarget, _text: &str, _cx: &mut Context<BaseEditor>) -> bool { false }
@@ -1533,6 +1537,8 @@ pub trait FormatDriver: Sync {
     fn live_analysis_preview_diff(&self, editor: &BaseEditor, args: &serde_json::Value) -> serde_json::Value;
     fn live_chart_drill_down(&self, editor: &BaseEditor, args: &serde_json::Value) -> serde_json::Value;
     fn live_analysis(&self, editor: &mut BaseEditor, values: Option<&serde_json::Value>, cx: &mut Context<BaseEditor>) -> serde_json::Value;
+    fn table_comparison_context(&self, editor: &BaseEditor) -> Option<serde_json::Value>;
+    fn preview_table_comparison(&self, editor: &mut BaseEditor, request: &serde_json::Value, cx: &mut Context<BaseEditor>) -> serde_json::Value;
     fn preview_assistant_report_refresh(&self, editor: &mut BaseEditor, table: &str, files: std::collections::BTreeMap<String, std::path::PathBuf>, cx: &mut Context<BaseEditor>);
     fn ai_replacement_target(&self, editor: &BaseEditor) -> Option<crate::ai_assistant::AiReplacementTarget>;
     fn apply_ai_replacement(&self, editor: &mut BaseEditor, target: &crate::ai_assistant::AiReplacementTarget, text: &str, cx: &mut Context<BaseEditor>) -> bool;
@@ -1831,6 +1837,8 @@ impl<F: FormatEditor> FormatDriver for Driver<F> {
     fn live_analysis_preview_diff(&self, editor: &BaseEditor, args: &serde_json::Value) -> serde_json::Value { F::live_analysis_preview_diff(editor, args) }
     fn live_chart_drill_down(&self, editor: &BaseEditor, args: &serde_json::Value) -> serde_json::Value { F::live_chart_drill_down(editor, args) }
     fn live_analysis(&self, editor: &mut BaseEditor, values: Option<&serde_json::Value>, cx: &mut Context<BaseEditor>) -> serde_json::Value { F::live_analysis(editor, values, cx) }
+    fn table_comparison_context(&self, editor: &BaseEditor) -> Option<serde_json::Value> { F::table_comparison_context(editor) }
+    fn preview_table_comparison(&self, editor: &mut BaseEditor, request: &serde_json::Value, cx: &mut Context<BaseEditor>) -> serde_json::Value { F::preview_table_comparison(editor, request, cx) }
     fn preview_assistant_report_refresh(&self, editor: &mut BaseEditor, table: &str, files: std::collections::BTreeMap<String, std::path::PathBuf>, cx: &mut Context<BaseEditor>) { F::preview_assistant_report_refresh(editor, table, files, cx); }
     fn ai_replacement_target(&self, editor: &BaseEditor) -> Option<crate::ai_assistant::AiReplacementTarget> { F::ai_replacement_target(editor) }
     fn apply_ai_replacement(&self, editor: &mut BaseEditor, target: &crate::ai_assistant::AiReplacementTarget, text: &str, cx: &mut Context<BaseEditor>) -> bool { F::apply_ai_replacement(editor, target, text, cx) }

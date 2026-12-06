@@ -11,6 +11,7 @@ mod depth;
 pub use depth::MAX_PARSE_DEPTH;
 pub mod ai_sheet;
 pub mod analysis;
+pub mod comparison_view;
 pub mod diagram;
 pub mod grid_size;
 pub mod sheet_limits;
