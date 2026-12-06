@@ -9373,6 +9373,7 @@ version = "0.8.0"
 dependencies = [
  "ag-psd",
  "base64 0.22.1",
+ "c2pa",
  "chrono",
  "cms",
  "core-foundation 0.10.1",
@@ -9408,6 +9409,7 @@ dependencies = [
  "pulldown-cmark",
  "pure_jpegls",
  "quick-xml 0.42.0",
+ "ring",
  "roxmltree 0.21.1",
  "rusqlite",
  "rustybuzz",

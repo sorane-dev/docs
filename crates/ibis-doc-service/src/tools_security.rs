@@ -397,7 +397,7 @@ fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Va
     let path = paths::resolve(
         &service.allow_dirs,
         args.str_arg("path")?,
-        &["pdf", "docx", "xlsx", "pptx"],
+        &["pdf", "docx", "xlsx", "pptx", "md", "markdown", "txt", "csv", "json"],
         true,
     )?;
     let out_dir = paths::resolve_output_dir(&service.allow_dirs, args.str_arg("output_dir")?)?;
@@ -436,11 +436,24 @@ fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Va
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let public_keys: Vec<String> = entry
+            .get("public_keys")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
         recipients.push(RecipientSpec {
             id,
             display_name,
             recipient_did,
             alias,
+            public_keys,
         });
     }
 
@@ -450,9 +463,14 @@ fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Va
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("unix:{}", crate::clock::unix_seconds()));
+    let mut ooxml_sanitize = ibis_formats::sanitize::SanitizeOptions::default();
+    ooxml_sanitize.strip_image_provenance = args
+        .get("strip_image_provenance")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let opts = DistributionOptions {
         sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
-        ooxml_sanitize: ibis_formats::sanitize::SanitizeOptions::default(),
+        ooxml_sanitize,
         watermark: args.get("watermark").and_then(Value::as_bool).unwrap_or(true),
         watermark_prefix: args
             .get("watermark_prefix")
@@ -764,6 +782,495 @@ fn get_key_handoff_verification(service: &mut Service, args: &Value) -> Result<V
     }))
 }
 
+fn get_document_provenance(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx", "pdf", "jpg", "jpeg", "png", "tif", "tiff", "webp"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let report = ibis_formats::c2pa_inspect::inspect_document_c2pa(&bytes, file_name)
+        .map_err(ToolError::invalid)?;
+    Ok(json!({
+        "path": path.display().to_string(),
+        "report": report,
+    }))
+}
+
+const SIGNABLE_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "txt", "csv", "tsv", "json", "xml", "pdf", "docx", "xlsx", "pptx", "asc",
+    "sig",
+];
+
+fn get_detached_signature(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        SIGNABLE_EXTENSIONS,
+        true,
+    )?;
+    let doc_bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+    let (sig_source, sig_bytes) = if let Some(sig_arg) =
+        args.get("signature_path").and_then(Value::as_str)
+    {
+        let sp = paths::resolve(&service.allow_dirs, sig_arg, &["asc", "sig", "pgp", "gpg"], true)?;
+        let sb = fs::read(&sp)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", sp.display())))?;
+        (sp.display().to_string(), sb)
+    } else if std::str::from_utf8(&doc_bytes)
+        .is_ok_and(|s| s.contains("-----BEGIN PGP SIGNED MESSAGE-----"))
+    {
+        (path.display().to_string(), doc_bytes.clone())
+    } else {
+        // Auto-discover adjacent sidecar `<path>.asc` or `<path>.sig`.
+        let raw_str = path.to_string_lossy();
+        let mut found = None;
+        for ext in ["asc", "sig"] {
+            let candidate_str = format!("{raw_str}.{ext}");
+            if let Ok(resolved) =
+                paths::resolve(&service.allow_dirs, &candidate_str, &["asc", "sig"], true)
+                && let Ok(sb) = fs::read(&resolved)
+            {
+                found = Some((resolved.display().to_string(), sb));
+                break;
+            }
+        }
+        found.ok_or_else(|| {
+            ToolError::invalid(
+                "no signature_path provided, document is not PGP cleartext-signed, and no adjacent .asc/.sig sidecar found",
+            )
+        })?
+    };
+
+    let pubkey_bytes: Option<Vec<u8>> = if let Some(pk_path_arg) =
+        args.get("public_key_path").and_then(Value::as_str)
+    {
+        let pkp = paths::resolve(
+            &service.allow_dirs,
+            pk_path_arg,
+            &["asc", "pgp", "gpg", "pub", "txt"],
+            true,
+        )?;
+        Some(
+            fs::read(&pkp)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", pkp.display())))?,
+        )
+    } else {
+        args.get("public_key")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.as_bytes().to_vec())
+    };
+
+    let expected_ns = args.get("namespace").and_then(Value::as_str);
+    let verification = ibis_formats::detached_sig::verify_detached_signature(
+        &doc_bytes,
+        &sig_bytes,
+        pubkey_bytes.as_deref(),
+        expected_ns,
+    );
+    Ok(json!({
+        "path": path.display().to_string(),
+        "signature_source": sig_source,
+        "verification": verification,
+    }))
+}
+
+fn parse_seed_hex(hex_str: &str) -> Result<[u8; 32], ToolError> {
+    let trimmed = hex_str.trim();
+    if trimmed.len() != 64 {
+        return Err(ToolError::invalid("seed_hex must be exactly 64 hex characters (32 bytes)"));
+    }
+    let mut seed = [0u8; 32];
+    for (i, slot) in seed.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
+            .map_err(|_| ToolError::invalid("seed_hex contains invalid hexadecimal digits"))?;
+    }
+    Ok(seed)
+}
+
+fn apply_detached_signature(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (service, args);
+        return Err(ToolError::invalid(
+            "Ed25519 detached signing is unavailable in the wasm target",
+        ));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use ibis_formats::detached_sig::{
+            export_openpgp_ed25519_public_key, export_ssh_ed25519_public_key,
+            sign_openpgp_ed25519_cleartext, sign_openpgp_ed25519_detached, sign_sshsig_ed25519,
+        };
+
+        let path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("path")?,
+            SIGNABLE_EXTENSIONS,
+            true,
+        )?;
+        let out_path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("output_path")?,
+            &["sig", "asc", "md", "txt"],
+            false,
+        )?;
+        let format = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("sshsig");
+        let signer_label = args
+            .get("signer_label")
+            .and_then(Value::as_str)
+            .unwrap_or("soraneDocs signer");
+        let namespace = args
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("file");
+
+        let seed = if let Some(hex_str) = args.get("seed_hex").and_then(Value::as_str) {
+            parse_seed_hex(hex_str)?
+        } else {
+            let mut s = [0u8; 32];
+            fill_os_random(&mut s)?;
+            s
+        };
+
+        let doc_bytes = fs::read(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+        let created_unix = u32::try_from(crate::clock::unix_seconds().max(0)).unwrap_or(0);
+
+        let (signature_text, public_key_text, fingerprint) = match format {
+            "sshsig" => {
+                let (sig, fp) = sign_sshsig_ed25519(&doc_bytes, &seed, namespace)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_ssh_ed25519_public_key(&seed, signer_label)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            "openpgp_detached" => {
+                let (sig, fp) = sign_openpgp_ed25519_detached(&doc_bytes, &seed, created_unix)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_openpgp_ed25519_public_key(&seed, signer_label, created_unix)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            "openpgp_cleartext" => {
+                let text = std::str::from_utf8(&doc_bytes)
+                    .map_err(|_| ToolError::invalid("openpgp_cleartext requires UTF-8 text input"))?;
+                let (sig, fp) = sign_openpgp_ed25519_cleartext(text, &seed, created_unix)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_openpgp_ed25519_public_key(&seed, signer_label, created_unix)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            other => {
+                return Err(ToolError::invalid(format!(
+                    "unsupported signature format {other:?}; expected sshsig, openpgp_detached, or openpgp_cleartext"
+                )));
+            }
+        };
+
+        write_new_copy(&out_path, signature_text.as_bytes())?;
+        let public_key_written =
+            if let Some(pk_out_arg) = args.get("public_key_output_path").and_then(Value::as_str) {
+                let pk_out = paths::resolve(
+                    &service.allow_dirs,
+                    pk_out_arg,
+                    &["pub", "asc", "txt"],
+                    false,
+                )?;
+                write_new_copy(&pk_out, public_key_text.as_bytes())?;
+                Some(pk_out.display().to_string())
+            } else {
+                None
+            };
+
+        Ok(json!({
+            "written": out_path.display().to_string(),
+            "format": format,
+            "fingerprint": fingerprint,
+            "public_key": public_key_text,
+            "public_key_written": public_key_written,
+        }))
+    }
+}
+
+const ENVELOPE_SOURCE_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "txt", "csv", "tsv", "json", "xml", "pdf", "docx", "xlsx", "pptx",
+];
+
+fn export_encrypted_envelope(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (service, args);
+        return Err(ToolError::invalid(
+            "encrypted envelope export is unavailable on wasm",
+        ));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("path")?,
+            ENVELOPE_SOURCE_EXTENSIONS,
+            true,
+        )?;
+        let out_path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("output_path")?,
+            &["age", "gpg", "pgp", "asc"],
+            false,
+        )?;
+        let armored = args
+            .get("armored")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| {
+                out_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("asc"))
+            });
+        let recipients_arg: Vec<String> = args
+            .get("recipients")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let format = args.get("format").and_then(Value::as_str).unwrap_or_else(|| {
+            if !recipients_arg.is_empty()
+                || out_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("age"))
+            {
+                "age"
+            } else {
+                "openpgp_v6"
+            }
+        });
+
+        let plaintext = fs::read(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document.bin");
+
+        let mut rng_err: Option<ToolError> = None;
+        let mut rng = |buf: &mut [u8]| {
+            if rng_err.is_none()
+                && let Err(e) = fill_os_random(buf)
+            {
+                rng_err = Some(e);
+            }
+        };
+
+        match format {
+            "age" => {
+                let (parsed_recipients, generated_identity) = if recipients_arg.is_empty() {
+                    let id = ibis_formats::age_crypto::generate_age_identity(&mut rng);
+                    let rec = ibis_formats::age_crypto::parse_age_recipient(&id.public_key)
+                        .map_err(ToolError::invalid)?;
+                    (vec![rec], Some(id))
+                } else {
+                    let parsed = recipients_arg
+                        .iter()
+                        .map(|r| ibis_formats::age_crypto::parse_age_recipient(r))
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(ToolError::invalid)?;
+                    (parsed, None)
+                };
+                let sealed = ibis_formats::age_crypto::encrypt_age(
+                    &plaintext,
+                    &parsed_recipients,
+                    armored,
+                    &mut rng,
+                )
+                .map_err(ToolError::invalid)?;
+                if let Some(err) = rng_err {
+                    return Err(err);
+                }
+                write_new_copy(&out_path, &sealed)?;
+                let mut out = json!({
+                    "written": out_path.display().to_string(),
+                    "format": "age-encryption.org/v1",
+                    "armored": armored,
+                    "bytes": sealed.len(),
+                    "sha256": sha256_hex(&sealed),
+                    "recipient_count": parsed_recipients.len(),
+                });
+                if let Some(id) = generated_identity {
+                    out["generated_identity"] = json!({
+                        "public_key": id.public_key,
+                        "secret_key": id.secret_key,
+                    });
+                }
+                Ok(out)
+            }
+            "openpgp_v6" => {
+                let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
+                let (password, generated_password) =
+                    match args.get("password").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        Some(pw) => (pw.to_string(), None),
+                        None => {
+                            let pw = generate_os_password(preset)?;
+                            (pw.clone(), Some(pw))
+                        }
+                    };
+                let assessment = assess_password(&password);
+                let created_unix = u32::try_from(crate::clock::unix_seconds().max(0)).unwrap_or(0);
+                let sealed = ibis_formats::openpgp_sym::encrypt_openpgp_v6_password(
+                    &plaintext,
+                    &password,
+                    file_name,
+                    created_unix,
+                    armored,
+                    &mut rng,
+                )
+                .map_err(ToolError::invalid)?;
+                if let Some(err) = rng_err {
+                    return Err(err);
+                }
+                write_new_copy(&out_path, &sealed)?;
+                let mut out = json!({
+                    "written": out_path.display().to_string(),
+                    "format": "OpenPGP-v6-AES-256-GCM",
+                    "armored": armored,
+                    "bytes": sealed.len(),
+                    "sha256": sha256_hex(&sealed),
+                    "password_assessment": assessment_json(&assessment),
+                });
+                if let Some(pw) = generated_password {
+                    out["generated_password"] = json!(pw);
+                }
+                Ok(out)
+            }
+            other => Err(ToolError::invalid(format!(
+                "unsupported envelope format {other:?}; expected age or openpgp_v6"
+            ))),
+        }
+    }
+}
+
+fn get_encrypted_envelope(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["age", "gpg", "pgp", "asc"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+    if ibis_formats::age_crypto::is_age_encrypted(&bytes) {
+        let summary = ibis_formats::age_crypto::inspect_age_header(&bytes)
+            .map_err(ToolError::invalid)?;
+        return Ok(json!({
+            "path": path.display().to_string(),
+            "envelope_kind": "age",
+            "bytes": bytes.len(),
+            "sha256": sha256_hex(&bytes),
+            "summary": summary,
+        }));
+    }
+    if ibis_formats::openpgp_sym::is_openpgp_encrypted(&bytes) {
+        let summary = ibis_formats::detached_sig::inspect_openpgp_message(&bytes)
+            .map_err(ToolError::invalid)?;
+        return Ok(json!({
+            "path": path.display().to_string(),
+            "envelope_kind": "openpgp",
+            "bytes": bytes.len(),
+            "sha256": sha256_hex(&bytes),
+            "summary": summary,
+        }));
+    }
+    Err(ToolError::invalid(
+        "file is neither an age-encryption.org/v1 envelope nor an OpenPGP encrypted message",
+    ))
+}
+
+fn export_decrypted_envelope(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (service, args);
+        return Err(ToolError::invalid(
+            "encrypted envelope decryption is unavailable on wasm",
+        ));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("path")?,
+            &["age", "gpg", "pgp", "asc"],
+            true,
+        )?;
+        let out_path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("output_path")?,
+            ENVELOPE_SOURCE_EXTENSIONS,
+            false,
+        )?;
+        let bytes = fs::read(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+        let (plaintext, format, embedded_filename) =
+            if ibis_formats::age_crypto::is_age_encrypted(&bytes) {
+                let secret = args
+                    .get("age_secret_key")
+                    .or_else(|| args.get("password"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        ToolError::invalid(
+                            "decrypting an age envelope requires age_secret_key (AGE-SECRET-KEY-1... or 64-hex Ed25519 seed)",
+                        )
+                    })?;
+                let pt = ibis_formats::age_crypto::decrypt_age(&bytes, secret)
+                    .map_err(ToolError::invalid)?;
+                (pt, "age-encryption.org/v1", None)
+            } else if ibis_formats::openpgp_sym::is_openpgp_encrypted(&bytes) {
+                let pw = args
+                    .get("password")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::invalid("decrypting an OpenPGP v6 envelope requires password")
+                    })?;
+                let (pt, fname) = ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&bytes, pw)
+                    .map_err(ToolError::invalid)?;
+                (pt, "OpenPGP-v6-AES-256-GCM", fname)
+            } else {
+                return Err(ToolError::invalid(
+                    "unsupported encrypted envelope; expected age-encryption.org/v1 or OpenPGP v6 AES-256-GCM",
+                ));
+            };
+
+        write_new_copy(&out_path, &plaintext)?;
+        Ok(json!({
+            "written": out_path.display().to_string(),
+            "format": format,
+            "bytes": plaintext.len(),
+            "sha256": sha256_hex(&plaintext),
+            "embedded_filename": embedded_filename,
+        }))
+    }
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -874,6 +1381,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                             }),
                         ),
                         ("sanitize", boolean("Sanitize metadata/comments/hidden data before distribution (default true).")),
+                        ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance from embedded JPEG/PNG images during OOXML sanitization (default false, preserving Content Credentials).")),
                         ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
                         ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
                         ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password (default true).")),
@@ -936,6 +1444,118 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_key_handoff_verification,
+        },
+        Tool {
+            name: "app_get_document_provenance",
+            description: "Inspect embedded images inside an OOXML (.docx, .xlsx, .pptx) or PDF document, or a standalone image (.jpg, .png, .tif, .webp), for offline C2PA Content Credentials, signer/issuer info, actions, ingredients, and AI-generation hints.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[("path", string("Readable .docx, .xlsx, .pptx, .pdf, or image file path."))],
+                    &["path"],
+                )
+            },
+            run: get_document_provenance,
+        },
+        Tool {
+            name: "app_get_detached_signature",
+            description: "Inspect and cryptographically verify an OpenPGP detached signature (.asc/.sig), OpenPGP cleartext-signed Markdown/text, or OpenSSH SSHSIG (.sig) against a document and optional public key or allowed_signers file. Auto-discovers adjacent <path>.asc or <path>.sig sidecars when signature_path is omitted.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Document path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, etc.).")),
+                        ("signature_path", string("Optional detached signature path (.asc/.sig). Auto-discovers adjacent sidecar or inline PGP cleartext if omitted.")),
+                        ("public_key_path", string("Optional OpenPGP public key (.asc/.pgp) or OpenSSH .pub/allowed_signers file path.")),
+                        ("public_key", string("Optional inline OpenPGP armored public key or OpenSSH .pub/allowed_signers text.")),
+                        ("namespace", string("Optional expected SSHSIG namespace (e.g. 'file').")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: get_detached_signature,
+        },
+        Tool {
+            name: "app_apply_detached_signature",
+            description: "Create an OpenSSH SSHSIG (default), OpenPGP v4 Ed25519 detached signature (.asc), or OpenPGP cleartext-signed document for any supported file (including Markdown, CSV, JSON, PDF, OOXML). The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source document path to sign.")),
+                        ("output_path", string("New destination path for the signature (.sig/.asc) or cleartext-signed document (.md/.txt).")),
+                        ("format", string("sshsig (default), openpgp_detached, or openpgp_cleartext.")),
+                        ("signer_label", string("Optional signer UID or SSH key comment (e.g. 'Alice <alice@sorane.dev>').")),
+                        ("namespace", string("Optional SSHSIG namespace (default 'file').")),
+                        ("seed_hex", string("Optional 64-hex-char Ed25519 seed (fresh OS CSPRNG key generated if omitted).")),
+                        ("public_key_output_path", string("Optional new .pub/.asc file path to save the corresponding public key.")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: apply_detached_signature,
+        },
+        Tool {
+            name: "app_export_encrypted_envelope",
+            description: "Encrypt any supported file (.md, .txt, .csv, .json, .xml, .pdf, .docx, .xlsx, .pptx) into a standard age-encryption.org/v1 envelope (using age1... or ssh-ed25519 public keys, or auto-generated age identity) or an RFC 9580 OpenPGP v6 AES-256-GCM password envelope. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source document path to encrypt.")),
+                        ("output_path", string("New encrypted destination path (.age, .gpg, .pgp, or .asc).")),
+                        ("format", string("age (public-key, default for .age or when recipients is set) or openpgp_v6 (AES-256-GCM password).")),
+                        (
+                            "recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Optional list of age1... or ssh-ed25519 AAAA... recipient public keys (in age mode, auto-generates an identity pair if omitted).",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                        ("password", string("Optional password for openpgp_v6 mode (auto-generates a >=128-bit CSPRNG password if omitted).")),
+                        ("preset", string("Password preset when auto-generating for openpgp_v6: compact96, standard128 (default), or high256.")),
+                        ("armored", boolean("Write ASCII-armored PEM output (defaults to true for .asc, false otherwise).")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: export_encrypted_envelope,
+        },
+        Tool {
+            name: "app_get_encrypted_envelope",
+            description: "Inspect an age-encryption.org/v1 (.age) or OpenPGP (.gpg, .pgp, .asc) encrypted envelope header without decrypting it (shows recipient types, cipher suite, armor status, and size).",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[("path", string("Readable .age, .gpg, .pgp, or .asc encrypted envelope path."))],
+                    &["path"],
+                )
+            },
+            run: get_encrypted_envelope,
+        },
+        Tool {
+            name: "app_export_decrypted_envelope",
+            description: "Decrypt an age-encryption.org/v1 (.age) or RFC 9580 OpenPGP v6 AES-256-GCM (.gpg/.asc) envelope to a new destination path. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Encrypted .age, .gpg, .pgp, or .asc path.")),
+                        ("output_path", string("New plaintext destination path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, .xml).")),
+                        ("age_secret_key", string("AGE-SECRET-KEY-1... secret key or 64-hex-char Ed25519 seed for age envelopes.")),
+                        ("password", string("Password for OpenPGP v6 envelopes (also accepted as fallback for age_secret_key).")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: export_decrypted_envelope,
         },
     ]
 }
@@ -1220,5 +1840,194 @@ mod tests {
             .unwrap();
         assert_eq!(mismatch["verification"]["valid"], false);
         assert_eq!(mismatch["verification"]["recipient_did_matches"], false);
+    }
+
+    #[test]
+    fn detached_signature_tools_sign_and_verify_markdown_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("policy.md");
+        let md_asc = dir.path().join("policy.md.asc");
+        let pgp_pub = dir.path().join("alice.asc");
+        let md2 = dir.path().join("release.md");
+        let md2_sig = dir.path().join("release.md.sig");
+        let ssh_pub = dir.path().join("bob.pub");
+        let md_clear = dir.path().join("signed-memo.md");
+
+        fs::write(&md, "# Security Policy\n\n- Keep keys offline.\n").unwrap();
+        fs::write(&md2, "# Release 1.0\n\nVerified build.\n").unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. OpenPGP detached sidecar (`policy.md.asc`) + auto-discovery!
+        let pgp_signed = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_asc.to_string_lossy(),
+                    "format": "openpgp_detached",
+                    "signer_label": "Alice <alice@sorane.dev>",
+                    "public_key_output_path": pgp_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert!(md_asc.exists());
+        assert!(pgp_pub.exists());
+
+        let pgp_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "public_key_path": pgp_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(pgp_verified["verification"]["verified"], true);
+        assert_eq!(pgp_verified["verification"]["format"], "open_pgp_detached");
+        assert_eq!(
+            pgp_verified["verification"]["key_fingerprint"],
+            pgp_signed["fingerprint"]
+        );
+
+        // 2. OpenSSH SSHSIG sidecar (`release.md.sig`) + auto-discovery!
+        let ssh_signed = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md2.to_string_lossy(),
+                    "output_path": md2_sig.to_string_lossy(),
+                    "format": "sshsig",
+                    "signer_label": "bob@sorane.dev",
+                    "namespace": "file",
+                    "public_key_output_path": ssh_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        let ssh_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md2.to_string_lossy(),
+                    "public_key_path": ssh_pub.to_string_lossy(),
+                    "namespace": "file",
+                }),
+            )
+            .unwrap();
+        assert_eq!(ssh_verified["verification"]["verified"], true);
+        assert_eq!(ssh_verified["verification"]["format"], "ssh_sig");
+        assert_eq!(
+            ssh_verified["verification"]["key_fingerprint"],
+            ssh_signed["fingerprint"]
+        );
+
+        // 3. OpenPGP cleartext-signed Markdown!
+        let clear = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_clear.to_string_lossy(),
+                    "format": "openpgp_cleartext",
+                    "signer_label": "Alice <alice@sorane.dev>",
+                }),
+            )
+            .unwrap();
+        let clear_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md_clear.to_string_lossy(),
+                    "public_key": clear["public_key"].as_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(clear_verified["verification"]["verified"], true);
+        assert_eq!(clear_verified["verification"]["format"], "open_pgp_cleartext");
+    }
+
+    #[test]
+    fn encrypted_envelope_tools_roundtrip_age_and_openpgp_v6() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("plan.md");
+        let md_age = dir.path().join("plan.md.age");
+        let md_age_dec = dir.path().join("plan-from-age.md");
+        let md_gpg = dir.path().join("plan.md.gpg");
+        let md_gpg_dec = dir.path().join("plan-from-gpg.md");
+        let content = "---\nsensitivity: Confidential\n---\n\n# Secret Plan\n";
+        fs::write(&md, content).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. age public-key envelope (auto-generated X25519 identity)
+        let enc_age = svc
+            .call(
+                "app_export_encrypted_envelope",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_age.to_string_lossy(),
+                    "format": "age",
+                    "armored": true,
+                }),
+            )
+            .unwrap();
+        let secret_key = enc_age["generated_identity"]["secret_key"].as_str().unwrap();
+        assert!(secret_key.starts_with("AGE-SECRET-KEY-1"));
+
+        let insp_age = svc
+            .call(
+                "app_get_encrypted_envelope",
+                &json!({ "path": md_age.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(insp_age["envelope_kind"], "age");
+        assert_eq!(insp_age["summary"]["armored"], true);
+        assert_eq!(insp_age["summary"]["recipient_count"], 1);
+
+        svc.call(
+            "app_export_decrypted_envelope",
+            &json!({
+                "path": md_age.to_string_lossy(),
+                "output_path": md_age_dec.to_string_lossy(),
+                "age_secret_key": secret_key,
+            }),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&md_age_dec).unwrap(), content);
+
+        // 2. OpenPGP v6 AES-256-GCM password envelope (auto-generated >=128-bit password)
+        let enc_gpg = svc
+            .call(
+                "app_export_encrypted_envelope",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_gpg.to_string_lossy(),
+                    "format": "openpgp_v6",
+                }),
+            )
+            .unwrap();
+        let pw = enc_gpg["generated_password"].as_str().unwrap();
+        assert_eq!(enc_gpg["password_assessment"]["meets_recommended"], true);
+
+        let insp_gpg = svc
+            .call(
+                "app_get_encrypted_envelope",
+                &json!({ "path": md_gpg.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(insp_gpg["envelope_kind"], "openpgp");
+        assert_eq!(insp_gpg["summary"]["seipd_version"], 2);
+        assert_eq!(insp_gpg["summary"]["seipd_cipher"], "AES-256");
+
+        svc.call(
+            "app_export_decrypted_envelope",
+            &json!({
+                "path": md_gpg.to_string_lossy(),
+                "output_path": md_gpg_dec.to_string_lossy(),
+                "password": pw,
+            }),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&md_gpg_dec).unwrap(), content);
     }
 }

@@ -47,6 +47,10 @@ pub const EXTENSIONS: &[&str] = &[
     "jwk",
     "jwks",
     "pub",
+    "asc",
+    "pgp",
+    "gpg",
+    "sig",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -72,6 +76,10 @@ pub enum Kind {
     JwkSet,
     SshKey,
     SshCertificate,
+    SshSignature,
+    OpenPgpPublicKey,
+    OpenPgpSignature,
+    OpenPgpMessage,
     Asn1,
 }
 
@@ -95,6 +103,10 @@ impl Kind {
             Self::JwkSet => "JSON Web Key (JWK / JWKS)",
             Self::SshKey => "OpenSSH public key",
             Self::SshCertificate => "OpenSSH certificate",
+            Self::SshSignature => "OpenSSH detached signature (SSHSIG)",
+            Self::OpenPgpPublicKey => "OpenPGP public key",
+            Self::OpenPgpSignature => "OpenPGP signature",
+            Self::OpenPgpMessage => "OpenPGP encrypted message",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -118,6 +130,10 @@ impl Kind {
             Self::JwkSet => &["jwk", "jwks", "json"],
             Self::SshKey => &["pub"],
             Self::SshCertificate => &["pub"],
+            Self::SshSignature => &["sig"],
+            Self::OpenPgpPublicKey => &["asc", "pgp", "gpg"],
+            Self::OpenPgpSignature => &["asc", "sig", "pgp"],
+            Self::OpenPgpMessage => &["gpg", "pgp", "asc"],
             Self::Asn1 => &[],
         }
     }
@@ -281,14 +297,15 @@ pub fn inspect_page(
     let hinted = recognizes_extension(extension);
     let trimmed = trim_ascii(data);
     let xml = trusted_list::candidate(trimmed);
-    let pem = pem_label(trimmed).is_some();
+    let pgp_or_sshsig = openpgp_or_sshsig_candidate(trimmed, extension);
+    let pem = !pgp_or_sshsig && pem_label(trimmed).is_some();
     let att = attestation::candidate(trimmed);
     let key_doc = keys::candidate(trimmed);
-    if !(xml || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
+    if !(xml || pgp_or_sshsig || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pem || att || key_doc {
+        return if hinted || xml || pgp_or_sshsig || pem || att || key_doc {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -306,6 +323,11 @@ pub fn inspect_page(
             return Ok(None);
         };
         vec![object]
+    } else if pgp_or_sshsig {
+        let Some(objects) = inspect_openpgp_or_sshsig(data)? else {
+            return Ok(None);
+        };
+        objects
     } else if att {
         let Some(objects) = attestation::inspect(trimmed)? else {
             return Ok(None);
@@ -345,10 +367,131 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pem && !att && !key_doc,
+        file_offsets: !xml && !pgp_or_sshsig && !pem && !att && !key_doc,
         warnings: Vec::new(),
         objects,
     }))
+}
+
+fn openpgp_or_sshsig_candidate(trimmed: &[u8], extension: &str) -> bool {
+    if let Ok(head) = std::str::from_utf8(&trimmed[..trimmed.len().min(256)])
+        && (head.contains("-----BEGIN PGP ") || head.contains("-----BEGIN SSH SIGNATURE-----"))
+    {
+        return true;
+    }
+    matches!(
+        extension.to_ascii_lowercase().as_str(),
+        "asc" | "pgp" | "gpg" | "sig"
+    ) && !trimmed.is_empty()
+        && (trimmed[0] & 0x80) != 0
+}
+
+fn inspect_openpgp_or_sshsig(data: &[u8]) -> Result<Option<Vec<Object>>, String> {
+    use crate::detached_sig;
+
+    if std::str::from_utf8(data)
+        .is_ok_and(|s| s.contains("-----BEGIN SSH SIGNATURE-----"))
+    {
+        let info = detached_sig::parse_sshsig(data)?;
+        let mut obj = Object::new(Kind::SshSignature, "SSH Signature armor", data.len());
+        obj.field("Version", info.version);
+        obj.field("Namespace", info.namespace);
+        obj.field("Key type", info.key_type);
+        obj.field("Signature algorithm", info.signature_type);
+        obj.field("Hash algorithm", info.hash_algorithm);
+        obj.field("Key fingerprint", info.key_fingerprint_sha256);
+        return Ok(Some(vec![obj]));
+    }
+
+    if std::str::from_utf8(data)
+        .is_ok_and(|s| s.contains("-----BEGIN PGP SIGNED MESSAGE-----"))
+    {
+        let cs = detached_sig::parse_cleartext_signed_message(data)?;
+        let sig = detached_sig::parse_openpgp_signature(&cs.signature_packets)?;
+        let mut obj = Object::new(Kind::OpenPgpSignature, "OpenPGP Cleartext Signed Message", data.len());
+        obj.field("Signature version", format!("v{}", sig.version));
+        obj.field("Signature type", sig.sig_type_name);
+        obj.field("Algorithm", sig.pub_algo);
+        obj.field("Hash algorithm", sig.hash_algo);
+        if let Some(fp) = sig.issuer_fingerprint {
+            obj.field("Issuer fingerprint", fp);
+        }
+        if let Some(kid) = sig.issuer_key_id {
+            obj.field("Issuer key ID", kid);
+        }
+        if let Some(ts) = sig.created_unix {
+            obj.field("Created (Unix)", ts);
+        }
+        obj.field("Signed text bytes", cs.message_text.len());
+        return Ok(Some(vec![obj]));
+    }
+
+    if let Ok(pk) = detached_sig::parse_openpgp_public_key(data) {
+        let mut obj = Object::new(Kind::OpenPgpPublicKey, "OpenPGP Public Key", data.len());
+        obj.field("Version", format!("v{}", pk.primary.version));
+        obj.field("Algorithm", pk.primary.algorithm);
+        obj.field("Fingerprint", pk.primary.fingerprint);
+        obj.field("Key ID", pk.primary.key_id);
+        obj.field("Created (Unix)", pk.primary.created_unix);
+        if !pk.user_ids.is_empty() {
+            obj.field("User IDs", pk.user_ids.join("; "));
+        }
+        if !pk.subkeys.is_empty() {
+            let tbl = obj.table("Subkeys", &["Key ID", "Algorithm", "Fingerprint"], pk.subkeys.len());
+            for sub in &pk.subkeys {
+                tbl.rows.push(vec![
+                    sub.key_id.clone(),
+                    sub.algorithm.clone(),
+                    sub.fingerprint.clone(),
+                ]);
+            }
+        }
+        return Ok(Some(vec![obj]));
+    }
+
+    if let Ok(sig) = detached_sig::parse_openpgp_signature(data) {
+        let mut obj = Object::new(Kind::OpenPgpSignature, "OpenPGP Signature", data.len());
+        obj.field("Signature version", format!("v{}", sig.version));
+        obj.field("Signature type", sig.sig_type_name);
+        obj.field("Algorithm", sig.pub_algo);
+        obj.field("Hash algorithm", sig.hash_algo);
+        if let Some(fp) = sig.issuer_fingerprint {
+            obj.field("Issuer fingerprint", fp);
+        }
+        if let Some(kid) = sig.issuer_key_id {
+            obj.field("Issuer key ID", kid);
+        }
+        if let Some(ts) = sig.created_unix {
+            obj.field("Created (Unix)", ts);
+        }
+        return Ok(Some(vec![obj]));
+    }
+
+    if let Ok(msg) = detached_sig::inspect_openpgp_message(data) {
+        let mut obj = Object::new(Kind::OpenPgpMessage, "OpenPGP Message", data.len());
+        obj.field(
+            "Password-protected (SKESK)",
+            if msg.has_skesk_password { "Yes" } else { "No" },
+        );
+        if !msg.skesk_ciphers.is_empty() {
+            obj.field("Symmetric cipher(s)", msg.skesk_ciphers.join(", "));
+        }
+        if !msg.pkesk_recipient_key_ids.is_empty() {
+            obj.field(
+                "Recipient key ID(s)",
+                msg.pkesk_recipient_key_ids.join(", "),
+            );
+        }
+        if let Some(v) = msg.seipd_version {
+            obj.field("SEIPD version", format!("v{v}"));
+        }
+        if let Some(c) = msg.seipd_cipher {
+            obj.field("AEAD cipher", c);
+        }
+        return Ok(Some(vec![obj]));
+    }
+
+    Ok(None)
 }
 
 /// Published sources. List contents are fetched only after the user selects a source.

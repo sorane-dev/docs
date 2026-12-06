@@ -31,6 +31,10 @@ pub struct RecipientSpec {
     /// Optional email or alias hint for out-of-band key delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    /// Optional recipient public keys (`age1...` or `ssh-ed25519 AAAA...`) for passwordless
+    /// `age-encryption.org/v1` public-key encryption (eliminating out-of-band password sharing).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public_keys: Vec<String>,
 }
 
 /// Options controlling [`prepare_distribution_packages`].
@@ -238,12 +242,16 @@ pub fn prepare_distribution_packages(
     let source_sha256 = sha256_hex(source_bytes);
     let (stem, ext) = split_stem_ext(source_filename);
     let is_pdf = source_bytes.starts_with(b"%PDF-") || ext == "pdf";
+    let is_ooxml = matches!(ext.as_str(), "docx" | "xlsx" | "pptx");
+    let is_text_like = matches!(ext.as_str(), "md" | "markdown" | "txt" | "csv" | "json");
     let format = if is_pdf {
         "pdf".to_string()
-    } else if matches!(ext.as_str(), "docx" | "xlsx" | "pptx") {
+    } else if is_ooxml || is_text_like {
         ext.clone()
     } else {
-        return Err(format!("unsupported distribution format {ext:?}; expected pdf, docx, xlsx, or pptx"));
+        return Err(format!(
+            "unsupported distribution format {ext:?}; expected pdf, docx, xlsx, pptx, md, txt, csv, or json"
+        ));
     };
 
     // 1. Pre-distribution risk & sensitivity inspection on source bytes.
@@ -254,10 +262,13 @@ pub fn prepare_distribution_packages(
         }
         let label = pdf_report.sensitivity_label.clone();
         (None, Some(pdf_report), label)
-    } else {
+    } else if is_ooxml {
         let ooxml_report = inspect_ooxml_risks(source_bytes)?;
         let label = ooxml_report.sensitivity_label.clone();
         (Some(ooxml_report), None, label)
+    } else {
+        let label = crate::sensitivity::inspect_bytes_sensitivity(source_bytes, Some(source_filename));
+        (None, None, label)
     };
 
     // 2. Sanitize shared base bytes once when requested.
@@ -274,9 +285,11 @@ pub fn prepare_distribution_packages(
                 })
                 .collect();
             page_ops::transform_pages(source_bytes, &specs, true).map_err(|e| e.to_string())?
-        } else {
+        } else if is_ooxml {
             let (sanitized, _) = sanitize_ooxml(source_bytes, opts.ooxml_sanitize)?;
             sanitized
+        } else {
+            source_bytes.to_vec()
         }
     } else {
         source_bytes.to_vec()
@@ -289,7 +302,7 @@ pub fn prepare_distribution_packages(
     for recipient in recipients {
         let dist_id = generate_distribution_id(random);
         let safe_id = sanitize_filename_token(&recipient.id);
-        let filename = format!("{stem}-{safe_id}-{dist_id}.{format}");
+        let base_filename = format!("{stem}-{safe_id}-{dist_id}.{format}");
 
         let wm_primary = if opts.watermark_prefix.trim().is_empty() {
             format!("{} | {dist_id}", recipient.display_name)
@@ -331,7 +344,7 @@ pub fn prepare_distribution_packages(
                 stamped
             } else {
                 note = Some(format!(
-                    "visual watermark is supported for PDF and DOCX; {format} copy carries a unique distribution_id and per-recipient key"
+                    "visual watermark is supported for PDF and DOCX; {format} copy carries a unique distribution_id and per-recipient encryption"
                 ));
                 base_bytes.clone()
             }
@@ -339,25 +352,77 @@ pub fn prepare_distribution_packages(
             base_bytes.clone()
         };
 
-        let (final_bytes, password, encryption) = if opts.encrypt {
-            let pw = generate_password(opts.password_preset, random);
-            if is_pdf {
-                let sealed = PdfContainer::encrypt_bytes_aes256(
-                    working,
-                    &pw,
-                    None,
-                    opts.pdf_permissions,
-                    true,
-                    random,
-                )
-                .map_err(|e| e.to_string())?;
-                (sealed, Some(pw), Some("PDF-AES-256-R6".to_string()))
+        let (filename, final_bytes, password, encryption) = if opts.encrypt {
+            if !recipient.public_keys.is_empty() {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let parsed_keys: Vec<crate::age_crypto::AgeRecipient> = recipient
+                        .public_keys
+                        .iter()
+                        .map(|k| crate::age_crypto::parse_age_recipient(k))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let sealed =
+                        crate::age_crypto::encrypt_age(&working, &parsed_keys, false, random)?;
+                    (
+                        format!("{base_filename}.age"),
+                        sealed,
+                        None,
+                        Some("age-v1-public-key".to_string()),
+                    )
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    return Err("age public-key encryption is unavailable on wasm".to_string());
+                }
             } else {
-                let sealed = ibis_ooxml::encryption::encrypt(&working, &pw, random);
-                (sealed, Some(pw), Some("OOXML-Agile-AES-256".to_string()))
+                let pw = generate_password(opts.password_preset, random);
+                if is_pdf {
+                    let sealed = PdfContainer::encrypt_bytes_aes256(
+                        working,
+                        &pw,
+                        None,
+                        opts.pdf_permissions,
+                        true,
+                        random,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    (base_filename, sealed, Some(pw), Some("PDF-AES-256-R6".to_string()))
+                } else if is_ooxml {
+                    let sealed = ibis_ooxml::encryption::encrypt(&working, &pw, random);
+                    (
+                        base_filename,
+                        sealed,
+                        Some(pw),
+                        Some("OOXML-Agile-AES-256".to_string()),
+                    )
+                } else {
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        let sealed = crate::openpgp_sym::encrypt_openpgp_v6_password(
+                            &working,
+                            &pw,
+                            &base_filename,
+                            0,
+                            false,
+                            random,
+                        )?;
+                        (
+                            format!("{base_filename}.gpg"),
+                            sealed,
+                            Some(pw),
+                            Some("OpenPGP-v6-AES-256-GCM".to_string()),
+                        )
+                    }
+                    #[cfg(target_family = "wasm")]
+                    {
+                        return Err(
+                            "OpenPGP v6 encryption is unavailable on wasm".to_string(),
+                        );
+                    }
+                }
             }
         } else {
-            (working, None, None)
+            (base_filename, working, None, None)
         };
 
         let sha256 = sha256_hex(&final_bytes);
@@ -463,12 +528,14 @@ mod tests {
                 display_name: "Alpha Corp".to_string(),
                 recipient_did: Some("did:key:z6MkAlpha".to_string()),
                 alias: None,
+                public_keys: Vec::new(),
             },
             RecipientSpec {
                 id: "beta".to_string(),
                 display_name: "Beta Inc".to_string(),
                 recipient_did: Some("did:key:z6MkBeta".to_string()),
                 alias: None,
+                public_keys: Vec::new(),
             },
         ];
         let opts = DistributionOptions {
@@ -511,6 +578,7 @@ mod tests {
             display_name: "Audit Firm".to_string(),
             recipient_did: None,
             alias: Some("audit@example.com".to_string()),
+            public_keys: Vec::new(),
         }];
         let batch = prepare_distribution_packages(
             &blank_docx,
@@ -538,5 +606,60 @@ mod tests {
             .expect("docx watermark preserved");
         assert!(wm.text.contains("Audit Firm"));
         assert!(wm.text.contains(&art.manifest_entry.distribution_id));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn prepares_markdown_copies_with_age_public_key_and_openpgp_v6_fallback() {
+        let mut rng = lcg_random(0xABCD_EF01);
+        let alice_id = crate::age_crypto::generate_age_identity(&mut rng);
+        let md = b"---\nsensitivity: \xE7\xA4\xBE\xE5\xA4\x96\xE7\xA7\x98\n---\n\n# Architecture Plan\n";
+        let recipients = vec![
+            RecipientSpec {
+                id: "alice".to_string(),
+                display_name: "Alice".to_string(),
+                recipient_did: None,
+                alias: None,
+                public_keys: vec![alice_id.public_key.clone()],
+            },
+            RecipientSpec {
+                id: "bob".to_string(),
+                display_name: "Bob".to_string(),
+                recipient_did: None,
+                alias: None,
+                public_keys: Vec::new(),
+            },
+        ];
+
+        let batch = prepare_distribution_packages(
+            md,
+            "plan.md",
+            &recipients,
+            &DistributionOptions::default(),
+            &mut rng,
+        )
+        .expect("markdown batch");
+
+        assert_eq!(batch.artifacts.len(), 2);
+        // Alice got passwordless age public-key encryption.
+        let a = &batch.artifacts[0];
+        assert!(a.manifest_entry.filename.ends_with(".md.age"));
+        assert_eq!(a.manifest_entry.encryption.as_deref(), Some("age-v1-public-key"));
+        assert!(a.password.is_none());
+        assert_eq!(
+            crate::age_crypto::decrypt_age(&a.bytes, &alice_id.secret_key).unwrap(),
+            md
+        );
+
+        // Bob got OpenPGP v6 AES-256-GCM password encryption.
+        let b = &batch.artifacts[1];
+        assert!(b.manifest_entry.filename.ends_with(".md.gpg"));
+        assert_eq!(
+            b.manifest_entry.encryption.as_deref(),
+            Some("OpenPGP-v6-AES-256-GCM")
+        );
+        let bob_pw = b.password.as_deref().unwrap();
+        let (pt, _) = crate::openpgp_sym::decrypt_openpgp_v6_password(&b.bytes, bob_pw).unwrap();
+        assert_eq!(pt, md);
     }
 }
