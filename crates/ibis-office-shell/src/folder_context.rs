@@ -1004,6 +1004,74 @@ impl Folder {
         )
     }
 
+    /// Deterministically unify all surface-form variants in the entity cluster identified by
+    /// `canonical_id` to `canonical_label`. Markdown notes are updated surgically in frontmatter;
+    /// non-Markdown files are updated via non-destructive `.meta.md` sidecars.
+    pub fn unify_entity_variants(
+        &self,
+        canonical_id: &str,
+        canonical_label: &str,
+    ) -> Result<usize, String> {
+        use ibis_formats::base_view::{
+            DEFAULT_ENTITY_KEYS, FileMetaSidecar, PropertyValue, parse_file_meta_sidecar,
+            plan_entity_unification, render_file_meta_sidecar, resolve_vault_entities,
+            update_markdown_frontmatter_props,
+        };
+        let clusters = resolve_vault_entities(
+            self.base_objects(),
+            self.merged_crosswalk(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
+            return Ok(0);
+        };
+        let plan = plan_entity_unification(cluster, canonical_label, self.base_objects());
+        let mut applied = 0usize;
+        for change in &plan.changes {
+            let full_path = self.root.join(&change.target_write_path);
+            if !change.is_sidecar {
+                let existing =
+                    std::fs::read_to_string(&full_path).map_err(|err| err.to_string())?;
+                let mut updates = std::collections::BTreeMap::new();
+                updates.insert(
+                    change.property_key.clone(),
+                    Some(PropertyValue::Text(change.new_value.clone())),
+                );
+                let updated = update_markdown_frontmatter_props(&existing, &updates, None);
+                std::fs::write(&full_path, updated.as_bytes()).map_err(|err| err.to_string())?;
+                applied += 1;
+            } else {
+                let existing_text = std::fs::read_to_string(&full_path).ok();
+                let mut sidecar = existing_text
+                    .as_deref()
+                    .and_then(|txt| {
+                        parse_file_meta_sidecar(&change.target_write_path, txt)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| FileMetaSidecar {
+                        sidecar_path: change.target_write_path.clone(),
+                        target_path: change.path.clone(),
+                        target_sha256: None,
+                        title: None,
+                        tags: Vec::new(),
+                        properties: std::collections::BTreeMap::new(),
+                    });
+                sidecar.properties.insert(
+                    change.property_key.clone(),
+                    PropertyValue::Text(change.new_value.clone()),
+                );
+                if let Some(parent) = full_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+                }
+                let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+                std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
     pub fn matching_binding_specs_for_sheet(
         &self,
         presentation: &ibis_doc_model::Presentation,

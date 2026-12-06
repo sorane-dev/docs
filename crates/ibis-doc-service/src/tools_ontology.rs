@@ -19,12 +19,14 @@ use std::time::UNIX_EPOCH;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewSpec, CrosswalkPropertyDef, DEFAULT_ENTITY_KEYS,
     FileMetaSidecar, PropertyCrosswalk, PropertySourceLayer, PropertyValue, SortDirection,
-    VaultObjectRecord, audit_vault_data_health, collect_observed_property_keys, evaluate_base_view,
-    extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
-    extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, normalize_key,
-    parse_base_view_markdown, parse_file_meta_sidecar, parse_obsidian_base_yaml,
-    parse_property_crosswalk, render_property_crosswalk, resolve_vault_entities,
-    suggest_property_merges, synthesize_entity_record,
+    VaultObjectRecord, audit_vault_data_health, build_vault_lineage, collect_observed_property_keys,
+    evaluate_base_view, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
+    extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
+    impact_analysis_for, normalize_key, parse_base_view_markdown, parse_file_meta_sidecar,
+    parse_obsidian_base_yaml, parse_property_crosswalk, plan_entity_unification,
+    render_file_meta_sidecar, render_lineage_mermaid, render_property_crosswalk,
+    resolve_vault_entities, suggest_property_merges, synthesize_entity_record,
+    update_markdown_frontmatter_props,
 };
 use serde_json::{Value, json};
 
@@ -56,7 +58,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_get_vault_entity_clusters",
-            description: "Run cross-Vault Entity Resolution across Markdown, PDF, XLSX, and CSV files to cluster equivalent names/organizations/topics (including Japanese corporate variants), detect surface-form variants, and synthesize Golden Entity Records with conflict reporting.",
+            description: "Run cross-Vault Entity Resolution across Markdown, PDF, XLSX, and CSV files to cluster equivalent names/organizations/topics (including Japanese corporate variants), detect surface-form variants, and synthesize Golden Entity Records and Binding IR prefill payloads.",
             access: Access::Read,
             returns_content: true,
             schema: &schema_entity_clusters,
@@ -71,12 +73,28 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: get_data_health,
         },
         Tool {
+            name: "app_get_vault_lineage",
+            description: "Build a typed Data Lineage graph across sidecars, Crosswalk mappings, submission receipts, and shared entities, with optional impact analysis for a specific target_path and Mermaid flowchart output.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_lineage,
+            run: get_lineage,
+        },
+        Tool {
             name: "app_apply_vault_crosswalk_alias",
             description: "Persist an approved dynamic Crosswalk alias mapping (alias_key -> canonical_key) into the Vault's OKF `type: ontology-crosswalk` Markdown note under allowed directories.",
             access: Access::File,
             returns_content: false,
             schema: &schema_apply_crosswalk,
             run: apply_crosswalk_alias,
+        },
+        Tool {
+            name: "app_unify_vault_entity_variants",
+            description: "Preview (dry_run=true, default) or deterministically apply (dry_run=false) entity variant unification across Markdown frontmatter and non-destructive .meta.md sidecars.",
+            access: Access::File,
+            returns_content: true,
+            schema: &schema_unify_variants,
+            run: unify_entity_variants,
         },
     ]
 }
@@ -206,6 +224,56 @@ fn schema_apply_crosswalk() -> Value {
             ),
         ],
         &["vault_dir", "canonical_key", "alias_key"],
+    )
+}
+
+fn schema_lineage() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "target_path",
+                string("Optional Vault-relative file path to scope impact analysis."),
+            ),
+            (
+                "include_mermaid",
+                json!({
+                    "type": "boolean",
+                    "description": "If true (default), include a Mermaid flowchart LR diagram string."
+                }),
+            ),
+        ],
+        &["vault_dir"],
+    )
+}
+
+fn schema_unify_variants() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "canonical_id",
+                string("Cluster canonical_id returned by app_get_vault_entity_clusters or app_get_vault_data_health."),
+            ),
+            (
+                "canonical_label",
+                string("Optional target canonical label to unify into (defaults to cluster's recommended label)."),
+            ),
+            (
+                "dry_run",
+                json!({
+                    "type": "boolean",
+                    "description": "If true (default), only return the deterministic diff plan without writing files."
+                }),
+            ),
+        ],
+        &["vault_dir", "canonical_id"],
     )
 }
 
@@ -601,9 +669,11 @@ fn get_entity_clusters(service: &mut Service, args: &Value) -> Result<Value, Too
             let golden = include_golden.then(|| {
                 synthesize_entity_record(cluster, &scanned.objects, scanned.crosswalk.as_ref())
             });
+            let prefill_payload = golden.as_ref().map(golden_record_to_prefill_payload);
             json!({
                 "cluster": cluster,
                 "golden_record": golden,
+                "prefill_payload": prefill_payload,
             })
         })
         .collect();
@@ -634,6 +704,30 @@ fn get_data_health(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         "vault_dir": paths::shown(&root),
         "stale_days": stale_days,
         "report": report,
+    }))
+}
+
+fn get_lineage(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let root = resolve_vault_dir(service, args)?;
+    let scanned = scan_vault_folder(&root);
+    let graph = build_vault_lineage(&scanned.objects, scanned.crosswalk.as_ref());
+    let target_path = args
+        .opt_str("target_path")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let edges = match target_path {
+        Some(target) => impact_analysis_for(target, &graph),
+        None => graph.edges.clone(),
+    };
+    let include_mermaid = args.opt_bool("include_mermaid")?.unwrap_or(true);
+    let mermaid = include_mermaid.then(|| render_lineage_mermaid(&edges, 64));
+    Ok(json!({
+        "vault_dir": paths::shown(&root),
+        "target_path": target_path,
+        "node_count": graph.node_count,
+        "edge_count": edges.len(),
+        "edges": edges,
+        "mermaid": mermaid,
     }))
 }
 
@@ -694,6 +788,92 @@ fn apply_crosswalk_alias(service: &mut Service, args: &Value) -> Result<Value, T
         "canonical_key": canonical,
         "alias_key": alias,
         "aliases": aliases,
+    }))
+}
+
+fn unify_entity_variants(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let root = resolve_vault_dir(service, args)?;
+    let canonical_id = args.str_arg("canonical_id")?.trim();
+    if canonical_id.is_empty() {
+        return Err(ToolError::invalid("canonical_id must be non-empty"));
+    }
+    let dry_run = args.opt_bool("dry_run")?.unwrap_or(true);
+    let scanned = scan_vault_folder(&root);
+    let clusters =
+        resolve_vault_entities(&scanned.objects, scanned.crosswalk.as_ref(), DEFAULT_ENTITY_KEYS);
+    let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
+        return Err(ToolError::invalid(format!(
+            "entity cluster not found: {canonical_id}"
+        )));
+    };
+    let target_label = args
+        .opt_str("canonical_label")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cluster.canonical_label.as_str());
+    let plan = plan_entity_unification(cluster, target_label, &scanned.objects);
+
+    let mut applied_count = 0usize;
+    if !dry_run {
+        for change in &plan.changes {
+            let full_path = root.join(&change.target_write_path);
+            if !change.is_sidecar {
+                let existing = std::fs::read_to_string(&full_path).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to read {}: {err}", change.path))
+                })?;
+                let mut updates = BTreeMap::new();
+                updates.insert(
+                    change.property_key.clone(),
+                    Some(PropertyValue::Text(change.new_value.clone())),
+                );
+                let updated = update_markdown_frontmatter_props(&existing, &updates, None);
+                std::fs::write(&full_path, updated.as_bytes()).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to write {}: {err}", change.path))
+                })?;
+                applied_count += 1;
+            } else {
+                let existing_text = std::fs::read_to_string(&full_path).ok();
+                let mut sidecar = existing_text
+                    .as_deref()
+                    .and_then(|txt| {
+                        parse_file_meta_sidecar(&change.target_write_path, txt)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| FileMetaSidecar {
+                        sidecar_path: change.target_write_path.clone(),
+                        target_path: change.path.clone(),
+                        target_sha256: None,
+                        title: None,
+                        tags: Vec::new(),
+                        properties: BTreeMap::new(),
+                    });
+                sidecar.properties.insert(
+                    change.property_key.clone(),
+                    PropertyValue::Text(change.new_value.clone()),
+                );
+                if let Some(parent) = full_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| {
+                        ToolError::new("io_error", format!("failed to create dir: {err}"))
+                    })?;
+                }
+                let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+                std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| {
+                    ToolError::new(
+                        "io_error",
+                        format!("failed to write {}: {err}", change.target_write_path),
+                    )
+                })?;
+                applied_count += 1;
+            }
+        }
+    }
+
+    Ok(json!({
+        "vault_dir": paths::shown(&root),
+        "dry_run": dry_run,
+        "applied_count": applied_count,
+        "plan": plan,
     }))
 }
 
@@ -762,7 +942,7 @@ mod tests {
             .unwrap();
         assert_eq!(note_a["cells"]["topic"], "Knowledge Graph");
 
-        // 4. Entity Resolution clusters 株式会社ソラネ & ㈱ソラネ and surfaces status conflict
+        // 4. Entity Resolution clusters 株式会社ソラネ & ㈱ソラネ, surfaces conflict & prefill payload
         let clusters = get_entity_clusters(
             &mut svc,
             &json!({
@@ -773,11 +953,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clusters["variant_cluster_count"], 1);
+        let cid = clusters["items"][0]["cluster"]["canonical_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let golden = &clusters["items"][0]["golden_record"];
         assert_eq!(golden["conflicts"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            clusters["items"][0]["prefill_payload"]["data"]["organization"],
+            "株式会社ソラネ"
+        );
 
         // 5. Data Health reports the organization variant
         let health = get_data_health(&mut svc, &json!({"vault_dir": dir_str})).unwrap();
         assert_eq!(health["report"]["variant_count"], 1);
+
+        // 6. Lineage & impact analysis returns typed edges and Mermaid diagram
+        let lineage = get_lineage(
+            &mut svc,
+            &json!({"vault_dir": dir_str, "target_path": "notes/a.md"}),
+        )
+        .unwrap();
+        assert!(lineage["edge_count"].as_u64().unwrap() >= 1);
+        assert!(
+            lineage["mermaid"]
+                .as_str()
+                .unwrap()
+                .starts_with("flowchart LR")
+        );
+
+        // 7. Dry-run and apply entity variant unification -> 0 variants remaining
+        let dry = unify_entity_variants(
+            &mut svc,
+            &json!({"vault_dir": dir_str, "canonical_id": cid, "dry_run": true}),
+        )
+        .unwrap();
+        assert_eq!(dry["applied_count"], 0);
+        assert_eq!(dry["plan"]["changes"].as_array().unwrap().len(), 1);
+
+        let exec = unify_entity_variants(
+            &mut svc,
+            &json!({"vault_dir": dir_str, "canonical_id": cid, "dry_run": false}),
+        )
+        .unwrap();
+        assert_eq!(exec["applied_count"], 1);
+
+        let health_after = get_data_health(&mut svc, &json!({"vault_dir": dir_str})).unwrap();
+        assert_eq!(health_after["report"]["variant_count"], 0);
+        let note_b_after = std::fs::read_to_string(root.join("notes/b.md")).unwrap();
+        assert!(note_b_after.contains("Body B"));
+        assert!(note_b_after.contains("株式会社ソラネ"));
     }
 }

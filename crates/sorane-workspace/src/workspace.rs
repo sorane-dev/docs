@@ -3230,6 +3230,30 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn unify_entity_variant_issue(
+        &mut self,
+        canonical_id: &str,
+        canonical_label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        match vault.unify_entity_variants(canonical_id, canonical_label) {
+            Ok(count) => {
+                self.refresh_vault_folder(window, cx);
+                self.base_view.status_message = Some(format!(
+                    "表記ゆれを「{canonical_label}」へ統一しました（{count} 件更新）"
+                ));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("表記ゆれ統一に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn save_current_base_view(
         &mut self,
         window: &mut Window,
