@@ -273,7 +273,7 @@ fn dataset_join_check_counts_multiplication_and_missing_composite_keys() {
         "left":{"alias":"_ibis_join_0_rows","keys":["code","year"]},
         "right":{"alias":"lookup","keys":["id","fiscal"]},
     });
-    let result = service.call("app_check_dataset_join", &args).unwrap();
+    let result = service.call("app_get_dataset_join_check", &args).unwrap();
     assert_eq!(
         result["counts"],
         json!({
@@ -283,5 +283,5 @@ fn dataset_join_check_counts_multiplication_and_missing_composite_keys() {
         })
     );
     args["right"]["keys"][0] = json!("missing");
-    assert!(service.call("app_check_dataset_join", &args).is_err());
+    assert!(service.call("app_get_dataset_join_check", &args).is_err());
 }

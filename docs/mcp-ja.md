@@ -125,7 +125,7 @@ CSV・Parquet・Arrow IPC・JSON Lines・Avro・SQLite のテーブルを一緒�
 
 SQLを書く前に、同じ `datasets` を `app_get_sqlite_dataset_schema` に渡すと、別名・形式・SQLから見える列名と格納型を確認できます。列順は読み込み時の列選択と一致します。CSV列は `TEXT`、SQLite列は行ごとに格納型が変わり得るため `DYNAMIC` と返します。SQLiteの宣言型とキーは `app_get_sqlite_table_schema` で確認できます。JSON Linesは最大32 MiBを走査して型を推定します。データ行は返しません。
 
-`app_check_dataset_join` に2つの `datasets` と、両側の `alias`、対応順の `keys` を渡すと、複合キーの重複、NULL、相手のない行、内側結合で増殖する行と結合件数が分かります。文字列の識別子は数値と区別し、値そのものは返しません。集計前に、分母や金額の重複計上を点検できます。
+`app_get_dataset_join_check` に2つの `datasets` と、両側の `alias`、対応順の `keys` を渡すと、複合キーの重複、NULL、相手のない行、内側結合で増殖する行と結合件数が分かります。文字列の識別子は数値と区別し、値そのものは返しません。集計前に、分母や金額の重複計上を点検できます。
 
 Parquet では `columns` に読み込む列の正確な名前を順番に指定できます（例 `["code", "amount"]`）。選ばなかった列は、入れ子列も含め、入力セル数の上限を適用する前に読み飛ばします。省略すると全列を読み込みます。列の選択はクエリ帳票に保存し、更新時にも使います。
 

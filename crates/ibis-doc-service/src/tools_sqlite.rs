@@ -405,7 +405,7 @@ const TOOLS: &[Tool] = &[
         run: describe_datasets,
     },
     Tool {
-        name: "app_check_dataset_join",
+        name: "app_get_dataset_join_check",
         description: "Check join multiplicity and missing keys for two selected SQL datasets. Reports counts only, including how many left rows an inner join would repeat. Use before summing values from the left table.",
         access: Access::Read,
         returns_content: true,
