@@ -133,6 +133,7 @@ pub struct FormAssistState {
     pub card_busy: bool,
     /// Last action feedback message `(message, is_error)`.
     pub status_message: Option<(String, bool)>,
+    procedure_error: Option<String>,
 }
 
 impl FormAssistState {
@@ -181,6 +182,7 @@ impl FormAssistState {
             card_expiry_input,
             card_busy: false,
             status_message: None,
+            procedure_error: None,
         };
         state.refresh_key_badges();
         state
@@ -326,6 +328,69 @@ fn is_markdown_path(path: Option<&std::path::Path>) -> bool {
 }
 
 impl SoraneWorkspace {
+    fn create_procedure_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.active_editor(cx) else { return };
+        let draft = {
+            let ed = editor.read(cx);
+            let presentation = ed.presentation();
+            let slide = ed.current_slide;
+            let mapping = self.vault.as_ref().and_then(|vault| {
+                vault.matching_form_mappings_for_sheet(presentation, slide, None).into_iter().next()
+            });
+            ibis_formats::procedure_template::draft_from_sheet(presentation, slide, mapping.as_ref(), None)
+        };
+        let draft = match draft {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.form_assist.procedure_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.form_assist.procedure_error = None;
+
+        #[cfg(target_family = "wasm")]
+        {
+            self.open_web_bytes_tab_with_path(None, draft.filename, draft.markdown.into_bytes(), window, cx);
+            self.toggle_markdown_source_for_active_pane(window, cx);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let dir = editor.read(cx).file_path().and_then(|path| path.parent().map(ToOwned::to_owned))
+                .unwrap_or_else(|| PathBuf::from("."));
+            let save = cx.prompt_for_new_path(&dir, Some(&draft.filename));
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(mut path))) = save.await else { return };
+                if !path.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.ends_with(".procedure.md")) {
+                    let mut filename = path.file_name().unwrap_or_default().to_os_string();
+                    filename.push(".procedure.md");
+                    path.set_file_name(filename);
+                }
+                let result = (|| {
+                    use std::io::Write as _;
+                    let mut file = std::fs::File::create_new(&path)?;
+                    if let Err(error) = file.write_all(draft.markdown.as_bytes()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&path);
+                        return Err(error);
+                    }
+                    Ok::<_, std::io::Error>(())
+                })();
+                let _ = this.update_in(cx, |ws, window, cx| {
+                    match result {
+                        Ok(()) => {
+                            ws.open_path_in_split_pane(path, window, cx);
+                            ws.toggle_markdown_source_for_active_pane(window, cx);
+                        }
+                        Err(error) => ws.form_assist.procedure_error = Some(format!("下書きを保存できませんでした（{error}）。")),
+                    }
+                    cx.notify();
+                });
+            }).detach();
+        }
+        cx.notify();
+    }
+
     fn resolve_active_sheet_mapping(
         &self,
         presentation: &ibis_doc_model::Presentation,
@@ -2054,6 +2119,33 @@ impl SoraneWorkspace {
     pub(crate) fn render_form_assist_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut root = v_flex().gap_2().w_full();
+
+        let workbook_open = self.active_editor(cx).is_some_and(|editor| {
+            let editor = editor.read(cx);
+            editor.has_document && editor.format.kind() == Kind::Workbook
+        });
+        root = root.child(
+            v_flex().gap_1().p_2().rounded(px(6.)).border_1().border_color(theme.border)
+                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("申請テンプレート"))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    if workbook_open {
+                        "現在のシートから入力欄の候補を拾います。原本と照合し、抜けている欄や必須条件、添付書類の案内を補ってください。"
+                    } else {
+                        "Excel を開いて下書きを作成できます。編集済みの .procedure.md は soraneSend で読み込みます。"
+                    },
+                ))
+                .when(workbook_open, |card| card.child(
+                    Button::new("ws-procedure-draft").primary().xsmall().label("申請テンプレートの下書きを作成…")
+                        .on_click(cx.listener(|this, _, window, cx| this.create_procedure_draft(window, cx))),
+                ))
+                .child(Button::new("ws-procedure-import").xsmall().label("soraneSend の読み込み画面を開く ↗")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        ibis_office_shell::external::open_url("https://send.sorane.dev/app/#procedure-template", cx);
+                    })))
+                .when_some(self.form_assist.procedure_error.clone(), |card, error| {
+                    card.child(div().text_xs().text_color(rgb(0xC62828)).child(error))
+                }),
+        );
 
         let Some(vault) = &self.vault else {
             return root
