@@ -357,3 +357,217 @@ fn public_source_checks_expected_format_and_limits_before_opening() {
     assert!(inspect_public_source(source, CRL, 0).is_err());
     assert!(inspect_public_source(source, &vec![0; source.limit + 1], 0).is_err());
 }
+
+#[test]
+fn pqc_mldsa65_certificate_reports_post_quantum_profile_and_sizes() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{
+        Certificate,
+        spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned},
+    };
+
+    let mldsa65 = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mldsa65,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg.clone();
+    cert.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
+        algorithm: alg,
+        subject_public_key: BitString::from_bytes(&[0xAB; 1952]).unwrap(),
+    };
+    cert.signature = BitString::from_bytes(&[0xCD; 3309]).unwrap();
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("mldsa65.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Signature algorithm"),
+        Some("ML-DSA-65 (2.16.840.1.101.3.4.3.18)")
+    );
+    assert_eq!(field("Signature size (bytes)"), Some("3309"));
+    assert_eq!(
+        field("Cryptographic profile"),
+        Some("Post-quantum · NIST Level 3")
+    );
+    assert!(obj.warnings.is_empty());
+}
+
+#[test]
+fn catalyst_dual_key_certificate_displays_primary_and_alternative_table() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{
+        Certificate,
+        ext::Extension,
+        spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned},
+    };
+
+    let mldsa65 = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+    let alt_spki = SubjectPublicKeyInfoOwned {
+        algorithm: AlgorithmIdentifierOwned {
+            oid: mldsa65,
+            parameters: None,
+        },
+        subject_public_key: BitString::from_bytes(&[0x11; 1952]).unwrap(),
+    };
+    let alt_sig_alg = AlgorithmIdentifierOwned {
+        oid: mldsa65,
+        parameters: None,
+    };
+    let alt_sig_val = BitString::from_bytes(&[0x22; 3309]).unwrap();
+
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let exts = cert.tbs_certificate.extensions.get_or_insert_with(Vec::new);
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.72"),
+        critical: false,
+        extn_value: OctetString::new(alt_spki.to_der().unwrap()).unwrap(),
+    });
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.73"),
+        critical: false,
+        extn_value: OctetString::new(alt_sig_alg.to_der().unwrap()).unwrap(),
+    });
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.74"),
+        critical: false,
+        extn_value: OctetString::new(alt_sig_val.to_der().unwrap()).unwrap(),
+    });
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("catalyst.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let profile = obj
+        .fields
+        .iter()
+        .find(|(k, _)| k == "Cryptographic profile")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(
+        profile,
+        Some("Hybrid (classical + PQC) · NIST Level 3 · Catalyst dual-key")
+    );
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Dual-key / Catalyst profile")
+        .unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0][0], "Primary");
+    assert_eq!(table.rows[1][0], "Alternative (Catalyst)");
+    assert!(table.rows[1][1].contains("ML-DSA-65"));
+    assert_eq!(table.rows[1][4], "3309");
+}
+
+#[test]
+fn ct_embedded_sct_extension_decodes_entries_and_warns_on_malformed() {
+    use der::{
+        Decode, Encode,
+        asn1::{ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{Certificate, ext::Extension};
+
+    // Build a single RFC 6962 v1 SCT: timestamp = 2026-01-01 00:00:00.000 UTC (1767225600000 ms)
+    let mut sct = Vec::new();
+    sct.push(0); // v1
+    sct.extend_from_slice(&[0x55; 32]); // log_id
+    sct.extend_from_slice(&1_767_225_600_000u64.to_be_bytes());
+    sct.extend_from_slice(&0u16.to_be_bytes()); // extensions len = 0
+    sct.push(4); // SHA-256
+    sct.push(3); // ECDSA
+    sct.extend_from_slice(&64u16.to_be_bytes()); // sig len = 64
+    sct.extend_from_slice(&[0xAA; 64]);
+
+    let mut list = Vec::new();
+    let entry_len = (2 + sct.len()) as u16;
+    list.extend_from_slice(&entry_len.to_be_bytes());
+    list.extend_from_slice(&(sct.len() as u16).to_be_bytes());
+    list.extend_from_slice(&sct);
+
+    let outer = OctetString::new(list).unwrap().to_der().unwrap();
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    cert.tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.4.2"),
+            critical: false,
+            extn_value: OctetString::new(outer).unwrap(),
+        });
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("with-sct.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Signed Certificate Timestamps (CT)")
+        .unwrap();
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0][0], "v1");
+    assert_eq!(table.rows[0][2], "2026-01-01 00:00:00.000 UTC");
+    assert_eq!(table.rows[0][3], "ECDSA with SHA-256");
+    assert_eq!(table.rows[0][4], "64");
+
+    // Malformed SCT extension produces a warning without failing inspection.
+    let mut bad_cert = Certificate::from_der(CERT).unwrap();
+    bad_cert
+        .tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.4.2"),
+            critical: false,
+            extn_value: OctetString::new(vec![0x04, 0x03, 0x00, 0xFF, 0x01]).unwrap(),
+        });
+    let bad_report = inspect(&bad_cert.to_der().unwrap(), Some("bad-sct.cer"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        bad_report.objects[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("CT SCT"))
+    );
+}
+
+#[test]
+fn weak_legacy_sha1_certificate_reports_warning() {
+    use der::{Decode, Encode, asn1::ObjectIdentifier};
+    use x509_cert::{Certificate, spki::AlgorithmIdentifierOwned};
+
+    let sha1_rsa = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.5");
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    cert.signature_algorithm = AlgorithmIdentifierOwned {
+        oid: sha1_rsa,
+        parameters: None,
+    };
+    let report = inspect(&cert.to_der().unwrap(), Some("sha1.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    let profile = obj
+        .fields
+        .iter()
+        .find(|(k, _)| k == "Cryptographic profile")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(profile, Some("Legacy / weak"));
+    assert!(
+        obj.warnings
+            .iter()
+            .any(|w| w.contains("sha1WithRSAEncryption"))
+    );
+}
