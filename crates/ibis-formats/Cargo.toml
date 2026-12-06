@@ -43,6 +43,7 @@ cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
 ibis-doc-model.workspace = true
+sorane-format-kit.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
