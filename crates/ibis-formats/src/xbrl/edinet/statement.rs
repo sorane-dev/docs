@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ibis_ooxml::zip::Archive;
 use roxmltree::Node;
+use serde::{Deserialize, Serialize};
 
 use super::taxonomy::{self, Concept, Labels, RoleLabels, STANDARD_LABEL, Schema};
 use super::{
@@ -21,9 +22,35 @@ const PRIOR: &str = "Prior1YearDuration";
 const MAX_STATEMENT_ROWS: usize = 2_000;
 const MAX_DEPTH: usize = 64;
 
-/// Preview one explicit presentation role for the unqualified current and prior year durations.
-/// Uses a normalized PublicDoc instance and exact, locally available schemas and labels.
-pub fn open_statement_workbook(data: &[u8], taxonomy: &[u8], role: &str) -> Result<Opened, Error> {
+#[derive(Deserialize, Serialize)]
+pub(super) struct Statement {
+    pub instance: String,
+    pub role: String,
+    pub entity_scheme: String,
+    pub entity: String,
+    pub periods: [Period; 2],
+    pub rows: Vec<StatementRow>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct Period {
+    pub context: String,
+    pub start: String,
+    pub end: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub(super) struct StatementRow {
+    pub label: String,
+    pub values: [Option<String>; 2],
+    pub unit: String,
+    pub depth: usize,
+    pub namespace: String,
+    pub concept: String,
+    pub label_source: String,
+}
+
+pub(super) fn read_statement(data: &[u8], taxonomy: &[u8], role: &str) -> Result<Statement, Error> {
     let archive = open_archive(data).ok_or_else(|| Error::new("Expected an EDINET ZIP"))?;
     let (members, manifest) =
         public_members(&archive)?.ok_or_else(|| Error::new("Missing EDINET PublicDoc manifest"))?;
@@ -113,8 +140,37 @@ pub fn open_statement_workbook(data: &[u8], taxonomy: &[u8], role: &str) -> Resu
         ));
     }
     let rows = presentation.rows(&mut taxonomy, root)?;
+    let period = |context: &str, duration: &Duration<'_>| Period {
+        context: context.to_owned(),
+        start: duration.start.to_string(),
+        end: duration.end.to_string(),
+    };
+    Ok(Statement {
+        instance: filename.to_owned(),
+        role: role.to_owned(),
+        entity_scheme: current.entity.0.to_owned(),
+        entity: current.entity.1.to_owned(),
+        periods: [period(CURRENT, &current), period(PRIOR, &prior)],
+        rows,
+    })
+}
+
+/// Preview one explicit presentation role for the unqualified current and prior year durations.
+pub fn open_statement_workbook(data: &[u8], taxonomy: &[u8], role: &str) -> Result<Opened, Error> {
+    let statement = read_statement(data, taxonomy, role)?;
+    let [current, prior] = &statement.periods;
     let current_heading = format!("当期 {} – {}", current.start, current.end);
     let prior_heading = format!("前期 {} – {}", prior.start, prior.end);
+    let rows = statement.rows.iter().map(|entry| row([
+        entry.label.as_str(),
+        entry.values[0].as_deref().unwrap_or_default(),
+        entry.values[1].as_deref().unwrap_or_default(),
+        &entry.unit,
+        &entry.depth.to_string(),
+        &entry.namespace,
+        &entry.concept,
+        &entry.label_source,
+    ])).collect();
     crate::structured_preview::preview_to_workbook(&Preview {
         format: "EDINET",
         fields: Vec::new(),
@@ -123,26 +179,17 @@ pub fn open_statement_workbook(data: &[u8], taxonomy: &[u8], role: &str) -> Resu
         blocks: vec![
             table(
                 "財務諸表",
-                [
-                    "科目",
-                    &current_heading,
-                    &prior_heading,
-                    "単位",
-                    "階層",
-                    "名前空間",
-                    "タグ",
-                    "ラベルの出典",
-                ],
+                ["科目", &current_heading, &prior_heading, "単位", "階層", "名前空間", "タグ", "ラベルの出典"],
                 rows,
             ),
             table(
                 "出典",
                 ["項目", "値"],
                 vec![
-                    row(["インスタンス", filename]),
-                    row(["表示ロール", role]),
-                    row(["当期コンテキスト", CURRENT]),
-                    row(["前期コンテキスト", PRIOR]),
+                    row(["インスタンス", &statement.instance]),
+                    row(["表示ロール", &statement.role]),
+                    row(["当期コンテキスト", &current.context]),
+                    row(["前期コンテキスト", &prior.context]),
                     row(["値", "XBRL記録値（原文の表示単位への換算なし）"]),
                 ],
             ),
@@ -346,7 +393,7 @@ impl Presentation {
         mut self,
         taxonomy: &mut FilingTaxonomy<'_>,
         instance: Node<'_, '_>,
-    ) -> Result<super::Rows, Error> {
+    ) -> Result<Vec<StatementRow>, Error> {
         for children in self.children.values_mut() {
             children.sort_by(|a, b| a.order.total_cmp(&b.order));
         }
@@ -368,7 +415,7 @@ impl Presentation {
         if !render
             .rows
             .iter()
-            .any(|row| !row[1].text.is_empty() || !row[2].text.is_empty())
+            .any(|row| row.values.iter().flatten().any(|value| !value.is_empty()))
         {
             return Err(Error::new(
                 "No facts found for the selected statement role and periods",
@@ -473,7 +520,7 @@ struct Render<'a, 'b> {
     taxonomy: &'a mut FilingTaxonomy<'b>,
     facts: Facts,
     visited: BTreeSet<Concept>,
-    rows: super::Rows,
+    rows: Vec<StatementRow>,
     entries: usize,
 }
 
@@ -488,23 +535,18 @@ impl Render<'_, '_> {
         let position = self.rows.len();
         let [current, prior] = self.facts.values(concept)?;
         let has_facts = current.is_some() || prior.is_some();
-        let value = |index: usize| {
-            [current, prior][index]
-                .and_then(|fact| fact.value.as_deref())
-                .unwrap_or_default()
-        };
-        let unit = current.or(prior).map_or("", |fact| fact.unit.as_str());
+        let values = [current, prior].map(|fact| fact.and_then(|fact| fact.value.clone()));
+        let unit = current.or(prior).map_or(String::new(), |fact| fact.unit.clone());
         let (label, origin) = self.taxonomy.label(concept, preferred)?;
-        self.rows.push(row([
-            &label,
-            value(0),
-            value(1),
+        self.rows.push(StatementRow {
+            label,
+            values,
             unit,
-            &depth.to_string(),
-            &concept.namespace,
-            &concept.name,
-            origin,
-        ]));
+            depth,
+            namespace: concept.namespace.clone(),
+            concept: concept.name.clone(),
+            label_source: origin.to_owned(),
+        });
         if let Some(children) = self.presentation.children.get(concept) {
             self.visited.insert(concept.clone());
             for child in children {
@@ -525,6 +567,17 @@ mod tests {
 
     #[test]
     fn statement_uses_presentation_order_and_preferred_filer_labels() {
+        // The full workbook and slide round trips use more stack than a
+        // default Linux test worker in an unoptimized build.
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(check_statement_round_trip)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn check_statement_round_trip() {
         let manifest = r#"<manifest xmlns="http://disclosure.edinet-fsa.go.jp/2013/manifest"><list>
             <instance type="PublicDoc" preferredFilename="sample.xbrl"/></list></manifest>"#;
         let instance = r#"<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:f="urn:filer"
@@ -608,6 +661,49 @@ mod tests {
         ] {
             assert!(data.contains(value), "missing {value}: {data}");
         }
+        let report = crate::xbrl::edinet::statement_markdown(
+            &filing(instance), &taxonomy, "urn:statement", "Revenue",
+        ).unwrap();
+        assert!(report.report_markdown.contains("9007199254740993"));
+        assert!(report.report_html.contains("<table>"));
+        assert!(report.slides_markdown.contains("営業収益"));
+        use crate::xbrl::edinet::{is_statement_markdown, statement_chart_concepts};
+        assert!(is_statement_markdown(&report.source_markdown, false));
+        let legacy = report.source_markdown.replace("x-ibis-format: edinet-statement\n", "");
+        assert!(is_statement_markdown(&legacy, true));
+        assert!(!is_statement_markdown(&legacy, false));
+        let selector = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2023-12-01/jppfs_cor#Revenue";
+        assert_eq!(
+            statement_chart_concepts(report.facts_json.as_bytes(), 10).unwrap(),
+            [(selector.to_owned(), "営業収益".to_owned())],
+        );
+        assert_eq!(report.chart_summary, "営業収益（{http://www.xbrl.org/2003/iso4217}JPY）\n当期 12\n前期 10");
+        let opened = crate::markdown::open_markdown(report.source_markdown.as_bytes().to_vec()).unwrap();
+        let edited_source = report.source_markdown.replace("Revenue", selector);
+        let flow = opened.presentation.flow.as_deref().unwrap();
+        let (edited, _) = crate::markdown::reparse_markdown_document_with_source_map(
+            &edited_source, flow, &mut Vec::new(), Some(&opened.source), Some(&opened.presentation), None,
+        ).unwrap();
+        let saved = crate::markdown::export_markdown(&edited, &[]);
+        assert!(is_statement_markdown(&saved, false));
+        assert!(saved.contains(&format!("chart_concept: \"{selector}\"")));
+        let reopened = crate::xbrl::edinet::render_statement_markdown(&saved, report.facts_json.as_bytes()).unwrap();
+        assert_eq!(reopened.chart_summary, report.chart_summary);
+        let regenerated = crate::xbrl::edinet::render_statement_markdown(
+            &report.source_markdown, report.facts_json.as_bytes(),
+        ).unwrap();
+        assert_eq!(regenerated.slides_markdown, report.slides_markdown);
+        assert_eq!(regenerated.report_html, report.report_html);
+        assert_eq!(regenerated.facts_json, report.facts_json);
+        let deck = crate::markdown::open_markdown_presentation(report.slides_markdown.into_bytes()).unwrap();
+        assert_eq!(deck.presentation.slides.len(), 4);
+        assert!(deck.presentation.slides[2].shapes.iter().any(|shape| {
+            matches!(&shape.kind, ibis_doc_model::ShapeKind::Chart(_))
+        }));
+        assert!(crate::xbrl::edinet::render_statement_markdown(
+            &report.source_markdown.replace("Revenue", "Extension"), report.facts_json.as_bytes(),
+        ).is_err(), "a one-period concept cannot be charted as a comparison");
+
         let conflict = instance.replacen(">10</s:Revenue>", ">11</s:Revenue>", 1);
         assert!(
             open_statement_workbook(&filing(&conflict), &taxonomy, "urn:statement")

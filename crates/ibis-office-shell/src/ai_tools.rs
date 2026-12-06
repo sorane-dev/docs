@@ -483,6 +483,41 @@ pub enum EditableSourceKind {
 pub struct EditableSource {
     pub target: String,
     pub text: String,
+    pub edinet_facts: Result<Option<std::sync::Arc<[u8]>>, String>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn editable_edinet_facts(
+    path: Option<&std::path::Path>,
+    markdown: &str,
+) -> Result<Option<std::sync::Arc<[u8]>>, String> {
+    use std::io::Read as _;
+
+    let explicitly_marked = ibis_formats::xbrl::edinet::is_statement_markdown(markdown, false);
+    let allow_legacy = path.and_then(std::path::Path::file_name).is_some_and(|name| name == "source.md");
+    if !explicitly_marked && !ibis_formats::xbrl::edinet::is_statement_markdown(markdown, allow_legacy) {
+        return Ok(None);
+    }
+    let path = path.ok_or("save the EDINET Markdown source alongside its facts.json first")?;
+
+    const LIMIT: u64 = 16 * 1024 * 1024;
+    let path = path.with_file_name("facts.json");
+    let metadata = match path.symlink_metadata() {
+        Ok(metadata) => metadata,
+        Err(error) if !explicitly_marked && error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("EDINET facts.json: {error}")),
+    };
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err("EDINET facts.json must be a regular file of at most 16 MiB".into());
+    }
+    let mut facts = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut facts))
+        .map_err(|error| format!("EDINET facts.json: {error}"))?;
+    if facts.len() as u64 > LIMIT {
+        return Err("EDINET facts.json exceeds 16 MiB".into());
+    }
+    Ok(Some(facts.into()))
 }
 
 #[derive(Deserialize)]
@@ -509,7 +544,7 @@ pub(crate) fn source_tool_definitions(markdown: bool) -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "read_editable_source".into(),
-                description: "Read an active Markdown document or the source of the selected Mermaid image. Returns a target token for a subsequent edit.".into(),
+                description: "Read an active Markdown document or the source of the selected Mermaid image. Returns a target token for a subsequent edit and chart concept choices for EDINET report sources.".into(),
                 parameters: json!({
                     "type": "object", "required": ["kind"], "additionalProperties": false,
                     "properties": {
