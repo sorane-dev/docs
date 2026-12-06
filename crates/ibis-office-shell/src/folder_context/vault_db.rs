@@ -20,9 +20,9 @@ use ibis_formats::form_assist::{
     FormMapping, PresentationRequestNote, VaultCredentialSummary, VaultProfile,
 };
 
-use super::markdown_index::{CachedCredential, CachedFile, RawLink, Stamp};
+use super::markdown_index::{CachedCredential, CachedFile, CachedObjectMeta, RawLink, Stamp};
 
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 const SCHEMA_SQL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -81,6 +81,13 @@ const SCHEMA_SQL: &[&str] = &[
         mtime_secs INTEGER NOT NULL,
         mtime_nanos INTEGER NOT NULL,
         summary_json TEXT
+    )",
+    "CREATE TABLE IF NOT EXISTS vault_objects (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        mtime_secs INTEGER NOT NULL,
+        mtime_nanos INTEGER NOT NULL,
+        meta_json TEXT NOT NULL
     )",
 ];
 
@@ -690,3 +697,95 @@ pub(super) fn sync_credentials_diff(
         }
     }
 }
+
+pub(super) fn load_object_meta(root: &Path) -> Option<BTreeMap<String, CachedObjectMeta>> {
+    let (_db, conn) = open_or_recreate(root)?;
+    let mut out = BTreeMap::new();
+    let mut stmt = conn
+        .prepare("SELECT path, size, mtime_secs, mtime_nanos, meta_json FROM vault_objects")
+        .ok()?;
+    let rows = stmt.run_collect_rows().ok()?;
+    for row in rows {
+        if row.len() != 5 {
+            continue;
+        }
+        let Some(path) = value_text(&row[0]) else {
+            continue;
+        };
+        let (Some(size), Some(secs), Some(nanos)) = (
+            value_i64(&row[1]),
+            value_i64(&row[2]),
+            value_i64(&row[3]),
+        ) else {
+            continue;
+        };
+        let Some(stamp) = stamp_from_parts(size, secs, nanos) else {
+            continue;
+        };
+        let Some(meta_json) = value_text(&row[4]) else {
+            continue;
+        };
+        if let Ok(mut meta) = serde_json::from_str::<CachedObjectMeta>(&meta_json) {
+            meta.stamp = stamp;
+            out.insert(path, meta);
+        }
+    }
+    Some(out)
+}
+
+pub(super) fn sync_object_meta_diff(
+    root: &Path,
+    removed: &[String],
+    updated: &[(String, &CachedObjectMeta)],
+) -> Result<(), String> {
+    if removed.is_empty() && updated.is_empty() {
+        return Ok(());
+    }
+    let Some((_db, conn)) = open_or_recreate(root) else {
+        return Ok(());
+    };
+    conn.execute("BEGIN IMMEDIATE")
+        .map_err(|err| err.to_string())?;
+    let outcome = (|| -> Result<(), String> {
+        let mut del = conn
+            .prepare("DELETE FROM vault_objects WHERE path = ?1")
+            .map_err(|err| err.to_string())?;
+        for path in removed {
+            del.reset().map_err(|err| err.to_string())?;
+            bind(&mut del, 1, Value::from_text(path.clone()))?;
+            del.run_ignore_rows().map_err(|err| err.to_string())?;
+        }
+        let mut upsert = conn
+            .prepare(
+                "INSERT OR REPLACE INTO vault_objects (path, size, mtime_secs, mtime_nanos, meta_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .map_err(|err| err.to_string())?;
+        for (path, entry) in updated {
+            let (size, secs, nanos) = stamp_to_parts(entry.stamp);
+            let Ok(meta_json) = serde_json::to_string(entry) else {
+                continue;
+            };
+            upsert.reset().map_err(|err| err.to_string())?;
+            bind(&mut upsert, 1, Value::from_text(path.clone()))?;
+            bind(&mut upsert, 2, Value::Numeric(Numeric::Integer(size)))?;
+            bind(&mut upsert, 3, Value::Numeric(Numeric::Integer(secs)))?;
+            bind(&mut upsert, 4, Value::Numeric(Numeric::Integer(nanos)))?;
+            bind(&mut upsert, 5, Value::from_text(meta_json))?;
+            upsert.run_ignore_rows().map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    })();
+
+    match outcome {
+        Ok(()) => {
+            conn.execute("COMMIT").map_err(|err| err.to_string())?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute("ROLLBACK");
+            Err(err)
+        }
+    }
+}
+

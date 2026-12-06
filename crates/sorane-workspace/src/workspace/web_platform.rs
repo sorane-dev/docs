@@ -468,6 +468,69 @@ impl Folder {
         &self.extracted_sources
     }
 
+    pub fn base_objects(&self) -> &[ibis_formats::base_view::VaultObjectRecord] {
+        &[]
+    }
+
+    pub fn base_views(&self) -> &[ibis_formats::base_view::BaseViewSpec] {
+        &[]
+    }
+
+    pub fn merged_crosswalk(&self) -> Option<&ibis_formats::base_view::PropertyCrosswalk> {
+        None
+    }
+
+    pub fn save_sidecar_meta(
+        &self,
+        _target_relative: &str,
+        _status: Option<&str>,
+        _topic: Option<&str>,
+        _tags: &[String],
+        _title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault ではサイドカー書き戻しは未対応です".to_owned())
+    }
+
+    pub fn vault_db_path(&self) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn save_object_meta(
+        &self,
+        _target_relative: &str,
+        _status: Option<&str>,
+        _topic: Option<&str>,
+        _tags: &[String],
+        _title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault では属性書き戻しは未対応です".to_owned())
+    }
+
+    pub fn save_crosswalk_alias(
+        &self,
+        _canonical_key: &str,
+        _alias_key: &str,
+        _label: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault では語彙マッピング保存は未対応です".to_owned())
+    }
+
+    pub fn save_base_view(
+        &self,
+        _file_name: &str,
+        _spec: &ibis_formats::base_view::BaseViewSpec,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault ではビュー保存は未対応です".to_owned())
+    }
+
+    pub fn related_objects_for(
+        &self,
+        _relative: &str,
+        _limit: usize,
+    ) -> Vec<ibis_formats::base_view::RelatedObjectHit> {
+        Vec::new()
+    }
+
     pub fn matching_binding_specs_for_sheet(
         &self,
         presentation: &ibis_doc_model::Presentation,

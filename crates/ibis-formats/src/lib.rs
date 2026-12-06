@@ -119,6 +119,7 @@ pub mod sbom_review;
 mod workbook_assembly;
 pub mod student_record;
 pub mod school_record_delivery;
+pub mod base_view;
 pub mod binding_ir;
 pub mod building_confirmation;
 pub mod form_assist;

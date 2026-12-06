@@ -113,6 +113,8 @@ pub struct SoraneWorkspace {
     vault_status: Option<SharedString>,
     pub(crate) form_assist: crate::form_assist::FormAssistState,
     pub(crate) compare: crate::compare::CompareState,
+    pub(crate) base_view: crate::base_view::BaseViewUiState,
+    _base_search_sub: Subscription,
 
     // Quick Switcher / Command Palette overlay (`Cmd/Ctrl+O` / `Cmd/Ctrl+P`)
     pub(crate) quick_switcher: Option<QuickSwitcherState>,
@@ -186,6 +188,12 @@ impl SoraneWorkspace {
         });
 
         let saved_github_session = github::load_session();
+        let base_view = crate::base_view::BaseViewUiState::new(window, cx);
+        let base_search_sub = cx.subscribe(&base_view.search_input, |_this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
 
         let mut ws = Self {
             #[cfg(target_os = "macos")]
@@ -229,6 +237,8 @@ impl SoraneWorkspace {
             vault_status: None,
             form_assist: crate::form_assist::FormAssistState::new(window, cx),
             compare: crate::compare::CompareState::default(),
+            base_view,
+            _base_search_sub: base_search_sub,
             quick_switcher: None,
             github_session: saved_github_session,
             github_catalog: None,
@@ -2531,6 +2541,21 @@ impl SoraneWorkspace {
                                 this.left_panel = LeftPanelKind::Git;
                                 this.refresh_git_snapshot(window, cx);
                             }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        ribbon_btn(
+                            "ribbon-base-view",
+                            "📊",
+                            "Live Base View (PDF / MD / XLSX / CSV 横断一覧)",
+                            self.base_view.open,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.vault.is_none() {
+                                this.pick_vault_folder(window, cx);
+                            }
+                            this.base_view.open = !this.base_view.open;
                             cx.notify();
                         })),
                     )
@@ -6036,6 +6061,13 @@ impl Render for SoraneWorkspace {
             .on_action(cx.listener(|this, _: &OpenDailyNote, window, cx| {
                 this.open_daily_note(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleBaseView, window, cx| {
+                if this.vault.is_none() {
+                    this.pick_vault_folder(window, cx);
+                }
+                this.base_view.open = !this.base_view.open;
+                cx.notify();
+            }))
             .child(
                 h_flex()
                     .flex_1()
@@ -6043,7 +6075,12 @@ impl Render for SoraneWorkspace {
                     .w_full()
                     .when(!chat_launch_mode, |row| row.child(self.render_activity_ribbon(cx)))
                     .children(self.render_left_sidebar(cx))
-                    .child(self.render_panes_area(cx))
+                    .when(self.base_view.open, |row| {
+                        row.child(crate::base_view::render_live_base_view(self, cx))
+                    })
+                    .when(!(self.base_view.open && self.base_view.full_width), |row| {
+                        row.child(self.render_panes_area(cx))
+                    })
                     .children(self.render_right_sidebar(cx)),
             )
             .when(!chat_launch_mode, |root| root.child(self.render_status_bar(cx)))
@@ -6052,12 +6089,145 @@ impl Render for SoraneWorkspace {
 }
 
 impl SoraneWorkspace {
+    pub(crate) fn select_base_row_and_open(
+        &mut self,
+        relative: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.base_view.selected_row_path = Some(relative.to_owned());
+        self.base_view.status_message = None;
+        if let Some(vault) = self.vault.clone() {
+            let crosswalk = vault.merged_crosswalk();
+            if let Some(obj) = vault.base_objects().iter().find(|o| o.path == relative) {
+                let status_val = obj
+                    .resolve_value("status", crosswalk)
+                    .map(|v| v.display_text())
+                    .unwrap_or_default();
+                let topic_val = obj
+                    .resolve_value("topic", crosswalk)
+                    .map(|v| v.display_text())
+                    .unwrap_or_default();
+                let tags_val = obj.tags.join(", ");
+                self.base_view
+                    .sidecar_status_input
+                    .update(cx, |s, cx| s.set_value(status_val, window, cx));
+                self.base_view
+                    .sidecar_topic_input
+                    .update(cx, |s, cx| s.set_value(topic_val, window, cx));
+                self.base_view
+                    .sidecar_tags_input
+                    .update(cx, |s, cx| s.set_value(tags_val, window, cx));
+            }
+            if self.base_view.full_width {
+                self.base_view.full_width = false;
+            }
+            if let Ok(full_path) = vault.resolve_file_path(relative) {
+                self.open_path_in_active_pane(full_path, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_selected_base_sidecar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target_rel) = self.base_view.selected_row_path.clone() else {
+            return;
+        };
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let status = self.base_view.sidecar_status_input.read(cx).value().to_string();
+        let topic = self.base_view.sidecar_topic_input.read(cx).value().to_string();
+        let tags_raw = self.base_view.sidecar_tags_input.read(cx).value().to_string();
+        let tags: Vec<String> = tags_raw
+            .split([',', '、'])
+            .map(|s| s.trim().trim_start_matches('#').to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        match vault.save_sidecar_meta(&target_rel, Some(&status), Some(&topic), &tags, None) {
+            Ok(saved_path) => {
+                let name = saved_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sidecar.meta.md")
+                    .to_owned();
+                self.refresh_vault_folder(window, cx);
+                self.base_view.status_message = Some(format!("サイドカーを保存しました: {name}"));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("サイドカー保存に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn export_active_base_to_xlsx(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let search_text = self.base_view.search_input.read(cx).value().to_string();
+        let result = crate::base_view::evaluate_workspace_base(
+            &self.base_view,
+            vault.base_objects(),
+            vault.base_views(),
+            vault.merged_crosswalk(),
+            &search_text,
+        );
+        let bytes = match ibis_formats::base_view::export_base_view_xlsx(&result, &result.title) {
+            Ok(b) => b,
+            Err(err) => {
+                self.base_view.status_message = Some(format!("XLSX 出力に失敗: {err}"));
+                cx.notify();
+                return;
+            }
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let file_name = format!("base-export-{ts}.xlsx");
+            let out_path = vault.root().join(&file_name);
+            match std::fs::write(&out_path, &bytes) {
+                Ok(()) => {
+                    self.refresh_vault_folder(window, cx);
+                    self.base_view.full_width = false;
+                    self.open_path_in_active_pane(out_path, window, cx);
+                    self.base_view.status_message =
+                        Some(format!("XLSX を書き出しました: {file_name} ({} 行)", result.rows.len()));
+                }
+                Err(err) => {
+                    self.base_view.status_message = Some(format!("ファイル保存に失敗: {err}"));
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (bytes, window);
+            self.base_view.status_message =
+                Some("WASM 環境でのローカル XLSX 書き出しは今後対応予定です".to_owned());
+        }
+        cx.notify();
+    }
+
     fn is_chat_launch_mode(&self, cx: &App) -> bool {
         self.panes.len() == 1
             && self.panes[0].tabs.len() == 1
             && !self.has_any_document(cx)
             && !self.left_sidebar_open
             && !self.right_sidebar_open
+            && !self.base_view.open
             && self.vault.is_none()
             && !self.panes[0].tabs[0]
                 .state

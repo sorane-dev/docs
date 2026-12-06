@@ -1,0 +1,579 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+//! Live Base View UI state and rendering for `SoraneWorkspace`.
+//!
+//! Displays Markdown notes, PDFs, Excel/Word/PowerPoint files, CSVs, XMLs, and VCs
+//! in a single filterable, sortable table with sidecar metadata editing and one-click
+//! `.xlsx` export.
+
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, input::{Input, InputState}, v_flex};
+use gpui_kit::*;
+use ibis_formats::base_view::{
+    BaseObjectKind, BaseSortSpec, BaseViewResult, BaseViewSpec, PropertyCrosswalk, SortDirection,
+    VaultObjectRecord, evaluate_base_view,
+};
+
+use crate::workspace::SoraneWorkspace;
+
+/// Interactive state for the Live Base View panel inside [`SoraneWorkspace`].
+pub struct BaseViewUiState {
+    pub open: bool,
+    pub full_width: bool,
+    pub selected_view_path: Option<String>,
+    pub kind_filter: Option<BaseObjectKind>,
+    pub sort_key: String,
+    pub sort_dir: SortDirection,
+    pub search_input: Entity<InputState>,
+    pub selected_row_path: Option<String>,
+    pub sidecar_status_input: Entity<InputState>,
+    pub sidecar_topic_input: Entity<InputState>,
+    pub sidecar_tags_input: Entity<InputState>,
+    pub status_message: Option<String>,
+}
+
+impl BaseViewUiState {
+    pub fn new(window: &mut Window, cx: &mut Context<SoraneWorkspace>) -> Self {
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("タイトル・タグ・プロパティ・パスで絞込…")
+        });
+        let sidecar_status_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例: 精読中 / 引用済 / 未読"));
+        let sidecar_topic_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例: Dynamic Ontology"));
+        let sidecar_tags_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("例: research, reference"));
+        Self {
+            open: false,
+            full_width: false,
+            selected_view_path: None,
+            kind_filter: None,
+            sort_key: "updated_at".to_owned(),
+            sort_dir: SortDirection::Desc,
+            search_input,
+            selected_row_path: None,
+            sidecar_status_input,
+            sidecar_topic_input,
+            sidecar_tags_input,
+            status_message: None,
+        }
+    }
+
+    pub fn toggle_sort(&mut self, key: &str) {
+        if self.sort_key == key {
+            self.sort_dir = match self.sort_dir {
+                SortDirection::Asc => SortDirection::Desc,
+                SortDirection::Desc => SortDirection::Asc,
+            };
+        } else {
+            self.sort_key = key.to_owned();
+            self.sort_dir = SortDirection::Asc;
+        }
+    }
+
+    pub fn effective_spec(&self, views: &[BaseViewSpec]) -> BaseViewSpec {
+        let mut spec = self
+            .selected_view_path
+            .as_deref()
+            .and_then(|p| views.iter().find(|v| v.path == p))
+            .cloned()
+            .unwrap_or_else(BaseViewSpec::default_all);
+        if let Some(kind) = self.kind_filter {
+            spec.source.kinds = vec![kind];
+        }
+        spec.sort = vec![BaseSortSpec {
+            key: self.sort_key.clone(),
+            dir: self.sort_dir,
+        }];
+        spec
+    }
+}
+
+/// Evaluate the current Base View against the loaded Vault objects.
+pub fn evaluate_workspace_base(
+    state: &BaseViewUiState,
+    objects: &[VaultObjectRecord],
+    views: &[BaseViewSpec],
+    crosswalk: Option<&PropertyCrosswalk>,
+    search_text: &str,
+) -> BaseViewResult {
+    let spec = state.effective_spec(views);
+    evaluate_base_view(objects, &spec, crosswalk, search_text)
+}
+
+/// Render the Live Base View pane.
+pub fn render_live_base_view(
+    ws: &SoraneWorkspace,
+    cx: &mut Context<SoraneWorkspace>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    let Some(vault) = ws.vault.as_ref() else {
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .p_6()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .bg(theme.background)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Live Base View"),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Vault フォルダを開くと、PDF・Markdown・XLSX・CSV を 1 枚の表として横断管理できます。"),
+            )
+            .child(
+                div()
+                    .id("base-open-vault-btn")
+                    .px_3()
+                    .py_1()
+                    .rounded(px(6.))
+                    .bg(theme.accent)
+                    .text_xs()
+                    .text_color(theme.accent_foreground)
+                    .cursor_pointer()
+                    .child("フォルダを開く")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.pick_vault_folder(window, cx);
+                    })),
+            )
+            .into_any_element();
+    };
+
+    let objects = vault.base_objects();
+    let views = vault.base_views();
+    let crosswalk = vault.merged_crosswalk();
+    let search_text = ws.base_view.search_input.read(cx).value().to_string();
+    let result = evaluate_workspace_base(&ws.base_view, objects, views, crosswalk, &search_text);
+
+    // Header toolbar: title, view selector, width toggle, XLSX export, close
+    let mut header = h_flex()
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_2()
+        .items_center()
+        .justify_between()
+        .bg(theme.title_bar)
+        .border_b_1()
+        .border_color(theme.border);
+
+    let mut title_group = h_flex().gap_2().items_center().min_w_0();
+    title_group = title_group
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(format!("📊 {}", result.title)),
+        )
+        .child(
+            div()
+                .px_1p5()
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("{} / {} 件", result.rows.len(), result.total_objects)),
+        );
+
+    if !views.is_empty() {
+        let all_active = ws.base_view.selected_view_path.is_none();
+        title_group = title_group.child(
+            div()
+                .id("base-view-all-btn")
+                .px_2()
+                .py(px(2.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_xs()
+                .bg(if all_active { theme.accent } else { theme.secondary })
+                .text_color(if all_active {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child("すべて")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.selected_view_path = None;
+                    cx.notify();
+                })),
+        );
+        for (idx, v) in views.iter().take(4).enumerate() {
+            let active = ws.base_view.selected_view_path.as_deref() == Some(v.path.as_str());
+            let vpath = v.path.clone();
+            title_group = title_group.child(
+                div()
+                    .id(ElementId::Name(format!("base-view-tab-{idx}").into()))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .bg(if active { theme.accent } else { theme.secondary })
+                    .text_color(if active {
+                        theme.accent_foreground
+                    } else {
+                        theme.foreground
+                    })
+                    .child(v.title.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.base_view.selected_view_path = Some(vpath.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+    }
+
+    let action_group = h_flex()
+        .gap_1p5()
+        .items_center()
+        .child(
+            div()
+                .id("base-export-xlsx-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child("XLSX 出力")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.export_active_base_to_xlsx(window, cx);
+                })),
+        )
+        .child(
+            div()
+                .id("base-toggle-width-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(if ws.base_view.full_width { "並置" } else { "全幅" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.full_width = !this.base_view.full_width;
+                    cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .id("base-close-btn")
+                .px_1p5()
+                .py(px(3.))
+                .rounded(px(4.))
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("✕")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.open = false;
+                    cx.notify();
+                })),
+        );
+
+    header = header.child(title_group).child(action_group);
+
+    // Filter bar: search input + kind chips
+    let kind_chips: &[(Option<BaseObjectKind>, &str)] = &[
+        (None, "すべて"),
+        (Some(BaseObjectKind::Pdf), "PDF"),
+        (Some(BaseObjectKind::Markdown), "MD"),
+        (Some(BaseObjectKind::Xlsx), "XLSX"),
+        (Some(BaseObjectKind::Csv), "CSV"),
+        (Some(BaseObjectKind::Docx), "DOCX"),
+        (Some(BaseObjectKind::Xml), "XML"),
+        (Some(BaseObjectKind::Credential), "VC"),
+    ];
+    let mut chip_row = h_flex().gap_1().flex_wrap().items_center();
+    for (idx, (kind_opt, label)) in kind_chips.iter().enumerate() {
+        let active = ws.base_view.kind_filter == *kind_opt;
+        let k = *kind_opt;
+        chip_row = chip_row.child(
+            div()
+                .id(ElementId::Name(format!("base-kind-chip-{idx}").into()))
+                .px_2()
+                .py(px(2.))
+                .rounded(px(10.))
+                .cursor_pointer()
+                .text_xs()
+                .bg(if active { theme.accent } else { theme.secondary })
+                .text_color(if active {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child(*label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.base_view.kind_filter = k;
+                    cx.notify();
+                })),
+        );
+    }
+
+    let filter_bar = v_flex()
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_1p5()
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(Input::new(&ws.base_view.search_input).small())
+        .child(chip_row);
+
+    // Table header row
+    let mut col_header = h_flex()
+        .w_full()
+        .px_2()
+        .py_1p5()
+        .gap_2()
+        .bg(theme.title_bar)
+        .border_b_1()
+        .border_color(theme.border);
+    for (idx, col) in result.columns.iter().enumerate() {
+        let key = col.key.clone();
+        let arrow = if ws.base_view.sort_key == col.key {
+            match ws.base_view.sort_dir {
+                SortDirection::Asc => " ▲",
+                SortDirection::Desc => " ▼",
+            }
+        } else {
+            ""
+        };
+        let mut cell = div()
+            .id(ElementId::Name(format!("base-col-hdr-{idx}").into()))
+            .cursor_pointer()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme.muted_foreground)
+            .hover(|h| h.text_color(theme.foreground))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .child(format!("{}{arrow}", col.display_label()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.base_view.toggle_sort(&key);
+                cx.notify();
+            }));
+        cell = apply_column_width(cell, &col.key);
+        col_header = col_header.child(cell);
+    }
+
+    // Table body rows
+    let mut body = v_flex()
+        .id("base-view-table-scroll")
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_y_scroll();
+
+    if result.rows.is_empty() {
+        body = body.child(
+            div()
+                .p_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("一致するファイルがありません。フィルタ条件を緩めてみてください。"),
+        );
+    } else {
+        for (row_idx, row) in result.rows.iter().take(400).enumerate() {
+            let selected = ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
+            let row_path = row.path.clone();
+            let mut tr = h_flex()
+                .id(ElementId::Name(format!("base-row-{row_idx}").into()))
+                .w_full()
+                .px_2()
+                .py_1p5()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(if selected {
+                    theme.list_active
+                } else {
+                    theme.background
+                })
+                .hover(|h| h.bg(theme.list_hover))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_base_row_and_open(&row_path, window, cx);
+                }));
+
+            for (col_idx, col) in result.columns.iter().enumerate() {
+                let text = row
+                    .cells
+                    .get(col_idx)
+                    .and_then(|opt| opt.as_ref())
+                    .map(|v| v.display_text())
+                    .unwrap_or_default();
+                let mut cell = div()
+                    .text_xs()
+                    .text_color(if col.key == "title" {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .overflow_hidden()
+                    .whitespace_nowrap();
+                cell = apply_column_width(cell, &col.key);
+                if col.key == "kind" {
+                    cell = cell.child(
+                        div()
+                            .px_1p5()
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(text),
+                    );
+                } else if col.key == "title" && row.sidecar_path.is_some() {
+                    cell = cell.child(format!("{text} ✦"));
+                } else {
+                    cell = cell.child(text);
+                }
+                tr = tr.child(cell);
+            }
+            body = body.child(tr);
+        }
+    }
+
+    // Sidecar metadata quick editor bar for selected row
+    let mut editor_bar = v_flex()
+        .w_full()
+        .px_3()
+        .py_2()
+        .gap_1p5()
+        .bg(theme.title_bar)
+        .border_t_1()
+        .border_color(theme.border);
+
+    if let Some(sel_path) = ws.base_view.selected_row_path.as_ref() {
+        let sel_obj = objects.iter().find(|o| &o.path == sel_path);
+        let sidecar_badge = if sel_obj.and_then(|o| o.sidecar_path.as_ref()).is_some() {
+            "サイドカー有 (.meta.md)"
+        } else {
+            "保存で .meta.md を自動作成（元ファイル無改変）"
+        };
+        editor_bar = editor_bar
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(format!("属性編集: {sel_path}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(sidecar_badge),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .child(Input::new(&ws.base_view.sidecar_status_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(100.))
+                            .child(Input::new(&ws.base_view.sidecar_topic_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(100.))
+                            .child(Input::new(&ws.base_view.sidecar_tags_input).small()),
+                    )
+                    .child(
+                        div()
+                            .id("base-save-sidecar-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .text_color(theme.accent_foreground)
+                            .cursor_pointer()
+                            .child("保存")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_selected_base_sidecar(window, cx);
+                            })),
+                    ),
+            );
+    } else {
+        editor_bar = editor_bar.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("行をクリックすると右ペインで開き、ここでステータス・トピック・タグを非破壊で記録できます。"),
+        );
+    }
+
+    if let Some(msg) = &ws.base_view.status_message {
+        editor_bar = editor_bar.child(
+            div()
+                .text_xs()
+                .text_color(theme.accent)
+                .child(msg.clone()),
+        );
+    }
+
+    v_flex()
+        .flex_1()
+        .min_w(px(360.))
+        .min_h_0()
+        .h_full()
+        .bg(theme.background)
+        .border_r_1()
+        .border_color(theme.border)
+        .child(header)
+        .child(filter_bar)
+        .child(col_header)
+        .child(body)
+        .child(editor_bar)
+        .into_any_element()
+}
+
+fn apply_column_width<E: Styled>(el: E, key: &str) -> E {
+    match key {
+        "title" => el.flex_1().min_w(px(140.)),
+        "kind" | "format" => el.w(px(52.)).flex_none(),
+        "status" => el.w(px(82.)).flex_none(),
+        "topic" => el.w(px(110.)).flex_none(),
+        "pages_or_rows" | "scale" => el.w(px(76.)).flex_none(),
+        "tags" => el.w(px(110.)).flex_none(),
+        "updated_at" => el.w(px(112.)).flex_none(),
+        _ => el.w(px(96.)).flex_none(),
+    }
+}
