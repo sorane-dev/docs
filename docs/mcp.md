@@ -114,6 +114,8 @@ To query CSV, Parquet, Arrow IPC, JSON Lines, Avro or selected SQLite tables tog
 
 Before writing SQL, call `app_get_sqlite_dataset_schema` with the same `datasets` array. It returns each alias, format, and the SQL-visible column names and storage types in projection order. CSV columns are `TEXT`; SQLite columns are reported as `DYNAMIC` because their row values can vary. Use `app_get_sqlite_table_schema` for SQLite declared types and keys. JSON Lines infers types across a bounded scan (up to 32 MiB). The tool returns no rows.
 
+Call `app_check_dataset_join` with two `datasets`, each side's `alias`, and its ordered `keys` to check duplicate composite keys, nulls, unmatched rows, source rows repeated by an inner join, and the join's row count. Text identifiers are distinct from numbers. The result contains counts without source rows.
+
 For a Parquet entry, set `columns` to the exact names of the columns to load in the requested order, for example `["code", "amount"]`. Unselected columns are skipped before applying the input-cell limit, including unselected nested columns. Omit `columns` to load all columns. The selection is saved with query reports and reused on refresh.
 
 Arrow IPC files and streams (`.arrow`, `.ipc`, `.feather`) also support ordered `columns` projection and saved bindings. SQL datasets expose UTF-8 string lists as JSON text, including null elements and empty lists. Use `json_each` to expand them. Dictionary encoding remains unsupported. The reader bounds decoded bytes, selected cells and text, and Turso loads the result into memory.

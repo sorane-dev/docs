@@ -405,6 +405,22 @@ const TOOLS: &[Tool] = &[
         run: describe_datasets,
     },
     Tool {
+        name: "app_check_dataset_join",
+        description: "Check join multiplicity and missing keys for two selected SQL datasets. Reports counts only, including how many left rows an inner join would repeat. Use before summing values from the left table.",
+        access: Access::Read,
+        returns_content: true,
+        schema: &|| {
+            let endpoint = || object(&[
+                ("alias", string("Dataset alias.")),
+                ("keys", json!({"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,
+                    "items":{"type":"string","minLength":1},"description":"Key columns in matching order."})),
+            ], &["alias","keys"]);
+            object(&[datasets_property(), ("left", endpoint()), ("right", endpoint())],
+                &["datasets","left","right"])
+        },
+        run: check_dataset_join,
+    },
+    Tool {
         name: "app_get_sqlite_query_result",
         description: "Run one read-only SQLite SELECT (including WITH) and preview its result. Increase limit for a larger preview.",
         access: Access::Read,
@@ -1703,6 +1719,135 @@ fn query(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
         "sql": args["sql"], "params": args.get("params").cloned().unwrap_or_else(|| json!([])),
         "columns": result.columns, "rows": result.rows, "truncated": result.truncated,
     }))
+}
+
+fn check_dataset_join(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    crate::edit::only_known(args, &["datasets", "left", "right"])?;
+    let datasets = args["datasets"]
+        .as_array()
+        .filter(|data| data.len() == 2)
+        .ok_or_else(|| ToolError::invalid("provide exactly two datasets"))?;
+    let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+    let keys = |side: &Value| {
+        crate::edit::only_known(side, &["alias", "keys"])?;
+        let names = side["keys"]
+            .as_array()
+            .filter(|names| (1..=8).contains(&names.len()))
+            .ok_or_else(|| ToolError::invalid("provide one to eight key columns"))?;
+        names
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .filter(|name| !name.is_empty() && name.len() <= 1024 && !name.contains('\0'))
+                    .map(str::to_owned)
+                    .ok_or_else(|| ToolError::invalid("invalid key column name"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let left = args["left"].str_arg("alias")?;
+    let right = args["right"].str_arg("alias")?;
+    if left.eq_ignore_ascii_case(right)
+        || ![left, right].iter().all(|alias| {
+            datasets
+                .iter()
+                .any(|data| data["alias"].as_str() == Some(alias))
+        })
+    {
+        return Err(ToolError::invalid(
+            "choose the two distinct registered aliases",
+        ));
+    }
+    let left_keys = keys(&args["left"])?;
+    let right_keys = keys(&args["right"])?;
+    if left_keys.len() != right_keys.len() {
+        return Err(ToolError::invalid(
+            "the two keys must have the same number of columns",
+        ));
+    }
+    if [&left_keys, &right_keys].into_iter().any(|names| {
+        names
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            != names.len()
+    }) {
+        return Err(ToolError::invalid("each key column must be distinct"));
+    }
+    // Group one combined key stream so each group has both counts without
+    // materializing the joined input or repeatedly scanning a lookup table.
+    let projected_keys = |alias: &str, names: &[String], side: u32| {
+        let columns = names
+            .iter()
+            .map(|name| format!("d.{}", quote(name)))
+            .collect::<Vec<_>>();
+        let projected = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                // Remove affinity so identifiers like "001" stay distinct from 1.
+                format!("+{column} COLLATE BINARY AS k{index}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let missing = columns
+            .iter()
+            .map(|column| format!("{column} IS NULL"))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        format!(
+            "SELECT {projected}, ({missing}) AS missing, {side} AS side FROM {} d",
+            quote(alias)
+        )
+    };
+    let group = (0..left_keys.len())
+        .map(|i| format!("k{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let stem = (0..=2)
+        .map(|i| format!("_ibis_join_{i}_"))
+        .find(|stem| {
+            ["rows", "counts"].iter().all(|suffix| {
+                let candidate = format!("{stem}{suffix}");
+                !left.eq_ignore_ascii_case(&candidate) && !right.eq_ignore_ascii_case(&candidate)
+            })
+        })
+        .expect("at most two source aliases can shadow a CTE stem");
+    let rows = format!("{stem}rows");
+    let counts = format!("{stem}counts");
+    let sql = format!(
+        "WITH {rows} AS ({} UNION ALL {}),
+         {counts} AS (
+             SELECT missing, SUM(side = 1) AS l, SUM(side = 2) AS r
+             FROM {rows} GROUP BY {group}, missing
+         )
+         SELECT COALESCE(SUM(l), 0) AS left_rows,
+                COALESCE(SUM(r), 0) AS right_rows,
+                COALESCE(SUM(CASE WHEN missing THEN l ELSE 0 END), 0) AS left_null_key_rows,
+                COALESCE(SUM(CASE WHEN missing THEN r ELSE 0 END), 0) AS right_null_key_rows,
+                COALESCE(SUM(NOT missing AND l > 1), 0) AS left_duplicate_keys,
+                COALESCE(SUM(NOT missing AND r > 1), 0) AS right_duplicate_keys,
+                COALESCE(SUM(CASE WHEN NOT missing AND r = 0 THEN l ELSE 0 END), 0) AS left_unmatched_rows,
+                COALESCE(SUM(CASE WHEN NOT missing AND l = 0 THEN r ELSE 0 END), 0) AS right_unmatched_rows,
+                COALESCE(SUM(CASE WHEN NOT missing AND r > 1 THEN l ELSE 0 END), 0) AS left_rows_repeated,
+                COALESCE(SUM(CASE WHEN NOT missing AND l > 1 THEN r ELSE 0 END), 0) AS right_rows_repeated,
+                COALESCE(SUM(CASE WHEN NOT missing THEN l * r ELSE 0 END), 0) AS inner_join_rows
+         FROM {counts}",
+        projected_keys(left, &left_keys, 1), projected_keys(right, &right_keys, 2),
+    );
+    let request = json!({"datasets":datasets,"sql":sql});
+    let result = run_query(service, &request, 1, service.limits.page_bytes)?;
+    let row = result
+        .rows
+        .first()
+        .filter(|_| !result.truncated)
+        .ok_or_else(|| ToolError::invalid("join diagnostics did not fit the result limit"))?;
+    let counts = result
+        .columns
+        .into_iter()
+        .zip(row.iter().cloned())
+        .collect::<serde_json::Map<_, _>>();
+    Ok(json!({"left":args["left"],"right":args["right"],"counts":counts}))
 }
 
 /// The saved query used by the desktop JSON Lines range picker.

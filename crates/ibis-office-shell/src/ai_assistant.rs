@@ -461,6 +461,7 @@ fn assistant_sqlite_available(name: &str, has_sqlite: bool) -> bool {
     has_sqlite || matches!(
         name,
         "app_get_sqlite_dataset_schema"
+            | "app_check_dataset_join"
             | "app_get_sqlite_query_result"
             | "xlsx_insert_sqlite_query_table"
             | "xlsx_refresh_query_table"
