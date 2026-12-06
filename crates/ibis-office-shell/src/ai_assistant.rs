@@ -164,6 +164,7 @@ pub struct UiMessage {
     pub text: String,
     copy_result: Option<bool>,
     pub attachments: Vec<ChatAttachment>,
+    pub cards: Vec<crate::ai_chat_cards::ChatCard>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     folder_references: Vec<crate::folder_context::FolderReference>,
     #[cfg(target_family = "wasm")]
@@ -224,6 +225,7 @@ impl UiMessage {
             text: text.into(),
             copy_result: None,
             attachments: Vec::new(),
+            cards: Vec::new(),
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             folder_references: Vec::new(),
             #[cfg(target_family = "wasm")]
@@ -231,6 +233,19 @@ impl UiMessage {
             #[cfg(target_family = "wasm")]
             preview_replacement: false,
         }
+    }
+}
+
+fn launcher_tool_cards(name: &str, args: &str) -> Vec<crate::ai_chat_cards::ChatCard> {
+    if name == "start_electronic_filing" {
+        let query = serde_json::from_str::<crate::ai_tools::StartElectronicFilingArgs>(args)
+            .ok()
+            .and_then(|parsed| parsed.query);
+        vec![crate::ai_chat_cards::ChatCard::Workflow(
+            crate::ai_chat_cards::ChatWorkflowCard::electronic_filing(query.as_deref()),
+        )]
+    } else {
+        Vec::new()
     }
 }
 
@@ -5003,7 +5018,9 @@ impl BaseEditor {
                                         }));
                                     }
                                     if let Some(p) = editor.ai_assistant.as_mut() {
-                                        p.messages.push(UiMessage::new(UiMessageKind::Tool, log_text));
+                                        let mut msg = UiMessage::new(UiMessageKind::Tool, log_text);
+                                        msg.cards = launcher_tool_cards(&call.function.name, &call.function.arguments);
+                                        p.messages.push(msg);
                                         let tool_msg = ChatMessage::tool_result(&call.id, result_json);
                                         p.history.push(tool_msg.clone());
                                         messages_to_send.push(tool_msg);
@@ -5729,7 +5746,9 @@ impl BaseEditor {
                                     if !panel.streaming || panel.run_id != run_id {
                                         return false;
                                     }
-                                    panel.messages.push(UiMessage::new(UiMessageKind::Tool, label));
+                                    let mut msg = UiMessage::new(UiMessageKind::Tool, label);
+                                    msg.cards = launcher_tool_cards(&call.function.name, &call.function.arguments);
+                                    panel.messages.push(msg);
                                     let tool_msg = ChatMessage::tool_result(&call.id, result_json);
                                     if !rewrite_selection {
                                         panel.history.push(tool_msg.clone());
@@ -8777,12 +8796,14 @@ impl BaseEditor {
                 )
                 .child(quick_col);
         }
+        let border = cx.theme().border;
         for (idx, msg) in messages.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             let has_references = !msg.folder_references.is_empty();
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             let has_references = false;
-            if msg.kind == UiMessageKind::Tool && !show_tool_logs && !has_references {
+            let has_cards = !msg.cards.is_empty();
+            if msg.kind == UiMessageKind::Tool && !show_tool_logs && !has_references && !has_cards {
                 continue;
             }
             let (bg, fg) = match msg.kind {
@@ -8841,13 +8862,36 @@ impl BaseEditor {
                         editor.open_chat_attachment_in_new_tab(&att, cx);
                     }))
             });
+            let card_elements: Vec<AnyElement> = msg
+                .cards
+                .iter()
+                .enumerate()
+                .map(|(card_idx, card)| {
+                    crate::ai_chat_cards::render_chat_card(
+                        card,
+                        &format!("ai-sidebar-card-{idx}-{card_idx}"),
+                        streaming,
+                        cx,
+                    )
+                })
+                .collect();
             msg_list = msg_list.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_2()
                     .gap_1()
                     .rounded_md()
                     .bg(bg)
-                    .child(div().text_xs().text_color(fg).child(msg.text.clone()))
+                    .child(crate::ai_chat_cards::render_chat_message_body(
+                        &msg.kind,
+                        &msg.text,
+                        &format!("ai-sidebar-msg-{idx}"),
+                        12.,
+                        fg,
+                        border,
+                    ))
+                    .children(card_elements)
                     .children(replacement_ui)
                     .children(attachment_links)
                     .children(folder_links)
@@ -8857,13 +8901,29 @@ impl BaseEditor {
         }
         if !streaming_text.is_empty() {
             msg_list = msg_list.child(
-                div()
+                v_flex()
+                    .w_full()
+                    .min_w_0()
                     .p_2()
+                    .gap_1()
                     .rounded_md()
                     .bg(cx.theme().secondary.opacity(0.5))
-                    .text_xs()
-                    .text_color(cx.theme().foreground)
-                    .child(format!("{streaming_text}▌")),
+                    .child(crate::ai_chat_cards::render_chat_message_body(
+                        &UiMessageKind::Assistant,
+                        &streaming_text,
+                        "ai-sidebar-streaming",
+                        12.,
+                        cx.theme().foreground,
+                        border,
+                    ))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(crate::busy_mark::busy_mark(12., cx.theme().primary)),
+                    ),
             );
         }
 
@@ -9063,8 +9123,9 @@ impl BaseEditor {
                                 .h(composer_control_size)
                                 .min_h(composer_control_size)
                                 .min_w(composer_control_size)
-                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
-                                .label("音声")
+                                .accessibility_label("音声入力")
+                                .tooltip("音声入力")
+                                .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
                                 .on_click(cx.listener(|_, _, _, _| {
                                     crate::web::trigger_start_action("open-gemini-live");
                                 })),
@@ -9089,15 +9150,18 @@ impl BaseEditor {
                             } else {
                                 row
                             };
+                            let voice_label = if live_active { "音声入力を停止" } else { "音声入力" };
                             row.child(
                                 Button::new("ai-assistant-voice")
-                                    .outline()
+                                    .when(live_active, |b| b.danger())
+                                    .when(!live_active, |b| b.outline())
                                     .small()
                                     .h(composer_control_size)
                                     .min_h(composer_control_size)
                                     .min_w(composer_control_size)
-                                    .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(15.)))
-                                    .label(if live_active { "音声停止" } else { "音声" })
+                                    .accessibility_label(voice_label)
+                                    .tooltip(voice_label)
+                                    .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.toggle_android_live_voice(cx);
                                     })),
@@ -9394,12 +9458,13 @@ impl BaseEditor {
             .py_2()
             .child(hero);
 
+        let border = cx.theme().border;
         for (idx, msg) in panel.messages.iter().enumerate() {
             let (is_user, bg, fg) = match msg.kind {
-                UiMessageKind::User => (true, theme.primary.opacity(0.10), theme.foreground),
-                UiMessageKind::Assistant => (false, theme.secondary.opacity(0.45), theme.foreground),
-                UiMessageKind::Tool => (false, theme.secondary.opacity(0.22), theme.muted_foreground),
-                UiMessageKind::Error => (false, theme.danger.opacity(0.14), theme.danger),
+                UiMessageKind::User => (true, cx.theme().primary.opacity(0.10), cx.theme().foreground),
+                UiMessageKind::Assistant => (false, cx.theme().secondary.opacity(0.45), cx.theme().foreground),
+                UiMessageKind::Tool => (false, cx.theme().secondary.opacity(0.22), cx.theme().muted_foreground),
+                UiMessageKind::Error => (false, cx.theme().danger.opacity(0.14), cx.theme().danger),
             };
             let attachment_links = msg.attachments.iter().enumerate().map(|(att_idx, att)| {
                 let att = att.clone();
@@ -9424,21 +9489,38 @@ impl BaseEditor {
             });
             #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
             let folder_links = std::iter::empty::<AnyElement>();
+            let card_elements: Vec<AnyElement> = msg
+                .cards
+                .iter()
+                .enumerate()
+                .map(|(card_idx, card)| {
+                    crate::ai_chat_cards::render_chat_card(
+                        card,
+                        &format!("start-chat-card-{idx}-{card_idx}"),
+                        streaming,
+                        cx,
+                    )
+                })
+                .collect();
 
             let bubble = v_flex()
+                .when(!is_user, |col| col.w_full())
                 .max_w(px(620.))
+                .min_w_0()
                 .px_3()
                 .py_2()
                 .gap_1()
                 .rounded(px(10.))
                 .bg(bg)
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(fg)
-                        .whitespace_normal()
-                        .child(msg.text.clone()),
-                )
+                .child(crate::ai_chat_cards::render_chat_message_body(
+                    &msg.kind,
+                    &msg.text,
+                    &format!("start-chat-msg-{idx}"),
+                    14.,
+                    fg,
+                    border,
+                ))
+                .children(card_elements)
                 .when(!msg.attachments.is_empty(), |col| {
                     col.child(h_flex().flex_wrap().gap_1().children(attachment_links))
                 })
@@ -9456,24 +9538,48 @@ impl BaseEditor {
         }
 
         if streaming {
-            let preview = if panel.streaming_text.is_empty() {
-                "考え中…".to_string()
+            let streaming_bubble = if panel.streaming_text.is_empty() {
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(620.))
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.))
+                    .bg(cx.theme().secondary.opacity(0.45))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(crate::busy_mark::busy_mark(14., cx.theme().primary))
+                    .child("考え中…")
+                    .into_any_element()
             } else {
-                panel.streaming_text.clone()
+                v_flex()
+                    .w_full()
+                    .max_w(px(620.))
+                    .min_w_0()
+                    .px_3()
+                    .py_2()
+                    .gap_1()
+                    .rounded(px(10.))
+                    .bg(cx.theme().secondary.opacity(0.45))
+                    .child(crate::ai_chat_cards::render_chat_message_body(
+                        &UiMessageKind::Assistant,
+                        &panel.streaming_text,
+                        "start-chat-streaming",
+                        14.,
+                        cx.theme().foreground,
+                        border,
+                    ))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(crate::busy_mark::busy_mark(12., cx.theme().primary)),
+                    )
+                    .into_any_element()
             };
             msg_list = msg_list.child(
-                h_flex().w_full().justify_start().child(
-                    div()
-                        .max_w(px(620.))
-                        .px_3()
-                        .py_2()
-                        .rounded(px(10.))
-                        .bg(theme.secondary.opacity(0.45))
-                        .text_sm()
-                        .text_color(theme.foreground)
-                        .whitespace_normal()
-                        .child(format!("{preview}▌")),
-                ),
+                h_flex().w_full().justify_start().child(streaming_bubble),
             );
         }
 
@@ -9578,26 +9684,31 @@ impl BaseEditor {
                 .h(composer_control_size)
                 .min_h(composer_control_size)
                 .min_w(composer_control_size)
+                .accessibility_label("音声入力")
+                .tooltip("音声入力")
                 .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
-                .label("音声")
                 .on_click(cx.listener(|_, _, _, _| {
                     crate::web::trigger_start_action("open-gemini-live");
                 })),
         );
         #[cfg(target_os = "android")]
-        let voice_btn = (panel.connection_choice == ConnectionChoice::GoogleOAuth).then(||
+        let voice_btn = (panel.connection_choice == ConnectionChoice::GoogleOAuth).then(|| {
+            let live_active = panel.android_live_voice.active;
+            let voice_label = if live_active { "音声入力を停止" } else { "音声入力" };
             Button::new("start-chat-voice")
-                .outline()
+                .when(live_active, |b| b.danger())
+                .when(!live_active, |b| b.outline())
                 .small()
                 .h(composer_control_size)
                 .min_h(composer_control_size)
                 .min_w(composer_control_size)
+                .accessibility_label(voice_label)
+                .tooltip(voice_label)
                 .icon(gpui_kit::component::Icon::new(crate::icons::Material("mic")).size(px(16.)))
-                .label(if panel.android_live_voice.active { "停止" } else { "音声" })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.toggle_android_live_voice(cx);
-                })),
-        );
+                }))
+        });
         #[cfg(not(any(target_family = "wasm", target_os = "android")))]
         let voice_btn: Option<Button> = None;
 
@@ -9866,5 +9977,24 @@ mod assistant_review_tests {
         assert_eq!(live.undo_len(), 1);
         assert!(live.undo());
         assert_eq!(live.presentation(), &base);
+    }
+
+    #[test]
+    fn launcher_tool_cards_builds_electronic_filing_workflow_card() {
+        let cards = super::launcher_tool_cards("start_electronic_filing", r#"{"query":"就労証明書"}"#);
+        assert_eq!(cards.len(), 1);
+        let crate::ai_chat_cards::ChatCard::Workflow(wf) = &cards[0];
+        assert_eq!(wf.steps.len(), 4);
+        assert_eq!(wf.subtitle.as_deref(), Some("対象: 就労証明書"));
+        assert!(super::launcher_tool_cards("list_samples", "{}").is_empty());
+    }
+
+    #[test]
+    fn chat_ui_renders_markdown_and_uses_icon_only_voice_button() {
+        let src = include_str!("ai_assistant.rs");
+        let code = src.split("#[cfg(all(test, not(target_family = \"wasm\")))]").next().unwrap();
+        assert!(code.contains("crate::ai_chat_cards::render_chat_message_body("), "chat messages should render via render_chat_message_body");
+        assert!(!code.contains(".label(\"音声\")"), "voice input button should be icon-only without 音声 label");
+        assert!(!code.contains("\"音声停止\""), "android voice button should be icon-only without text label");
     }
 }

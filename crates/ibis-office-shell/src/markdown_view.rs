@@ -379,6 +379,16 @@ mod tests {
         assert!(of("太字").bold && of("斜体").italic && of("code").code.is_some() && of("消").strike);
     }
 
+    #[test]
+    fn strong_cjk_adjacent_to_punctuation_strips_asterisks() {
+        let plan = make_plan("日本語**「太字」**テストと**申請書（様式第1号）**を提出\n").unwrap();
+        let p = paragraphs(&plan)[0];
+        assert!(!p.text.contains("**"), "raw ** remained: {:?}", p.text);
+        assert_eq!(p.text, "日本語「太字」テストと申請書（様式第1号）を提出");
+        assert!(p.spans.iter().any(|s| s.bold && &p.text[s.range.clone()] == "「太字」"), "spans: {:?}", p.spans);
+        assert!(p.spans.iter().any(|s| s.bold && &p.text[s.range.clone()] == "申請書（様式第1号）"), "spans: {:?}", p.spans);
+    }
+
     /// M3, M4: bullets, numbers, two levels; a continued line stays in its item; blank lines make paragraphs, a line break inside an item stays.
     #[test]
     fn lists_have_their_markers_and_levels() {
