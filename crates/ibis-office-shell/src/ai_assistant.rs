@@ -6085,7 +6085,58 @@ impl BaseEditor {
         let mut fallback = None;
         let law_baseline = self.ai_assistant.as_mut()
             .map_or(&mut fallback, |panel| &mut panel.pending_old_lawtext);
-        Self::stage_document_tool(kind, format, call, turn, law_baseline)
+        let (mut result, commands, label) = Self::stage_document_tool(kind, format, call, turn, law_baseline);
+        if kind == AiDocKind::Pptx && name == "pptx_get_slide_layout"
+            && self.file_id == turn.file_id && self.presentation() == &turn.base
+            && let Ok(mut report) = serde_json::from_str::<serde_json::Value>(&result)
+            && let Some(index) = report["slide"].as_u64().and_then(|number| usize::try_from(number).ok())
+            && let Some(slide) = index.checked_sub(1).and_then(|i| turn.draft.presentation().slides.get(i))
+            && self.presentation().theme_fonts == turn.draft.presentation().theme_fonts
+        {
+            self.add_slide_text_fit(slide, &mut report);
+            result = report.to_string();
+        }
+        (result, commands, label)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn add_slide_text_fit(&self, slide: &ibis_doc_model::Slide, report: &mut serde_json::Value) {
+        const TEXT_BUDGET: usize = 32_768;
+        const MAX_SHAPES: usize = 64;
+        let text = self.resources.window_text_system();
+        let simple_flow = slide.text_chains.is_empty() && slide.wrap_obstacles().is_empty();
+        let mut checked = 0;
+        let mut skipped = 0;
+        let mut remaining = TEXT_BUDGET;
+        let mut overflow = Vec::new();
+        for shape in &slide.shapes {
+            if slide.hidden_shapes.contains(&shape.id) {
+                continue;
+            }
+            let Some(body) = shape.text_body().filter(|body| !body.is_empty()) else { continue };
+            let cost = body.paragraphs.iter().map(|p| p.runs.iter().map(|r| r.text.len()).sum::<usize>() + 1).sum::<usize>();
+            if !simple_flow || checked >= MAX_SHAPES || cost > remaining {
+                skipped += 1;
+                continue;
+            }
+            remaining -= cost;
+            let Some((room, content)) = self.resources.measure_shape_text_fit(shape, &text) else {
+                skipped += 1;
+                continue;
+            };
+            checked += 1;
+            if content[0] - room[0] > 0.25 || content[1] - room[1] > 0.25 {
+                overflow.push(json!({
+                    "shape_id": shape.id.0,
+                    "available_width_pt": room[0], "available_height_pt": room[1],
+                    "laid_out_width_pt": content[0], "laid_out_height_pt": content[1],
+                }));
+            }
+        }
+        report["text_fit_checked"] = json!(checked > 0);
+        report["text_shapes_checked"] = json!(checked);
+        report["text_shapes_skipped"] = json!(skipped);
+        report["text_overflow"] = json!(overflow);
     }
 
     #[cfg(not(target_family = "wasm"))]

@@ -435,6 +435,49 @@ fn canonical_pptx_edits_share_targets_and_keep_mcp_undo_per_call() {
 }
 
 #[test]
+fn pptx_layout_inspection_reads_staged_geometry_and_rechecks_after_repair() {
+    use ibis_doc_model::Document;
+    use ibis_formats::Kind;
+    let kind = Kind::Presentation;
+    let base = ibis_formats::read(&ibis_formats::blank_file(kind).unwrap()).unwrap();
+    let size = base.size_of(&base.slides[0]);
+    let (right, bottom) = (size.width as f64 / 12_700.0, size.height as f64 / 12_700.0);
+    let mut draft = Document::new(base.clone());
+    let mut call = |name: &str, args: Value| {
+        ibis_doc_service::run_draft_tool(kind, &mut draft, Default::default(), name, args).unwrap()
+    };
+    let (back, _) = call("pptx_insert_shape", json!({
+        "slide": 1, "kind": "text_box", "text": "Back",
+        "frame": {"x": right - 130.0, "y": bottom - 80.0, "width": 80, "height": 50}
+    }));
+    let (front, _) = call("pptx_insert_shape", json!({
+        "slide": 1, "kind": "text_box", "text": "Front",
+        "frame": {"x": right - 80.0, "y": bottom - 40.0, "width": 90, "height": 60}
+    }));
+
+    let (report, commands) = call("pptx_get_slide_layout", json!({"slide": 1}));
+    assert!(commands.is_empty());
+    assert_eq!(report["canvas"], json!({"width_pt": right, "height_pt": bottom}));
+    assert_eq!(report["out_of_bounds_count"], 1);
+    assert_eq!(report["out_of_bounds"][0]["shape_id"], front["shape"]);
+    assert!((report["out_of_bounds"][0]["right_pt"].as_f64().unwrap() - 10.0).abs() < 0.01);
+    assert!((report["out_of_bounds"][0]["bottom_pt"].as_f64().unwrap() - 20.0).abs() < 0.01);
+    assert!(report["possible_overlaps"].as_array().unwrap().iter().any(|pair|
+        pair["front_shape_id"] == front["shape"] && pair["back_shape_id"] == back["shape"]));
+    assert_eq!(report["text_fit_checked"], false);
+
+    call("pptx_set_frame", json!({"slide": 1, "frames": [
+        {"shape": front["shape"], "x": right - 235.0, "y": bottom - 80.0, "width": 90, "height": 60}
+    ]}));
+    let (repaired, commands) = call("pptx_get_slide_layout", json!({"slide": 1}));
+    assert!(commands.is_empty());
+    assert_eq!(repaired["out_of_bounds_count"], 0);
+    assert!(repaired["possible_overlaps"].as_array().unwrap().iter().all(|pair|
+        pair["front_shape_id"] != front["shape"] || pair["back_shape_id"] != back["shape"]));
+    assert!(base.slides[0].shapes.iter().all(|shape| json!(shape.id.0) != front["shape"]));
+}
+
+#[test]
 fn workbook_active_sheet_is_a_draft_default_only() {
     ibis_test_support::require_private_fixtures!("test/editing");
     use ibis_doc_model::Document;
