@@ -104,9 +104,11 @@ pub fn draft_from_sheet(
     if fields.is_empty() {
         markdown.push_str("# 入力欄が見つからない場合は、次の例を参考に追加してください。\n# intake_fields:\n#   - id: applicant_name\n#     label: 申請者氏名\n#     type: text\n#     required: true\nintake_fields: []\n");
     } else {
-        markdown.push_str(
-            "# 原本と照合し、申請者が記入する項目だけを残してください。\nintake_fields:\n",
-        );
+        markdown.push_str(concat!(
+            "# 原本と照合し、申請者が記入する項目だけを残してください。\n",
+            "# 下記は選択中のシートから拾った候補です。抜けている項目や必須条件を補ってください。\n",
+            "intake_fields:\n",
+        ));
     }
     let mut used = BTreeSet::new();
     for field in fields {

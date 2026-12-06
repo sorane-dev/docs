@@ -2129,7 +2129,7 @@ impl SoraneWorkspace {
                 .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child("申請テンプレート"))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
                     if workbook_open {
-                        "現在のシートから下書きを作り、原本と照合して入力項目・必須条件・申請案内を編集します。"
+                        "現在のシートから入力欄の候補を拾います。原本と照合し、抜けている欄や必須条件、添付書類の案内を補ってください。"
                     } else {
                         "Excel を開いて下書きを作成できます。編集済みの .procedure.md は soraneSend で読み込みます。"
                     },
