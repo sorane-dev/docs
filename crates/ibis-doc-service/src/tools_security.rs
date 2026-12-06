@@ -539,6 +539,231 @@ fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Va
     }))
 }
 
+fn export_key_handoff(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::key_handoff::{
+        DEFAULT_EXPIRY_SECONDS, DeliveryMode, KeyHandoffRecipient, KeyHandoffRequest,
+        build_key_handoff_envelope, to_soranesend_submission, verify_key_handoff_against_file,
+    };
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.bin");
+
+    let delivery_mode = match args
+        .get("delivery_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("out_of_band_password")
+    {
+        "out_of_band_password" => DeliveryMode::OutOfBandPassword,
+        "direct_e2ee_document" => DeliveryMode::DirectE2eeDocument,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported delivery_mode {other:?}; expected out_of_band_password or direct_e2ee_document"
+            )));
+        }
+    };
+
+    let recipient_name = args.str_arg("recipient_name")?.trim().to_string();
+    let recipient_did = args
+        .get("recipient_did")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let recipient = KeyHandoffRecipient {
+        display_name: recipient_name,
+        did: recipient_did.clone(),
+        alias: args
+            .get("recipient_alias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        corporate_number: args
+            .get("recipient_corporate_number")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+
+    let password = args
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let expires_in_seconds = match args.get("expires_in_seconds").and_then(Value::as_u64) {
+        Some(0) => None,
+        Some(secs) => Some(secs),
+        None => Some(DEFAULT_EXPIRY_SECONDS),
+    };
+    let require_receipt_vc = args
+        .get("require_receipt_vc")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let verify_decryption = args
+        .get("verify_decryption")
+        .and_then(Value::as_bool)
+        .unwrap_or(delivery_mode == DeliveryMode::OutOfBandPassword);
+
+    let now_unix = u64::try_from(crate::clock::unix_seconds()).unwrap_or(0);
+    let mut rng_err: Option<ToolError> = None;
+    let envelope = build_key_handoff_envelope(
+        &KeyHandoffRequest {
+            filename: file_name,
+            format: None,
+            document_bytes: &bytes,
+            distribution_id: args.get("distribution_id").and_then(Value::as_str),
+            encryption: args.get("encryption").and_then(Value::as_str),
+            sensitivity_label: ibis_formats::sensitivity::inspect_bytes_sensitivity(
+                &bytes,
+                Some(file_name),
+            ),
+            delivery_mode,
+            sender_did: args.get("sender_did").and_then(Value::as_str),
+            recipient,
+            password,
+            expires_in_seconds,
+            require_receipt_vc,
+            note: args.get("note").and_then(Value::as_str),
+        },
+        now_unix,
+        &mut |buf| {
+            if rng_err.is_none()
+                && let Err(e) = fill_os_random(buf)
+            {
+                rng_err = Some(e);
+            }
+        },
+    )
+    .map_err(ToolError::invalid)?;
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+
+    let decryption_verified = if verify_decryption {
+        let check = verify_key_handoff_against_file(
+            &envelope,
+            &bytes,
+            recipient_did.as_deref(),
+            now_unix,
+            true,
+        );
+        if !check.valid {
+            return Err(ToolError::invalid(format!(
+                "key-handoff preflight verification failed: {}",
+                check.errors.join("; ")
+            )));
+        }
+        check.decryption_verified
+    } else {
+        None
+    };
+
+    let thread_id = args.get("thread_id").and_then(Value::as_str);
+    let soranesend_submission = if envelope.recipient.did.is_some() {
+        Some(to_soranesend_submission(&envelope, thread_id).map_err(ToolError::invalid)?)
+    } else {
+        None
+    };
+
+    let written = if let Some(out_raw) = args.get("output_path").and_then(Value::as_str) {
+        let out_path = paths::resolve(&service.allow_dirs, out_raw, &["json"], false)?;
+        let payload_to_write = match &soranesend_submission {
+            Some(sub) => serde_json::to_vec_pretty(sub),
+            None => serde_json::to_vec_pretty(&envelope),
+        }
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        write_new_copy(&out_path, &payload_to_write)?;
+        Some(out_path.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "handoff_id": envelope.handoff_id,
+        "short_auth_code": envelope.verification.short_auth_code,
+        "decryption_verified": decryption_verified,
+        "written": written,
+        "envelope": envelope,
+        "soranesend_submission": soranesend_submission,
+    }))
+}
+
+fn get_key_handoff_verification(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::key_handoff::{KeyHandoffEnvelope, verify_key_handoff_against_file};
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+    let raw_value: Value = if let Some(env_val) = args.get("envelope") {
+        env_val.clone()
+    } else if let Some(env_path_str) = args.get("envelope_path").and_then(Value::as_str) {
+        let env_path = paths::resolve(&service.allow_dirs, env_path_str, &["json"], true)?;
+        let text = fs::read_to_string(&env_path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", env_path.display())))?;
+        serde_json::from_str(&text)
+            .map_err(|e| ToolError::invalid(format!("invalid envelope JSON: {e}")))?
+    } else {
+        return Err(ToolError::invalid(
+            "provide either envelope (JSON object) or envelope_path (.json file)",
+        ));
+    };
+
+    // Accept either a raw KeyHandoffEnvelope or a soraneSend submission wrapper (`{ "payload": ... }`).
+    let envelope_value = if raw_value.get("schema").and_then(Value::as_str)
+        == Some("sorane.send.docs_submission.v1")
+    {
+        raw_value
+            .get("payload")
+            .cloned()
+            .ok_or_else(|| ToolError::invalid("soraneSend submission wrapper is missing payload"))?
+    } else {
+        raw_value
+    };
+    let envelope: KeyHandoffEnvelope = serde_json::from_value(envelope_value)
+        .map_err(|e| ToolError::invalid(format!("invalid KeyHandoffEnvelope: {e}")))?;
+
+    let expected_did = args
+        .get("expected_recipient_did")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let verify_decryption = args
+        .get("verify_decryption")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let now_unix = u64::try_from(crate::clock::unix_seconds()).unwrap_or(0);
+
+    let verification = verify_key_handoff_against_file(
+        &envelope,
+        &bytes,
+        expected_did,
+        now_unix,
+        verify_decryption,
+    );
+    Ok(json!({
+        "path": path.display().to_string(),
+        "handoff_id": envelope.handoff_id,
+        "delivery_mode": envelope.delivery_mode,
+        "verification": verification,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -662,6 +887,55 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: export_distribution_package,
+        },
+        Tool {
+            name: "app_export_key_handoff",
+            description: "Build a Docs <-> soraneSend key-handoff envelope (sorane.docs.key_handoff.v1) binding a distributed document's SHA-256, recipient DID, and short authentication code (SAS) to its decryption password (out_of_band_password) or direct E2EE delivery metadata (direct_e2ee_document), optionally writing a soraneSend submission JSON.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Path to the distributed .pdf, .docx, .xlsx, or .pptx file.")),
+                        ("recipient_name", string("Human-readable recipient name.")),
+                        ("recipient_did", string("Optional soraneSend recipient DID (did:jwk:... or did:key:...). Required to emit soranesend_submission.")),
+                        ("recipient_alias", string("Optional recipient email or alias hint.")),
+                        ("recipient_corporate_number", string("Optional recipient Japanese corporate number.")),
+                        ("sender_did", string("Optional sender DID (did:jwk:... or did:key:...).")),
+                        ("delivery_mode", string("out_of_band_password (default) or direct_e2ee_document.")),
+                        ("password", string("Document open password (required for out_of_band_password).")),
+                        ("distribution_id", string("Optional forensic distribution ID (e.g. DIST-AABBCC).")),
+                        ("encryption", string("Optional encryption label override (auto-detected if omitted).")),
+                        ("thread_id", string("Optional soraneSend thread identifier.")),
+                        ("expires_in_seconds", json!({"type": "integer", "description": "Envelope lifetime in seconds (default 604800 = 7 days; 0 disables expiry)."})),
+                        ("require_receipt_vc", boolean("Request 3-layer soraneSend delivery receipt VCs (default true).")),
+                        ("verify_decryption", boolean("Verify the password decrypts path before returning (default true for out_of_band_password).")),
+                        ("output_path", string("Optional new .json file path to write the submission/envelope.")),
+                        ("note", string("Optional human-readable delivery note.")),
+                    ],
+                    &["path", "recipient_name"],
+                )
+            },
+            run: export_key_handoff,
+        },
+        Tool {
+            name: "app_get_key_handoff_verification",
+            description: "Verify a received sorane.docs.key_handoff.v1 envelope (or soraneSend submission JSON) against a local .pdf, .docx, .xlsx, or .pptx file: checks schema, expiry, SHA-256, byte size, recipient DID, short authentication code (SAS), password strength, and optional dry-run decryption.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Path to the local received .pdf, .docx, .xlsx, or .pptx file.")),
+                        ("envelope", json!({"type": "object", "description": "KeyHandoffEnvelope or sorane.send.docs_submission.v1 JSON object (alternative to envelope_path)."})),
+                        ("envelope_path", string("Path to a .json file containing KeyHandoffEnvelope or soraneSend submission wrapper.")),
+                        ("expected_recipient_did", string("Optional receiver DID to verify against envelope.recipient.did.")),
+                        ("verify_decryption", boolean("Dry-run decrypt the local file using the envelope password (default true).")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: get_key_handoff_verification,
         },
     ]
 }
@@ -854,5 +1128,97 @@ mod tests {
         let bytes0 = fs::read(file0).unwrap();
         assert!(PdfContainer::from_bytes(bytes0.clone()).is_err());
         assert!(PdfContainer::from_bytes_with_password(bytes0, pw0).is_ok());
+    }
+
+    #[test]
+    fn key_handoff_export_and_verification_tools_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("board.pdf");
+        let dist_dir = dir.path().join("dist");
+        let handoff_json = dir.path().join("handoff-vendor-a.json");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let dist = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": dist_dir.to_string_lossy(),
+                    "recipients": [
+                        { "id": "vendor_a", "display_name": "Vendor A", "recipient_did": "did:key:z6MkVendorA" }
+                    ],
+                    "timestamp_label": "2026-12-06",
+                }),
+            )
+            .unwrap();
+        let file_path = dist["written_files"][0]["path"].as_str().unwrap();
+        let dist_id = dist["written_files"][0]["distribution_id"].as_str().unwrap();
+        let pw = dist["out_of_band_secrets"][0]["password"].as_str().unwrap();
+
+        let exported = svc
+            .call(
+                "app_export_key_handoff",
+                &json!({
+                    "path": file_path,
+                    "recipient_name": "Vendor A",
+                    "recipient_did": "did:key:z6MkVendorA",
+                    "sender_did": "did:key:z6MkSender",
+                    "password": pw,
+                    "distribution_id": dist_id,
+                    "output_path": handoff_json.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(exported["decryption_verified"], true);
+        assert_eq!(
+            exported["soranesend_submission"]["content_type"],
+            ibis_formats::key_handoff::SORANESEND_KEY_HANDOFF_CONTENT_TYPE
+        );
+        assert!(handoff_json.exists());
+
+        // Wrong password must be caught during preflight decryption verification.
+        let wrong_pw = svc
+            .call(
+                "app_export_key_handoff",
+                &json!({
+                    "path": file_path,
+                    "recipient_name": "Vendor A",
+                    "recipient_did": "did:key:z6MkVendorA",
+                    "password": "WrongPassword-12345-67890",
+                }),
+            )
+            .unwrap_err();
+        assert!(wrong_pw.message.contains("preflight"));
+
+        // Receiver-side verification reading the written soraneSend submission wrapper JSON.
+        let verified = svc
+            .call(
+                "app_get_key_handoff_verification",
+                &json!({
+                    "path": file_path,
+                    "envelope_path": handoff_json.to_string_lossy(),
+                    "expected_recipient_did": "did:key:z6MkVendorA",
+                }),
+            )
+            .unwrap();
+        assert_eq!(verified["verification"]["valid"], true);
+        assert_eq!(verified["verification"]["decryption_verified"], true);
+        assert_eq!(verified["verification"]["recipient_did_matches"], true);
+        assert_eq!(verified["verification"]["sas_matches"], true);
+
+        // Wrong receiver DID fails verification cleanly (without panicking).
+        let mismatch = svc
+            .call(
+                "app_get_key_handoff_verification",
+                &json!({
+                    "path": file_path,
+                    "envelope_path": handoff_json.to_string_lossy(),
+                    "expected_recipient_did": "did:key:z6MkIntruder",
+                }),
+            )
+            .unwrap();
+        assert_eq!(mismatch["verification"]["valid"], false);
+        assert_eq!(mismatch["verification"]["recipient_did_matches"], false);
     }
 }
