@@ -6475,15 +6475,25 @@ fn is_cjk_char(c: char) -> bool {
     )
 }
 
-fn is_emphasis_punctuation(c: char) -> bool {
-    c != '*' && c != '`' && (c.is_ascii_punctuation() || (!c.is_whitespace() && !c.is_alphanumeric()))
+fn is_cjk_opening_punct(c: char) -> bool {
+    matches!(
+        c,
+        '「' | '『' | '（' | '【' | '〔' | '〈' | '《' | '〝' | '“' | '‘' | '(' | '[' | '{' | '"' | '\''
+    )
+}
+
+fn is_cjk_closing_punct(c: char) -> bool {
+    matches!(
+        c,
+        '」' | '』' | '）' | '】' | '〕' | '〉' | '》' | '〟' | '”' | '’' | ')' | ']' | '}' | '"' | '\'' | '！' | '？' | '!' | '?' | '。' | '．' | '.'
+    )
 }
 
 /// Build `"x " + text` with synthetic ASCII spaces around `*` runs where strict
-/// CommonMark flanking rules fail for CJK text adjacent to punctuation (e.g.
-/// `日本語**「太字」**テスト` or `**申請書（様式第1号）**を提出`), returning
-/// both the normalized string and a byte-offset table mapping each byte index
-/// in the normalized string back to the original byte index in `text`.
+/// CommonMark flanking rules fail for CJK text adjacent to opening/closing
+/// punctuation (e.g. `日本語**「太字」**テスト` or `**申請書（様式第1号）**を提出`),
+/// returning both the normalized string and a byte-offset table mapping each
+/// byte index in the normalized string back to the original byte index in `text`.
 fn cjk_friendly_inline_with_map(text: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(text.len() + 16);
     let mut map = Vec::with_capacity(text.len() + 17);
@@ -6542,7 +6552,7 @@ fn cjk_friendly_inline_with_map(text: &str) -> (String, Vec<usize>) {
             let prev_char = text[..run_start].chars().next_back();
             let next_char = text[run_end..].chars().next();
 
-            if prev_char.is_some_and(is_cjk_char) && next_char.is_some_and(is_emphasis_punctuation) {
+            if prev_char.is_some_and(is_cjk_char) && next_char.is_some_and(is_cjk_opening_punct) {
                 out.push(' ');
                 map.push(run_start);
             }
@@ -6550,7 +6560,7 @@ fn cjk_friendly_inline_with_map(text: &str) -> (String, Vec<usize>) {
             for idx in run_start..run_end {
                 map.push(idx);
             }
-            if prev_char.is_some_and(is_emphasis_punctuation) && next_char.is_some_and(is_cjk_char) {
+            if prev_char.is_some_and(is_cjk_closing_punct) && next_char.is_some_and(is_cjk_char) {
                 out.push(' ');
                 map.push(run_end);
             }
