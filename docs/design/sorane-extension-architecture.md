@@ -51,8 +51,9 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
   - **`crates/sorane-workspace/src/form_assist/`**: 4,219 行の単一ファイルを `mod.rs`, `actions.rs`, `submit.rs`, `render.rs`, `render_fill.rs`, `render_submit.rs`, `render_verify.rs` の 7 モジュールへ分割。
   - **`crates/ibis-formats/src/form_assist/`**: 3,850 行の単一ファイルを `profile.rs`, `date.rs`, `mapping.rs`, `sheet_eval.rs`, `receipt.rs`, `flow_eval.rs`, `pdf_eval.rs` に責務分割（公開 API は `form_assist/mod.rs` から互換再エクスポート）。
   - **`crates/ibis-doc-service/src/tools_sqlite/`**: 3,630 行の単一ファイルを `mod.rs`（ツール定義・エントリポイント）, `legacy_db.rs`（Jet/ESE/PST/DBF/XML/固定長/BSON/Tensor 変換）, `query.rs`（SQLite クエリ・Dataset ローダ）, `reports.rs`（クエリレポート・リフレッシュ）へ分割。
+  - **`crates/ibis-doc-service/src/tools_security/`**: 2,033 行の単一ファイルを `mod.rs`（パスワード強度・PDF 保護・機密ラベル・透かし・ツール定義）, `distribution.rs`（配布パッケージ・鍵ハンドオフ）, `envelope.rs`（来歴・分離署名・age/OpenPGP 暗号化エンベロープ）へ分割。
 - **今後の段階的整理対象**:
   1. **データソース層の分離**: `ibis-doc-model/src/query/` の重い外部データソース群（Jet/Parquet/Arrow/Avro/Turso 等）を独立クレートまたは feature 単位で分離する。
   2. **フォーム基盤の一本化**: `form_assist` / `tools_prefill` / `building_confirmation::prefill_xlsx_bytes` の評価・適用エンジンを `binding_ir` へ統合する。
-  3. **ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、`tools_security.rs` / `binary_inspect.rs` / `base_view.rs` のサブモジュール分割、および `www/sorane-*.js` の TypeScript 化。
+  3. **ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、`binary_inspect.rs` / `base_view.rs` のサブモジュール分割、および `www/sorane-*.js` の TypeScript 化。
 
