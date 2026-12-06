@@ -33,6 +33,8 @@ mod layout_refinements;
 mod xlsx_ink_followup;
 #[path = "tests/shell/message_box_primary.rs"]
 mod message_box_primary;
+#[path = "tests/shell/picture_redraw.rs"]
+mod picture_redraw;
 #[path = "tests/shell/ui_followup.rs"]
 mod ui_followup;
 #[path = "tests/shell/issues_33_plus.rs"]
@@ -376,6 +378,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(standard_encryption_scenarios::all());
     all.extend(crate::offscreen_3d_scenarios::all());
     all.extend(crate::picture_turn_scenarios::all());
+    all.push(("pptx::deferred_picture_redraws_on_first_visit", picture_redraw::deferred_picture_redraws_on_first_visit));
     all.extend(dialog_scenarios::all());
     all.push(("shell::submenu_viewport_fit",crate::shell::scenario::menu_viewport::run));
     all.extend(hyperlink_scenarios::all());
