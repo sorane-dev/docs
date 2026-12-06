@@ -1,6 +1,6 @@
 # Live Base View × ダイナミックオントロジー設計書（RFC）
 
-> **ステータス**: Phase 1A〜1C 実装・検証完了（2026-12-06）  
+> **ステータス**: Phase 1A〜1C + Phase 2（Entity Resolution / Data Health）+ Phase 3（MCP オントロジーツール 5 種）実装・検証完了（2026-12-06）  
 > **関連ドキュメント**: [デスクトップ Workspace UI 設計書](desktop-workspace-ui.md) / [統一 Binding IR 設計書](binding-ir-architecture.md) / [Vault × Form × VC 統合設計書](vault-form-vc-architecture.md) / [JetEngine × Turso 統合設計](jet-engine-turso-integration.md) / [データクレンジング Phase 1](data-cleansing-phase1.md)
 
 ---

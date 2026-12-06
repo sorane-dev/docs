@@ -11,8 +11,9 @@
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, input::{Input, InputState}, v_flex};
 use gpui_kit::*;
 use ibis_formats::base_view::{
-    BaseObjectKind, BaseSortSpec, BaseViewResult, BaseViewSpec, PropertyCrosswalk, SortDirection,
-    VaultObjectRecord, default_column_label, evaluate_base_view, suggest_property_merges,
+    BaseObjectKind, BaseSortSpec, BaseViewResult, BaseViewSpec, DataHealthIssueKind,
+    PropertyCrosswalk, SortDirection, VaultObjectRecord, audit_vault_data_health,
+    default_column_label, evaluate_base_view, suggest_property_merges,
 };
 
 use crate::workspace::SoraneWorkspace;
@@ -21,6 +22,7 @@ use crate::workspace::SoraneWorkspace;
 pub struct BaseViewUiState {
     pub open: bool,
     pub full_width: bool,
+    pub show_health_panel: bool,
     pub selected_view_path: Option<String>,
     pub kind_filter: Option<BaseObjectKind>,
     pub sort_key: String,
@@ -47,6 +49,7 @@ impl BaseViewUiState {
         Self {
             open: false,
             full_width: false,
+            show_health_panel: false,
             selected_view_path: None,
             kind_filter: None,
             sort_key: "updated_at".to_owned(),
@@ -154,8 +157,13 @@ pub fn render_live_base_view(
     let crosswalk = vault.merged_crosswalk();
     let search_text = ws.base_view.search_input.read(cx).value().to_string();
     let result = evaluate_workspace_base(&ws.base_view, objects, views, crosswalk, &search_text);
+    let now_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let health = audit_vault_data_health(objects, crosswalk, now_epoch, 90);
 
-    // Header toolbar: title, view selector, width toggle, XLSX export, close
+    // Header toolbar: title, view selector, health badge, save view, width toggle, XLSX export, close
     let mut header = h_flex()
         .w_full()
         .px_3()
@@ -235,9 +243,39 @@ pub fn render_live_base_view(
         }
     }
 
+    let health_label = if health.issue_count == 0 {
+        "✓ 健全".to_owned()
+    } else {
+        format!("⚠ 健全性 ({})", health.issue_count)
+    };
     let action_group = h_flex()
         .gap_1p5()
         .items_center()
+        .child(
+            div()
+                .id("base-health-toggle-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(if ws.base_view.show_health_panel {
+                    theme.accent
+                } else {
+                    theme.secondary
+                })
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if ws.base_view.show_health_panel {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child(health_label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.show_health_panel = !this.base_view.show_health_panel;
+                    cx.notify();
+                })),
+        )
         .child(
             div()
                 .id("base-save-view-btn")
@@ -393,6 +431,122 @@ pub fn render_live_base_view(
             );
         }
         filter_bar = filter_bar.child(cw_row);
+    }
+
+    if ws.base_view.show_health_panel {
+        let mut health_box = v_flex()
+            .w_full()
+            .p_2()
+            .gap_1()
+            .rounded(px(6.))
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(format!(
+                                "データ健全性監査 — ドリフト:{} / 表記ゆれ:{} / 鮮度低下:{} / 孤立サイドカー:{}",
+                                health.drift_count,
+                                health.variant_count,
+                                health.stale_count,
+                                health.orphan_sidecar_count
+                            )),
+                    ),
+            );
+        if health.issues.is_empty() {
+            health_box = health_box.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("検出された問題はありません。スキーマ・表記・サイドカーともに健全です。"),
+            );
+        } else {
+            for (idx, issue) in health.issues.iter().take(8).enumerate() {
+                let mut row = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .px_1p5()
+                    .py_1()
+                    .rounded(px(4.))
+                    .bg(theme.background);
+                let text_col = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(issue.summary.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(issue.suggestion.clone()),
+                    );
+                row = row.child(text_col);
+
+                if issue.kind == DataHealthIssueKind::SchemaDrift {
+                    if let (Some(alias), Some(canonical)) =
+                        (issue.alias_key.clone(), issue.canonical_key.clone())
+                    {
+                        let label = default_column_label(&canonical).to_owned();
+                        row = row.child(
+                            div()
+                                .id(ElementId::Name(format!("base-health-merge-{idx}").into()))
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .text_color(theme.accent_foreground)
+                                .cursor_pointer()
+                                .child("統合")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.accept_crosswalk_suggestion(
+                                        &canonical,
+                                        &alias,
+                                        Some(&label),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                } else if let Some(target_path) = issue.path.clone() {
+                    row = row.child(
+                        div()
+                            .id(ElementId::Name(format!("base-health-open-{idx}").into()))
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .hover(|h| h.bg(theme.list_hover))
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .cursor_pointer()
+                            .child("開く")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_base_row_and_open(&target_path, window, cx);
+                            })),
+                    );
+                }
+                health_box = health_box.child(row);
+            }
+        }
+        filter_bar = filter_bar.child(health_box);
     }
 
     // Table header row
