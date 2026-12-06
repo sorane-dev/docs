@@ -25,7 +25,7 @@ fn query_provenance(presentation: &ibis_doc_model::Presentation, table: &str) ->
     )
 }
 
-fn read_recipe(path: &Path) -> std::io::Result<Recipe> {
+pub(super) fn read_recipe(path: &Path) -> std::io::Result<Recipe> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(MAX_RECIPE_BYTES + 1)
@@ -39,7 +39,7 @@ fn read_recipe(path: &Path) -> std::io::Result<Recipe> {
     serde_json::from_slice(&bytes).map_err(std::io::Error::from)
 }
 
-fn write_recipe(path: &Path, recipe: &Recipe) -> std::io::Result<()> {
+pub(super) fn write_recipe(path: &Path, recipe: &Recipe) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(recipe)?;
     if bytes.len() as u64 > MAX_RECIPE_BYTES {
         return Err(std::io::Error::new(

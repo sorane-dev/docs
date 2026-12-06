@@ -3452,3 +3452,4 @@ xlsx.compare.recipe-source	The comparison's worksheet or table is unavailable in
 xlsx.compare.recipe-version	This comparison file uses an unsupported version.
 xlsx.compare.recipe-size	The comparison file exceeds 1 MiB.
 xlsx.compare.recipe-error	Could not read or write comparison conditions. {error}
+xlsx.compare.reference-change	Reference median · {before} → {after}

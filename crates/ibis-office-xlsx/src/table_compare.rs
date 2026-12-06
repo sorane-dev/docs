@@ -1059,40 +1059,41 @@ impl BaseEditor {
             });
         };
 
-        let body = body
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if panel.conditions.filters.is_empty() {
-                        format("xlsx.compare.scope", &[("table", &panel.table)])
-                    } else {
-                        format(
-                            "xlsx.compare.filtered-scope",
-                            &[
-                                ("table", &panel.table),
-                                ("filters", &display_filters(&panel.conditions.filters)),
-                            ],
-                        )
-                    }),
-            )
-            .child(picker(Field::Entity, panel, table, cx))
-            .child(picker(Field::Metric, panel, table, cx))
-            .child(picker(Field::Breakdown, panel, table, cx))
-            .child(
-                action_button("compare-add")
-                    .small()
-                    .label(text("xlsx.compare.add"))
-                    .on_click(
-                        cx.listener(|editor, _, window, cx| {
-                            editor.pin_table_comparison(window, cx)
+        let settings =
+            v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if panel.conditions.filters.is_empty() {
+                            format("xlsx.compare.scope", &[("table", &panel.table)])
+                        } else {
+                            format(
+                                "xlsx.compare.filtered-scope",
+                                &[
+                                    ("table", &panel.table),
+                                    ("filters", &display_filters(&panel.conditions.filters)),
+                                ],
+                            )
                         }),
-                    ),
-            );
+                )
+                .child(picker(Field::Entity, panel, table, cx))
+                .child(picker(Field::Metric, panel, table, cx))
+                .child(picker(Field::Breakdown, panel, table, cx))
+                .child(
+                    action_button("compare-add")
+                        .small()
+                        .label(text("xlsx.compare.add"))
+                        .on_click(cx.listener(|editor, _, window, cx| {
+                            editor.pin_table_comparison(window, cx)
+                        })),
+                );
         let Some(columns) = panel.columns(table) else {
             return Some(SidebarPanel {
                 title,
                 body: body
+                    .child(settings)
                     .child(text("xlsx.compare.column-unavailable"))
                     .into_any_element(),
             });
@@ -1101,46 +1102,26 @@ impl BaseEditor {
             return Some(SidebarPanel {
                 title,
                 body: body
+                    .child(settings)
                     .child(text("xlsx.compare.select-row"))
                     .into_any_element(),
             });
         }
 
-        let Some(comparison) = panel.result(sheet, table, columns) else {
-            return Some(SidebarPanel {
-                title,
-                body: body
-                    .child(text("xlsx.compare.conditions-invalid"))
-                    .into_any_element(),
-            });
-        };
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        let body = body.child(
-            action_button("compare-recipe-save")
-                .small()
-                .label(text("xlsx.compare.recipe-save"))
-                .on_click(
-                    cx.listener(|editor, _, window, cx| editor.save_comparison_recipe(window, cx)),
-                ),
-        );
-        let body = body
-            .child(measure_label(&panel.conditions.measure))
-            .child(comparison_totals(
-                panel,
-                columns.metric,
-                &comparison.totals,
-                cx,
-            ));
-        let body = body.when_some(panel.conditions.reference.as_ref(), |body, reference| {
-            body.child(reference_label(reference, &comparison))
-        });
+        let comparison = panel.result(sheet, table, columns);
         let body = if let Some(preview) = &panel.preview {
             let expected = preview.candidate.identity;
-            let mut review = v_flex().gap_2().child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text("xlsx.compare.preview")),
-            );
+            let mut review = v_flex()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().border)
+                .p_3()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text("xlsx.compare.preview")),
+                );
             if preview.context == panel.context_id(self.file_id, sheet, table)
                 && let Some(columns) = preview.candidate.columns(table)
                 && let Some(candidate) = preview.candidate.result(sheet, table, columns)
@@ -1167,6 +1148,19 @@ impl BaseEditor {
                     });
                 if let Some(reference) = preview.candidate.conditions.reference.as_ref() {
                     review = review.child(reference_label(reference, &candidate));
+                    if let Some(applied) =
+                        panel.conditions.reference.as_ref().zip(comparison.as_ref())
+                    {
+                        let before = applied.1.median(applied.0.minimum_entities);
+                        let after = candidate.median(reference.minimum_entities);
+                        review = review.child(div().text_sm().child(format(
+                            "xlsx.compare.reference-change",
+                            &[
+                                ("before", &display_number(before, false)),
+                                ("after", &display_number(after, false)),
+                            ],
+                        )));
+                    }
                     if panel.conditions.reference.is_some() && !preview.membership.is_null() {
                         review = review.child(
                             div().text_sm().child(format(
@@ -1194,7 +1188,7 @@ impl BaseEditor {
                         .pins
                         .iter()
                         .position(|key| key == pin)
-                        .and_then(|index| comparison.totals[index].value());
+                        .and_then(|index| comparison.as_ref()?.totals[index].value());
                     review = review.child(div().text_sm().child(format(
                         "xlsx.compare.preview-change",
                         &[
@@ -1216,6 +1210,7 @@ impl BaseEditor {
                 }
                 review = review.child(
                     action_button("compare-preview-apply")
+                        .small()
                         .label(text("xlsx.compare.preview-apply"))
                         .on_click(cx.listener(move |editor, _, _, cx| {
                             editor.finish_comparison_preview(expected, true, cx)
@@ -1226,6 +1221,7 @@ impl BaseEditor {
             }
             review = review.child(
                 action_button("compare-preview-discard")
+                    .small()
                     .label(text("xlsx.compare.preview-discard"))
                     .on_click(cx.listener(move |editor, _, _, cx| {
                         editor.finish_comparison_preview(expected, false, cx)
@@ -1235,6 +1231,35 @@ impl BaseEditor {
         } else {
             body
         };
+        let body = body.child(settings);
+        let Some(comparison) = comparison else {
+            return Some(SidebarPanel {
+                title,
+                body: body
+                    .child(text("xlsx.compare.conditions-invalid"))
+                    .into_any_element(),
+            });
+        };
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let body = body.child(
+            action_button("compare-recipe-save")
+                .small()
+                .label(text("xlsx.compare.recipe-save"))
+                .on_click(
+                    cx.listener(|editor, _, window, cx| editor.save_comparison_recipe(window, cx)),
+                ),
+        );
+        let body = body
+            .child(measure_label(&panel.conditions.measure))
+            .child(comparison_totals(
+                panel,
+                columns.metric,
+                &comparison.totals,
+                cx,
+            ));
+        let body = body.when_some(panel.conditions.reference.as_ref(), |body, reference| {
+            body.child(reference_label(reference, &comparison))
+        });
         let body = body.when(
             panel.pins.len() > 1 && !comparison.details.is_empty(),
             |body| body.child(comparison_details(panel, columns.metric, &comparison, cx)),
@@ -2010,6 +2035,7 @@ pub(crate) fn table_comparison_scenario() {
             2
         );
         scene.menu("xlsx.compare.show");
+        scene.screenshot("comparison-candidate");
         button_probe::click(&mut scene, "compare-preview-apply");
         scene.with(|editor, _| {
             let applied = editor.table_comparison_context().unwrap();
@@ -2031,11 +2057,33 @@ pub(crate) fn table_comparison_scenario() {
         assert_eq!(stale["state"], "stale");
         scene.menu("xlsx.compare.show");
 
+        let alternative = scene.update(|editor, _, cx| {
+            let context = editor.table_comparison_context().unwrap();
+            editor.preview_table_comparison(
+                &json!({
+                    "context_id":context["context_id"],
+                    "reference":{"label":"East peer","minimum_entities":1,
+                        "filters":[{"column":"Branch","values":["East"]}]},
+                }),
+                cx,
+            )
+        });
+        let candidate = &alternative["comparison"]["candidate"];
+        assert_eq!(candidate["reference"]["median"].as_f64(), Some(33.0));
+        assert_eq!(
+            candidate["reference_membership"]["removed"]["sample"],
+            json!(["South"])
+        );
+        scene.screenshot("comparison-reference-candidate");
+        button_probe::click(&mut scene, "compare-preview-discard");
+
         let saved = scene.with(|editor, _| editor.comparison_recipe().unwrap());
-        let encoded = serde_json::to_vec(&saved).unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let path = files.path().join("comparison.json");
+        recipe::write_recipe(&path, &saved).unwrap();
         scene.update(|editor, _, cx| {
-            let recipe = serde_json::from_slice(&encoded).unwrap();
-            assert!(editor.rerun_comparison_recipe(recipe, cx).unwrap());
+            let saved = recipe::read_recipe(&path).unwrap();
+            assert!(editor.rerun_comparison_recipe(saved, cx).unwrap());
             editor.run_sheet(
                 vec![Command::Sheet(SheetCommand::SetCells {
                     sheet: data_sheet,
@@ -2047,8 +2095,8 @@ pub(crate) fn table_comparison_scenario() {
                 })],
                 cx,
             );
-            let recipe = serde_json::from_slice(&encoded).unwrap();
-            assert!(!editor.rerun_comparison_recipe(recipe, cx).unwrap());
+            let saved = recipe::read_recipe(&path).unwrap();
+            assert!(!editor.rerun_comparison_recipe(saved, cx).unwrap());
             let applied = editor.table_comparison_context().unwrap();
             assert_eq!(
                 applied["applied"]["targets"][0]["value"].as_f64(),

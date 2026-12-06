@@ -3449,3 +3449,4 @@ xlsx.compare.recipe-source	比較元のシートまたはテーブルがこの�
 xlsx.compare.recipe-version	この比較ファイルのバージョンには対応していません。
 xlsx.compare.recipe-size	比較ファイルが1 MiBを超えています。
 xlsx.compare.recipe-error	比較条件を読み書きできませんでした。{error}
+xlsx.compare.reference-change	参照中央値 · {before} → {after}
