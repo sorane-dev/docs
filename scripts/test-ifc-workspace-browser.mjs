@@ -59,7 +59,7 @@ try {
       localStorage.setItem('ibisOffice.font-setup.checked-version', version);
     }, wasmVersion);
     await page.bringToFront();
-    await page.goto(`${root}/www/`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${root}/www/?start=1`, { waitUntil: 'domcontentloaded' });
     console.log(`Waiting for the workspace (${width}px)`);
     const ready = await page.evaluateHandle(async () => (await import('/www/pkg/ibis_office_app.js')).local_file_ready);
     await page.waitForFunction(localFileReady => {
