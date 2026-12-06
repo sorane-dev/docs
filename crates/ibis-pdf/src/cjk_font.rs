@@ -89,7 +89,7 @@ pub(crate) struct Descendant {
 
 /// The PDF's CID fonts that carry no font file and name a CJK collection, found when asked (only a page that draws one asks), once.
 pub struct FontScan {
-    raw: Arc<Vec<u8>>,
+    raw: Arc<crate::container::SharedPdfBytes>,
     ids: Vec<u32>,
     found: std::sync::OnceLock<Vec<(CjkFontQuery, Descendant)>>,
 }
@@ -101,7 +101,7 @@ const FLAG_FORCE_BOLD: u32 = 1 << 18;
 impl FontScan {
     pub fn of(container: &crate::PdfContainer) -> Arc<Self> {
         let ids = container.revisions().last().map(|r| r.entries.keys().copied().collect()).unwrap_or_default();
-        Arc::new(Self { raw: Arc::new(container.raw_bytes().to_vec()), ids, found: std::sync::OnceLock::new() })
+        Arc::new(Self { raw: container.raw_pdf_data(), ids, found: std::sync::OnceLock::new() })
     }
 
     fn found(&self) -> &Vec<(CjkFontQuery, Descendant)> {
@@ -134,7 +134,7 @@ fn strip_subset(name: &str) -> &str {
     }
 }
 
-fn scan(raw: &Arc<Vec<u8>>, ids: &[u32]) -> Vec<(CjkFontQuery, Descendant)> {
+fn scan(raw: &Arc<crate::container::SharedPdfBytes>, ids: &[u32]) -> Vec<(CjkFontQuery, Descendant)> {
     use hayro_interpret::hayro_syntax::object::{Dict, Name, String as PdfString};
     let Ok(pdf) = hayro_interpret::hayro_syntax::Pdf::new(raw.clone()) else { return Vec::new() };
     let mut out = Vec::new();

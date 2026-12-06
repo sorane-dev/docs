@@ -782,6 +782,13 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         strings.as_deref().unwrap_or(&[]),
     );
 
+    let pki_graph = pki.as_ref().and_then(|report| {
+        report
+            .objects
+            .iter()
+            .find_map(ibis_formats::pki::preview_graph)
+    });
+
     Ok(json!({
         "path": paths::shown(&located.real),
         "entry_path": entry_path,
@@ -791,6 +798,7 @@ fn inspect_binary(service: &mut Service, args: &Value) -> Result<Value, ToolErro
         "container": container,
         "records": records,
         "pki": pki,
+        "pki_graph": pki_graph,
         "pki_error": pki_error,
         "rescue_actions": rescue_actions,
         "overlay": overlay,

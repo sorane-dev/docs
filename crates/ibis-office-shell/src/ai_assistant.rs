@@ -1413,6 +1413,9 @@ impl BaseEditor {
         if prompt.is_empty() {
             return Err("prompt text is empty".into());
         }
+        if let Some(reason) = self.ai_dlp_block_message() {
+            return Err(reason);
+        }
         self.check_assistant_connection_document()?;
         if let Some(panel) = &self.ai_assistant {
             panel.check_prompt_available()?;
@@ -1494,11 +1497,20 @@ impl BaseEditor {
 
     /// Whether the Assistant sidebar is currently open in this editor.
     pub fn is_ai_assistant_open(&self) -> bool {
-        self.ai_assistant.is_some() && self.sidebar_open
+        self.ai_assistant.is_some() && self.sidebar_open && !self.assistant_sidebar_suspended
+    }
+
+    /// Let a document panel use the sidebar while the Assistant keeps its session.
+    pub fn show_document_sidebar(&mut self) {
+        self.ai_panel = None;
+        self.variant_input = None;
+        self.assistant_sidebar_suspended = true;
+        self.sidebar_open = true;
     }
 
     /// Open or focus the Assistant sidebar.
     pub fn open_ai_assistant_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant_sidebar_suspended = false;
         self.ai_panel = None;
         self.variant_input = None;
         if self.ai_assistant.is_none() {
@@ -4361,6 +4373,13 @@ impl BaseEditor {
 
     pub(crate) fn submit_ai_assistant_text(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.ai_assistant.as_ref().is_none_or(|panel| panel.check_prompt_available().is_err()) {
+            return;
+        }
+        if let Some(reason) = self.ai_dlp_block_message() {
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
+                cx.notify();
+            }
             return;
         }
         #[cfg(target_family = "wasm")]
@@ -7626,7 +7645,7 @@ impl BaseEditor {
     /// Render the Assistant right sidebar panel.
     pub fn sorane_assistant_panel(&mut self, cx: &mut Context<Self>) -> Option<SidebarPanel> {
         // The selected variant pane uses the right sidebar while the Assistant session stays active.
-        if self.variant_input.is_some() {
+        if self.variant_input.is_some() || self.assistant_sidebar_suspended {
             return None;
         }
         let kind = self.ai_doc_kind();

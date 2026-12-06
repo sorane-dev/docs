@@ -104,6 +104,8 @@ interface EmbedOptions {
   eventTarget?: EventTarget;
   /** Optional customization for the Web start view (items list and right-hand panel). */
   startView?: Record<string, unknown>;
+  /** Optional same-origin document URL to open by default when no `?open=`, `?local`, or `?start` query is given. */
+  defaultOpen?: string;
 }
 
 declare global {
@@ -206,7 +208,7 @@ const ifcWorkspace = document.body.hasAttribute('data-ifc-workspace');
 if (ifcWorkspace) installIfcWorkspace();
 
 /** The embedding options: JavaScript's over the URL's, and everything off by default. */
-function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView'>> & Pick<EmbedOptions, 'eventTarget'> {
+function embedOptions(): Required<Omit<EmbedOptions, 'eventTarget' | 'chunk' | 'startView' | 'defaultOpen'>> & Pick<EmbedOptions, 'eventTarget'> {
   const params = new URLSearchParams(location.search);
   const js = window.ibisOfficeOptions ?? {};
   // The standalone editor owns its phone mode in the shell.
@@ -627,7 +629,8 @@ function localFile(): Promise<PickedFile | null> {
 
 /** The document named by `?open=<url>`, fetched from this site, or the one the playground page picked. */
 async function initialFile(): Promise<PickedFile | null> {
-  if (new URLSearchParams(location.search).has('local')) {
+  const params = new URLSearchParams(location.search);
+  if (params.has('local')) {
     return localFile();
   }
   const launched = await launchedFile;
@@ -635,17 +638,32 @@ async function initialFile(): Promise<PickedFile | null> {
     await rememberLocalOpen(launched);
     return { name: launched.name, bytes: launched.bytes };
   }
-  const url = new URLSearchParams(location.search).get('open');
-  if (!url) {
-    return null;
+  const url = params.get('open');
+  if (url) {
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`${url}: HTTP ${response.status}`);
+    }
+    const path = new URL(url, location.href).pathname;
+    const name = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+    return { name, bytes: new Uint8Array(await response.arrayBuffer()) };
   }
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`${url}: HTTP ${response.status}`);
+  const defaultUrl = !params.has('start') && window.self === window.top
+    ? window.ibisOfficeOptions?.defaultOpen
+    : undefined;
+  if (defaultUrl) {
+    try {
+      const response = await fetch(defaultUrl);
+      if (response.ok) {
+        const path = new URL(defaultUrl, location.href).pathname;
+        const name = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
+        return { name, bytes: new Uint8Array(await response.arrayBuffer()) };
+      }
+    } catch (error) {
+      console.warn('ibisOffice: could not load default document', error);
+    }
   }
-  const path = new URL(url, location.href).pathname;
-  const name = decodeURIComponent(path.slice(path.lastIndexOf('/') + 1));
-  return { name, bytes: new Uint8Array(await response.arrayBuffer()) };
+  return null;
 }
 
 /** Set when the page was started for a host (`?host=1`): `window.IbisOffice` is published here, before anything is awaited. */
@@ -951,18 +969,41 @@ const WEB_STARTER_TEMPLATES: Record<string, { ext: string; content: string }> = 
     content: [
       '---',
       'marp: true',
-      'theme: default',
+      'x-ibis-format: presentation',
+      'theme: dads',
+      'size: 16:9',
       'paginate: true',
+      '_paginate: skip',
       '---',
       '',
-      '# ',
+      '# プレゼンテーションタイトル',
+      '',
+      '副題・発表者名・日付（`theme:` は `dads` / `modern` / `dark` / `gov-uk` / `carbon` 等に 1 行で切替可能）',
       '',
       '---',
       '',
-      '## スライド 2',
+      '# 3 つのポイント',
       '',
+      '### 1. ポイント A',
       '- 箇条書き 1',
       '- 箇条書き 2',
+      '',
+      '### 2. ポイント B',
+      '- 見出しを並べるだけで自動カード化',
+      '',
+      '### 3. ポイント C',
+      '- PPTX へそのまま書き出し可能',
+      '',
+      '---',
+      '',
+      '# フロー図（Mermaid）',
+      '',
+      'テキストから自動描画し、ワイドに配置します。',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A["起案"] --> B["自動レイアウト"] --> C["PPTX 出力"]',
+      '```',
       '',
     ].join('\n'),
   },

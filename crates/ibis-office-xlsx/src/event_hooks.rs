@@ -230,7 +230,7 @@ impl BaseEditor {
         true
     }
 
-    fn chart_drill_target(&self, id: ibis_doc_model::ShapeId) -> Option<ChartDrillTarget> {
+    pub(crate) fn chart_drill_target(&self, id: ibis_doc_model::ShapeId) -> Option<ChartDrillTarget> {
         let (file, slide, selected, series, index) = self.selected_chart_bar?;
         if file != self.file_id || slide != self.current_slide || selected != id {
             return None;
@@ -469,7 +469,6 @@ pub(crate) struct ChartDrillTarget {
 }
 
 impl ChartDrillTarget {
-    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub(crate) fn value_source(&self) -> Option<ChartSourceCell> { self.value }
 }
 

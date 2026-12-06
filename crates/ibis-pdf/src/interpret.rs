@@ -196,7 +196,7 @@ enum Purpose {
 }
 
 fn parse_for_interpretation(container: &PdfContainer) -> Result<Pdf> {
-    Pdf::new(Arc::new(container.raw_bytes().to_vec()))
+    Pdf::new(container.raw_pdf_data())
         .map_err(|error| Error::new(format!("hayro-syntax failed to parse PDF: {error:?}")))
 }
 

@@ -1022,3 +1022,49 @@ fn openssh_public_keys_and_certificates_decode_attributes_and_warn_on_legacy() {
     assert_eq!(field("Cryptographic profile"), Some("Legacy / weak"));
     assert!(obj.warnings.iter().any(|w| w.contains("ssh-rsa")));
 }
+
+#[test]
+fn preview_graph_renders_valid_svg_for_mtc_and_cms_timeline() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    // 1. MTC Merkle inclusion graph -> SVG
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.1");
+    let proof_bytes = build_mtc_proof_bytes(4, 8, &[[0x11; 32], [0x22; 32]], &[]);
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[5]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+    let mtc_report = inspect(&cert.to_der().unwrap(), Some("m.cer"), None)
+        .unwrap()
+        .unwrap();
+    let mtc_graph = ibis_formats::pki::preview_graph(&mtc_report.objects[0]).unwrap();
+    assert!(matches!(
+        ibis_formats::mermaid::render_mermaid(&mtc_graph),
+        Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
+    ));
+
+    // 2. PDF CMS preservation timeline -> SVG
+    let pdf = include_bytes!("../../ibis-pdf/tests/fixtures/signatures/rsa-sha256.pdf");
+    let mut doc = ibis_pdf::PdfContainer::from_bytes(pdf.to_vec()).unwrap();
+    let signatures = ibis_pdf::signature::inspect_signatures(&mut doc).unwrap();
+    let cms_report = ibis_formats::pki::inspect_artifacts([ibis_formats::pki::Artifact {
+        source: "PDF /Contents".into(),
+        name: "signature.p7s",
+        bytes: signatures[0].cms_bytes.clone(),
+        zero_padded: true,
+    }]);
+    let cms_graph = ibis_formats::pki::preview_graph(&cms_report.objects[0]).unwrap();
+    assert!(matches!(
+        ibis_formats::mermaid::render_mermaid(&cms_graph),
+        Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
+    ));
+}

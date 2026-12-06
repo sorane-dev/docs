@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
-import { chromium, errors } from 'playwright-core';
+import { chromium, errors as playwrightErrors } from 'playwright-core';
 import { wasmVersion } from './browser-test-version.mjs';
 
 const root = process.env.IBIS_HTML_TEST_ROOT ?? 'http://127.0.0.1:8795';
@@ -38,7 +38,7 @@ for (const ext of ['xlsx', 'pptx']) {
           await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 1500 });
           break;
         } catch (error) {
-          if (!(error instanceof errors.TimeoutError)) throw error;
+          if (!(error instanceof playwrightErrors.TimeoutError)) throw error;
         }
       }
       // The grid's input is empty in navigation mode. Wait for the name box

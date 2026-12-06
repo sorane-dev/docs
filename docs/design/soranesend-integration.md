@@ -2,6 +2,8 @@
 
 soraneDocs は申請書の作成、入力支援、提出前の検証、提出する内容のプレビューを担当する。soraneSend は宛先の解決と検証、暗号化、配送、受領証の取得と検証を担当する。配信プロトコル、リレー、SDK、スキーマ、形式仕様は [sorane-dev/send](https://github.com/sorane-dev/send) を参照する。
 
+暗号化文書の帯域外パスワード受け渡し（`sorane.docs.key_handoff.v1`）と多層情報漏洩対策の設計は [soraneDocs 情報漏洩対策・高エントロピー暗号化・鍵受け渡し設計](document-leak-prevention-and-key-handoff.md) を参照する。
+
 学校書類の業務ペイロードと検証、OID4VP の Direct Post、文書のローカル事前検査は Docs 側に置く。Spot の現行フォームと `/api/relay/v1` は、受け付けを移行するまで現行実装を使う。
 
 ## soraneSpot のフォーム回収

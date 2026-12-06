@@ -388,6 +388,16 @@ pub(crate) fn write_changes<'a>(package: &mut Package, map: &SourceMap, baseline
     } else {
         map
     };
+    if !new_slides.is_empty() {
+        for slide in current.slides.iter().filter(|s| new_slides.contains_key(&s.id)) {
+            if let Some(ids) = native_ids.get_mut(&slide.id) {
+                ids.extend(drawing_ids(package, map, slide)?);
+            }
+            if let Some(ids) = label_ids.get_mut(&slide.id) {
+                ids.extend(drawing_ids(package, map, slide)?);
+            }
+        }
+    }
     if baseline.sections!=current.sections {
         super::pptx_sections::write(package,&map.presentation,current)?;
     }
