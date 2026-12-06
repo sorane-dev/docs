@@ -114,6 +114,30 @@ fn worksheet_to_procedure_draft_uses_labels_and_keeps_answers_in_workbook() {
 }
 
 #[test]
+fn independent_procedure_drafts_from_identically_named_worksheets_get_distinct_ids() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let mut service = Service::new(std::slice::from_ref(&dir), false, Limits::default());
+    let mut ids = Vec::new();
+    for name in ["first.xlsx", "second.xlsx"] {
+        let path = dir.join(name);
+        std::fs::write(&path, include_bytes!("../../../test/fixtures/structured-preview/site-entry-form.xlsx")).unwrap();
+        let open = service.call("app_open_document", &json!({ "path": path })).unwrap();
+        let draft = service.call("app_get_procedure_template_draft", &json!({
+            "document_id": &open["document_id"], "sheet": "入構申請",
+        })).unwrap();
+        let id = draft["id"].as_str().unwrap();
+        assert!(id.starts_with("procedure-"));
+        assert_eq!(draft["filename"], format!("{id}.procedure.md"));
+        let markdown = draft["markdown"].as_str().unwrap();
+        assert!(markdown.contains("title: \"入構申請\""));
+        assert!(markdown.contains(&format!("\nid: {id}\n")));
+        ids.push(id.to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
 fn mcp_case1_etax_xml_to_nta_acroform_pdf_end_to_end() {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().canonicalize().unwrap();

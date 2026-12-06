@@ -9385,6 +9385,7 @@ dependencies = [
  "encoding_rs",
  "exr",
  "foreign-types",
+ "getrandom 0.4.3",
  "glam",
  "hdf5-pure",
  "ibis-calc",

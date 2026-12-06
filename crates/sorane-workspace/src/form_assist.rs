@@ -339,7 +339,14 @@ impl SoraneWorkspace {
             });
             ibis_formats::procedure_template::draft_from_sheet(presentation, slide, mapping.as_ref(), None)
         };
-        let Some(draft) = draft else { return };
+        let draft = match draft {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.form_assist.procedure_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
         self.form_assist.procedure_error = None;
 
         #[cfg(target_family = "wasm")]

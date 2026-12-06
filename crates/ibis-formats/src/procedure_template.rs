@@ -6,14 +6,16 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ibis_doc_model::{Presentation, SlideId};
 
 use crate::form_assist::{
     FormMapping, FormTarget, FormValueType, infer_draft_form_mapping_from_sheet,
-    inferred_form_field_label, sha256_hex, synthesize_form_mapping_from_sheet,
+    inferred_form_field_label, synthesize_form_mapping_from_sheet,
 };
 
 pub struct ProcedureDraft {
+    pub id: String,
     pub filename: String,
     pub markdown: String,
     pub field_count: usize,
@@ -48,15 +50,18 @@ fn field_id(source: &str, used: &mut BTreeSet<String>) -> String {
     id
 }
 
-/// Derive only field definitions. Never include workbook answers, defaults, or profile values.
+/// Derive field definitions for a new procedure. Edit the existing draft to retain its ID on revision.
+/// Workbook answers, defaults, and profile values stay in the original workbook.
 pub fn draft_from_sheet(
     presentation: &Presentation,
     slide: SlideId,
     mapping: Option<&FormMapping>,
     title: Option<&str>,
-) -> Option<ProcedureDraft> {
-    let sheet = presentation.slide(slide)?;
-    ibis_doc_model::sheet_calc::sheet_of_slide(sheet)?;
+) -> Result<ProcedureDraft, String> {
+    let sheet = presentation
+        .slide(slide)
+        .ok_or("選択中のワークシートが見つかりません。")?;
+    ibis_doc_model::sheet_calc::sheet_of_slide(sheet).ok_or("ワークシートを選択してください。")?;
     let sheet_name = sheet
         .name
         .as_deref()
@@ -88,13 +93,12 @@ pub fn draft_from_sheet(
             (*len <= 120).then_some(c)
         })
         .collect();
-    let id = format!(
-        "{}-{}",
-        field_id(&title, &mut BTreeSet::new()),
-        &sha256_hex(title.as_bytes())[..8]
-    );
+    let mut random_id = [0u8; 16];
+    getrandom::fill(&mut random_id)
+        .map_err(|_| "申請テンプレートの ID を生成できませんでした。")?;
+    let id = format!("procedure-{}", URL_SAFE_NO_PAD.encode(random_id));
     let mut markdown = format!(
-        "---\nschema: sorane.procedure.template.v1\nid: {id}\nversion: \"1.0.0\"\ntitle: {}\n",
+        "---\nschema: sorane.procedure.template.v1\n# 改版するときは id を保ち、version を更新してください。\nid: {id}\nversion: \"1.0.0\"\ntitle: {}\n",
         quote(&title)
     );
     if fields.is_empty() {
@@ -145,8 +149,9 @@ pub fn draft_from_sheet(
         }
     }
     markdown.push_str("review_fields: []\nworkflow:\n  initial_status: pending\n---\n\n## 申請案内\n\n<!-- 対象者、申請手順、添付書類、問い合わせ先を確認して記入してください。 -->\n");
-    Some(ProcedureDraft {
+    Ok(ProcedureDraft {
         filename: format!("{id}.procedure.md"),
+        id,
         markdown,
         field_count: fields.len(),
     })

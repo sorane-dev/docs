@@ -34,7 +34,7 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "app_get_procedure_template_draft",
-            description: "Create an editable soraneSend .procedure.md draft from the selected worksheet's named cells or detected form labels. Returns only field definitions and Markdown, without workbook answers; review before importing.",
+            description: "Create a soraneSend .procedure.md draft with a new procedure ID from the worksheet's named cells or detected form labels. Returns field definitions and Markdown for review. Edit the existing Markdown when revising an existing procedure.",
             access: Access::Read,
             returns_content: true,
             schema: &schema_procedure_draft,
@@ -146,8 +146,8 @@ fn get_procedure_draft(service: &mut Service, args: &Value) -> Result<Value, Too
     };
     let draft = ibis_formats::procedure_template::draft_from_sheet(
         presentation, presentation.slides[index].id, None, args.opt_str("title")?,
-    ).ok_or_else(|| ToolError::new("no_such_sheet", "worksheet is unavailable"))?;
-    Ok(json!({ "filename": draft.filename, "markdown": draft.markdown, "field_count": draft.field_count }))
+    ).map_err(|error| ToolError::new("procedure_draft_failed", error))?;
+    Ok(json!({ "id": draft.id, "filename": draft.filename, "markdown": draft.markdown, "field_count": draft.field_count }))
 }
 
 fn schema_extract() -> Value {

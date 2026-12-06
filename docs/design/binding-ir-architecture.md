@@ -155,3 +155,5 @@ flowchart LR
 3. soraneSend の読み込み画面で保存したファイルを選び、受付項目と審査項目を確認して「申請台帳に登録」を押す。台帳から Spot の受付招待を作成できる。[soraneSend の読み込み画面](https://send.sorane.dev/app/#procedure-template)
 
 候補は対象シートに一致するフォーム対応表、名前付きセル、既知の見出しの順に調べる。元のブックとセルの入力値は Docs に残る。フォームのパターンに合わない欄や他シートの項目は、原本を見ながら下書きに追記する。MCP では `app_get_procedure_template_draft` で同じ下書きを取得できる。
+
+下書きの新規作成ごとに新しい手続き ID が割り当てられる。既存の手続きを改版するときは、保存済みの `.procedure.md` を開き、`id` を保って `version` を更新する。
