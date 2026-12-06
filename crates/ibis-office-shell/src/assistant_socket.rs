@@ -46,6 +46,11 @@ pub fn start(
                         };
                         return crate::format::with_format!(editor, live_analysis(editor, Some(values), cx));
                     }
+                    if request["op"] == "preview_table_comparison" {
+                        let mut args = request.clone();
+                        args.as_object_mut().expect("Assistant request object").remove("op");
+                        return crate::format::with_format!(editor, preview_table_comparison(editor, &args, cx));
+                    }
                     if request["op"] == "reset" {
                         return match editor.reset_assistant_socket_history(cx) {
                             Ok(()) => json!({"state":"reset"}),

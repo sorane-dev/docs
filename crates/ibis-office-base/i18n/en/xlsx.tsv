@@ -3314,7 +3314,7 @@ xlsx.compare.add	Add to Comparison
 xlsx.compare.title	Data Comparison
 xlsx.compare.scope	{table} · Entire table
 xlsx.compare.entity	Compare by
-xlsx.compare.metric	Measure (sum)
+xlsx.compare.metric	Measure column
 xlsx.compare.breakdown	Break down by
 xlsx.compare.none	None
 xlsx.compare.select-row	Select a table data row or a chart bar linked to that row.
@@ -3333,6 +3333,11 @@ xlsx.compare.details	Breakdown
 xlsx.compare.detail-delta	{value} (Δ {delta})
 xlsx.compare.previous	Previous
 xlsx.compare.next	Next
+xlsx.compare.show	Show Comparison
+xlsx.compare.preview	Comparison Preview
+xlsx.compare.preview-apply	Apply Conditions
+xlsx.compare.preview-discard	Close Preview
+xlsx.compare.preview-stale	The comparison or its source data has changed.
 query.report-chart-preview-on-sheet	The sheet shows proposed charts. Select a bar to see its proposed source cells.
 query.report-chart-preview-evidence	Proposed chart evidence
 xlsx.reconcile-datasets.title	External Reconcile Datasets…
@@ -3428,3 +3433,22 @@ xlsx.cell-style.currency0	Currency [0]
 xlsx.cell-style.percent	Percent
 docname.sheet	Sheet{n}
 docname.series	Series{n}
+xlsx.compare.filtered-scope	{table} · {filters}
+xlsx.compare.conditions-invalid	Update the comparison conditions for the current source table.
+xlsx.compare.preview-change	{key} · {before} → {after}
+xlsx.compare.largest-breakdown	Largest breakdown difference · {category}
+xlsx.compare.reference	{label} · Median {median} · {count} entities (minimum {minimum})
+xlsx.compare.quartiles	Middle 50% · {q1} to {q3}
+xlsx.compare.membership	Reference membership · {added} added · {removed} removed
+xlsx.compare.ratio	Ratio of sums · Denominator {column}
+xlsx.compare.sum	Sum
+xlsx.compare.recipe-save	Save Comparison Conditions…
+xlsx.compare.recipe-open	Open Comparison Conditions…
+xlsx.compare.recipe-saved	Comparison conditions saved.
+xlsx.compare.recipe-rerun	Comparison rerun with the same source data.
+xlsx.compare.recipe-changed	Comparison rerun. Source data or query settings changed since it was saved.
+xlsx.compare.recipe-invalid	The comparison conditions are invalid for this table.
+xlsx.compare.recipe-source	The comparison's worksheet or table is unavailable in this workbook.
+xlsx.compare.recipe-version	This comparison file uses an unsupported version.
+xlsx.compare.recipe-size	The comparison file exceeds 1 MiB.
+xlsx.compare.recipe-error	Could not read or write comparison conditions. {error}

@@ -4,19 +4,30 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ibis_doc_model::comparison_view::{Conditions, Filter, Measure, Reference};
 use ibis_doc_model::{CellRange, CellValue, Sheet, SheetTable, SlideId};
+use serde_json::{Value, json};
 
 use crate::ext::*;
 use crate::shell::chrome::{Dropdown, DropdownItem, SidebarPanel, action_button, dropdown_row};
 use crate::shell::editor::{BaseEditor, sheet_of};
 use crate::shell::i18n::{format, text};
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[path = "table_compare_recipe.rs"]
+pub(crate) mod recipe;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use recipe::ComparisonRecipeExtCrate as _;
+
 const MAX_PINS: usize = 3;
 const DETAIL_PAGE_SIZE: usize = 12;
+static NEXT_COMPARISON: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct TableComparison {
     slide: SlideId,
@@ -27,6 +38,16 @@ pub(crate) struct TableComparison {
     pins: Vec<CellValue>,
     page: usize,
     result: RefCell<Option<(CacheKey, Comparison)>>,
+    identity: u64,
+    revision: u64,
+    preview: Option<ComparisonPreview>,
+    conditions: Conditions,
+}
+
+struct ComparisonPreview {
+    context: String,
+    candidate: Box<TableComparison>,
+    membership: Value,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +60,7 @@ struct Columns {
 #[derive(PartialEq, Eq)]
 struct CacheKey {
     cells: usize,
-    rows: Option<(u32, u32)>,
+    layout: u64,
     columns: Columns,
 }
 
@@ -61,20 +82,22 @@ impl TableComparison {
             pins: Vec::new(),
             page: 0,
             result: RefCell::new(None),
+            identity: NEXT_COMPARISON.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+            preview: None,
+            conditions: Conditions::default(),
         }
     }
 
     fn reset_result(&mut self) {
         self.page = 0;
         self.result.get_mut().take();
+        self.revision = self.revision.wrapping_add(1);
+        self.preview = None;
     }
 
     fn columns(&self, table: &SheetTable) -> Option<Columns> {
-        let find = |name: &str| {
-            let index = table.columns.iter().position(|label| label == name)?;
-            Some(table.range.first_column + u32::try_from(index).ok()?)
-                .filter(|column| *column <= table.range.last_column)
-        };
+        let find = |name: &str| column_index(table, name);
         Some(Columns {
             entity: find(&self.entity)?,
             metric: find(&self.metric)?,
@@ -84,6 +107,147 @@ impl TableComparison {
             },
         })
     }
+
+    fn compile(&self, table: &SheetTable) -> Option<CompiledConditions> {
+        let measure = &self.conditions.measure;
+        let filters = compile_filters(table, &self.conditions.filters)?;
+        if !measure.scale.is_finite()
+            || measure.scale <= 0.0
+            || measure.unit.len() > 64
+            || measure.fixed_columns.len() > 16
+            || measure.fixed_columns.iter().any(|column| {
+                !self.conditions.filters.iter().any(|filter| {
+                    &filter.column == column
+                        && filter.values.len() == 1
+                        && !filter.values[0].is_null()
+                })
+            })
+        {
+            return None;
+        }
+        let denominator = match &measure.denominator {
+            Some(name) if name != &self.metric && name != &self.entity => {
+                Some(column_index(table, name)?)
+            }
+            Some(_) => return None,
+            None => None,
+        };
+        let reference = match &self.conditions.reference {
+            Some(reference)
+                if !reference.label.trim().is_empty()
+                    && reference.label.len() <= 128
+                    && (1..=100_000).contains(&reference.minimum_entities) =>
+            {
+                Some(compile_filters(table, &reference.filters)?)
+            }
+            Some(_) => return None,
+            None => None,
+        };
+        Some(CompiledConditions {
+            filters,
+            denominator,
+            scale: measure.scale,
+            reference,
+        })
+    }
+
+    fn context_id(&self, file: u64, sheet: &Sheet, table: &SheetTable) -> String {
+        format!(
+            "{file}:{}:{}:{}:{}",
+            self.identity,
+            self.revision,
+            sheet.cells.content_id(),
+            table_layout(table)
+        )
+    }
+
+    fn result<'a>(
+        &'a self,
+        sheet: &Sheet,
+        table: &SheetTable,
+        columns: Columns,
+    ) -> Option<std::cell::Ref<'a, Comparison>> {
+        let key = CacheKey {
+            cells: sheet.cells.content_id(),
+            layout: table_layout(table),
+            columns,
+        };
+        if !self
+            .result
+            .borrow()
+            .as_ref()
+            .is_some_and(|(cached, _)| *cached == key)
+        {
+            let conditions = self.compile(table)?;
+            *self.result.borrow_mut() =
+                Some((key, compare(sheet, table, columns, &self.pins, &conditions)));
+        }
+        Some(std::cell::Ref::map(self.result.borrow(), |cached| {
+            &cached.as_ref().expect("comparison result").1
+        }))
+    }
+}
+
+fn table_layout(table: &SheetTable) -> u64 {
+    let mut hash = DefaultHasher::new();
+    table.columns.hash(&mut hash);
+    table.range.first_column.hash(&mut hash);
+    table.range.last_column.hash(&mut hash);
+    data_rows(table).hash(&mut hash);
+    hash.finish()
+}
+
+fn column_index(table: &SheetTable, name: &str) -> Option<u32> {
+    let index = table.columns.iter().position(|label| label == name)?;
+    table
+        .range
+        .first_column
+        .checked_add(u32::try_from(index).ok()?)
+        .filter(|column| *column <= table.range.last_column)
+}
+
+struct CompiledConditions {
+    filters: Vec<(u32, Vec<Value>)>,
+    denominator: Option<u32>,
+    scale: f64,
+    reference: Option<Vec<(u32, Vec<Value>)>>,
+}
+
+fn valid_key(value: &Value) -> bool {
+    match value {
+        Value::String(value) => value.len() <= 4096,
+        Value::Number(value) => value.as_f64().is_some_and(f64::is_finite),
+        Value::Bool(_) | Value::Null => true,
+        _ => false,
+    }
+}
+
+fn compile_filters(table: &SheetTable, filters: &[Filter]) -> Option<Vec<(u32, Vec<Value>)>> {
+    let mut used = std::collections::BTreeSet::new();
+    (filters.len() <= 16).then_some(())?;
+    filters
+        .iter()
+        .map(|filter| {
+            let column = column_index(table, &filter.column)?;
+            (used.insert(column)
+                && (1..=100).contains(&filter.values.len())
+                && filter.values.iter().all(valid_key))
+            .then(|| (column, filter.values.clone()))
+        })
+        .collect()
+}
+
+fn matches_filters(sheet: &Sheet, row: u32, filters: &[(u32, Vec<Value>)]) -> bool {
+    filters.iter().all(|(column, values)| {
+        let cell = sheet.cell(row, *column).map(|cell| &cell.value);
+        values.iter().any(|value| match (cell, value) {
+            (None | Some(CellValue::Empty), Value::Null) => true,
+            (Some(CellValue::Text(cell)), Value::String(value)) => cell == value,
+            (Some(CellValue::Bool(cell)), Value::Bool(value)) => cell == value,
+            (Some(CellValue::Number(cell)), Value::Number(value)) => Some(*cell) == value.as_f64(),
+            _ => false,
+        })
+    })
 }
 
 fn data_rows(table: &SheetTable) -> Option<(u32, u32)> {
@@ -112,6 +276,25 @@ fn present_label(value: &CellValue) -> String {
     }
 }
 
+fn key_value(value: &CellValue) -> Value {
+    match value {
+        CellValue::Text(value) => json!(value),
+        CellValue::Number(value) => json!(value),
+        CellValue::Bool(value) => json!(value),
+        _ => Value::Null,
+    }
+}
+
+fn entity_key(value: &Value) -> Option<CellValue> {
+    let key = match value {
+        Value::String(value) => CellValue::Text(value.clone()),
+        Value::Bool(value) => CellValue::Bool(*value),
+        Value::Number(value) => CellValue::Number(value.as_f64()?),
+        _ => return None,
+    };
+    dimension(&key)
+}
+
 fn compare_dimensions(a: &CellValue, b: &CellValue) -> std::cmp::Ordering {
     let kind = |key: &CellValue| match key {
         CellValue::Text(_) => 0,
@@ -127,19 +310,38 @@ fn compare_dimensions(a: &CellValue, b: &CellValue) -> std::cmp::Ordering {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Total {
     sum: f64,
     count: u32,
     skipped: u32,
     first: Option<u32>,
+    denominator: Option<f64>,
+    scale: f64,
 }
 
 impl Total {
-    fn add(&mut self, row: u32, value: Option<f64>) {
+    fn new(conditions: &CompiledConditions) -> Self {
+        Self {
+            sum: 0.0,
+            count: 0,
+            skipped: 0,
+            first: None,
+            denominator: conditions.denominator.map(|_| 0.0),
+            scale: conditions.scale,
+        }
+    }
+
+    fn add(&mut self, row: u32, value: Option<f64>, denominator: Option<f64>) {
         self.first.get_or_insert(row);
-        if let Some(value) = value.filter(|n| n.is_finite()) {
+        let denominator = denominator.filter(|n| n.is_finite() && *n > 0.0);
+        if let Some(value) = value.filter(|n| n.is_finite())
+            && (self.denominator.is_none() || denominator.is_some())
+        {
             self.sum += value;
+            if let Some((sum, value)) = self.denominator.as_mut().zip(denominator) {
+                *sum += value;
+            }
             self.count += 1;
         } else {
             self.skipped += 1;
@@ -147,13 +349,20 @@ impl Total {
     }
 
     fn value(&self) -> Option<f64> {
-        (self.count > 0 && self.sum.is_finite()).then_some(self.sum)
+        if self
+            .denominator
+            .is_some_and(|denominator| !denominator.is_finite() || denominator <= 0.0)
+        {
+            return None;
+        }
+        let value = (self.sum / self.denominator.unwrap_or(1.0)) * self.scale;
+        (self.count > 0 && value.is_finite()).then_some(value)
     }
 
     // With a known total, an absent category contributes zero. A category
     // with source rows but no valid metric has no known value.
     fn contribution(&self, total: &Self) -> Option<f64> {
-        if self.first.is_none() && total.value().is_some() {
+        if self.first.is_none() && self.denominator.is_none() && total.value().is_some() {
             return Some(0.0);
         }
         self.value()
@@ -163,11 +372,119 @@ impl Total {
 struct Comparison {
     totals: Vec<Total>,
     details: Vec<(CellValue, Vec<Total>)>,
+    reference: Vec<(CellValue, f64)>,
+}
+
+impl Comparison {
+    fn quartiles(&self, minimum: usize) -> Option<[f64; 2]> {
+        let last = self.reference.len().checked_sub(1)?;
+        (self.reference.len() >= minimum).then(|| {
+            let quantile = |numerator: usize| {
+                let rank = numerator * last;
+                let i = rank / 4;
+                let fraction = (rank % 4) as f64 / 4.0;
+                self.reference[i].1 * (1.0 - fraction)
+                    + self.reference[(i + 1).min(last)].1 * fraction
+            };
+            [quantile(1), quantile(3)]
+        })
+    }
+
+    fn median(&self, minimum: usize) -> Option<f64> {
+        let n = self.reference.len();
+        if n < minimum || n == 0 {
+            return None;
+        }
+        let right = self.reference[n / 2].1;
+        Some(if n % 2 == 0 {
+            self.reference[n / 2 - 1].1 / 2.0 + right / 2.0
+        } else {
+            right
+        })
+    }
 }
 
 fn difference(base: Option<f64>, value: Option<f64>) -> Option<f64> {
     let difference = value? - base?;
     difference.is_finite().then_some(difference)
+}
+
+fn reference_changes(base: &Comparison, candidate: &Comparison) -> Value {
+    let base = base
+        .reference
+        .iter()
+        .map(|(key, _)| key)
+        .collect::<std::collections::HashSet<_>>();
+    let candidate = candidate
+        .reference
+        .iter()
+        .map(|(key, _)| key)
+        .collect::<std::collections::HashSet<_>>();
+    let sample = |keys: &std::collections::HashSet<&CellValue>,
+                  other: &std::collections::HashSet<&CellValue>| {
+        let mut changed = keys.difference(other).copied().collect::<Vec<_>>();
+        changed.sort_by(|a, b| compare_dimensions(a, b));
+        json!({"count":changed.len(),"sample":changed.into_iter().take(DETAIL_PAGE_SIZE).map(key_value).collect::<Vec<_>>()})
+    };
+    json!({"retained":base.intersection(&candidate).count(),"added":sample(&candidate,&base),"removed":sample(&base,&candidate)})
+}
+
+fn reference_label(reference: &Reference, comparison: &Comparison) -> impl IntoElement {
+    let quartiles = comparison.quartiles(reference.minimum_entities);
+    v_flex()
+        .gap_1()
+        .text_sm()
+        .child(format(
+            "xlsx.compare.reference",
+            &[
+                ("label", &reference.label),
+                ("count", &comparison.reference.len()),
+                ("minimum", &reference.minimum_entities),
+                (
+                    "median",
+                    &display_number(comparison.median(reference.minimum_entities), false),
+                ),
+            ],
+        ))
+        .when_some(quartiles, |div, [q1, q3]| {
+            div.child(format(
+                "xlsx.compare.quartiles",
+                &[
+                    ("q1", &display_number(Some(q1), false)),
+                    ("q3", &display_number(Some(q3), false)),
+                ],
+            ))
+        })
+        .when(!reference.filters.is_empty(), |div| {
+            div.child(display_filters(&reference.filters))
+        })
+}
+
+fn display_filters(filters: &[Filter]) -> String {
+    filters
+        .iter()
+        .map(|filter| {
+            let values = filter
+                .values
+                .iter()
+                .take(4)
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let remaining = filter.values.len().saturating_sub(4);
+            if remaining == 0 {
+                format!("{} = {values}", filter.column)
+            } else {
+                format!("{} = {values} +{remaining}", filter.column)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn difference_rate(base: Option<f64>, delta: Option<f64>) -> Option<f64> {
@@ -179,26 +496,55 @@ fn difference_rate(base: Option<f64>, delta: Option<f64>) -> Option<f64> {
     rate.is_finite().then_some(rate)
 }
 
-fn compare(sheet: &Sheet, table: &SheetTable, columns: Columns, pins: &[CellValue]) -> Comparison {
-    let mut totals = vec![Total::default(); pins.len()];
+fn compare(
+    sheet: &Sheet,
+    table: &SheetTable,
+    columns: Columns,
+    pins: &[CellValue],
+    conditions: &CompiledConditions,
+) -> Comparison {
+    let blank = Total::new(conditions);
+    let mut totals = vec![blank.clone(); pins.len()];
     let mut details = HashMap::<CellValue, Vec<Total>>::new();
+    let mut reference = HashMap::<CellValue, Total>::new();
     if let Some((first, last)) = data_rows(table) {
         for entity in sheet
             .cells_in_rows(first, last)
             .iter()
             .filter(|cell| cell.column == columns.entity)
         {
-            let Some(index) = pins.iter().position(|pin| match (&entity.value, pin) {
+            let index = pins.iter().position(|pin| match (&entity.value, pin) {
                 (CellValue::Number(a), CellValue::Number(b)) => a == b,
                 (a, b) => a == b,
-            }) else {
+            });
+            if index.is_none() && conditions.reference.is_none() {
                 continue;
-            };
+            }
             let row = entity.row;
+            if !matches_filters(sheet, row, &conditions.filters) {
+                continue;
+            }
             let value = sheet
                 .cell(row, columns.metric)
                 .and_then(|cell| cell.value.as_number());
-            totals[index].add(row, value);
+            let denominator = conditions
+                .denominator
+                .and_then(|col| sheet.cell(row, col))
+                .and_then(|cell| cell.value.as_number());
+            let Some(index) = index else {
+                if let Some(filters) = &conditions.reference
+                    && matches_filters(sheet, row, filters)
+                    && let Some(key) = dimension(&entity.value)
+                {
+                    reference.entry(key).or_insert_with(|| blank.clone()).add(
+                        row,
+                        value,
+                        denominator,
+                    );
+                }
+                continue;
+            };
+            totals[index].add(row, value, denominator);
             if let Some(column) = columns.breakdown {
                 let category = sheet
                     .cell(row, column)
@@ -206,8 +552,8 @@ fn compare(sheet: &Sheet, table: &SheetTable, columns: Columns, pins: &[CellValu
                     .unwrap_or_default();
                 let entries = details
                     .entry(category)
-                    .or_insert_with(|| vec![Total::default(); pins.len()]);
-                entries[index].add(row, value);
+                    .or_insert_with(|| vec![blank.clone(); pins.len()]);
+                entries[index].add(row, value, denominator);
             }
         }
     }
@@ -230,12 +576,18 @@ fn compare(sheet: &Sheet, table: &SheetTable, columns: Columns, pins: &[CellValu
             .total_cmp(a_magnitude)
             .then_with(|| compare_dimensions(a, b))
     });
+    let mut reference = reference
+        .into_iter()
+        .filter_map(|(key, total)| Some((key, total.value()?)))
+        .collect::<Vec<_>>();
+    reference.sort_by(|(a, x), (b, y)| x.total_cmp(y).then_with(|| compare_dimensions(a, b)));
     Comparison {
         totals,
         details: details
             .into_iter()
             .map(|(key, values, _)| (key, values))
             .collect(),
+        reference,
     }
 }
 
@@ -264,6 +616,253 @@ fn display_number(value: Option<f64>, signed: bool) -> String {
 
 #[ibis_office_macros::editor_ext(TableComparisonExt)]
 impl BaseEditor {
+    pub(crate) fn table_comparison_context(&self) -> Option<Value> {
+        let panel = self.sheet_state()?.panels.table_comparison.as_ref()?;
+        let slide = self.presentation().slide(panel.slide)?;
+        let (_, sheet) = sheet_of(slide)?;
+        let table = sheet
+            .tables
+            .iter()
+            .find(|table| table.name == panel.table)?;
+        let columns = panel.columns(table)?;
+        let context = panel.context_id(self.file_id, sheet, table);
+        let report = |panel: &TableComparison, columns: Columns| {
+            let result = panel.result(sheet, table, columns)?;
+            let total = |total: &Total| {
+                json!({
+                    "value": total.value(), "numeric_rows": total.count, "excluded_rows": total.skipped,
+                    "source_cell":total.first.map(|row| ibis_doc_model::cell_name(columns.metric, row)),
+                    "denominator_total":total.denominator.filter(|value| value.is_finite()),
+                })
+            };
+            let reference = panel.conditions.reference.as_ref().map(|reference| {
+                json!({
+                    "label":reference.label,"filters":reference.filters,
+                    "entities":result.reference.len(),"minimum_entities":reference.minimum_entities,
+                    "median":result.median(reference.minimum_entities),
+                    "quartiles":result.quartiles(reference.minimum_entities),
+                })
+            });
+            let baseline = result.totals.first().and_then(Total::value);
+            let targets = panel
+                .pins
+                .iter()
+                .zip(&result.totals)
+                .map(|(entity, value)| {
+                    let mut entry = total(value);
+                    entry["key"] = key_value(entity);
+                    let delta = difference(baseline, value.value());
+                    entry["difference"] = json!(delta);
+                    entry["difference_percent"] = json!(difference_rate(baseline, delta));
+                    if let Some(reference) = &reference {
+                        entry["difference_from_reference"] =
+                            json!(difference(reference["median"].as_f64(), value.value()));
+                    }
+                    entry
+                })
+                .collect::<Vec<_>>();
+            let breakdown = result
+                .details
+                .iter()
+                .take(DETAIL_PAGE_SIZE)
+                .map(|(key, details)| {
+                    let values = details
+                        .iter()
+                        .zip(&result.totals)
+                        .map(|(detail, overall)| {
+                            let mut entry = total(detail);
+                            entry["value"] = json!(detail.contribution(overall));
+                            entry
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"key":key_value(key),"values":values})
+                })
+                .collect::<Vec<_>>();
+            Some(
+                json!({"targets":targets,"baseline":panel.pins.first().map(key_value),
+                "measure":panel.metric,"definition":panel.conditions.measure,"filters":panel.conditions.filters,
+                "aggregation":if panel.conditions.measure.denominator.is_some() {"ratio_of_sums"} else {"sum"},
+                "reference":reference,"breakdown_column":panel.breakdown,
+                "breakdown":breakdown,"breakdown_total":result.details.len()}),
+            )
+        };
+        let selection = self
+            .comparison_source_cell()
+            .and_then(|(source, col, row)| {
+                (source == panel.slide
+                    && (table.range.first_column..=table.range.last_column).contains(&col)
+                    && data_rows(table).is_some_and(|(first, last)| (first..=last).contains(&row)))
+                .then(|| sheet.cell(row, columns.entity))
+                .flatten()
+                .and_then(|cell| dimension(&cell.value))
+            });
+        let candidate = panel
+            .preview
+            .as_ref()
+            .filter(|preview| preview.context == context)
+            .and_then(|preview| {
+                let columns = preview.candidate.columns(table)?;
+                let mut data = report(&preview.candidate, columns)?;
+                data["reference_membership"] = preview.membership.clone();
+                Some(data)
+            });
+        Some(
+            json!({"context_id":context,"sheet":slide.name,"table":table.name,"entity_column":panel.entity,
+            "columns":table.columns,"selected_key":selection.as_ref().map(key_value),
+            "scope":"entire_table_with_explicit_filters","applied":report(panel, columns),"candidate":candidate}),
+        )
+    }
+
+    pub(crate) fn preview_table_comparison(
+        &mut self,
+        request: &Value,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        let Some(args) = request.as_object().filter(|args| {
+            args.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "context_id"
+                        | "baseline"
+                        | "metric"
+                        | "breakdown"
+                        | "filters"
+                        | "measure"
+                        | "reference"
+                )
+            })
+        }) else {
+            return json!({"error":"Unexpected table comparison arguments"});
+        };
+        let Some(panel) = self
+            .sheet_state()
+            .and_then(|s| s.panels.table_comparison.as_ref())
+            .filter(|panel| !panel.pins.is_empty())
+        else {
+            return json!({"error":"Open Data Comparison and pin the entities first"});
+        };
+        let Some((_, sheet)) = self.presentation().slide(panel.slide).and_then(sheet_of) else {
+            return json!({"state":"stale"});
+        };
+        let Some(table) = sheet.tables.iter().find(|table| table.name == panel.table) else {
+            return json!({"state":"stale"});
+        };
+        let context = panel.context_id(self.file_id, sheet, table);
+        if request["context_id"].as_str() != Some(context.as_str()) {
+            return json!({"state":"stale","error":"Read the latest table comparison before previewing"});
+        }
+        let mut candidate = TableComparison::new(panel.slide, table, panel.metric.clone());
+        candidate.entity.clone_from(&panel.entity);
+        candidate.pins.clone_from(&panel.pins);
+        candidate.breakdown.clone_from(&panel.breakdown);
+        candidate.conditions.clone_from(&panel.conditions);
+        if let Some(baseline) = args.get("baseline") {
+            let Some(index) = entity_key(baseline)
+                .and_then(|key| candidate.pins.iter().position(|pin| *pin == key))
+            else {
+                return json!({"error":"The baseline must be a pinned entity key"});
+            };
+            let key = candidate.pins.remove(index);
+            candidate.pins.insert(0, key);
+        }
+        if let Some(metric) = args.get("metric") {
+            let Some(metric) = metric.as_str().filter(|name| *name != candidate.entity) else {
+                return json!({"error":"Choose a measure different from the entity column"});
+            };
+            if metric != candidate.metric {
+                candidate.metric = metric.to_owned();
+                candidate.conditions.measure = Measure::default();
+                if candidate.breakdown.as_deref() == Some(metric) {
+                    candidate.breakdown = None;
+                }
+            }
+        }
+        if let Some(breakdown) = args.get("breakdown") {
+            candidate.breakdown = if breakdown.is_null() {
+                None
+            } else {
+                let Some(column) = breakdown
+                    .as_str()
+                    .filter(|name| *name != candidate.entity && *name != candidate.metric)
+                else {
+                    return json!({"error":"Choose a breakdown column different from the entity and measure"});
+                };
+                Some(column.to_owned())
+            };
+        }
+        if let Some(value) = args.get("filters") {
+            let Ok(filters) = serde_json::from_value::<Vec<Filter>>(value.clone()) else {
+                return json!({"error":"Invalid comparison filters"});
+            };
+            candidate.conditions.filters = filters;
+        }
+        if let Some(value) = args.get("measure") {
+            let Ok(measure) = serde_json::from_value::<Measure>(value.clone()) else {
+                return json!({"error":"Invalid measure definition"});
+            };
+            candidate.conditions.measure = measure;
+        }
+        if let Some(value) = args.get("reference") {
+            let Ok(reference) = serde_json::from_value::<Option<Reference>>(value.clone()) else {
+                return json!({"error":"Invalid comparison reference"});
+            };
+            candidate.conditions.reference = reference;
+        }
+        let Some(columns) = candidate.columns(table) else {
+            return json!({"error":"A requested column is unavailable"});
+        };
+        let membership = {
+            let Some(result) = candidate.result(sheet, table, columns) else {
+                return json!({"error":"Check the filter columns and values, denominator, scale, and required single-value filters"});
+            };
+            panel
+                .columns(table)
+                .and_then(|columns| panel.result(sheet, table, columns))
+                .map(|base| reference_changes(&base, &result))
+                .unwrap_or(Value::Null)
+        };
+        if let Some(panel) = self.wb_mut().panels.table_comparison.as_mut() {
+            panel.preview = Some(ComparisonPreview {
+                context,
+                candidate: Box::new(candidate),
+                membership,
+            });
+        }
+        cx.notify();
+        json!({"state":"preview","comparison":self.table_comparison_context()})
+    }
+
+    pub(crate) fn show_comparison_view(&mut self, cx: &mut Context<Self>) {
+        if self.wb().panels.table_comparison.is_some() {
+            self.show_document_sidebar();
+        } else {
+            self.status = Some(text("xlsx.compare.select-row"));
+        }
+        cx.notify();
+    }
+
+    fn finish_comparison_preview(&mut self, expected: u64, apply: bool, cx: &mut Context<Self>) {
+        let current = self
+            .table_comparison_context()
+            .and_then(|value| value["context_id"].as_str().map(str::to_owned));
+        if let Some(panel) = self.wb_mut().panels.table_comparison.as_mut()
+            && panel
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.candidate.identity == expected)
+            && let Some(preview) = panel.preview.take()
+            && apply
+            && current.as_deref() == Some(preview.context.as_str())
+        {
+            panel.pins = preview.candidate.pins;
+            panel.metric = preview.candidate.metric;
+            panel.breakdown = preview.candidate.breakdown;
+            panel.conditions = preview.candidate.conditions;
+            panel.reset_result();
+        }
+        cx.notify();
+    }
+
     fn comparison_source_cell(&self) -> Option<(SlideId, u32, u32)> {
         if let Some(shape) = self.selection {
             return self.chart_drill_target(shape)?.value_source();
@@ -367,10 +966,14 @@ impl BaseEditor {
                 if panel.metric == value {
                     panel.metric = panel.entity.clone();
                 }
+                panel.conditions.measure = Measure::default();
                 panel.entity = value;
                 panel.pins.clear();
             }
-            (Field::Metric, Some(value)) if panel.entity != value => panel.metric = value,
+            (Field::Metric, Some(value)) if panel.entity != value && panel.metric != value => {
+                panel.metric = value;
+                panel.conditions.measure = Measure::default();
+            }
             (Field::Breakdown, value) => panel.breakdown = value,
             _ => return,
         }
@@ -461,7 +1064,17 @@ impl BaseEditor {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format("xlsx.compare.scope", &[("table", &panel.table)])),
+                    .child(if panel.conditions.filters.is_empty() {
+                        format("xlsx.compare.scope", &[("table", &panel.table)])
+                    } else {
+                        format(
+                            "xlsx.compare.filtered-scope",
+                            &[
+                                ("table", &panel.table),
+                                ("filters", &display_filters(&panel.conditions.filters)),
+                            ],
+                        )
+                    }),
             )
             .child(picker(Field::Entity, panel, table, cx))
             .child(picker(Field::Metric, panel, table, cx))
@@ -493,31 +1106,161 @@ impl BaseEditor {
             });
         }
 
-        let key = CacheKey {
-            cells: sheet.cells.content_id(),
-            rows: data_rows(table),
-            columns,
+        let Some(comparison) = panel.result(sheet, table, columns) else {
+            return Some(SidebarPanel {
+                title,
+                body: body
+                    .child(text("xlsx.compare.conditions-invalid"))
+                    .into_any_element(),
+            });
         };
-        let mut cache = panel.result.borrow_mut();
-        if !cache.as_ref().is_some_and(|(cached, _)| *cached == key) {
-            *cache = Some((key, compare(sheet, table, columns, &panel.pins)));
-        }
-        let (_, comparison) = cache.as_ref().expect("current comparison result");
-        let body = body.child(comparison_totals(
-            panel,
-            columns.metric,
-            &comparison.totals,
-            cx,
-        ));
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        let body = body.child(
+            action_button("compare-recipe-save")
+                .small()
+                .label(text("xlsx.compare.recipe-save"))
+                .on_click(
+                    cx.listener(|editor, _, window, cx| editor.save_comparison_recipe(window, cx)),
+                ),
+        );
+        let body = body
+            .child(measure_label(&panel.conditions.measure))
+            .child(comparison_totals(
+                panel,
+                columns.metric,
+                &comparison.totals,
+                cx,
+            ));
+        let body = body.when_some(panel.conditions.reference.as_ref(), |body, reference| {
+            body.child(reference_label(reference, &comparison))
+        });
+        let body = if let Some(preview) = &panel.preview {
+            let expected = preview.candidate.identity;
+            let mut review = v_flex().gap_2().child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text("xlsx.compare.preview")),
+            );
+            if preview.context == panel.context_id(self.file_id, sheet, table)
+                && let Some(columns) = preview.candidate.columns(table)
+                && let Some(candidate) = preview.candidate.result(sheet, table, columns)
+            {
+                let candidate_filters = &preview.candidate.conditions.filters;
+                review = review
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(preview.candidate.metric.clone()),
+                    )
+                    .child(measure_label(&preview.candidate.conditions.measure))
+                    .child(if candidate_filters.is_empty() {
+                        format("xlsx.compare.scope", &[("table", &panel.table)])
+                    } else {
+                        format(
+                            "xlsx.compare.filtered-scope",
+                            &[
+                                ("table", &panel.table),
+                                ("filters", &display_filters(candidate_filters)),
+                            ],
+                        )
+                    });
+                if let Some(reference) = preview.candidate.conditions.reference.as_ref() {
+                    review = review.child(reference_label(reference, &candidate));
+                    if panel.conditions.reference.is_some() && !preview.membership.is_null() {
+                        review = review.child(
+                            div().text_sm().child(format(
+                                "xlsx.compare.membership",
+                                &[
+                                    (
+                                        "added",
+                                        &preview.membership["added"]["count"]
+                                            .as_u64()
+                                            .unwrap_or_default(),
+                                    ),
+                                    (
+                                        "removed",
+                                        &preview.membership["removed"]["count"]
+                                            .as_u64()
+                                            .unwrap_or_default(),
+                                    ),
+                                ],
+                            )),
+                        );
+                    }
+                }
+                for (pin, total) in preview.candidate.pins.iter().zip(&candidate.totals) {
+                    let previous = panel
+                        .pins
+                        .iter()
+                        .position(|key| key == pin)
+                        .and_then(|index| comparison.totals[index].value());
+                    review = review.child(div().text_sm().child(format(
+                        "xlsx.compare.preview-change",
+                        &[
+                            ("key", &present_label(pin)),
+                            ("before", &display_number(previous, false)),
+                            ("after", &display_number(total.value(), false)),
+                        ],
+                    )));
+                }
+                if let Some((category, _)) = candidate
+                    .details
+                    .first()
+                    .filter(|_| candidate.totals.len() > 1)
+                {
+                    review = review.child(div().text_sm().child(format(
+                        "xlsx.compare.largest-breakdown",
+                        &[("category", &present_label(category))],
+                    )));
+                }
+                review = review.child(
+                    action_button("compare-preview-apply")
+                        .label(text("xlsx.compare.preview-apply"))
+                        .on_click(cx.listener(move |editor, _, _, cx| {
+                            editor.finish_comparison_preview(expected, true, cx)
+                        })),
+                );
+            } else {
+                review = review.child(text("xlsx.compare.preview-stale"));
+            }
+            review = review.child(
+                action_button("compare-preview-discard")
+                    .label(text("xlsx.compare.preview-discard"))
+                    .on_click(cx.listener(move |editor, _, _, cx| {
+                        editor.finish_comparison_preview(expected, false, cx)
+                    })),
+            );
+            body.child(review)
+        } else {
+            body
+        };
         let body = body.when(
             panel.pins.len() > 1 && !comparison.details.is_empty(),
-            |body| body.child(comparison_details(panel, columns.metric, comparison, cx)),
+            |body| body.child(comparison_details(panel, columns.metric, &comparison, cx)),
         );
         Some(SidebarPanel {
             title,
             body: body.into_any_element(),
         })
     }
+}
+
+fn measure_label(measure: &Measure) -> impl IntoElement {
+    let aggregation = match &measure.denominator {
+        Some(column) => format("xlsx.compare.ratio", &[("column", column)]),
+        None => text("xlsx.compare.sum").to_string(),
+    };
+    h_flex()
+        .gap_2()
+        .text_sm()
+        .child(aggregation)
+        .when((measure.scale - 1.0).abs() > 0.0, |line| {
+            line.child(format!("× {}", measure.scale))
+        })
+        .when(!measure.unit.is_empty(), |line| {
+            line.child(measure.unit.clone())
+        })
 }
 
 fn picker(
@@ -901,7 +1644,8 @@ fn comparison_fixture() -> (SheetTable, Vec<ibis_doc_model::CellEdit>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Columns, Total, compare, comparison_fixture, difference, difference_rate, dimension,
+        Columns, CompiledConditions, Total, compare, comparison_fixture, difference,
+        difference_rate, dimension,
     };
     use ibis_doc_model::{CellInput, CellKind, CellValue, Sheet, SheetCell};
 
@@ -945,6 +1689,12 @@ mod tests {
                 breakdown: Some(2),
             },
             &pins,
+            &CompiledConditions {
+                filters: vec![],
+                denominator: None,
+                scale: 1.0,
+                reference: None,
+            },
         );
         assert_eq!(
             result.totals.iter().map(Total::value).collect::<Vec<_>>(),
@@ -988,6 +1738,24 @@ mod tests {
                 .value(),
             Some(50.0)
         );
+    }
+
+    #[test]
+    fn table_compare_uses_the_same_rows_for_both_sums() {
+        let mut total = Total::new(&CompiledConditions {
+            filters: vec![],
+            denominator: Some(4),
+            scale: 100.0,
+            reference: None,
+        });
+        total.add(1, Some(5.0), Some(10.0));
+        total.add(2, Some(10.0), Some(90.0));
+        total.add(3, Some(5.0), Some(0.0));
+        total.add(4, None, Some(90.0));
+        total.add(5, Some(4.0), Some(-1.0));
+        assert_eq!(total.value(), Some(15.0));
+        assert_eq!(total.denominator, Some(100.0));
+        assert_eq!((total.count, total.skipped), (2, 3));
     }
 
     #[test]
@@ -1191,6 +1959,104 @@ pub(crate) fn table_comparison_scenario() {
             CellValue::Text("Service".into())
         );
     });
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        let original = scene.update(|editor, window, cx| {
+            editor.stage_scenario_workbook_tool("get_workbook_context", json!({}), window, cx)
+        });
+        let original = &original["table_comparison"];
+        assert_eq!(original["selected_key"], "West");
+        assert_eq!(original["applied"]["baseline"], "West");
+        let live = scene.update(|editor, _, cx| {
+            <crate::Workbook as crate::shell::format::FormatEditor>::live_analysis(editor, None, cx)
+        });
+        assert_eq!(
+            live["table_comparison"]["context_id"],
+            original["context_id"]
+        );
+        let preview_request = json!({
+            "context_id":original["context_id"],"baseline":"North","breakdown":"Product",
+            "filters":[{"column":"Product","values":["Service"]}],
+            "reference":{"label":"Service peers","minimum_entities":2},
+        });
+        let proposed = scene.update(|editor, window, cx| {
+            editor.stage_scenario_workbook_tool(
+                "xlsx_preview_table_comparison",
+                preview_request.clone(),
+                window,
+                cx,
+            )
+        });
+        assert_eq!(proposed["state"], "preview", "{proposed}");
+        let comparison = &proposed["comparison"];
+        assert_eq!(
+            comparison["applied"]["targets"][0]["value"].as_f64(),
+            Some(115.0)
+        );
+        assert_eq!(
+            comparison["candidate"]["targets"][0]["value"].as_f64(),
+            Some(60.0)
+        );
+        assert_eq!(
+            comparison["candidate"]["reference"]["median"].as_f64(),
+            Some(9.0)
+        );
+        assert_eq!(
+            comparison["candidate"]["reference"]["quartiles"],
+            json!([-3.0, 21.0])
+        );
+        assert_eq!(
+            comparison["candidate"]["reference_membership"]["added"]["count"],
+            2
+        );
+        scene.menu("xlsx.compare.show");
+        button_probe::click(&mut scene, "compare-preview-apply");
+        scene.with(|editor, _| {
+            let applied = editor.table_comparison_context().unwrap();
+            assert_eq!(applied["applied"]["baseline"], "North");
+            assert_eq!(
+                applied["applied"]["targets"][1]["difference"].as_f64(),
+                Some(55.0)
+            );
+            assert!(applied["candidate"].is_null());
+        });
+        let stale = scene.update(|editor, window, cx| {
+            editor.stage_scenario_workbook_tool(
+                "xlsx_preview_table_comparison",
+                preview_request,
+                window,
+                cx,
+            )
+        });
+        assert_eq!(stale["state"], "stale");
+        scene.menu("xlsx.compare.show");
+
+        let saved = scene.with(|editor, _| editor.comparison_recipe().unwrap());
+        let encoded = serde_json::to_vec(&saved).unwrap();
+        scene.update(|editor, _, cx| {
+            let recipe = serde_json::from_slice(&encoded).unwrap();
+            assert!(editor.rerun_comparison_recipe(recipe, cx).unwrap());
+            editor.run_sheet(
+                vec![Command::Sheet(SheetCommand::SetCells {
+                    sheet: data_sheet,
+                    edits: vec![ibis_doc_model::CellEdit {
+                        row: 1,
+                        column: 1,
+                        input: ibis_doc_model::CellInput::Value(CellValue::Number(75.0)),
+                    }],
+                })],
+                cx,
+            );
+            let recipe = serde_json::from_slice(&encoded).unwrap();
+            assert!(!editor.rerun_comparison_recipe(recipe, cx).unwrap());
+            let applied = editor.table_comparison_context().unwrap();
+            assert_eq!(
+                applied["applied"]["targets"][0]["value"].as_f64(),
+                Some(75.0)
+            );
+        });
+    }
+
     scene.screenshot("comparison-with-breakdown");
     button_probe::click(&mut scene, "compare-remove-1");
     assert_eq!(
