@@ -168,18 +168,7 @@ fn parse_iso_date(val: &str, path: &str) -> Result<NaiveDate, Error> {
 }
 
 fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
-        }
-    }
-    out
+    crate::format_util::escape_xml(s)
 }
 
 impl BuildingConfirmationData {

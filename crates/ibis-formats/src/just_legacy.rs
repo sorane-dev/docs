@@ -692,14 +692,11 @@ fn col_to_a1(mut col: u16) -> String {
 }
 
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    crate::format_util::escape_xml(s)
 }
 
 fn decode_cp932(bytes: &[u8]) -> String {

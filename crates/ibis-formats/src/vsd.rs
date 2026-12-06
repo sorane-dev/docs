@@ -150,13 +150,8 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let vw = pad * 2.0 + cols as f64 * cell_w + (cols - 1) as f64 * gap_x;
     let vh = header_h + pad * 2.0 + rows as f64 * cell_h + (rows.saturating_sub(1)) as f64 * gap_y;
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"16\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[Visio VSD] {} ({} 要素テキスト)</text>\n",
-        escape_xml(&s.format_version),
-        s.labels.len()
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#f8fafc").with_dark_header(
+        &format!("[Visio VSD] {} ({} 要素テキスト)", s.format_version, s.labels.len()),
     );
 
     for (idx, label) in visible.iter().enumerate() {
@@ -165,7 +160,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         let x = pad + col as f64 * (cell_w + gap_x);
         let y = header_h + pad + row as f64 * (cell_h + gap_y);
         let snippet: String = label.chars().take(24).collect();
-        out.push_str(&format!(
+        canvas.push_raw(&format!(
             "<rect x=\"{x:.1}\" y=\"{y:.1}\" width=\"{cell_w:.1}\" height=\"{cell_h:.1}\" rx=\"6\" fill=\"#ffffff\" stroke=\"#2563eb\" stroke-width=\"1.4\"/>\n\
              <text x=\"{:.1}\" y=\"{:.1}\" font-family=\"sans-serif\" font-size=\"12\" text-anchor=\"middle\" fill=\"#0f172a\">{}</text>\n",
             x + cell_w * 0.5,
@@ -174,8 +169,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         ));
     }
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders a legacy Visio `.vsd` file as structured Markdown.

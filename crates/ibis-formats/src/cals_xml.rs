@@ -198,7 +198,7 @@ fn collect_leaf_pairs(node: roxmltree::Node<'_, '_>, prefix: &str, out: &mut Vec
 }
 
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 pub fn open(data: &[u8]) -> Result<Opened, Error> {

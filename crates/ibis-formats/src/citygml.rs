@@ -256,20 +256,20 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         );
     }
 
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
+    let mut bbox = crate::format_util::BBox2D::new();
     for poly in &report.footprints {
         for &(x, y) in &poly.points {
-            min_x = min_x.min(x);
-            min_y = min_y.min(y);
-            max_x = max_x.max(x);
-            max_y = max_y.max(y);
+            bbox.expand(x, y);
         }
     }
-    let dx = (max_x - min_x).max(1e-9);
-    let dy = (max_y - min_y).max(1e-9);
+    if !bbox.is_valid() {
+        return Ok(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
+        );
+    }
+    let (min_x, max_y) = (bbox.min_x, bbox.max_y);
+    let dx = bbox.width();
+    let dy = bbox.height();
     let scale = 880.0 / dx.max(dy);
     let header_h = 44.0;
     let footer_h = 48.0;

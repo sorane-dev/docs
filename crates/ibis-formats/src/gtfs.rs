@@ -235,7 +235,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 }
 
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 fn decode_utf8_or_sjis(bytes: &[u8]) -> String {

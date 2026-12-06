@@ -774,10 +774,7 @@ fn feature_label(f: &GisFeature) -> Option<&str> {
 }
 
 pub(super) fn escape_svg_text(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    crate::format_util::escape_xml(s)
 }
 
 pub fn dataset_to_svg(ds: &GisDataset) -> Result<String, Error> {

@@ -52,6 +52,104 @@ pub(crate) fn escape_xml(s: &str) -> String {
     out
 }
 
+/// Escape pipes and line breaks for Markdown table cells.
+pub(crate) fn escape_md_cell(s: &str) -> String {
+    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+/// 2D axis-aligned bounding box accumulator shared by vector/GIS/CAD/BIM SVG renderers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BBox2D {
+    pub min_x: f64,
+    pub min_y: f64,
+    pub max_x: f64,
+    pub max_y: f64,
+}
+
+impl BBox2D {
+    pub(crate) fn new() -> Self {
+        Self {
+            min_x: f64::INFINITY,
+            min_y: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            max_y: f64::NEG_INFINITY,
+        }
+    }
+
+    pub(crate) fn expand(&mut self, x: f64, y: f64) {
+        if x.is_finite() && y.is_finite() {
+            if x < self.min_x {
+                self.min_x = x;
+            }
+            if x > self.max_x {
+                self.max_x = x;
+            }
+            if y < self.min_y {
+                self.min_y = y;
+            }
+            if y > self.max_y {
+                self.max_y = y;
+            }
+        }
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        self.min_x.is_finite()
+            && self.min_y.is_finite()
+            && self.max_x.is_finite()
+            && self.max_y.is_finite()
+    }
+
+    pub(crate) fn width(&self) -> f64 {
+        (self.max_x - self.min_x).max(1e-9)
+    }
+
+    pub(crate) fn height(&self) -> f64 {
+        (self.max_y - self.min_y).max(1e-9)
+    }
+}
+
+/// Lightweight SVG preview canvas builder with a consistent dark header banner
+/// and automatic XML escaping.
+pub(crate) struct SvgCanvas {
+    buf: String,
+    width: f64,
+}
+
+impl SvgCanvas {
+    pub(crate) fn new(width: f64, height: f64, background: &str) -> Self {
+        let mut buf = String::with_capacity(2048);
+        buf.push_str(&format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width:.0} {height:.0}\" width=\"{width:.0}\" height=\"{height:.0}\">\n"
+        ));
+        buf.push_str(&format!(
+            "<rect width=\"{width:.0}\" height=\"{height:.0}\" fill=\"{background}\"/>\n"
+        ));
+        Self { buf, width }
+    }
+
+    pub(crate) fn with_dark_header(mut self, title: &str) -> Self {
+        self.buf.push_str(&format!(
+            "<rect x=\"0\" y=\"0\" width=\"{:.0}\" height=\"36\" fill=\"#0f172a\"/>\n",
+            self.width
+        ));
+        self.buf.push_str(&format!(
+            "<text x=\"16\" y=\"23\" fill=\"#f8fafc\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\">{}</text>\n",
+            escape_xml(title)
+        ));
+        self
+    }
+
+    pub(crate) fn push_raw(&mut self, fragment: &str) {
+        self.buf.push_str(fragment);
+    }
+
+    pub(crate) fn finish(mut self) -> String {
+        self.buf.push_str("</svg>\n");
+        self.buf
+    }
+}
+
 pub(crate) fn decode_text_auto(data: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(data) {
         return s.to_string();
