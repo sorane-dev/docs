@@ -105,6 +105,7 @@ pub mod production_image;
 pub mod sanitize;
 pub mod sanitization_text;
 pub mod sensitivity;
+pub mod distribution;
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;

@@ -311,6 +311,234 @@ fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
     }))
 }
 
+fn apply_pdf_watermark(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
+    let out_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &["pdf"],
+        false,
+    )?;
+    let text = args.str_arg("text")?.trim().to_string();
+    if text.is_empty() {
+        return Err(ToolError::invalid("watermark text must not be empty"));
+    }
+    let subtitle = args
+        .get("subtitle")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let forensic_id = args
+        .get("forensic_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let recipient_label = args
+        .get("recipient_label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let opacity = args
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(0.18);
+    let angle_deg = args
+        .get("angle_deg")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(45.0);
+    let font_size_pt = args
+        .get("font_size_pt")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(28.0);
+    let strip_existing_metadata = args
+        .get("strip_metadata")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let (stamped, report) = ibis_pdf::page_ops::apply_watermark(
+        &bytes,
+        &ibis_pdf::page_ops::WatermarkOptions {
+            text,
+            subtitle,
+            opacity,
+            angle_deg,
+            font_size_pt,
+            forensic_id,
+            recipient_label,
+            strip_existing_metadata,
+        },
+    )
+    .map_err(|e| ToolError::invalid(e.to_string()))?;
+
+    write_new_copy(&out_path, &stamped)?;
+    Ok(json!({
+        "written": out_path.display().to_string(),
+        "bytes": stamped.len(),
+        "sha256": sha256_hex(&stamped),
+        "stamped_pages": report.stamped_pages,
+        "rendered_text": report.rendered_text,
+        "forensic_id": report.forensic_id,
+    }))
+}
+
+fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::distribution::{
+        DistributionOptions, RecipientSpec, prepare_distribution_packages,
+    };
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let out_dir = paths::resolve_output_dir(&service.allow_dirs, args.str_arg("output_dir")?)?;
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_dir.display())))?;
+
+    let recipients_val = args
+        .get("recipients")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::invalid("recipients must be a non-empty array of objects"))?;
+    let mut recipients = Vec::with_capacity(recipients_val.len());
+    for entry in recipients_val {
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ToolError::invalid("each recipient requires a non-empty id"))?
+            .to_string();
+        let display_name = entry
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string();
+        let recipient_did = entry
+            .get("recipient_did")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let alias = entry
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        recipients.push(RecipientSpec {
+            id,
+            display_name,
+            recipient_did,
+            alias,
+        });
+    }
+
+    let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
+    let timestamp_label = args
+        .get("timestamp_label")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("unix:{}", crate::clock::unix_seconds()));
+    let opts = DistributionOptions {
+        sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
+        ooxml_sanitize: ibis_formats::sanitize::SanitizeOptions::default(),
+        watermark: args.get("watermark").and_then(Value::as_bool).unwrap_or(true),
+        watermark_prefix: args
+            .get("watermark_prefix")
+            .and_then(Value::as_str)
+            .unwrap_or("CONFIDENTIAL")
+            .to_string(),
+        encrypt: args.get("encrypt").and_then(Value::as_bool).unwrap_or(true),
+        password_preset: preset,
+        pdf_permissions: Permissions {
+            print: args.get("allow_print").and_then(Value::as_bool).unwrap_or(true),
+            modify: false,
+            copy: args.get("allow_copy").and_then(Value::as_bool).unwrap_or(false),
+            annotate: false,
+        },
+        timestamp_label,
+    };
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.pdf");
+
+    let mut rng_err: Option<ToolError> = None;
+    let batch = prepare_distribution_packages(&bytes, file_name, &recipients, &opts, &mut |buf| {
+        if rng_err.is_none()
+            && let Err(e) = fill_os_random(buf)
+        {
+            rng_err = Some(e);
+        }
+    })
+    .map_err(ToolError::invalid)?;
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+
+    let mut written_files = Vec::with_capacity(batch.artifacts.len());
+    let mut out_of_band_secrets = Vec::with_capacity(batch.artifacts.len());
+    for artifact in &batch.artifacts {
+        let dest = out_dir.join(&artifact.manifest_entry.filename);
+        write_new_copy(&dest, &artifact.bytes)?;
+        written_files.push(json!({
+            "recipient_id": artifact.manifest_entry.recipient_id,
+            "distribution_id": artifact.manifest_entry.distribution_id,
+            "path": dest.display().to_string(),
+            "sha256": artifact.manifest_entry.sha256,
+            "bytes": artifact.manifest_entry.bytes,
+        }));
+        if let Some(ref pw) = artifact.password {
+            out_of_band_secrets.push(json!({
+                "recipient_id": artifact.manifest_entry.recipient_id,
+                "display_name": artifact.manifest_entry.display_name,
+                "recipient_did": artifact.manifest_entry.recipient_did,
+                "distribution_id": artifact.manifest_entry.distribution_id,
+                "filename": artifact.manifest_entry.filename,
+                "document_sha256": artifact.manifest_entry.sha256,
+                "encryption": artifact.manifest_entry.encryption,
+                "password": pw,
+            }));
+        }
+    }
+
+    let write_manifest = args
+        .get("write_manifest")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let manifest_path = if write_manifest {
+        let p = out_dir.join("distribution-manifest.json");
+        let manifest_bytes = serde_json::to_vec_pretty(&batch.manifest)
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        write_new_copy(&p, &manifest_bytes)?;
+        Some(p.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "output_dir": out_dir.display().to_string(),
+        "manifest_path": manifest_path,
+        "written_files": written_files,
+        "manifest": batch.manifest,
+        "out_of_band_secrets": out_of_band_secrets,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -368,6 +596,72 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: set_pdf_password,
+        },
+        Tool {
+            name: "app_apply_pdf_watermark",
+            description: "Stamp a semi-transparent diagonal forensic watermark onto every page of a PDF, preserving existing page content and optionally recording a forensic distribution ID. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source PDF path.")),
+                        ("output_path", string("New watermarked PDF destination path.")),
+                        ("text", string("Primary watermark text (e.g. 'CONFIDENTIAL - Acme Corp').")),
+                        ("subtitle", string("Optional second line (e.g. date and distribution ID).")),
+                        ("forensic_id", string("Optional forensic distribution ID stored in stream and /Info.")),
+                        ("recipient_label", string("Optional UTF-8 recipient label stored in /Info.")),
+                        ("opacity", json!({"type": "number", "description": "Opacity in 0.05..0.85 (default 0.18)."})),
+                        ("angle_deg", json!({"type": "number", "description": "Rotation angle in degrees (default 45)."})),
+                        ("font_size_pt", json!({"type": "number", "description": "Primary font size in points (default 28)."})),
+                        ("strip_metadata", boolean("Strip pre-existing /Info metadata before writing forensic fields (default false).")),
+                    ],
+                    &["path", "output_path", "text"],
+                )
+            },
+            run: apply_pdf_watermark,
+        },
+        Tool {
+            name: "app_export_distribution_package",
+            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx): inspect risks, sanitize, stamp per-recipient forensic watermarks, encrypt each copy with a unique >=128-bit password, write a password-free audit manifest, and return separated out-of-band secrets.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source unencrypted .pdf, .docx, .xlsx, or .pptx path.")),
+                        ("output_dir", string("Directory inside an allowed folder to receive recipient copies and manifest.")),
+                        (
+                            "recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Non-empty list of recipients ({ id, display_name?, recipient_did?, alias? }).",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "display_name": { "type": "string" },
+                                        "recipient_did": { "type": "string" },
+                                        "alias": { "type": "string" }
+                                    },
+                                    "required": ["id"]
+                                }
+                            }),
+                        ),
+                        ("sanitize", boolean("Sanitize metadata/comments/hidden data before distribution (default true).")),
+                        ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
+                        ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
+                        ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password (default true).")),
+                        ("preset", string("Password preset: compact96, standard128 (default), or high256.")),
+                        ("allow_print", boolean("Allow printing for encrypted PDF copies (default true).")),
+                        ("allow_copy", boolean("Allow copying for encrypted PDF copies (default false).")),
+                        ("timestamp_label", string("Optional timestamp string stamped in watermarks (default current Unix seconds).")),
+                        ("write_manifest", boolean("Write password-free distribution-manifest.json into output_dir (default true).")),
+                    ],
+                    &["path", "output_dir", "recipients"],
+                )
+            },
+            run: export_distribution_package,
         },
     ]
 }
@@ -505,5 +799,60 @@ mod tests {
             .unwrap();
         assert_eq!(enc_res["is_encrypted"], true);
         assert_eq!(enc_res["ai_dlp_blocked_by_default"], true);
+    }
+
+    #[test]
+    fn pdf_watermark_and_distribution_package_tools_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("rfp.pdf");
+        let wm_out = dir.path().join("rfp-wm.pdf");
+        let dist_dir = dir.path().join("dist-out");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let wm_res = svc
+            .call(
+                "app_apply_pdf_watermark",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": wm_out.to_string_lossy(),
+                    "text": "CONFIDENTIAL - Audit",
+                    "forensic_id": "DIST-AABBCC",
+                }),
+            )
+            .unwrap();
+        assert_eq!(wm_res["stamped_pages"], 1);
+        assert_eq!(wm_res["forensic_id"], "DIST-AABBCC");
+        assert!(wm_out.exists());
+
+        let dist_res = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": dist_dir.to_string_lossy(),
+                    "recipients": [
+                        { "id": "vendor_a", "display_name": "Vendor A", "recipient_did": "did:key:z6MkVendorA" },
+                        { "id": "vendor_b", "display_name": "Vendor B", "recipient_did": "did:key:z6MkVendorB" }
+                    ],
+                    "timestamp_label": "2026-12-06",
+                }),
+            )
+            .unwrap();
+        assert_eq!(dist_res["written_files"].as_array().unwrap().len(), 2);
+        let secrets = dist_res["out_of_band_secrets"].as_array().unwrap();
+        assert_eq!(secrets.len(), 2);
+        let manifest_path = dist_res["manifest_path"].as_str().unwrap();
+        let manifest_text = fs::read_to_string(manifest_path).unwrap();
+        for s in secrets {
+            let pw = s["password"].as_str().unwrap();
+            assert!(!manifest_text.contains(pw), "manifest must never contain passwords");
+        }
+        // Verify first file opens with its own out-of-band password.
+        let file0 = dist_res["written_files"][0]["path"].as_str().unwrap();
+        let pw0 = secrets[0]["password"].as_str().unwrap();
+        let bytes0 = fs::read(file0).unwrap();
+        assert!(PdfContainer::from_bytes(bytes0.clone()).is_err());
+        assert!(PdfContainer::from_bytes_with_password(bytes0, pw0).is_ok());
     }
 }

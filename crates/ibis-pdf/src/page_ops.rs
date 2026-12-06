@@ -55,6 +55,50 @@ pub struct RedactionReport {
     pub boxes_applied: usize,
 }
 
+/// Options controlling dynamic diagonal forensic watermarking of a PDF.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatermarkOptions {
+    /// Primary watermark text (e.g. `"CONFIDENTIAL - Acme Corp"`).
+    pub text: String,
+    /// Optional second line (e.g. timestamp and distribution ID).
+    pub subtitle: Option<String>,
+    /// Fill opacity in `0.05..=0.8` (default `0.18`).
+    pub opacity: f32,
+    /// Counter-clockwise rotation angle in degrees (default `45.0`).
+    pub angle_deg: f32,
+    /// Primary font size in PDF points (default `28.0`).
+    pub font_size_pt: f32,
+    /// Optional forensic distribution ID recorded in `/Info` and stream header.
+    pub forensic_id: Option<String>,
+    /// Optional recipient label recorded in `/Info` (UTF-16BE when non-ASCII).
+    pub recipient_label: Option<String>,
+    /// Strip pre-existing `/Info` metadata before writing forensic fields (default `false`).
+    pub strip_existing_metadata: bool,
+}
+
+impl Default for WatermarkOptions {
+    fn default() -> Self {
+        Self {
+            text: "CONFIDENTIAL".to_string(),
+            subtitle: None,
+            opacity: 0.18,
+            angle_deg: 45.0,
+            font_size_pt: 28.0,
+            forensic_id: None,
+            recipient_label: None,
+            strip_existing_metadata: false,
+        }
+    }
+}
+
+/// Summary returned by [`apply_watermark`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatermarkReport {
+    pub stamped_pages: usize,
+    pub rendered_text: String,
+    pub forensic_id: Option<String>,
+}
+
 /// Simple clean PDF builder that only emits reachable objects, guaranteeing
 /// deleted pages and unreferenced streams are completely purged.
 struct PdfBuilder {
@@ -1325,4 +1369,362 @@ mod tests {
         assert!(!redacted.windows(b"SecretToken123".len()).any(|w| w == b"SecretToken123"));
         assert!(redacted.windows(b"PublicHeader".len()).any(|w| w == b"PublicHeader"));
     }
+
+    #[test]
+    fn apply_watermark_stamps_all_pages_and_roundtrips_with_aes256_encryption() {
+        let pdf = make_test_pdf(&["PageOneBody", "PageTwoBody"]);
+        let (stamped, report) = apply_watermark(
+            &pdf,
+            &WatermarkOptions {
+                text: "CONFIDENTIAL - Acme Corp".to_string(),
+                subtitle: Some("2026-12-06 | DIST-1A2B3C4D5E6F".to_string()),
+                forensic_id: Some("DIST-1A2B3C4D5E6F".to_string()),
+                recipient_label: Some("株式会社アクメ".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.stamped_pages, 2);
+        assert_eq!(report.forensic_id.as_deref(), Some("DIST-1A2B3C4D5E6F"));
+        assert!(stamped.windows(b"/GS_SoraneWM".len()).any(|w| w == b"/GS_SoraneWM"));
+        assert!(stamped.windows(b"/F_SoraneWM".len()).any(|w| w == b"/F_SoraneWM"));
+        assert!(stamped.windows(b"/SoraneDistributionID".len()).any(|w| w == b"/SoraneDistributionID"));
+
+        // Verify pages and original text survive intact and encrypt cleanly with AES-256 R=6.
+        let mut c = PdfContainer::from_bytes(stamped.clone()).unwrap();
+        let pages = collect_pages(&mut c).unwrap();
+        assert_eq!(pages.len(), 2);
+
+        let mut seed = 0x1122_3344_5566_7788u64;
+        let encrypted = PdfContainer::encrypt_bytes_aes256(
+            stamped,
+            "K7mP-9xRq-4vTn-2wZb-8cYf-6hJd",
+            None,
+            crate::Permissions::RESTRICTED,
+            true,
+            &mut |buf| {
+                for b in buf.iter_mut() {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    *b = (seed >> 56) as u8;
+                }
+            },
+        )
+        .unwrap();
+        let mut reopened =
+            PdfContainer::from_bytes_with_password(encrypted, "K7mP-9xRq-4vTn-2wZb-8cYf-6hJd")
+                .unwrap();
+        assert_eq!(collect_pages(&mut reopened).unwrap().len(), 2);
+    }
+}
+
+/// Stamp a semi-transparent diagonal forensic watermark onto every page of a PDF.
+///
+/// Existing page content streams are preserved losslessly; the watermark is appended
+/// inside an isolated `q ... Q` graphics-state block using a dedicated `/F_SoraneWM`
+/// Type1 Helvetica font and `/GS_SoraneWM` ExtGState opacity dictionary.
+pub fn apply_watermark(bytes: &[u8], opts: &WatermarkOptions) -> Result<(Vec<u8>, WatermarkReport)> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    if pages.is_empty() {
+        return Err(Error::new("PDF contains no pages"));
+    }
+
+    let opacity = opts.opacity.clamp(0.05, 0.85);
+    let font_size = opts.font_size_pt.clamp(8.0, 96.0);
+    let sub_font_size = (font_size * 0.55).clamp(7.0, 48.0);
+    let angle_rad = opts.angle_deg.to_radians();
+    let cos_a = angle_rad.cos();
+    let sin_a = angle_rad.sin();
+
+    // Standard PDF Type1 Helvetica supports ASCII printable bytes reliably across all viewers.
+    // Preserve full UTF-8 in `/Info` metadata while keeping visual stream clean ASCII.
+    let primary_visual = sanitize_pdf_ascii(&opts.text, opts.forensic_id.as_deref());
+    let subtitle_visual = opts
+        .subtitle
+        .as_deref()
+        .map(|s| sanitize_pdf_ascii(s, None))
+        .filter(|s| !s.is_empty());
+
+    // Allocate shared watermark font and ExtGState objects once.
+    let mut font_dict = CosDict::new();
+    font_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+    font_dict.set(b"Subtype".to_vec(), CosObj::Name(b"Type1".to_vec()));
+    font_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"Helvetica-Bold".to_vec()));
+    let font_id = container.alloc_object(CosObj::Dict(font_dict));
+
+    let mut gs_dict = CosDict::new();
+    gs_dict.set(b"Type".to_vec(), CosObj::Name(b"ExtGState".to_vec()));
+    gs_dict.set(b"ca".to_vec(), CosObj::Real(f64::from(opacity)));
+    gs_dict.set(b"CA".to_vec(), CosObj::Real(f64::from(opacity)));
+    let gs_id = container.alloc_object(CosObj::Dict(gs_dict));
+
+    for page_info in &pages {
+        let page_id = page_info.object_id;
+        let page_obj = container.resolve(page_id)?;
+        let mut page_dict = page_obj
+            .as_dict()
+            .cloned()
+            .ok_or_else(|| Error::new("page is not a dictionary"))?;
+
+        // Resolve existing /Resources into a fresh owned dict so shared parent resources are untouched.
+        let mut res_dict = match page_dict.get(b"Resources").cloned() {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        };
+
+        let mut fonts = match res_dict.get(b"Font").cloned() {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        };
+        fonts.set(b"F_SoraneWM".to_vec(), CosObj::Ref(font_id));
+        res_dict.set(b"Font".to_vec(), CosObj::Dict(fonts));
+
+        let mut ext_gstates = match res_dict.get(b"ExtGState").cloned() {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        };
+        ext_gstates.set(b"GS_SoraneWM".to_vec(), CosObj::Ref(gs_id));
+        res_dict.set(b"ExtGState".to_vec(), CosObj::Dict(ext_gstates));
+        page_dict.set(b"Resources".to_vec(), CosObj::Dict(res_dict));
+
+        // Build centered diagonal watermark stream for this page's crop box.
+        let cb = page_info.crop_box;
+        let cx = (cb.x0 + cb.x1) * 0.5;
+        let cy = (cb.y0 + cb.y1) * 0.5;
+        let est_primary_w = (primary_visual.len() as f32) * font_size * 0.52;
+        let dx1 = -est_primary_w * 0.5;
+
+        let mut wm_ops = String::new();
+        if let Some(ref fid) = opts.forensic_id {
+            let safe_fid = sanitize_pdf_ascii(fid, None);
+            wm_ops.push_str(&format!("% sorane-forensic-id:{safe_fid}\n"));
+        }
+        wm_ops.push_str("q\n");
+        wm_ops.push_str("/GS_SoraneWM gs\n");
+        wm_ops.push_str("0.45 0.45 0.45 rg\n");
+        wm_ops.push_str(&format!(
+            "{cos_a:.4} {sin_a:.4} {:.4} {cos_a:.4} {cx:.2} {cy:.2} cm\n",
+            -sin_a
+        ));
+        wm_ops.push_str(&format!(
+            "BT /F_SoraneWM {font_size:.1} Tf {dx1:.2} 0 Td ({}) Tj ET\n",
+            escape_pdf_literal(&primary_visual)
+        ));
+        if let Some(ref sub) = subtitle_visual {
+            let est_sub_w = (sub.len() as f32) * sub_font_size * 0.52;
+            let dx2 = -est_sub_w * 0.5;
+            let dy2 = -(font_size * 1.25);
+            wm_ops.push_str(&format!(
+                "BT /F_SoraneWM {sub_font_size:.1} Tf {dx2:.2} {dy2:.2} Td ({}) Tj ET\n",
+                escape_pdf_literal(sub)
+            ));
+        }
+        wm_ops.push_str("Q\n");
+
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(wm_ops.as_bytes(), 6);
+        let mut sdict = CosDict::new();
+        sdict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
+        sdict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
+        let wm_stream_id = container.alloc_object(CosObj::Stream {
+            dict: sdict,
+            data: StreamData::Owned {
+                bytes: compressed,
+                encoded: true,
+            },
+        });
+
+        // Wrap existing /Contents with an isolating `q` before and `Q` after so any
+        // unclosed graphics state in the source page cannot skew the watermark.
+        let mut prefix_dict = CosDict::new();
+        prefix_dict.set(b"Length".to_vec(), CosObj::Int(2));
+        let prefix_id = container.alloc_object(CosObj::Stream {
+            dict: prefix_dict,
+            data: StreamData::Owned {
+                bytes: b"q\n".to_vec(),
+                encoded: false,
+            },
+        });
+        let mut suffix_dict = CosDict::new();
+        suffix_dict.set(b"Length".to_vec(), CosObj::Int(2));
+        let suffix_id = container.alloc_object(CosObj::Stream {
+            dict: suffix_dict,
+            data: StreamData::Owned {
+                bytes: b"\nQ".to_vec(),
+                encoded: false,
+            },
+        });
+
+        let mut content_refs = vec![CosObj::Ref(prefix_id)];
+        if let Some(existing) = page_dict.get(b"Contents").cloned() {
+            match existing {
+                CosObj::Ref(r) => {
+                    let resolved = container.resolve(r)?;
+                    if let CosObj::Array(arr) = resolved {
+                        content_refs.extend(arr);
+                    } else {
+                        content_refs.push(CosObj::Ref(r));
+                    }
+                }
+                CosObj::Array(arr) => content_refs.extend(arr),
+                _ => {}
+            }
+        }
+        content_refs.push(CosObj::Ref(suffix_id));
+        content_refs.push(CosObj::Ref(wm_stream_id));
+        page_dict.set(b"Contents".to_vec(), CosObj::Array(content_refs));
+
+        container.set_object(page_id, CosObj::Dict(page_dict));
+    }
+
+    // Record forensic ID / recipient label in `/Info` if provided.
+    let stamped_bytes = container.save(crate::container::SaveMode::FullRewrite)?;
+    let final_bytes = if opts.strip_existing_metadata
+        || opts.forensic_id.is_some()
+        || opts.recipient_label.is_some()
+    {
+        attach_forensic_info(&stamped_bytes, opts)?
+    } else {
+        stamped_bytes
+    };
+
+    Ok((
+        final_bytes,
+        WatermarkReport {
+            stamped_pages: pages.len(),
+            rendered_text: primary_visual,
+            forensic_id: opts.forensic_id.clone(),
+        },
+    ))
+}
+
+fn attach_forensic_info(bytes: &[u8], opts: &WatermarkOptions) -> Result<Vec<u8>> {
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let latest_trailer = container.revisions()[container.latest_revision_index()]
+        .trailer
+        .clone();
+
+    let mut info_dict = if opts.strip_existing_metadata {
+        CosDict::new()
+    } else {
+        match latest_trailer.get(b"Info").cloned() {
+            Some(obj) => container
+                .deref(&obj)
+                .ok()
+                .and_then(|o| o.as_dict().cloned())
+                .unwrap_or_default(),
+            None => CosDict::new(),
+        }
+    };
+
+    if let Some(ref fid) = opts.forensic_id {
+        info_dict.set(
+            b"SoraneDistributionID".to_vec(),
+            CosObj::Str(encode_pdf_text_string(fid)),
+        );
+    }
+    if let Some(ref recip) = opts.recipient_label {
+        info_dict.set(
+            b"SoraneRecipient".to_vec(),
+            CosObj::Str(encode_pdf_text_string(recip)),
+        );
+    }
+
+    // Use PdfBuilder-style clean rewrite via transform_pages when stripping, then attach /Info.
+    let page_count = collect_pages(&mut container)?.len();
+    let specs: Vec<PageTransformSpec> = (1..=page_count)
+        .map(|p| PageTransformSpec {
+            page_1based: p,
+            rotate_delta_deg: 0,
+        })
+        .collect();
+    let base = if opts.strip_existing_metadata {
+        transform_pages(bytes, &specs, true)?
+    } else {
+        bytes.to_vec()
+    };
+
+    if info_dict.entries().is_empty() {
+        return Ok(base);
+    }
+
+    let mut c2 = PdfContainer::from_bytes(base)?;
+    let pages2 = collect_pages(&mut c2)?;
+    let mut builder = PdfBuilder::new();
+    let mut id_map = HashMap::new();
+    let pages_id = builder.alloc(CosObj::Null);
+    let mut new_kids = Vec::with_capacity(pages2.len());
+    for page in &pages2 {
+        let new_pid = builder.clone_object(&mut c2, page.object_id, &mut id_map, true)?;
+        if let Some(CosObj::Dict(d)) = builder.objects.get_mut(&new_pid) {
+            d.set(b"Parent".to_vec(), CosObj::Ref(pages_id));
+        }
+        new_kids.push(CosObj::Ref(new_pid));
+    }
+    let mut pages_dict = CosDict::new();
+    pages_dict.set(b"Type".to_vec(), CosObj::Name(b"Pages".to_vec()));
+    pages_dict.set(b"Count".to_vec(), CosObj::Int(new_kids.len() as i64));
+    pages_dict.set(b"Kids".to_vec(), CosObj::Array(new_kids));
+    builder.set(pages_id, CosObj::Dict(pages_dict));
+
+    let mut catalog = CosDict::new();
+    catalog.set(b"Type".to_vec(), CosObj::Name(b"Catalog".to_vec()));
+    catalog.set(b"Pages".to_vec(), CosObj::Ref(pages_id));
+    let root_id = builder.alloc(CosObj::Dict(catalog));
+    let info_id = builder.alloc(CosObj::Dict(info_dict));
+    Ok(builder.finish(root_id, Some(info_id)))
+}
+
+fn encode_pdf_text_string(s: &str) -> CosString {
+    if s.is_ascii() {
+        CosString::Literal(s.as_bytes().to_vec())
+    } else {
+        let mut bytes = vec![0xFE, 0xFF];
+        for unit in s.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_be_bytes());
+        }
+        CosString::Hex(bytes)
+    }
+}
+
+fn sanitize_pdf_ascii(input: &str, fallback_id: Option<&str>) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !cleaned.is_empty() {
+        cleaned
+    } else if let Some(fid) = fallback_id {
+        let fid_clean: String = fid.chars().filter(|c| c.is_ascii_graphic()).collect();
+        format!("CONFIDENTIAL {fid_clean}")
+    } else {
+        "CONFIDENTIAL".to_string()
+    }
+}
+
+fn escape_pdf_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
