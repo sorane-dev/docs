@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn auto_fix_plans_unmerge_trim_numeric_and_formula_freeze() {
-        let mut s = clean();
+        let mut s = Sheet::default();
         s.merges.push(ibis_doc_model::CellRange {
             first_row: 1,
             first_column: 0,
@@ -476,7 +476,7 @@ mod tests {
                 kind: CellKind::Number,
                 value: CellValue::Number(567.0),
                 text: "567".to_string(),
-                formula: Some(ibis_calc::formula::parse("500+67").unwrap()),
+                formula: Some("500+67".into()),
                 phonetic: None,
                 runs: None,
                 style: 0,
