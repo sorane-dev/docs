@@ -104,7 +104,39 @@ sas    = format!("{:03}-{:03}", (u32::from_be_bytes(digest[0..4]) % 1_000_000) /
 
 ---
 
-## 6. MCP / `ibis-doc-service` セキュリティツール一覧
+## 6. 文書内埋め込み画像の C2PA 検査とサニタイズ保持・除去ポリシー
+
+単体画像のオフライン C2PA 検証（[`crates/ibis-office-shell/src/image_provenance.rs`](../../crates/ibis-office-shell/src/image_provenance.rs)）に加え、[`crates/ibis-formats/src/c2pa_inspect.rs`](../../crates/ibis-formats/src/c2pa_inspect.rs) で文書内埋め込み画像のオフライン一括検査を提供する。
+
+- **対象**: OOXML（`word/media/*`, `ppt/media/*`, `xl/media/*` の JPEG/PNG/TIFF/WebP）、PDF（`/XObject` `/Image` の JPEG `/DCTDecode` ストリーム）、および単体画像。
+- **検査内容**: 信頼リスト照合（ネットワーク・OCSP・リモートマニフェスト取得は遮断）、署名者／発行者、アクション履歴、素材（Ingredients）、IPTC `digitalSourceType` に基づく AI 生成ヒント（`ai_generated_hint`）。
+- **サニタイズ時の選択 (`SanitizeOptions::strip_image_provenance`)**: 既定では `false`（正当な Content Credentials を保持）。外部配布前に撮影・編集来歴を消したい場合は `strip_image_provenance = true` を指定すると、JPEG の APP1/APP11/COM セグメントおよび PNG の `caBX`/`eXIf`/XMP チャンクを**画像ピクセルを再エンコードせず非破壊に除去**する。
+
+---
+
+## 7. OpenPGP・OpenSSH `SSHSIG` 分離署名とフォーマット非依存暗号化（`age` / OpenPGP v6）
+
+Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持たないファイルでも、本文を汚さずに「出自・非改ざん」と「機密性」を担保する。
+
+### 7.1 分離署名・クリアテキスト署名 (`crates/ibis-formats/src/detached_sig.rs`, `pki.rs`)
+
+- **OpenPGP (RFC 4880 / RFC 9580)**: ASCII Armor（CRC-24 検証）・バイナリパケットの解析、Ed25519 / RSA / ECDSA P-256・P-384 による分離署名（`.asc`/`.sig`）およびクリアテキスト署名（`-----BEGIN PGP SIGNED MESSAGE-----`、ダッシュエスケープ対応）のオフライン検証と Ed25519 署名生成。
+- **OpenSSH `SSHSIG` (`PROTOCOL.sshsig`)**: `-----BEGIN SSH SIGNATURE-----` の解析・Ed25519/ECDSA/RSA 検証・`allowed_signers`／`.pub` 照合・名前空間検証・Ed25519 署名生成（`ssh-keygen -Y verify` 互換）。
+- **PKI ビューア統合 (`pki.rs`)**: `.asc` / `.pgp` / `.gpg` / `.sig` を直接開いて鍵指紋・UID・サブ鍵・署名メタデータ・暗号化方式を構造化プレビューできる。
+
+### 7.2 フォーマット非依存暗号化とメモリ上復号 (`age_crypto.rs`, `openpgp_sym.rs`, `read_file.rs`)
+
+- **`age-encryption.org/v1` (`crates/ibis-formats/src/age_crypto.rs`)**:
+  - `age1...`（X25519）および `ssh-ed25519` 公開鍵（Edwards→Montgomery 変換＋tweak）への複数宛先同時暗号化（バイナリ／ASCII Armor 両対応、ChaCha20-Poly1305 STREAM）。
+  - 配布パッケージ (`prepare_distribution_packages`) で宛先に `public_keys` が設定されている場合、**パスワード不要（脱 PPAP）の公開鍵暗号化**（`.age`）を自動選択する。
+- **OpenPGP v6 AEAD (`crates/ibis-formats/src/openpgp_sym.rs`)**:
+  - RFC 9580 v6 SKESK + v2 SEIPD（AES-256-GCM + Iterated & Salted SHA-256 S2K + HKDF-SHA256）。公開鍵を持たない宛先への Markdown / CSV / JSON 配布時のパスワード暗号化フォールバック（`.gpg`）としても利用する。
+- **デスクトップメモリ上復号 (`crates/ibis-office-shell/src/read_file.rs`)**:
+  - `.age` または OpenPGP v6 `.gpg`/`.pgp` を開くと、平文を一時ファイルへ書き出さずメモリ上で復号して内部フォーマット（`.md` / `.pdf` / `.docx` 等）を表示し、同時に **AI DLP ガードを自動有効化**する。
+
+---
+
+## 8. MCP / `ibis-doc-service` セキュリティツール一覧
 
 `crates/ibis-doc-service/src/tools_security.rs` で以下のツールを提供する。
 
@@ -114,6 +146,12 @@ sas    = format!("{:03}-{:03}", (u32::from_be_bytes(digest[0..4]) % 1_000_000) /
 | `app_set_pdf_password` | File | PDF の ISO 32000-2 R=6 (AES-256) 新規暗号化（パスワード省略時は自動生成） |
 | `app_get_sensitivity_label` | Read | 文書の機密ラベル・暗号化状態・AI DLP 既定判定の取得 |
 | `app_apply_pdf_watermark` | File | PDF 全ページへの半透明斜めフォレンジック透かし押印 |
-| `app_export_distribution_package` | File | 検査→サニタイズ→宛先別透かし→宛先別暗号化→マニフェスト・シークレット分離出力 |
+| `app_export_distribution_package` | File | 検査→サニタイズ→宛先別透かし→宛先別暗号化（PDF/OOXML/`age`公開鍵/OpenPGP v6）→マニフェスト・シークレット分離出力 |
 | `app_export_key_handoff` | File | 配布ファイルに対する `sorane.docs.key_handoff.v1` エンベロープおよび `soraneSend` 送信 JSON 生成（事前復号検証付き） |
 | `app_get_key_handoff_verification` | Read | 受信したエンベロープ／`soraneSend` 送信 JSON と手元ファイルの SHA-256・DID・有効期限・SAS・実復号の検証 |
+| `app_get_document_provenance` | Read | OOXML/PDF 内埋め込み画像および単体画像のオフライン C2PA 来歴・AI 生成ヒント一括検査 |
+| `app_get_detached_signature` | Read | OpenPGP（分離／クリアテキスト）・OpenSSH `SSHSIG` 署名の検査・検証（隣接 `.asc`/`.sig` 自動検出対応） |
+| `app_apply_detached_signature` | File | 任意ファイル（Markdown 等含む）への `SSHSIG`・OpenPGP v4 Ed25519 分離／クリアテキスト署名生成 |
+| `app_export_encrypted_envelope` | File | 任意ファイルの `age-encryption.org/v1`（`age1...`/`ssh-ed25519`）または OpenPGP v6 AES-256-GCM 暗号化 |
+| `app_get_encrypted_envelope` | Read | `.age` / `.gpg` / `.pgp` / `.asc` 暗号化エンベロープの復号なしヘッダ検査 |
+| `app_export_decrypted_envelope` | File | `.age` / OpenPGP v6 AES-256-GCM エンベロープの復号エクスポート |

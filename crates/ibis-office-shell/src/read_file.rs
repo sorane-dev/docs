@@ -955,6 +955,17 @@ pub fn read_file_at_ai_citation(path: &std::path::Path, query_path: &std::path::
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn strip_envelope_extension(path: &std::path::Path, fallback_name: Option<&str>) -> std::path::PathBuf {
+    if let Some(name) = fallback_name.filter(|s| !s.is_empty() && !s.contains(['/', '\\'])) {
+        return path.with_file_name(name);
+    }
+    if let Some(stem) = path.file_stem() {
+        return path.with_file_name(stem);
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn read_file_data(
     path: &std::path::Path,
     password: Option<&str>,
@@ -962,6 +973,35 @@ fn read_file_data(
     mut data: Vec<u8>,
     read_t0: crate::clock::Instant,
 ) -> Result<Loaded, String> {
+    // In-memory decryption for format-agnostic `.age` and OpenPGP v6 AES-256-GCM envelopes
+    // (no plaintext written to disk; marks Loaded.password so the AI DLP guard stays active).
+    if ibis_formats::age_crypto::is_age_encrypted(&data) {
+        let Some(secret) = password else {
+            return Err(NEEDS_PASSWORD.to_string());
+        };
+        let plaintext = ibis_formats::age_crypto::decrypt_age(&data, secret)
+            .map_err(|_| WRONG_PASSWORD.to_string())?;
+        let inner_path = strip_envelope_extension(path, None);
+        let mut loaded = read_file_data(&inner_path, None, csv_encoding, plaintext, read_t0)?;
+        loaded.password = Some(secret.to_string());
+        return Ok(loaded);
+    }
+    if ibis_formats::openpgp_sym::is_openpgp_encrypted(&data)
+        && ibis_formats::detached_sig::inspect_openpgp_message(&data)
+            .is_ok_and(|m| m.has_skesk_password && m.seipd_version == Some(2))
+    {
+        let Some(pw) = password else {
+            return Err(NEEDS_PASSWORD.to_string());
+        };
+        let (plaintext, embedded_name) =
+            ibis_formats::openpgp_sym::decrypt_openpgp_v6_password(&data, pw)
+                .map_err(|_| WRONG_PASSWORD.to_string())?;
+        let inner_path = strip_envelope_extension(path, embedded_name.as_deref());
+        let mut loaded = read_file_data(&inner_path, None, csv_encoding, plaintext, read_t0)?;
+        loaded.password = Some(pw.to_string());
+        return Ok(loaded);
+    }
+
     let extension = path.extension().and_then(|ext| ext.to_str());
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
