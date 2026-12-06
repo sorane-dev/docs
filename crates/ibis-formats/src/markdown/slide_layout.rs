@@ -10,17 +10,18 @@
 //! shapes with automatic layout selection, CJK-aware text wrapping estimation,
 //! and overflow autofit.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use ibis_doc_model::{
     AltText, Animation, AnimationAfterEffect, AnimationClass, AnimationLook, AnimationRepeat,
-    AnimationStart, AnimationTrigger, AutoShape, Block, Bullet, CellBorders, Chart, ChartType,
-    Color, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowParagraph, FlowRunKind, FlowTable,
-    Geometry, GradientStop, Insets, LineAlignment, LineCap, LineCompound, LineDash, LineEnd,
-    LineJoin, ListRef, MediaId, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shadow,
-    Shape, ShapeId, ShapeKind, SlideId, SlideLink, Strike, Stroke, Table, TableCell, TableRow,
-    TableStyleOptions, TextAlign, TextAutofit, TextBody, TileAlign, VerticalAnchor, VerticalKind,
-    VerticalMerge,
+    AnimationStart, AnimationTrigger, AutoShape, Block, Bullet, CellBorders, Chart, ChartGroup,
+    ChartText, ChartTitle, ChartType, Color, Emu, EmuRect, EmuSize, Fill, FlowAlign, FlowParagraph,
+    FlowRunKind, FlowTable, FontSet, Geometry, GradientStop, Grouping, Insets, LineAlignment,
+    LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef, MediaId, Number, Paragraph,
+    Picture, Presentation, Rgb, Run, RunStyle, Series, Shadow, Shape, ShapeId, ShapeKind, SlideId,
+    SlideLink, Strike, Stroke, Table, TableCell, TableRow, TableStyleOptions, TextAlign,
+    TextAutofit, TextBody, ThemeFonts, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
 };
 
 use crate::design_system::DesignSystemTheme;
@@ -424,6 +425,78 @@ impl SlidePalette {
     }
 }
 
+/// Derive OOXML theme fonts (`majorFont` / `minorFont`) for a built-in design system preset.
+pub(super) fn builtin_theme_fonts(name: &str) -> ThemeFonts {
+    let (major_latin, major_ea, minor_latin, minor_ea) = match name.trim().to_ascii_lowercase().as_str() {
+        "dads" | "digital-agency" | "digital_agency" => (
+            "Noto Sans JP",
+            "Noto Sans JP",
+            "Noto Sans JP",
+            "Noto Sans JP",
+        ),
+        "gov-uk" | "govuk" => ("Arial", "Noto Sans JP", "Arial", "Noto Sans JP"),
+        "uswds" => ("Public Sans", "Noto Sans JP", "Source Sans 3", "Noto Sans JP"),
+        "carbon" => ("IBM Plex Sans", "IBM Plex Sans JP", "IBM Plex Sans", "IBM Plex Sans JP"),
+        "material" | "m3" => ("Roboto", "Noto Sans JP", "Roboto", "Noto Sans JP"),
+        "nord" => ("Inter", "Noto Sans JP", "Inter", "Noto Sans JP"),
+        "academic" | "editorial" => ("Georgia", "Noto Serif JP", "Georgia", "Noto Serif JP"),
+        _ => ("Segoe UI", "Noto Sans JP", "Segoe UI", "Noto Sans JP"),
+    };
+    ThemeFonts {
+        major: FontSet {
+            latin: Some(major_latin.to_string()),
+            east_asian: Some(major_ea.to_string()),
+            complex: None,
+        },
+        minor: FontSet {
+            latin: Some(minor_latin.to_string()),
+            east_asian: Some(minor_ea.to_string()),
+            complex: None,
+        },
+    }
+}
+
+/// Construct a full [`DesignSystemTheme`] from a built-in design system preset so
+/// `design_system: dads` (and `gov-uk`, `uswds`, `carbon`, `material`, `nord`, `academic`)
+/// works identically in both Word documents (`.docx`) and PowerPoint decks (`.pptx`)
+/// without requiring an external folder on disk.
+pub(super) fn builtin_design_system_theme(name: &str) -> DesignSystemTheme {
+    let palette = SlidePalette::resolve(None, Some(name), &[], None, None);
+    let theme_colors = palette.to_ooxml_theme_colors();
+    let theme_fonts = builtin_theme_fonts(name);
+    let chart_colors = vec![
+        palette.primary,
+        palette.secondary,
+        blend_rgb(palette.primary, palette.secondary, 50),
+        Rgb(0xD97706),
+        Rgb(0x7C3AED),
+        Rgb(0x059669),
+    ];
+    DesignSystemTheme {
+        theme_colors,
+        theme_fonts: theme_fonts.clone(),
+        chart_colors,
+        primary: palette.primary,
+        secondary: palette.secondary,
+        text: if palette.is_dark { Rgb(0x1A1A1C) } else { palette.text },
+        surface: if palette.is_dark { Rgb::WHITE } else { palette.surface },
+        surface_subtle: if palette.is_dark { Rgb(0xF1F5F9) } else { palette.surface_subtle },
+        body_font: theme_fonts.minor.latin.clone(),
+        heading_font: theme_fonts.major.latin.clone(),
+        east_asian_font: theme_fonts.minor.east_asian.clone(),
+        body_size_hp: 1050,
+        heading_sizes_hp: [2000, 1600, 1300, 1150, 1050, 1000],
+        slide_cover_title_hp: palette.cover_title_hp,
+        slide_title_hp: palette.title_hp,
+        slide_body_hp: palette.body_hp,
+        line_height: None,
+        paragraph_after: Some(101_600), // 8 pt
+        heading_before: Some(203_200),  // 16 pt
+        heading_after: Some(76_200),    // 6 pt
+        slide_size: None,
+    }
+}
+
 fn is_rgb_dark(rgb: Rgb) -> bool {
     let luma = 299 * u32::from(rgb.r()) + 587 * u32::from(rgb.g()) + 114 * u32::from(rgb.b());
     luma < 128_000
@@ -541,7 +614,7 @@ pub(super) enum RichBlock<'a> {
         size: EmuSize,
         alt_text: &'a AltText,
     },
-    Chart(&'a Chart),
+    Chart(Cow<'a, Chart>),
 }
 
 impl RichBlock<'_> {
@@ -903,7 +976,7 @@ pub(super) fn extract_rich_blocks<'a>(
                             }
                         }
                         FlowRunKind::Shape(shape) => match &shape.kind {
-                            ShapeKind::Chart(chart) => visuals.push(RichBlock::Chart(chart)),
+                            ShapeKind::Chart(chart) => visuals.push(RichBlock::Chart(Cow::Borrowed(chart))),
                             ShapeKind::Picture(picture) => {
                                 if let Some(&media) = media_remap.get(&picture.media) {
                                     let size = EmuSize::new(shape.frame.width, shape.frame.height);
@@ -1264,29 +1337,36 @@ pub(super) fn build_slide_table(
     let row_count = tbl.rows.len().max(1);
 
     // Measure max display width per column for proportional allocation
+    // and detect numeric-only data columns for automatic right alignment.
     let mut col_max_units = vec![3.0f64; cols];
-    for row in &tbl.rows {
+    let mut col_numeric_count = vec![0usize; cols];
+    let mut col_data_count = vec![0usize; cols];
+    let has_header = tbl.rows.first().is_some_and(|row| row.header);
+    for (r_idx, row) in tbl.rows.iter().enumerate() {
+        let is_header = has_header && r_idx == 0;
         let mut col_idx = 0usize;
         for cell in &row.cells {
             let span = cell.span.max(1) as usize;
             if span == 1 && col_idx < cols {
-                let text: String = cell
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        Block::Paragraph(p) => Some(super::flow_paragraph_plain_text(p)),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let units = text_display_units(text.trim());
+                let text = flow_cell_plain_text(cell);
+                let trimmed = text.trim();
+                let units = text_display_units(trimmed);
                 if units > col_max_units[col_idx] {
                     col_max_units[col_idx] = units;
+                }
+                if !is_header && !trimmed.is_empty() {
+                    col_data_count[col_idx] += 1;
+                    if looks_numeric_cell(trimmed) {
+                        col_numeric_count[col_idx] += 1;
+                    }
                 }
             }
             col_idx += span;
         }
     }
+    let col_is_numeric: Vec<bool> = (0..cols)
+        .map(|c| col_data_count[c] > 0 && col_numeric_count[c] == col_data_count[c])
+        .collect();
     let weights: Vec<f64> = col_max_units
         .iter()
         .map(|u| u.sqrt().clamp(2.2, 16.0))
@@ -1322,21 +1402,20 @@ pub(super) fn build_slide_table(
         merged: true,
     };
 
-    let has_header = tbl.rows.first().is_some_and(|row| row.header);
     let mut vertical: HashMap<usize, usize> = HashMap::new();
     let mut rows: Vec<TableRow> = Vec::new();
 
     for (r_idx, row) in tbl.rows.iter().enumerate() {
         let is_header = has_header && r_idx == 0;
         let is_stripe = !is_header && r_idx % 2 == 0;
-        let cell_fill = if is_header {
+        let row_fill = if is_header {
             Fill::Solid(Color::opaque(palette.table_header_bg))
         } else if is_stripe {
             Fill::Solid(Color::opaque(palette.table_stripe_bg))
         } else {
             Fill::Solid(Color::opaque(palette.surface))
         };
-        let cell_text_color = if is_header {
+        let row_text_color = if is_header {
             Some(palette.table_header_text)
         } else {
             Some(explicit_text.unwrap_or(palette.text))
@@ -1370,6 +1449,23 @@ pub(super) fn build_slide_table(
             if cell.merge == VerticalMerge::Start {
                 continuing.insert(column, rows.len());
             }
+            let plain = flow_cell_plain_text(cell);
+            let status_style = if !is_header && span == 1 {
+                status_badge_colors(plain.trim(), palette.is_dark)
+            } else {
+                None
+            };
+            let cell_fill = status_style
+                .map(|(bg, _)| Fill::Solid(Color::opaque(bg)))
+                .unwrap_or_else(|| row_fill.clone());
+            let cell_text_color = status_style.map(|(_, fg)| fg).or(row_text_color);
+            let force_bold = if is_header || status_style.is_some() {
+                Some(true)
+            } else {
+                None
+            };
+            let right_align_numeric =
+                !is_header && span == 1 && col_is_numeric.get(column).copied().unwrap_or(false);
             let paragraphs: Vec<Paragraph> = cell
                 .blocks
                 .iter()
@@ -1381,10 +1477,17 @@ pub(super) fn build_slide_table(
                             ds_theme,
                             explicit_text,
                             Some(cell_font_hp),
-                            is_header.then_some(true),
+                            force_bold,
                             None,
                             cell_text_color,
                         )?;
+                        if matches!(para.align, None | Some(TextAlign::Left | TextAlign::Justify)) {
+                            if right_align_numeric {
+                                para.align = Some(TextAlign::Right);
+                            } else if status_style.is_some() {
+                                para.align = Some(TextAlign::Center);
+                            }
+                        }
                         para.space_after = 100;
                         Some(para)
                     }
@@ -1404,7 +1507,7 @@ pub(super) fn build_slide_table(
                     autofit: TextAutofit::Shrink,
                     ..TextBody::default()
                 },
-                fill: cell_fill.clone(),
+                fill: cell_fill,
                 borders: borders.clone(),
                 column_span: span,
                 row_span: 1,
@@ -1432,6 +1535,205 @@ pub(super) fn build_slide_table(
         style_id: None,
         right_to_left: false,
     }
+}
+
+fn flow_cell_plain_text(cell: &ibis_doc_model::FlowCell) -> String {
+    cell.blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph(p) => Some(super::flow_paragraph_plain_text(p)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn looks_numeric_cell(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 24 {
+        return false;
+    }
+    let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+    if !has_digit {
+        return false;
+    }
+    trimmed.chars().all(|c| {
+        c.is_ascii_digit()
+            || matches!(
+                c,
+                '.' | ',' | '+' | '-' | '−' | '%' | '¥' | '$' | '€' | '£' | ' ' | 'x' | 'X' | '倍' | '件' | '円' | '万' | '億'
+            )
+    })
+}
+
+fn status_badge_colors(text: &str, is_dark: bool) -> Option<(Rgb, Rgb)> {
+    let upper = text.trim().to_ascii_uppercase();
+    let raw = text.trim();
+    if matches!(upper.as_str(), "OK" | "PASS" | "DONE" | "GOOD" | "YES")
+        || matches!(raw, "完了" | "達成" | "良好" | "済" | "○" | "◎" | "✓" | "✅")
+    {
+        return Some(if is_dark {
+            (Rgb(0x14532D), Rgb(0x86EFAC))
+        } else {
+            (Rgb(0xDCFCE7), Rgb(0x166534))
+        });
+    }
+    if matches!(upper.as_str(), "WIP" | "WARN" | "WARNING" | "MEDIUM" | "PENDING")
+        || matches!(raw, "進行中" | "注意" | "要確認" | "対応中" | "中" | "△" | "⚠")
+    {
+        return Some(if is_dark {
+            (Rgb(0x78350F), Rgb(0xFDE68A))
+        } else {
+            (Rgb(0xFEF3C7), Rgb(0x92400E))
+        });
+    }
+    if matches!(upper.as_str(), "NG" | "FAIL" | "ERROR" | "HIGH" | "BLOCKED" | "RISK")
+        || matches!(raw, "未着手" | "リスク" | "遅延" | "要対応" | "高" | "×" | "✕")
+    {
+        return Some(if is_dark {
+            (Rgb(0x7F1D1D), Rgb(0xFCA5A5))
+        } else {
+            (Rgb(0xFEE2E2), Rgb(0x991B1B))
+        });
+    }
+    None
+}
+
+fn parse_table_number(raw: &str) -> Option<f64> {
+    let cleaned: String = raw
+        .trim()
+        .replace('−', "-")
+        .chars()
+        .filter(|&c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    cleaned.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// Convert a numeric Markdown table into a native editable OOXML [`Chart`] when
+/// the slide specifies `<!-- _chart: bar | column | line | pie ["Title"] -->`.
+fn flow_table_to_chart(tbl: &FlowTable, spec: &str) -> Option<Chart> {
+    let mut tokens = spec.trim().splitn(2, char::is_whitespace);
+    let kind_token = tokens.next()?.trim().to_ascii_lowercase();
+    let title_text = tokens
+        .next()
+        .map(|s| s.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|s| !s.is_empty());
+
+    let chart_type = match kind_token.as_str() {
+        "bar" | "hbar" => ChartType::Bar {
+            horizontal: true,
+            gap_width: 150,
+            overlap: 0,
+        },
+        "col" | "column" | "vbar" => ChartType::Bar {
+            horizontal: false,
+            gap_width: 150,
+            overlap: 0,
+        },
+        "line" => ChartType::Line,
+        "pie" => ChartType::Pie { first_angle: 0 },
+        _ => return None,
+    };
+
+    if tbl.rows.len() < 2 || tbl.columns.len() < 2 {
+        return None;
+    }
+    let has_header = tbl.rows[0].header;
+    let header_row = if has_header { Some(&tbl.rows[0]) } else { None };
+    let data_rows = if has_header { &tbl.rows[1..] } else { &tbl.rows[..] };
+    if data_rows.is_empty() {
+        return None;
+    }
+    let num_series = tbl.columns.len() - 1;
+    let series_limit = if matches!(chart_type, ChartType::Pie { .. }) {
+        1
+    } else {
+        num_series
+    };
+
+    let mut categories = Vec::with_capacity(data_rows.len());
+    let mut series_values: Vec<Vec<Option<Number>>> = vec![Vec::with_capacity(data_rows.len()); series_limit];
+    let mut parsed_any = false;
+    for row in data_rows {
+        let cat = row
+            .cells
+            .first()
+            .map(flow_cell_plain_text)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        categories.push(cat);
+        for s_idx in 0..series_limit {
+            let val = row
+                .cells
+                .get(s_idx + 1)
+                .map(flow_cell_plain_text)
+                .and_then(|t| parse_table_number(&t))
+                .map(Number);
+            if val.is_some() {
+                parsed_any = true;
+            }
+            series_values[s_idx].push(val);
+        }
+    }
+    if !parsed_any {
+        return None;
+    }
+
+    let series: Vec<Series> = series_values
+        .into_iter()
+        .enumerate()
+        .map(|(s_idx, values)| {
+            let name = header_row
+                .and_then(|r| r.cells.get(s_idx + 1))
+                .map(flow_cell_plain_text)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Series {}", s_idx + 1));
+            Series {
+                name,
+                categories: categories.clone(),
+                values,
+                x_values: Vec::new(),
+                bubble_sizes: Vec::new(),
+                format: "General".to_string(),
+                has_format: false,
+                fill: Fill::None,
+                stroke: None,
+                has_outline: false,
+                marker: None,
+                explosion: 0,
+                inner_shadow: None,
+                point_fills: Vec::new(),
+                point_strokes: Vec::new(),
+                point_explosions: Vec::new(),
+                labels: None,
+                trendline: None,
+                error_bars: None,
+                bubble_3d: false,
+            }
+        })
+        .collect();
+
+    Some(Chart {
+        groups: vec![ChartGroup {
+            kind: chart_type,
+            of_pie: None,
+            grouping: Grouping::Standard,
+            series,
+            axes: Vec::new(),
+            three_d: None,
+        }],
+        title: title_text.map(|text| ChartTitle {
+            text,
+            style: ChartText::default(),
+            at: None,
+        }),
+        ..Chart::empty()
+    })
 }
 
 // ============================================================================
@@ -1775,7 +2077,7 @@ pub(super) fn header_shape(
     palette: &SlidePalette,
     id: ShapeId,
 ) -> Shape {
-    let frame = scale_rect(EmuRect::new(MARGIN_X, 75_000, STANDARD_W - MARGIN_X * 2, 220_000), slide_size);
+    let frame = scale_rect(EmuRect::new(MARGIN_X, 60_000, STANDARD_W - MARGIN_X * 2, 280_000), slide_size);
     let body = TextBody {
         paragraphs: vec![Paragraph {
             align: Some(TextAlign::Left),
@@ -1790,6 +2092,7 @@ pub(super) fn header_shape(
             }],
             ..Paragraph::default()
         }],
+        insets: Insets { left: 0, right: 0, top: 20_000, bottom: 20_000 },
         ..TextBody::default()
     };
     Shape::new(id, frame, ShapeKind::TextBox(body))
@@ -1802,7 +2105,7 @@ pub(super) fn footer_shape(
     id: ShapeId,
 ) -> Shape {
     let frame = scale_rect(
-        EmuRect::new(MARGIN_X, STANDARD_H - 420_000, STANDARD_W * 70 / 100, 260_000),
+        EmuRect::new(MARGIN_X, STANDARD_H - 420_000, STANDARD_W * 70 / 100, 280_000),
         slide_size,
     );
     let body = TextBody {
@@ -1819,6 +2122,7 @@ pub(super) fn footer_shape(
             }],
             ..Paragraph::default()
         }],
+        insets: Insets { left: 0, right: 0, top: 20_000, bottom: 20_000 },
         ..TextBody::default()
     };
     Shape::new(id, frame, ShapeKind::TextBox(body))
@@ -2414,40 +2718,159 @@ pub struct SlideLayoutDiagnostic {
     pub message: String,
 }
 
-/// Inspect a laid-out slide and report potential density or readability issues.
+/// Inspect a laid-out slide (assuming widescreen 16:9) and report density,
+/// readability, or geometric layout issues.
 #[allow(dead_code)]
 pub fn diagnose_slide_layout(slide: &ibis_doc_model::Slide, slide_index: usize) -> Vec<SlideLayoutDiagnostic> {
+    diagnose_slide_layout_with_size(slide, slide_index, EmuSize::WIDESCREEN)
+}
+
+/// Inspect a laid-out slide against `slide_size` and report density, readability,
+/// out-of-bounds, overlapping shape, or text overflow issues for AI feedback loops.
+pub fn diagnose_slide_layout_with_size(
+    slide: &ibis_doc_model::Slide,
+    slide_index: usize,
+    slide_size: EmuSize,
+) -> Vec<SlideLayoutDiagnostic> {
     let mut diags = Vec::new();
     let mut total_chars = 0usize;
     let mut min_body_hp = u32::MAX;
-    for shape in slide.shapes.iter().skip(1) {
-        if let Some(body) = shape.text_body() {
-            for p in &body.paragraphs {
-                for r in &p.runs {
-                    total_chars += r.text.chars().count();
-                    if let Some(sz) = r.style.font_size
-                        && sz < min_body_hp
-                    {
-                        min_body_hp = sz;
+    let tolerance: i64 = 40_000; // ~3 pt
+    let mut content_boxes: Vec<(usize, EmuRect, bool)> = Vec::new();
+
+    for (s_idx, shape) in slide.shapes.iter().enumerate() {
+        let f = shape.frame;
+        let is_full_bleed = f.width >= slide_size.width * 95 / 100
+            && f.height >= slide_size.height * 95 / 100;
+        let is_decorative_bar = matches!(shape.kind, ShapeKind::Auto(ref a) if a.text.is_none())
+            && (f.width <= 90_000 || f.height <= 90_000);
+        let is_scrim_or_backdrop = matches!(shape.kind, ShapeKind::Auto(ref a) if a.text.is_none());
+        let is_empty_placeholder = shape.text_body().is_some_and(|b| {
+            b.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.text.trim().is_empty()))
+        });
+
+        if s_idx > 0 {
+            if let Some(body) = shape.text_body() {
+                let mut shape_chars = 0usize;
+                for p in &body.paragraphs {
+                    for r in &p.runs {
+                        let c = r.text.chars().count();
+                        total_chars += c;
+                        shape_chars += c;
+                        if let Some(sz) = r.style.font_size
+                            && sz < min_body_hp
+                        {
+                            min_body_hp = sz;
+                        }
+                    }
+                }
+                if shape_chars > 0 && f.width > 200_000 && f.height > 200_000 {
+                    let est_h = estimate_paragraphs_height(&body.paragraphs, f.width, body.insets);
+                    if est_h > f.height * 118 / 100 {
+                        diags.push(SlideLayoutDiagnostic {
+                            slide_index,
+                            kind: "text_overflow",
+                            message: format!(
+                                "Slide {} shape #{} text may overflow its frame (estimated {}pt > {}pt).",
+                                slide_index + 1,
+                                s_idx + 1,
+                                est_h / 12_700,
+                                f.height / 12_700,
+                            ),
+                        });
                     }
                 }
             }
+            if let ShapeKind::Table(tbl) = &shape.kind
+                && (tbl.rows.len() > 9 || tbl.columns.len() > 7)
+            {
+                diags.push(SlideLayoutDiagnostic {
+                    slide_index,
+                    kind: "dense_table",
+                    message: format!(
+                        "Slide {} has a dense table ({}x{}); consider summarizing or splitting.",
+                        slide_index + 1,
+                        tbl.rows.len(),
+                        tbl.columns.len()
+                    ),
+                });
+            }
         }
-        if let ShapeKind::Table(tbl) = &shape.kind
-            && (tbl.rows.len() > 9 || tbl.columns.len() > 7)
-        {
-            diags.push(SlideLayoutDiagnostic {
-                slide_index,
-                kind: "dense_table",
-                message: format!(
-                    "Slide {} has a dense table ({}x{}); consider summarizing or splitting.",
-                    slide_index + 1,
-                    tbl.rows.len(),
-                    tbl.columns.len()
-                ),
-            });
+
+        if !is_full_bleed && !is_decorative_bar && !is_empty_placeholder && f.width > 0 && f.height > 0 {
+            if f.x < -tolerance
+                || f.y < -tolerance
+                || f.x + f.width > slide_size.width + tolerance
+                || f.y + f.height > slide_size.height + tolerance
+            {
+                diags.push(SlideLayoutDiagnostic {
+                    slide_index,
+                    kind: "out_of_bounds",
+                    message: format!(
+                        "Slide {} shape #{} extends outside slide bounds ({}x{}).",
+                        slide_index + 1,
+                        s_idx + 1,
+                        slide_size.width / 12_700,
+                        slide_size.height / 12_700,
+                    ),
+                });
+            }
+            if !is_scrim_or_backdrop {
+                let is_split_bg_pic = matches!(shape.kind, ShapeKind::Picture(_))
+                    && f.height >= slide_size.height * 95 / 100;
+                content_boxes.push((s_idx, f, is_split_bg_pic));
+            }
         }
     }
+
+    // Check pairwise bounding-box overlap among content shapes
+    let mut reported_overlap = false;
+    for i in 0..content_boxes.len() {
+        if reported_overlap {
+            break;
+        }
+        let (idx_a, a, bg_a) = content_boxes[i];
+        for &(idx_b, b, bg_b) in &content_boxes[(i + 1)..] {
+            if bg_a && bg_b {
+                continue;
+            }
+            let ix0 = a.x.max(b.x);
+            let iy0 = a.y.max(b.y);
+            let ix1 = (a.x + a.width).min(b.x + b.width);
+            let iy1 = (a.y + a.height).min(b.y + b.height);
+            if ix1 <= ix0 || iy1 <= iy0 {
+                continue;
+            }
+            let inter_area = (ix1 - ix0) as i128 * (iy1 - iy0) as i128;
+            let area_a = (a.width as i128) * (a.height as i128);
+            let area_b = (b.width as i128) * (b.height as i128);
+            let min_area = area_a.min(area_b).max(1);
+            // Ignore deliberate nesting (e.g. badge/icon inside a larger card)
+            let a_inside_b = a.x >= b.x - tolerance
+                && a.y >= b.y - tolerance
+                && a.x + a.width <= b.x + b.width + tolerance
+                && a.y + a.height <= b.y + b.height + tolerance;
+            let b_inside_a = b.x >= a.x - tolerance
+                && b.y >= a.y - tolerance
+                && b.x + b.width <= a.x + a.width + tolerance
+                && b.y + b.height <= a.y + a.height + tolerance;
+            if !a_inside_b && !b_inside_a && inter_area * 100 > min_area * 18 {
+                diags.push(SlideLayoutDiagnostic {
+                    slide_index,
+                    kind: "shape_overlap",
+                    message: format!(
+                        "Slide {} shapes #{} and #{} overlap significantly; consider simplifying or splitting.",
+                        slide_index + 1,
+                        idx_a + 1,
+                        idx_b + 1,
+                    ),
+                });
+                reported_overlap = true;
+                break;
+            }
+        }
+    }
+
     if min_body_hp < 1200 {
         diags.push(SlideLayoutDiagnostic {
             slide_index,
@@ -2484,6 +2907,7 @@ pub(super) struct AutoLayoutContext<'a> {
     pub slide_title: Option<String>,
     pub layout_hint: LayoutHint,
     pub animate_mode: AnimateMode,
+    pub chart_hint: Option<&'a str>,
     pub palette: &'a SlidePalette,
     pub ds_theme: Option<&'a DesignSystemTheme>,
     pub explicit_bg: Option<Rgb>,
@@ -2491,6 +2915,39 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_explicit_theme: bool,
     pub has_header: bool,
     pub has_footer: bool,
+}
+
+/// Returns true if the slide will be rendered as a Cover or Section divider
+/// (used to suppress deck-wide header/footer/page chrome on title slides).
+pub(super) fn is_cover_or_section_slide(ctx: &AutoLayoutContext<'_>, blocks: &[RichBlock<'_>]) -> bool {
+    let has_split_bg = blocks.iter().any(|b| {
+        matches!(
+            b,
+            RichBlock::Picture { alt_text, .. }
+                if matches!(parse_bg_directive(alt_text), Some(BgKind::SplitLeft(_) | BgKind::SplitRight(_)))
+        )
+    });
+    if has_split_bg {
+        return false;
+    }
+    let non_bg_blocks: Vec<&RichBlock<'_>> = blocks
+        .iter()
+        .filter(|b| !matches!(b, RichBlock::Picture { alt_text, .. } if parse_bg_directive(alt_text).is_some()))
+        .collect();
+    let is_title_only = non_bg_blocks.is_empty();
+    let is_short = non_bg_blocks.len() <= 2
+        && non_bg_blocks.iter().all(|b| matches!(b, RichBlock::Text(_) | RichBlock::Subheading { .. } | RichBlock::Quote { .. }))
+        && non_bg_blocks
+            .iter()
+            .filter_map(|b| match b {
+                RichBlock::Text(ps) | RichBlock::Quote { paragraphs: ps } => Some(ps.len()),
+                RichBlock::Subheading { .. } => Some(1),
+                _ => None,
+            })
+            .sum::<usize>()
+            <= 3;
+    matches!(ctx.layout_hint, LayoutHint::Cover | LayoutHint::Section | LayoutHint::Center)
+        || (ctx.layout_hint == LayoutHint::Auto && ctx.slide_title.is_some() && (is_title_only || is_short))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2603,6 +3060,17 @@ pub(super) fn layout_auto_slide(
             && let Some(kind) = parse_bg_directive(alt_text)
         {
             bg_image = Some((kind, media, size, alt_text.clone()));
+        }
+    }
+
+    // 0b. Convert Markdown tables to native editable charts when `<!-- _chart: ... -->` is set.
+    if let Some(chart_spec) = ctx.chart_hint {
+        for block in &mut blocks {
+            if let RichBlock::Table(tbl) = block
+                && let Some(chart) = flow_table_to_chart(tbl, chart_spec)
+            {
+                *block = RichBlock::Chart(Cow::Owned(chart));
+            }
         }
     }
 
@@ -3385,15 +3853,22 @@ fn layout_vertical_stack(
         return;
     }
 
+    let default_box_insets = Insets {
+        left: 91_440,
+        right: 91_440,
+        top: 45_720,
+        bottom: 45_720,
+    };
+
     // Fast path: single text flow occupies the entire area with autofit
     if items.len() == 1
         && let FlowItem::TextFlow(mut paras) = items.pop().unwrap()
     {
-        autofit_paragraphs(&mut paras, area.width, area.height, Insets::default(), 1100);
+        autofit_paragraphs(&mut paras, area.width, area.height, default_box_insets, 1100);
         let shape = take_or_new_textbox(
             body_placeholder,
             area,
-            make_text_body(paras, VerticalAnchor::Top, Insets::default()),
+            make_text_body(paras, VerticalAnchor::Top, default_box_insets),
             &mut presentation.slides[idx],
             fresh_shape_id,
         );
@@ -3407,7 +3882,7 @@ fn layout_vertical_stack(
         .iter()
         .map(|item| match item {
             FlowItem::TextFlow(ps) => {
-                estimate_paragraphs_height(ps, area.width, Insets::default()).max(360_000)
+                estimate_paragraphs_height(ps, area.width, default_box_insets).max(360_000)
             }
             FlowItem::Callout { paragraphs, .. } => estimate_paragraphs_height(
                 paragraphs,
@@ -3447,14 +3922,20 @@ fn layout_vertical_stack(
         let frame = EmuRect::new(area.x, y, area.width, h);
         match item {
             FlowItem::TextFlow(mut paras) => {
-                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1100);
-                let shape = take_or_new_textbox(
-                    body_placeholder,
-                    frame,
-                    make_text_body(paras, VerticalAnchor::Top, Insets::default()),
-                    &mut presentation.slides[idx],
-                    fresh_shape_id,
-                );
+                autofit_paragraphs(&mut paras, frame.width, frame.height, default_box_insets, 1100);
+                let has_math = paras.iter().any(|p| p.runs.iter().any(|r| r.style.math.is_some()));
+                let body = make_text_body(paras, VerticalAnchor::Top, default_box_insets);
+                let shape = if has_math {
+                    Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body))
+                } else {
+                    take_or_new_textbox(
+                        body_placeholder,
+                        frame,
+                        body,
+                        &mut presentation.slides[idx],
+                        fresh_shape_id,
+                    )
+                };
                 presentation.slides[idx].shapes.push(shape);
             }
             FlowItem::Callout { accent, background, paragraphs } => {
@@ -3602,6 +4083,7 @@ fn emit_visual_block(
                 .push(make_picture_shape(sid, frame, media, alt_text));
         }
         RichBlock::Chart(src_chart) => {
+            let src_chart = src_chart.as_ref();
             let sid = fresh_shape_id();
             let kind = match src_chart.groups.as_slice() {
                 [group]

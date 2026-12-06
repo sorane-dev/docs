@@ -89,8 +89,11 @@ Use numeric `###` headings for metrics—the engine automatically promotes them 
 ### 2. Before / After Comparisons & Arrow Timelines
 Write paired `Before` / `After` (or `課題` / `解決策`) headings for an arrow-bridged comparison, or `Step 1` / `Step 2` / `Step 3` for a numbered horizontal timeline with arrow connectors.
 
-### 3. Mermaid & PlantUML Diagrams
-Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**.
+### 3. Mermaid, PlantUML & Table-to-Chart
+Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. You can also turn any numeric Markdown table directly into a native editable chart with a single directive:
+- `<!-- _chart: column "四半期売上" -->` / `<!-- _chart: bar -->` / `<!-- _chart: line -->` / `<!-- _chart: pie -->`
+
+Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red).
 
 ### 4. Native LaTeX Math (OMML)
 Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
@@ -114,6 +117,7 @@ Override automatic detection on a single slide (`_`) or from that slide onward (
 
 - `<!-- _layout: cover | section | kpi | timeline | compare | cards | columns | split | visual-left | visual-top | grid | center | vertical -->`
 - `<!-- _animate: bullets | cards | fade | none -->`
+- `<!-- _chart: column | bar | line | pie ["Title"] -->`
 - `<!-- _class: lead | invert | kpi | timeline | compare | cards | columns | vertical -->`
 - `<!-- _backgroundColor: #0F172A -->` / `<!-- _color: #F8FAFC -->`
 - `<!-- _header: "..." -->` / `<!-- _footer: "..." -->` / `<!-- _paginate: false | skip | hold -->`
@@ -125,4 +129,4 @@ Override automatic detection on a single slide (`_`) or from that slide onward (
 1. **Rhythm & variety:** Alternate between KPI/card slides, timelines/comparisons, diagram/chart slides, and section dividers so consecutive slides do not share the same visual silhouette.
 2. **Card symmetry:** Keep Auto-Card / KPI slides to 2–4 `###` sections (Timeline to 3–5) with balanced bullet counts.
 3. **Diagram readability:** Keep Mermaid/PlantUML nodes concise (4–7 nodes per diagram). Use `flowchart LR` for wide horizontal slides.
-4. **Verify output:** Open in soraneDocs **Split** mode (`Source | Split | Visual`) or export with `ibisOffice --export pptx` / `--export png` to visually inspect margins, contrast, and diagram proportions.
+4. **Verify output:** Run `--export ai-json` to check `diagnostics` (`out_of_bounds`, `shape_overlap`, `text_overflow`, `font_shrunk`, `dense_table`, `high_text_density`), and open in soraneDocs **Split** mode (`Source | Split | Visual`) or export with `--export pptx` / `--export png` to visually inspect margins, contrast, and diagram proportions.
