@@ -162,6 +162,7 @@ fn is_directive(text: &str) -> bool {
                 | "image"
                 | "lang"
                 | "transition"
+                | "layout"
         )
     })
 }
@@ -316,6 +317,19 @@ fn apply_color_directive(persistent: &mut SlideColors, spot: &mut SlideColors, k
     }
 }
 
+fn parse_classes(value: &str) -> Vec<String> {
+    value
+        .split_whitespace()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn non_empty_opt(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 pub(super) struct SlideDirectives {
     pub body: String,
     pub notes: Option<String>,
@@ -324,6 +338,11 @@ pub(super) struct SlideDirectives {
     pub pptx_transition: Option<Transition>,
     pub background_color: Option<Rgb>,
     pub text_color: Option<Rgb>,
+    pub header: Option<String>,
+    pub footer: Option<String>,
+    pub theme: Option<String>,
+    pub layout: Option<String>,
+    pub classes: Vec<String>,
 }
 
 pub(super) struct Directives {
@@ -334,6 +353,15 @@ pub(super) struct Directives {
     first_transition: Option<Option<Transition>>,
     colors: SlideColors,
     first_colors: SlideColors,
+    header: Option<String>,
+    first_header: Option<Option<String>>,
+    footer: Option<String>,
+    first_footer: Option<Option<String>>,
+    theme: Option<String>,
+    layout: Option<String>,
+    first_layout: Option<Option<String>>,
+    classes: Vec<String>,
+    first_classes: Option<Vec<String>>,
 }
 
 impl Directives {
@@ -346,6 +374,15 @@ impl Directives {
             first_transition: None,
             colors: SlideColors::default(),
             first_colors: SlideColors::default(),
+            header: None,
+            first_header: None,
+            footer: None,
+            first_footer: None,
+            theme: None,
+            layout: None,
+            first_layout: None,
+            classes: Vec::new(),
+            first_classes: None,
         };
         for (key, value) in metadata
             .lines()
@@ -357,6 +394,15 @@ impl Directives {
                 "_paginate" => directives.first_slide = Some(PageMode::parse(value)),
                 "transition" => directives.transition = parse_transition(value),
                 "_transition" => directives.first_transition = Some(parse_transition(value)),
+                "header" => directives.header = non_empty_opt(value),
+                "_header" => directives.first_header = Some(non_empty_opt(value)),
+                "footer" => directives.footer = non_empty_opt(value),
+                "_footer" => directives.first_footer = Some(non_empty_opt(value)),
+                "theme" => directives.theme = non_empty_opt(value),
+                "layout" => directives.layout = non_empty_opt(value),
+                "_layout" => directives.first_layout = Some(non_empty_opt(value)),
+                "class" => directives.classes = parse_classes(value),
+                "_class" => directives.first_classes = Some(parse_classes(value)),
                 _ => apply_color_directive(&mut directives.colors, &mut directives.first_colors, key, value),
             }
         }
@@ -374,6 +420,10 @@ impl Directives {
         let mut spot_transition = self.first_transition.take();
         let mut pptx_transition = None;
         let mut spot_colors = std::mem::take(&mut self.first_colors);
+        let mut spot_header = self.first_header.take();
+        let mut spot_footer = self.first_footer.take();
+        let mut spot_layout = self.first_layout.take();
+        let mut spot_classes = self.first_classes.take();
         let mut fence = None;
         let mut lines = chunk.lines();
         while let Some(line) = lines.next() {
@@ -386,7 +436,10 @@ impl Directives {
                     lines.by_ref().take(comment.following_lines).for_each(drop);
                     continue;
                 }
-                let directive = is_marp && is_directive(text);
+                let directive = (is_marp && is_directive(text))
+                    || (!is_marp && text.lines().filter_map(setting).any(|(key, _)| {
+                        matches!(key.trim_start_matches('_'), "layout" | "class" | "header" | "footer")
+                    }));
                 let note = text.strip_prefix("notes:").or_else(|| {
                     (is_marp && !text.starts_with("pptx-") && !directive).then_some(text)
                 });
@@ -403,6 +456,15 @@ impl Directives {
                             "_paginate" => spot = Some(PageMode::parse(value)),
                             "transition" => self.transition = parse_transition(value),
                             "_transition" => spot_transition = Some(parse_transition(value)),
+                            "header" => self.header = non_empty_opt(value),
+                            "_header" => spot_header = Some(non_empty_opt(value)),
+                            "footer" => self.footer = non_empty_opt(value),
+                            "_footer" => spot_footer = Some(non_empty_opt(value)),
+                            "theme" => self.theme = non_empty_opt(value),
+                            "layout" => self.layout = non_empty_opt(value),
+                            "_layout" => spot_layout = Some(non_empty_opt(value)),
+                            "class" => self.classes = parse_classes(value),
+                            "_class" => spot_classes = Some(parse_classes(value)),
                             _ => apply_color_directive(&mut self.colors, &mut spot_colors, key, value),
                         }
                     }
@@ -420,6 +482,7 @@ impl Directives {
         let page = is_marp
             .then(|| self.next_page(spot.unwrap_or(self.mode)))
             .flatten();
+        let classes = spot_classes.unwrap_or_else(|| self.classes.clone());
         Ok(SlideDirectives {
             body: body.join("\n"),
             notes: (!notes.is_empty()).then(|| notes.join("\n")),
@@ -428,6 +491,11 @@ impl Directives {
             pptx_transition,
             background_color: spot_colors.background.or(self.colors.background),
             text_color: spot_colors.foreground.or(self.colors.foreground),
+            header: spot_header.unwrap_or_else(|| self.header.clone()),
+            footer: spot_footer.unwrap_or_else(|| self.footer.clone()),
+            theme: self.theme.clone(),
+            layout: spot_layout.unwrap_or_else(|| self.layout.clone()),
+            classes,
         })
     }
 

@@ -5,6 +5,13 @@
 
   const featuredItems = [
     {
+      title: 'Markdown 自動レイアウト・プレゼン ウォークスルー',
+      subtitle: 'Mermaid・PlantUML・OMML数式・Callout・カード・縦書きを座標指定なしでネイティブ PPTX 生成',
+      name: 'slide-auto-layout-walkthrough.md',
+      url: '/samples/slide-auto-layout-walkthrough.md',
+      badge: 'スライド',
+    },
+    {
       title: 'Spot 受付名簿テンプレート（JSON 展開・名寄せ）',
       subtitle: 'Sorane Spot の受付フォームから回収した JSON を SORANE.JSONTABLE・FIELDMATCH で一覧・集計',
       name: 'spot-roster-template.sheet.md',
@@ -140,5 +147,6 @@
   window.ibisOfficeOptions = {
     ...(window.ibisOfficeOptions || {}),
     startView,
+    defaultOpen: window.ibisOfficeOptions?.defaultOpen ?? '/samples/slide-auto-layout-walkthrough.md',
   };
 })();

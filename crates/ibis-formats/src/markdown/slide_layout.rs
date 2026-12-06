@@ -1,0 +1,2477 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork (contributed under the ibisOffice CLA, https://github.com/ibisjp/ibis-office/issues/226)
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+//! Full-stack automatic slide layout engine for Markdown presentations.
+//!
+//! Translates rich Markdown structures (headings, nested lists, inline/display
+//! LaTeX math, callouts, quotes, fenced code blocks, GFM tables, Mermaid and
+//! PlantUML diagrams, native charts, and images) into editable PowerPoint
+//! shapes with automatic layout selection, CJK-aware text wrapping estimation,
+//! and overflow autofit.
+
+use std::collections::HashMap;
+
+use ibis_doc_model::{
+    AltText, AutoShape, Block, Bullet, CellBorders, Chart, ChartType, Color, Emu, EmuRect, EmuSize,
+    Fill, FlowAlign, FlowParagraph, FlowRunKind, FlowTable, Geometry, Insets, LineAlignment,
+    LineCap, LineCompound, LineDash, LineEnd, LineJoin, ListRef, MediaId, Paragraph, Picture,
+    Presentation, Rgb, Run, RunStyle, Shadow, Shape, ShapeId, ShapeKind, SlideId, SlideLink,
+    Strike, Stroke, Table, TableCell, TableRow, TableStyleOptions, TextAlign, TextAutofit,
+    TextBody, TileAlign, VerticalAnchor, VerticalKind, VerticalMerge,
+};
+
+use crate::design_system::DesignSystemTheme;
+use crate::save::{NewChartKind, Source};
+
+const EMU_PER_HP: i64 = 127; // 1 pt = 12_700 EMU, 1 hp (1/100 pt) = 127 EMU
+const STANDARD_W: i64 = EmuSize::WIDESCREEN.width; // 12_192_000
+const STANDARD_H: i64 = EmuSize::WIDESCREEN.height; // 6_858_000
+
+const MARGIN_X: i64 = 720_000;
+const TITLE_Y: i64 = 320_000;
+const TITLE_H: i64 = 960_000;
+const CONTENT_TOP: i64 = 1_440_000;
+const CONTENT_BOTTOM_MARGIN: i64 = 520_000;
+const BLOCK_GAP: i64 = 180_000;
+const COLUMN_GAP: i64 = 260_000;
+
+/// Built-in visual palette resolved from design system tokens, theme presets,
+/// and per-slide color/invert overrides.
+#[derive(Clone, Debug)]
+pub(super) struct SlidePalette {
+    pub primary: Rgb,
+    pub secondary: Rgb,
+    pub text: Rgb,
+    pub muted: Rgb,
+    pub surface: Rgb,
+    pub surface_subtle: Rgb,
+    pub card_border: Rgb,
+    pub code_bg: Rgb,
+    pub code_text: Rgb,
+    pub table_header_bg: Rgb,
+    pub table_header_text: Rgb,
+    pub table_stripe_bg: Rgb,
+    pub table_border: Rgb,
+    pub slide_bg: Option<Rgb>,
+    pub heading_font: Option<String>,
+    pub body_font: Option<String>,
+    pub cover_title_hp: u32,
+    pub title_hp: u32,
+    pub body_hp: u32,
+    pub is_dark: bool,
+}
+
+impl SlidePalette {
+    pub(super) fn resolve(
+        ds_theme: Option<&DesignSystemTheme>,
+        theme_name: Option<&str>,
+        classes: &[String],
+        explicit_bg: Option<Rgb>,
+        explicit_text: Option<Rgb>,
+    ) -> Self {
+        let invert = classes.iter().any(|c| c == "invert");
+        let preset = theme_name.map(|s| s.trim().to_ascii_lowercase());
+        let is_dark = invert || preset.as_deref() == Some("dark");
+
+        let mut p = if is_dark {
+            Self {
+                primary: Rgb(0x60A5FA),
+                secondary: Rgb(0x34D399),
+                text: Rgb(0xF8FAFC),
+                muted: Rgb(0x94A3B8),
+                surface: Rgb(0x0F172A),
+                surface_subtle: Rgb(0x1E293B),
+                card_border: Rgb(0x334155),
+                code_bg: Rgb(0x1E293B),
+                code_text: Rgb(0xE2E8F0),
+                table_header_bg: Rgb(0x1D4ED8),
+                table_header_text: Rgb::WHITE,
+                table_stripe_bg: Rgb(0x1E293B),
+                table_border: Rgb(0x334155),
+                slide_bg: Some(Rgb(0x0F172A)),
+                heading_font: None,
+                body_font: None,
+                cover_title_hp: 4200,
+                title_hp: 2800,
+                body_hp: 1800,
+                is_dark: true,
+            }
+        } else {
+            match preset.as_deref() {
+                Some("editorial") => Self {
+                    primary: Rgb(0x1E3A5F),
+                    secondary: Rgb(0xB45309),
+                    text: Rgb(0x1C1917),
+                    muted: Rgb(0x57534E),
+                    surface: Rgb(0xFAF9F6),
+                    surface_subtle: Rgb(0xF3F0E8),
+                    card_border: Rgb(0xDDD6C7),
+                    code_bg: Rgb(0xF5F2EB),
+                    code_text: Rgb(0x1E293B),
+                    table_header_bg: Rgb(0x1E3A5F),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF3F0E8),
+                    table_border: Rgb(0xDDD6C7),
+                    slide_bg: Some(Rgb(0xFAF9F6)),
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4200,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                Some("minimal") => Self {
+                    primary: Rgb(0x111827),
+                    secondary: Rgb(0x2563EB),
+                    text: Rgb(0x111827),
+                    muted: Rgb(0x6B7280),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xF9FAFB),
+                    card_border: Rgb(0xE5E7EB),
+                    code_bg: Rgb(0xF3F4F6),
+                    code_text: Rgb(0x111827),
+                    table_header_bg: Rgb(0x111827),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF9FAFB),
+                    table_border: Rgb(0xE5E7EB),
+                    slide_bg: None,
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4000,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+                _ => Self {
+                    // Default / modern slate-blue palette; keeps slide background transparent
+                    // unless explicitly requested so master/default white stays intact.
+                    primary: Rgb(0x1D4ED8),
+                    secondary: Rgb(0x0F766E),
+                    text: Rgb(0x0F172A),
+                    muted: Rgb(0x475569),
+                    surface: Rgb::WHITE,
+                    surface_subtle: Rgb(0xF1F5F9),
+                    card_border: Rgb(0xCBD5E1),
+                    code_bg: Rgb(0xF8FAFC),
+                    code_text: Rgb(0x1E293B),
+                    table_header_bg: Rgb(0x1E3A8A),
+                    table_header_text: Rgb::WHITE,
+                    table_stripe_bg: Rgb(0xF8FAFC),
+                    table_border: Rgb(0xCBD5E1),
+                    slide_bg: None,
+                    heading_font: None,
+                    body_font: None,
+                    cover_title_hp: 4000,
+                    title_hp: 2800,
+                    body_hp: 1800,
+                    is_dark: false,
+                },
+            }
+        };
+
+        if let Some(theme) = ds_theme {
+            p.primary = theme.primary;
+            p.secondary = theme.secondary;
+            if !is_dark {
+                p.text = theme.text;
+                p.surface = theme.surface;
+                p.surface_subtle = theme.surface_subtle;
+                p.table_header_bg = theme.primary;
+                p.table_stripe_bg = theme.surface_subtle;
+            }
+            p.heading_font = theme.heading_font.clone();
+            p.body_font = theme.body_font.clone();
+            p.cover_title_hp = theme.slide_cover_title_hp;
+            p.title_hp = theme.slide_title_hp;
+            p.body_hp = theme.slide_body_hp;
+        }
+
+        if let Some(bg) = explicit_bg {
+            p.slide_bg = Some(bg);
+            if is_rgb_dark(bg) && explicit_text.is_none() {
+                p.is_dark = true;
+                p.text = Rgb(0xF8FAFC);
+                p.muted = Rgb(0xCBD5E1);
+                p.surface_subtle = blend_rgb(bg, Rgb::WHITE, 12);
+                p.card_border = blend_rgb(bg, Rgb::WHITE, 25);
+            }
+        }
+        if let Some(fg) = explicit_text {
+            p.text = fg;
+        }
+        p
+    }
+
+    fn effective_text_color(&self, explicit_text: Option<Rgb>, ds_theme: Option<&DesignSystemTheme>) -> Option<Rgb> {
+        if explicit_text.is_some() {
+            explicit_text
+        } else if self.is_dark {
+            Some(self.text)
+        } else if let Some(theme) = ds_theme {
+            Some(theme.text)
+        } else {
+            None
+        }
+    }
+}
+
+fn is_rgb_dark(rgb: Rgb) -> bool {
+    let luma = 299 * u32::from(rgb.r()) + 587 * u32::from(rgb.g()) + 114 * u32::from(rgb.b());
+    luma < 128_000
+}
+
+fn blend_rgb(a: Rgb, b: Rgb, pct_b: u32) -> Rgb {
+    let pct_a = 100 - pct_b.min(100);
+    let mix = |ca: u8, cb: u8| ((u32::from(ca) * pct_a + u32::from(cb) * pct_b) / 100) as u8;
+    Rgb::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Optional explicit layout override from `layout:` / `_layout:` or `class:` / `_class:`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LayoutHint {
+    Auto,
+    Cover,
+    Section,
+    Cards,
+    Columns,
+    Split,
+    VisualLeft,
+    VisualTop,
+    Grid,
+    Center,
+    Vertical,
+}
+
+impl LayoutHint {
+    pub(super) fn resolve(layout: Option<&str>, classes: &[String]) -> Self {
+        if let Some(raw) = layout {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "cover" | "title" => return Self::Cover,
+                "section" | "divider" | "lead" => return Self::Section,
+                "cards" | "card" => return Self::Cards,
+                "columns" | "cols" | "cols-2" | "cols-3" | "compare" => return Self::Columns,
+                "split" | "visual-right" => return Self::Split,
+                "visual-left" | "left" => return Self::VisualLeft,
+                "visual-top" | "wide" | "stack" => return Self::VisualTop,
+                "grid" => return Self::Grid,
+                "center" | "centered" => return Self::Center,
+                "vertical" | "tategaki" => return Self::Vertical,
+                _ => {}
+            }
+        }
+        for class in classes {
+            match class.as_str() {
+                "lead" => return Self::Section,
+                "cards" => return Self::Cards,
+                "columns" | "cols-2" | "cols-3" => return Self::Columns,
+                "visual-left" => return Self::VisualLeft,
+                "visual-top" | "wide" => return Self::VisualTop,
+                "grid" => return Self::Grid,
+                "center" => return Self::Center,
+                "vertical" | "tategaki" => return Self::Vertical,
+                _ => {}
+            }
+        }
+        Self::Auto
+    }
+}
+
+/// Rich semantic block extracted from a slide's parsed `FlowDocument`.
+pub(super) enum RichBlock<'a> {
+    Subheading {
+        paragraph: Paragraph,
+    },
+    Text(Vec<Paragraph>),
+    Callout {
+        accent: Rgb,
+        background: Rgb,
+        paragraphs: Vec<Paragraph>,
+    },
+    Quote {
+        paragraphs: Vec<Paragraph>,
+    },
+    Code {
+        language: Option<String>,
+        code: String,
+    },
+    DisplayMath {
+        paragraph: Paragraph,
+    },
+    Table(&'a FlowTable),
+    Picture {
+        media: MediaId,
+        size: EmuSize,
+        alt_text: &'a AltText,
+    },
+    Chart(&'a Chart),
+}
+
+impl RichBlock<'_> {
+    fn is_visual(&self) -> bool {
+        matches!(self, Self::Table(_) | Self::Picture { .. } | Self::Chart(_))
+    }
+
+    fn is_wide_visual(&self) -> bool {
+        match self {
+            Self::Table(tbl) => tbl.columns.len() >= 4,
+            Self::Picture { size, .. } => {
+                size.height > 0 && (size.width as f64 / size.height as f64) >= 1.45
+            }
+            Self::Chart(chart) => matches!(
+                chart.groups.as_slice(),
+                [g] if matches!(g.kind, ChartType::Line | ChartType::Bar { .. })
+            ),
+            _ => false,
+        }
+    }
+
+    fn aspect_ratio(&self) -> f64 {
+        match self {
+            Self::Picture { size, .. } if size.height > 0 => {
+                (size.width as f64 / size.height as f64).clamp(0.4, 3.5)
+            }
+            Self::Table(tbl) => {
+                let cols = tbl.columns.len().max(1) as f64;
+                let rows = tbl.rows.len().max(1) as f64;
+                (cols * 2.2 / rows).clamp(0.6, 3.0)
+            }
+            Self::Chart(_) => 1.5,
+            _ => 1.4,
+        }
+    }
+}
+
+fn scale_rect(frame: EmuRect, slide: EmuSize) -> EmuRect {
+    let sx = |v: i64| v * slide.width / STANDARD_W;
+    let sy = |v: i64| v * slide.height / STANDARD_H;
+    EmuRect::new(sx(frame.x), sy(frame.y), sx(frame.width), sy(frame.height))
+}
+
+fn scale_x(v: i64, slide: EmuSize) -> Emu {
+    v * slide.width / STANDARD_W
+}
+
+fn scale_y(v: i64, slide: EmuSize) -> Emu {
+    v * slide.height / STANDARD_H
+}
+
+fn solid_stroke(color: Rgb, width: Emu) -> Stroke {
+    Stroke {
+        color: Color::opaque(color),
+        width,
+        dashed: false,
+        head: LineEnd::None,
+        tail: LineEnd::None,
+        dash: LineDash::Solid,
+        cap: LineCap::Flat,
+        join: LineJoin::Round,
+        compound: LineCompound::Single,
+        alignment: LineAlignment::Center,
+        fill: None,
+        min_drawn_width: 0,
+    }
+}
+
+fn subtle_card_shadow(is_dark: bool) -> Shadow {
+    Shadow {
+        color: Color {
+            rgb: Rgb::BLACK,
+            alpha: if is_dark { 90 } else { 28 },
+            theme: None,
+        },
+        blur: 76_200,      // ~6 pt
+        distance: 25_400,  // ~2 pt
+        direction: 5_400_000, // 90 deg (downward)
+        sx: 100_000,
+        sy: 100_000,
+        kx: 0,
+        ky: 0,
+        align: TileAlign::TopLeft,
+        rot_with_shape: false,
+    }
+}
+
+fn heading_level(style: Option<&str>) -> Option<u8> {
+    let rest = style?.strip_prefix("Heading")?;
+    rest.parse::<u8>().ok().filter(|lvl| (1..=6).contains(lvl))
+}
+
+fn is_code_style(style: Option<&str>) -> bool {
+    style.is_some_and(|s| s.starts_with(super::MARKDOWN_CODE_STYLE_PREFIX))
+}
+
+fn code_language_from_style(style: Option<&str>) -> Option<String> {
+    let s = style?;
+    let suffix = s.strip_prefix(super::MARKDOWN_CODE_STYLE_PREFIX)?;
+    let lang = suffix.trim_start_matches(['-', ':', ' ']).trim();
+    (!lang.is_empty()).then(|| lang.to_owned())
+}
+
+fn is_quote_style(style: Option<&str>) -> bool {
+    style.is_some_and(|s| s.starts_with(super::MARKDOWN_QUOTE_STYLE))
+}
+
+fn is_display_math_paragraph(p: &FlowParagraph) -> bool {
+    !p.runs.is_empty()
+        && p.runs
+            .iter()
+            .all(|r| matches!(r.kind, FlowRunKind::Math { display: true, .. }))
+}
+
+fn flow_align_to_text_align(align: FlowAlign) -> Option<TextAlign> {
+    match align {
+        FlowAlign::Center => Some(TextAlign::Center),
+        FlowAlign::Right => Some(TextAlign::Right),
+        FlowAlign::Justify | FlowAlign::Distribute => Some(TextAlign::Justify),
+        FlowAlign::Left => None,
+    }
+}
+
+fn extract_link_url(link: &ibis_doc_model::Link) -> Option<&str> {
+    match link {
+        ibis_doc_model::Link::Url(url) => Some(url.as_str()),
+        ibis_doc_model::Link::Titled { target, .. } => extract_link_url(target),
+        ibis_doc_model::Link::Anchor(_) => None,
+    }
+}
+
+/// Convert a [`FlowParagraph`] to a presentation [`Paragraph`] preserving
+/// inline/display OMML math, bold/italic/strikethrough, inline code styling,
+/// hyperlinks, list levels/indents, and alignment.
+pub(super) fn convert_flow_paragraph(
+    p: &FlowParagraph,
+    palette: &SlidePalette,
+    ds_theme: Option<&DesignSystemTheme>,
+    explicit_text: Option<Rgb>,
+    font_size_override: Option<u32>,
+    bold_override: Option<bool>,
+    italic_override: Option<bool>,
+    color_override: Option<Rgb>,
+) -> Option<Paragraph> {
+    let mut code_check = String::new();
+    for run in &p.runs {
+        match &run.kind {
+            FlowRunKind::Text(text) => code_check.push_str(text),
+            FlowRunKind::LineBreak => code_check.push('\n'),
+            FlowRunKind::Tab => code_check.push('\t'),
+            _ => {}
+        }
+    }
+    if super::is_literal_mermaid_fence(&code_check) {
+        return Some(Paragraph {
+            runs: vec![Run {
+                text: code_check,
+                style: Default::default(),
+            }],
+            ..Default::default()
+        });
+    }
+
+    let base_size = font_size_override.unwrap_or(palette.body_hp);
+    let body_font = palette.body_font.clone();
+    let default_color = color_override.or_else(|| palette.effective_text_color(explicit_text, ds_theme));
+
+    let mut runs: Vec<Run> = Vec::new();
+    for r in &p.runs {
+        match &r.kind {
+            FlowRunKind::Text(t) => {
+                let is_inline_code = r.char_style.as_deref().is_some_and(|s| s.contains("Code"))
+                    || r.format.font.as_deref().is_some_and(|f| {
+                        let fl = f.to_ascii_lowercase();
+                        fl.contains("mono") || fl.contains("consolas") || fl.contains("courier")
+                    });
+                let run_font = if is_inline_code {
+                    Some("Consolas".to_string())
+                } else {
+                    body_font.clone()
+                };
+                let run_color = if r.link.is_some() {
+                    Some(palette.primary)
+                } else {
+                    r.format.color.or(default_color)
+                };
+                let run_size = if is_inline_code {
+                    (base_size * 90 / 100).max(1000)
+                } else {
+                    base_size
+                };
+                let link = r.link.as_ref().and_then(extract_link_url).and_then(|url| {
+                    (url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:"))
+                        .then(|| SlideLink::Url(url.to_string()))
+                });
+                runs.push(Run {
+                    text: t.clone(),
+                    style: RunStyle {
+                        bold: bold_override.or(r.format.bold),
+                        italic: italic_override.or(r.format.italic),
+                        underline: link.is_some() || r.format.underline.unwrap_or(false),
+                        strike: if r.format.strike.unwrap_or(false) {
+                            Strike::Single
+                        } else {
+                            Strike::None
+                        },
+                        font_size: Some(run_size),
+                        font: run_font,
+                        color: run_color,
+                        highlight: is_inline_code.then_some(palette.code_bg),
+                        link,
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            FlowRunKind::LineBreak => {
+                runs.push(Run {
+                    text: "\n".to_string(),
+                    style: RunStyle {
+                        font_size: Some(base_size),
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            FlowRunKind::Tab => {
+                runs.push(Run {
+                    text: "    ".to_string(),
+                    style: RunStyle {
+                        font_size: Some(base_size),
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            FlowRunKind::Math { math, display } => {
+                let plain = math
+                    .run_text()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(" ")
+                    .to_string();
+                let math_size = if *display {
+                    (base_size * 120 / 100).min(2800)
+                } else {
+                    base_size
+                };
+                runs.push(Run {
+                    text: plain,
+                    style: RunStyle {
+                        font_size: Some(math_size),
+                        color: default_color,
+                        math: Some(Box::new(math.clone())),
+                        math_inline: !display,
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            FlowRunKind::Ruby { base, text, .. } => {
+                runs.push(Run {
+                    text: format!("{base}({text})"),
+                    style: RunStyle {
+                        font_size: Some(base_size),
+                        font: body_font.clone(),
+                        color: default_color,
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            FlowRunKind::CheckBox { checked, .. } => {
+                runs.push(Run {
+                    text: if *checked { "☑ " } else { "☐ " }.to_string(),
+                    style: RunStyle {
+                        font_size: Some(base_size),
+                        color: Some(palette.primary),
+                        ..RunStyle::default()
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if runs.is_empty() {
+        return None;
+    }
+
+    let (bullet, level, margin_left, indent) = if let Some(ListRef { num_id, level }) = p.list {
+        let lvl = level.min(4) as u8;
+        let glyph = if num_id == 2 {
+            "1.".to_string()
+        } else {
+            match lvl {
+                0 => "•",
+                1 => "◦",
+                _ => "▪",
+            }
+            .to_string()
+        };
+        let mar_l = 240_000 + i64::from(lvl) * 260_000;
+        let ind = -200_000;
+        (
+            Some(Bullet {
+                text: glyph,
+                picture: None,
+                size: 100_000,
+                color: Some(palette.primary),
+                color_theme: None,
+                auto: None,
+                symbol: None,
+                font: None,
+            }),
+            lvl,
+            mar_l,
+            ind,
+        )
+    } else {
+        (None, 0u8, 0, 0)
+    };
+
+    Some(Paragraph {
+        runs,
+        align: flow_align_to_text_align(p.align),
+        margin_left,
+        indent,
+        bullet,
+        level,
+        space_after: 600,
+        ..Paragraph::default()
+    })
+}
+
+/// Extract rich semantic blocks from `body_blocks` of a non-positioned slide.
+pub(super) fn extract_rich_blocks<'a>(
+    body_blocks: &[&'a Block],
+    media_remap: &HashMap<MediaId, MediaId>,
+    palette: &SlidePalette,
+    ds_theme: Option<&DesignSystemTheme>,
+    explicit_text: Option<Rgb>,
+) -> Vec<RichBlock<'a>> {
+    let mut blocks: Vec<RichBlock<'a>> = Vec::new();
+    let mut i = 0;
+
+    while i < body_blocks.len() {
+        match body_blocks[i] {
+            Block::Table(tbl) => {
+                blocks.push(RichBlock::Table(tbl));
+                i += 1;
+            }
+            Block::Paragraph(p) => {
+                // 1. Check embedded pictures/charts first
+                let mut visuals: Vec<RichBlock<'a>> = Vec::new();
+                for r in &p.runs {
+                    match &r.kind {
+                        FlowRunKind::Picture { media, size, look } => {
+                            if let Some(&new_mid) = media_remap.get(media) {
+                                visuals.push(RichBlock::Picture {
+                                    media: new_mid,
+                                    size: *size,
+                                    alt_text: &look.alt_text,
+                                });
+                            }
+                        }
+                        FlowRunKind::Shape(shape) => match &shape.kind {
+                            ShapeKind::Chart(chart) => visuals.push(RichBlock::Chart(chart)),
+                            ShapeKind::Picture(picture) => {
+                                if let Some(&media) = media_remap.get(&picture.media) {
+                                    let size = EmuSize::new(shape.frame.width, shape.frame.height);
+                                    visuals.push(RichBlock::Picture {
+                                        media,
+                                        size,
+                                        alt_text: &picture.alt_text,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                if !visuals.is_empty() {
+                    blocks.extend(visuals);
+                    i += 1;
+                    continue;
+                }
+
+                // 2. Callout block (title paragraph + following quote paragraphs)
+                if let Some((kind, _, _, _)) = super::markdown_callout_title(p.style.as_deref()) {
+                    let accent = p
+                        .direct
+                        .borders[3]
+                        .as_ref()
+                        .and_then(|b| b.as_ref())
+                        .map(|b| b.color)
+                        .unwrap_or_else(|| super::callout_colors(kind).0);
+                    let background = if palette.is_dark {
+                        blend_rgb(palette.surface_subtle, accent, 16)
+                    } else {
+                        p.direct
+                            .shading
+                            .flatten()
+                            .unwrap_or_else(|| super::callout_colors(kind).1)
+                    };
+                    let mut paras = Vec::new();
+                    if let Some(mut title_para) = convert_flow_paragraph(
+                        p,
+                        palette,
+                        ds_theme,
+                        explicit_text,
+                        Some((palette.body_hp * 95 / 100).max(1400)),
+                        Some(true),
+                        None,
+                        Some(accent),
+                    ) {
+                        title_para.space_after = 350;
+                        paras.push(title_para);
+                    }
+                    i += 1;
+                    while i < body_blocks.len() {
+                        if let Block::Paragraph(next_p) = body_blocks[i]
+                            && is_quote_style(next_p.style.as_deref())
+                            && super::markdown_callout_title(next_p.style.as_deref()).is_none()
+                        {
+                            if let Some(mut body_p) = convert_flow_paragraph(
+                                next_p,
+                                palette,
+                                ds_theme,
+                                explicit_text,
+                                Some((palette.body_hp * 90 / 100).max(1300)),
+                                None,
+                                None,
+                                None,
+                            ) {
+                                body_p.space_after = 300;
+                                paras.push(body_p);
+                            }
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if !paras.is_empty() {
+                        blocks.push(RichBlock::Callout {
+                            accent,
+                            background,
+                            paragraphs: paras,
+                        });
+                    }
+                    continue;
+                }
+
+                // 3. Regular blockquote
+                if is_quote_style(p.style.as_deref()) {
+                    let mut paras = Vec::new();
+                    while i < body_blocks.len() {
+                        if let Block::Paragraph(next_p) = body_blocks[i]
+                            && is_quote_style(next_p.style.as_deref())
+                            && super::markdown_callout_title(next_p.style.as_deref()).is_none()
+                        {
+                            if let Some(mut qp) = convert_flow_paragraph(
+                                next_p,
+                                palette,
+                                ds_theme,
+                                explicit_text,
+                                Some((palette.body_hp * 95 / 100).max(1400)),
+                                None,
+                                Some(true),
+                                Some(palette.muted),
+                            ) {
+                                qp.space_after = 350;
+                                paras.push(qp);
+                            }
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if !paras.is_empty() {
+                        blocks.push(RichBlock::Quote { paragraphs: paras });
+                    }
+                    continue;
+                }
+
+                // 4. Fenced code block (merge consecutive code paragraphs)
+                if is_code_style(p.style.as_deref()) {
+                    let raw = super::flow_paragraph_plain_text(p);
+                    if super::is_literal_mermaid_fence(&raw) {
+                        if let Some(para) = convert_flow_paragraph(
+                            p, palette, ds_theme, explicit_text, None, None, None, None,
+                        ) {
+                            if let Some(RichBlock::Text(list)) = blocks.last_mut() {
+                                list.push(para);
+                            } else {
+                                blocks.push(RichBlock::Text(vec![para]));
+                            }
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    let language = code_language_from_style(p.style.as_deref());
+                    let mut code_lines = vec![raw];
+                    i += 1;
+                    while i < body_blocks.len() {
+                        if let Block::Paragraph(next_p) = body_blocks[i]
+                            && is_code_style(next_p.style.as_deref())
+                        {
+                            let next_raw = super::flow_paragraph_plain_text(next_p);
+                            if super::is_literal_mermaid_fence(&next_raw) {
+                                break;
+                            }
+                            code_lines.push(next_raw);
+                            i += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    blocks.push(RichBlock::Code {
+                        language,
+                        code: code_lines.join("\n"),
+                    });
+                    continue;
+                }
+
+                // 5. Display math block
+                if is_display_math_paragraph(p) {
+                    if let Some(mut mp) = convert_flow_paragraph(
+                        p, palette, ds_theme, explicit_text, None, None, None, None,
+                    ) {
+                        mp.align = Some(TextAlign::Center);
+                        mp.space_after = 400;
+                        blocks.push(RichBlock::DisplayMath { paragraph: mp });
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                // 6. Subheading (## / ### / #### inside the slide body)
+                if let Some(level) = heading_level(p.style.as_deref()) {
+                    let sub_size = match level {
+                        1 | 2 => (palette.body_hp * 125 / 100).min(2600),
+                        3 => (palette.body_hp * 112 / 100).min(2300),
+                        _ => (palette.body_hp * 105 / 100).min(2100),
+                    };
+                    if let Some(mut hp) = convert_flow_paragraph(
+                        p,
+                        palette,
+                        ds_theme,
+                        explicit_text,
+                        Some(sub_size),
+                        Some(true),
+                        None,
+                        Some(explicit_text.unwrap_or(palette.primary)),
+                    ) {
+                        hp.space_before = 400;
+                        hp.space_after = 350;
+                        blocks.push(RichBlock::Subheading { paragraph: hp });
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                // 7. Regular paragraph / list item
+                if let Some(para) = convert_flow_paragraph(
+                    p, palette, ds_theme, explicit_text, None, None, None, None,
+                ) {
+                    if let Some(RichBlock::Text(list)) = blocks.last_mut() {
+                        list.push(para);
+                    } else {
+                        blocks.push(RichBlock::Text(vec![para]));
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+
+    blocks
+}
+
+// ============================================================================
+// CJK-aware text measurement & autofit
+// ============================================================================
+
+fn text_display_units(text: &str) -> f64 {
+    text.chars()
+        .map(|c| {
+            if ibis_doc_model::text::is_east_asian(c) {
+                1.0
+            } else if c.is_ascii_uppercase() || c == 'W' || c == 'M' {
+                0.68
+            } else {
+                0.55
+            }
+        })
+        .sum()
+}
+
+fn estimate_paragraph_height(para: &Paragraph, box_width: Emu) -> Emu {
+    let font_hp = para
+        .runs
+        .iter()
+        .filter_map(|r| r.style.font_size)
+        .max()
+        .unwrap_or(1800);
+    let font_emu = i64::from(font_hp) * EMU_PER_HP;
+    let effective_width = (box_width - para.margin_left - para.margin_right).max(font_emu * 4);
+    let chars_per_line = (effective_width as f64 / font_emu as f64).max(4.0);
+
+    let mut total_lines: i64 = 0;
+    let mut current_line_units = 0.0f64;
+    let mut has_content = false;
+
+    for run in &para.runs {
+        if run.style.math.is_some() {
+            has_content = true;
+            current_line_units += text_display_units(&run.text).max(3.0);
+            continue;
+        }
+        let mut segments = run.text.split('\n');
+        if let Some(first) = segments.next() {
+            if !first.is_empty() {
+                has_content = true;
+            }
+            current_line_units += text_display_units(first);
+        }
+        for seg in segments {
+            total_lines += (current_line_units / chars_per_line).ceil().max(1.0) as i64;
+            current_line_units = text_display_units(seg);
+            has_content = true;
+        }
+    }
+    if has_content || total_lines == 0 {
+        total_lines += (current_line_units / chars_per_line).ceil().max(1.0) as i64;
+    }
+
+    let line_height = font_emu * 130 / 100;
+    let spacing = i64::from(para.space_before + para.space_after) * EMU_PER_HP;
+    total_lines * line_height + spacing
+}
+
+fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: Insets) -> Emu {
+    let inner_w = (box_width - insets.left - insets.right).max(500_000);
+    let content_h: Emu = paragraphs
+        .iter()
+        .map(|p| estimate_paragraph_height(p, inner_w))
+        .sum();
+    content_h + insets.top + insets.bottom
+}
+
+/// Shrink spacing and font sizes when estimated text height exceeds
+/// `available_height`, preventing overflow while preserving readability.
+fn autofit_paragraphs(
+    paragraphs: &mut [Paragraph],
+    box_width: Emu,
+    available_height: Emu,
+    insets: Insets,
+    min_font_hp: u32,
+) {
+    if paragraphs.is_empty() || available_height <= 0 {
+        return;
+    }
+    let mut est = estimate_paragraphs_height(paragraphs, box_width, insets);
+    if est <= available_height {
+        return;
+    }
+    // Pass 1: tighten paragraph spacing
+    for p in paragraphs.iter_mut() {
+        p.space_before = p.space_before * 60 / 100;
+        p.space_after = p.space_after * 60 / 100;
+    }
+    est = estimate_paragraphs_height(paragraphs, box_width, insets);
+    if est <= available_height {
+        return;
+    }
+    // Pass 2: scale font sizes proportionally down to min_font_hp
+    let ratio = (available_height as f64 / est as f64).sqrt().clamp(0.58, 0.95);
+    for p in paragraphs.iter_mut() {
+        for r in &mut p.runs {
+            if let Some(sz) = r.style.font_size {
+                let scaled = ((f64::from(sz) * ratio).round() as u32).max(min_font_hp);
+                r.style.font_size = Some(scaled);
+            }
+        }
+        p.space_after = (f64::from(p.space_after) * ratio).round() as u32;
+    }
+}
+
+fn make_text_body(paragraphs: Vec<Paragraph>, anchor: VerticalAnchor, insets: Insets) -> TextBody {
+    TextBody {
+        paragraphs,
+        insets,
+        anchor,
+        autofit: TextAutofit::Shrink,
+        ..TextBody::default()
+    }
+}
+
+// ============================================================================
+// Smart Table conversion (content-proportional columns + modern styling)
+// ============================================================================
+
+pub(super) fn build_slide_table(
+    tbl: &FlowTable,
+    total_width: Emu,
+    available_height: Emu,
+    palette: &SlidePalette,
+    ds_theme: Option<&DesignSystemTheme>,
+    explicit_text: Option<Rgb>,
+) -> Table {
+    let cols = tbl.columns.len().max(1);
+    let row_count = tbl.rows.len().max(1);
+
+    // Measure max display width per column for proportional allocation
+    let mut col_max_units = vec![3.0f64; cols];
+    for row in &tbl.rows {
+        let mut col_idx = 0usize;
+        for cell in &row.cells {
+            let span = cell.span.max(1) as usize;
+            if span == 1 && col_idx < cols {
+                let text: String = cell
+                    .blocks
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Paragraph(p) => Some(super::flow_paragraph_plain_text(p)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let units = text_display_units(text.trim());
+                if units > col_max_units[col_idx] {
+                    col_max_units[col_idx] = units;
+                }
+            }
+            col_idx += span;
+        }
+    }
+    let weights: Vec<f64> = col_max_units
+        .iter()
+        .map(|u| u.sqrt().clamp(2.2, 16.0))
+        .collect();
+    let total_weight: f64 = weights.iter().sum::<f64>().max(1.0);
+    let mut columns: Vec<Emu> = weights
+        .iter()
+        .map(|w| ((total_width as f64) * (*w / total_weight)).round() as Emu)
+        .collect();
+    // Adjust last column for rounding
+    let sum_cols: Emu = columns.iter().sum();
+    if let Some(last) = columns.last_mut() {
+        *last += total_width - sum_cols;
+    }
+
+    let cell_font_hp: u32 = if row_count >= 10 || cols >= 7 {
+        1100
+    } else if row_count >= 7 || cols >= 5 {
+        1300
+    } else {
+        1500
+    };
+    let row_height = (available_height / row_count as i64).clamp(320_000, 620_000);
+    let border_stroke = solid_stroke(palette.table_border, 6_350); // 0.5 pt
+    let header_border_stroke = solid_stroke(palette.table_header_bg, 12_700); // 1 pt
+
+    let covered = TableCell {
+        text: TextBody::default(),
+        fill: Fill::None,
+        borders: CellBorders::default(),
+        column_span: 1,
+        row_span: 1,
+        merged: true,
+    };
+
+    let has_header = tbl.rows.first().is_some_and(|row| row.header);
+    let mut vertical: HashMap<usize, usize> = HashMap::new();
+    let mut rows: Vec<TableRow> = Vec::new();
+
+    for (r_idx, row) in tbl.rows.iter().enumerate() {
+        let is_header = has_header && r_idx == 0;
+        let is_stripe = !is_header && r_idx % 2 == 0;
+        let cell_fill = if is_header {
+            Fill::Solid(Color::opaque(palette.table_header_bg))
+        } else if is_stripe {
+            Fill::Solid(Color::opaque(palette.table_stripe_bg))
+        } else {
+            Fill::Solid(Color::opaque(palette.surface))
+        };
+        let cell_text_color = if is_header {
+            Some(palette.table_header_text)
+        } else {
+            Some(explicit_text.unwrap_or(palette.text))
+        };
+        let borders = CellBorders {
+            top: is_header.then(|| header_border_stroke.clone()),
+            bottom: Some(if is_header {
+                header_border_stroke.clone()
+            } else {
+                border_stroke.clone()
+            }),
+            left: None,
+            right: None,
+            tl_to_br: None,
+            bl_to_tr: None,
+        };
+
+        let mut cells = Vec::new();
+        let mut continuing = HashMap::new();
+        for cell in &row.cells {
+            let column = cells.len();
+            let span = cell.span.max(1);
+            if cell.merge == VerticalMerge::Continue
+                && let Some(&origin) = vertical.get(&column)
+            {
+                rows[origin].cells[column].row_span += 1;
+                continuing.insert(column, origin);
+                cells.extend(std::iter::repeat_n(covered.clone(), span as usize));
+                continue;
+            }
+            if cell.merge == VerticalMerge::Start {
+                continuing.insert(column, rows.len());
+            }
+            let paragraphs: Vec<Paragraph> = cell
+                .blocks
+                .iter()
+                .filter_map(|block| match block {
+                    Block::Paragraph(paragraph) => {
+                        let mut para = convert_flow_paragraph(
+                            paragraph,
+                            palette,
+                            ds_theme,
+                            explicit_text,
+                            Some(cell_font_hp),
+                            is_header.then_some(true),
+                            None,
+                            cell_text_color,
+                        )?;
+                        para.space_after = 100;
+                        Some(para)
+                    }
+                    _ => None,
+                })
+                .collect();
+            cells.push(TableCell {
+                text: TextBody {
+                    paragraphs,
+                    insets: Insets {
+                        left: 80_000,
+                        right: 80_000,
+                        top: 50_000,
+                        bottom: 50_000,
+                    },
+                    anchor: VerticalAnchor::Middle,
+                    autofit: TextAutofit::Shrink,
+                    ..TextBody::default()
+                },
+                fill: cell_fill.clone(),
+                borders: borders.clone(),
+                column_span: span,
+                row_span: 1,
+                merged: false,
+            });
+            cells.extend(std::iter::repeat_n(covered.clone(), span as usize - 1));
+        }
+        vertical = continuing;
+        rows.push(TableRow {
+            height: row_height,
+            cells,
+            source: None,
+        });
+    }
+
+    Table {
+        columns,
+        rows,
+        column_sources: vec![None; cols],
+        style_options: TableStyleOptions {
+            first_row: has_header,
+            band_row: true,
+            ..TableStyleOptions::default()
+        },
+        style_id: None,
+        right_to_left: false,
+    }
+}
+
+// ============================================================================
+// Shape builders for rich blocks (Callout, Code, Quote, Card, Header/Footer)
+// ============================================================================
+
+fn build_callout_shapes(
+    frame: EmuRect,
+    accent: Rgb,
+    background: Rgb,
+    mut paragraphs: Vec<Paragraph>,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let bar_w = (frame.width / 80).clamp(48_000, 72_000);
+    let insets = Insets {
+        left: bar_w + 130_000,
+        right: 140_000,
+        top: 90_000,
+        bottom: 90_000,
+    };
+    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 1100);
+    let mut card = AutoShape::new(
+        Geometry::RoundRect { radius: 8_000 },
+        Fill::Solid(Color::opaque(background)),
+        Some(solid_stroke(blend_rgb(accent, background, 65), 9_525)),
+    );
+    card.text = Some(make_text_body(paragraphs, VerticalAnchor::Middle, insets));
+
+    let bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(accent)),
+        None,
+    );
+    let bar_frame = EmuRect::new(
+        frame.x + 12_000,
+        frame.y + 36_000,
+        bar_w,
+        (frame.height - 72_000).max(60_000),
+    );
+    vec![
+        Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card)),
+        Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(bar)),
+    ]
+}
+
+fn build_quote_shapes(
+    frame: EmuRect,
+    mut paragraphs: Vec<Paragraph>,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let bar_w = 50_000;
+    let insets = Insets {
+        left: bar_w + 140_000,
+        right: 120_000,
+        top: 70_000,
+        bottom: 70_000,
+    };
+    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 1100);
+    let mut box_shape = AutoShape::new(
+        Geometry::RoundRect { radius: 6_000 },
+        Fill::Solid(Color::opaque(palette.surface_subtle)),
+        None,
+    );
+    box_shape.text = Some(make_text_body(paragraphs, VerticalAnchor::Middle, insets));
+
+    let bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(palette.primary)),
+        None,
+    );
+    let bar_frame = EmuRect::new(frame.x, frame.y + 24_000, bar_w, (frame.height - 48_000).max(60_000));
+    vec![
+        Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(box_shape)),
+        Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(bar)),
+    ]
+}
+
+fn build_code_shape(
+    frame: EmuRect,
+    language: Option<&str>,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Shape {
+    let line_count = code.lines().count().max(1);
+    let base_hp = if line_count > 14 {
+        1100
+    } else if line_count > 9 {
+        1250
+    } else {
+        1400
+    };
+    let mut paragraphs = Vec::new();
+    if let Some(lang) = language {
+        paragraphs.push(Paragraph {
+            runs: vec![Run {
+                text: lang.to_uppercase(),
+                style: RunStyle {
+                    font_size: Some(1000),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            }],
+            space_after: 250,
+            ..Paragraph::default()
+        });
+    }
+    for line in code.lines() {
+        paragraphs.push(Paragraph {
+            runs: vec![Run {
+                text: if line.is_empty() { " ".to_string() } else { line.to_string() },
+                style: RunStyle {
+                    font_size: Some(base_hp),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.code_text),
+                    ..RunStyle::default()
+                },
+            }],
+            space_after: 80,
+            ..Paragraph::default()
+        });
+    }
+    let insets = Insets {
+        left: 160_000,
+        right: 160_000,
+        top: 110_000,
+        bottom: 110_000,
+    };
+    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 950);
+    let mut card = AutoShape::new(
+        Geometry::RoundRect { radius: 8_000 },
+        Fill::Solid(Color::opaque(palette.code_bg)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    card.text = Some(make_text_body(paragraphs, VerticalAnchor::Top, insets));
+    Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card))
+}
+
+fn build_card_shapes(
+    frame: EmuRect,
+    mut paragraphs: Vec<Paragraph>,
+    palette: &SlidePalette,
+    with_border_card: bool,
+    accent_color: Rgb,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let insets = Insets {
+        left: 170_000,
+        right: 170_000,
+        top: if with_border_card { 190_000 } else { 80_000 },
+        bottom: 140_000,
+    };
+    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 1150);
+
+    if !with_border_card {
+        let body = make_text_body(paragraphs, VerticalAnchor::Top, insets);
+        return vec![Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body))];
+    }
+
+    let mut card = AutoShape::new(
+        Geometry::RoundRect { radius: 9_000 },
+        Fill::Solid(Color::opaque(palette.surface_subtle)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    card.shadow = Some(subtle_card_shadow(palette.is_dark));
+    card.text = Some(make_text_body(paragraphs, VerticalAnchor::Top, insets));
+
+    // Top accent bar inside the card
+    let accent_bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(accent_color)),
+        None,
+    );
+    let bar_frame = EmuRect::new(
+        frame.x + 140_000,
+        frame.y + 40_000,
+        (frame.width - 280_000).max(100_000),
+        48_000,
+    );
+
+    vec![
+        Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card)),
+        Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(accent_bar)),
+    ]
+}
+
+pub(super) fn header_shape(
+    text: &str,
+    slide_size: EmuSize,
+    palette: &SlidePalette,
+    id: ShapeId,
+) -> Shape {
+    let frame = scale_rect(EmuRect::new(MARGIN_X, 75_000, STANDARD_W - MARGIN_X * 2, 220_000), slide_size);
+    let body = TextBody {
+        paragraphs: vec![Paragraph {
+            align: Some(TextAlign::Left),
+            runs: vec![Run {
+                text: text.to_string(),
+                style: RunStyle {
+                    font_size: Some(1100),
+                    font: palette.body_font.clone(),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        ..TextBody::default()
+    };
+    Shape::new(id, frame, ShapeKind::TextBox(body))
+}
+
+pub(super) fn footer_shape(
+    text: &str,
+    slide_size: EmuSize,
+    palette: &SlidePalette,
+    id: ShapeId,
+) -> Shape {
+    let frame = scale_rect(
+        EmuRect::new(MARGIN_X, STANDARD_H - 420_000, STANDARD_W * 70 / 100, 260_000),
+        slide_size,
+    );
+    let body = TextBody {
+        paragraphs: vec![Paragraph {
+            align: Some(TextAlign::Left),
+            runs: vec![Run {
+                text: text.to_string(),
+                style: RunStyle {
+                    font_size: Some(1100),
+                    font: palette.body_font.clone(),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        ..TextBody::default()
+    };
+    Shape::new(id, frame, ShapeKind::TextBox(body))
+}
+
+// ============================================================================
+// Card section grouping & layout detection
+// ============================================================================
+
+/// Detect whether `blocks` form 2..=4 subheading-led card/column sections
+/// (with no visual blocks mixed in).
+fn group_card_sections(blocks: &[RichBlock<'_>]) -> Option<Vec<Vec<Paragraph>>> {
+    if blocks.iter().any(RichBlock::is_visual) {
+        return None;
+    }
+    let mut sections: Vec<Vec<Paragraph>> = Vec::new();
+    for block in blocks {
+        match block {
+            RichBlock::Subheading { paragraph, .. } => {
+                let mut head = paragraph.clone();
+                head.space_before = 0;
+                head.space_after = 450;
+                sections.push(vec![head]);
+            }
+            RichBlock::Text(paras) => {
+                if let Some(current) = sections.last_mut() {
+                    current.extend(paras.iter().cloned());
+                } else {
+                    // Leading prose before first subheading: not pure cards
+                    return None;
+                }
+            }
+            RichBlock::Quote { paragraphs } | RichBlock::Callout { paragraphs, .. } => {
+                if let Some(current) = sections.last_mut() {
+                    current.extend(paragraphs.iter().cloned());
+                } else {
+                    return None;
+                }
+            }
+            RichBlock::DisplayMath { paragraph } => {
+                if let Some(current) = sections.last_mut() {
+                    current.push(paragraph.clone());
+                } else {
+                    return None;
+                }
+            }
+            RichBlock::Code { .. } | RichBlock::Table(_) | RichBlock::Picture { .. } | RichBlock::Chart(_) => {
+                return None;
+            }
+        }
+    }
+    if (2..=4).contains(&sections.len()) && sections.iter().all(|s| s.len() >= 2) {
+        Some(sections)
+    } else {
+        None
+    }
+}
+
+fn is_short_cover_or_section_body(blocks: &[RichBlock<'_>]) -> bool {
+    if blocks.is_empty() {
+        return false;
+    }
+    if blocks.iter().any(|b| !matches!(b, RichBlock::Text(_))) {
+        return false;
+    }
+    let total_paras: usize = blocks
+        .iter()
+        .map(|b| match b {
+            RichBlock::Text(ps) => ps.len(),
+            _ => 0,
+        })
+        .sum();
+    let total_chars: usize = blocks
+        .iter()
+        .flat_map(|b| match b {
+            RichBlock::Text(ps) => ps.as_slice(),
+            _ => &[],
+        })
+        .map(|p| p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>())
+        .sum();
+    total_paras <= 3 && total_chars <= 140
+}
+
+fn has_interleaved_visuals(blocks: &[RichBlock<'_>]) -> bool {
+    let mut seen_visual = false;
+    let mut seen_text_after_visual = false;
+    for b in blocks {
+        if b.is_visual() {
+            if seen_text_after_visual {
+                return true;
+            }
+            seen_visual = true;
+        } else if seen_visual {
+            seen_text_after_visual = true;
+        }
+    }
+    false
+}
+
+fn estimate_rich_block_height(block: &RichBlock<'_>, width: Emu) -> Emu {
+    match block {
+        RichBlock::Subheading { paragraph, .. } => estimate_paragraph_height(paragraph, width),
+        RichBlock::Text(paras) => estimate_paragraphs_height(paras, width, Insets::default()),
+        RichBlock::Callout { paragraphs, .. } => {
+            estimate_paragraphs_height(
+                paragraphs,
+                width,
+                Insets {
+                    left: 200_000,
+                    right: 140_000,
+                    top: 100_000,
+                    bottom: 100_000,
+                },
+            )
+            .max(540_000)
+        }
+        RichBlock::Quote { paragraphs } => {
+            estimate_paragraphs_height(
+                paragraphs,
+                width,
+                Insets {
+                    left: 190_000,
+                    right: 120_000,
+                    top: 80_000,
+                    bottom: 80_000,
+                },
+            )
+            .max(460_000)
+        }
+        RichBlock::Code { language, code } => {
+            let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
+            (lines * 225_000 + 260_000).clamp(520_000, 3_600_000)
+        }
+        RichBlock::DisplayMath { paragraph } => {
+            estimate_paragraph_height(paragraph, width).max(520_000)
+        }
+        RichBlock::Table(tbl) => ((tbl.rows.len().max(2) as i64) * 440_000).clamp(900_000, 4_200_000),
+        RichBlock::Picture { size, .. } => {
+            if size.width > 0 && size.height > 0 {
+                ((width as f64) * (size.height as f64 / size.width as f64)).round() as Emu
+            } else {
+                2_400_000
+            }
+        }
+        RichBlock::Chart(_) => 3_200_000,
+    }
+}
+
+// ============================================================================
+// Main auto-layout entry point
+// ============================================================================
+
+pub(super) struct AutoLayoutContext<'a> {
+    pub slide_index: usize,
+    pub slide_id: SlideId,
+    pub slide_size: EmuSize,
+    pub slide_title: Option<String>,
+    pub layout_hint: LayoutHint,
+    pub palette: &'a SlidePalette,
+    pub ds_theme: Option<&'a DesignSystemTheme>,
+    pub explicit_text: Option<Rgb>,
+    pub has_header: bool,
+    pub has_footer: bool,
+}
+
+/// Lay out a non-positioned slide using the full-stack automatic layout engine.
+pub(super) fn layout_auto_slide(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    presentation: &mut Presentation,
+    source: &mut Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<(), crate::Error> {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+
+    // 1. Cover / Section divider handling
+    let is_title_only = blocks.is_empty();
+    let is_cover = ctx.layout_hint == LayoutHint::Cover
+        || (ctx.layout_hint == LayoutHint::Auto
+            && idx == 0
+            && ctx.slide_title.is_some()
+            && (is_title_only || is_short_cover_or_section_body(&blocks)));
+    let is_section = !is_cover
+        && (ctx.layout_hint == LayoutHint::Section
+            || ctx.layout_hint == LayoutHint::Center
+            || (ctx.layout_hint == LayoutHint::Auto
+                && idx > 0
+                && ctx.slide_title.is_some()
+                && (is_title_only || is_short_cover_or_section_body(&blocks))));
+
+    if is_cover || is_section {
+        layout_cover_or_section(ctx, blocks, is_cover, presentation, fresh_shape_id);
+        return Ok(());
+    }
+
+    // 2. Place slide title at the top
+    let top_offset = if ctx.has_header { 180_000 } else { 0 };
+    let bottom_margin = if ctx.has_footer { 620_000 } else { CONTENT_BOTTOM_MARGIN };
+    let content_y = if ctx.slide_title.is_some() {
+        CONTENT_TOP + top_offset
+    } else {
+        480_000 + top_offset
+    };
+    let content_rect = scale_rect(
+        EmuRect::new(
+            MARGIN_X,
+            content_y,
+            STANDARD_W - MARGIN_X * 2,
+            (STANDARD_H - content_y - bottom_margin).max(1_200_000),
+        ),
+        slide_size,
+    );
+
+    if let Some(title_text) = &ctx.slide_title {
+        place_standard_title(
+            &mut presentation.slides[idx],
+            title_text,
+            scale_rect(
+                EmuRect::new(MARGIN_X, TITLE_Y + top_offset, STANDARD_W - MARGIN_X * 2, TITLE_H),
+                slide_size,
+            ),
+            if idx == 0 { palette.cover_title_hp } else { palette.title_hp },
+            palette,
+            ctx.explicit_text,
+            ctx.ds_theme,
+        );
+    }
+
+    // Remove unused body placeholder so we manage clean shapes
+    let mut body_placeholder = {
+        let shapes = &mut presentation.slides[idx].shapes;
+        (shapes.len() > 1).then(|| shapes.remove(1))
+    };
+
+    // 3. Vertical Japanese writing mode (`layout: vertical`)
+    if ctx.layout_hint == LayoutHint::Vertical {
+        let mut all_paras: Vec<Paragraph> = Vec::new();
+        for b in blocks {
+            match b {
+                RichBlock::Subheading { paragraph, .. } => all_paras.push(paragraph),
+                RichBlock::Text(ps) | RichBlock::Callout { paragraphs: ps, .. } | RichBlock::Quote { paragraphs: ps } => {
+                    all_paras.extend(ps);
+                }
+                RichBlock::DisplayMath { paragraph } => all_paras.push(paragraph),
+                RichBlock::Code { code, .. } => {
+                    all_paras.push(Paragraph {
+                        runs: vec![Run {
+                            text: code,
+                            style: RunStyle {
+                                font_size: Some(1500),
+                                font: Some("Consolas".to_string()),
+                                color: Some(palette.code_text),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    });
+                }
+                _ => {}
+            }
+        }
+        let mut body = make_text_body(all_paras, VerticalAnchor::Top, Insets::default());
+        body.vertical = true;
+        body.vertical_kind = VerticalKind::EastAsian;
+        let shape = take_or_new_textbox(
+            &mut body_placeholder,
+            content_rect,
+            body,
+            &mut presentation.slides[idx],
+            fresh_shape_id,
+        );
+        presentation.slides[idx].shapes.push(shape);
+        return Ok(());
+    }
+
+    // 4. Auto Cards / Columns (2..=4 subheading-led sections)
+    if matches!(ctx.layout_hint, LayoutHint::Auto | LayoutHint::Cards | LayoutHint::Columns)
+        && let Some(sections) = group_card_sections(&blocks)
+    {
+        let use_cards = ctx.layout_hint != LayoutHint::Columns;
+        let n = sections.len() as i64;
+        let gap = scale_x(COLUMN_GAP, slide_size);
+        let col_w = (content_rect.width - gap * (n - 1)) / n;
+        let accents = [palette.primary, palette.secondary, palette.primary, palette.secondary];
+        for (i, paras) in sections.into_iter().enumerate() {
+            let x = content_rect.x + i as i64 * (col_w + gap);
+            let card_rect = EmuRect::new(x, content_rect.y, col_w, content_rect.height);
+            let shapes = build_card_shapes(
+                card_rect,
+                paras,
+                palette,
+                use_cards,
+                accents[i % accents.len()],
+                fresh_shape_id,
+            );
+            presentation.slides[idx].shapes.extend(shapes);
+        }
+        return Ok(());
+    }
+
+    // 5. Partition into non-visual (text/callout/code/math) and visual blocks
+    let visual_count = blocks.iter().filter(|b| b.is_visual()).count();
+    let text_count = blocks.len() - visual_count;
+
+    // 5a. No visuals -> Smart Vertical Stack
+    if visual_count == 0 {
+        layout_vertical_stack(
+            blocks,
+            content_rect,
+            &mut body_placeholder,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        );
+        return Ok(());
+    }
+
+    // 5b. Visuals only (no text blocks) -> Single full-width or Grid
+    if text_count == 0 {
+        layout_visual_grid(
+            blocks,
+            content_rect,
+            ctx,
+            presentation,
+            source,
+            fresh_shape_id,
+        )?;
+        return Ok(());
+    }
+
+    // 5c. Both text and visuals: choose between Top-Lead + Wide Visual / Grid vs Adaptive Split
+    let interleaved = has_interleaved_visuals(&blocks);
+    let text_blocks_est_h: Emu = blocks
+        .iter()
+        .filter(|b| !b.is_visual())
+        .map(|b| estimate_rich_block_height(b, content_rect.width))
+        .sum();
+    let is_short_lead = !interleaved && text_blocks_est_h <= content_rect.height * 24 / 100;
+    let first_visual_wide = visual_count == 1
+        && blocks.iter().find(|b| b.is_visual()).is_some_and(RichBlock::is_wide_visual);
+
+    let use_top_bottom = match ctx.layout_hint {
+        LayoutHint::VisualTop => true,
+        LayoutHint::Split | LayoutHint::VisualLeft => false,
+        LayoutHint::Grid => !interleaved,
+        _ => is_short_lead && (first_visual_wide || visual_count >= 2),
+    };
+
+    if use_top_bottom {
+        let mut text_blocks = Vec::new();
+        let mut visual_blocks = Vec::new();
+        for b in blocks {
+            if b.is_visual() {
+                visual_blocks.push(b);
+            } else {
+                text_blocks.push(b);
+            }
+        }
+        let gap = scale_y(BLOCK_GAP, slide_size);
+        let lead_h = (text_blocks_est_h + 120_000).clamp(480_000, content_rect.height * 32 / 100);
+        let lead_rect = EmuRect::new(content_rect.x, content_rect.y, content_rect.width, lead_h);
+        let vis_rect = EmuRect::new(
+            content_rect.x,
+            content_rect.y + lead_h + gap,
+            content_rect.width,
+            (content_rect.height - lead_h - gap).max(1_000_000),
+        );
+        layout_vertical_stack(
+            text_blocks,
+            lead_rect,
+            &mut body_placeholder,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        );
+        layout_visual_grid(visual_blocks, vis_rect, ctx, presentation, source, fresh_shape_id)?;
+        return Ok(());
+    }
+
+    // 5d. Adaptive Split (left text / right visuals, or swapped for VisualLeft).
+    // Keep source order in slide.shapes when text and visuals are interleaved so
+    // round-trip export preserves exact Markdown block ordering.
+    let gap = scale_x(COLUMN_GAP, slide_size);
+    let avg_aspect: f64 = blocks
+        .iter()
+        .filter(|b| b.is_visual())
+        .map(RichBlock::aspect_ratio)
+        .sum::<f64>()
+        / visual_count.max(1) as f64;
+    let text_pct: i64 = if text_blocks_est_h < content_rect.height * 45 / 100 && avg_aspect >= 1.3 {
+        42
+    } else if avg_aspect < 0.9 {
+        54
+    } else {
+        48
+    };
+    let usable_w = content_rect.width - gap;
+    let text_w = usable_w * text_pct / 100;
+    let vis_w = usable_w - text_w;
+
+    let (text_rect, vis_rect) = if ctx.layout_hint == LayoutHint::VisualLeft {
+        (
+            EmuRect::new(content_rect.x + vis_w + gap, content_rect.y, text_w, content_rect.height),
+            EmuRect::new(content_rect.x, content_rect.y, vis_w, content_rect.height),
+        )
+    } else {
+        (
+            EmuRect::new(content_rect.x, content_rect.y, text_w, content_rect.height),
+            EmuRect::new(content_rect.x + text_w + gap, content_rect.y, vis_w, content_rect.height),
+        )
+    };
+
+    let vis_count = visual_count as i64;
+    let v_gap = (vis_rect.height / 25).min(vis_rect.height / vis_count.max(1) / 4);
+    let total_v_h = vis_rect.height - v_gap * (vis_count - 1);
+
+    if !interleaved {
+        let mut text_blocks = Vec::new();
+        let mut visual_blocks = Vec::new();
+        for b in blocks {
+            if b.is_visual() {
+                visual_blocks.push(b);
+            } else {
+                text_blocks.push(b);
+            }
+        }
+        layout_vertical_stack(
+            text_blocks,
+            text_rect,
+            &mut body_placeholder,
+            ctx,
+            presentation,
+            fresh_shape_id,
+        );
+        for (vi, vblock) in visual_blocks.into_iter().enumerate() {
+            let top = total_v_h * vi as i64 / vis_count;
+            let bottom = total_v_h * (vi as i64 + 1) / vis_count;
+            let frame = EmuRect::new(
+                vis_rect.x,
+                vis_rect.y + top + v_gap * vi as i64,
+                vis_rect.width,
+                bottom - top,
+            );
+            emit_visual_block(vblock, frame, ctx, presentation, source, fresh_shape_id)?;
+        }
+        return Ok(());
+    }
+
+    // Interleaved text and visuals: compute vertical slices for text column and
+    // visual column independently, then emit in original source order.
+    let t_heights: Vec<Emu> = blocks
+        .iter()
+        .filter(|b| !b.is_visual())
+        .map(|b| estimate_rich_block_height(b, text_rect.width).max(320_000))
+        .collect();
+    let t_count = t_heights.len() as i64;
+    let t_gap = scale_y(BLOCK_GAP, slide_size).min(text_rect.height / (t_count * 4).max(1));
+    let t_usable_h = (text_rect.height - t_gap * (t_count - 1).max(0)).max(300_000);
+    let t_sum: Emu = t_heights.iter().sum::<Emu>().max(1);
+    let t_scale = if t_sum > t_usable_h {
+        t_usable_h as f64 / t_sum as f64
+    } else {
+        1.0
+    };
+
+    let mut t_y = text_rect.y;
+    let mut t_idx = 0usize;
+    let mut v_idx = 0i64;
+    for block in blocks {
+        if block.is_visual() {
+            let top = total_v_h * v_idx / vis_count;
+            let bottom = total_v_h * (v_idx + 1) / vis_count;
+            let frame = EmuRect::new(
+                vis_rect.x,
+                vis_rect.y + top + v_gap * v_idx,
+                vis_rect.width,
+                bottom - top,
+            );
+            v_idx += 1;
+            emit_visual_block(block, frame, ctx, presentation, source, fresh_shape_id)?;
+        } else {
+            let h = ((t_heights[t_idx] as f64) * t_scale).round() as Emu;
+            let h = h.min(text_rect.y + text_rect.height - t_y).max(200_000);
+            t_idx += 1;
+            let frame = EmuRect::new(text_rect.x, t_y, text_rect.width, h);
+            t_y += h + t_gap;
+            layout_vertical_stack(
+                vec![block],
+                frame,
+                &mut body_placeholder,
+                ctx,
+                presentation,
+                fresh_shape_id,
+            );
+        }
+    }
+
+    Ok(())
+}
+
+fn layout_cover_or_section(
+    ctx: &AutoLayoutContext<'_>,
+    blocks: Vec<RichBlock<'_>>,
+    is_cover: bool,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    let idx = ctx.slide_index;
+    let slide_size = ctx.slide_size;
+    let palette = ctx.palette;
+    let slide = &mut presentation.slides[idx];
+
+    // Title-only cover/section preserves the placeholder frame for full
+    // compatibility with existing Marp title-only slides and round-trip tests.
+    if blocks.is_empty() {
+        if let Some(title_text) = &ctx.slide_title
+            && let Some(sh) = slide.shapes.first_mut()
+        {
+            let title_rect = if is_cover {
+                sh.frame
+            } else {
+                scale_rect(EmuRect::new(MARGIN_X, 2_350_000, STANDARD_W - MARGIN_X * 2, 1_500_000), slide_size)
+            };
+            if title_rect != sh.frame {
+                sh.frame = title_rect;
+                if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+                    ph.own_frame = true;
+                }
+            }
+            if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+                let title_hp = if is_cover { palette.cover_title_hp } else { palette.title_hp + 600 };
+                let title_color = ctx.explicit_text.or_else(|| {
+                    if palette.is_dark {
+                        Some(palette.text)
+                    } else {
+                        ctx.ds_theme.map(|t| t.primary)
+                    }
+                });
+                body.anchor = VerticalAnchor::Middle;
+                body.paragraphs = vec![Paragraph {
+                    align: (!is_cover).then_some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: title_text.clone(),
+                        style: RunStyle {
+                            font_size: Some(title_hp),
+                            bold: Some(true),
+                            font: palette.heading_font.clone(),
+                            color: title_color,
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }];
+            }
+        }
+        // Drop empty body placeholder on title-only cover/section
+        if slide.shapes.len() > 1 {
+            slide.shapes.remove(1);
+        }
+        return;
+    }
+
+    // Cover or Section with short subtitle/metadata
+    let title_frame = scale_rect(
+        EmuRect::new(MARGIN_X, 1_900_000, STANDARD_W - MARGIN_X * 2, 1_450_000),
+        slide_size,
+    );
+    if let Some(title_text) = &ctx.slide_title
+        && let Some(sh) = slide.shapes.first_mut()
+    {
+        sh.frame = title_frame;
+        if let Some(ph) = slide.placeholders.get_mut(&sh.id) {
+            ph.own_frame = true;
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let title_hp = if is_cover { palette.cover_title_hp } else { palette.title_hp + 600 };
+            let title_color = ctx.explicit_text.or(Some(palette.primary));
+            body.anchor = VerticalAnchor::Bottom;
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: title_text.clone(),
+                    style: RunStyle {
+                        font_size: Some(title_hp),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: title_color,
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+        }
+    }
+
+    // Subtle accent divider bar (no text, so text-count assertions stay clean)
+    let bar_w = scale_x(1_800_000, slide_size);
+    let bar_frame = EmuRect::new(
+        (slide_size.width - bar_w) / 2,
+        scale_y(3_520_000, slide_size),
+        bar_w,
+        scale_y(55_000, slide_size).max(36_000),
+    );
+    let bar_shape = Shape::new(
+        fresh_shape_id(),
+        bar_frame,
+        ShapeKind::Auto(AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(palette.primary)),
+            None,
+        )),
+    );
+
+    let mut sub_paras: Vec<Paragraph> = Vec::new();
+    for b in blocks {
+        if let RichBlock::Text(ps) = b {
+            for mut p in ps {
+                p.align = Some(TextAlign::Center);
+                for r in &mut p.runs {
+                    if r.style.color.is_none() {
+                        r.style.color = Some(palette.muted);
+                    }
+                    if let Some(sz) = r.style.font_size {
+                        r.style.font_size = Some((sz * 105 / 100).min(2200));
+                    }
+                }
+                sub_paras.push(p);
+            }
+        }
+    }
+
+    let sub_frame = scale_rect(
+        EmuRect::new(MARGIN_X * 2, 3_760_000, STANDARD_W - MARGIN_X * 4, 1_800_000),
+        slide_size,
+    );
+    autofit_paragraphs(&mut sub_paras, sub_frame.width, sub_frame.height, Insets::default(), 1300);
+
+    let mut body_ph = (slide.shapes.len() > 1).then(|| slide.shapes.remove(1));
+    let sub_shape = take_or_new_textbox(
+        &mut body_ph,
+        sub_frame,
+        make_text_body(sub_paras, VerticalAnchor::Top, Insets::default()),
+        slide,
+        fresh_shape_id,
+    );
+    slide.shapes.push(bar_shape);
+    slide.shapes.push(sub_shape);
+}
+
+fn place_standard_title(
+    slide: &mut ibis_doc_model::Slide,
+    title_text: &str,
+    frame: EmuRect,
+    title_hp: u32,
+    palette: &SlidePalette,
+    explicit_text: Option<Rgb>,
+    ds_theme: Option<&DesignSystemTheme>,
+) {
+    if let Some(sh) = slide.shapes.first_mut() {
+        if frame != sh.frame {
+            sh.frame = frame;
+            if let Some(placeholder) = slide.placeholders.get_mut(&sh.id) {
+                placeholder.own_frame = true;
+            }
+        }
+        if let Some(body) = super::shape_text_body_mut(&mut sh.kind) {
+            let title_color = explicit_text
+                .or_else(|| ds_theme.map(|theme| theme.primary))
+                .or_else(|| palette.is_dark.then_some(palette.text));
+            body.autofit = TextAutofit::Shrink;
+            body.paragraphs = vec![Paragraph {
+                runs: vec![Run {
+                    text: title_text.to_string(),
+                    style: RunStyle {
+                        font_size: Some(title_hp),
+                        bold: Some(true),
+                        font: palette.heading_font.clone(),
+                        color: title_color,
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+        }
+    }
+}
+
+fn take_or_new_textbox(
+    body_placeholder: &mut Option<Shape>,
+    frame: EmuRect,
+    body: TextBody,
+    slide: &mut ibis_doc_model::Slide,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Shape {
+    if let Some(mut shape) = body_placeholder.take() {
+        if shape.frame != frame {
+            shape.frame = frame;
+            if let Some(ph) = slide.placeholders.get_mut(&shape.id) {
+                ph.own_frame = true;
+            }
+        }
+        if let Some(existing) = super::shape_text_body_mut(&mut shape.kind) {
+            *existing = body;
+        } else {
+            shape.kind = ShapeKind::TextBox(body);
+        }
+        shape
+    } else {
+        Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body))
+    }
+}
+
+fn layout_vertical_stack(
+    blocks: Vec<RichBlock<'_>>,
+    area: EmuRect,
+    body_placeholder: &mut Option<Shape>,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    let idx = ctx.slide_index;
+    let palette = ctx.palette;
+
+    // Merge consecutive Subheading + Text blocks into a single flowing TextBox
+    // so text wraps naturally without hard artificial splits, while keeping
+    // Callout / Code / Quote / DisplayMath as distinct styled shapes.
+    enum FlowItem {
+        TextFlow(Vec<Paragraph>),
+        Callout { accent: Rgb, background: Rgb, paragraphs: Vec<Paragraph> },
+        Quote { paragraphs: Vec<Paragraph> },
+        Code { language: Option<String>, code: String },
+        DisplayMath { paragraph: Paragraph },
+    }
+
+    let mut items: Vec<FlowItem> = Vec::new();
+    for b in blocks {
+        match b {
+            RichBlock::Subheading { paragraph, .. } => {
+                if let Some(FlowItem::TextFlow(ps)) = items.last_mut() {
+                    ps.push(paragraph);
+                } else {
+                    items.push(FlowItem::TextFlow(vec![paragraph]));
+                }
+            }
+            RichBlock::Text(ps) => {
+                if let Some(FlowItem::TextFlow(existing)) = items.last_mut() {
+                    existing.extend(ps);
+                } else {
+                    items.push(FlowItem::TextFlow(ps));
+                }
+            }
+            RichBlock::Callout { accent, background, paragraphs } => {
+                items.push(FlowItem::Callout { accent, background, paragraphs });
+            }
+            RichBlock::Quote { paragraphs } => {
+                items.push(FlowItem::Quote { paragraphs });
+            }
+            RichBlock::Code { language, code } => {
+                items.push(FlowItem::Code { language, code });
+            }
+            RichBlock::DisplayMath { paragraph } => {
+                items.push(FlowItem::DisplayMath { paragraph });
+            }
+            _ => {}
+        }
+    }
+
+    if items.is_empty() {
+        return;
+    }
+
+    // Fast path: single text flow occupies the entire area with autofit
+    if items.len() == 1
+        && let FlowItem::TextFlow(mut paras) = items.pop().unwrap()
+    {
+        autofit_paragraphs(&mut paras, area.width, area.height, Insets::default(), 1100);
+        let shape = take_or_new_textbox(
+            body_placeholder,
+            area,
+            make_text_body(paras, VerticalAnchor::Top, Insets::default()),
+            &mut presentation.slides[idx],
+            fresh_shape_id,
+        );
+        presentation.slides[idx].shapes.push(shape);
+        return;
+    }
+
+    // Multi-block vertical stack: estimate natural heights and scale to fit `area.height`
+    let gap = scale_y(BLOCK_GAP, ctx.slide_size).min(area.height / (items.len() as i64 * 4).max(1));
+    let raw_heights: Vec<Emu> = items
+        .iter()
+        .map(|item| match item {
+            FlowItem::TextFlow(ps) => {
+                estimate_paragraphs_height(ps, area.width, Insets::default()).max(360_000)
+            }
+            FlowItem::Callout { paragraphs, .. } => estimate_paragraphs_height(
+                paragraphs,
+                area.width,
+                Insets { left: 200_000, right: 140_000, top: 90_000, bottom: 90_000 },
+            )
+            .max(540_000),
+            FlowItem::Quote { paragraphs } => estimate_paragraphs_height(
+                paragraphs,
+                area.width,
+                Insets { left: 190_000, right: 120_000, top: 70_000, bottom: 70_000 },
+            )
+            .max(460_000),
+            FlowItem::Code { language, code } => {
+                let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
+                (lines * 220_000 + 240_000).clamp(520_000, 3_400_000)
+            }
+            FlowItem::DisplayMath { paragraph } => {
+                estimate_paragraph_height(paragraph, area.width).max(500_000)
+            }
+        })
+        .collect();
+
+    let total_gaps = gap * (items.len() as i64 - 1);
+    let usable_h = (area.height - total_gaps).max(400_000);
+    let sum_h: Emu = raw_heights.iter().sum::<Emu>().max(1);
+    let scale = if sum_h > usable_h {
+        usable_h as f64 / sum_h as f64
+    } else {
+        1.0
+    };
+
+    let mut y = area.y;
+    for (item, raw_h) in items.into_iter().zip(raw_heights) {
+        let h = ((raw_h as f64) * scale).round() as Emu;
+        let h = h.min(area.y + area.height - y).max(200_000);
+        let frame = EmuRect::new(area.x, y, area.width, h);
+        match item {
+            FlowItem::TextFlow(mut paras) => {
+                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1100);
+                let shape = take_or_new_textbox(
+                    body_placeholder,
+                    frame,
+                    make_text_body(paras, VerticalAnchor::Top, Insets::default()),
+                    &mut presentation.slides[idx],
+                    fresh_shape_id,
+                );
+                presentation.slides[idx].shapes.push(shape);
+            }
+            FlowItem::Callout { accent, background, paragraphs } => {
+                let shapes = build_callout_shapes(frame, accent, background, paragraphs, fresh_shape_id);
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            FlowItem::Quote { paragraphs } => {
+                let shapes = build_quote_shapes(frame, paragraphs, palette, fresh_shape_id);
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            FlowItem::Code { language, code } => {
+                let shape = build_code_shape(frame, language.as_deref(), &code, palette, fresh_shape_id);
+                presentation.slides[idx].shapes.push(shape);
+            }
+            FlowItem::DisplayMath { paragraph } => {
+                let mut paras = vec![paragraph];
+                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1200);
+                let body = make_text_body(paras, VerticalAnchor::Middle, Insets::default());
+                presentation.slides[idx]
+                    .shapes
+                    .push(Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body)));
+            }
+        }
+        y += h + gap;
+    }
+}
+
+fn layout_visual_grid(
+    visuals: Vec<RichBlock<'_>>,
+    area: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<(), crate::Error> {
+    let n = visuals.len();
+    if n == 0 {
+        return Ok(());
+    }
+    if n == 1 {
+        let block = visuals.into_iter().next().unwrap();
+        return emit_visual_block(block, area, ctx, presentation, source, fresh_shape_id);
+    }
+
+    let (cols, rows) = match n {
+        2 => (2usize, 1usize),
+        3 => (3, 1),
+        4 => (2, 2),
+        _ => (2, n.div_ceil(2)),
+    };
+    let h_gap = scale_x(COLUMN_GAP, ctx.slide_size);
+    let v_gap = scale_y(BLOCK_GAP, ctx.slide_size);
+    let cell_w = (area.width - h_gap * (cols as i64 - 1)) / cols as i64;
+    let cell_h = (area.height - v_gap * (rows as i64 - 1)) / rows as i64;
+
+    for (i, vblock) in visuals.into_iter().enumerate() {
+        let col = (i % cols) as i64;
+        let row = (i / cols) as i64;
+        let frame = EmuRect::new(
+            area.x + col * (cell_w + h_gap),
+            area.y + row * (cell_h + v_gap),
+            cell_w,
+            cell_h,
+        );
+        emit_visual_block(vblock, frame, ctx, presentation, source, fresh_shape_id)?;
+    }
+    Ok(())
+}
+
+fn emit_visual_block(
+    block: RichBlock<'_>,
+    visual_frame: EmuRect,
+    ctx: &AutoLayoutContext<'_>,
+    presentation: &mut Presentation,
+    source: &mut Source,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Result<(), crate::Error> {
+    let idx = ctx.slide_index;
+    match block {
+        RichBlock::Table(tbl) => {
+            let sid = fresh_shape_id();
+            let slide_tbl = build_slide_table(
+                tbl,
+                visual_frame.width,
+                visual_frame.height,
+                ctx.palette,
+                ctx.ds_theme,
+                ctx.explicit_text,
+            );
+            let actual_h: Emu = slide_tbl.rows.iter().map(|r| r.height).sum::<Emu>().min(visual_frame.height);
+            let frame = EmuRect::new(visual_frame.x, visual_frame.y, visual_frame.width, actual_h.max(300_000));
+            presentation.slides[idx].shapes.push(Shape {
+                id: sid,
+                frame,
+                rotation: 0,
+                flip_h: false,
+                flip_v: false,
+                kind: ShapeKind::Table(Box::new(slide_tbl)),
+                floating: None,
+            });
+        }
+        RichBlock::Picture { media, size, alt_text } => {
+            let sid = fresh_shape_id();
+            let frame = super::fit_size_in_rect(size, visual_frame);
+            if !alt_text.title.is_empty() || !alt_text.description.is_empty() {
+                presentation.slides[idx]
+                    .shape_alt_texts
+                    .insert(sid, alt_text.clone());
+            }
+            presentation.slides[idx].shapes.push(Shape {
+                id: sid,
+                frame,
+                rotation: 0,
+                flip_h: false,
+                flip_v: false,
+                kind: ShapeKind::Picture(Picture {
+                    media,
+                    crop: ibis_doc_model::Crop::default(),
+                    stroke: None,
+                    corner: 0,
+                    duotone: None,
+                    clear: None,
+                    luminance: None,
+                    clip: None,
+                    shadow: None,
+                    reflection: None,
+                    soft_edge: None,
+                    alt_text: alt_text.clone(),
+                    decorative: false,
+                    name: format!("Picture {}", sid.0),
+                    geometry: None,
+                    effects: ibis_doc_model::BlipEffects::default(),
+                    tile: None,
+                    fill_rect: None,
+                    artistic_effect: None,
+                }),
+                floating: None,
+            });
+        }
+        RichBlock::Chart(src_chart) => {
+            let sid = fresh_shape_id();
+            let kind = match src_chart.groups.as_slice() {
+                [group]
+                    if matches!(group.kind, ChartType::Pie { .. } | ChartType::Doughnut { .. }) =>
+                {
+                    NewChartKind::Pie
+                }
+                [group] if matches!(group.kind, ChartType::Bar { horizontal: true, .. }) => {
+                    NewChartKind::ClusteredBar
+                }
+                [group] if matches!(group.kind, ChartType::Line) => NewChartKind::Line,
+                _ => NewChartKind::ClusteredColumn,
+            };
+            let mut chart_shape = source.new_chart_kind(
+                presentation,
+                ctx.slide_id,
+                sid,
+                visual_frame,
+                kind,
+            )?;
+            if let ShapeKind::Chart(cbox) = &mut chart_shape.kind {
+                let mut chart = (**cbox).clone();
+                let is_mermaid = src_chart.mermaid_source.as_str().is_some();
+                let chart_data = if is_mermaid {
+                    crate::save::pptx_chart_data::workbook_from_mermaid_chart(src_chart)
+                } else {
+                    crate::save::pptx_chart_data::workbook_from_chart(src_chart)
+                };
+                if let Ok(chart_data) = chart_data
+                    && let Ok(wb_pres) = crate::read(&chart_data.workbook)
+                {
+                    chart = crate::save::pptx_chart_data::chart_from_data(
+                        &chart,
+                        &wb_pres,
+                        &chart_data.series,
+                    );
+                    chart.title = src_chart.title.clone();
+                    super::copy_chart_group_topology(&mut chart, src_chart);
+                    if is_mermaid && kind == NewChartKind::Pie {
+                        chart.legend = src_chart.legend.clone();
+                    }
+                    if is_mermaid || kind == NewChartKind::ClusteredBar {
+                        super::apply_mermaid_value_range(&mut chart, super::chart_value_range(src_chart));
+                    }
+                    source.set_chart_data(sid, chart.clone(), chart_data);
+                }
+                chart.mermaid_source = src_chart.mermaid_source.clone();
+                *cbox = Box::new(chart);
+            }
+            if let ShapeKind::Chart(chart) = &chart_shape.kind
+                && let Some(source_text) = chart.mermaid_source.as_str()
+            {
+                presentation.slides[idx].shape_alt_texts.insert(
+                    sid,
+                    AltText {
+                        title: "__mermaid__".to_string(),
+                        description: source_text.to_string(),
+                    },
+                );
+            }
+            presentation.slides[idx].shapes.push(chart_shape);
+        }
+        _ => {}
+    }
+    Ok(())
+}

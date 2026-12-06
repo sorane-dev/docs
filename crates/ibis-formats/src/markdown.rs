@@ -42,6 +42,7 @@ mod myst;
 mod obsidian;
 mod okf_metadata;
 mod shape_text;
+mod slide_layout;
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
@@ -10413,13 +10414,24 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         Chart(&'a Chart),
     }
 
-    let mut directives = marp::Directives::new(frontmatter.filter(|_| is_marp).unwrap_or_default());
+    let mut directives = marp::Directives::new(frontmatter.unwrap_or_default());
     let mut outgoing_transition = None;
     for (idx, chunk) in slide_chunks.iter().enumerate() {
         let positioned = chunk.starts_with(PPTX_SLIDE_MARKER);
         let chunk = chunk.strip_prefix(PPTX_SLIDE_MARKER).unwrap_or(chunk);
         let marp::SlideDirectives {
-            body, notes, page, outgoing_transition: next_transition, pptx_transition, background_color, text_color,
+            body,
+            notes,
+            page,
+            outgoing_transition: next_transition,
+            pptx_transition,
+            background_color,
+            text_color,
+            header,
+            footer,
+            theme,
+            layout,
+            classes,
         } = directives.parse_slide(chunk, is_marp)?;
         // Marp describes the outgoing boundary. A PPTX transition belongs to
         // the slide entering across that boundary.
@@ -10428,6 +10440,14 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         let Some(flow) = parsed.presentation.flow.as_ref() else {
             continue;
         };
+
+        let palette = slide_layout::SlidePalette::resolve(
+            ds_theme.as_ref(),
+            theme.as_deref(),
+            &classes,
+            background_color,
+            text_color,
+        );
 
         // Ensure slide `idx` exists as a writable `NewSlide` in `opened.presentation`.
         let layout_for_slide = if idx == 0 { title_layout } else { content_layout };
@@ -10441,7 +10461,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         )?;
         let mut new_slide = new_slide;
         new_slide.transition = pptx_transition.or(incoming_transition);
-        if let Some(color) = background_color {
+        if let Some(color) = if positioned { background_color } else { palette.slide_bg } {
             new_slide.background = Fill::Solid(ibis_doc_model::Color::opaque(color));
         }
         if positioned {
@@ -10482,18 +10502,78 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             body_blocks.push(b);
         }
 
-        // Keep source order in the shape list, which determines the stacking order.
+        let slide_id = opened.presentation.slides[idx].id;
+        let slide_size = opened.presentation.slide_size;
+
+        if !positioned {
+            let rich_blocks = slide_layout::extract_rich_blocks(
+                &body_blocks,
+                &media_remap,
+                &palette,
+                ds_theme.as_ref(),
+                text_color,
+            );
+            let layout_hint = slide_layout::LayoutHint::resolve(layout.as_deref(), &classes);
+            let ctx = slide_layout::AutoLayoutContext {
+                slide_index: idx,
+                slide_id,
+                slide_size,
+                slide_title,
+                layout_hint,
+                palette: &palette,
+                ds_theme: ds_theme.as_ref(),
+                explicit_text: text_color,
+                has_header: header.is_some(),
+                has_footer: footer.is_some(),
+            };
+            slide_layout::layout_auto_slide(
+                &ctx,
+                rich_blocks,
+                &mut opened.presentation,
+                &mut opened.source,
+                &mut fresh_shape_id,
+            )?;
+            if let Some(header_text) = &header {
+                opened.presentation.slides[idx].shapes.push(slide_layout::header_shape(
+                    header_text,
+                    slide_size,
+                    &palette,
+                    fresh_shape_id(),
+                ));
+            }
+            if let Some(footer_text) = &footer {
+                opened.presentation.slides[idx].shapes.push(slide_layout::footer_shape(
+                    footer_text,
+                    slide_size,
+                    &palette,
+                    fresh_shape_id(),
+                ));
+            }
+            if let Some(page) = page {
+                let page_color = text_color.or_else(|| palette.is_dark.then_some(palette.text));
+                opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
+                    page,
+                    slide_size,
+                    fresh_shape_id(),
+                    page_color,
+                ));
+            }
+            if let Some(notes) = notes {
+                opened.presentation.slides[idx].notes = notes;
+            }
+            continue;
+        }
+
+        // Positioned slide (`<!-- pptx-slide -->`): keep exact explicit shape coordinates and stack order.
         let mut blocks: Vec<(SlideBlock<'_>, Option<MarkdownShapePlacement>)> = Vec::new();
         for b in body_blocks {
             let mut visuals = Vec::new();
             match b {
                 Block::Paragraph(p) => {
-                    if positioned {
-                        let text = flow_paragraph_plain_text(p);
-                        if text.starts_with(PPTX_SHAPE_MARKER) {
-                            blocks.push((SlideBlock::Text(Vec::new()), Some(parse_markdown_shape_placement(&text)?)));
-                            continue;
-                        }
+                    let text = flow_paragraph_plain_text(p);
+                    if text.starts_with(PPTX_SHAPE_MARKER) {
+                        blocks.push((SlideBlock::Text(Vec::new()), Some(parse_markdown_shape_placement(&text)?)));
+                        continue;
                     }
                     for r in &p.runs {
                         match &r.kind {
@@ -10539,7 +10619,6 @@ pub fn open_markdown_presentation_with_design_system_dirs(
             }
         }
 
-        let slide_id = opened.presentation.slides[idx].id;
         let line_count = |paragraphs: &[ibis_doc_model::Paragraph]| -> i64 {
             paragraphs
                 .iter()
@@ -10556,48 +10635,6 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         let visual_count = blocks.iter().filter(|(block, placement)| {
             placement.is_none() && !matches!(block, SlideBlock::Text(_))
         }).count() as i64;
-        let slide_size = opened.presentation.slide_size;
-
-        // Keep the title above generated content. A title-only cover can
-        // retain the layout's larger, vertically centered placeholder.
-        let slide = &mut opened.presentation.slides[idx];
-        if let Some(title_text) = slide_title {
-            if let Some(sh) = slide.shapes.first_mut() {
-                let title_rect = if blocks.is_empty() {
-                    sh.frame
-                } else {
-                    EmuRect::new(762_000, 300_000, 10_668_000, 1_100_000)
-                };
-                let frame = scale_auto_slide_frame(title_rect, slide_size);
-                if frame != sh.frame {
-                    sh.frame = frame;
-                    if let Some(placeholder) = slide.placeholders.get_mut(&sh.id) {
-                        placeholder.own_frame = true;
-                    }
-                }
-                if let Some(body) = shape_text_body_mut(&mut sh.kind) {
-                    let title_size = match &ds_theme {
-                        Some(theme) => if idx == 0 { theme.slide_cover_title_hp } else { theme.slide_title_hp },
-                        None => if idx == 0 { 4000 } else { 2800 },
-                    };
-                    let title_font = ds_theme.as_ref().and_then(|theme| theme.heading_font.clone());
-                    let title_color = text_color.or_else(|| ds_theme.as_ref().map(|theme| theme.primary));
-                    body.paragraphs = vec![ibis_doc_model::Paragraph {
-                        runs: vec![ibis_doc_model::Run {
-                            text: title_text,
-                            style: ibis_doc_model::RunStyle {
-                                font_size: Some(title_size),
-                                bold: Some(true),
-                                font: title_font,
-                                color: title_color,
-                                ..ibis_doc_model::RunStyle::default()
-                            },
-                        }],
-                        ..ibis_doc_model::Paragraph::default()
-                    }];
-                }
-            }
-        }
 
         let text_width = if visual_count > 0 { 5_100_000 } else { 10_668_000 };
         let visual_column = scale_auto_slide_frame(if text_lines == 0 {
@@ -10608,10 +10645,6 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         let visual_count = visual_count.max(1);
         let visual_gap = (visual_column.height / 25).min(visual_column.height / visual_count / 4);
         let visual_height = visual_column.height - visual_gap * (visual_count - 1);
-        let shapes = &mut opened.presentation.slides[idx].shapes;
-        let mut body_placeholder = (shapes.len() > 1).then(|| shapes.remove(1));
-        // Interleaved visuals split the text into multiple shapes. Share the original
-        // text column between them, counting explicit line breaks in literal fences.
         let mut used_lines = 0;
         let mut visual_index = 0;
         for (block, mut placement) in blocks {
@@ -10638,7 +10671,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         EmuRect::new(762_000, 1_550_000 + top, text_width, bottom - top),
                         slide_size,
                     );
-                    let mut shape = body_placeholder.take().unwrap_or_else(|| ibis_doc_model::Shape {
+                    let mut shape = ibis_doc_model::Shape {
                         id: fresh_shape_id(),
                         frame,
                         rotation: 0,
@@ -10646,13 +10679,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         flip_v: false,
                         kind: ShapeKind::TextBox(Default::default()),
                         floating: None,
-                    });
-                    if shape.frame != frame {
-                        shape.frame = frame;
-                        if let Some(placeholder) = opened.presentation.slides[idx].placeholders.get_mut(&shape.id) {
-                            placeholder.own_frame = true;
-                        }
-                    }
+                    };
                     if let Some(mut auto) = placement.as_mut().and_then(|place| place.auto_shape.take()) {
                         if !paragraphs.is_empty() {
                             auto.text = Some(ibis_doc_model::TextBody { paragraphs, ..Default::default() });
@@ -10783,13 +10810,6 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 shape.flip_h = placement.flip_h;
                 shape.flip_v = placement.flip_v;
             }
-        }
-
-        if let Some(page) = page.filter(|_| !positioned) {
-            let size = opened.presentation.slide_size;
-            opened.presentation.slides[idx].shapes.push(marp::page_number_shape(
-                page, size, fresh_shape_id(), text_color,
-            ));
         }
 
         if let Some(notes) = notes {
@@ -15048,5 +15068,288 @@ Page {{field:page}}, section {{field:section}}, section pages {{field:section-pa
         assert_eq!(opened.presentation.media.len(), 4);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slide_auto_layout_auto_cards_and_columns_arrange_horizontally() {
+        let md = br"---
+marp: true
+theme: modern
+header: 'Design System'
+footer: 'soraneDocs 2026'
+---
+
+# Three Pillars
+
+### 1. Structure First
+- Zero manual coordinates
+- Headings drive layout
+
+### 2. Native Objects
+- Mermaid & PlantUML
+- Native OMML equations
+
+### 3. Safe Autofit
+- CJK wrap estimation
+- PowerPoint normAutofit
+
+---
+
+<!-- _layout: columns -->
+
+# Two Clean Columns
+
+### Before
+- Hand-tuned EMU frames
+- Frequent text overflow
+
+### After
+- Semantic Markdown
+- Balanced columns
+";
+        let pptx = import_markdown_to_pptx_bytes(md).expect("import_markdown_to_pptx_bytes");
+        let deck = crate::read(&pptx).expect("read pptx");
+        assert_eq!(deck.slides.len(), 2);
+
+        // Slide 1: 3 rounded auto-cards arranged left-to-right, all within slide bounds.
+        let s0 = &deck.slides[0];
+        let mut cards: Vec<_> = s0
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(auto)
+                        if matches!(auto.geometry, ibis_doc_model::Geometry::RoundRect { .. })
+                            && auto.text.is_some()
+                )
+            })
+            .map(|sh| sh.frame)
+            .collect();
+        cards.sort_by_key(|f| f.x);
+        assert_eq!(cards.len(), 3, "expected 3 rounded cards");
+        assert!(cards[0].x + cards[0].width < cards[1].x);
+        assert!(cards[1].x + cards[1].width < cards[2].x);
+        assert_eq!(cards[0].y, cards[1].y);
+
+        // Header and footer text present
+        let all_text: String = s0
+            .shapes
+            .iter()
+            .filter_map(|sh| sh.text_body())
+            .map(ibis_doc_model::TextBody::text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all_text.contains("Design System"));
+        assert!(all_text.contains("soraneDocs 2026"));
+
+        // Slide 2: clean columns (no rounded card borders)
+        let s1 = &deck.slides[1];
+        let s1_cards = s1
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(auto)
+                        if matches!(auto.geometry, ibis_doc_model::Geometry::RoundRect { .. })
+                )
+            })
+            .count();
+        assert_eq!(s1_cards, 0, "columns layout should omit card chrome");
+
+        for slide in &deck.slides {
+            for shape in &slide.shapes {
+                let f = shape.frame;
+                assert!(f.x >= 0 && f.y >= 0, "negative frame {f:?}");
+                assert!(f.x + f.width <= deck.slide_size.width, "width overflow {f:?}");
+                assert!(f.y + f.height <= deck.slide_size.height, "height overflow {f:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_full_stack_math_callout_code_and_proportional_table() {
+        let md = br#"---
+marp: true
+theme: modern
+---
+
+# Full-Stack Elements
+
+Inline equation $E = mc^2$ in body text.
+
+$$
+\theta_{t+1} = \theta_t - \eta \nabla_\theta J(\theta_t)
+$$
+
+> [!TIP] Native Editable Output
+> Callouts become rounded cards with a colored accent bar.
+
+```rust
+fn main() {
+    println!("soraneDocs");
+}
+```
+
+---
+
+# Proportional Table
+
+Short lead sentence above a wide table.
+
+| No. | Layout | Trigger | Override | Description of intended presentation scenario |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | Cards | 2-4 subheadings | _layout: cards | Side-by-side comparison cards for pillars and steps |
+| 2 | Wide | Short lead + table | _layout: visual-top | Full-width diagrams and wide data tables |
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md).expect("import_markdown_to_pptx_bytes");
+        let deck = crate::read(&pptx).expect("read pptx");
+        assert_eq!(deck.slides.len(), 2);
+
+        // Slide 1: verify native OMML math survived PPTX round-trip, plus callout & code rounded boxes.
+        let s0 = &deck.slides[0];
+        let math_runs: usize = s0
+            .shapes
+            .iter()
+            .filter_map(|sh| sh.text_body())
+            .flat_map(|b| &b.paragraphs)
+            .flat_map(|p| &p.runs)
+            .filter(|r| r.style.math.is_some())
+            .count();
+        assert!(math_runs >= 2, "expected inline and display OMML math runs, got {math_runs}");
+
+        let rounded_boxes = s0
+            .shapes
+            .iter()
+            .filter(|sh| {
+                matches!(
+                    &sh.kind,
+                    ShapeKind::Auto(auto)
+                        if matches!(auto.geometry, ibis_doc_model::Geometry::RoundRect { .. })
+                )
+            })
+            .count();
+        assert!(rounded_boxes >= 2, "expected callout card and code box, got {rounded_boxes}");
+
+        // Slide 2: wide table placed below lead text, with proportional column widths (short No. < long description).
+        let s1 = &deck.slides[1];
+        let table_shape = s1
+            .shapes
+            .iter()
+            .find(|sh| matches!(sh.kind, ShapeKind::Table(_)))
+            .expect("table shape");
+        let ShapeKind::Table(table) = &table_shape.kind else { unreachable!() };
+        assert_eq!(table.columns.len(), 5);
+        assert!(
+            table.columns[0] < table.columns[4],
+            "short column should be narrower than description column: {:?}",
+            table.columns
+        );
+        // Wide table should span most of the slide width (> 75%)
+        assert!(
+            table_shape.frame.width > deck.slide_size.width * 75 / 100,
+            "expected wide table layout, got width {}",
+            table_shape.frame.width
+        );
+    }
+
+    #[test]
+    fn slide_auto_layout_visual_grid_invert_and_vertical_japanese() {
+        let md = r#"---
+marp: true
+---
+
+# Two Charts Grid
+
+Compare two native charts side by side.
+
+```mermaid
+pie
+  title Share
+  "A" : 60
+  "B" : 40
+```
+
+```mermaid
+xychart-beta
+  title "Trend"
+  x-axis [Q1, Q2]
+  bar [10, 20]
+```
+
+---
+
+<!-- _class: invert -->
+
+# Dark Section Divider
+
+Inverted dark background with a single directive.
+
+---
+
+<!-- _layout: vertical -->
+
+# 縦書きスライド
+
+日本語の縦書きスライドをネイティブに生成します。
+"#
+        .as_bytes();
+        let pptx = import_markdown_to_pptx_bytes(md).expect("import_markdown_to_pptx_bytes");
+        let deck = crate::read(&pptx).expect("read pptx");
+        assert_eq!(deck.slides.len(), 3);
+
+        // Slide 1: 2 charts arranged horizontally side by side
+        let mut charts: Vec<_> = deck.slides[0]
+            .shapes
+            .iter()
+            .filter(|sh| matches!(sh.kind, ShapeKind::Chart(_)))
+            .map(|sh| sh.frame)
+            .collect();
+        charts.sort_by_key(|f| f.x);
+        assert_eq!(charts.len(), 2);
+        assert!(
+            charts[0].x + charts[0].width < charts[1].x,
+            "expected side-by-side grid for 2 charts: {charts:?}"
+        );
+
+        // Slide 2: inverted dark background
+        assert!(
+            matches!(deck.slides[1].background, Fill::Solid(c) if c.rgb == Rgb(0x0F172A)),
+            "expected dark inverted background, got {:?}",
+            deck.slides[1].background
+        );
+
+        // Slide 3: vertical writing preserved through PPTX round-trip
+        let has_vertical = deck.slides[2]
+            .shapes
+            .iter()
+            .filter_map(|sh| sh.text_body())
+            .any(|body| body.vertical);
+        assert!(has_vertical, "expected vertical TextBody on vertical slide");
+    }
+
+    #[test]
+    fn slide_auto_layout_walkthrough_sample_deck_builds_clean_pptx() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../www/samples/slide-auto-layout-walkthrough.md");
+        let data = std::fs::read(&path).expect("read walkthrough sample");
+        let pptx = import_markdown_to_pptx_bytes(&data).expect("convert walkthrough deck to pptx");
+        let deck = crate::read(&pptx).expect("read generated walkthrough pptx");
+        assert_eq!(deck.slides.len(), 10, "expected 10 walkthrough slides");
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            for shape in &slide.shapes {
+                let f = shape.frame;
+                assert!(f.x >= 0 && f.y >= 0, "slide {idx} negative frame {f:?}");
+                assert!(
+                    f.x + f.width <= deck.slide_size.width,
+                    "slide {idx} width overflow {f:?}"
+                );
+                assert!(
+                    f.y + f.height <= deck.slide_size.height,
+                    "slide {idx} height overflow {f:?}"
+                );
+            }
+        }
     }
 }
