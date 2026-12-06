@@ -49,9 +49,11 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
 
 mod impact;
 mod migration;
+mod observed;
 pub use migration::{
     can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,
 };
+pub use observed::{cbom_draft_from_files, reconcile_cbom_with_files_xlsx};
 
 struct CryptoInventory {
     assets: Vec<Row>,

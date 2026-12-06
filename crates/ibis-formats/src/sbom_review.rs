@@ -9,9 +9,11 @@ use std::fmt::Write;
 
 mod crypto;
 pub use crypto::can_refresh_migration_ledger as can_refresh_cbom_migration;
+pub use crypto::cbom_draft_from_files;
 pub use crypto::compare_xlsx as compare_cbom_xlsx;
 pub use crypto::is_cbom_inventory;
 pub use crypto::migration_ledger_xlsx as cbom_migration_xlsx;
+pub use crypto::reconcile_cbom_with_files_xlsx;
 pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
