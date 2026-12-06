@@ -594,6 +594,10 @@ series:
 - 原稿: [10, 20]
 ```
 
+## BPMN 2.0
+
+`bpmn` フェンスに BPMN 2.0 XML を記述するか、`.bpmn` ファイルを開くと業務フロー図が表示されます。プールとレーン、タスク、イベント、ゲートウェイ、データオブジェクト、接続線を、最初の図面の BPMN DI 座標と経由点で描きます。図面のないモデルはコードで表示します。DOCX・PPTX を経由する場合も、Markdown 書き出しで元の BPMN XML に戻せます。
+
 ## Mermaid
 
 `mermaid` フェンス内の flowchart、sequence、ER、state、Gantt、ZenUML などは SVG として表示されます。`pie` と `xychart` は通常、編集可能な Office グラフになります。取り込み経路によっては SVG になります。グラフを編集すると、再書き出し時には編集結果を表す `chart` ブロックになる場合があります。[Mermaid の対応範囲](mermaid-compatibility.md)

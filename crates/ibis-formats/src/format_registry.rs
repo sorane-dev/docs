@@ -672,6 +672,17 @@ const DIAGRAM: FormatDesc = FormatDesc {
     )),
 };
 
+const BPMN: FormatDesc = FormatDesc {
+    id: "bpmn",
+    extensions: &["bpmn"],
+    mime_by_ext: &[("bpmn", "application/xml")],
+    web_open: true,
+    sniff: Some(crate::bpmn::is_bpmn),
+    extract: Some(ExtractHow::ExtOrSniff(crate::bpmn::to_markdown)),
+    svg: Some(SvgHow::ExtOrSniff(crate::bpmn::to_svg)),
+    preview: Some(PreviewHow::MarkdownOnly(crate::bpmn::is_bpmn, crate::bpmn::to_markdown)),
+};
+
 const XBRL: FormatDesc = FormatDesc {
     id: "xbrl",
     extensions: &["xbrl"],
@@ -845,13 +856,13 @@ const PKI: FormatDesc = FormatDesc {
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
+    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
-    &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &JUST_LEGACY,
+    &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &JUST_LEGACY,
 ];
 
 /// Preview-cluster walk order in `save/mod.rs` (email … archive). Earlier
@@ -859,7 +870,7 @@ pub static SVG_ORDER: &[&FormatDesc] = &[
 /// are left in place so this does not rewrite that chain.
 pub static PREVIEW_ORDER: &[&FormatDesc] = &[
     &EMAIL, &ETAX, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IFC, &IDML, &MS_PROJECT, &INFOPATH, &ONENOTE,
-    &MODEL3D, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
+    &MODEL3D, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &PIM, &PUBLISHER, &CALS_XML, &GEOPACKAGE, &HDF5, &CAD, &SHP_ZIP, &KSJ_GEOJSON_ZIP, &GIS,
     &GTFS, &ACCESS, &ARCHIVE,
 ];
 
@@ -867,7 +878,7 @@ pub static PREVIEW_ORDER: &[&FormatDesc] = &[
 pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
+    &IWORK, &MODEL3D, &PIM, &BPMN, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
 
@@ -943,7 +954,7 @@ pub fn export_svg(ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Erro
 /// XML profiles offered by the shared document opener. Prefer schema-specific
 /// reports and drawings before falling back to the generic XML tree.
 pub(crate) fn preview_xml(data: &[u8]) -> Result<Option<(String, Option<String>)>, Error> {
-    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &DIAGRAM] {
+    for format in [&LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &MS_PROJECT, &INFOPATH, &XBRL, &ETAX, &CALS_XML, &GIS, &BPMN, &DIAGRAM] {
         if let Some(preview) = format.try_preview(data)? {
             return Ok(Some(preview));
         }
@@ -971,7 +982,7 @@ mod tests {
     fn extractable_extensions_cover_registered_formats_and_keep_current_order() {
         let list = extractable_extensions();
         assert_eq!(&list[..TOOL_EXTRACTABLE_EXTENSIONS.len()], TOOL_EXTRACTABLE_EXTENSIONS);
-        assert_eq!(&list[TOOL_EXTRACTABLE_EXTENSIONS.len()..], &["p2z", "sfz"]);
+        assert_eq!(&list[TOOL_EXTRACTABLE_EXTENSIONS.len()..], &["p2z", "sfz", "bpmn"]);
         for fmt in EXTRACT_ORDER {
             for ext in fmt.extensions {
                 assert!(
