@@ -1892,6 +1892,12 @@ xlsx.cbom-compare	Compare with another CBOM…
 xlsx.cbom-select-new	Choose the newer CycloneDX JSON
 xlsx.cbom-compare-failed	Could not compare the CBOMs: {error}
 xlsx.cbom-source-changed	The original CBOM has changed. Reopen it before comparing.
+xlsx.cbom-migration	Create PQC migration ledger…
+xlsx.cbom-migration-failed	Could not create PQC migration ledger: {error}
+xlsx.cbom-reconcile	Reconcile with PKI files…
+xlsx.cbom-select-artifacts	Choose certificates or signature files to reconcile
+xlsx.cbom-reconcile-failed	Could not reconcile with PKI files: {error}
+xlsx.refresh-cbom-migration	Refresh CBOM migration ledger…
 shell.menu.window-bar	Show Menu Bar in Window
 editor.csv.exceeds-sheet	This CSV exceeds the sheet row limit. Only the initial rows are shown in this read-only preview.
 editor.csv.open-sql	Analyze with SQL
@@ -2621,3 +2627,20 @@ shell.ai.doing.apply	Applying: {object}
 shell.ai.doing.read	Reading: {object}
 shell.ai.doing.other	Working on the document
 shell.ai.progress.n	Processing {n}…
+password.generate-strong	Generate strong password
+password.copy	Copy
+password.copied	Password copied to clipboard (share via a separate secure channel).
+password.generated-hint	Generated password (share via a separate channel or soraneSend):
+password.strength.weak	Strength: Weak (~{bits} bits; 80+ bits recommended)
+password.strength.fair	Strength: Fair (~{bits} bits; 80+ bits recommended)
+password.strength.strong	Strength: Strong (~{bits} bits)
+password.strength.very-strong	Strength: Very strong (~{bits} bits)
+password.weak-warning	This password is short or easy to guess. Consider using "Generate strong password".
+shell.infobar.sensitivity.title	Sensitivity: {label}
+shell.infobar.sensitivity.message	External AI assistant transmission is blocked by default for this document to prevent data leaks.
+shell.infobar.sensitivity.message-allowed	External AI assistant transmission is temporarily allowed for this session.
+shell.infobar.sensitivity.allow-ai	Allow AI for this session
+shell.infobar.sensitivity.block-ai	Block AI again
+shell.ai.dlp.blocked-password	Data leak prevention (DLP): Password-protected documents are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.blocked-label	Data leak prevention (DLP): Documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+shell.ai.dlp.blocked-both	Data leak prevention (DLP): Password-protected documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.

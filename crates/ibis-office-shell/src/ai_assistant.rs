@@ -1428,6 +1428,9 @@ impl BaseEditor {
         if prompt.is_empty() {
             return Err("prompt text is empty".into());
         }
+        if let Some(reason) = self.ai_dlp_block_message() {
+            return Err(reason);
+        }
         self.check_assistant_connection_document()?;
         if let Some(panel) = &self.ai_assistant {
             panel.check_prompt_available()?;
@@ -4385,6 +4388,13 @@ impl BaseEditor {
 
     pub(crate) fn submit_ai_assistant_text(&mut self, prompt: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.ai_assistant.as_ref().is_none_or(|panel| panel.check_prompt_available().is_err()) {
+            return;
+        }
+        if let Some(reason) = self.ai_dlp_block_message() {
+            if let Some(panel) = self.ai_assistant.as_mut() {
+                panel.messages.push(UiMessage::new(UiMessageKind::Error, reason));
+                cx.notify();
+            }
             return;
         }
         #[cfg(target_family = "wasm")]

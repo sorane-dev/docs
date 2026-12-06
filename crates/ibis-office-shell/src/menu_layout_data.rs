@@ -653,7 +653,10 @@ pub(super) const SHEET: &[MenuSpec] = &[
         LayoutItem::Cmd("file.open-folder"),
         LayoutItem::Cmd("file.open-public-pki"),
         LayoutItem::Cmd("xlsx.cbom-compare"),
+        LayoutItem::Cmd("xlsx.cbom-migration"),
+        LayoutItem::Cmd("xlsx.cbom-reconcile"),
         LayoutItem::Cmd("xlsx.refresh-sbom-review"),
+        LayoutItem::Cmd("xlsx.refresh-cbom-migration"),
         LayoutItem::Cmd("xlsx.show-sbom-actions"),
         LayoutItem::Sub { id: Some("file.recent"), label_key: "file.recent", items: &[
             LayoutItem::Planned { key: "menu.planned.sheet.file.1" },

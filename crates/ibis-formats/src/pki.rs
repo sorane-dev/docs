@@ -887,6 +887,16 @@ pub fn attestation_graph(object: &Object) -> Option<String> {
     attestation::mermaid_graph(object)
 }
 
+/// Select the primary Mermaid diagram for any inspected PKI object
+/// (trust-list graph, MTC Merkle inclusion path, CAdES preservation timeline,
+/// or Sigstore / in-toto provenance graph).
+pub fn preview_graph(object: &Object) -> Option<String> {
+    trust_graph(object)
+        .or_else(|| mtc_merkle_graph(object))
+        .or_else(|| timeline_graph(object))
+        .or_else(|| attestation_graph(object))
+}
+
 fn graph_node(
     text: &mut String,
     nodes: &mut std::collections::BTreeMap<Vec<String>, usize>,

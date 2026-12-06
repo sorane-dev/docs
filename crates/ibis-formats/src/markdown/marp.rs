@@ -163,6 +163,8 @@ fn is_directive(text: &str) -> bool {
                 | "lang"
                 | "transition"
                 | "layout"
+                | "animate"
+                | "chart"
         )
     })
 }
@@ -265,11 +267,11 @@ pub(super) fn write_pptx_transition(transition: &Transition, out: &mut String) {
 fn parse_transition(value: &str) -> Option<Transition> {
     let mut parts = value.split_whitespace();
     let effect = parts.next()?;
-    if !TRANSITION_EFFECTS.contains(&effect) {
+    if !TRANSITION_EFFECTS.contains(&effect) && effect != "morph" {
         return None;
     }
     let duration = match parts.next() {
-        None => 500,
+        None => if effect == "morph" { 650 } else { 500 },
         Some(duration) => {
             let (number, scale) = if let Some(ms) = duration.strip_suffix("ms") {
                 (ms, 1.0)
@@ -286,7 +288,8 @@ fn parse_transition(value: &str) -> Option<Transition> {
     if parts.next().is_some() {
         return None;
     }
-    Some(Transition { duration, ..Transition::new(effect) })
+    let direction = (effect == "morph").then(|| "byObject".to_string());
+    Some(Transition { duration, direction, ..Transition::new(effect) })
 }
 
 pub(super) fn write_transition(transition: &Transition, out: &mut String) {
@@ -342,6 +345,8 @@ pub(super) struct SlideDirectives {
     pub footer: Option<String>,
     pub theme: Option<String>,
     pub layout: Option<String>,
+    pub animate: Option<String>,
+    pub chart: Option<String>,
     pub classes: Vec<String>,
 }
 
@@ -360,6 +365,10 @@ pub(super) struct Directives {
     theme: Option<String>,
     layout: Option<String>,
     first_layout: Option<Option<String>>,
+    animate: Option<String>,
+    first_animate: Option<Option<String>>,
+    chart: Option<String>,
+    first_chart: Option<Option<String>>,
     classes: Vec<String>,
     first_classes: Option<Vec<String>>,
 }
@@ -381,6 +390,10 @@ impl Directives {
             theme: None,
             layout: None,
             first_layout: None,
+            animate: None,
+            first_animate: None,
+            chart: None,
+            first_chart: None,
             classes: Vec::new(),
             first_classes: None,
         };
@@ -401,6 +414,10 @@ impl Directives {
                 "theme" => directives.theme = non_empty_opt(value),
                 "layout" => directives.layout = non_empty_opt(value),
                 "_layout" => directives.first_layout = Some(non_empty_opt(value)),
+                "animate" => directives.animate = non_empty_opt(value),
+                "_animate" => directives.first_animate = Some(non_empty_opt(value)),
+                "chart" => directives.chart = non_empty_opt(value),
+                "_chart" => directives.first_chart = Some(non_empty_opt(value)),
                 "class" => directives.classes = parse_classes(value),
                 "_class" => directives.first_classes = Some(parse_classes(value)),
                 _ => apply_color_directive(&mut directives.colors, &mut directives.first_colors, key, value),
@@ -423,6 +440,8 @@ impl Directives {
         let mut spot_header = self.first_header.take();
         let mut spot_footer = self.first_footer.take();
         let mut spot_layout = self.first_layout.take();
+        let mut spot_animate = self.first_animate.take();
+        let mut spot_chart = self.first_chart.take();
         let mut spot_classes = self.first_classes.take();
         let mut fence = None;
         let mut lines = chunk.lines();
@@ -438,7 +457,7 @@ impl Directives {
                 }
                 let directive = (is_marp && is_directive(text))
                     || (!is_marp && text.lines().filter_map(setting).any(|(key, _)| {
-                        matches!(key.trim_start_matches('_'), "layout" | "class" | "header" | "footer")
+                        matches!(key.trim_start_matches('_'), "layout" | "class" | "header" | "footer" | "animate" | "chart")
                     }));
                 let note = text.strip_prefix("notes:").or_else(|| {
                     (is_marp && !text.starts_with("pptx-") && !directive).then_some(text)
@@ -463,6 +482,10 @@ impl Directives {
                             "theme" => self.theme = non_empty_opt(value),
                             "layout" => self.layout = non_empty_opt(value),
                             "_layout" => spot_layout = Some(non_empty_opt(value)),
+                            "animate" => self.animate = non_empty_opt(value),
+                            "_animate" => spot_animate = Some(non_empty_opt(value)),
+                            "chart" => self.chart = non_empty_opt(value),
+                            "_chart" => spot_chart = Some(non_empty_opt(value)),
                             "class" => self.classes = parse_classes(value),
                             "_class" => spot_classes = Some(parse_classes(value)),
                             _ => apply_color_directive(&mut self.colors, &mut spot_colors, key, value),
@@ -495,6 +518,8 @@ impl Directives {
             footer: spot_footer.unwrap_or_else(|| self.footer.clone()),
             theme: self.theme.clone(),
             layout: spot_layout.unwrap_or_else(|| self.layout.clone()),
+            animate: spot_animate.unwrap_or_else(|| self.animate.clone()),
+            chart: spot_chart.unwrap_or_else(|| self.chart.clone()),
             classes,
         })
     }
