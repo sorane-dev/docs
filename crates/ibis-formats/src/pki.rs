@@ -2,6 +2,7 @@
 //! Local, read-only inspection of public PKI documents.
 
 mod asn1;
+mod crypto_profile;
 mod objects;
 mod trusted_list;
 
@@ -389,7 +390,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
@@ -786,47 +789,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn oid_label(oid: ObjectIdentifier) -> String {
-    let value = oid.to_string();
-    let label = match value.as_str() {
-        "1.2.840.113549.1.1.1" => "rsaEncryption",
-        "1.2.840.113549.1.1.10" => "RSASSA-PSS",
-        "1.2.840.113549.1.1.11" => "sha256WithRSAEncryption",
-        "1.2.840.10045.2.1" => "id-ecPublicKey",
-        "1.2.840.10045.4.3.2" => "ecdsa-with-SHA256",
-        "1.3.101.112" => "Ed25519",
-        "1.3.14.3.2.26" => "SHA-1",
-        "2.16.840.1.101.3.4.2.1" => "SHA-256",
-        "2.16.840.1.101.3.4.2.2" => "SHA-384",
-        "2.16.840.1.101.3.4.2.3" => "SHA-512",
-        "1.2.840.113549.1.7.2" => "signedData",
-        "1.2.840.113549.1.9.3" => "contentType",
-        "1.2.840.113549.1.9.4" => "messageDigest",
-        "1.2.840.113549.1.9.5" => "signingTime",
-        "1.2.840.113549.1.9.16.2.14" => "signatureTimeStampToken",
-        "1.2.840.113549.1.9.16.2.23" => "certValues",
-        "1.2.840.113549.1.9.16.2.24" => "revocationValues",
-        "1.2.840.113549.1.9.16.2.48" => "archiveTimeStampV2",
-        "0.4.0.1733.2.4" => "archiveTimeStampV3",
-        "1.2.840.113549.1.9.16.1.4" => "id-ct-TSTInfo",
-        "1.3.6.1.5.5.7.48.1.1" => "id-pkix-ocsp-basic",
-        "1.3.6.1.5.5.7.48.1.2" => "OCSP nonce",
-        "1.3.6.1.5.5.7.1.1" => "Authority Information Access",
-        "2.5.29.15" => "Key Usage",
-        "2.5.29.17" => "Subject Alternative Name",
-        "2.5.29.19" => "Basic Constraints",
-        "2.5.29.20" => "CRL Number",
-        "2.5.29.21" => "CRL Reason",
-        "2.5.29.24" => "Invalidity Date",
-        "2.5.29.27" => "Delta CRL Indicator",
-        "2.5.29.28" => "Issuing Distribution Point",
-        "2.5.29.29" => "Certificate Issuer",
-        "2.5.29.31" => "CRL Distribution Points",
-        "2.5.29.32" => "Certificate Policies",
-        "2.5.29.35" => "Authority Key Identifier",
-        "2.5.29.37" => "Extended Key Usage",
-        _ => return value,
-    };
-    format!("{label} ({value})")
+    crypto_profile::oid_label(oid)
 }
 
 /// A compact diagram of the current page. Repeated certificate fingerprints
