@@ -61,6 +61,7 @@ fn mcp_catalog_names_follow_the_naming_rule() {
         "docx_mail_merge",
         "xlsx_consolidate_tables",
         "xlsx_consolidate_forms",
+        "pptx_diagnose_layout",
         "archive_list_entries",
         "archive_extract_entry",
         "doc_compare",
