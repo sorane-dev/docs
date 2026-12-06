@@ -224,3 +224,64 @@ fn selected_text_datasets_have_a_separate_file_limit() {
         assert_eq!(dataset_file_limit(&desktop.limits, kind), default.max_file_size);
     }
 }
+
+#[test]
+fn dataset_join_check_counts_multiplication_and_missing_composite_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let fact = dir.path().join("fact.jsonl");
+    let lookup = dir.path().join("lookup.jsonl");
+    let rows = |key: &str, period: &str, entries: &[(Option<&str>, i32)]| {
+        entries
+            .iter()
+            .map(|(id, year)| json!({ key: id, period: year }).to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    std::fs::write(
+        &fact,
+        rows(
+            "code",
+            "year",
+            &[
+                (Some("001"), 2026),
+                (Some("001"), 2026),
+                (Some("1"), 2026),
+                (Some("001"), 2025),
+                (None, 2026),
+            ],
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        &lookup,
+        rows(
+            "id",
+            "fiscal",
+            &[
+                (Some("001"), 2026),
+                (Some("001"), 2026),
+                (Some("001"), 2026),
+                (Some("002"), 2026),
+                (None, 2026),
+            ],
+        ),
+    )
+    .unwrap();
+    let mut service = Service::new(&[dir.path().to_owned()], true, crate::Limits::default());
+    let mut args = json!({
+        "datasets":[{"alias":"_ibis_join_0_rows","source":fact},{"alias":"lookup","source":lookup}],
+        "left":{"alias":"_ibis_join_0_rows","keys":["code","year"]},
+        "right":{"alias":"lookup","keys":["id","fiscal"]},
+    });
+    let result = service.call("app_get_dataset_join_check", &args).unwrap();
+    assert_eq!(
+        result["counts"],
+        json!({
+            "left_rows":5,"right_rows":5,"left_duplicate_keys":1,"right_duplicate_keys":1,
+            "left_null_key_rows":1,"right_null_key_rows":1,"left_unmatched_rows":2,
+            "right_unmatched_rows":1,"left_rows_repeated":2,"right_rows_repeated":3,"inner_join_rows":6,
+        })
+    );
+    args["right"]["keys"][0] = json!("missing");
+    assert!(service.call("app_get_dataset_join_check", &args).is_err());
+}

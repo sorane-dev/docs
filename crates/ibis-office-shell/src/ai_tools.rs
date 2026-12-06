@@ -29,12 +29,21 @@ pub fn spreadsheet_tool_definitions() -> Vec<ToolDefinition> {
             kind: "function",
             function: ToolFunctionDef {
                 name: "get_workbook_context".into(),
-                description: "Get the active worksheet and current selection. Use xlsx_list_sheets for workbook contents.".into(),
+                description: "Get the worksheet, selection, and pinned table comparison as captured when the prompt was sent. Use xlsx_list_sheets for workbook contents.".into(),
                 parameters: json!({
                     "type": "object",
                     "properties": {},
                     "additionalProperties": false
                 }),
+            },
+        },
+        ToolDefinition {
+            kind: "function",
+            function: ToolFunctionDef {
+                name: "xlsx_preview_table_comparison".into(),
+                description: ibis_doc_model::comparison_view::PREVIEW_DESCRIPTION.into(),
+                parameters: json!({"type":"object","properties":ibis_doc_model::comparison_view::preview_properties(),
+                    "required":["context_id"],"additionalProperties":false}),
             },
         },
         ToolDefinition {
