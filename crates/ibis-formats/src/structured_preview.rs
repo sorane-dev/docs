@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use ibis_doc_model::sd_jwt_import::{
+use sorane_vc::sd_jwt_import::{
     ParsedCredential, parse_sd_jwt, parse_single_mdoc_bytes, parse_single_mdoc_text,
 };
 use serde_json::Value;

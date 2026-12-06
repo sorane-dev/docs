@@ -11,12 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::command::Command;
-use crate::form_control::{ControlKind, FormControl, radio_group, resolve};
-use crate::model::{Presentation, ShapeId, ShapeKind, SlideId};
-use crate::sheet::{CellRange, CellValue, Sheet};
-use crate::sheet_calc::sheet_of_slide;
-use crate::sheet_command::{CellEdit, CellInput, SheetCommand};
+use ibis_doc_model::command::Command;
+use ibis_doc_model::form_control::{ControlKind, FormControl, radio_group, resolve};
+use ibis_doc_model::model::{Presentation, ShapeId, ShapeKind, SlideId};
+use ibis_doc_model::sheet::{CellRange, CellValue, Sheet};
+use ibis_doc_model::sheet_calc::sheet_of_slide;
+use ibis_doc_model::sheet_command::{CellEdit, CellInput, SheetCommand};
 
 /// JSON value representation for bound worksheet claims.
 #[derive(Clone, Debug)]
@@ -595,7 +595,7 @@ fn control_checkbox_bool(presentation: &Presentation, slide_id: SlideId, c: &For
 
 fn resolve_control_value(
     presentation: &Presentation,
-    slide: &crate::model::Slide,
+    slide: &ibis_doc_model::model::Slide,
     shape_index: usize,
     c: &FormControl,
 ) -> Option<ClaimValue> {
@@ -666,7 +666,7 @@ fn resolve_control_value(
 
 fn resolve_cell_value(
     presentation: &Presentation,
-    slide: &crate::model::Slide,
+    slide: &ibis_doc_model::model::Slide,
     sheet: &Sheet,
     row: u32,
     column: u32,
@@ -751,7 +751,7 @@ fn resolve_cell_value(
 /// - 2D range (multiple rows and columns) -> `ClaimValue::Array` of `ClaimValue::Object`s using the first row as field headers (e.g. ISO 18013-5 `driving_privileges`).
 fn resolve_range_value(
     presentation: &Presentation,
-    slide: & crate::model::Slide,
+    slide: & ibis_doc_model::model::Slide,
     sheet: &Sheet,
     range: CellRange,
     leaf_name: &str,
@@ -1151,16 +1151,16 @@ impl SheetClaimBindings {
         if let BindingSource::Cell { row, column } = claim.source {
             let chk_col = column + 1;
             let sheet_name = slide_sheet_formula_prefix(presentation, self.slide);
-            let col_letters = crate::sheet::cell_name(chk_col, 0)
+            let col_letters = ibis_doc_model::sheet::cell_name(chk_col, 0)
                 .trim_end_matches('1')
                 .to_string();
             let formula = format!("{sheet_name}${col_letters}${}", row + 1);
-            let mut chk_style = crate::sheet::CellStyle::default();
+            let mut chk_style = ibis_doc_model::sheet::CellStyle::default();
             chk_style.checkbox = true;
             return vec![
                 Command::Sheet(SheetCommand::PasteCells {
                     sheet: self.slide,
-                    cells: vec![crate::sheet_command::PutCell {
+                    cells: vec![ibis_doc_model::sheet_command::PutCell {
                         row,
                         column: chk_col,
                         input: CellInput::Value(CellValue::Bool(target_enabled)),
@@ -1212,7 +1212,7 @@ pub(crate) fn slide_sheet_formula_prefix(presentation: &Presentation, slide_id: 
 }
 
 pub(crate) fn abs_cell_ref(col: u32, row: u32) -> String {
-    let col_letters = crate::sheet::cell_name(col, 0)
+    let col_letters = ibis_doc_model::sheet::cell_name(col, 0)
         .trim_end_matches('1')
         .to_string();
     format!("${col_letters}${}", row + 1)
@@ -1300,11 +1300,11 @@ pub fn bind_range_as_sd_claim_commands(
     if selective {
         let chk_col = c1 + 1;
         let chk_formula = format!("{sheet_prefix}{}", abs_cell_ref(chk_col, r0));
-        let mut chk_style = crate::sheet::CellStyle::default();
+        let mut chk_style = ibis_doc_model::sheet::CellStyle::default();
         chk_style.checkbox = true;
         commands.push(Command::Sheet(SheetCommand::PasteCells {
             sheet: slide_id,
-            cells: vec![crate::sheet_command::PutCell {
+            cells: vec![ibis_doc_model::sheet_command::PutCell {
                 row: r0,
                 column: chk_col,
                 input: CellInput::Value(CellValue::Bool(true)),
@@ -1349,8 +1349,8 @@ pub fn build_sd_jwt_template_commands(
     slide_id: SlideId,
     kind: SdJwtTemplateKind,
 ) -> Vec<Command> {
-    use crate::sheet::CellStyle;
-    use crate::sheet_command::PutCell;
+    use ibis_doc_model::sheet::CellStyle;
+    use ibis_doc_model::sheet_command::PutCell;
 
     let date1904 = presentation.workbook.as_ref().is_some_and(|w| w.date1904);
     let sheet_prefix = slide_sheet_formula_prefix(presentation, slide_id);
@@ -1371,8 +1371,8 @@ pub fn build_sd_jwt_template_commands(
     // Remove previous `claim.*`, `sd.*`, `disclose.*` names and form controls on this sheet so switching templates is clean
     let mut name_cmds = clear_sd_jwt_bindings_commands(presentation, slide_id);
 
-    fn put_text(cells: &mut Vec<crate::sheet_command::PutCell>, r: u32, c: u32, s: &str, style: Option<crate::sheet::CellStyle>) {
-        cells.push(crate::sheet_command::PutCell {
+    fn put_text(cells: &mut Vec<ibis_doc_model::sheet_command::PutCell>, r: u32, c: u32, s: &str, style: Option<ibis_doc_model::sheet::CellStyle>) {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
             row: r,
             column: c,
             input: CellInput::Value(CellValue::Text(s.to_string())),
@@ -1382,30 +1382,30 @@ pub fn build_sd_jwt_template_commands(
 
     #[allow(clippy::too_many_arguments)]
     fn add_sd_row(
-        cells: &mut Vec<crate::sheet_command::PutCell>,
+        cells: &mut Vec<ibis_doc_model::sheet_command::PutCell>,
         name_cmds: &mut Vec<Command>,
         sheet_prefix: &str,
-        checkbox_style: &crate::sheet::CellStyle,
+        checkbox_style: &ibis_doc_model::sheet::CellStyle,
         r: u32,
         label: &str,
         path: &str,
         val_input: CellInput,
-        val_style: Option<crate::sheet::CellStyle>,
+        val_style: Option<ibis_doc_model::sheet::CellStyle>,
         disclose_default: bool,
     ) {
-        cells.push(crate::sheet_command::PutCell {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
             row: r,
             column: 0,
             input: CellInput::Value(CellValue::Text(label.to_string())),
             style: None,
         });
-        cells.push(crate::sheet_command::PutCell {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
             row: r,
             column: 1,
             input: val_input,
             style: val_style,
         });
-        cells.push(crate::sheet_command::PutCell {
+        cells.push(ibis_doc_model::sheet_command::PutCell {
             row: r,
             column: 2,
             input: CellInput::Value(CellValue::Bool(disclose_default)),
@@ -1788,7 +1788,7 @@ pub fn build_sd_jwt_template_commands(
             }));
 
             let hire = ibis_calc::eval::convert::serial_from_date(2020, 4, 1, date1904) as f64;
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 9] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 9] = [
                 ("社員番号 (employee_id)", "employee_id", CellInput::Value(CellValue::Text("EMP-001234".into())), Some(text_style.clone()), false),
                 ("姓 (family_name)", "family_name", CellInput::Value(CellValue::Text("山田".into())), None, true),
                 ("名 (given_name)", "given_name", CellInput::Value(CellValue::Text("太郎".into())), None, true),
@@ -1829,7 +1829,7 @@ pub fn build_sd_jwt_template_commands(
             let bday = ibis_calc::eval::convert::serial_from_date(2004, 8, 20, date1904) as f64;
             let enrolled = ibis_calc::eval::convert::serial_from_date(2023, 4, 1, date1904) as f64;
             let expiry = ibis_calc::eval::convert::serial_from_date(2027, 3, 31, date1904) as f64;
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 9] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 9] = [
                 ("学籍番号 (student_id)", "student_id", CellInput::Value(CellValue::Text("2023-1042".into())), Some(text_style.clone()), false),
                 ("姓 (family_name)", "family_name", CellInput::Value(CellValue::Text("佐藤".into())), None, true),
                 ("名 (given_name)", "given_name", CellInput::Value(CellValue::Text("花子".into())), None, true),
@@ -1868,7 +1868,7 @@ pub fn build_sd_jwt_template_commands(
             }));
 
             let completed = ibis_calc::eval::convert::serial_from_date(2025, 9, 30, date1904) as f64;
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 7] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 7] = [
                 ("証明書番号 (certificate_id)", "certificate_id", CellInput::Value(CellValue::Text("CERT-2025-0881".into())), Some(text_style.clone()), true),
                 ("受講者氏名 (recipient_name)", "recipient_name", CellInput::Value(CellValue::Text("鈴木 一郎".into())), None, true),
                 ("プログラム名 (program_name)", "program_name", CellInput::Value(CellValue::Text("AIガバナンス実践講座".into())), None, true),
@@ -1904,7 +1904,7 @@ pub fn build_sd_jwt_template_commands(
                 formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
             }));
 
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 11] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 11] = [
                 ("氏名 (name)", "name", CellInput::Value(CellValue::Text(String::new())), None, true),
                 ("住所 (address)", "address", CellInput::Value(CellValue::Text(String::new())), None, false),
                 ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
@@ -1944,7 +1944,7 @@ pub fn build_sd_jwt_template_commands(
                 formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
             }));
 
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 10] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 10] = [
                 ("氏名 (name)", "name", CellInput::Value(CellValue::Text(String::new())), None, true),
                 ("生年月日 (birth_date)", "birth_date", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
                 ("住所 (address)", "address", CellInput::Value(CellValue::Text(String::new())), None, false),
@@ -1983,7 +1983,7 @@ pub fn build_sd_jwt_template_commands(
                 formula: Some(format!("{sheet_prefix}{}", abs_cell_ref(1, 2))),
             }));
 
-            let rows: [(&str, &str, CellInput, Option<crate::sheet::CellStyle>, bool); 10] = [
+            let rows: [(&str, &str, CellInput, Option<ibis_doc_model::sheet::CellStyle>, bool); 10] = [
                 ("発行国 (issuing_state)", "issuing_state", CellInput::Value(CellValue::Text(String::new())), Some(text_style.clone()), true),
                 ("姓 (surname)", "surname", CellInput::Value(CellValue::Text(String::new())), None, true),
                 ("名 (given_names)", "given_names", CellInput::Value(CellValue::Text(String::new())), None, true),
@@ -2015,10 +2015,10 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use crate::command::Document;
-    use crate::geometry::EmuRect;
-    use crate::model::{Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
-    use crate::sheet::{CellKind, CellStyle, DefinedName, Sheet, SheetCell, Workbook, WorkbookSheet};
+    use ibis_doc_model::command::Document;
+    use ibis_doc_model::geometry::EmuRect;
+    use ibis_doc_model::model::{Presentation, Shape, ShapeId, ShapeKind, Slide, SlideId};
+    use ibis_doc_model::sheet::{CellKind, CellStyle, DefinedName, Sheet, SheetCell, Workbook, WorkbookSheet};
 
     fn put_cell(sheet: &mut Sheet, row: u32, column: u32, value: CellValue, text: &str, style: u32) {
         let mut cells = (*sheet.cells).clone();
@@ -2146,7 +2146,7 @@ mod tests {
         let mut wb = Workbook::default();
         wb.sheets.push(WorkbookSheet {
             name: "Sheet1".into(),
-            state: crate::sheet::SheetState::Visible,
+            state: ibis_doc_model::sheet::SheetState::Visible,
             slide: Some(slide_id),
             hidden: None,
             other: false,

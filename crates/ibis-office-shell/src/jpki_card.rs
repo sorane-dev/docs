@@ -5,10 +5,7 @@
 //! My Number Card (JPKI-AP / Card-AP / Surface-AP) ISO 7816-4 APDU reader,
 //! BER-TLV / ASN.1 parser, and native PC/SC transport (macOS / Windows / Linux).
 
-use ibis_doc_model::{
-    HolderPasskeyBindingPayload, HolderPasskeyBindingProof, MyNumberCardClaims,
-    base64url_encode, rsa_public_jwk,
-};
+use sorane_vc::{HolderPasskeyBindingPayload, HolderPasskeyBindingProof, MyNumberCardClaims, base64url_encode, rsa_public_jwk};
 
 pub const AID_JPKI_AP: [u8; 10] = [0xD3, 0x92, 0xF0, 0x00, 0x26, 0x01, 0x00, 0x00, 0x00, 0x01];
 pub const AID_CARD_AP: [u8; 10] = [0xD3, 0x92, 0x10, 0x00, 0x31, 0x00, 0x01, 0x01, 0x04, 0x08];
@@ -1030,7 +1027,7 @@ pub mod mobile_nfc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ibis_doc_model::{Es256KeyPair, sha256_digest_info};
+    use sorane_vc::{Es256KeyPair, sha256_digest_info};
 
     struct MockCard {
         selected_df: Vec<u8>,

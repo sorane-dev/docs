@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model::SlideId;
+use ibis_doc_model::model::SlideId;
 use crate::sd_jwt::{
     Es256KeyPair, SdJwtOptions, SdJwtOutput, base64url_decode, base64url_encode, issue_sd_jwt,
     sha256,

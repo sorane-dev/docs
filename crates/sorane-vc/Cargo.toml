@@ -1,0 +1,16 @@
+[package]
+name = "sorane-vc"
+description = "SD-JWT VC, ISO mDoc/CBOR, ECDSA-SD-2023, OID4VP, and spreadsheet claim bindings for soraneDocs."
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ibis-calc.workspace = true
+ibis-doc-model.workspace = true
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value", "arbitrary_precision"] }
+sha2 = "0.10"
+zeroize = "1"

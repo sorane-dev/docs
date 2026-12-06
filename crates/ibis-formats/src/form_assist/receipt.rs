@@ -29,9 +29,9 @@ pub struct PresentationRequestNote {
 }
 
 impl PresentationRequestNote {
-    /// Converts this Vault request note into an [`ibis_doc_model::Oid4vpRequest`].
-    pub fn to_oid4vp_request(&self, fallback_nonce: &str) -> ibis_doc_model::Oid4vpRequest {
-        ibis_doc_model::Oid4vpRequest {
+    /// Converts this Vault request note into an [`sorane_vc::Oid4vpRequest`].
+    pub fn to_oid4vp_request(&self, fallback_nonce: &str) -> sorane_vc::Oid4vpRequest {
+        sorane_vc::Oid4vpRequest {
             client_id: self.client_id.clone(),
             nonce: self
                 .nonce
@@ -96,7 +96,7 @@ pub fn parse_presentation_request_markdown(
     // If a raw `openid4vp_uri` is embedded, parse it as a base and overlay explicit YAML fields.
     let parsed_uri = get_str("openid4vp_uri")
         .or_else(|| get_str("request_uri"))
-        .and_then(|u| ibis_doc_model::Oid4vpRequest::parse(&u));
+        .and_then(|u| sorane_vc::Oid4vpRequest::parse(&u));
 
     let request_id = get_str("request_id")
         .or_else(|| get_str("id"))
@@ -104,7 +104,7 @@ pub fn parse_presentation_request_markdown(
     let purpose = get_str("purpose");
     let client_id = get_str("client_id")
         .or_else(|| parsed_uri.as_ref().map(|r| r.client_id.clone()))
-        .unwrap_or_else(|| ibis_doc_model::PLACEHOLDER_VERIFIER_CLIENT_ID.to_string());
+        .unwrap_or_else(|| sorane_vc::PLACEHOLDER_VERIFIER_CLIENT_ID.to_string());
     let response_uri = get_str("response_uri")
         .or_else(|| get_str("redirect_uri"))
         .or_else(|| parsed_uri.as_ref().and_then(|r| r.response_uri.clone()));
@@ -168,7 +168,7 @@ pub fn parse_presentation_request_markdown(
                 .map(str::to_string);
         }
         if let Ok(dcql_json) = serde_json::to_string(dcql_val)
-            && let Some(parsed) = ibis_doc_model::Oid4vpRequest::parse(&dcql_json)
+            && let Some(parsed) = sorane_vc::Oid4vpRequest::parse(&dcql_json)
         {
             for c in parsed.requested_claims {
                 if !requested_claims.contains(&c) {

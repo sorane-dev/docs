@@ -399,7 +399,7 @@ mod mobile_ui {
     use gpui_kit::component::button::ButtonVariants as _;
     use gpui_kit::component::input::InputState;
     use gpui_kit::*;
-    use ibis_doc_model::sd_jwt_mdoc::DeviceKeySigner as _;
+    use sorane_vc::sd_jwt_mdoc::DeviceKeySigner as _;
     use zeroize::Zeroizing;
 
     use super::*;

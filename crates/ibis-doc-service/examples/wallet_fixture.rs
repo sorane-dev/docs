@@ -2,9 +2,9 @@
 //! Offline synthetic Wallet for the presentation diagnostics regression.
 
 use ibis_doc_model::SlideId;
-use ibis_doc_model::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
-use ibis_doc_model::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
-use ibis_doc_model::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
+use sorane_vc::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
+use sorane_vc::sd_jwt_binding::{BindingSource, BoundClaim, ClaimValue, SheetClaimBindings};
+use sorane_vc::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
 use serde_json::{Value, json};
 
 fn age_query(format: &str, id: &str) -> Value {

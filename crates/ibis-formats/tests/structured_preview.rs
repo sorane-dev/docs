@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use ibis_doc_model::sd_jwt::base64url_decode;
+use sorane_vc::sd_jwt::base64url_decode;
 use ibis_formats::structured_preview;
 
 const JSON: &[u8] = include_bytes!("../../../test/fixtures/structured-preview/training.json");

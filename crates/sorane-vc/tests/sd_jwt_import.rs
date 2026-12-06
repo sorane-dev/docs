@@ -4,12 +4,8 @@
 
 use std::sync::Arc;
 
-use ibis_doc_model::{
-    CborValue, Document, EmuRect, Es256KeyPair, ParsedCredentialFormat, Presentation,
-    SdJwtOptions, SdJwtTemplateKind, Shape, ShapeId, ShapeKind, Sheet, SheetState, Slide, SlideId,
-    Workbook, WorkbookSheet, base64url_encode, build_sd_jwt_template_commands, encode_cbor,
-    extract_sheet_claims, issue_sheet_sd_jwt, parse_mdoc_text, parse_sd_jwt, sha256,
-};
+use ibis_doc_model::{Document, EmuRect, Presentation, Shape, ShapeId, ShapeKind, Sheet, SheetState, Slide, SlideId, Workbook, WorkbookSheet};
+use sorane_vc::{CborValue, Es256KeyPair, ParsedCredentialFormat, SdJwtOptions, SdJwtTemplateKind, base64url_encode, build_sd_jwt_template_commands, encode_cbor, extract_sheet_claims, issue_sheet_sd_jwt, parse_mdoc_text, parse_sd_jwt, sha256};
 
 fn blank_worksheet() -> (Presentation, SlideId) {
     let slide_id = SlideId(1);

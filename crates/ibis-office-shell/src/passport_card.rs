@@ -15,9 +15,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 mod bp512;
 
-use ibis_doc_model::{
-    PassportClaims, base64url_encode, sha256,
-};
+use sorane_vc::{PassportClaims, base64url_encode, sha256};
 use x509_cert::Certificate;
 use x509_cert::der::Decode;
 use x509_cert::spki::AlgorithmIdentifierOwned;
@@ -26,7 +24,7 @@ use crate::csca::CscaStore;
 use crate::passport_signature::{self, Hash};
 use crate::jpki_card::{CardTransport, parse_ber_tlvs, read_binary_all, select_df, transmit_auto};
 #[cfg(test)]
-use ibis_doc_model::{p256_base_mul_uncompressed, p256_point_mul_uncompressed, p256_point_add_uncompressed};
+use sorane_vc::{p256_base_mul_uncompressed, p256_point_mul_uncompressed, p256_point_add_uncompressed};
 
 pub const AID_EPASSPORT: [u8; 7] = [0xA0, 0x00, 0x00, 0x02, 0x47, 0x10, 0x01];
 

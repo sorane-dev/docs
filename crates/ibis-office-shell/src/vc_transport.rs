@@ -12,7 +12,7 @@
 //!   `http://127.0.0.1` / `http://localhost` / `http://[::1]` for local verifier testing) and stream
 //!   the `vp_token` body over `curl`'s stdin (`--data-binary @-`) so tokens never appear in process argv.
 
-use ibis_doc_model::Es256KeyPair;
+use sorane_vc::Es256KeyPair;
 
 /// Purpose of a stored ES256 keypair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +190,7 @@ mod native {
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
-    use ibis_doc_model::{Es256KeyPair, base64url_encode};
+    use sorane_vc::{Es256KeyPair, base64url_encode};
     use serde::{Deserialize, Serialize};
 
     use super::{
@@ -854,25 +854,25 @@ mod wasm {
     }
 
     impl WebCryptoPublicJwk {
-        fn to_claim_value(&self) -> ibis_doc_model::ClaimValue {
+        fn to_claim_value(&self) -> sorane_vc::ClaimValue {
             let mut map = std::collections::BTreeMap::new();
             map.insert(
                 "crv".to_string(),
-                ibis_doc_model::ClaimValue::String(self.crv.clone()),
+                sorane_vc::ClaimValue::String(self.crv.clone()),
             );
             map.insert(
                 "kty".to_string(),
-                ibis_doc_model::ClaimValue::String(self.kty.clone()),
+                sorane_vc::ClaimValue::String(self.kty.clone()),
             );
             map.insert(
                 "x".to_string(),
-                ibis_doc_model::ClaimValue::String(self.x.clone()),
+                sorane_vc::ClaimValue::String(self.x.clone()),
             );
             map.insert(
                 "y".to_string(),
-                ibis_doc_model::ClaimValue::String(self.y.clone()),
+                sorane_vc::ClaimValue::String(self.y.clone()),
             );
-            ibis_doc_model::ClaimValue::Object(map)
+            sorane_vc::ClaimValue::Object(map)
         }
     }
 
@@ -936,7 +936,7 @@ mod wasm {
 
     /// Loads (or creates) the browser WebCrypto non-extractable ES256 holder key
     /// persisted in IndexedDB (`sorane-vc-keys`) and returns `(public_jwk, thumbprint)`.
-    pub async fn load_webcrypto_holder_info() -> Result<(ibis_doc_model::ClaimValue, String), String>
+    pub async fn load_webcrypto_holder_info() -> Result<(sorane_vc::ClaimValue, String), String>
     {
         let promise = webcrypto_holder_info_js().map_err(js_error)?;
         let value = wasm_bindgen_futures::JsFuture::from(promise)
@@ -953,7 +953,7 @@ mod wasm {
     /// Loads (or creates) the browser WebCrypto non-extractable ES256 holder key
     /// persisted in IndexedDB (`sorane-vc-keys`) and returns its public JWK.
     #[allow(dead_code)]
-    pub async fn load_webcrypto_holder_public_jwk() -> Result<ibis_doc_model::ClaimValue, String> {
+    pub async fn load_webcrypto_holder_public_jwk() -> Result<sorane_vc::ClaimValue, String> {
         let (jwk, _) = load_webcrypto_holder_info().await?;
         Ok(jwk)
     }
@@ -1060,10 +1060,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use ibis_doc_model::{
-        BoundClaim, BindingSource, ClaimValue, Oid4vpRequest, SdJwtOptions, SheetClaimBindings,
-        SlideId, issue_sd_jwt, present_existing_sd_jwt,
-    };
+    use ibis_doc_model::SlideId;
+    use sorane_vc::{BoundClaim, BindingSource, ClaimValue, Oid4vpRequest, SdJwtOptions, SheetClaimBindings, issue_sd_jwt, present_existing_sd_jwt};
     use serde_json::json;
 
     use super::*;

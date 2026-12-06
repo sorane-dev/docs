@@ -30,6 +30,7 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.10", features = ["oid"] }
 ibis-doc-model.workspace = true
+sorane-vc.workspace = true
 ibis-formats.workspace = true
 ibis-jtd.workspace = true
 ibis-lawtext.workspace = true

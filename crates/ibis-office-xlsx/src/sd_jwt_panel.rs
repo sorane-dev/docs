@@ -12,14 +12,8 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
-use ibis_doc_model::{
-    BoundClaim, CellRange, Es256KeyPair, KeyBindingJwtOutput, MdocOptions, MdocOutput,
-    Oid4vpRequest, ParsedCredentialFormat, SdJwtOptions, SdJwtOutput, SdJwtSchema,
-    SdJwtTemplateKind, SheetClaimBindings, VcCredentialSummary, VcTreeNode,
-    bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, build_vc_claim_tree,
-    build_vc_claim_tree_from_parsed, extract_sheet_claims, issue_mdoc, issue_sd_jwt,
-    parse_mdoc_text, parse_sd_jwt,
-};
+use ibis_doc_model::CellRange;
+use sorane_vc::{BoundClaim, Es256KeyPair, KeyBindingJwtOutput, MdocOptions, MdocOutput, Oid4vpRequest, ParsedCredentialFormat, SdJwtOptions, SdJwtOutput, SdJwtSchema, SdJwtTemplateKind, SheetClaimBindings, VcCredentialSummary, VcTreeNode, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands, build_vc_claim_tree, build_vc_claim_tree_from_parsed, extract_sheet_claims, issue_mdoc, issue_sd_jwt, parse_mdoc_text, parse_sd_jwt};
 
 use crate::ext::*;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]

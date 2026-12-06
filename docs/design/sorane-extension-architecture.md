@@ -44,6 +44,7 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
 
 - **upstream 由来ファイルの保護**: `ibis-formats/src/markdown.rs`, `ibis-office-shell/src/editor.rs`, `chrome.rs` 等への直接追記を避け、sorane 独自機能は専用モジュール（例: `egov_law_client.rs`）または独立クレートへ分離する。upstream 由来のモジュール（`mermaid/`, `dicom.rs`, `fhir.rs` の基盤等）はマージ衝突を避けるため元の配置を尊重する。
 - **完了済みの大型分離（Phase 3）**:
+  - **`crates/sorane-vc`**: SD-JWT VC / ISO mDoc (CBOR) / ECDSA-SD-2023 / OID4VP 1.0 / 本人確認クレーム（マイナンバー・免許証・パスポート）およびシートクレームバインディング（約 10,000 行）を `ibis-doc-model` から独立クレートへ切り出し、`ibis-doc-model` から `p256` と `zeroize` の依存を撤去。
   - **`crates/sorane-pki`**: X.509 / CMS / CAdES / OCSP / TSA / CRL / EU LOTL / detached OpenPGP・SSHSIG / `age` / OpenPGP 対称暗号（約 8,500 行）を独立クレートへ切り出し、`ibis-formats` から `cms`, `x509-cert`, `x509-ocsp`, `ring` の直接依存を削除。`ibis-formats::pki` は薄い `structured_preview` アダプタ兼再エクスポート層として維持。
   - **`crates/sorane-workspace/src/workspace/`**: `web_platform.rs`, `compare_panel.rs`, `left_sidebar.rs`, `right_sidebar.rs` をサブモジュールとして分離し、`workspace.rs` を約 7,720 行 → 約 3,450 行へ削減。
   - **`crates/sorane-workspace/src/form_assist/`**: 4,219 行の単一ファイルを `mod.rs`, `actions.rs`, `submit.rs`, `render.rs`, `render_fill.rs`, `render_submit.rs`, `render_verify.rs` の 7 モジュールへ分割。

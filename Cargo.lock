@@ -9290,7 +9290,6 @@ dependencies = [
  "ibis-test-support",
  "jetdb",
  "outlook-pst-ost",
- "p256",
  "parquet",
  "regex",
  "rustix 1.1.5",
@@ -9304,7 +9303,6 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "windows-sys 0.61.2",
- "zeroize",
  "zstd",
 ]
 
@@ -9331,6 +9329,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sorane-vc",
  "tempfile",
 ]
 
@@ -9418,6 +9417,7 @@ dependencies = [
  "sha2 0.10.9",
  "sorane-format-kit",
  "sorane-pki",
+ "sorane-vc",
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
@@ -9822,6 +9822,7 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "sorane-github",
+ "sorane-vc",
  "subtle",
  "tempfile",
  "time",
@@ -9884,6 +9885,7 @@ dependencies = [
  "image",
  "log",
  "serde_json",
+ "sorane-vc",
  "tempfile",
  "ttf-parser",
 ]
@@ -16687,6 +16689,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sorane-vc"
+version = "0.8.0"
+dependencies = [
+ "ibis-calc",
+ "ibis-doc-model",
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "zeroize",
+]
+
+[[package]]
 name = "sorane-workspace"
 version = "0.8.0"
 dependencies = [
@@ -16702,6 +16717,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sorane-github",
+ "sorane-vc",
  "wasm-bindgen",
 ]
 

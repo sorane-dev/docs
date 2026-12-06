@@ -10,7 +10,7 @@
 
 use std::sync::OnceLock;
 
-use ibis_doc_model::sha256;
+use sorane_vc::sha256;
 use ibis_ooxml::signatures::inspect_certificate_link;
 
 use crate::passport_signature::{valid_at, verify_certificate};

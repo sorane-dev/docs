@@ -22,14 +22,14 @@ use ibis_doc_model::drawing::{Color, Fill, Geometry};
 use ibis_doc_model::flow::{Block, FlowParagraph, FlowRunKind};
 use ibis_doc_model::flow_command::FlowPos;
 use ibis_doc_model::model::{AutoShape, Presentation, Shape, ShapeId, ShapeKind, SlideId};
-use ibis_doc_model::sd_jwt::{Oid4vpRequest, SdJwtOptions, issue_sd_jwt};
-use ibis_doc_model::sd_jwt_binding::{
+use sorane_vc::sd_jwt::{Oid4vpRequest, SdJwtOptions, issue_sd_jwt};
+use sorane_vc::sd_jwt_binding::{
     BindingSource, bind_range_as_sd_claim_commands, build_sd_jwt_template_commands,
     extract_sheet_claims,
 };
-use ibis_doc_model::sd_jwt_import::{ParsedCredentialFormat, parse_mdoc_text, parse_sd_jwt};
-use ibis_doc_model::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
-use ibis_doc_model::sd_jwt_schema::SdJwtSchema;
+use sorane_vc::sd_jwt_import::{ParsedCredentialFormat, parse_mdoc_text, parse_sd_jwt};
+use sorane_vc::sd_jwt_mdoc::{MdocOptions, issue_mdoc};
+use sorane_vc::sd_jwt_schema::SdJwtSchema;
 use ibis_doc_model::sheet::CellRange;
 use ibis_doc_model::sheet_calc::sheet_of_slide;
 use ibis_doc_model::sheet_command::SheetCommand;

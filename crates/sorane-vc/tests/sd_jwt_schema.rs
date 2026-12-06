@@ -4,11 +4,8 @@
 
 use std::sync::Arc;
 
-use ibis_doc_model::{
-    Document, EmuRect, Presentation, SdJwtSchema, SdJwtSchemaValueType, SdJwtTemplateKind,
-    Shape, ShapeId, ShapeKind, Sheet, SheetState, Slide, SlideId, Workbook, WorkbookSheet,
-    build_sd_jwt_template_commands, extract_sheet_claims,
-};
+use ibis_doc_model::{Document, EmuRect, Presentation, Shape, ShapeId, ShapeKind, Sheet, SheetState, Slide, SlideId, Workbook, WorkbookSheet};
+use sorane_vc::{SdJwtSchema, SdJwtSchemaValueType, SdJwtTemplateKind, build_sd_jwt_template_commands, extract_sheet_claims};
 
 fn blank_worksheet() -> (Presentation, SlideId) {
     let slide_id = SlideId(1);
