@@ -18,8 +18,8 @@ cms = { version = "0.2.3", features = ["std"] }
 der = { version = "0.7", features = ["derive"] }
 ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
 rsa = { version = "0.9.8", default-features = false, features = ["std", "sha2", "u64_digit"] }
-p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
-p384 = { version = "0.13.1", default-features = false, features = ["ecdsa"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
+p384 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 x509-cert = { version = "0.2.5", default-features = false, features = ["std", "pem"] }
 aes = "0.8"
 cbc = "0.1"

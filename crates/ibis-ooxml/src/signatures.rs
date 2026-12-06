@@ -1121,6 +1121,7 @@ fn supported_parameterized_xml_pss(method: ua_cryptography_xml_c14n::roxmltree::
 /// Compare RSA PKCS#1 SHA-256/384/512, RSA-PSS SHA-256, legacy RSA-SHA1, or ECDSA P-256/SHA-256 and P-384/SHA-384 over SignedInfo against exactly one
 /// embedded certificate. The certificate is not chain- or revocation-checked.
 pub fn inspect_signature_value(package: &Package, signature_part: &str) -> Result<SignatureValueCheck, Error> {
+    use p256::ecdsa::signature::Verifier as _;
     use rsa::{pkcs1::DecodeRsaPublicKey, pkcs1v15, signature::Verifier, traits::PublicKeyParts, RsaPublicKey};
     use ua_cryptography_xml_c14n::{canonicalize, Algorithm, DocumentText};
     use x509_cert::{der::Decode, Certificate};

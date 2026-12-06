@@ -121,7 +121,7 @@ impl DeviceKeySigner for Es256KeyPair {
 pub fn der_ecdsa_p256_to_raw(der: &[u8]) -> Result<[u8; 64], String> {
     let sig = p256::ecdsa::Signature::from_der(der)
         .map_err(|_| "Invalid ASN.1 DER ECDSA P-256 signature".to_string())?;
-    let normalized = sig.normalize_s().unwrap_or(sig);
+    let normalized = sig.normalize_s();
     Ok(normalized.to_bytes().into())
 }
 
