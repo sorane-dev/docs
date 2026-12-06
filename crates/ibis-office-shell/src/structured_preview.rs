@@ -70,7 +70,7 @@ pub(crate) fn open_generic_xml(data: &[u8]) -> Result<Opened, String> {
 
 pub(crate) fn open_pki(inspection: &ibis_formats::pki::Inspection) -> Result<Opened, String> {
     let text = crate::i18n::text;
-    let graph = inspection.objects.iter().find_map(ibis_formats::pki::trust_graph);
+    let graph = inspection.objects.iter().find_map(ibis_formats::pki::preview_graph);
     render_preview_with_graph(ibis_formats::pki::preview(
         inspection,
         text("structured-preview.pki-observations").to_string(),

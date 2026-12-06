@@ -51,6 +51,9 @@ pub enum InfoBarKind {
     HostReadOnly,
     /// Every screen: a notice of the host (`notify`: no connection to the server, the lock was lost, ...); the words are the host's.
     HostNotice,
+    /// Every screen: a document with a confidential/restricted sensitivity label (Purview `MSIP_Label_*` or custom metadata);
+    /// displays the classification and toggles the per-session AI DLP guard override.
+    SensitivityGuard,
 }
 
 /// What one button of a bar does.
@@ -102,6 +105,7 @@ impl InfoBarKind {
             InfoBarKind::DigitalSignature => ("infobar-signature", "infobar-btn-signature-inspect", "shell.infobar.signature.title", "shell.infobar.signature.message", "shell.infobar.signature.inspect"),
             InfoBarKind::HostReadOnly => ("host-infobar-readonly", "infobar-btn-host-save-as", "shell.infobar.host.readonly.title", "shell.infobar.host.readonly.message", "shell.infobar.host.save-as"),
             InfoBarKind::HostNotice => ("host-infobar-notice", "infobar-btn-host-notice", "shell.infobar.host.notice.title", "shell.infobar.host.notice.message", "shell.infobar.host.notice.title"),
+            InfoBarKind::SensitivityGuard => ("infobar-sensitivity", "infobar-btn-sensitivity-ai-toggle", "shell.infobar.sensitivity.title", "shell.infobar.sensitivity.message", "shell.infobar.sensitivity.allow-ai"),
             InfoBarKind::ProtectReadOnly => ("docx-infobar-protected-readonly", "infobar-btn-stop-protection", "docx.infobar.protect.readonly.title", "docx.infobar.protect.readonly.message", "docx.infobar.protect.stop"),
             InfoBarKind::ProtectComments => ("docx-infobar-protected-comments", "infobar-btn-stop-protection", "docx.infobar.protect.comments.title", "docx.infobar.protect.comments.message", "docx.infobar.protect.stop"),
             InfoBarKind::ProtectForms => ("docx-infobar-protected-forms", "infobar-btn-stop-protection", "docx.infobar.protect.forms.title", "docx.infobar.protect.forms.message", "docx.infobar.protect.stop"),
@@ -118,6 +122,52 @@ impl InfoBarKind {
 }
 
 impl BaseEditor {
+    /// Whether the currently open document is password-protected (OOXML or PDF).
+    pub fn is_document_password_protected(&self) -> bool {
+        let ooxml_protected = {
+            #[cfg(not(target_family = "wasm"))]
+            { self.protection_password.is_some() }
+            #[cfg(target_family = "wasm")]
+            { false }
+        };
+        ooxml_protected || self.presentation().pdf_protection.is_some()
+    }
+
+    /// Evaluate the AI Assistant DLP guard for the currently open document.
+    pub fn ai_dlp_verdict(&self) -> ibis_formats::sensitivity::AiDlpVerdict {
+        if !self.has_document {
+            return ibis_formats::sensitivity::AiDlpVerdict::Allowed;
+        }
+        ibis_formats::sensitivity::evaluate_ai_dlp(
+            self.is_document_password_protected(),
+            self.sensitivity_label.as_ref(),
+            self.ai_dlp_override,
+        )
+    }
+
+    /// Localized explanation if external AI dispatch is blocked by DLP policy (`None` when allowed).
+    pub fn ai_dlp_block_message(&self) -> Option<String> {
+        use ibis_formats::sensitivity::{AiDlpReason, AiDlpVerdict};
+        match self.ai_dlp_verdict() {
+            AiDlpVerdict::Allowed => None,
+            AiDlpVerdict::Blocked(AiDlpReason::PasswordProtected) => {
+                Some(crate::i18n::text("shell.ai.dlp.blocked-password").to_string())
+            }
+            AiDlpVerdict::Blocked(AiDlpReason::SensitivityLabel { display_name, .. }) => {
+                Some(crate::i18n::format("shell.ai.dlp.blocked-label", &[("label", &display_name)]))
+            }
+            AiDlpVerdict::Blocked(AiDlpReason::PasswordAndSensitivity { display_name, .. }) => {
+                Some(crate::i18n::format("shell.ai.dlp.blocked-both", &[("label", &display_name)]))
+            }
+        }
+    }
+
+    /// Toggle the per-document session override for the AI DLP guard.
+    pub fn toggle_ai_dlp_override(&mut self, cx: &mut Context<Self>) {
+        self.ai_dlp_override = !self.ai_dlp_override;
+        cx.notify();
+    }
+
     /// XLSX: the workbook is marked as final (`_MarkAsFinal` in docProps/custom.xml, Excel's 最終版にする).
     pub fn is_xlsx_mark_as_final(&self) -> bool {
         use ibis_doc_model::CustomPropertyValue;
@@ -159,6 +209,11 @@ impl BaseEditor {
         if self.signature.present {
             return Some(InfoBarKind::DigitalSignature);
         }
+        if !self.is_read_only()
+            && self.sensitivity_label.as_ref().is_some_and(|l| l.requires_dlp_guard())
+        {
+            return Some(InfoBarKind::SensitivityGuard);
+        }
         if self.can_edit_jtd_as_docx() {
             return Some(InfoBarKind::JtdViewing);
         }
@@ -168,8 +223,17 @@ impl BaseEditor {
     /// The information bar to put under the ribbon, or None.
     pub fn render_infobar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let kind = self.infobar_kind()?;
-        let (bar_id, btn_id, title_key, message_key, button_key) = with_format!(self, infobar_spec(kind)).unwrap_or_else(|| kind.spec());
-        let mut title: SharedString = crate::i18n::text(title_key);
+        let (bar_id, btn_id, title_key, message_key, mut button_key) = with_format!(self, infobar_spec(kind)).unwrap_or_else(|| kind.spec());
+        let mut title: SharedString = if kind == InfoBarKind::SensitivityGuard {
+            let label_name = self
+                .sensitivity_label
+                .as_ref()
+                .map(|l| l.display_name.as_str())
+                .unwrap_or("Confidential");
+            crate::i18n::format(title_key, &[("label", &label_name)]).into()
+        } else {
+            crate::i18n::text(title_key)
+        };
         if let Some(suffix) = with_format!(self, infobar_title_suffix(self, kind)) {
             title = format!("{} ({})", title, suffix).into();
         }
@@ -188,6 +252,13 @@ impl BaseEditor {
             self.host.read_only.clone().flatten().filter(|m| !m.is_empty()).map(SharedString::from).unwrap_or_else(|| crate::i18n::text(message_key))
         } else if kind == InfoBarKind::CmykProfileMissing {
             crate::i18n::format(message_key, &[("name", &self.presentation().cmyk.profile.clone().unwrap_or_default())]).into()
+        } else if kind == InfoBarKind::SensitivityGuard {
+            if self.ai_dlp_override {
+                button_key = "shell.infobar.sensitivity.block-ai";
+                crate::i18n::text("shell.infobar.sensitivity.message-allowed")
+            } else {
+                crate::i18n::text(message_key)
+            }
         } else {
             crate::i18n::text(message_key)
         };
@@ -251,7 +322,7 @@ impl BaseEditor {
         )
     }
 
-    /// What a button of the bar does.
+    /// What a button of a bar does.
     fn run_infobar_button(&mut self, kind: InfoBarKind, action: InfoBarAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             InfoBarAction::Main => self.run_infobar_action(kind, window, cx),
@@ -276,6 +347,7 @@ impl BaseEditor {
             InfoBarKind::HostReadOnly => self.open_host_file_dialog(crate::host_file_dialog::Mode::SaveAs, None, window, cx),
             InfoBarKind::HostNotice => {}
             InfoBarKind::DigitalSignature => self.show_signature_report(cx),
+            InfoBarKind::SensitivityGuard => self.toggle_ai_dlp_override(cx),
             InfoBarKind::CmykProfileHint | InfoBarKind::CmykProfileMissing => {}
             _ => with_format!(self, infobar_action(self, kind, window, cx)),
         }

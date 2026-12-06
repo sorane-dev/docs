@@ -36,6 +36,7 @@ mod tools_binding;
 mod tools_prefill;
 mod tools_pdf;
 mod tools_sanitize;
+mod tools_security;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod tools_sanitization_copy;
 #[cfg(target_os = "macos")]

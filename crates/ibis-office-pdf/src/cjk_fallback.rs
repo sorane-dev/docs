@@ -83,29 +83,53 @@ mod desktop {
 
     /// The folders that hold fonts, by OS (the first that has the file wins).
     fn font_folders() -> Vec<PathBuf> {
+        font_folders_for_os(std::env::consts::OS)
+    }
+
+    fn font_folders_for_os(os: &str) -> Vec<PathBuf> {
         let mut v = Vec::new();
-        if cfg!(windows) {
-            if let Some(w) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) {
-                v.push(PathBuf::from(w).join("Fonts"));
+        match os {
+            "windows" => {
+                if let Some(w) = std::env::var_os("WINDIR").or_else(|| std::env::var_os("SystemRoot")) {
+                    v.push(PathBuf::from(w).join("Fonts"));
+                }
+                if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+                    v.push(PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"));
+                }
             }
-            if let Some(l) = std::env::var_os("LOCALAPPDATA") {
-                v.push(PathBuf::from(l).join("Microsoft").join("Windows").join("Fonts"));
+            "macos" => {
+                v.push("/System/Library/Fonts".into());
+                v.push("/System/Library/Fonts/Supplemental".into());
+                v.push("/Library/Fonts".into());
+                if let Some(h) = std::env::var_os("HOME") {
+                    v.push(PathBuf::from(h).join("Library").join("Fonts"));
+                }
             }
-        } else if cfg!(target_os = "macos") {
-            v.push("/System/Library/Fonts".into());
-            v.push("/System/Library/Fonts/Supplemental".into());
-            v.push("/Library/Fonts".into());
-            if let Some(h) = std::env::var_os("HOME") {
-                v.push(PathBuf::from(h).join("Library").join("Fonts"));
+            "android" => {
+                v.push("/system/fonts".into());
+                v.push("/product/fonts".into());
             }
-        } else {
-            v.push("/usr/share/fonts".into());
-            v.push("/usr/local/share/fonts".into());
-            if let Some(h) = std::env::var_os("HOME") {
-                v.push(PathBuf::from(h).join(".local").join("share").join("fonts"));
+            _ => {
+                v.push("/usr/share/fonts".into());
+                v.push("/usr/local/share/fonts".into());
+                if let Some(h) = std::env::var_os("HOME") {
+                    v.push(PathBuf::from(h).join(".local").join("share").join("fonts"));
+                }
             }
         }
         v
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn android_font_folders_include_system_fonts() {
+            let folders = font_folders_for_os("android");
+            assert!(folders.contains(&PathBuf::from("/system/fonts")));
+            assert!(folders.contains(&PathBuf::from("/product/fonts")));
+        }
     }
 
     /// `file` in `dir`, or in a folder under it (Linux keeps fonts in a folder per package), at most 3 levels down.

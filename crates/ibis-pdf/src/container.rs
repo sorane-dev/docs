@@ -22,6 +22,18 @@ pub enum SaveMode {
     FullRewrite,
 }
 
+/// Zero-copy shared view over [`PdfContainer`]'s raw bytes for `hayro-syntax`.
+#[cfg(feature = "interpret")]
+#[derive(Clone)]
+pub(crate) struct SharedPdfBytes(Arc<[u8]>);
+
+#[cfg(feature = "interpret")]
+impl AsRef<[u8]> for SharedPdfBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Lossless PDF container keeping original bytes, revision history, and pending edits.
 pub struct PdfContainer {
     raw: Arc<[u8]>,
@@ -47,6 +59,30 @@ pub struct Encryption {
 }
 
 impl Encryption {
+    /// Create a fresh ISO 32000-2 Revision 6 (V=5, R=6, AES-256 / AESV3) encryption
+    /// configuration for protecting a PDF with `user_password`, optional `owner_password`,
+    /// and reader `permissions`.
+    pub fn new_aes256_r6(
+        user_password: &str,
+        owner_password: Option<&str>,
+        permissions: crate::crypt::Permissions,
+        encrypt_metadata: bool,
+        random: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<Self> {
+        let (decryptor, dict) = Decryptor::build_aes256_r6(
+            user_password,
+            owner_password,
+            permissions,
+            encrypt_metadata,
+            random,
+        )?;
+        let mut id_bytes = [0u8; 16];
+        random(&mut id_bytes);
+        let id_str = CosObj::Str(crate::cos::CosString::Hex(id_bytes.to_vec()));
+        let id = Some(CosObj::Array(vec![id_str.clone(), id_str]));
+        Ok(Self { decryptor, dict, id })
+    }
+
     /// What the password the file was opened with allows.
     pub fn permissions(&self) -> crate::crypt::Permissions {
         self.decryptor.permissions()
@@ -132,6 +168,26 @@ impl PdfContainer {
         self.save_full_rewrite_with(Some(encryption))
     }
 
+    /// Encrypt a plaintext PDF byte slice using ISO 32000-2 Revision 6 (AES-256 / AESV3).
+    pub fn encrypt_bytes_aes256(
+        bytes: impl Into<Arc<[u8]>>,
+        user_password: &str,
+        owner_password: Option<&str>,
+        permissions: crate::crypt::Permissions,
+        encrypt_metadata: bool,
+        random: &mut dyn FnMut(&mut [u8]),
+    ) -> Result<Vec<u8>> {
+        let mut container = Self::from_bytes(bytes)?;
+        let encryption = Encryption::new_aes256_r6(
+            user_password,
+            owner_password,
+            permissions,
+            encrypt_metadata,
+            random,
+        )?;
+        container.save_encrypted(&encryption)
+    }
+
     /// Whether the file is encrypted (its objects are decrypted as they are read).
     pub fn is_encrypted(&self) -> bool {
         self.decryptor.is_some()
@@ -139,6 +195,12 @@ impl PdfContainer {
 
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    /// Share the underlying raw PDF buffer with `hayro-syntax` without copying the file per page.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn raw_pdf_data(&self) -> Arc<SharedPdfBytes> {
+        Arc::new(SharedPdfBytes(Arc::clone(&self.raw)))
     }
 
     pub fn revisions(&self) -> &[Revision] {
@@ -371,6 +433,9 @@ impl PdfContainer {
         let mut offsets: BTreeMap<u32, (u16, usize)> = BTreeMap::new();
         for num in all_nums {
             let id = self.latest_object_id(num);
+            if self.encrypt_id == Some(id) {
+                continue;
+            }
             let obj = self.resolve(id)?;
             if matches!(obj, CosObj::Null) {
                 continue;

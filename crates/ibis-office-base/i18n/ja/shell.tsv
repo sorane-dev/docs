@@ -1890,6 +1890,12 @@ xlsx.cbom-compare	別のCBOMと比較…
 xlsx.cbom-select-new	新版のCycloneDX JSONを選択
 xlsx.cbom-compare-failed	CBOMを比較できませんでした（{error}）
 xlsx.cbom-source-changed	元のCBOMが更新されています。開き直してから比較してください。
+xlsx.cbom-migration	PQC移行レビュー台帳を作成…
+xlsx.cbom-migration-failed	PQC移行レビュー台帳を作成できませんでした（{error}）
+xlsx.cbom-reconcile	実物PKIファイルと乖離チェック…
+xlsx.cbom-select-artifacts	照合する証明書・署名ファイルを選択
+xlsx.cbom-reconcile-failed	実物ファイルと照合できませんでした（{error}）
+xlsx.refresh-cbom-migration	CBOM移行台帳を新版で更新…
 shell.menu.window-bar	ウィンドウ内のメニューバーを表示
 editor.csv.exceeds-sheet	CSVがシートの行上限を超えました。先頭の行だけを読み取り専用で表示しています。
 editor.csv.open-sql	SQLで分析
@@ -2619,3 +2625,20 @@ shell.ai.doing.apply	{object}を適用しています
 shell.ai.doing.read	{object}を読んでいます
 shell.ai.doing.other	文書を処理しています
 shell.ai.progress.n	処理中 {n}…
+password.generate-strong	強いパスワードを生成
+password.copy	コピー
+password.copied	パスワードをクリップボードにコピーしました（別経路で共有してください）。
+password.generated-hint	生成されたパスワード（別経路または soraneSend で共有してください）:
+password.strength.weak	強度: 弱い（約 {bits} bit・推奨 80 bit 以上）
+password.strength.fair	強度: 普通（約 {bits} bit・推奨 80 bit 以上）
+password.strength.strong	強度: 強い（約 {bits} bit）
+password.strength.very-strong	強度: 非常に強い（約 {bits} bit）
+password.weak-warning	短い、または推測されやすいパスワードです。「強いパスワードを生成」の利用を推奨します。
+shell.infobar.sensitivity.title	機密区分: {label}
+shell.infobar.sensitivity.message	情報漏洩防止のため、この文書では外部 AI アシスタントへの送信が既定で遮断されています。
+shell.infobar.sensitivity.message-allowed	このセッションでは外部 AI アシスタントへの送信が一時許可されています。
+shell.infobar.sensitivity.allow-ai	このセッションのみ AI 送信を許可
+shell.infobar.sensitivity.block-ai	AI 送信を再び遮断
+shell.ai.dlp.blocked-password	情報漏洩防止（DLP）: パスワード保護された文書は既定で外部 AI に送信されません。送信するには上部の情報バーまたは明示的な許可で解除してください。
+shell.ai.dlp.blocked-label	情報漏洩防止（DLP）: 機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
+shell.ai.dlp.blocked-both	情報漏洩防止（DLP）: パスワード保護かつ機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。

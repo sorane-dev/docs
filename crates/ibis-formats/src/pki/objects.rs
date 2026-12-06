@@ -2,6 +2,8 @@
 //! Type-specific views. Parsing a claim does not establish its authenticity.
 
 mod cades;
+pub(super) mod mtc;
+pub(super) mod timeline;
 mod timestamp;
 
 use cms::{
@@ -12,7 +14,7 @@ use cms::{
 };
 use der::{
     Decode, Encode,
-    asn1::{ObjectIdentifier, OctetString},
+    asn1::{BitString, ObjectIdentifier, OctetString},
 };
 use sha2::{Digest, Sha256};
 use x509_cert::{
@@ -32,7 +34,7 @@ use x509_cert::{
 };
 use x509_ocsp::{BasicOcspResponse, CertId, CertStatus, OcspRequest, OcspResponse, ResponderId};
 
-use super::{Kind, MAX_ROWS, Object, hex, oid_label, short};
+use super::{Kind, MAX_ROWS, Object, crypto_profile, hex, oid_label, short};
 
 const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 const BASIC_OCSP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
@@ -82,7 +84,20 @@ pub(super) fn decode(
             "Public key algorithm",
             algorithm(&value.info.public_key.algorithm),
         );
+        object.field(
+            "Public key size",
+            crypto_profile::format_key_size(&value.info.public_key),
+        );
         object.field("Signature algorithm", algorithm(&value.algorithm));
+        object.field("Signature size (bytes)", value.signature.raw_bytes().len());
+        let (posture, warnings) = crypto_profile::summarize_certificate_posture(
+            &value.info.public_key,
+            &value.algorithm,
+            None,
+            None,
+        );
+        object.field("Cryptographic profile", posture);
+        object.warnings.extend(warnings);
         let table = object.table(
             "Request attributes",
             &["OID", "Values"],
@@ -100,6 +115,19 @@ pub(super) fn decode(
         let mut object = Object::new(Kind::PublicKey, "File bytes", data.len());
         object.field("Public key algorithm", algorithm(&key.algorithm));
         object.field("Encoded key size (bits)", key.subject_public_key.bit_len());
+        object.field("Public key size", crypto_profile::format_key_size(&key));
+        let (cat, level) = crypto_profile::classify_spki(&key);
+        object.field(
+            "Cryptographic profile",
+            crypto_profile::format_profile(cat, level),
+        );
+        if let Some(bits) = crypto_profile::rsa_modulus_bits(&key)
+            && bits < 2048
+        {
+            object.warnings.push(format!(
+                "Weak legacy RSA key size observed: {bits} bits (< 2048)"
+            ));
+        }
         object.field("SHA-256 (SPKI)", hex(&Sha256::digest(data)));
         return Some(object);
     }
@@ -127,17 +155,137 @@ pub(super) fn certificate(value: &Certificate, data: &[u8], source: &str) -> Obj
     object.field("Not before (UTC)", tbs.validity.not_before);
     object.field("Not after (UTC)", tbs.validity.not_after);
     object.field("Signature algorithm", algorithm(&value.signature_algorithm));
+    object.field("Signature size (bytes)", value.signature.raw_bytes().len());
     object.field(
         "Public key algorithm",
         algorithm(&tbs.subject_public_key_info.algorithm),
     );
+    object.field(
+        "Public key size",
+        crypto_profile::format_key_size(&tbs.subject_public_key_info),
+    );
+
+    let alt_spki = find_extension(tbs.extensions.as_ref(), crypto_profile::OID_ALT_SPKI)
+        .and_then(|ext| SubjectPublicKeyInfoOwned::from_der(ext.extn_value.as_bytes()).ok());
+    let alt_sig_alg = find_extension(tbs.extensions.as_ref(), crypto_profile::OID_ALT_SIG_ALG)
+        .and_then(|ext| AlgorithmIdentifierOwned::from_der(ext.extn_value.as_bytes()).ok());
+    let alt_sig_bytes = find_extension(tbs.extensions.as_ref(), crypto_profile::OID_ALT_SIG_VAL)
+        .and_then(|ext| BitString::from_der(ext.extn_value.as_bytes()).ok())
+        .map(|bits| bits.raw_bytes().len());
+
+    let (posture, warnings) = crypto_profile::summarize_certificate_posture(
+        &tbs.subject_public_key_info,
+        &value.signature_algorithm,
+        alt_spki.as_ref(),
+        alt_sig_alg.as_ref(),
+    );
+    object.field("Cryptographic profile", posture);
+    object.warnings.extend(warnings);
     object.field("SHA-256", hex(&Sha256::digest(data)));
+
+    if alt_spki.is_some() || alt_sig_alg.is_some() || alt_sig_bytes.is_some() {
+        let (primary_cat, primary_level) =
+            crypto_profile::classify_spki(&tbs.subject_public_key_info);
+        let alt_posture = alt_spki
+            .as_ref()
+            .map(crypto_profile::classify_spki)
+            .or_else(|| alt_sig_alg.as_ref().map(crypto_profile::classify_algorithm))
+            .map(|(cat, level)| crypto_profile::format_profile(cat, level))
+            .unwrap_or_default();
+        let table = object.table(
+            "Dual-key / Catalyst profile",
+            &[
+                "Role",
+                "Public key algorithm",
+                "Key size",
+                "Signature algorithm",
+                "Signature bytes",
+                "Posture",
+            ],
+            2,
+        );
+        table.rows.push(vec![
+            "Primary".into(),
+            algorithm(&tbs.subject_public_key_info.algorithm),
+            crypto_profile::format_key_size(&tbs.subject_public_key_info),
+            algorithm(&value.signature_algorithm),
+            value.signature.raw_bytes().len().to_string(),
+            crypto_profile::format_profile(primary_cat, primary_level),
+        ]);
+        table.rows.push(vec![
+            "Alternative (Catalyst)".into(),
+            alt_spki
+                .as_ref()
+                .map(|spki| algorithm(&spki.algorithm))
+                .unwrap_or_else(|| "Not present".into()),
+            alt_spki
+                .as_ref()
+                .map(crypto_profile::format_key_size)
+                .unwrap_or_default(),
+            alt_sig_alg
+                .as_ref()
+                .map(algorithm)
+                .unwrap_or_else(|| "Not present".into()),
+            alt_sig_bytes.map(|len| len.to_string()).unwrap_or_default(),
+            alt_posture,
+        ]);
+    }
+
+    append_sct_table(
+        &mut object,
+        tbs.extensions.as_ref(),
+        crypto_profile::OID_CT_PRECERT_SCTS,
+    );
+    mtc::append_mtc_details(&mut object, value);
     extensions(
         &mut object,
         tbs.extensions.as_ref(),
         "Certificate extensions",
     );
     object
+}
+
+fn find_extension<'a>(values: Option<&'a Extensions>, oid: &str) -> Option<&'a Extension> {
+    values
+        .into_iter()
+        .flatten()
+        .find(|ext| ext.extn_id.to_string() == oid)
+}
+
+fn append_sct_table(object: &mut Object, values: Option<&Extensions>, oid: &str) {
+    let Some(ext) = find_extension(values, oid) else {
+        return;
+    };
+    match crypto_profile::decode_sct_extension(ext.extn_value.as_bytes()) {
+        Ok(entries) if !entries.is_empty() => {
+            let table = object.table(
+                "Signed Certificate Timestamps (CT)",
+                &[
+                    "Version",
+                    "Log ID (hex)",
+                    "Timestamp (UTC)",
+                    "Signature algorithm",
+                    "Signature bytes",
+                ],
+                entries.len(),
+            );
+            for entry in entries.iter().take(MAX_ROWS) {
+                table.rows.push(vec![
+                    format!("v{}", entry.version + 1),
+                    entry.log_id_hex.clone(),
+                    entry.timestamp_utc.clone(),
+                    entry.signature_algorithm.clone(),
+                    entry.signature_bytes.to_string(),
+                ]);
+            }
+        }
+        Ok(_) => {}
+        Err(reason) => {
+            object
+                .warnings
+                .push(format!("Could not decode CT SCT extension: {reason}"));
+        }
+    }
 }
 
 fn crl(value: CertificateList, size: usize, serial: Option<&str>, start: usize) -> Object {
@@ -290,6 +438,11 @@ fn basic_ocsp(value: BasicOcspResponse, object: &mut Object) {
         data.response_extensions.as_ref(),
         "Response extensions",
     );
+    append_sct_table(
+        object,
+        data.response_extensions.as_ref(),
+        crypto_profile::OID_CT_OCSP_SCTS,
+    );
     certificates(object, value.certs.as_deref().unwrap_or_default());
     let table = object.table(
         "Certificate status claims",
@@ -330,6 +483,11 @@ fn basic_ocsp(value: BasicOcspResponse, object: &mut Object) {
     for (index, entry) in data.responses.iter().take(MAX_ROWS).enumerate() {
         if entry.single_extensions.is_some() {
             object.field("Response entry extensions", index + 1);
+            append_sct_table(
+                object,
+                entry.single_extensions.as_ref(),
+                crypto_profile::OID_CT_OCSP_SCTS,
+            );
             extensions(
                 object,
                 entry.single_extensions.as_ref(),
@@ -365,6 +523,9 @@ fn extension_value(ext: &Extension) -> String {
     let data = ext.extn_value.as_bytes();
     let oid = ext.extn_id.to_string();
     let decoded = match oid.as_str() {
+        "2.5.29.14" => OctetString::from_der(data)
+            .ok()
+            .map(|ski| hex(ski.as_bytes())),
         "2.5.29.15" => KeyUsage::from_der(data)
             .ok()
             .map(|value| format!("{:?}", value.0)),
@@ -442,6 +603,54 @@ fn extension_value(ext: &Extension) -> String {
                 .collect::<Vec<_>>()
                 .join(" · ")
         }),
+        crypto_profile::OID_ALT_SPKI => {
+            SubjectPublicKeyInfoOwned::from_der(data).ok().map(|spki| {
+                let (cat, level) = crypto_profile::classify_spki(&spki);
+                format!(
+                    "{} · {} · {}",
+                    algorithm(&spki.algorithm),
+                    crypto_profile::format_key_size(&spki),
+                    crypto_profile::format_profile(cat, level),
+                )
+            })
+        }
+        crypto_profile::OID_ALT_SIG_ALG => {
+            AlgorithmIdentifierOwned::from_der(data).ok().map(|alg| {
+                let (cat, level) = crypto_profile::classify_algorithm(&alg);
+                format!(
+                    "{} · {}",
+                    algorithm(&alg),
+                    crypto_profile::format_profile(cat, level),
+                )
+            })
+        }
+        crypto_profile::OID_ALT_SIG_VAL => BitString::from_der(data)
+            .ok()
+            .map(|bits| format!("{} bytes", bits.raw_bytes().len())),
+        crypto_profile::OID_CT_PRECERT_SCTS | crypto_profile::OID_CT_OCSP_SCTS => {
+            crypto_profile::decode_sct_extension(data)
+                .ok()
+                .map(|entries| {
+                    let count = entries.len();
+                    let label = if count == 1 { "SCT" } else { "SCTs" };
+                    let first_ts = entries
+                        .first()
+                        .map(|e| e.timestamp_utc.as_str())
+                        .unwrap_or_default();
+                    if first_ts.is_empty() {
+                        format!("{count} {label}")
+                    } else {
+                        format!("{count} {label} · first {first_ts}")
+                    }
+                })
+        }
+        "1.3.6.1.4.1.11129.2.4.3" => {
+            if data == [0x05, 0x00] {
+                Some("DER NULL (precertificate poison)".into())
+            } else {
+                None
+            }
+        }
         _ if ext.extn_id == NONCE => OctetString::from_der(data).ok().map(|nonce| {
             let bytes = nonce.as_bytes();
             let range = if (1..=128).contains(&bytes.len()) {
@@ -642,6 +851,9 @@ fn content_info_at_depth(value: ContentInfo, size: usize, source: &str, depth: u
                 ),
             }
         }
+    }
+    if depth == 0 {
+        timeline::append_timeline(&mut object);
     }
     object
 }

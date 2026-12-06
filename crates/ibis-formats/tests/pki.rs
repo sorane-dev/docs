@@ -141,6 +141,20 @@ fn pdf_signature_cms_uses_same_typed_view() {
     }]);
     assert_eq!(report.objects[0].kind, Kind::Cms);
     assert!(!report.objects[0].embedded.is_empty());
+    assert!(
+        report.objects[0]
+            .tables
+            .iter()
+            .any(|t| t.title == "Long-term preservation timeline")
+    );
+    let graph = ibis_formats::pki::timeline_graph(&report.objects[0]).unwrap();
+    assert!(graph.starts_with("flowchart TD\n"));
+    assert!(
+        report.objects[0]
+            .fields
+            .iter()
+            .any(|(k, _)| k == "Preservation profile")
+    );
 }
 
 #[test]
@@ -356,4 +370,701 @@ fn public_source_checks_expected_format_and_limits_before_opening() {
     );
     assert!(inspect_public_source(source, CRL, 0).is_err());
     assert!(inspect_public_source(source, &vec![0; source.limit + 1], 0).is_err());
+}
+
+#[test]
+fn pqc_mldsa65_certificate_reports_post_quantum_profile_and_sizes() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{
+        Certificate,
+        spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned},
+    };
+
+    let mldsa65 = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mldsa65,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg.clone();
+    cert.tbs_certificate.subject_public_key_info = SubjectPublicKeyInfoOwned {
+        algorithm: alg,
+        subject_public_key: BitString::from_bytes(&[0xAB; 1952]).unwrap(),
+    };
+    cert.signature = BitString::from_bytes(&[0xCD; 3309]).unwrap();
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("mldsa65.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Signature algorithm"),
+        Some("ML-DSA-65 (2.16.840.1.101.3.4.3.18)")
+    );
+    assert_eq!(field("Signature size (bytes)"), Some("3309"));
+    assert_eq!(
+        field("Cryptographic profile"),
+        Some("Post-quantum · NIST Level 3")
+    );
+    assert!(obj.warnings.is_empty());
+}
+
+#[test]
+fn catalyst_dual_key_certificate_displays_primary_and_alternative_table() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{
+        Certificate,
+        ext::Extension,
+        spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned},
+    };
+
+    let mldsa65 = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+    let alt_spki = SubjectPublicKeyInfoOwned {
+        algorithm: AlgorithmIdentifierOwned {
+            oid: mldsa65,
+            parameters: None,
+        },
+        subject_public_key: BitString::from_bytes(&[0x11; 1952]).unwrap(),
+    };
+    let alt_sig_alg = AlgorithmIdentifierOwned {
+        oid: mldsa65,
+        parameters: None,
+    };
+    let alt_sig_val = BitString::from_bytes(&[0x22; 3309]).unwrap();
+
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let exts = cert.tbs_certificate.extensions.get_or_insert_with(Vec::new);
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.72"),
+        critical: false,
+        extn_value: OctetString::new(alt_spki.to_der().unwrap()).unwrap(),
+    });
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.73"),
+        critical: false,
+        extn_value: OctetString::new(alt_sig_alg.to_der().unwrap()).unwrap(),
+    });
+    exts.push(Extension {
+        extn_id: ObjectIdentifier::new_unwrap("2.5.29.74"),
+        critical: false,
+        extn_value: OctetString::new(alt_sig_val.to_der().unwrap()).unwrap(),
+    });
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("catalyst.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let profile = obj
+        .fields
+        .iter()
+        .find(|(k, _)| k == "Cryptographic profile")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(
+        profile,
+        Some("Hybrid (classical + PQC) · NIST Level 3 · Catalyst dual-key")
+    );
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Dual-key / Catalyst profile")
+        .unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.rows[0][0], "Primary");
+    assert_eq!(table.rows[1][0], "Alternative (Catalyst)");
+    assert!(table.rows[1][1].contains("ML-DSA-65"));
+    assert_eq!(table.rows[1][4], "3309");
+}
+
+#[test]
+fn ct_embedded_sct_extension_decodes_entries_and_warns_on_malformed() {
+    use der::{
+        Decode, Encode,
+        asn1::{ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{Certificate, ext::Extension};
+
+    // Build a single RFC 6962 v1 SCT: timestamp = 2026-01-01 00:00:00.000 UTC (1767225600000 ms)
+    let mut sct = Vec::new();
+    sct.push(0); // v1
+    sct.extend_from_slice(&[0x55; 32]); // log_id
+    sct.extend_from_slice(&1_767_225_600_000u64.to_be_bytes());
+    sct.extend_from_slice(&0u16.to_be_bytes()); // extensions len = 0
+    sct.push(4); // SHA-256
+    sct.push(3); // ECDSA
+    sct.extend_from_slice(&64u16.to_be_bytes()); // sig len = 64
+    sct.extend_from_slice(&[0xAA; 64]);
+
+    let mut list = Vec::new();
+    let entry_len = (2 + sct.len()) as u16;
+    list.extend_from_slice(&entry_len.to_be_bytes());
+    list.extend_from_slice(&(sct.len() as u16).to_be_bytes());
+    list.extend_from_slice(&sct);
+
+    let outer = OctetString::new(list).unwrap().to_der().unwrap();
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    cert.tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.4.2"),
+            critical: false,
+            extn_value: OctetString::new(outer).unwrap(),
+        });
+
+    let der = cert.to_der().unwrap();
+    let report = inspect(&der, Some("with-sct.cer"), None).unwrap().unwrap();
+    let obj = &report.objects[0];
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Signed Certificate Timestamps (CT)")
+        .unwrap();
+    assert_eq!(table.rows.len(), 1);
+    assert_eq!(table.rows[0][0], "v1");
+    assert_eq!(table.rows[0][2], "2026-01-01 00:00:00.000 UTC");
+    assert_eq!(table.rows[0][3], "ECDSA with SHA-256");
+    assert_eq!(table.rows[0][4], "64");
+
+    // Malformed SCT extension produces a warning without failing inspection.
+    let mut bad_cert = Certificate::from_der(CERT).unwrap();
+    bad_cert
+        .tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.4.2"),
+            critical: false,
+            extn_value: OctetString::new(vec![0x04, 0x03, 0x00, 0xFF, 0x01]).unwrap(),
+        });
+    let bad_report = inspect(&bad_cert.to_der().unwrap(), Some("bad-sct.cer"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        bad_report.objects[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("CT SCT"))
+    );
+}
+
+#[test]
+fn weak_legacy_sha1_certificate_reports_warning() {
+    use der::{Decode, Encode, asn1::ObjectIdentifier};
+    use x509_cert::{Certificate, spki::AlgorithmIdentifierOwned};
+
+    let sha1_rsa = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.5");
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    cert.signature_algorithm = AlgorithmIdentifierOwned {
+        oid: sha1_rsa,
+        parameters: None,
+    };
+    let report = inspect(&cert.to_der().unwrap(), Some("sha1.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    let profile = obj
+        .fields
+        .iter()
+        .find(|(k, _)| k == "Cryptographic profile")
+        .map(|(_, v)| v.as_str());
+    assert_eq!(profile, Some("Legacy / weak"));
+    assert!(
+        obj.warnings
+            .iter()
+            .any(|w| w.contains("sha1WithRSAEncryption"))
+    );
+}
+fn build_mtc_proof_bytes(
+    start: u64,
+    end: u64,
+    siblings: &[[u8; 32]],
+    cosigs: &[(&[u8], usize)],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&start.to_be_bytes());
+    out.extend_from_slice(&end.to_be_bytes());
+    let proof_len = (siblings.len() * 32) as u16;
+    out.extend_from_slice(&proof_len.to_be_bytes());
+    for s in siblings {
+        out.extend_from_slice(s);
+    }
+    let mut sigs_buf = Vec::new();
+    for &(id, sig_len) in cosigs {
+        sigs_buf.push(id.len() as u8);
+        sigs_buf.extend_from_slice(id);
+        sigs_buf.extend_from_slice(&(sig_len as u16).to_be_bytes());
+        sigs_buf.extend(std::iter::repeat_n(0xEE, sig_len));
+    }
+    out.extend_from_slice(&(sigs_buf.len() as u16).to_be_bytes());
+    out.extend_from_slice(&sigs_buf);
+    out
+}
+
+#[test]
+fn mtc_landmark_relative_certificate_decodes_proof_geometry_and_mermaid() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.1");
+    let proof_bytes = build_mtc_proof_bytes(4, 8, &[[0x11; 32], [0x22; 32]], &[]);
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[5]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+
+    let report = inspect(&cert.to_der().unwrap(), Some("landmark.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Signature algorithm"),
+        Some("id-alg-mtcProof (draft) (1.3.6.1.4.1.44363.47.1)")
+    );
+    assert_eq!(field("MTC mode"), Some("Landmark-relative (signatureless)"));
+    assert_eq!(field("MTC subtree range"), Some("[4, 8) · 4 entries"));
+    assert_eq!(field("MTC log index (serial)"), Some("5"));
+    assert!(
+        field("MTC proof geometry")
+            .unwrap()
+            .starts_with("Valid RFC 9162 subtree path")
+    );
+    assert!(obj.warnings.is_empty());
+
+    let proof_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC Merkle inclusion proof")
+        .unwrap();
+    assert_eq!(proof_table.rows.len(), 2);
+    assert_eq!(proof_table.rows[0][1], "Left sibling (p || r)");
+    assert_eq!(proof_table.rows[1][1], "Right sibling (r || p)");
+
+    let cmp_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC authentication overhead comparison")
+        .unwrap();
+    assert_eq!(cmp_table.rows.len(), 4);
+    assert_eq!(cmp_table.rows[0][1], proof_bytes.len().to_string());
+
+    let graph = ibis_formats::pki::mtc_merkle_graph(obj).unwrap();
+    assert!(graph.starts_with("flowchart BT\n"));
+    assert!(graph.contains("Leaf index 5"));
+    assert!(graph.contains("Landmark Subtree [4, 8)"));
+}
+
+#[test]
+fn mtc_standalone_cosigned_and_invalid_proof_are_reported() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.0");
+    // Subtree [8, 13): size 5, index 10 -> fn=2, sn=4 -> 3 steps (Right, Left, Right)
+    let proof_bytes = build_mtc_proof_bytes(
+        8,
+        13,
+        &[[0xAA; 32], [0xBB; 32], [0xCC; 32]],
+        &[(&[0x01, 0x02, 0x03], 64), (&[0x04, 0x05], 3309)],
+    );
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[10]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+
+    let report = inspect(&cert.to_der().unwrap(), Some("standalone.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    assert!(
+        obj.fields
+            .iter()
+            .any(|(k, v)| k == "MTC mode" && v == "Standalone (cosigned subtree)")
+    );
+    let cosig_table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "MTC cosigner signatures")
+        .unwrap();
+    assert_eq!(cosig_table.rows.len(), 2);
+    assert_eq!(cosig_table.rows[0][2], "64");
+    assert_eq!(cosig_table.rows[1][2], "3309");
+
+    // Out-of-range serial index triggers a geometry warning without failing inspection.
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[99]).unwrap();
+    let bad = inspect(&cert.to_der().unwrap(), Some("bad-index.mtc.cer"), None)
+        .unwrap()
+        .unwrap();
+    assert!(
+        bad.objects[0]
+            .warnings
+            .iter()
+            .any(|w| w.contains("outside subtree"))
+    );
+}
+#[test]
+fn sigstore_bundle_decodes_fulcio_cert_rekor_tlog_slsa_and_mermaid() {
+    use der::{
+        Decode, Encode,
+        asn1::{ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{Certificate, ext::Extension};
+
+    // Embed a Fulcio OIDC Issuer (1.3.6.1.4.1.57264.1.8) extension in the synthetic cert.
+    let mut fulcio_cert = Certificate::from_der(CERT).unwrap();
+    let issuer_utf8 = der::asn1::Utf8StringRef::new("https://token.actions.githubusercontent.com")
+        .unwrap()
+        .to_der()
+        .unwrap();
+    fulcio_cert
+        .tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8"),
+            critical: false,
+            extn_value: OctetString::new(issuer_utf8).unwrap(),
+        });
+    let cert_b64 = STANDARD.encode(fulcio_cert.to_der().unwrap());
+
+    let statement = serde_json::json!({
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{
+            "name": "desktop-linux-x64-ci.AppImage",
+            "digest": { "sha256": "deadbeef0123456789" }
+        }],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://actions.github.io/buildtypes/workflow/v1"
+            },
+            "runDetails": {
+                "builder": {
+                    "id": "https://github.com/actions/runner/github-hosted"
+                },
+                "metadata": {
+                    "invocationId": "https://github.com/sorane-dev/docs/actions/runs/12345"
+                }
+            }
+        }
+    });
+    let payload_b64 = STANDARD.encode(statement.to_string().as_bytes());
+    let sig_b64 = STANDARD.encode([0xABu8; 64]);
+    let log_id_b64 = STANDARD.encode([0x33u8; 32]);
+
+    let bundle = serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {
+            "certificate": { "rawBytes": cert_b64 },
+            "tlogEntries": [{
+                "logIndex": "987654321",
+                "logId": { "keyId": log_id_b64 },
+                "kindVersion": { "kind": "dsse", "version": "0.0.1" },
+                "integratedTime": "1767225600",
+                "inclusionProof": {
+                    "logIndex": "987654321",
+                    "treeSize": "1000000000",
+                    "hashes": ["AAAA", "BBBB", "CCCC"]
+                }
+            }]
+        },
+        "dsseEnvelope": {
+            "payloadType": "application/vnd.in-toto+json",
+            "payload": payload_b64,
+            "signatures": [{ "keyid": "", "sig": sig_b64 }]
+        }
+    });
+
+    // Test JSONL (two bundles, as produced by `gh attestation`).
+    let jsonl = format!("{bundle}\n{bundle}\n");
+    let report = inspect(jsonl.as_bytes(), Some("app.intoto.jsonl"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects.len(), 2);
+    let obj = &report.objects[0];
+    assert_eq!(obj.kind, Kind::SigstoreBundle);
+    assert_eq!(obj.embedded.len(), 1);
+    assert_eq!(obj.embedded[0].kind, Kind::Certificate);
+
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Fulcio OIDC Issuer"),
+        Some("https://token.actions.githubusercontent.com")
+    );
+    assert_eq!(
+        field("SLSA builder ID"),
+        Some("https://github.com/actions/runner/github-hosted")
+    );
+    assert_eq!(
+        field("Predicate type"),
+        Some("https://slsa.dev/provenance/v1")
+    );
+
+    let subjects = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Attested subjects")
+        .unwrap();
+    assert_eq!(subjects.rows[0][0], "desktop-linux-x64-ci.AppImage");
+    assert_eq!(subjects.rows[0][1], "sha256");
+
+    let tlog = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Transparency log entries (Rekor)")
+        .unwrap();
+    assert_eq!(tlog.rows[0][0], "987654321");
+    assert_eq!(tlog.rows[0][4], "3");
+
+    let graph = ibis_formats::pki::attestation_graph(obj).unwrap();
+    assert!(graph.starts_with("flowchart LR\n"));
+    assert!(graph.contains("Rekor log #987654321"));
+
+    // Ordinary JSON and CycloneDX JSON must not be captured by the PKI attestation inspector.
+    assert!(
+        inspect(
+            br#"{"bomFormat":"CycloneDX","specVersion":"1.6"}"#,
+            Some("sbom.json"),
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+}
+#[test]
+fn jwks_redacts_private_material_and_classifies_pqc_and_weak_keys() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    // 1024-bit RSA modulus (MSB set -> 1024 bits)
+    let mut rsa1024_n = vec![0x80u8];
+    rsa1024_n.extend(std::iter::repeat_n(0x11u8, 127));
+    let n_b64 = URL_SAFE_NO_PAD.encode(&rsa1024_n);
+    let secret_marker = "SUPER_SECRET_PRIVATE_EXPONENT_MUST_NOT_LEAK";
+    let pqc_pub = URL_SAFE_NO_PAD.encode([0xABu8; 1952]);
+
+    let jwks = serde_json::json!({
+        "keys": [
+            {
+                "kty": "RSA",
+                "kid": "legacy-rsa",
+                "use": "sig",
+                "alg": "RS256",
+                "n": n_b64,
+                "e": "AQAB",
+                "d": secret_marker
+            },
+            {
+                "kty": "AKP",
+                "kid": "pqc-signing",
+                "alg": "ML-DSA-65",
+                "pub": pqc_pub
+            },
+            {
+                "kty": "EC",
+                "kid": "ec-key",
+                "crv": "P-256",
+                "x": "AAAA",
+                "y": "BBBB"
+            }
+        ]
+    });
+
+    let serialized = jwks.to_string();
+    let report = inspect(serialized.as_bytes(), Some("keys.jwks"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &report.objects[0];
+    assert_eq!(obj.kind, Kind::JwkSet);
+
+    // Ensure private key material never appears anywhere in the serialized report.
+    let report_json = serde_json::to_string(&report).unwrap();
+    assert!(!report_json.contains(secret_marker));
+    assert!(obj.warnings.iter().any(|w| w.contains("redacted")));
+    assert!(obj.warnings.iter().any(|w| w.contains("weak")));
+
+    let table = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "JWK Set keys")
+        .unwrap();
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[0][4], "1024 bits");
+    assert_eq!(table.rows[0][5], "Private / symmetric (redacted)");
+    assert_eq!(table.rows[0][6], "Legacy / weak");
+    assert_eq!(table.rows[1][4], "1952 bytes (pub)");
+    assert_eq!(table.rows[1][6], "Post-quantum");
+    assert_eq!(table.rows[2][6], "Classical (quantum-vulnerable)");
+}
+
+fn push_ssh_str(buf: &mut Vec<u8>, data: &[u8]) {
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
+}
+
+#[test]
+fn openssh_public_keys_and_certificates_decode_attributes_and_warn_on_legacy() {
+    // 1. OpenSSH Ed25519 + legacy DSA public keys
+    let mut ed_blob = Vec::new();
+    push_ssh_str(&mut ed_blob, b"ssh-ed25519");
+    push_ssh_str(&mut ed_blob, &[0x42u8; 32]);
+
+    let mut dsa_blob = Vec::new();
+    push_ssh_str(&mut dsa_blob, b"ssh-dss");
+    push_ssh_str(&mut dsa_blob, &[0x01; 128]);
+
+    let authorized = format!(
+        "ssh-ed25519 {} alice@example\nssh-dss {} legacy@example\n",
+        STANDARD.encode(&ed_blob),
+        STANDARD.encode(&dsa_blob),
+    );
+    let report = inspect(authorized.as_bytes(), Some("id_ed25519.pub"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects.len(), 2);
+    assert_eq!(report.objects[0].kind, Kind::SshKey);
+    assert!(
+        report.objects[0]
+            .fields
+            .iter()
+            .any(|(k, v)| k == "Fingerprint (SHA-256)" && v.starts_with("SHA256:"))
+    );
+    assert!(
+        report.objects[1]
+            .warnings
+            .iter()
+            .any(|w| w.contains("ssh-dss"))
+    );
+
+    // 2. OpenSSH Ed25519 user certificate signed with legacy ssh-rsa
+    let mut cert_blob = Vec::new();
+    push_ssh_str(&mut cert_blob, b"ssh-ed25519-cert-v01@openssh.com");
+    push_ssh_str(&mut cert_blob, &[0x99; 32]); // nonce
+    push_ssh_str(&mut cert_blob, &[0x42; 32]); // ed25519 pubkey
+    cert_blob.extend_from_slice(&42u64.to_be_bytes()); // serial
+    cert_blob.extend_from_slice(&1u32.to_be_bytes()); // user cert
+    push_ssh_str(&mut cert_blob, b"alice-2026"); // key_id
+    let mut principals = Vec::new();
+    push_ssh_str(&mut principals, b"alice");
+    push_ssh_str(&mut principals, b"deploy");
+    push_ssh_str(&mut cert_blob, &principals);
+    cert_blob.extend_from_slice(&1_767_225_600u64.to_be_bytes()); // 2026-01-01 00:00:00 UTC
+    cert_blob.extend_from_slice(&1_767_312_000u64.to_be_bytes()); // 2026-01-02 00:00:00 UTC
+    push_ssh_str(&mut cert_blob, &[]); // critical options
+    let mut exts = Vec::new();
+    push_ssh_str(&mut exts, b"permit-pty");
+    push_ssh_str(&mut exts, &[]);
+    push_ssh_str(&mut cert_blob, &exts);
+    push_ssh_str(&mut cert_blob, &[]); // reserved
+    push_ssh_str(&mut cert_blob, &ed_blob); // signing CA key
+    let mut sig = Vec::new();
+    push_ssh_str(&mut sig, b"ssh-rsa");
+    push_ssh_str(&mut sig, &[0xCC; 256]);
+    push_ssh_str(&mut cert_blob, &sig);
+
+    let cert_line = format!(
+        "ssh-ed25519-cert-v01@openssh.com {} cert@example\n",
+        STANDARD.encode(&cert_blob)
+    );
+    let cert_report = inspect(cert_line.as_bytes(), Some("id_ed25519-cert.pub"), None)
+        .unwrap()
+        .unwrap();
+    let obj = &cert_report.objects[0];
+    assert_eq!(obj.kind, Kind::SshCertificate);
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(field("Certificate type"), Some("User certificate (1)"));
+    assert_eq!(field("Key ID"), Some("alice-2026"));
+    assert_eq!(field("Valid principals"), Some("alice, deploy"));
+    assert_eq!(field("Valid after (UTC)"), Some("2026-01-01 00:00:00 UTC"));
+    assert_eq!(field("Valid before (UTC)"), Some("2026-01-02 00:00:00 UTC"));
+    assert_eq!(field("Extensions"), Some("permit-pty"));
+    assert_eq!(field("Cryptographic profile"), Some("Legacy / weak"));
+    assert!(obj.warnings.iter().any(|w| w.contains("ssh-rsa")));
+}
+
+#[test]
+fn preview_graph_renders_valid_svg_for_mtc_and_cms_timeline() {
+    use der::{
+        Decode, Encode,
+        asn1::{BitString, ObjectIdentifier},
+    };
+    use x509_cert::{Certificate, serial_number::SerialNumber, spki::AlgorithmIdentifierOwned};
+
+    // 1. MTC Merkle inclusion graph -> SVG
+    let mtc_oid = ObjectIdentifier::new_unwrap("1.3.6.1.4.1.44363.47.1");
+    let proof_bytes = build_mtc_proof_bytes(4, 8, &[[0x11; 32], [0x22; 32]], &[]);
+    let mut cert = Certificate::from_der(CERT).unwrap();
+    let alg = AlgorithmIdentifierOwned {
+        oid: mtc_oid,
+        parameters: None,
+    };
+    cert.signature_algorithm = alg.clone();
+    cert.tbs_certificate.signature = alg;
+    cert.tbs_certificate.serial_number = SerialNumber::new(&[5]).unwrap();
+    cert.signature = BitString::from_bytes(&proof_bytes).unwrap();
+    let mtc_report = inspect(&cert.to_der().unwrap(), Some("m.cer"), None)
+        .unwrap()
+        .unwrap();
+    let mtc_graph = ibis_formats::pki::preview_graph(&mtc_report.objects[0]).unwrap();
+    assert!(matches!(
+        ibis_formats::mermaid::render_mermaid(&mtc_graph),
+        Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
+    ));
+
+    // 2. PDF CMS preservation timeline -> SVG
+    let pdf = include_bytes!("../../ibis-pdf/tests/fixtures/signatures/rsa-sha256.pdf");
+    let mut doc = ibis_pdf::PdfContainer::from_bytes(pdf.to_vec()).unwrap();
+    let signatures = ibis_pdf::signature::inspect_signatures(&mut doc).unwrap();
+    let cms_report = ibis_formats::pki::inspect_artifacts([ibis_formats::pki::Artifact {
+        source: "PDF /Contents".into(),
+        name: "signature.p7s",
+        bytes: signatures[0].cms_bytes.clone(),
+        zero_padded: true,
+    }]);
+    let cms_graph = ibis_formats::pki::preview_graph(&cms_report.objects[0]).unwrap();
+    assert!(matches!(
+        ibis_formats::mermaid::render_mermaid(&cms_graph),
+        Some(ibis_formats::mermaid::MermaidOutput::Svg { .. })
+    ));
 }

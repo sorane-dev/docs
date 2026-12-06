@@ -8,13 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 mod crypto;
+pub use crypto::can_refresh_migration_ledger as can_refresh_cbom_migration;
+pub use crypto::cbom_draft_from_files;
 pub use crypto::compare_xlsx as compare_cbom_xlsx;
 pub use crypto::is_cbom_inventory;
+pub use crypto::migration_ledger_xlsx as cbom_migration_xlsx;
+pub use crypto::reconcile_cbom_with_files_xlsx;
+pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 mod build_search;
 mod ledger;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use build_search::search_xlsx as search_sbom_builds_xlsx;
+pub use build_search::{
+    search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
+};
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
 
 type Package = (String, String);
@@ -497,7 +504,9 @@ pub fn open_table(input: (&str, &[u8])) -> Result<Option<crate::Opened>, String>
     open_table_with_format(input).map(|table| table.map(|(opened, _)| opened))
 }
 
-pub fn open_table_with_format(input: (&str, &[u8])) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
+pub fn open_table_with_format(
+    input: (&str, &[u8]),
+) -> Result<Option<(crate::Opened, ReportFormat)>, String> {
     let Ok(doc) = parse(input) else {
         return Ok(None);
     };

@@ -105,9 +105,26 @@ pub struct AndroidPlatform {
 
 const KEYBOARD_CHECK_TICKS: u8 = 4;
 
+fn detect_memory_budget_bytes() -> Option<usize> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: usize = rest.split_whitespace().next()?.parse().ok()?;
+            let total = kb.saturating_mul(1024);
+            // Cap reported graphics budget at half of RAM (at most 2 GiB) so `budget / 8`
+            // keeps picture/PDF caches within 192–256 MiB on Android devices.
+            return Some((total / 2).min(2 << 30));
+        }
+    }
+    None
+}
+
 impl AndroidPlatform {
     pub fn new(app: AndroidApp) -> Self {
         jni_bridge::init(&app);
+        if let Some(budget) = detect_memory_budget_bytes() {
+            gpui::gpu_memory::set_budget(budget);
+        }
         let waker = app.create_waker();
         let dispatcher = Arc::new(AndroidDispatcher::new(waker));
         let text_system = Arc::new(CosmicTextSystem::new("sans-serif"));
@@ -134,6 +151,11 @@ impl AndroidPlatform {
             keyboard_seen: Cell::new(jni_bridge::KeyboardInfo::HIDDEN),
             safe_area_seen: Cell::new([0.0; 4]),
         }
+    }
+
+    /// Map a system font file into `CosmicTextSystem` without copying its full bytes into RAM.
+    pub fn add_font_file(&self, path: &Path) -> Result<()> {
+        self.text_system.add_font_file(path)
     }
 
     fn current_scale_factor(&self) -> f32 {

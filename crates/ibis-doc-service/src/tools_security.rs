@@ -1,0 +1,1224 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Security tools for document encryption, password strength assessment,
+//! high-entropy password generation, sensitivity label inspection, forensic
+//! watermarking, distribution packaging, and soraneSend key-handoff envelopes.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+use ibis_formats::password_policy::{
+    PasswordAssessment, PasswordPreset, assess_password, generate_password,
+};
+use ibis_pdf::{PdfContainer, Permissions};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::catalog::{Access, Tool, boolean, object, string};
+use crate::paths;
+use crate::service::Args;
+use crate::{Service, ToolError};
+
+/// Fill `buf` with cryptographically secure random bytes from the operating system.
+pub(crate) fn fill_os_random(buf: &mut [u8]) -> Result<(), ToolError> {
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        let mut f = fs::File::open("/dev/urandom")
+            .map_err(|e| ToolError::new("internal", format!("failed to open /dev/urandom: {e}")))?;
+        f.read_exact(buf)
+            .map_err(|e| ToolError::new("internal", format!("failed to read OS randomness: {e}")))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let len = u32::try_from(buf.len())
+            .map_err(|_| ToolError::new("internal", "random buffer too large"))?;
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                len,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status < 0 {
+            return Err(ToolError::new(
+                "internal",
+                format!("BCryptGenRandom failed with NTSTATUS 0x{:08x}", status as u32),
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let global = js_sys::global();
+        let crypto = js_sys::Reflect::get(&global, &js_sys::JsString::from("crypto"))
+            .map_err(|_| ToolError::new("internal", "Web Crypto API is unavailable"))?;
+        let array = js_sys::Uint8Array::new_with_length(buf.len() as u32);
+        let get_random = js_sys::Reflect::get(&crypto, &js_sys::JsString::from("getRandomValues"))
+            .map_err(|_| ToolError::new("internal", "crypto.getRandomValues is unavailable"))?;
+        let func = js_sys::Function::from(get_random);
+        func.call1(&crypto, &array)
+            .map_err(|_| ToolError::new("internal", "crypto.getRandomValues failed"))?;
+        array.copy_to(buf);
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows, target_family = "wasm")))]
+    {
+        let _ = buf;
+        Err(ToolError::new("internal", "OS randomness is unavailable on this target"))
+    }
+}
+
+pub(crate) fn parse_preset(name: Option<&str>) -> Result<PasswordPreset, ToolError> {
+    match name.unwrap_or("standard128") {
+        "compact96" => Ok(PasswordPreset::Compact96),
+        "standard128" => Ok(PasswordPreset::Standard128),
+        "high256" => Ok(PasswordPreset::High256),
+        other => Err(ToolError::invalid(format!(
+            "unsupported password preset {other:?}; expected compact96, standard128, or high256"
+        ))),
+    }
+}
+
+pub(crate) fn assessment_json(assessment: &PasswordAssessment) -> Value {
+    let warnings: Vec<String> = assessment
+        .warnings
+        .iter()
+        .map(|w| w.code().to_string())
+        .collect();
+    json!({
+        "entropy_bits": assessment.entropy_bits,
+        "length_chars": assessment.length_chars,
+        "strength": assessment.strength.as_str(),
+        "meets_recommended": assessment.meets_recommended,
+        "warnings": warnings,
+    })
+}
+
+pub(crate) fn write_new_copy(output: &Path, bytes: &[u8]) -> Result<(), ToolError> {
+    let io_error = |error| ToolError::new("internal", format!("{}: {error}", output.display()));
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+    {
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .ok_or_else(|| ToolError::invalid("Invalid output path"))?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+        staged.write_all(bytes).map_err(io_error)?;
+        staged
+            .persist_noclobber(output)
+            .map_err(|error| ToolError::invalid(format!("{}: {}", output.display(), error.error)))?;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let mut file = fs::File::create_new(output).map_err(io_error)?;
+        if let Err(error) = file.write_all(bytes) {
+            drop(file);
+            let _ = fs::remove_file(output);
+            return Err(io_error(error));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub(crate) fn generate_os_password(preset: PasswordPreset) -> Result<String, ToolError> {
+    let mut rng_err: Option<ToolError> = None;
+    let pw = generate_password(preset, &mut |buf| {
+        if rng_err.is_none()
+            && let Err(e) = fill_os_random(buf)
+        {
+            rng_err = Some(e);
+        }
+    });
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+    Ok(pw)
+}
+
+fn get_password_strength(_service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let generate = args
+        .get("generate")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if generate {
+        let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
+        let password = generate_os_password(preset)?;
+        let assessment = assess_password(&password);
+        return Ok(json!({
+            "generated_password": password,
+            "guaranteed_entropy_bits": (preset.guaranteed_entropy_bits() * 10.0).round() / 10.0,
+            "assessment": assessment_json(&assessment),
+        }));
+    }
+    let password = args.str_arg("password")?;
+    let assessment = assess_password(password);
+    Ok(json!({
+        "assessment": assessment_json(&assessment),
+    }))
+}
+
+fn set_pdf_password(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
+    let out_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &["pdf"],
+        false,
+    )?;
+
+    let generate = args
+        .get("generate_password")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
+    let (user_password, generated_password) = match (args.get("password").and_then(Value::as_str), generate) {
+        (Some(""), false) => {
+            return Err(ToolError::invalid("password must not be empty"));
+        }
+        (Some(pw), false) => (pw.to_string(), None),
+        (None, true) | (None, false) => {
+            let pw = generate_os_password(preset)?;
+            (pw.clone(), Some(pw))
+        }
+        (Some(_), true) => {
+            return Err(ToolError::invalid(
+                "specify either password or generate_password=true, not both",
+            ));
+        }
+    };
+
+    let owner_password = args
+        .get("owner_password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let permissions = Permissions {
+        print: args.get("allow_print").and_then(Value::as_bool).unwrap_or(true),
+        modify: args.get("allow_modify").and_then(Value::as_bool).unwrap_or(false),
+        copy: args.get("allow_copy").and_then(Value::as_bool).unwrap_or(false),
+        annotate: args.get("allow_annotate").and_then(Value::as_bool).unwrap_or(false),
+    };
+    let encrypt_metadata = args
+        .get("encrypt_metadata")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+
+    let assessment = assess_password(&user_password);
+    let require_strong = args
+        .get("require_strong")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if require_strong && !assessment.meets_recommended {
+        return Err(ToolError::invalid(format!(
+            "password does not meet recommended strength ({:.1} bits)",
+            assessment.entropy_bits
+        )));
+    }
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let mut rng_err: Option<ToolError> = None;
+    let encrypted = PdfContainer::encrypt_bytes_aes256(
+        bytes,
+        &user_password,
+        owner_password,
+        permissions,
+        encrypt_metadata,
+        &mut |buf| {
+            if rng_err.is_none()
+                && let Err(e) = fill_os_random(buf)
+            {
+                rng_err = Some(e);
+            }
+        },
+    )
+    .map_err(|e| ToolError::invalid(e.to_string()))?;
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+
+    write_new_copy(&out_path, &encrypted)?;
+    let mut out = json!({
+        "written": out_path.display().to_string(),
+        "bytes": encrypted.len(),
+        "sha256": sha256_hex(&encrypted),
+        "encryption": "AES-256-R6",
+        "encrypt_metadata": encrypt_metadata,
+        "permissions": {
+            "print": permissions.print,
+            "modify": permissions.modify,
+            "copy": permissions.copy,
+            "annotate": permissions.annotate,
+        },
+        "password_assessment": assessment_json(&assessment),
+    });
+    if let Some(pw) = generated_password {
+        out["generated_password"] = json!(pw);
+    }
+    Ok(out)
+}
+
+fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx", "pdf", "md", "markdown"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let is_pdf_encrypted = bytes.starts_with(b"%PDF-")
+        && PdfContainer::from_bytes(bytes.clone())
+            .err()
+            .is_some_and(|e| e.kind() == ibis_pdf::ErrorKind::NeedsPassword);
+    let is_ooxml_encrypted = ibis_formats::is_encrypted(&bytes);
+    let is_encrypted = is_pdf_encrypted || is_ooxml_encrypted;
+
+    let label = if is_encrypted {
+        None
+    } else {
+        ibis_formats::sensitivity::inspect_bytes_sensitivity(&bytes, file_name)
+    };
+    let dlp_verdict = ibis_formats::sensitivity::evaluate_ai_dlp(is_encrypted, label.as_ref(), false);
+    Ok(json!({
+        "path": path.display().to_string(),
+        "is_encrypted": is_encrypted,
+        "sensitivity_label": label,
+        "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
+        "ai_dlp_verdict": dlp_verdict,
+    }))
+}
+
+fn apply_pdf_watermark(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
+    let out_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &["pdf"],
+        false,
+    )?;
+    let text = args.str_arg("text")?.trim().to_string();
+    if text.is_empty() {
+        return Err(ToolError::invalid("watermark text must not be empty"));
+    }
+    let subtitle = args
+        .get("subtitle")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let forensic_id = args
+        .get("forensic_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let recipient_label = args
+        .get("recipient_label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let opacity = args
+        .get("opacity")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(0.18);
+    let angle_deg = args
+        .get("angle_deg")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(45.0);
+    let font_size_pt = args
+        .get("font_size_pt")
+        .and_then(Value::as_f64)
+        .map(|v| v as f32)
+        .unwrap_or(28.0);
+    let strip_existing_metadata = args
+        .get("strip_metadata")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let (stamped, report) = ibis_pdf::page_ops::apply_watermark(
+        &bytes,
+        &ibis_pdf::page_ops::WatermarkOptions {
+            text,
+            subtitle,
+            opacity,
+            angle_deg,
+            font_size_pt,
+            forensic_id,
+            recipient_label,
+            strip_existing_metadata,
+        },
+    )
+    .map_err(|e| ToolError::invalid(e.to_string()))?;
+
+    write_new_copy(&out_path, &stamped)?;
+    Ok(json!({
+        "written": out_path.display().to_string(),
+        "bytes": stamped.len(),
+        "sha256": sha256_hex(&stamped),
+        "stamped_pages": report.stamped_pages,
+        "rendered_text": report.rendered_text,
+        "forensic_id": report.forensic_id,
+    }))
+}
+
+fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::distribution::{
+        DistributionOptions, RecipientSpec, prepare_distribution_packages,
+    };
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let out_dir = paths::resolve_output_dir(&service.allow_dirs, args.str_arg("output_dir")?)?;
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| ToolError::new("internal", format!("{}: {e}", out_dir.display())))?;
+
+    let recipients_val = args
+        .get("recipients")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::invalid("recipients must be a non-empty array of objects"))?;
+    let mut recipients = Vec::with_capacity(recipients_val.len());
+    for entry in recipients_val {
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ToolError::invalid("each recipient requires a non-empty id"))?
+            .to_string();
+        let display_name = entry
+            .get("display_name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string();
+        let recipient_did = entry
+            .get("recipient_did")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let alias = entry
+            .get("alias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        recipients.push(RecipientSpec {
+            id,
+            display_name,
+            recipient_did,
+            alias,
+        });
+    }
+
+    let preset = parse_preset(args.get("preset").and_then(Value::as_str))?;
+    let timestamp_label = args
+        .get("timestamp_label")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("unix:{}", crate::clock::unix_seconds()));
+    let opts = DistributionOptions {
+        sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
+        ooxml_sanitize: ibis_formats::sanitize::SanitizeOptions::default(),
+        watermark: args.get("watermark").and_then(Value::as_bool).unwrap_or(true),
+        watermark_prefix: args
+            .get("watermark_prefix")
+            .and_then(Value::as_str)
+            .unwrap_or("CONFIDENTIAL")
+            .to_string(),
+        encrypt: args.get("encrypt").and_then(Value::as_bool).unwrap_or(true),
+        password_preset: preset,
+        pdf_permissions: Permissions {
+            print: args.get("allow_print").and_then(Value::as_bool).unwrap_or(true),
+            modify: false,
+            copy: args.get("allow_copy").and_then(Value::as_bool).unwrap_or(false),
+            annotate: false,
+        },
+        timestamp_label,
+    };
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.pdf");
+
+    let mut rng_err: Option<ToolError> = None;
+    let batch = prepare_distribution_packages(&bytes, file_name, &recipients, &opts, &mut |buf| {
+        if rng_err.is_none()
+            && let Err(e) = fill_os_random(buf)
+        {
+            rng_err = Some(e);
+        }
+    })
+    .map_err(ToolError::invalid)?;
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+
+    let mut written_files = Vec::with_capacity(batch.artifacts.len());
+    let mut out_of_band_secrets = Vec::with_capacity(batch.artifacts.len());
+    for artifact in &batch.artifacts {
+        let dest = out_dir.join(&artifact.manifest_entry.filename);
+        write_new_copy(&dest, &artifact.bytes)?;
+        written_files.push(json!({
+            "recipient_id": artifact.manifest_entry.recipient_id,
+            "distribution_id": artifact.manifest_entry.distribution_id,
+            "path": dest.display().to_string(),
+            "sha256": artifact.manifest_entry.sha256,
+            "bytes": artifact.manifest_entry.bytes,
+        }));
+        if let Some(ref pw) = artifact.password {
+            out_of_band_secrets.push(json!({
+                "recipient_id": artifact.manifest_entry.recipient_id,
+                "display_name": artifact.manifest_entry.display_name,
+                "recipient_did": artifact.manifest_entry.recipient_did,
+                "distribution_id": artifact.manifest_entry.distribution_id,
+                "filename": artifact.manifest_entry.filename,
+                "document_sha256": artifact.manifest_entry.sha256,
+                "encryption": artifact.manifest_entry.encryption,
+                "password": pw,
+            }));
+        }
+    }
+
+    let write_manifest = args
+        .get("write_manifest")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let manifest_path = if write_manifest {
+        let p = out_dir.join("distribution-manifest.json");
+        let manifest_bytes = serde_json::to_vec_pretty(&batch.manifest)
+            .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        write_new_copy(&p, &manifest_bytes)?;
+        Some(p.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "output_dir": out_dir.display().to_string(),
+        "manifest_path": manifest_path,
+        "written_files": written_files,
+        "manifest": batch.manifest,
+        "out_of_band_secrets": out_of_band_secrets,
+    }))
+}
+
+fn export_key_handoff(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::key_handoff::{
+        DEFAULT_EXPIRY_SECONDS, DeliveryMode, KeyHandoffRecipient, KeyHandoffRequest,
+        build_key_handoff_envelope, to_soranesend_submission, verify_key_handoff_against_file,
+    };
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document.bin");
+
+    let delivery_mode = match args
+        .get("delivery_mode")
+        .and_then(Value::as_str)
+        .unwrap_or("out_of_band_password")
+    {
+        "out_of_band_password" => DeliveryMode::OutOfBandPassword,
+        "direct_e2ee_document" => DeliveryMode::DirectE2eeDocument,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unsupported delivery_mode {other:?}; expected out_of_band_password or direct_e2ee_document"
+            )));
+        }
+    };
+
+    let recipient_name = args.str_arg("recipient_name")?.trim().to_string();
+    let recipient_did = args
+        .get("recipient_did")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let recipient = KeyHandoffRecipient {
+        display_name: recipient_name,
+        did: recipient_did.clone(),
+        alias: args
+            .get("recipient_alias")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        corporate_number: args
+            .get("recipient_corporate_number")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+
+    let password = args
+        .get("password")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let expires_in_seconds = match args.get("expires_in_seconds").and_then(Value::as_u64) {
+        Some(0) => None,
+        Some(secs) => Some(secs),
+        None => Some(DEFAULT_EXPIRY_SECONDS),
+    };
+    let require_receipt_vc = args
+        .get("require_receipt_vc")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let verify_decryption = args
+        .get("verify_decryption")
+        .and_then(Value::as_bool)
+        .unwrap_or(delivery_mode == DeliveryMode::OutOfBandPassword);
+
+    let now_unix = u64::try_from(crate::clock::unix_seconds()).unwrap_or(0);
+    let mut rng_err: Option<ToolError> = None;
+    let envelope = build_key_handoff_envelope(
+        &KeyHandoffRequest {
+            filename: file_name,
+            format: None,
+            document_bytes: &bytes,
+            distribution_id: args.get("distribution_id").and_then(Value::as_str),
+            encryption: args.get("encryption").and_then(Value::as_str),
+            sensitivity_label: ibis_formats::sensitivity::inspect_bytes_sensitivity(
+                &bytes,
+                Some(file_name),
+            ),
+            delivery_mode,
+            sender_did: args.get("sender_did").and_then(Value::as_str),
+            recipient,
+            password,
+            expires_in_seconds,
+            require_receipt_vc,
+            note: args.get("note").and_then(Value::as_str),
+        },
+        now_unix,
+        &mut |buf| {
+            if rng_err.is_none()
+                && let Err(e) = fill_os_random(buf)
+            {
+                rng_err = Some(e);
+            }
+        },
+    )
+    .map_err(ToolError::invalid)?;
+    if let Some(err) = rng_err {
+        return Err(err);
+    }
+
+    let decryption_verified = if verify_decryption {
+        let check = verify_key_handoff_against_file(
+            &envelope,
+            &bytes,
+            recipient_did.as_deref(),
+            now_unix,
+            true,
+        );
+        if !check.valid {
+            return Err(ToolError::invalid(format!(
+                "key-handoff preflight verification failed: {}",
+                check.errors.join("; ")
+            )));
+        }
+        check.decryption_verified
+    } else {
+        None
+    };
+
+    let thread_id = args.get("thread_id").and_then(Value::as_str);
+    let soranesend_submission = if envelope.recipient.did.is_some() {
+        Some(to_soranesend_submission(&envelope, thread_id).map_err(ToolError::invalid)?)
+    } else {
+        None
+    };
+
+    let written = if let Some(out_raw) = args.get("output_path").and_then(Value::as_str) {
+        let out_path = paths::resolve(&service.allow_dirs, out_raw, &["json"], false)?;
+        let payload_to_write = match &soranesend_submission {
+            Some(sub) => serde_json::to_vec_pretty(sub),
+            None => serde_json::to_vec_pretty(&envelope),
+        }
+        .map_err(|e| ToolError::new("internal", e.to_string()))?;
+        write_new_copy(&out_path, &payload_to_write)?;
+        Some(out_path.display().to_string())
+    } else {
+        None
+    };
+
+    Ok(json!({
+        "handoff_id": envelope.handoff_id,
+        "short_auth_code": envelope.verification.short_auth_code,
+        "decryption_verified": decryption_verified,
+        "written": written,
+        "envelope": envelope,
+        "soranesend_submission": soranesend_submission,
+    }))
+}
+
+fn get_key_handoff_verification(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::key_handoff::{KeyHandoffEnvelope, verify_key_handoff_against_file};
+
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["pdf", "docx", "xlsx", "pptx"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+    let raw_value: Value = if let Some(env_val) = args.get("envelope") {
+        env_val.clone()
+    } else if let Some(env_path_str) = args.get("envelope_path").and_then(Value::as_str) {
+        let env_path = paths::resolve(&service.allow_dirs, env_path_str, &["json"], true)?;
+        let text = fs::read_to_string(&env_path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", env_path.display())))?;
+        serde_json::from_str(&text)
+            .map_err(|e| ToolError::invalid(format!("invalid envelope JSON: {e}")))?
+    } else {
+        return Err(ToolError::invalid(
+            "provide either envelope (JSON object) or envelope_path (.json file)",
+        ));
+    };
+
+    // Accept either a raw KeyHandoffEnvelope or a soraneSend submission wrapper (`{ "payload": ... }`).
+    let envelope_value = if raw_value.get("schema").and_then(Value::as_str)
+        == Some("sorane.send.docs_submission.v1")
+    {
+        raw_value
+            .get("payload")
+            .cloned()
+            .ok_or_else(|| ToolError::invalid("soraneSend submission wrapper is missing payload"))?
+    } else {
+        raw_value
+    };
+    let envelope: KeyHandoffEnvelope = serde_json::from_value(envelope_value)
+        .map_err(|e| ToolError::invalid(format!("invalid KeyHandoffEnvelope: {e}")))?;
+
+    let expected_did = args
+        .get("expected_recipient_did")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let verify_decryption = args
+        .get("verify_decryption")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let now_unix = u64::try_from(crate::clock::unix_seconds()).unwrap_or(0);
+
+    let verification = verify_key_handoff_against_file(
+        &envelope,
+        &bytes,
+        expected_did,
+        now_unix,
+        verify_decryption,
+    );
+    Ok(json!({
+        "path": path.display().to_string(),
+        "handoff_id": envelope.handoff_id,
+        "delivery_mode": envelope.delivery_mode,
+        "verification": verification,
+    }))
+}
+
+pub(crate) fn tools() -> Vec<Tool> {
+    vec![
+        Tool {
+            name: "app_get_password_strength",
+            description: "Assess a candidate document password's entropy and weaknesses, or generate a high-entropy CSPRNG password (compact96, standard128, high256) compatible with Office Agile AES-256 and PDF AES-256 R=6.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("password", string("Candidate password to assess (omit when generate=true).")),
+                        ("generate", boolean("Generate a new CSPRNG high-entropy password instead of assessing input.")),
+                        ("preset", string("Password preset when generate=true: compact96, standard128 (default), or high256.")),
+                    ],
+                    &[],
+                )
+            },
+            run: get_password_strength,
+        },
+        Tool {
+            name: "app_get_sensitivity_label",
+            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), custom sensitivity labels, encryption status, and default AI DLP guard verdict.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[("path", string("Readable .docx, .xlsx, .pptx, .pdf, or .md file path."))],
+                    &["path"],
+                )
+            },
+            run: get_sensitivity_label,
+        },
+        Tool {
+            name: "app_set_pdf_password",
+            description: "Write a new ISO 32000-2 Revision 6 (AES-256 / AESV3) password-protected copy of a PDF. Auto-generates a >=128-bit password if password is omitted or generate_password=true. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source PDF path.")),
+                        ("output_path", string("New encrypted PDF destination path.")),
+                        ("password", string("User open password. Omit to auto-generate a high-entropy CSPRNG password.")),
+                        ("generate_password", boolean("Explicitly request auto-generated CSPRNG password.")),
+                        ("preset", string("Preset when auto-generating: compact96, standard128 (default), or high256.")),
+                        ("owner_password", string("Optional owner password (random 32-byte key generated if omitted).")),
+                        ("allow_print", boolean("Allow printing under user password (default true).")),
+                        ("allow_modify", boolean("Allow modifying under user password (default false).")),
+                        ("allow_copy", boolean("Allow copying text/images under user password (default false).")),
+                        ("allow_annotate", boolean("Allow annotations/forms under user password (default false).")),
+                        ("encrypt_metadata", boolean("Encrypt XMP metadata stream (default true).")),
+                        ("require_strong", boolean("Reject passwords below recommended 80-bit strength (default false).")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: set_pdf_password,
+        },
+        Tool {
+            name: "app_apply_pdf_watermark",
+            description: "Stamp a semi-transparent diagonal forensic watermark onto every page of a PDF, preserving existing page content and optionally recording a forensic distribution ID. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source PDF path.")),
+                        ("output_path", string("New watermarked PDF destination path.")),
+                        ("text", string("Primary watermark text (e.g. 'CONFIDENTIAL - Acme Corp').")),
+                        ("subtitle", string("Optional second line (e.g. date and distribution ID).")),
+                        ("forensic_id", string("Optional forensic distribution ID stored in stream and /Info.")),
+                        ("recipient_label", string("Optional UTF-8 recipient label stored in /Info.")),
+                        ("opacity", json!({"type": "number", "description": "Opacity in 0.05..0.85 (default 0.18)."})),
+                        ("angle_deg", json!({"type": "number", "description": "Rotation angle in degrees (default 45)."})),
+                        ("font_size_pt", json!({"type": "number", "description": "Primary font size in points (default 28)."})),
+                        ("strip_metadata", boolean("Strip pre-existing /Info metadata before writing forensic fields (default false).")),
+                    ],
+                    &["path", "output_path", "text"],
+                )
+            },
+            run: apply_pdf_watermark,
+        },
+        Tool {
+            name: "app_export_distribution_package",
+            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx): inspect risks, sanitize, stamp per-recipient forensic watermarks, encrypt each copy with a unique >=128-bit password, write a password-free audit manifest, and return separated out-of-band secrets.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source unencrypted .pdf, .docx, .xlsx, or .pptx path.")),
+                        ("output_dir", string("Directory inside an allowed folder to receive recipient copies and manifest.")),
+                        (
+                            "recipients",
+                            json!({
+                                "type": "array",
+                                "description": "Non-empty list of recipients ({ id, display_name?, recipient_did?, alias? }).",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "display_name": { "type": "string" },
+                                        "recipient_did": { "type": "string" },
+                                        "alias": { "type": "string" }
+                                    },
+                                    "required": ["id"]
+                                }
+                            }),
+                        ),
+                        ("sanitize", boolean("Sanitize metadata/comments/hidden data before distribution (default true).")),
+                        ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
+                        ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
+                        ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password (default true).")),
+                        ("preset", string("Password preset: compact96, standard128 (default), or high256.")),
+                        ("allow_print", boolean("Allow printing for encrypted PDF copies (default true).")),
+                        ("allow_copy", boolean("Allow copying for encrypted PDF copies (default false).")),
+                        ("timestamp_label", string("Optional timestamp string stamped in watermarks (default current Unix seconds).")),
+                        ("write_manifest", boolean("Write password-free distribution-manifest.json into output_dir (default true).")),
+                    ],
+                    &["path", "output_dir", "recipients"],
+                )
+            },
+            run: export_distribution_package,
+        },
+        Tool {
+            name: "app_export_key_handoff",
+            description: "Build a Docs <-> soraneSend key-handoff envelope (sorane.docs.key_handoff.v1) binding a distributed document's SHA-256, recipient DID, and short authentication code (SAS) to its decryption password (out_of_band_password) or direct E2EE delivery metadata (direct_e2ee_document), optionally writing a soraneSend submission JSON.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Path to the distributed .pdf, .docx, .xlsx, or .pptx file.")),
+                        ("recipient_name", string("Human-readable recipient name.")),
+                        ("recipient_did", string("Optional soraneSend recipient DID (did:jwk:... or did:key:...). Required to emit soranesend_submission.")),
+                        ("recipient_alias", string("Optional recipient email or alias hint.")),
+                        ("recipient_corporate_number", string("Optional recipient Japanese corporate number.")),
+                        ("sender_did", string("Optional sender DID (did:jwk:... or did:key:...).")),
+                        ("delivery_mode", string("out_of_band_password (default) or direct_e2ee_document.")),
+                        ("password", string("Document open password (required for out_of_band_password).")),
+                        ("distribution_id", string("Optional forensic distribution ID (e.g. DIST-AABBCC).")),
+                        ("encryption", string("Optional encryption label override (auto-detected if omitted).")),
+                        ("thread_id", string("Optional soraneSend thread identifier.")),
+                        ("expires_in_seconds", json!({"type": "integer", "description": "Envelope lifetime in seconds (default 604800 = 7 days; 0 disables expiry)."})),
+                        ("require_receipt_vc", boolean("Request 3-layer soraneSend delivery receipt VCs (default true).")),
+                        ("verify_decryption", boolean("Verify the password decrypts path before returning (default true for out_of_band_password).")),
+                        ("output_path", string("Optional new .json file path to write the submission/envelope.")),
+                        ("note", string("Optional human-readable delivery note.")),
+                    ],
+                    &["path", "recipient_name"],
+                )
+            },
+            run: export_key_handoff,
+        },
+        Tool {
+            name: "app_get_key_handoff_verification",
+            description: "Verify a received sorane.docs.key_handoff.v1 envelope (or soraneSend submission JSON) against a local .pdf, .docx, .xlsx, or .pptx file: checks schema, expiry, SHA-256, byte size, recipient DID, short authentication code (SAS), password strength, and optional dry-run decryption.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Path to the local received .pdf, .docx, .xlsx, or .pptx file.")),
+                        ("envelope", json!({"type": "object", "description": "KeyHandoffEnvelope or sorane.send.docs_submission.v1 JSON object (alternative to envelope_path)."})),
+                        ("envelope_path", string("Path to a .json file containing KeyHandoffEnvelope or soraneSend submission wrapper.")),
+                        ("expected_recipient_did", string("Optional receiver DID to verify against envelope.recipient.did.")),
+                        ("verify_decryption", boolean("Dry-run decrypt the local file using the envelope password (default true).")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: get_key_handoff_verification,
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Limits;
+
+    fn minimal_pdf() -> Vec<u8> {
+        let content = b"BT /F1 12 Tf 72 720 Td (Confidential Memo) Tj ET";
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            format!("<< /Length {} >>\nstream\n{}\nendstream", content.len(), std::str::from_utf8(content).unwrap()).into_bytes(),
+        ];
+        for (idx, body) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1)
+                .as_bytes(),
+        );
+        pdf
+    }
+
+    #[test]
+    fn password_strength_tool_assesses_and_generates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let weak = svc
+            .call("app_get_password_strength", &json!({ "password": "password1234" }))
+            .unwrap();
+        assert_eq!(weak["assessment"]["strength"], "weak");
+        assert_eq!(weak["assessment"]["meets_recommended"], false);
+
+        let generated = svc
+            .call("app_get_password_strength", &json!({ "generate": true }))
+            .unwrap();
+        let pw = generated["generated_password"].as_str().unwrap();
+        assert_eq!(pw.len(), 29);
+        assert_eq!(generated["assessment"]["strength"], "very_strong");
+        assert_eq!(generated["assessment"]["meets_recommended"], true);
+    }
+
+    #[test]
+    fn set_pdf_password_auto_generates_and_encrypts_with_r6() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("memo.pdf");
+        let dst = dir.path().join("memo-protected.pdf");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let res = svc
+            .call(
+                "app_set_pdf_password",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": dst.to_string_lossy(),
+                    "allow_print": false,
+                    "allow_copy": false,
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["encryption"], "AES-256-R6");
+        let pw = res["generated_password"].as_str().unwrap();
+        assert!(res["password_assessment"]["meets_recommended"].as_bool().unwrap());
+
+        let enc_bytes = fs::read(&dst).unwrap();
+        assert!(PdfContainer::from_bytes(enc_bytes.clone()).is_err());
+        let opened = PdfContainer::from_bytes_with_password(enc_bytes, pw).unwrap();
+        assert!(opened.is_encrypted());
+        assert_eq!(opened.permissions(), Permissions::RESTRICTED);
+
+        // Weak password rejected when require_strong=true.
+        let dst2 = dir.path().join("memo-weak.pdf");
+        let err = svc
+            .call(
+                "app_set_pdf_password",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": dst2.to_string_lossy(),
+                    "password": "password1234",
+                    "require_strong": true,
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("strength"));
+    }
+
+    #[test]
+    fn sensitivity_label_tool_detects_labels_and_encrypted_dlp_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let md_path = dir.path().join("board.md");
+        fs::write(&md_path, "---\ntitle: Board\nsensitivity: 社外秘\n---\n\nSecret content\n").unwrap();
+        let pdf_path = dir.path().join("plain.pdf");
+        let enc_pdf_path = dir.path().join("protected.pdf");
+        fs::write(&pdf_path, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let md_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": md_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(md_res["sensitivity_label"]["level"], "confidential");
+        assert_eq!(md_res["sensitivity_label"]["display_name"], "社外秘");
+        assert_eq!(md_res["ai_dlp_blocked_by_default"], true);
+
+        let plain_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": pdf_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(plain_res["is_encrypted"], false);
+        assert_eq!(plain_res["ai_dlp_blocked_by_default"], false);
+
+        svc.call(
+            "app_set_pdf_password",
+            &json!({ "path": pdf_path.to_string_lossy(), "output_path": enc_pdf_path.to_string_lossy() }),
+        )
+        .unwrap();
+        let enc_res = svc
+            .call("app_get_sensitivity_label", &json!({ "path": enc_pdf_path.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(enc_res["is_encrypted"], true);
+        assert_eq!(enc_res["ai_dlp_blocked_by_default"], true);
+    }
+
+    #[test]
+    fn pdf_watermark_and_distribution_package_tools_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("rfp.pdf");
+        let wm_out = dir.path().join("rfp-wm.pdf");
+        let dist_dir = dir.path().join("dist-out");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let wm_res = svc
+            .call(
+                "app_apply_pdf_watermark",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": wm_out.to_string_lossy(),
+                    "text": "CONFIDENTIAL - Audit",
+                    "forensic_id": "DIST-AABBCC",
+                }),
+            )
+            .unwrap();
+        assert_eq!(wm_res["stamped_pages"], 1);
+        assert_eq!(wm_res["forensic_id"], "DIST-AABBCC");
+        assert!(wm_out.exists());
+
+        let dist_res = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": dist_dir.to_string_lossy(),
+                    "recipients": [
+                        { "id": "vendor_a", "display_name": "Vendor A", "recipient_did": "did:key:z6MkVendorA" },
+                        { "id": "vendor_b", "display_name": "Vendor B", "recipient_did": "did:key:z6MkVendorB" }
+                    ],
+                    "timestamp_label": "2026-12-06",
+                }),
+            )
+            .unwrap();
+        assert_eq!(dist_res["written_files"].as_array().unwrap().len(), 2);
+        let secrets = dist_res["out_of_band_secrets"].as_array().unwrap();
+        assert_eq!(secrets.len(), 2);
+        let manifest_path = dist_res["manifest_path"].as_str().unwrap();
+        let manifest_text = fs::read_to_string(manifest_path).unwrap();
+        for s in secrets {
+            let pw = s["password"].as_str().unwrap();
+            assert!(!manifest_text.contains(pw), "manifest must never contain passwords");
+        }
+        // Verify first file opens with its own out-of-band password.
+        let file0 = dist_res["written_files"][0]["path"].as_str().unwrap();
+        let pw0 = secrets[0]["password"].as_str().unwrap();
+        let bytes0 = fs::read(file0).unwrap();
+        assert!(PdfContainer::from_bytes(bytes0.clone()).is_err());
+        assert!(PdfContainer::from_bytes_with_password(bytes0, pw0).is_ok());
+    }
+
+    #[test]
+    fn key_handoff_export_and_verification_tools_work_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("board.pdf");
+        let dist_dir = dir.path().join("dist");
+        let handoff_json = dir.path().join("handoff-vendor-a.json");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+        let dist = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": dist_dir.to_string_lossy(),
+                    "recipients": [
+                        { "id": "vendor_a", "display_name": "Vendor A", "recipient_did": "did:key:z6MkVendorA" }
+                    ],
+                    "timestamp_label": "2026-12-06",
+                }),
+            )
+            .unwrap();
+        let file_path = dist["written_files"][0]["path"].as_str().unwrap();
+        let dist_id = dist["written_files"][0]["distribution_id"].as_str().unwrap();
+        let pw = dist["out_of_band_secrets"][0]["password"].as_str().unwrap();
+
+        let exported = svc
+            .call(
+                "app_export_key_handoff",
+                &json!({
+                    "path": file_path,
+                    "recipient_name": "Vendor A",
+                    "recipient_did": "did:key:z6MkVendorA",
+                    "sender_did": "did:key:z6MkSender",
+                    "password": pw,
+                    "distribution_id": dist_id,
+                    "output_path": handoff_json.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(exported["decryption_verified"], true);
+        assert_eq!(
+            exported["soranesend_submission"]["content_type"],
+            ibis_formats::key_handoff::SORANESEND_KEY_HANDOFF_CONTENT_TYPE
+        );
+        assert!(handoff_json.exists());
+
+        // Wrong password must be caught during preflight decryption verification.
+        let wrong_pw = svc
+            .call(
+                "app_export_key_handoff",
+                &json!({
+                    "path": file_path,
+                    "recipient_name": "Vendor A",
+                    "recipient_did": "did:key:z6MkVendorA",
+                    "password": "WrongPassword-12345-67890",
+                }),
+            )
+            .unwrap_err();
+        assert!(wrong_pw.message.contains("preflight"));
+
+        // Receiver-side verification reading the written soraneSend submission wrapper JSON.
+        let verified = svc
+            .call(
+                "app_get_key_handoff_verification",
+                &json!({
+                    "path": file_path,
+                    "envelope_path": handoff_json.to_string_lossy(),
+                    "expected_recipient_did": "did:key:z6MkVendorA",
+                }),
+            )
+            .unwrap();
+        assert_eq!(verified["verification"]["valid"], true);
+        assert_eq!(verified["verification"]["decryption_verified"], true);
+        assert_eq!(verified["verification"]["recipient_did_matches"], true);
+        assert_eq!(verified["verification"]["sas_matches"], true);
+
+        // Wrong receiver DID fails verification cleanly (without panicking).
+        let mismatch = svc
+            .call(
+                "app_get_key_handoff_verification",
+                &json!({
+                    "path": file_path,
+                    "envelope_path": handoff_json.to_string_lossy(),
+                    "expected_recipient_did": "did:key:z6MkIntruder",
+                }),
+            )
+            .unwrap();
+        assert_eq!(mismatch["verification"]["valid"], false);
+        assert_eq!(mismatch["verification"]["recipient_did_matches"], false);
+    }
+}

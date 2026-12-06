@@ -2,6 +2,9 @@
 //! Local, read-only inspection of public PKI documents.
 
 mod asn1;
+mod attestation;
+mod crypto_profile;
+mod keys;
 mod objects;
 mod trusted_list;
 
@@ -39,6 +42,11 @@ pub const EXTENSIONS: &[&str] = &[
     "req",
     "asn1",
     "acrobatsecuritysettings",
+    "sigstore",
+    "intoto",
+    "jwk",
+    "jwks",
+    "pub",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -59,6 +67,11 @@ pub enum Kind {
     PublicKey,
     TrustedList,
     AdobeTrustList,
+    SigstoreBundle,
+    InTotoAttestation,
+    JwkSet,
+    SshKey,
+    SshCertificate,
     Asn1,
 }
 
@@ -77,6 +90,11 @@ impl Kind {
             Self::PublicKey => "Public key (SubjectPublicKeyInfo)",
             Self::TrustedList => "ETSI Trusted List",
             Self::AdobeTrustList => "Adobe trust list",
+            Self::SigstoreBundle => "Sigstore Bundle",
+            Self::InTotoAttestation => "in-toto Attestation",
+            Self::JwkSet => "JSON Web Key (JWK / JWKS)",
+            Self::SshKey => "OpenSSH public key",
+            Self::SshCertificate => "OpenSSH certificate",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -95,6 +113,11 @@ impl Kind {
             Self::PublicKey => &["pub", "pem", "der"],
             Self::TrustedList => &["xml"],
             Self::AdobeTrustList => &["xml", "acrobatsecuritysettings"],
+            Self::SigstoreBundle => &["sigstore", "json", "jsonl"],
+            Self::InTotoAttestation => &["intoto", "json", "jsonl"],
+            Self::JwkSet => &["jwk", "jwks", "json"],
+            Self::SshKey => &["pub"],
+            Self::SshCertificate => &["pub"],
             Self::Asn1 => &[],
         }
     }
@@ -259,11 +282,13 @@ pub fn inspect_page(
     let trimmed = trim_ascii(data);
     let xml = trusted_list::candidate(trimmed);
     let pem = pem_label(trimmed).is_some();
-    if !(xml || pem || hinted || data.first() == Some(&0x30)) {
+    let att = attestation::candidate(trimmed);
+    let key_doc = keys::candidate(trimmed);
+    if !(xml || pem || att || key_doc || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pem {
+        return if hinted || xml || pem || att || key_doc {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -281,6 +306,16 @@ pub fn inspect_page(
             return Ok(None);
         };
         vec![object]
+    } else if att {
+        let Some(objects) = attestation::inspect(trimmed)? else {
+            return Ok(None);
+        };
+        objects
+    } else if key_doc {
+        let Some(objects) = keys::inspect(trimmed)? else {
+            return Ok(None);
+        };
+        objects
     } else if pem {
         decode_pem(trimmed, serial, start)?
     } else if data.first() == Some(&0x30)
@@ -310,7 +345,7 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pem,
+        file_offsets: !xml && !pem && !att && !key_doc,
         warnings: Vec::new(),
         objects,
     }))
@@ -389,7 +424,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
@@ -787,46 +824,10 @@ fn hex(bytes: &[u8]) -> String {
 
 fn oid_label(oid: ObjectIdentifier) -> String {
     let value = oid.to_string();
-    let label = match value.as_str() {
-        "1.2.840.113549.1.1.1" => "rsaEncryption",
-        "1.2.840.113549.1.1.10" => "RSASSA-PSS",
-        "1.2.840.113549.1.1.11" => "sha256WithRSAEncryption",
-        "1.2.840.10045.2.1" => "id-ecPublicKey",
-        "1.2.840.10045.4.3.2" => "ecdsa-with-SHA256",
-        "1.3.101.112" => "Ed25519",
-        "1.3.14.3.2.26" => "SHA-1",
-        "2.16.840.1.101.3.4.2.1" => "SHA-256",
-        "2.16.840.1.101.3.4.2.2" => "SHA-384",
-        "2.16.840.1.101.3.4.2.3" => "SHA-512",
-        "1.2.840.113549.1.7.2" => "signedData",
-        "1.2.840.113549.1.9.3" => "contentType",
-        "1.2.840.113549.1.9.4" => "messageDigest",
-        "1.2.840.113549.1.9.5" => "signingTime",
-        "1.2.840.113549.1.9.16.2.14" => "signatureTimeStampToken",
-        "1.2.840.113549.1.9.16.2.23" => "certValues",
-        "1.2.840.113549.1.9.16.2.24" => "revocationValues",
-        "1.2.840.113549.1.9.16.2.48" => "archiveTimeStampV2",
-        "0.4.0.1733.2.4" => "archiveTimeStampV3",
-        "1.2.840.113549.1.9.16.1.4" => "id-ct-TSTInfo",
-        "1.3.6.1.5.5.7.48.1.1" => "id-pkix-ocsp-basic",
-        "1.3.6.1.5.5.7.48.1.2" => "OCSP nonce",
-        "1.3.6.1.5.5.7.1.1" => "Authority Information Access",
-        "2.5.29.15" => "Key Usage",
-        "2.5.29.17" => "Subject Alternative Name",
-        "2.5.29.19" => "Basic Constraints",
-        "2.5.29.20" => "CRL Number",
-        "2.5.29.21" => "CRL Reason",
-        "2.5.29.24" => "Invalidity Date",
-        "2.5.29.27" => "Delta CRL Indicator",
-        "2.5.29.28" => "Issuing Distribution Point",
-        "2.5.29.29" => "Certificate Issuer",
-        "2.5.29.31" => "CRL Distribution Points",
-        "2.5.29.32" => "Certificate Policies",
-        "2.5.29.35" => "Authority Key Identifier",
-        "2.5.29.37" => "Extended Key Usage",
-        _ => return value,
-    };
-    format!("{label} ({value})")
+    if value.starts_with(objects::mtc::MTC_DRAFT_OID_PREFIX) {
+        return format!("id-alg-mtcProof (draft) ({value})");
+    }
+    crypto_profile::oid_label(oid)
 }
 
 /// A compact diagram of the current page. Repeated certificate fingerprints
@@ -869,6 +870,31 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         let _ = writeln!(text, "  n{from} --> n{to}");
     }
     Some(text)
+}
+
+/// A compact Mermaid diagram of a CMS / CAdES long-term signature preservation timeline.
+pub fn timeline_graph(object: &Object) -> Option<String> {
+    objects::timeline::mermaid_graph(object)
+}
+
+/// A compact Mermaid diagram of an MTC certificate's Merkle subtree inclusion path.
+pub fn mtc_merkle_graph(object: &Object) -> Option<String> {
+    objects::mtc::merkle_mermaid_graph(object)
+}
+
+/// A compact Mermaid diagram of a Sigstore Bundle / in-toto Attestation provenance graph.
+pub fn attestation_graph(object: &Object) -> Option<String> {
+    attestation::mermaid_graph(object)
+}
+
+/// Select the primary Mermaid diagram for any inspected PKI object
+/// (trust-list graph, MTC Merkle inclusion path, CAdES preservation timeline,
+/// or Sigstore / in-toto provenance graph).
+pub fn preview_graph(object: &Object) -> Option<String> {
+    trust_graph(object)
+        .or_else(|| mtc_merkle_graph(object))
+        .or_else(|| timeline_graph(object))
+        .or_else(|| attestation_graph(object))
 }
 
 fn graph_node(

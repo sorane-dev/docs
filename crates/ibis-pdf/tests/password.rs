@@ -102,3 +102,87 @@ fn permissions_are_the_files_for_the_user_password_and_everything_for_the_owner_
     let free = PdfContainer::from_bytes_with_password(include_bytes!("fixtures/password/aes-256.pdf").to_vec(), "user1").expect("user");
     assert_eq!(free.permissions(), ibis_pdf::Permissions::ALL);
 }
+
+#[test]
+fn fresh_aes256_r6_encryption_roundtrips_with_user_owner_japanese_and_permissions() {
+    // Obtain a clean plaintext PDF from an existing fixture.
+    let mut opened = PdfContainer::from_bytes_with_password(
+        include_bytes!("fixtures/password/aes-256.pdf").to_vec(),
+        "user1",
+    )
+    .expect("open fixture");
+    let plain = opened.save(ibis_pdf::SaveMode::FullRewrite).expect("plain rewrite");
+    assert!(!plain.windows(8).any(|w| w == b"/Encrypt"));
+
+    let mut state = 0xDEAD_BEEF_CAFE_BABEu64;
+    let mut rng = |buf: &mut [u8]| {
+        for b in buf.iter_mut() {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *b = (state >> 56) as u8;
+        }
+    };
+
+    let restricted = ibis_pdf::Permissions {
+        print: true,
+        modify: false,
+        copy: false,
+        annotate: false,
+    };
+    let user_pw = "K7mP-9xRq-4vTn-2wZb-8cYf-6hJd";
+    let owner_pw = "管理者パスワード2026!";
+    let sealed = PdfContainer::encrypt_bytes_aes256(
+        plain.clone(),
+        user_pw,
+        Some(owner_pw),
+        restricted,
+        true,
+        &mut rng,
+    )
+    .expect("encrypt r6");
+
+    assert!(sealed.windows(8).any(|w| w == b"/Encrypt"));
+    assert!(sealed.windows(6).any(|w| w == b"/AESV3"));
+    assert!(sealed.windows(6).any(|w| w == b"/Perms"));
+    // Plaintext content stream must not appear unencrypted in output.
+    assert!(!String::from_utf8_lossy(&sealed).contains(HEX));
+
+    let no_pw = PdfContainer::from_bytes(sealed.clone()).err().expect("needs password");
+    assert_eq!(no_pw.kind(), ErrorKind::NeedsPassword);
+    let wrong_pw = PdfContainer::from_bytes_with_password(sealed.clone(), "wrong")
+        .err()
+        .expect("wrong password");
+    assert_eq!(wrong_pw.kind(), ErrorKind::WrongPassword);
+
+    let mut as_user = PdfContainer::from_bytes_with_password(sealed.clone(), user_pw)
+        .expect("open with user password");
+    assert!(as_user.is_encrypted());
+    assert_eq!(as_user.permissions(), restricted);
+    assert!(page_text(&mut as_user).contains(HEX));
+
+    let mut as_owner = PdfContainer::from_bytes_with_password(sealed, owner_pw)
+        .expect("open with owner password");
+    assert_eq!(as_owner.permissions(), ibis_pdf::Permissions::ALL);
+    assert!(page_text(&mut as_owner).contains(HEX));
+
+    // When owner_password is None, a random owner password is generated so empty owner password cannot bypass.
+    let sealed_no_owner = PdfContainer::encrypt_bytes_aes256(
+        plain,
+        user_pw,
+        None,
+        ibis_pdf::Permissions::RESTRICTED,
+        true,
+        &mut rng,
+    )
+    .expect("encrypt r6 without explicit owner");
+    let opened_restricted =
+        PdfContainer::from_bytes_with_password(sealed_no_owner.clone(), user_pw)
+            .expect("open with user password");
+    assert_eq!(opened_restricted.permissions(), ibis_pdf::Permissions::RESTRICTED);
+    assert_eq!(
+        PdfContainer::from_bytes(sealed_no_owner).err().unwrap().kind(),
+        ErrorKind::NeedsPassword
+    );
+}
+

@@ -130,12 +130,12 @@ pub(super) fn systems(paths: &[Row], old: &Graph, new: &Graph) -> Vec<Row> {
 }
 
 pub(super) fn rows(
-    snapshots: [(&str, &CryptoInventory); 2],
+    snapshots: &[(&str, &CryptoInventory)],
     changed: &BTreeSet<String>,
 ) -> (Vec<Row>, Vec<Row>) {
     let mut dependent_rows = Vec::new();
     let mut provider_rows = Vec::new();
-    for (label, inventory) in snapshots {
+    for &(label, inventory) in snapshots {
         let graph = &inventory.graph;
         for asset in inventory
             .assets
@@ -223,7 +223,7 @@ mod tests {
             graph,
         };
         let (dependents, providers) = rows(
-            [("Old", &inventory), ("New", &inventory)],
+            &[("Old", &inventory), ("New", &inventory)],
             &BTreeSet::from(["asset".into()]),
         );
         assert_eq!(dependents.len(), 4);

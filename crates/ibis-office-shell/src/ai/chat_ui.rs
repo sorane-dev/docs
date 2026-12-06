@@ -268,6 +268,12 @@ impl BaseEditor {
         let (run, words) = self.ai_chat.queue.remove(0);
         self.ai_chat.run = Some(run.clone());
         super::link::set_state(cx, &run, "running");
+        if let Some(reason) = self.ai_dlp_block_message() {
+            self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "dlp_blocked", "detail": reason}));
+            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+            self.ai_end_run("failed", cx);
+            return;
+        }
         let Some(via) = self.ai_via() else {
             self.ai_link_event(cx, serde_json::json!({"type": "error", "summary": "no_connection"}));
             self.ai_end_run("failed", cx);
@@ -315,6 +321,11 @@ impl BaseEditor {
         let Some(input) = self.ai_panel.as_ref().map(|p| p.input()) else { return };
         let words = input.read(cx).value().trim().to_string();
         if words.is_empty() {
+            return;
+        }
+        if let Some(reason) = self.ai_dlp_block_message() {
+            self.ai_chat.error = Some(TestError { models: Vec::new(), summary: "shell.ai.dlp.blocked-password", detail: reason });
+            cx.notify();
             return;
         }
         let Some(via) = self.ai_via() else { return };
