@@ -357,3 +357,138 @@ fn public_source_checks_expected_format_and_limits_before_opening() {
     assert!(inspect_public_source(source, CRL, 0).is_err());
     assert!(inspect_public_source(source, &vec![0; source.limit + 1], 0).is_err());
 }
+
+#[test]
+fn sigstore_bundle_decodes_fulcio_cert_rekor_tlog_slsa_and_mermaid() {
+    use der::{
+        Decode, Encode,
+        asn1::{ObjectIdentifier, OctetString},
+    };
+    use x509_cert::{Certificate, ext::Extension};
+
+    // Embed a Fulcio OIDC Issuer (1.3.6.1.4.1.57264.1.8) extension in the synthetic cert.
+    let mut fulcio_cert = Certificate::from_der(CERT).unwrap();
+    let issuer_utf8 = der::asn1::Utf8StringRef::new("https://token.actions.githubusercontent.com")
+        .unwrap()
+        .to_der()
+        .unwrap();
+    fulcio_cert
+        .tbs_certificate
+        .extensions
+        .get_or_insert_with(Vec::new)
+        .push(Extension {
+            extn_id: ObjectIdentifier::new_unwrap("1.3.6.1.4.1.57264.1.8"),
+            critical: false,
+            extn_value: OctetString::new(issuer_utf8).unwrap(),
+        });
+    let cert_b64 = STANDARD.encode(fulcio_cert.to_der().unwrap());
+
+    let statement = serde_json::json!({
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [{
+            "name": "desktop-linux-x64-ci.AppImage",
+            "digest": { "sha256": "deadbeef0123456789" }
+        }],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+            "buildDefinition": {
+                "buildType": "https://actions.github.io/buildtypes/workflow/v1"
+            },
+            "runDetails": {
+                "builder": {
+                    "id": "https://github.com/actions/runner/github-hosted"
+                },
+                "metadata": {
+                    "invocationId": "https://github.com/sorane-dev/docs/actions/runs/12345"
+                }
+            }
+        }
+    });
+    let payload_b64 = STANDARD.encode(statement.to_string().as_bytes());
+    let sig_b64 = STANDARD.encode([0xABu8; 64]);
+    let log_id_b64 = STANDARD.encode([0x33u8; 32]);
+
+    let bundle = serde_json::json!({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {
+            "certificate": { "rawBytes": cert_b64 },
+            "tlogEntries": [{
+                "logIndex": "987654321",
+                "logId": { "keyId": log_id_b64 },
+                "kindVersion": { "kind": "dsse", "version": "0.0.1" },
+                "integratedTime": "1767225600",
+                "inclusionProof": {
+                    "logIndex": "987654321",
+                    "treeSize": "1000000000",
+                    "hashes": ["AAAA", "BBBB", "CCCC"]
+                }
+            }]
+        },
+        "dsseEnvelope": {
+            "payloadType": "application/vnd.in-toto+json",
+            "payload": payload_b64,
+            "signatures": [{ "keyid": "", "sig": sig_b64 }]
+        }
+    });
+
+    // Test JSONL (two bundles, as produced by `gh attestation`).
+    let jsonl = format!("{bundle}\n{bundle}\n");
+    let report = inspect(jsonl.as_bytes(), Some("app.intoto.jsonl"), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.objects.len(), 2);
+    let obj = &report.objects[0];
+    assert_eq!(obj.kind, Kind::SigstoreBundle);
+    assert_eq!(obj.embedded.len(), 1);
+    assert_eq!(obj.embedded[0].kind, Kind::Certificate);
+
+    let field = |name: &str| {
+        obj.fields
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(
+        field("Fulcio OIDC Issuer"),
+        Some("https://token.actions.githubusercontent.com")
+    );
+    assert_eq!(
+        field("SLSA builder ID"),
+        Some("https://github.com/actions/runner/github-hosted")
+    );
+    assert_eq!(
+        field("Predicate type"),
+        Some("https://slsa.dev/provenance/v1")
+    );
+
+    let subjects = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Attested subjects")
+        .unwrap();
+    assert_eq!(subjects.rows[0][0], "desktop-linux-x64-ci.AppImage");
+    assert_eq!(subjects.rows[0][1], "sha256");
+
+    let tlog = obj
+        .tables
+        .iter()
+        .find(|t| t.title == "Transparency log entries (Rekor)")
+        .unwrap();
+    assert_eq!(tlog.rows[0][0], "987654321");
+    assert_eq!(tlog.rows[0][4], "3");
+
+    let graph = ibis_formats::pki::attestation_graph(obj).unwrap();
+    assert!(graph.starts_with("flowchart LR\n"));
+    assert!(graph.contains("Rekor log #987654321"));
+
+    // Ordinary JSON and CycloneDX JSON must not be captured by the PKI attestation inspector.
+    assert!(
+        inspect(
+            br#"{"bomFormat":"CycloneDX","specVersion":"1.6"}"#,
+            Some("sbom.json"),
+            None
+        )
+        .unwrap()
+        .is_none()
+    );
+}

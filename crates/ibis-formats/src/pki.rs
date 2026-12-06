@@ -2,6 +2,7 @@
 //! Local, read-only inspection of public PKI documents.
 
 mod asn1;
+mod attestation;
 mod objects;
 mod trusted_list;
 
@@ -39,6 +40,8 @@ pub const EXTENSIONS: &[&str] = &[
     "req",
     "asn1",
     "acrobatsecuritysettings",
+    "sigstore",
+    "intoto",
 ];
 
 const MAX_ROWS: usize = 50;
@@ -59,6 +62,8 @@ pub enum Kind {
     PublicKey,
     TrustedList,
     AdobeTrustList,
+    SigstoreBundle,
+    InTotoAttestation,
     Asn1,
 }
 
@@ -77,6 +82,8 @@ impl Kind {
             Self::PublicKey => "Public key (SubjectPublicKeyInfo)",
             Self::TrustedList => "ETSI Trusted List",
             Self::AdobeTrustList => "Adobe trust list",
+            Self::SigstoreBundle => "Sigstore Bundle",
+            Self::InTotoAttestation => "in-toto Attestation",
             Self::Asn1 => "ASN.1 (BER / DER)",
         }
     }
@@ -95,6 +102,8 @@ impl Kind {
             Self::PublicKey => &["pub", "pem", "der"],
             Self::TrustedList => &["xml"],
             Self::AdobeTrustList => &["xml", "acrobatsecuritysettings"],
+            Self::SigstoreBundle => &["sigstore", "json", "jsonl"],
+            Self::InTotoAttestation => &["intoto", "json", "jsonl"],
             Self::Asn1 => &[],
         }
     }
@@ -259,11 +268,12 @@ pub fn inspect_page(
     let trimmed = trim_ascii(data);
     let xml = trusted_list::candidate(trimmed);
     let pem = pem_label(trimmed).is_some();
-    if !(xml || pem || hinted || data.first() == Some(&0x30)) {
+    let att = attestation::candidate(trimmed);
+    if !(xml || pem || att || hinted || data.first() == Some(&0x30)) {
         return Ok(None);
     }
     if data.len() > MAX_INPUT_BYTES {
-        return if hinted || xml || pem {
+        return if hinted || xml || pem || att {
             Err("PKI inspection accepts files up to 32 MiB".into())
         } else {
             Ok(None)
@@ -281,6 +291,11 @@ pub fn inspect_page(
             return Ok(None);
         };
         vec![object]
+    } else if att {
+        let Some(objects) = attestation::inspect(trimmed)? else {
+            return Ok(None);
+        };
+        objects
     } else if pem {
         decode_pem(trimmed, serial, start)?
     } else if data.first() == Some(&0x30)
@@ -310,7 +325,7 @@ pub fn inspect_page(
     };
     Ok(Some(Inspection {
         byte_size: data.len(),
-        file_offsets: !xml && !pem,
+        file_offsets: !xml && !pem && !att,
         warnings: Vec::new(),
         objects,
     }))
@@ -389,7 +404,9 @@ fn inspect_adobe_attachment(bytes: &[u8], query: &str, start: usize) -> Result<I
                 object.source = document.source;
                 report.objects.push(object);
             }
-            Err(error) => report.warnings.push(format!("{} · {error}", document.source)),
+            Err(error) => report
+                .warnings
+                .push(format!("{} · {error}", document.source)),
             _ => {}
         }
     }
@@ -869,6 +886,11 @@ pub fn trust_graph(object: &Object) -> Option<String> {
         let _ = writeln!(text, "  n{from} --> n{to}");
     }
     Some(text)
+}
+
+/// A compact Mermaid diagram of a Sigstore Bundle / in-toto Attestation provenance graph.
+pub fn attestation_graph(object: &Object) -> Option<String> {
+    attestation::mermaid_graph(object)
 }
 
 fn graph_node(
