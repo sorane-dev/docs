@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
-import { chromium } from 'playwright-core';
+import { chromium, errors } from 'playwright-core';
 import { wasmVersion } from './browser-test-version.mjs';
 
 const root = process.env.IBIS_HTML_TEST_ROOT ?? 'http://127.0.0.1:8795';
@@ -29,15 +29,26 @@ for (const ext of ['xlsx', 'pptx']) {
     if (ext === 'xlsx') {
       // Jump to a blank cell through the name box, then edit without clicking
       // the grid again. Enter must not jump past H4 to the next row.
-      await page.mouse.click(70, 194);
-      await page.waitForTimeout(350);
-      await page.mouse.click(50, 150);
-      await page.waitForTimeout(250);
+      const activeInputHasValue = value =>
+        document.activeElement instanceof HTMLTextAreaElement && document.activeElement.value === value;
+      for (const nameBoxY of [150, 123, 150]) {
+        await page.mouse.move(50, nameBoxY);
+        await page.mouse.click(50, nameBoxY, { delay: 120 });
+        try {
+          await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 1500 });
+          break;
+        } catch (error) {
+          if (!(error instanceof errors.TimeoutError)) throw error;
+        }
+      }
+      // The grid's input is empty in navigation mode. Wait for the name box
+      // to own the input before typing a reference into the workbook UI.
+      await page.waitForFunction(activeInputHasValue, 'A1', { timeout: 2000 });
       await page.keyboard.press('ControlOrMeta+a');
       await page.keyboard.insertText('H4');
-      await page.waitForTimeout(250);
+      await page.waitForFunction(activeInputHasValue, 'H4');
       await page.keyboard.press('Enter');
-      await page.waitForTimeout(500);
+      await page.waitForFunction(activeInputHasValue, '');
       await page.keyboard.press('F2');
       await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement);
       await page.keyboard.type('ExcelEdit', { delay: 80 });
