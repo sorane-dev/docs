@@ -450,9 +450,14 @@ fn export_distribution_package(service: &mut Service, args: &Value) -> Result<Va
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("unix:{}", crate::clock::unix_seconds()));
+    let mut ooxml_sanitize = ibis_formats::sanitize::SanitizeOptions::default();
+    ooxml_sanitize.strip_image_provenance = args
+        .get("strip_image_provenance")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let opts = DistributionOptions {
         sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
-        ooxml_sanitize: ibis_formats::sanitize::SanitizeOptions::default(),
+        ooxml_sanitize,
         watermark: args.get("watermark").and_then(Value::as_bool).unwrap_or(true),
         watermark_prefix: args
             .get("watermark_prefix")
@@ -764,6 +769,24 @@ fn get_key_handoff_verification(service: &mut Service, args: &Value) -> Result<V
     }))
 }
 
+fn get_document_provenance(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "xlsx", "pptx", "pdf", "jpg", "jpeg", "png", "tif", "tiff", "webp"],
+        true,
+    )?;
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let report = ibis_formats::c2pa_inspect::inspect_document_c2pa(&bytes, file_name)
+        .map_err(ToolError::invalid)?;
+    Ok(json!({
+        "path": path.display().to_string(),
+        "report": report,
+    }))
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -874,6 +897,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                             }),
                         ),
                         ("sanitize", boolean("Sanitize metadata/comments/hidden data before distribution (default true).")),
+                        ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance from embedded JPEG/PNG images during OOXML sanitization (default false, preserving Content Credentials).")),
                         ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
                         ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
                         ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password (default true).")),
@@ -936,6 +960,19 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_key_handoff_verification,
+        },
+        Tool {
+            name: "app_get_document_provenance",
+            description: "Inspect embedded images inside an OOXML (.docx, .xlsx, .pptx) or PDF document, or a standalone image (.jpg, .png, .tif, .webp), for offline C2PA Content Credentials, signer/issuer info, actions, ingredients, and AI-generation hints.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[("path", string("Readable .docx, .xlsx, .pptx, .pdf, or image file path."))],
+                    &["path"],
+                )
+            },
+            run: get_document_provenance,
         },
     ]
 }

@@ -9373,6 +9373,7 @@ version = "0.8.0"
 dependencies = [
  "ag-psd",
  "base64 0.22.1",
+ "c2pa",
  "chrono",
  "cms",
  "core-foundation 0.10.1",

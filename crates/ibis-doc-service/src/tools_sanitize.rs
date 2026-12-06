@@ -72,6 +72,10 @@ fn sanitize(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
             .get("remove_speaker_notes")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.remove_speaker_notes),
+        strip_image_provenance: args
+            .get("strip_image_provenance")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.strip_image_provenance),
     };
 
     let bytes =
@@ -183,6 +187,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("remove_hidden_rows_cols", boolean("Remove hidden rows and columns in XLSX (default false). Reject affected sheets that still contain linked parts.")),
                         ("accept_tracked_changes", boolean("Accept insertions and remove deletions in DOCX (default true).")),
                         ("remove_speaker_notes", boolean("Remove speaker notes in PPTX (default false).")),
+                        ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance metadata from embedded JPEG/PNG images (default false, preserving Content Credentials).")),
                     ],
                     &["path", "output_path"],
                 )
