@@ -19,7 +19,9 @@ pub use crypto::refresh_migration_ledger_xlsx as refresh_cbom_migration_xlsx;
 mod build_search;
 mod ledger;
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-pub use build_search::search_xlsx as search_sbom_builds_xlsx;
+pub use build_search::{
+    search_crypto_xlsx as search_cbom_builds_xlsx, search_xlsx as search_sbom_builds_xlsx,
+};
 pub use ledger::{can_refresh, open_action_queue, refresh_xlsx};
 
 type Package = (String, String);
