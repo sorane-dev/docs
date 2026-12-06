@@ -787,6 +787,208 @@ fn get_document_provenance(service: &mut Service, args: &Value) -> Result<Value,
     }))
 }
 
+const SIGNABLE_EXTENSIONS: &[&str] = &[
+    "md", "markdown", "txt", "csv", "tsv", "json", "xml", "pdf", "docx", "xlsx", "pptx", "asc",
+    "sig",
+];
+
+fn get_detached_signature(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        SIGNABLE_EXTENSIONS,
+        true,
+    )?;
+    let doc_bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+
+    let (sig_source, sig_bytes) = if let Some(sig_arg) =
+        args.get("signature_path").and_then(Value::as_str)
+    {
+        let sp = paths::resolve(&service.allow_dirs, sig_arg, &["asc", "sig", "pgp", "gpg"], true)?;
+        let sb = fs::read(&sp)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", sp.display())))?;
+        (sp.display().to_string(), sb)
+    } else if std::str::from_utf8(&doc_bytes)
+        .is_ok_and(|s| s.contains("-----BEGIN PGP SIGNED MESSAGE-----"))
+    {
+        (path.display().to_string(), doc_bytes.clone())
+    } else {
+        // Auto-discover adjacent sidecar `<path>.asc` or `<path>.sig`.
+        let raw_str = path.to_string_lossy();
+        let mut found = None;
+        for ext in ["asc", "sig"] {
+            let candidate_str = format!("{raw_str}.{ext}");
+            if let Ok(resolved) =
+                paths::resolve(&service.allow_dirs, &candidate_str, &["asc", "sig"], true)
+                && let Ok(sb) = fs::read(&resolved)
+            {
+                found = Some((resolved.display().to_string(), sb));
+                break;
+            }
+        }
+        found.ok_or_else(|| {
+            ToolError::invalid(
+                "no signature_path provided, document is not PGP cleartext-signed, and no adjacent .asc/.sig sidecar found",
+            )
+        })?
+    };
+
+    let pubkey_bytes: Option<Vec<u8>> = if let Some(pk_path_arg) =
+        args.get("public_key_path").and_then(Value::as_str)
+    {
+        let pkp = paths::resolve(
+            &service.allow_dirs,
+            pk_path_arg,
+            &["asc", "pgp", "gpg", "pub", "txt"],
+            true,
+        )?;
+        Some(
+            fs::read(&pkp)
+                .map_err(|e| ToolError::invalid(format!("{}: {e}", pkp.display())))?,
+        )
+    } else {
+        args.get("public_key")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.as_bytes().to_vec())
+    };
+
+    let expected_ns = args.get("namespace").and_then(Value::as_str);
+    let verification = ibis_formats::detached_sig::verify_detached_signature(
+        &doc_bytes,
+        &sig_bytes,
+        pubkey_bytes.as_deref(),
+        expected_ns,
+    );
+    Ok(json!({
+        "path": path.display().to_string(),
+        "signature_source": sig_source,
+        "verification": verification,
+    }))
+}
+
+fn parse_seed_hex(hex_str: &str) -> Result<[u8; 32], ToolError> {
+    let trimmed = hex_str.trim();
+    if trimmed.len() != 64 {
+        return Err(ToolError::invalid("seed_hex must be exactly 64 hex characters (32 bytes)"));
+    }
+    let mut seed = [0u8; 32];
+    for (i, slot) in seed.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
+            .map_err(|_| ToolError::invalid("seed_hex contains invalid hexadecimal digits"))?;
+    }
+    Ok(seed)
+}
+
+fn apply_detached_signature(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (service, args);
+        return Err(ToolError::invalid(
+            "Ed25519 detached signing is unavailable in the wasm target",
+        ));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        use ibis_formats::detached_sig::{
+            export_openpgp_ed25519_public_key, export_ssh_ed25519_public_key,
+            sign_openpgp_ed25519_cleartext, sign_openpgp_ed25519_detached, sign_sshsig_ed25519,
+        };
+
+        let path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("path")?,
+            SIGNABLE_EXTENSIONS,
+            true,
+        )?;
+        let out_path = paths::resolve(
+            &service.allow_dirs,
+            args.str_arg("output_path")?,
+            &["sig", "asc", "md", "txt"],
+            false,
+        )?;
+        let format = args
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("sshsig");
+        let signer_label = args
+            .get("signer_label")
+            .and_then(Value::as_str)
+            .unwrap_or("soraneDocs signer");
+        let namespace = args
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or("file");
+
+        let seed = if let Some(hex_str) = args.get("seed_hex").and_then(Value::as_str) {
+            parse_seed_hex(hex_str)?
+        } else {
+            let mut s = [0u8; 32];
+            fill_os_random(&mut s)?;
+            s
+        };
+
+        let doc_bytes = fs::read(&path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+        let created_unix = u32::try_from(crate::clock::unix_seconds().max(0)).unwrap_or(0);
+
+        let (signature_text, public_key_text, fingerprint) = match format {
+            "sshsig" => {
+                let (sig, fp) = sign_sshsig_ed25519(&doc_bytes, &seed, namespace)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_ssh_ed25519_public_key(&seed, signer_label)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            "openpgp_detached" => {
+                let (sig, fp) = sign_openpgp_ed25519_detached(&doc_bytes, &seed, created_unix)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_openpgp_ed25519_public_key(&seed, signer_label, created_unix)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            "openpgp_cleartext" => {
+                let text = std::str::from_utf8(&doc_bytes)
+                    .map_err(|_| ToolError::invalid("openpgp_cleartext requires UTF-8 text input"))?;
+                let (sig, fp) = sign_openpgp_ed25519_cleartext(text, &seed, created_unix)
+                    .map_err(ToolError::invalid)?;
+                let (pk, _) = export_openpgp_ed25519_public_key(&seed, signer_label, created_unix)
+                    .map_err(ToolError::invalid)?;
+                (sig, pk, fp)
+            }
+            other => {
+                return Err(ToolError::invalid(format!(
+                    "unsupported signature format {other:?}; expected sshsig, openpgp_detached, or openpgp_cleartext"
+                )));
+            }
+        };
+
+        write_new_copy(&out_path, signature_text.as_bytes())?;
+        let public_key_written =
+            if let Some(pk_out_arg) = args.get("public_key_output_path").and_then(Value::as_str) {
+                let pk_out = paths::resolve(
+                    &service.allow_dirs,
+                    pk_out_arg,
+                    &["pub", "asc", "txt"],
+                    false,
+                )?;
+                write_new_copy(&pk_out, public_key_text.as_bytes())?;
+                Some(pk_out.display().to_string())
+            } else {
+                None
+            };
+
+        Ok(json!({
+            "written": out_path.display().to_string(),
+            "format": format,
+            "fingerprint": fingerprint,
+            "public_key": public_key_text,
+            "public_key_written": public_key_written,
+        }))
+    }
+}
+
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -973,6 +1175,46 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: get_document_provenance,
+        },
+        Tool {
+            name: "app_get_detached_signature",
+            description: "Inspect and cryptographically verify an OpenPGP detached signature (.asc/.sig), OpenPGP cleartext-signed Markdown/text, or OpenSSH SSHSIG (.sig) against a document and optional public key or allowed_signers file. Auto-discovers adjacent <path>.asc or <path>.sig sidecars when signature_path is omitted.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Document path (.md, .txt, .csv, .json, .pdf, .docx, .xlsx, .pptx, etc.).")),
+                        ("signature_path", string("Optional detached signature path (.asc/.sig). Auto-discovers adjacent sidecar or inline PGP cleartext if omitted.")),
+                        ("public_key_path", string("Optional OpenPGP public key (.asc/.pgp) or OpenSSH .pub/allowed_signers file path.")),
+                        ("public_key", string("Optional inline OpenPGP armored public key or OpenSSH .pub/allowed_signers text.")),
+                        ("namespace", string("Optional expected SSHSIG namespace (e.g. 'file').")),
+                    ],
+                    &["path"],
+                )
+            },
+            run: get_detached_signature,
+        },
+        Tool {
+            name: "app_apply_detached_signature",
+            description: "Create an OpenSSH SSHSIG (default), OpenPGP v4 Ed25519 detached signature (.asc), or OpenPGP cleartext-signed document for any supported file (including Markdown, CSV, JSON, PDF, OOXML). The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source document path to sign.")),
+                        ("output_path", string("New destination path for the signature (.sig/.asc) or cleartext-signed document (.md/.txt).")),
+                        ("format", string("sshsig (default), openpgp_detached, or openpgp_cleartext.")),
+                        ("signer_label", string("Optional signer UID or SSH key comment (e.g. 'Alice <alice@sorane.dev>').")),
+                        ("namespace", string("Optional SSHSIG namespace (default 'file').")),
+                        ("seed_hex", string("Optional 64-hex-char Ed25519 seed (fresh OS CSPRNG key generated if omitted).")),
+                        ("public_key_output_path", string("Optional new .pub/.asc file path to save the corresponding public key.")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: apply_detached_signature,
         },
     ]
 }
@@ -1257,5 +1499,109 @@ mod tests {
             .unwrap();
         assert_eq!(mismatch["verification"]["valid"], false);
         assert_eq!(mismatch["verification"]["recipient_did_matches"], false);
+    }
+
+    #[test]
+    fn detached_signature_tools_sign_and_verify_markdown_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let md = dir.path().join("policy.md");
+        let md_asc = dir.path().join("policy.md.asc");
+        let pgp_pub = dir.path().join("alice.asc");
+        let md2 = dir.path().join("release.md");
+        let md2_sig = dir.path().join("release.md.sig");
+        let ssh_pub = dir.path().join("bob.pub");
+        let md_clear = dir.path().join("signed-memo.md");
+
+        fs::write(&md, "# Security Policy\n\n- Keep keys offline.\n").unwrap();
+        fs::write(&md2, "# Release 1.0\n\nVerified build.\n").unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. OpenPGP detached sidecar (`policy.md.asc`) + auto-discovery!
+        let pgp_signed = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_asc.to_string_lossy(),
+                    "format": "openpgp_detached",
+                    "signer_label": "Alice <alice@sorane.dev>",
+                    "public_key_output_path": pgp_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert!(md_asc.exists());
+        assert!(pgp_pub.exists());
+
+        let pgp_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "public_key_path": pgp_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(pgp_verified["verification"]["verified"], true);
+        assert_eq!(pgp_verified["verification"]["format"], "open_pgp_detached");
+        assert_eq!(
+            pgp_verified["verification"]["key_fingerprint"],
+            pgp_signed["fingerprint"]
+        );
+
+        // 2. OpenSSH SSHSIG sidecar (`release.md.sig`) + auto-discovery!
+        let ssh_signed = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md2.to_string_lossy(),
+                    "output_path": md2_sig.to_string_lossy(),
+                    "format": "sshsig",
+                    "signer_label": "bob@sorane.dev",
+                    "namespace": "file",
+                    "public_key_output_path": ssh_pub.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        let ssh_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md2.to_string_lossy(),
+                    "public_key_path": ssh_pub.to_string_lossy(),
+                    "namespace": "file",
+                }),
+            )
+            .unwrap();
+        assert_eq!(ssh_verified["verification"]["verified"], true);
+        assert_eq!(ssh_verified["verification"]["format"], "ssh_sig");
+        assert_eq!(
+            ssh_verified["verification"]["key_fingerprint"],
+            ssh_signed["fingerprint"]
+        );
+
+        // 3. OpenPGP cleartext-signed Markdown!
+        let clear = svc
+            .call(
+                "app_apply_detached_signature",
+                &json!({
+                    "path": md.to_string_lossy(),
+                    "output_path": md_clear.to_string_lossy(),
+                    "format": "openpgp_cleartext",
+                    "signer_label": "Alice <alice@sorane.dev>",
+                }),
+            )
+            .unwrap();
+        let clear_verified = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": md_clear.to_string_lossy(),
+                    "public_key": clear["public_key"].as_str().unwrap(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(clear_verified["verification"]["verified"], true);
+        assert_eq!(clear_verified["verification"]["format"], "open_pgp_cleartext");
     }
 }

@@ -9409,6 +9409,7 @@ dependencies = [
  "pulldown-cmark",
  "pure_jpegls",
  "quick-xml 0.42.0",
+ "ring",
  "roxmltree 0.21.1",
  "rusqlite",
  "rustybuzz",

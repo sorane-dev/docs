@@ -108,6 +108,7 @@ pub mod sensitivity;
 pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;
+pub mod detached_sig;
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;
