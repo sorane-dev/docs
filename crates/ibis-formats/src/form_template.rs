@@ -384,7 +384,7 @@ fn too_long_error(fields: &[TooLong]) -> Error {
     Error::new(format!("Fields longer than maxChars: {}", list.join(", ")))
 }
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "form-pdf"))]
 pub mod pdf;
 
 struct RenderedValue {

@@ -44,6 +44,8 @@ pub struct RiskReport {
     pub pivot_cache_parts: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded_parts: Vec<String>,
+    #[serde(default)]
+    pub c2pa_images_count: usize,
     pub pii_findings: Vec<PiiFinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivity_label: Option<crate::sensitivity::SensitivityLabel>,
@@ -70,6 +72,10 @@ pub struct SanitizeOptions {
     pub remove_hidden_rows_cols: bool,
     pub accept_tracked_changes: bool,
     pub remove_speaker_notes: bool,
+    /// Losslessly strip C2PA/EXIF/XMP provenance segments from embedded JPEG/PNG images.
+    /// Defaults to `false` so legitimate Content Credentials are preserved unless opted in.
+    #[serde(default)]
+    pub strip_image_provenance: bool,
 }
 
 impl Default for SanitizeOptions {
@@ -81,6 +87,7 @@ impl Default for SanitizeOptions {
             remove_hidden_rows_cols: false,
             accept_tracked_changes: true,
             remove_speaker_notes: false,
+            strip_image_provenance: false,
         }
     }
 }
@@ -94,6 +101,8 @@ pub struct SanitizeResult {
     pub removed_hidden_cols: usize,
     pub accepted_tracked_changes: usize,
     pub removed_speaker_notes: usize,
+    #[serde(default)]
+    pub stripped_image_provenance_count: usize,
 }
 
 fn detect_format(pkg: &Package) -> &'static str {
@@ -238,6 +247,18 @@ pub fn inspect_ooxml_risks(bytes: &[u8]) -> Result<RiskReport, String> {
             || name.starts_with("ppt/embeddings/")
         {
             report.embedded_parts.push(name.clone());
+        }
+        if (name.starts_with("word/media/")
+            || name.starts_with("ppt/media/")
+            || name.starts_with("xl/media/"))
+            && let Ok(raw) = pkg.read(name)
+            && let Some(mime) = crate::c2pa_inspect::detect_image_mime(&raw, Some(name))
+            && mime != "application/pdf"
+            && crate::c2pa_inspect::inspect_image_bytes(name, mime, &raw)
+                .status
+                .has_manifest()
+        {
+            report.c2pa_images_count += 1;
         }
 
         // 6. PII scan on text-bearing XML parts
@@ -445,6 +466,22 @@ pub fn sanitize_ooxml(bytes: &[u8], opts: SanitizeOptions) -> Result<(Vec<u8>, S
                 pkg.remove(name);
                 let _ = pkg.remove_override(name);
                 res.removed_speaker_notes += 1;
+            }
+        }
+    }
+
+    // 7. Optional lossless image provenance stripping (C2PA / EXIF / XMP in JPEG/PNG media)
+    if opts.strip_image_provenance {
+        for name in &part_names {
+            if (name.starts_with("word/media/")
+                || name.starts_with("ppt/media/")
+                || name.starts_with("xl/media/"))
+                && pkg.contains(name)
+                && let Ok(raw) = pkg.read(name)
+                && let Some(stripped) = crate::c2pa_inspect::strip_image_provenance(&raw)
+            {
+                pkg.set_bytes(name, stripped);
+                res.stripped_image_provenance_count += 1;
             }
         }
     }
@@ -666,6 +703,7 @@ mod tests {
                 remove_hidden_rows_cols: true,
                 accept_tracked_changes: true,
                 remove_speaker_notes: false,
+                strip_image_provenance: false,
             },
         )
         .unwrap();

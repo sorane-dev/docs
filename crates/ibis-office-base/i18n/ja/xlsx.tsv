@@ -3311,7 +3311,7 @@ xlsx.compare.add	比較に追加
 xlsx.compare.title	データの比較
 xlsx.compare.scope	{table} · 集計範囲はテーブル全体
 xlsx.compare.entity	比較する項目
-xlsx.compare.metric	指標（合計）
+xlsx.compare.metric	指標列
 xlsx.compare.breakdown	内訳の項目
 xlsx.compare.none	なし
 xlsx.compare.select-row	テーブルのデータ行か、その行を参照するグラフの棒を選択してください。
@@ -3330,6 +3330,11 @@ xlsx.compare.details	内訳
 xlsx.compare.detail-delta	{value}（差 {delta}）
 xlsx.compare.previous	前へ
 xlsx.compare.next	次へ
+xlsx.compare.show	比較を表示
+xlsx.compare.preview	比較のプレビュー
+xlsx.compare.preview-apply	条件を適用
+xlsx.compare.preview-discard	閉じる
+xlsx.compare.preview-stale	元のデータや比較条件が変わりました。
 query.report-chart-preview-on-sheet	シートに更新候補の図を表示中です。棒を選ぶと候補の根拠セルが表示されます。
 query.report-chart-preview-evidence	更新候補の図の根拠
 xlsx.reconcile-datasets.title	外部名寄せデータセット…
@@ -3425,3 +3430,23 @@ xlsx.cell-style.currency0	通貨 [0]
 xlsx.cell-style.percent	パーセント
 docname.sheet	Sheet{n}
 docname.series	系列{n}
+xlsx.compare.filtered-scope	{table} · {filters}
+xlsx.compare.conditions-invalid	現在のテーブルに合わせて比較条件を設定し直してください。
+xlsx.compare.preview-change	{key} · {before} → {after}
+xlsx.compare.largest-breakdown	差が最も大きい内訳 · {category}
+xlsx.compare.reference	{label} · 中央値 {median} · {count} 件（最小 {minimum} 件）
+xlsx.compare.quartiles	中央50% · {q1} 〜 {q3}
+xlsx.compare.membership	参照集団 · {added} 件追加 · {removed} 件除外
+xlsx.compare.ratio	合計同士の比 · 分母 {column}
+xlsx.compare.sum	合計
+xlsx.compare.recipe-save	比較条件を保存…
+xlsx.compare.recipe-open	比較条件を開く…
+xlsx.compare.recipe-saved	比較条件を保存しました。
+xlsx.compare.recipe-rerun	保存時と同じデータで再集計しました。
+xlsx.compare.recipe-changed	再集計しました。保存時から元データまたはクエリの設定が変わっています。
+xlsx.compare.recipe-invalid	このテーブルで利用できない比較条件です。
+xlsx.compare.recipe-source	比較元のシートまたはテーブルがこのブックにありません。
+xlsx.compare.recipe-version	この比較ファイルのバージョンには対応していません。
+xlsx.compare.recipe-size	比較ファイルが1 MiBを超えています。
+xlsx.compare.recipe-error	比較条件を読み書きできませんでした。{error}
+xlsx.compare.reference-change	参照中央値 · {before} → {after}

@@ -378,6 +378,7 @@ struct AssistantTurn {
     source: Option<std::sync::Arc<ibis_formats::Source>>,
     active: SlideId,
     selection: Option<CellRange>,
+    comparison: Option<serde_json::Value>,
     navigate: bool,
     private_chart_source: bool,
     source_edit: Option<SourceEdit>,
@@ -476,6 +477,7 @@ fn assistant_sqlite_available(name: &str, has_sqlite: bool) -> bool {
     has_sqlite || matches!(
         name,
         "app_get_sqlite_dataset_schema"
+            | "app_get_dataset_join_check"
             | "app_get_sqlite_query_result"
             | "xlsx_insert_sqlite_query_table"
             | "xlsx_refresh_query_table"
@@ -1397,7 +1399,7 @@ impl BaseEditor {
             .collect();
         json!({
             "kind": "gui",
-            "operations": ["assistant_status", "assistant_prompt", "assistant_result", "assistant_cancel", "assistant_apply", "assistant_reset", "assistant_analysis_context", "assistant_chart_drill_down", "assistant_analysis_preview_diff", "assistant_preview_analysis"],
+            "operations": ["assistant_status", "assistant_prompt", "assistant_result", "assistant_cancel", "assistant_apply", "assistant_reset", "assistant_analysis_context", "assistant_chart_drill_down", "assistant_analysis_preview_diff", "assistant_preview_analysis", "assistant_preview_table_comparison"],
             "path": self.file_path(),
             "file_id": self.file_id,
             "document_ready": self.check_assistant_connection_document().is_ok(),
@@ -4172,7 +4174,7 @@ impl BaseEditor {
                 }
                 if name == "search_egov_law" {
                     let arguments = serde_json::from_value(args).map_err(|error| error.to_string())?;
-                    let value = crate::ai_client::search_egov_law(arguments)?;
+                    let value = crate::egov_law_client::search_egov_law(arguments)?;
                     if evidence.len() < 8 { evidence.insert("Evidence: search_egov_law".into()); }
                     return Ok(value);
                 }
@@ -4927,7 +4929,7 @@ impl BaseEditor {
                                 let args = serde_json::from_str::<crate::ai_tools::SearchEgovLawArgs>(&call.function.arguments);
                                 let result = match args {
                                     Ok(args) => cx.background_executor().spawn(async move {
-                                        crate::ai_client::search_egov_law(args)
+                                        crate::egov_law_client::search_egov_law(args)
                                     }).await,
                                     Err(error) => Err(format!("invalid arguments: {error}")),
                                 };
@@ -6052,6 +6054,7 @@ impl BaseEditor {
             source: self.source.clone(),
             active: self.current_slide,
             selection: with_format!(self, ai_sheet_selection(self, self.current_slide)),
+            comparison: with_format!(self, table_comparison_context(self)),
             navigate: false,
             private_chart_source: false,
             source_edit: None,
@@ -6063,7 +6066,7 @@ impl BaseEditor {
     pub fn stage_scenario_workbook_tool(
         &mut self, name: &str, arguments: serde_json::Value, window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> serde_json::Value {
         assert!(spreadsheet_tool_definitions().iter().any(|tool| tool.function.name == name));
         self.open_ai_assistant_panel(window, cx);
         let mut turn = self.assistant_turn();
@@ -6075,10 +6078,15 @@ impl BaseEditor {
         };
         let (result, commands, label) =
             self.stage_assistant_tool(AiDocKind::Xlsx, &call, &mut turn, &[], cx);
-        assert!(!commands.is_empty() && turn.draft.presentation() != &turn.base, "{result}");
-        let panel = self.ai_assistant.as_mut().unwrap();
-        panel.assistant_review = AssistantReview::build(turn, commands, &[label], panel.history.len(), false);
-        cx.notify();
+        if matches!(name, "get_workbook_context" | "xlsx_preview_table_comparison") {
+            assert!(commands.is_empty() && turn.draft.presentation() == &turn.base, "{result}");
+        } else {
+            assert!(!commands.is_empty() && turn.draft.presentation() != &turn.base, "{result}");
+            let panel = self.ai_assistant.as_mut().unwrap();
+            panel.assistant_review = AssistantReview::build(turn, commands, &[label], panel.history.len(), false);
+            cx.notify();
+        }
+        serde_json::from_str(&result).unwrap_or_else(|_| json!(result))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -6088,6 +6096,16 @@ impl BaseEditor {
     ) -> (String, Vec<Command>, String) {
         let name = call.function.name.as_str();
         let args = call.function.arguments.as_str();
+        if kind == AiDocKind::Xlsx && name == "xlsx_preview_table_comparison" {
+            let result = match serde_json::from_str::<serde_json::Value>(args) {
+                Ok(request) if self.file_id == turn.file_id && pending.is_empty()
+                    && turn.comparison.as_ref().is_some_and(|snapshot| snapshot["context_id"] == request["context_id"]) =>
+                    with_format!(self, preview_table_comparison(self, &request, cx)),
+                Ok(_) => json!({"state":"stale","error":"Use the captured comparison in a turn with no pending workbook edits"}),
+                Err(_) => json!({"error":"Invalid comparison preview arguments"}),
+            };
+            return (result.to_string(), Vec::new(), name.into());
+        }
         let format = match kind {
             AiDocKind::Xlsx => ibis_formats::Kind::Workbook,
             AiDocKind::Docx => ibis_formats::Kind::Document,
@@ -6371,6 +6389,7 @@ impl BaseEditor {
             "active_index": presentation.slide_index(turn.active),
             "active_name": presentation.slide(turn.active).and_then(|slide| slide.name.as_ref()),
             "selection": turn.selection.as_ref().map(format_range),
+            "table_comparison":turn.comparison,
         })
     }
 
@@ -6383,7 +6402,7 @@ impl BaseEditor {
         match name {
             "get_workbook_context" => {
                 let context = Self::assistant_document_context(turn);
-                (json!({ "active_sheet": context["active_name"], "selection": context["selection"] }).to_string(), None, "✓ get_workbook_context".into())
+                (json!({ "active_sheet": context["active_name"], "selection": context["selection"], "table_comparison":context["table_comparison"] }).to_string(), None, "✓ get_workbook_context".into())
             }
             "select_range" => {
                 let slide = match Self::resolve_ai_target_slide(turn, args) {
@@ -7584,7 +7603,7 @@ impl BaseEditor {
                         None,
                         format!("✗ fetch_egov_law: {e}"),
                     ),
-                    Ok(a) => match crate::ai_client::fetch_egov_law_xml(
+                    Ok(a) => match crate::egov_law_client::fetch_egov_law_xml(
                         a.law_title.as_deref(),
                         a.law_num.as_deref(),
                         a.law_revision_id.as_deref().or(a.law_id.as_deref()),
@@ -9808,7 +9827,7 @@ mod assistant_review_tests {
         let turn = AssistantTurn {
             draft: Document::new(base.clone()), base, path: Some(path.clone()), file_id: 4,
             active: ibis_doc_model::SlideId(1), selection: None, source: None, navigate: false,
-            private_chart_source: false, source_edit: None,
+            private_chart_source: false, source_edit: None, comparison: None,
         };
         assert!(turn.matches_target(4, Some(&path), &turn.base));
         assert!(!turn.matches_target(5, Some(&path), &turn.base));
@@ -9835,7 +9854,7 @@ mod assistant_review_tests {
         let original_count = base.slides.len();
         let mut turn = AssistantTurn {
             active: base.slides[0].id, draft: Document::new(base.clone()), base, path: None, file_id: 0,
-            selection: None, source: None, navigate: false, private_chart_source: false, source_edit: None,
+            selection: None, source: None, navigate: false, private_chart_source: false, source_edit: None, comparison: None,
         };
         let mut baseline = None;
         let (_, edits, _) = BaseEditor::stage_document_tool(super::AiDocKind::Pptx, kind,
@@ -9897,7 +9916,7 @@ mod assistant_review_tests {
         let mut turn = AssistantTurn {
             draft: Document::new(base.clone()), base, path: Some(path.clone()), file_id: 0,
             source: None, active: ibis_doc_model::SlideId(0), selection: None, navigate: false,
-            private_chart_source: false, source_edit: None,
+            private_chart_source: false, source_edit: None, comparison: None,
         };
         let read = |_| Ok(EditableSource {
             target: "markdown:0".into(),
@@ -9944,7 +9963,7 @@ mod assistant_review_tests {
         let mut live = Document::new(base.clone());
         let mut turn = AssistantTurn {
             base: base.clone(), draft: Document::new(base.clone()), path: None, file_id: 0, source: None,
-            active: slide, selection: None, navigate: false, private_chart_source: false, source_edit: None,
+            active: slide, selection: None, navigate: false, private_chart_source: false, source_edit: None, comparison: None,
         };
 
         let mut commands = Vec::new();

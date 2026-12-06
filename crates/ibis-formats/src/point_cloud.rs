@@ -6,6 +6,7 @@
 use std::fmt::Write;
 use std::io::Cursor;
 
+#[cfg(feature = "point-cloud")]
 use laz::{DecompressionSelection, LasZipDecompressor, LazItemRecordBuilder, LazVlr};
 
 use crate::Error;
@@ -222,6 +223,7 @@ impl<'a> Metadata<'a> {
     }
 }
 
+#[cfg(feature = "point-cloud")]
 fn laz_decoder<'a>(
     data: &'a [u8],
     header: &Header,
@@ -322,19 +324,27 @@ fn scan(
     };
     let record_len = usize::from(header.record_len);
     if header.compressed && count > 0 {
-        let mut decoder = laz_decoder(
-            data,
-            header,
-            metadata
-                .laszip
-                .ok_or_else(|| invalid("missing LASzip VLR"))?,
-        )?;
-        let mut record = vec![0; record_len];
-        for i in 0..count {
-            decoder
-                .decompress_one(&mut record)
-                .map_err(|e| invalid(&e.to_string()))?;
-            collect(i, &record)?;
+        #[cfg(not(feature = "point-cloud"))]
+        {
+            let _ = (data, metadata, record_len, &mut collect);
+            return Err(Error::new("LAZ decompression is disabled (enable `point-cloud` feature)"));
+        }
+        #[cfg(feature = "point-cloud")]
+        {
+            let mut decoder = laz_decoder(
+                data,
+                header,
+                metadata
+                    .laszip
+                    .ok_or_else(|| invalid("missing LASzip VLR"))?,
+            )?;
+            let mut record = vec![0; record_len];
+            for i in 0..count {
+                decoder
+                    .decompress_one(&mut record)
+                    .map_err(|e| invalid(&e.to_string()))?;
+                collect(i, &record)?;
+            }
         }
     } else {
         for (i, record) in data[header.point_at..header.point_end]

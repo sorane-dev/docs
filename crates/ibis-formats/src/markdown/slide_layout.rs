@@ -519,6 +519,9 @@ pub(super) enum LayoutHint {
     Kpi,
     Timeline,
     Compare,
+    Matrix,
+    Layers,
+    Funnel,
     Split,
     VisualLeft,
     VisualTop,
@@ -538,6 +541,9 @@ impl LayoutHint {
                 "kpi" | "stats" | "metrics" => return Self::Kpi,
                 "timeline" | "steps" | "process" | "roadmap" => return Self::Timeline,
                 "compare" | "versus" | "before-after" => return Self::Compare,
+                "matrix" | "swot" | "quadrant" | "2x2" => return Self::Matrix,
+                "layers" | "layer" | "architecture" => return Self::Layers,
+                "funnel" | "conversion" | "pyramid" => return Self::Funnel,
                 "split" | "visual-right" => return Self::Split,
                 "visual-left" | "left" => return Self::VisualLeft,
                 "visual-top" | "wide" | "stack" => return Self::VisualTop,
@@ -555,6 +561,9 @@ impl LayoutHint {
                 "kpi" | "stats" => return Self::Kpi,
                 "timeline" | "steps" => return Self::Timeline,
                 "compare" => return Self::Compare,
+                "matrix" | "swot" => return Self::Matrix,
+                "layers" | "architecture" => return Self::Layers,
+                "funnel" => return Self::Funnel,
                 "visual-left" => return Self::VisualLeft,
                 "visual-top" | "wide" => return Self::VisualTop,
                 "grid" => return Self::Grid,
@@ -712,10 +721,7 @@ fn is_code_style(style: Option<&str>) -> bool {
 }
 
 fn code_language_from_style(style: Option<&str>) -> Option<String> {
-    let s = style?;
-    let suffix = s.strip_prefix(super::MARKDOWN_CODE_STYLE_PREFIX)?;
-    let lang = suffix.trim_start_matches(['-', ':', ' ']).trim();
-    (!lang.is_empty()).then(|| lang.to_owned())
+    super::markdown_code_language(style)
 }
 
 fn is_quote_style(style: Option<&str>) -> bool {
@@ -849,13 +855,17 @@ pub(super) fn convert_flow_paragraph(
                 });
             }
             FlowRunKind::Math { math, display } => {
-                let plain = math
-                    .run_text()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(" ")
-                    .to_string();
+                let linear = math.linear();
+                let plain = if linear.is_empty() {
+                    math.run_text()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(" ")
+                        .to_string()
+                } else {
+                    linear
+                };
                 let math_size = if *display {
-                    (base_size * 120 / 100).min(2800)
+                    (base_size * 135 / 100).clamp(2200, 2800)
                 } else {
                     base_size
                 };
@@ -863,6 +873,7 @@ pub(super) fn convert_flow_paragraph(
                     text: plain,
                     style: RunStyle {
                         font_size: Some(math_size),
+                        font: Some("Cambria Math".to_string()),
                         color: default_color,
                         math: Some(Box::new(math.clone())),
                         math_inline: !display,
@@ -882,11 +893,17 @@ pub(super) fn convert_flow_paragraph(
                 });
             }
             FlowRunKind::CheckBox { checked, .. } => {
+                let color = if *checked {
+                    if palette.is_dark { Rgb(0x4ADE80) } else { Rgb(0x16A34A) }
+                } else {
+                    palette.muted
+                };
                 runs.push(Run {
                     text: if *checked { "☑ " } else { "☐ " }.to_string(),
                     style: RunStyle {
                         font_size: Some(base_size),
-                        color: Some(palette.primary),
+                        bold: checked.then_some(true),
+                        color: Some(color),
                         ..RunStyle::default()
                     },
                 });
@@ -899,7 +916,13 @@ pub(super) fn convert_flow_paragraph(
         return None;
     }
 
-    let (bullet, level, margin_left, indent) = if let Some(ListRef { num_id, level }) = p.list {
+    let starts_with_checkbox = p
+        .runs
+        .first()
+        .is_some_and(|r| matches!(r.kind, FlowRunKind::CheckBox { .. }));
+    let (bullet, level, margin_left, indent) = if starts_with_checkbox {
+        (None, 0, 0, 0)
+    } else if let Some(ListRef { num_id, level }) = p.list {
         let lvl = level.min(4) as u8;
         let glyph = if num_id == 2 {
             "1.".to_string()
@@ -1063,13 +1086,21 @@ pub(super) fn extract_rich_blocks<'a>(
                     continue;
                 }
 
-                // 3. Regular blockquote
-                if is_quote_style(p.style.as_deref()) {
+                // 3. Regular blockquote (structured or plain left-bordered quote)
+                let is_plain_or_styled_quote = |para: &FlowParagraph| {
+                    (is_quote_style(para.style.as_deref())
+                        || (!is_code_style(para.style.as_deref())
+                            && para.direct.borders[3].is_some()
+                            && para.direct.borders[0].is_none()
+                            && para.direct.borders[1].is_none()
+                            && para.direct.borders[2].is_none()))
+                        && super::markdown_callout_title(para.style.as_deref()).is_none()
+                };
+                if is_plain_or_styled_quote(p) {
                     let mut paras = Vec::new();
                     while i < body_blocks.len() {
                         if let Block::Paragraph(next_p) = body_blocks[i]
-                            && is_quote_style(next_p.style.as_deref())
-                            && super::markdown_callout_title(next_p.style.as_deref()).is_none()
+                            && is_plain_or_styled_quote(next_p)
                         {
                             if let Some(mut qp) = convert_flow_paragraph(
                                 next_p,
@@ -1785,10 +1816,70 @@ fn build_quote_shapes(
     palette: &SlidePalette,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Vec<Shape> {
+    // If a single blockquote paragraph ends with ` — Author` / ` ― 出典`, split it
+    // into a quote body paragraph and a right-aligned attribution paragraph.
+    if paragraphs.len() == 1 {
+        let full: String = paragraphs[0].runs.iter().map(|r| r.text.as_str()).collect();
+        let split_at = ["\n—", "\n―", "\n--", " — ", " ― ", " -- "]
+            .iter()
+            .filter_map(|sep| full.rfind(sep).map(|pos| (pos, sep.trim_start())))
+            .next();
+        if let Some((pos, _)) = split_at {
+            let body_text = full[..pos].trim().to_string();
+            let attr_text = full[pos..].trim().to_string();
+            if !body_text.is_empty() && !attr_text.is_empty() {
+                let base_style = paragraphs[0]
+                    .runs
+                    .first()
+                    .map(|r| r.style.clone())
+                    .unwrap_or_default();
+                paragraphs = vec![
+                    Paragraph {
+                        align: Some(TextAlign::Left),
+                        space_after: 200,
+                        runs: vec![Run { text: body_text, style: base_style.clone() }],
+                        ..Paragraph::default()
+                    },
+                    Paragraph {
+                        align: Some(TextAlign::Right),
+                        runs: vec![Run { text: attr_text, style: base_style }],
+                        ..Paragraph::default()
+                    },
+                ];
+            }
+        }
+    }
+    for p in &mut paragraphs {
+        if p.align.is_none() {
+            p.align = Some(TextAlign::Left);
+        }
+    }
+    // Style pull-quote attribution on the last paragraph (`— Author`, `― 出典`, `-- Author`)
+    if paragraphs.len() >= 2
+        && let Some(last) = paragraphs.last_mut()
+    {
+        let text: String = last.runs.iter().map(|r| r.text.as_str()).collect();
+        let trimmed = text.trim();
+        if trimmed.starts_with('—')
+            || trimmed.starts_with('―')
+            || trimmed.starts_with('–')
+            || trimmed.starts_with("--")
+        {
+            last.align = Some(TextAlign::Right);
+            last.space_before = 200;
+            last.space_after = 0;
+            for r in &mut last.runs {
+                r.style.italic = Some(false);
+                r.style.bold = Some(true);
+                r.style.color = Some(palette.muted);
+                r.style.font_size = Some(r.style.font_size.unwrap_or(1500).min(1500));
+            }
+        }
+    }
     let bar_w = 50_000;
     let insets = Insets {
         left: bar_w + 140_000,
-        right: 120_000,
+        right: 140_000,
         top: 70_000,
         bottom: 70_000,
     };
@@ -1810,6 +1901,279 @@ fn build_quote_shapes(
         Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(box_shape)),
         Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(bar)),
     ]
+}
+
+/// Build native editable left/right speech bubbles + circular speaker avatar badges
+/// from a fenced ```` ```chat ```` block (`< Name: msg` / `> Name: msg`).
+fn build_chat_shapes(
+    frame: EmuRect,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    struct Turn {
+        is_right: bool,
+        speaker: String,
+        message: String,
+    }
+    let mut turns: Vec<Turn> = Vec::new();
+    for (idx, raw) in code.lines().map(str::trim).filter(|l| !l.is_empty()).enumerate() {
+        let (is_right, rest) = if let Some(r) = raw.strip_prefix('>') {
+            (true, r.trim())
+        } else if let Some(r) = raw.strip_prefix('<') {
+            (false, r.trim())
+        } else {
+            (idx % 2 == 1, raw)
+        };
+        let (speaker, message) = if let Some((sp, msg)) = rest.split_once(':').or_else(|| rest.split_once('：')) {
+            (sp.trim().to_string(), msg.trim().to_string())
+        } else {
+            (if is_right { "B" } else { "A" }.to_string(), rest.to_string())
+        };
+        if !message.is_empty() {
+            turns.push(Turn { is_right, speaker, message });
+        }
+    }
+    if turns.is_empty() {
+        return Vec::new();
+    }
+    let n = turns.len() as i64;
+    let gap_y = 140_000i64.min((frame.height / (n * 5).max(1)).max(60_000));
+    let row_h = ((frame.height - gap_y * (n - 1)) / n).clamp(520_000, 1_150_000);
+    let avatar_d = (row_h * 56 / 100).clamp(360_000, 520_000);
+    let avatar_gap = 120_000i64;
+    let bubble_w = (frame.width * 72 / 100).max(1_800_000);
+    let total_h = row_h * n + gap_y * (n - 1);
+    let start_y = frame.y + ((frame.height - total_h).max(0) / 2);
+
+    let mut shapes = Vec::new();
+    for (i, turn) in turns.into_iter().enumerate() {
+        let y = start_y + i as i64 * (row_h + gap_y);
+        let avatar_y = y + (row_h - avatar_d) / 2;
+        let (avatar_x, bubble_x, avatar_fill, bubble_fill, bubble_border, speaker_col, msg_col) = if turn.is_right {
+            let ax = frame.x + frame.width - avatar_d;
+            let bx = ax - avatar_gap - bubble_w;
+            (
+                ax,
+                bx,
+                palette.primary,
+                palette.primary,
+                None,
+                Rgb(0xDBEAFE),
+                Rgb::WHITE,
+            )
+        } else {
+            let ax = frame.x;
+            let bx = ax + avatar_d + avatar_gap;
+            (
+                ax,
+                bx,
+                palette.secondary,
+                palette.surface_subtle,
+                Some(solid_stroke(palette.card_border, 9_525)),
+                palette.primary,
+                palette.text,
+            )
+        };
+
+        // Circular avatar badge with speaker initial
+        let initial = turn
+            .speaker
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string());
+        let mut avatar = AutoShape::new(
+            Geometry::Ellipse,
+            Fill::Solid(Color::opaque(avatar_fill)),
+            None,
+        );
+        avatar.text = Some(make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: initial,
+                    style: RunStyle {
+                        font_size: Some(1500),
+                        bold: Some(true),
+                        color: Some(Rgb::WHITE),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets { left: 20_000, right: 20_000, top: 20_000, bottom: 20_000 },
+        ));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(avatar_x, avatar_y, avatar_d, avatar_d),
+            ShapeKind::Auto(avatar),
+        ));
+
+        // Speech bubble card
+        let insets = Insets { left: 160_000, right: 160_000, top: 70_000, bottom: 70_000 };
+        let mut paras = vec![
+            Paragraph {
+                space_after: 120,
+                runs: vec![Run {
+                    text: turn.speaker,
+                    style: RunStyle {
+                        font_size: Some(1200),
+                        bold: Some(true),
+                        color: Some(speaker_col),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            },
+            Paragraph {
+                runs: vec![Run {
+                    text: turn.message,
+                    style: RunStyle {
+                        font_size: Some(1550),
+                        color: Some(msg_col),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            },
+        ];
+        autofit_paragraphs(&mut paras, bubble_w, row_h, insets, 1050);
+        let mut bubble = AutoShape::new(
+            Geometry::RoundRect { radius: 14_000 },
+            Fill::Solid(Color::opaque(bubble_fill)),
+            bubble_border,
+        );
+        bubble.shadow = Some(subtle_card_shadow(palette.is_dark));
+        bubble.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(bubble_x, y, bubble_w, row_h),
+            ShapeKind::Auto(bubble),
+        ));
+    }
+    shapes
+}
+
+/// Build native editable horizontal progress bars + percentage labels from a
+/// fenced ```` ```progress ```` block (`Label: 85%`).
+fn build_progress_shapes(
+    frame: EmuRect,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let mut items: Vec<(String, f64)> = Vec::new();
+    for raw in code.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some((lbl, val)) = raw
+            .rsplit_once(':')
+            .or_else(|| raw.rsplit_once('：'))
+            .or_else(|| raw.rsplit_once('|'))
+        {
+            if let Some(pct) = parse_table_number(val) {
+                items.push((lbl.trim().to_string(), pct.clamp(0.0, 100.0)));
+            }
+        }
+    }
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let n = items.len() as i64;
+    let gap_y = 140_000i64.min((frame.height / (n * 5).max(1)).max(60_000));
+    let row_h = ((frame.height - gap_y * (n - 1)) / n).clamp(520_000, 960_000);
+    let label_h = (row_h * 45 / 100).max(260_000);
+    let bar_h = (row_h * 38 / 100).clamp(180_000, 320_000);
+    let pct_w = 1_100_000i64;
+    let label_w = (frame.width - pct_w - 80_000).max(1_000_000);
+    let total_h = row_h * n + gap_y * (n - 1);
+    let start_y = frame.y + ((frame.height - total_h).max(0) / 2);
+
+    let mut shapes = Vec::new();
+    for (i, (label, pct)) in items.into_iter().enumerate() {
+        let y = start_y + i as i64 * (row_h + gap_y);
+        let bar_color = if pct >= 80.0 {
+            if palette.is_dark { Rgb(0x4ADE80) } else { Rgb(0x16A34A) }
+        } else if pct >= 40.0 {
+            palette.primary
+        } else {
+            Rgb(0xD97706)
+        };
+
+        // Label text box
+        let label_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: label,
+                    style: RunStyle {
+                        font_size: Some(1500),
+                        bold: Some(true),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Bottom,
+            Insets { left: 20_000, right: 20_000, top: 10_000, bottom: 20_000 },
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, label_w, label_h),
+            ShapeKind::TextBox(label_body),
+        ));
+
+        // Right-aligned percentage text box
+        let pct_body = make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Right),
+                runs: vec![Run {
+                    text: format!("{}%", pct.round() as i64),
+                    style: RunStyle {
+                        font_size: Some(1500),
+                        bold: Some(true),
+                        color: Some(bar_color),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Bottom,
+            Insets { left: 20_000, right: 20_000, top: 10_000, bottom: 20_000 },
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x + frame.width - pct_w, y, pct_w, label_h),
+            ShapeKind::TextBox(pct_body),
+        ));
+
+        // Track background + filled progress bar
+        let bar_y = y + label_h + 40_000;
+        let track = AutoShape::new(
+            Geometry::RoundRect { radius: 45_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(palette.card_border, 6_350)),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, bar_y, frame.width, bar_h),
+            ShapeKind::Auto(track),
+        ));
+        let fill_w = ((frame.width as f64) * (pct / 100.0)).round() as Emu;
+        if fill_w >= 80_000 {
+            let fill_bar = AutoShape::new(
+                Geometry::RoundRect { radius: 45_000 },
+                Fill::Solid(Color::opaque(bar_color)),
+                None,
+            );
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(frame.x, bar_y, fill_w.min(frame.width), bar_h),
+                ShapeKind::Auto(fill_bar),
+            ));
+        }
+    }
+    shapes
 }
 
 fn is_code_keyword(word: &str, lang: &str) -> bool {
@@ -1878,6 +2242,28 @@ fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePale
             ..RunStyle::default()
         },
     };
+
+    // Unified diff / patch highlighting
+    if matches!(lang, "diff" | "patch") {
+        let (add_col, del_col, hunk_col) = if palette.is_dark {
+            (Rgb(0x4ADE80), Rgb(0xF87171), Rgb(0x38BDF8))
+        } else {
+            (Rgb(0x15803D), Rgb(0xB91C1C), Rgb(0x0369A1))
+        };
+        if line.starts_with("@@") {
+            return vec![make_run(line.to_string(), hunk_col, true, false)];
+        }
+        if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") || line.starts_with("index ") {
+            return vec![make_run(line.to_string(), cmt_col, true, false)];
+        }
+        if line.starts_with('+') {
+            return vec![make_run(line.to_string(), add_col, true, false)];
+        }
+        if line.starts_with('-') {
+            return vec![make_run(line.to_string(), del_col, true, false)];
+        }
+        return vec![make_run(line.to_string(), palette.code_text, false, false)];
+    }
 
     // Whole-line comments (Markdown HTML comment, hash comment for py/sh/yaml, //, --)
     let trimmed = line.trim_start();
@@ -2265,6 +2651,20 @@ fn looks_like_compare_pair(sections: &[Vec<Paragraph>]) -> bool {
     pairs
         .iter()
         .any(|(a, b)| (left.contains(a) && right.contains(b)) || (left.contains(b) && right.contains(a)))
+}
+
+fn looks_like_swot_matrix(sections: &[Vec<Paragraph>]) -> bool {
+    if sections.len() != 4 {
+        return false;
+    }
+    let headings: Vec<String> = sections
+        .iter()
+        .map(|s| section_heading_text(s).to_ascii_lowercase())
+        .collect();
+    let has = |kws: &[&str]| headings.iter().any(|h| kws.iter().any(|k| h.contains(k)));
+    let en_swot = has(&["strength"]) && has(&["weakness"]) && has(&["opportunit"]) && has(&["threat"]);
+    let ja_swot = has(&["強み"]) && has(&["弱み"]) && has(&["機会"]) && has(&["脅威"]);
+    en_swot || ja_swot
 }
 
 fn build_arrow_line(
@@ -3270,7 +3670,7 @@ pub(super) fn layout_auto_slide(
         return Ok(());
     }
 
-    // 4. Structured multi-section layouts: KPI / Timeline / Compare / Auto-Cards / Columns
+    // 4. Structured multi-section layouts: KPI / Matrix / Layers / Timeline / Compare / Auto-Cards / Columns
     if matches!(
         ctx.layout_hint,
         LayoutHint::Auto
@@ -3279,8 +3679,158 @@ pub(super) fn layout_auto_slide(
             | LayoutHint::Kpi
             | LayoutHint::Timeline
             | LayoutHint::Compare
+            | LayoutHint::Matrix
+            | LayoutHint::Layers
+            | LayoutHint::Funnel
     ) && let Some(sections) = group_card_sections(&blocks)
     {
+        if ctx.layout_hint == LayoutHint::Funnel {
+            let n = sections.len() as i64;
+            let gap_y = scale_y(BLOCK_GAP * 70 / 100, slide_size);
+            let band_h = ((content_rect.height - gap_y * (n - 1)) / n).max(600_000);
+            for (i, mut paras) in sections.into_iter().enumerate() {
+                let y = content_rect.y + i as i64 * (band_h + gap_y);
+                let width_pct = if n <= 1 {
+                    100
+                } else {
+                    100 - (i as i64 * 46) / (n - 1)
+                };
+                let band_w = (content_rect.width * width_pct / 100).max(content_rect.width * 45 / 100);
+                let band_x = content_rect.x + (content_rect.width - band_w) / 2;
+                let color_pct = if n <= 1 { 0 } else { (i as u32 * 80) / (n as u32 - 1) };
+                let band_fill = blend_rgb(palette.primary, palette.secondary, color_pct);
+                for (p_idx, p) in paras.iter_mut().enumerate() {
+                    p.align = Some(TextAlign::Center);
+                    p.bullet = None;
+                    p.space_before = 0;
+                    p.space_after = if p_idx == 0 { 80 } else { 40 };
+                    for r in &mut p.runs {
+                        r.style.color = Some(Rgb::WHITE);
+                        if p_idx == 0 {
+                            r.style.bold = Some(true);
+                            r.style.font_size = Some(r.style.font_size.unwrap_or(1800).min(1900));
+                        } else {
+                            r.style.font_size = Some(r.style.font_size.unwrap_or(1400).min(1450));
+                        }
+                    }
+                }
+                let band_rect = EmuRect::new(band_x, y, band_w, band_h);
+                let insets = Insets { left: 160_000, right: 160_000, top: 60_000, bottom: 60_000 };
+                autofit_paragraphs(&mut paras, band_rect.width, band_rect.height, insets, 1050);
+                let mut band = AutoShape::new(
+                    Geometry::RoundRect { radius: 10_000 },
+                    Fill::Solid(Color::opaque(band_fill)),
+                    None,
+                );
+                band.shadow = Some(subtle_card_shadow(palette.is_dark));
+                band.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    band_rect,
+                    ShapeKind::Auto(band),
+                ));
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
+        if (ctx.layout_hint == LayoutHint::Matrix && sections.len() == 4)
+            || (ctx.layout_hint == LayoutHint::Auto && looks_like_swot_matrix(&sections))
+        {
+            let gap_x = scale_x(COLUMN_GAP, slide_size);
+            let gap_y = scale_y(BLOCK_GAP, slide_size);
+            let cell_w = (content_rect.width - gap_x) / 2;
+            let cell_h = (content_rect.height - gap_y) / 2;
+            let accents = [
+                palette.primary,
+                Rgb(0xD97706),
+                palette.secondary,
+                Rgb(0xDC2626),
+            ];
+            for (i, paras) in sections.into_iter().enumerate() {
+                let col = (i % 2) as i64;
+                let row = (i / 2) as i64;
+                let card_rect = EmuRect::new(
+                    content_rect.x + col * (cell_w + gap_x),
+                    content_rect.y + row * (cell_h + gap_y),
+                    cell_w,
+                    cell_h,
+                );
+                let shapes = build_card_shapes(
+                    card_rect,
+                    paras,
+                    palette,
+                    true,
+                    accents[i % accents.len()],
+                    fresh_shape_id,
+                );
+                presentation.slides[idx].shapes.extend(shapes);
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
+        if ctx.layout_hint == LayoutHint::Layers {
+            let n = sections.len() as i64;
+            let gap_y = scale_y(BLOCK_GAP * 75 / 100, slide_size);
+            let band_h = ((content_rect.height - gap_y * (n - 1)) / n).max(600_000);
+            let label_w = (content_rect.width * 26 / 100).clamp(2_200_000, 3_400_000);
+            let body_w = (content_rect.width - label_w - 80_000).max(1_000_000);
+            for (i, mut paras) in sections.into_iter().enumerate() {
+                let y = content_rect.y + i as i64 * (band_h + gap_y);
+                let pct = if n <= 1 { 0 } else { (i as u32 * 70) / (n as u32 - 1) };
+                let band_accent = blend_rgb(palette.primary, palette.secondary, pct);
+
+                let heading_para = if !paras.is_empty() {
+                    let mut h = paras.remove(0);
+                    h.align = Some(TextAlign::Center);
+                    h.space_before = 0;
+                    h.space_after = 0;
+                    for r in &mut h.runs {
+                        r.style.color = Some(Rgb::WHITE);
+                        r.style.bold = Some(true);
+                        r.style.font_size = Some(r.style.font_size.unwrap_or(1800).min(1900));
+                    }
+                    h
+                } else {
+                    Paragraph::default()
+                };
+
+                let label_rect = EmuRect::new(content_rect.x, y, label_w, band_h);
+                let mut label_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(band_accent)),
+                    None,
+                );
+                let mut label_paras = vec![heading_para];
+                let label_insets = Insets { left: 100_000, right: 100_000, top: 60_000, bottom: 60_000 };
+                autofit_paragraphs(&mut label_paras, label_rect.width, label_rect.height, label_insets, 1100);
+                label_card.text = Some(make_text_body(label_paras, VerticalAnchor::Middle, label_insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    label_rect,
+                    ShapeKind::Auto(label_card),
+                ));
+
+                let body_rect = EmuRect::new(content_rect.x + label_w + 80_000, y, body_w, band_h);
+                let body_insets = Insets { left: 160_000, right: 160_000, top: 70_000, bottom: 70_000 };
+                autofit_paragraphs(&mut paras, body_rect.width, body_rect.height, body_insets, 1100);
+                let mut body_card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(palette.surface_subtle)),
+                    Some(solid_stroke(palette.card_border, 9_525)),
+                );
+                body_card.text = Some(make_text_body(paras, VerticalAnchor::Middle, body_insets));
+                presentation.slides[idx].shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    body_rect,
+                    ShapeKind::Auto(body_card),
+                ));
+            }
+            apply_slide_animations(&mut presentation.slides[idx], ctx.animate_mode);
+            return Ok(());
+        }
+
         if ctx.layout_hint == LayoutHint::Kpi
             || (ctx.layout_hint == LayoutHint::Auto && looks_like_kpi_sections(&sections))
         {
@@ -3861,8 +4411,8 @@ fn layout_vertical_stack(
     };
 
     // Fast path: single text flow occupies the entire area with autofit
-    if items.len() == 1
-        && let FlowItem::TextFlow(mut paras) = items.pop().unwrap()
+    if items.len() == 1 && matches!(items[0], FlowItem::TextFlow(_))
+        && let Some(FlowItem::TextFlow(mut paras)) = items.pop()
     {
         autofit_paragraphs(&mut paras, area.width, area.height, default_box_insets, 1100);
         let shape = take_or_new_textbox(
@@ -3893,12 +4443,18 @@ fn layout_vertical_stack(
             FlowItem::Quote { paragraphs } => estimate_paragraphs_height(
                 paragraphs,
                 area.width,
-                Insets { left: 190_000, right: 120_000, top: 70_000, bottom: 70_000 },
+                Insets { left: 190_000, right: 140_000, top: 70_000, bottom: 70_000 },
             )
-            .max(460_000),
+            .max(840_000),
             FlowItem::Code { language, code } => {
-                let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
-                (lines * 220_000 + 240_000).clamp(520_000, 3_400_000)
+                let lang_low = language.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                if matches!(lang_low.as_str(), "chat" | "progress") {
+                    let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
+                    (count * 900_000).clamp(1_200_000, area.height)
+                } else {
+                    let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
+                    (lines * 220_000 + 240_000).clamp(520_000, 3_400_000)
+                }
             }
             FlowItem::DisplayMath { paragraph } => {
                 estimate_paragraph_height(paragraph, area.width).max(500_000)
@@ -3947,13 +4503,31 @@ fn layout_vertical_stack(
                 presentation.slides[idx].shapes.extend(shapes);
             }
             FlowItem::Code { language, code } => {
-                let shape = build_code_shape(frame, language.as_deref(), &code, palette, fresh_shape_id);
-                presentation.slides[idx].shapes.push(shape);
+                let lang_low = language.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+                if lang_low == "chat" {
+                    let shapes = build_chat_shapes(frame, &code, palette, fresh_shape_id);
+                    presentation.slides[idx].shapes.extend(shapes);
+                } else if lang_low == "progress" {
+                    let shapes = build_progress_shapes(frame, &code, palette, fresh_shape_id);
+                    presentation.slides[idx].shapes.extend(shapes);
+                } else {
+                    let shape = build_code_shape(frame, language.as_deref(), &code, palette, fresh_shape_id);
+                    presentation.slides[idx].shapes.push(shape);
+                }
             }
-            FlowItem::DisplayMath { paragraph } => {
+            FlowItem::DisplayMath { mut paragraph } => {
+                let math_hp = paragraph
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.style.font_size)
+                    .max()
+                    .unwrap_or(2400);
+                paragraph.end_style.font_size = Some(math_hp);
                 let mut paras = vec![paragraph];
-                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1200);
-                let body = make_text_body(paras, VerticalAnchor::Middle, Insets::default());
+                autofit_paragraphs(&mut paras, frame.width, frame.height, Insets::default(), 1400);
+                let mut body = make_text_body(paras, VerticalAnchor::Middle, Insets::default());
+                body.style.font_size = math_hp;
+                body.style.align = TextAlign::Center;
                 presentation.slides[idx]
                     .shapes
                     .push(Shape::new(fresh_shape_id(), frame, ShapeKind::TextBox(body)));

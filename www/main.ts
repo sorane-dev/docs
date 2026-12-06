@@ -1529,6 +1529,9 @@ if (!('gpu' in navigator)) {
       await run(base, file?.name, file?.bytes);
     }
     installLocalFileDrop();
+    if (topLevel && !hostLoader) {
+      installSlideThemeSwitcher(ja);
+    }
     status?.remove();
     if (!hostLoader) {
       void waitForEditor(host_editor_ready, 'timeout').then(() => {
@@ -1565,4 +1568,125 @@ if (!('gpu' in navigator)) {
     showStatus(message);
     hostLoader?.fail(message);
   }
+}
+
+const SLIDE_THEME_PRESETS: ReadonlyArray<{ id: string; labelJa: string; labelEn: string }> = [
+  { id: 'dads', labelJa: 'デジタル庁 (DADS)', labelEn: 'Digital Agency (DADS)' },
+  { id: 'gov-uk', labelJa: 'GOV.UK', labelEn: 'GOV.UK' },
+  { id: 'uswds', labelJa: 'USWDS', labelEn: 'USWDS' },
+  { id: 'carbon', labelJa: 'IBM Carbon', labelEn: 'IBM Carbon' },
+  { id: 'material', labelJa: 'Material 3', labelEn: 'Material 3' },
+  { id: 'nord', labelJa: 'Nord (Dark)', labelEn: 'Nord (Dark)' },
+  { id: 'academic', labelJa: 'Academic (明朝)', labelEn: 'Academic (Serif)' },
+  { id: 'modern', labelJa: 'Modern', labelEn: 'Modern' },
+  { id: 'dark', labelJa: 'Dark', labelEn: 'Dark' },
+];
+
+function extractMarpFrontmatterTheme(source: string): { isMarp: boolean; theme: string } {
+  const fm = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fm) return { isMarp: false, theme: 'modern' };
+  const body = fm[1];
+  const isMarp = /^\s*marp:\s*true\b/m.test(body);
+  if (!isMarp) return { isMarp: false, theme: 'modern' };
+  const themeMatch = body.match(/^\s*(?:theme|design_system):\s*["']?([a-zA-Z0-9_-]+)["']?/m);
+  return { isMarp: true, theme: (themeMatch?.[1] || 'modern').toLowerCase() };
+}
+
+function replaceMarpFrontmatterTheme(source: string, nextTheme: string): string | null {
+  const fm = source.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/);
+  if (!fm) return null;
+  const [, open, body, close] = fm;
+  const rest = source.slice(fm[0].length);
+  let nextBody: string;
+  if (/^\s*theme:\s*.*$/m.test(body)) {
+    nextBody = body.replace(/^(\s*theme:\s*).*$/m, `$1${nextTheme}`);
+  } else if (/^\s*design_system:\s*.*$/m.test(body)) {
+    nextBody = body.replace(/^(\s*design_system:\s*).*$/m, `$1${nextTheme}`);
+  } else {
+    nextBody = `${body}\ntheme: ${nextTheme}`;
+  }
+  return `${open}${nextBody}${close}${rest}`;
+}
+
+function installSlideThemeSwitcher(ja: boolean): void {
+  if (document.getElementById('sorane-slide-theme-switcher')) return;
+  const pill = document.createElement('div');
+  pill.id = 'sorane-slide-theme-switcher';
+  pill.style.cssText = [
+    'position:fixed',
+    'right:16px',
+    'bottom:16px',
+    'z-index:900',
+    'display:none',
+    'align-items:center',
+    'gap:8px',
+    'padding:6px 12px',
+    'border-radius:999px',
+    'background:rgba(255,255,255,0.92)',
+    'backdrop-filter:blur(10px)',
+    'border:1px solid rgba(15,23,42,0.14)',
+    'box-shadow:0 4px 16px rgba(15,23,42,0.12)',
+    'font:600 12px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans JP",sans-serif',
+    'color:#0f172a',
+  ].join(';');
+
+  const label = document.createElement('span');
+  label.textContent = ja ? 'デザイン:' : 'Theme:';
+  label.style.color = '#475569';
+
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', ja ? 'スライドデザインシステム切替' : 'Switch slide design system');
+  select.style.cssText = [
+    'border:1px solid rgba(15,23,42,0.16)',
+    'border-radius:999px',
+    'padding:3px 10px',
+    'font:600 12px/1.2 inherit',
+    'color:#0017c1',
+    'background:#f8fafc',
+    'cursor:pointer',
+    'outline:none',
+  ].join(';');
+  for (const preset of SLIDE_THEME_PRESETS) {
+    const opt = document.createElement('option');
+    opt.value = preset.id;
+    opt.textContent = ja ? preset.labelJa : preset.labelEn;
+    select.appendChild(opt);
+  }
+
+  select.addEventListener('change', () => {
+    try {
+      const parsed = JSON.parse(live_read_active_source()) as { ok?: boolean; content?: string };
+      if (!parsed?.ok || typeof parsed.content !== 'string') return;
+      const updated = replaceMarpFrontmatterTheme(parsed.content, select.value);
+      if (!updated || updated === parsed.content) return;
+      live_replace_active_source(parsed.content, updated);
+    } catch {
+      // Ignore if editor is transitioning
+    }
+  });
+
+  pill.appendChild(label);
+  pill.appendChild(select);
+  document.body.appendChild(pill);
+
+  const sync = () => {
+    try {
+      const parsed = JSON.parse(live_read_active_source()) as { ok?: boolean; content?: string };
+      if (parsed?.ok && typeof parsed.content === 'string') {
+        const info = extractMarpFrontmatterTheme(parsed.content);
+        if (info.isMarp) {
+          pill.style.display = 'flex';
+          if (document.activeElement !== select && SLIDE_THEME_PRESETS.some((p) => p.id === info.theme)) {
+            select.value = info.theme;
+          }
+          return;
+        }
+      }
+    } catch {
+      // Editor not ready or non-Markdown document
+    }
+    pill.style.display = 'none';
+  };
+  window.setInterval(sync, 1500);
+  window.setTimeout(sync, 600);
 }

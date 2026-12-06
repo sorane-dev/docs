@@ -1028,6 +1028,13 @@ const HEURISTIC_LABEL_RULES: &[(&[&str], &str, &str, FormValueType)] = &[
     (&["申請日", "請求日", "作成日", "提出日", "発行日"], "document.date", "日付", FormValueType::Date),
 ];
 
+pub(crate) fn inferred_form_field_label(id: &str) -> Option<&'static str> {
+    HEURISTIC_LABEL_RULES
+        .iter()
+        .find(|(_, field_id, _, _)| *field_id == id)
+        .map(|(_, _, label, _)| *label)
+}
+
 fn slugify_id(input: &str) -> String {
     let mut out = String::new();
     for ch in input.chars() {

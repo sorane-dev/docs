@@ -880,7 +880,7 @@ fn extract_observation_value(o: &Value) -> String {
 }
 
 fn md_cell(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 fn yaml_escape(s: &str) -> String {

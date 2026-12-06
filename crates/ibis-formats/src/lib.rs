@@ -92,12 +92,12 @@ pub use clip_poster::{clip_poster, screenshot_snapshot};
 mod chart;
 mod chart_ex;
 pub mod csv;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), feature = "dicom-native"))]
 pub mod dicom;
-#[cfg(target_family = "wasm")]
+#[cfg(not(all(not(target_family = "wasm"), feature = "dicom-native")))]
 #[path = "dicom_wasm.rs"]
 pub mod dicom;
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(test, not(target_family = "wasm"), feature = "dicom-native"))]
 #[path = "dicom_wasm.rs"]
 mod dicom_wasm_test;
 pub mod markdown_source_map;
@@ -107,6 +107,8 @@ pub mod sanitization_text;
 pub mod sensitivity;
 pub mod distribution;
 pub mod key_handoff;
+pub mod c2pa_inspect;
+pub use sorane_pki::{age_crypto, detached_sig, openpgp_sym};
 pub mod mail_merge;
 pub mod consolidate;
 pub mod doc_diff;
@@ -120,6 +122,7 @@ pub mod school_record_delivery;
 pub mod binding_ir;
 pub mod building_confirmation;
 pub mod form_assist;
+pub mod procedure_template;
 pub mod verifier_batch;
 pub mod form_data;
 pub mod form_fill;
@@ -412,7 +415,7 @@ impl Kind {
         match extension.to_ascii_lowercase().as_str() {
             "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" | "ppt" | "pps" | "pot" | "odp" | "otp" | "jhd" | "jhb" => Some(Kind::Presentation),
             "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" | "ots" | "csv" | "tsv" | "tab" | "xltx" | "xltm" | "xlk" | "jsd" | "jst" | "dbf" | "mdb" | "accdb" | "mde" | "accde" | "mdbx" | "sqlite" | "sqlite3" | "db" | "parquet" | "arrow" | "ipc" | "feather" => Some(Kind::Workbook),
-            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "oas" | "oa2" | "lawtext" | "dcm" | "dicom" | "json" | "xml" | "sd-jwt" | "mdoc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "heic" | "heif" | "dxf" | "sfc" | "p21" | "p2z" | "sfz" | "jww" | "las" | "laz" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "zip" | "eml" | "msg" | "mbox" | "dat" | "lzh" | "7z" | "etax" | "xtx" | "gml" | "citygml" | "ifc" | "idml" | "mpp" | "mpx" | "mspdi" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" | "jsonld" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "ipynb" | "rdf" | "owl" | "ttl" | "nt" | "nq" | "trig" | "sql" => Some(Kind::Document),
+            "docx" | "docm" | "dotx" | "dotm" | "doc" | "dot" | "odt" | "ott" | "hwp" | "hwpx" | "epub" | "uot" | "wpd" | "wp6" | "jtd" | "jtt" | "jttc" | "oas" | "oa2" | "lawtext" | "dcm" | "dicom" | "json" | "xml" | "sd-jwt" | "mdoc" | "md" | "markdown" | "cin" | "dpx" | "exr" | "psd" | "tga" | "tif" | "tiff" | "jp2" | "j2k" | "j2c" | "heic" | "heif" | "dxf" | "sfc" | "p21" | "p2z" | "sfz" | "jww" | "las" | "laz" | "geojson" | "shp" | "kml" | "kmz" | "gpx" | "zip" | "eml" | "msg" | "mbox" | "dat" | "lzh" | "7z" | "etax" | "xtx" | "gml" | "citygml" | "ifc" | "idml" | "mpp" | "mpx" | "mspdi" | "xsn" | "pub" | "vsd" | "one" | "onepkg" | "onetoc2" | "pages" | "numbers" | "key" | "stl" | "obj" | "glb" | "ics" | "vcf" | "p7s" | "drawio" | "dio" | "xbrl" | "tex" | "adoc" | "rst" | "ttf" | "otf" | "jsonld" | "jsonl" | "ndjson" | "yaml" | "yml" | "toml" | "ipynb" | "rdf" | "owl" | "ttl" | "nt" | "nq" | "trig" | "sql" | "age" => Some(Kind::Document),
             "h5" | "hdf5" | "he5" => Some(Kind::Document),
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             "gpkg" => Some(Kind::Document),
@@ -430,7 +433,7 @@ impl Kind {
     pub const OPENABLE_EXTENSIONS: &[&str] = &[
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         "gpkg",
-        "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "parquet", "arrow", "ipc", "feather", "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "oas", "oa2", "lawtext", "dcm", "dicom", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "heic", "heif", "dxf", "sfc", "p21", "p2z", "sfz", "jww", "las", "laz", "geojson", "shp", "kml", "kmz", "gpx", "zip", "h5", "hdf5", "he5", "jhd", "jhb", "eml", "msg", "mbox", "dat", "lzh", "7z", "mdb", "accdb", "mde", "accde", "etax", "xtx", "gml", "citygml", "ifc", "idml", "mpp", "mpx", "mspdi", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "rdf", "owl", "ttl", "nt", "nq", "trig", "sql"];
+        "pptx", "pptm", "ppsx", "ppsm", "potx", "potm", "ppt", "pps", "pot", "odp", "otp", "xlsx", "xlsm", "xlsb", "xls", "ods", "ots", "csv", "tsv", "tab", "xltx", "xltm", "xlk", "jsd", "jst", "dbf", "mdbx", "sqlite", "sqlite3", "db", "parquet", "arrow", "ipc", "feather", "docx", "docm", "dotx", "dotm", "doc", "dot", "odt", "ott", "hwp", "hwpx", "epub", "uot", "wpd", "wp6", "jtd", "jtt", "jttc", "oas", "oa2", "lawtext", "dcm", "dicom", "json", "xml", "sd-jwt", "mdoc", "md", "markdown", "pdf", "ofd", "xps", "oxps", "xdw", "xbd", "vsdx", "cin", "dpx", "exr", "psd", "tga", "tif", "tiff", "jp2", "j2k", "j2c", "heic", "heif", "dxf", "sfc", "p21", "p2z", "sfz", "jww", "las", "laz", "geojson", "shp", "kml", "kmz", "gpx", "zip", "h5", "hdf5", "he5", "jhd", "jhb", "eml", "msg", "mbox", "dat", "lzh", "7z", "mdb", "accdb", "mde", "accde", "etax", "xtx", "gml", "citygml", "ifc", "idml", "mpp", "mpx", "mspdi", "xsn", "pub", "vsd", "one", "onepkg", "onetoc2", "pages", "numbers", "key", "stl", "obj", "glb", "ics", "vcf", "p7s", "drawio", "dio", "xbrl", "tex", "adoc", "rst", "ttf", "otf", "jsonld", "jsonl", "ndjson", "yaml", "yml", "toml", "ipynb", "rdf", "owl", "ttl", "nt", "nq", "trig", "sql", "age"];
 
     /// The kind of document contained in `presentation`.
     pub fn of(presentation: &Presentation) -> Self {

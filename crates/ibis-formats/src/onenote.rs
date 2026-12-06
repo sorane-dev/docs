@@ -173,9 +173,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         s.sections.iter().take(16).collect()
     };
     if items.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let vw = 720.0;
@@ -188,14 +186,12 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         .map(|x| x.chars().take(30).collect::<String>())
         .unwrap_or_else(|| "OneNote".to_string());
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#faf5ff\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"38\" fill=\"#7719aa\"/>\n\
-         <text x=\"16\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#ffffff\">[OneNote] {} ({} 項目)</text>\n",
-        escape_xml(&title),
-        items.len()
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#faf5ff").with_header(
+        &format!("[OneNote] {} ({} 項目)", title, items.len()),
+        38.0,
+        "#7719aa",
     );
+    let out = canvas.body_mut();
 
     for (idx, item) in items.iter().enumerate() {
         let y = header_h + pad + idx as f64 * row_h;
@@ -213,8 +209,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         ));
     }
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders a Microsoft OneNote file as structured Markdown.

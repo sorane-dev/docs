@@ -1365,71 +1365,40 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             }
             return Ok(());
         }
-        let is_geopackage = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpkg"))
-            || ibis_formats::geopackage::is_geopackage(&raw_data);
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
         if format == "svg" {
-            let svg = if is_geopackage {
-                ibis_formats::geopackage::to_svg(&raw_data).and_then(|svg| {
-                    svg.ok_or_else(|| ibis_formats::Error::new("GeoPackage has no drawable vector layer"))
-                })
-            } else if ibis_formats::gis::is_gis(&raw_data) && !ibis_formats::gis::is_dbf(&raw_data) {
-                if ibis_formats::gis::is_shp(&raw_data) {
-                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
-                        ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
-                    } else {
-                        ibis_formats::gis::to_svg(&raw_data)
-                    }
+            let svg = if ibis_formats::gis::is_shp(&raw_data) {
+                if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                    ibis_formats::gis::to_svg_with_dbf(&raw_data, &dbf_bytes)
                 } else {
                     ibis_formats::gis::to_svg(&raw_data)
                 }
-            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
-                ibis_formats::extract::export_svg(Some("zip"), &raw_data).and_then(|svg| {
-                    svg.ok_or_else(|| ibis_formats::Error::new("No GeoJSON geometry to preview"))
-                })
-            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
-                ibis_formats::gsi_dem::to_svg(&raw_data)
-            } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
-                ibis_formats::point_cloud::to_svg(&raw_data).and_then(|svg| {
-                    svg.ok_or_else(|| ibis_formats::Error::new("LAS/LAZ has no points"))
-                })
-            } else if ibis_formats::landxml::is_landxml(&raw_data) {
-                ibis_formats::landxml::to_svg(&raw_data).and_then(|svg| {
-                    svg.ok_or_else(|| ibis_formats::Error::new("J-LandXML has no visible TIN faces or alignment elements"))
-                })
-            } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
-                ibis_formats::fgd::to_svg(&raw_data)
-            } else if ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data) {
-                ibis_formats::mlit_gis::jpgis::to_svg(&raw_data)
-            } else if ibis_formats::citygml::is_citygml(&raw_data) {
-                ibis_formats::citygml::to_svg(&raw_data)
-            } else if ibis_formats::ifc::is_ifc(&raw_data) {
-                ibis_formats::ifc::to_svg(&raw_data)
-            } else if ibis_formats::idml::is_idml(&raw_data) {
-                ibis_formats::idml::to_svg(&raw_data)
-            } else if ibis_formats::ms_project::is_ms_project(&raw_data) {
-                ibis_formats::ms_project::to_svg(&raw_data)
-            } else if ibis_formats::infopath::is_infopath(&raw_data) {
-                ibis_formats::infopath::to_svg(&raw_data)
-            } else if ibis_formats::publisher::is_publisher(&raw_data) {
-                ibis_formats::publisher::to_svg(&raw_data)
-            } else if ibis_formats::vsd::is_vsd(&raw_data) {
-                ibis_formats::vsd::to_svg(&raw_data)
-            } else if ibis_formats::onenote::is_onenote(&raw_data) {
-                ibis_formats::onenote::to_svg(&raw_data)
-            } else if ibis_formats::model3d::is_model3d(&raw_data) {
-                ibis_formats::model3d::to_svg(&raw_data)
-            } else if ibis_formats::pim::is_pim_or_sig(&raw_data) {
-                ibis_formats::pim::to_svg(&raw_data)
-            } else if ibis_formats::diagram::is_diagram(&raw_data) {
-                ibis_formats::diagram::to_svg(&raw_data)
-            } else if ibis_formats::xbrl::is_xbrl(&raw_data) {
-                ibis_formats::xbrl::to_svg(&raw_data)
-            } else if ibis_formats::techdoc::is_sfnt_font(&raw_data) {
-                ibis_formats::techdoc::to_svg(&raw_data)
-            } else if ibis_formats::just_legacy::is_hanako(&raw_data) {
-                ibis_formats::just_legacy::to_svg(&raw_data)
             } else {
-                ibis_formats::cad::to_svg(&raw_data)
+                match ibis_formats::extract::export_svg(ext.as_deref(), &raw_data) {
+                    Ok(Some(svg)) => Ok(svg),
+                    Err(e) => Err(e),
+                    Ok(None)
+                        if ext.as_deref() == Some("gpkg")
+                            || ibis_formats::geopackage::is_geopackage(&raw_data) =>
+                    {
+                        Err(ibis_formats::Error::new("GeoPackage has no drawable vector layer"))
+                    }
+                    Ok(None) if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) => {
+                        Err(ibis_formats::Error::new("No GeoJSON geometry to preview"))
+                    }
+                    Ok(None) if ibis_formats::point_cloud::is_point_cloud(&raw_data) => {
+                        Err(ibis_formats::Error::new("LAS/LAZ has no points"))
+                    }
+                    Ok(None) if ibis_formats::landxml::is_landxml(&raw_data) => {
+                        Err(ibis_formats::Error::new(
+                            "J-LandXML has no visible TIN faces or alignment elements",
+                        ))
+                    }
+                    Ok(None) => ibis_formats::cad::to_svg(&raw_data),
+                }
             }
             .map_err(|e| format!("{}: {e}", path.display()))?;
             let out_path = out_dir.join(format!("{stem}.svg"));
@@ -1438,146 +1407,39 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             println!("{}", out_path.display());
             return Ok(());
         }
-        let is_oasys = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("oas") || e.eq_ignore_ascii_case("oa2"))
-            || (path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("bin")) && ibis_formats::oasys::has_online_signature(&raw_data));
-        let is_wpd = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wpd") || e.eq_ignore_ascii_case("wp6"));
-        if matches!(format, "md" | "markdown")
-            && (is_oasys
-                || is_wpd
-                || ibis_formats::hdf5::is_hdf5(&raw_data)
-                || is_geopackage
-                || ibis_formats::dicom::is_dicom(&raw_data)
-                || ibis_formats::email::is_email(&raw_data)
-                || ibis_formats::etax::is_etax(&raw_data)
-                || ibis_formats::gsi_dem::is_dem(&raw_data)
-                || ibis_formats::point_cloud::is_point_cloud(&raw_data)
-                || ibis_formats::landxml::is_landxml(&raw_data)
-                || ibis_formats::fgd::is_gsi_vector(&raw_data)
-                || ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data)
-                || ibis_formats::mlit_gis::is_geojson_zip(&raw_data)
-                || ibis_formats::citygml::is_citygml(&raw_data)
-                || ibis_formats::citygml::plateau::is_package(&raw_data)
-                || ibis_formats::ifc::is_ifc(&raw_data)
-                || ibis_formats::idml::is_idml(&raw_data)
-                || ibis_formats::ms_project::is_ms_project(&raw_data)
-                || ibis_formats::infopath::is_infopath(&raw_data)
-                || ibis_formats::publisher::is_publisher(&raw_data)
-                || ibis_formats::vsd::is_vsd(&raw_data)
-                || ibis_formats::onenote::is_onenote(&raw_data)
-                || ibis_formats::iwork::is_iwork(&raw_data)
-                || ibis_formats::model3d::is_model3d(&raw_data)
-                || ibis_formats::pim::is_pim_or_sig(&raw_data)
-                || ibis_formats::diagram::is_diagram(&raw_data)
-                || ibis_formats::xbrl::is_xbrl(&raw_data)
-                || ibis_formats::techdoc::is_techdoc_or_font(&raw_data)
-                || ibis_formats::cals_xml::is_cals_xml(&raw_data)
-                || ibis_formats::cad::is_cad(&raw_data)
-                || ibis_formats::gis::is_gis(&raw_data)
-                || ibis_formats::gtfs::is_gtfs(&raw_data)
-                || ibis_formats::just_legacy::is_just_legacy(&raw_data)
-                || ibis_formats::access::is_access(&raw_data)
-                || ibis_formats::archive::is_lzh(&raw_data)
-                || ibis_formats::archive::is_7z(&raw_data))
-        {
-            let md = if is_geopackage {
-                ibis_formats::geopackage::to_markdown(&raw_data)
-            } else if is_oasys {
-                ibis_formats::oasys::open(&raw_data, "OASYS text preview")
-                    .map_err(ibis_formats::Error::new)
-                    .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
-            } else if is_wpd {
-                ibis_formats::wpd::open(&raw_data)
-                    .and_then(|opened| ibis_formats::markdown::export_presentation_to_markdown(&opened.presentation))
-            } else if ibis_formats::hdf5::is_hdf5(&raw_data) {
-                ibis_formats::hdf5::to_markdown(&raw_data)
-            } else if ibis_formats::dicom::is_dicom(&raw_data) {
-                ibis_formats::dicom::input_to_markdown(&raw_data)
-                    .map(|opt| opt.unwrap_or_default())
-            } else if ibis_formats::email::is_email(&raw_data) {
-                ibis_formats::email::to_markdown(&raw_data)
-            } else if ibis_formats::etax::is_etax(&raw_data) {
-                ibis_formats::etax::to_markdown(&raw_data)
-            } else if ibis_formats::gsi_dem::is_dem(&raw_data) {
-                ibis_formats::gsi_dem::to_markdown(&raw_data)
-            } else if ibis_formats::point_cloud::is_point_cloud(&raw_data) {
-                ibis_formats::point_cloud::to_markdown(&raw_data)
-            } else if ibis_formats::landxml::is_landxml(&raw_data) {
-                ibis_formats::landxml::to_markdown(&raw_data)
-            } else if ibis_formats::fgd::is_gsi_vector(&raw_data) {
-                ibis_formats::fgd::to_markdown(&raw_data)
-            } else if ibis_formats::mlit_gis::is_geojson_zip(&raw_data) {
-                ibis_formats::extract::extract_to_markdown(Some("zip"), &raw_data)
-                    .map(|extracted| extracted.markdown)
-            } else if ibis_formats::mlit_gis::jpgis::is_jpgis(&raw_data) {
-                ibis_formats::mlit_gis::jpgis::to_markdown(&raw_data)
-            } else if ibis_formats::citygml::is_citygml(&raw_data) {
-                ibis_formats::citygml::to_markdown(&raw_data)
-            } else if ibis_formats::citygml::plateau::is_package(&raw_data) {
-                ibis_formats::citygml::plateau::catalog(&raw_data)
-            } else if ibis_formats::ifc::is_ifc(&raw_data) {
-                ibis_formats::ifc::to_markdown(&raw_data)
-            } else if ibis_formats::idml::is_idml(&raw_data) {
-                ibis_formats::idml::to_markdown(&raw_data)
-            } else if ibis_formats::ms_project::is_ms_project(&raw_data) {
-                ibis_formats::ms_project::to_markdown(&raw_data)
-            } else if ibis_formats::infopath::is_infopath(&raw_data) {
-                ibis_formats::infopath::to_markdown(&raw_data)
-            } else if ibis_formats::publisher::is_publisher(&raw_data) {
-                ibis_formats::publisher::to_markdown(&raw_data)
-            } else if ibis_formats::vsd::is_vsd(&raw_data) {
-                ibis_formats::vsd::to_markdown(&raw_data)
-            } else if ibis_formats::onenote::is_onenote(&raw_data) {
-                ibis_formats::onenote::to_markdown(&raw_data)
-            } else if ibis_formats::iwork::is_iwork(&raw_data) {
-                ibis_formats::iwork::to_markdown(&raw_data)
-            } else if ibis_formats::model3d::is_model3d(&raw_data) {
-                ibis_formats::model3d::to_markdown(&raw_data)
-            } else if ibis_formats::pim::is_pim_or_sig(&raw_data) {
-                ibis_formats::pim::to_markdown(&raw_data)
-            } else if ibis_formats::diagram::is_diagram(&raw_data) {
-                ibis_formats::diagram::to_markdown(&raw_data)
-            } else if ibis_formats::xbrl::is_xbrl(&raw_data) {
-                ibis_formats::xbrl::to_markdown(&raw_data)
-            } else if ibis_formats::techdoc::is_techdoc_or_font(&raw_data) {
-                ibis_formats::techdoc::to_markdown(&raw_data)
-            } else if ibis_formats::cals_xml::is_cals_xml(&raw_data) {
-                ibis_formats::cals_xml::to_markdown(&raw_data)
-            } else if ibis_formats::cad::is_cad(&raw_data) {
-                ibis_formats::cad::to_markdown(&raw_data)
-            } else if ibis_formats::gis::is_gis(&raw_data) {
-                if ibis_formats::gis::is_shp(&raw_data) {
-                    if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
-                        ibis_formats::gis::to_markdown_with_dbf(&raw_data, &dbf_bytes)
-                    } else {
-                        ibis_formats::gis::to_markdown(&raw_data)
-                    }
+        if matches!(format, "md" | "markdown") {
+            let registered_md = if ibis_formats::gis::is_shp(&raw_data) {
+                let res = if let Ok(dbf_bytes) = std::fs::read(path.with_extension("dbf")) {
+                    ibis_formats::gis::to_markdown_with_dbf(&raw_data, &dbf_bytes)
                 } else {
                     ibis_formats::gis::to_markdown(&raw_data)
-                }
-            } else if ibis_formats::gtfs::is_gtfs(&raw_data) {
-                ibis_formats::gtfs::to_markdown(&raw_data)
-            } else if ibis_formats::just_legacy::is_just_legacy(&raw_data) {
-                ibis_formats::just_legacy::to_markdown(&raw_data)
+                };
+                Some(res)
             } else if ibis_formats::access::is_access(&raw_data) {
                 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-                {
-                    ibis_doc_model::query::jet_migration_markdown(path)
-                        .or_else(|_| ibis_formats::access::to_markdown(&raw_data).map_err(|e| e.to_string()))
-                        .map_err(ibis_formats::Error::new)
-                }
+                let res = ibis_doc_model::query::jet_migration_markdown(path)
+                    .or_else(|_| {
+                        ibis_formats::access::to_markdown(&raw_data).map_err(|e| e.to_string())
+                    })
+                    .map_err(ibis_formats::Error::new);
                 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-                {
-                    ibis_formats::access::to_markdown(&raw_data)
-                }
+                let res = ibis_formats::access::to_markdown(&raw_data);
+                Some(res)
+            } else if !matches!(ext.as_deref(), Some("md" | "markdown")) {
+                ibis_formats::format_registry::extract_registered(ext.as_deref(), &raw_data)
+                    .map(|opt| opt.map(|extracted| extracted.markdown))
+                    .transpose()
             } else {
-                ibis_formats::archive::to_markdown(&raw_data)
+                None
+            };
+            if let Some(md_res) = registered_md {
+                let md = md_res.map_err(|e| format!("{}: {e}", path.display()))?;
+                let out_path = out_dir.join(format!("{stem}.md"));
+                std::fs::write(&out_path, md.as_bytes())
+                    .map_err(|e| format!("{}: {e}", out_path.display()))?;
+                println!("{}", out_path.display());
+                return Ok(());
             }
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-            let out_path = out_dir.join(format!("{stem}.md"));
-            std::fs::write(&out_path, md.as_bytes())
-                .map_err(|e| format!("{}: {e}", out_path.display()))?;
-            println!("{}", out_path.display());
-            return Ok(());
         }
         if format == "ai-json" {
             let export = ibis_lawtext::export_ai_source(&raw_data)
@@ -2948,7 +2810,9 @@ mod android_entry {
         if let Some(budget) = gpui_kit::gpu_memory::budget() {
             ibis_office_base::picture_cache::set_gpu_budget(budget, true);
         }
-        let app = super::Application::with_platform(std::rc::Rc::clone(&platform))
+        let app = super::Application::with_platform(
+            std::rc::Rc::clone(&platform) as std::rc::Rc<dyn gpui_kit::Platform>,
+        )
             .with_assets(crate::shell::icons::Assets::new(""));
         let mut fonts: Vec<std::borrow::Cow<'static, [u8]>> =
             vec![std::borrow::Cow::Borrowed(UI_FONT)];

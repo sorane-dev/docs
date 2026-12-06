@@ -31,6 +31,7 @@
 //!   - CriticMarkup Tracked Changes & Comments: `{++insert++}`, `{--delete--}`, `{~~old~>new~~}`, `{>>author: comment<<}`
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
+mod diagrams;
 mod marp;
 mod metafile_preview;
 
@@ -41,6 +42,7 @@ pub use crate::markdown_source_map::{
 mod myst;
 mod obsidian;
 mod okf_metadata;
+mod qr;
 mod shape_text;
 mod slide_layout;
 pub mod roundtrip;
@@ -3938,31 +3940,7 @@ fn parse_blocks_at_quote_depth(
             } else {
                 content_lines.join("\n")
             };
-            match lang.split_whitespace().next().unwrap_or("") {
-                "math" | "latex" | "tex" => {
-                    blocks.push(build_display_math_block(&content, None, ctx));
-                }
-                "chart" => {
-                    blocks.push(build_chart_block(&content, ctx)?);
-                }
-                "mermaid" => {
-                    blocks.push(build_mermaid_block(&content, ctx)?);
-                }
-                "plantuml" | "puml" => {
-                    let fence_lang = lang.split_whitespace().next().unwrap_or("plantuml");
-                    blocks.push(build_plantuml_block(fence_lang, fence_info, &content, ctx));
-                }
-                _ => {
-                    let mut block = build_code_block(&content, ctx);
-                    if let Block::Paragraph(paragraph) = &mut block
-                        && let Some(style) = ctx.code_language_style(fence_info)
-                    {
-                        paragraph.style = Some(style);
-                        paragraph.resolve(&ctx.styles);
-                    }
-                    blocks.push(block);
-                }
-            }
+            blocks.push(build_fenced_block(&lang, fence_info, &content, ctx)?);
             continue;
         }
 
@@ -5800,6 +5778,200 @@ fn build_diagram_svg_paragraph(
     };
     p.resolve(&ctx.styles);
     Block::Paragraph(p)
+}
+
+fn parse_svg_dimensions(svg: &str) -> (u32, u32) {
+    let tag_end = svg.find('>').unwrap_or(svg.len());
+    let header = &svg[..tag_end];
+    let extract_attr = |name: &str| -> Option<f64> {
+        let needle = format!("{name}=");
+        let pos = header.find(&needle)?;
+        let rest = &header[pos + needle.len()..];
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let val = rest[1..].split(quote).next()?;
+        let num: String = val
+            .trim()
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        num.parse::<f64>().ok().filter(|v| *v > 0.0 && v.is_finite())
+    };
+    if let (Some(w), Some(h)) = (extract_attr("width"), extract_attr("height")) {
+        return ((w.round() as u32).clamp(64, 2400), (h.round() as u32).clamp(64, 2400));
+    }
+    if let Some(pos) = header.find("viewBox=") {
+        let rest = &header[pos + "viewBox=".len()..];
+        if let Some(quote) = rest.chars().next().filter(|&c| c == '"' || c == '\'') {
+            if let Some(val) = rest[1..].split(quote).next() {
+                let nums: Vec<f64> = val
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse::<f64>().ok())
+                    .collect();
+                if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
+                    return (
+                        (nums[2].round() as u32).clamp(64, 2400),
+                        (nums[3].round() as u32).clamp(64, 2400),
+                    );
+                }
+            }
+        }
+    }
+    (720, 420)
+}
+
+#[inline(never)]
+fn build_fenced_block(
+    lang: &str,
+    fence_info: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Result<Block, Error> {
+    let first = lang.split_whitespace().next().unwrap_or("");
+    let block = match first {
+        "math" | "latex" | "tex" => build_display_math_block(content, None, ctx),
+        "chart" => build_chart_block(content, ctx)?,
+        "mermaid" => build_mermaid_block(content, ctx)?,
+        "plantuml" | "puml" => build_plantuml_block(first, fence_info, content, ctx),
+        "svg" => build_svg_block(content, ctx),
+        "qr" | "qrcode" => build_qr_block(content, ctx),
+        "link" | "url" => build_link_card_block(content, ctx),
+        "browser" | "window" => build_browser_mock_block(content, ctx),
+        "dot" | "graphviz" => build_dot_block(content, ctx),
+        "d2" => build_d2_block(content, ctx),
+        "csv" | "tsv" => {
+            let delim = if first == "tsv" { '\t' } else { ',' };
+            if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
+                tbl
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
+        _ => build_styled_code_block(content, fence_info, ctx),
+    };
+    Ok(block)
+}
+
+#[inline(never)]
+fn build_styled_code_block(content: &str, fence_info: &str, ctx: &mut ParseContext<'_>) -> Block {
+    let mut block = build_code_block(content, ctx);
+    if let Block::Paragraph(paragraph) = &mut block
+        && let Some(style) = ctx.code_language_style(fence_info)
+    {
+        paragraph.style = Some(style);
+        paragraph.resolve(&ctx.styles);
+    }
+    block
+}
+
+#[inline(never)]
+fn build_svg_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    let trimmed = content.trim();
+    if !trimmed.contains("<svg") {
+        return build_code_block(content, ctx);
+    }
+    let (w, h) = parse_svg_dimensions(trimmed);
+    build_diagram_svg_paragraph(trimmed.as_bytes().to_vec(), w, h, "__svg__", trimmed, ctx)
+}
+
+#[inline(never)]
+fn build_qr_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = qr::render_qr_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__qr__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_link_card_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = qr::render_link_card_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__link__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_browser_mock_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = qr::render_browser_mock_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__browser__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_dot_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = diagrams::render_dot_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__dot__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+#[inline(never)]
+fn build_d2_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some((bytes, w, h)) = diagrams::render_d2_svg(content) {
+        build_diagram_svg_paragraph(bytes, w, h, "__d2__", content.trim(), ctx)
+    } else {
+        build_code_block(content, ctx)
+    }
+}
+
+fn parse_delimited_line(line: &str, delim: char) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_quotes {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' && cur.is_empty() {
+            in_quotes = true;
+        } else if c == delim {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+        } else {
+            cur.push(c);
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+
+#[inline(never)]
+fn build_csv_table_block(
+    content: &str,
+    delim: char,
+    ctx: &mut ParseContext<'_>,
+    depth: usize,
+) -> Option<Block> {
+    let rows: Vec<Vec<String>> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| parse_delimited_line(l, delim))
+        .collect();
+    if rows.len() < 2 || rows[0].len() < 2 {
+        return None;
+    }
+    let header_cells = rows[0].clone();
+    let body_rows = rows[1..].to_vec();
+    let alignments = vec![None; header_cells.len()];
+    Some(build_table_block(header_cells, alignments, body_rows, ctx, depth))
 }
 
 fn build_chart_block_from_spec(
@@ -8104,6 +8276,38 @@ pub fn export_ai_presentation(presentation: &Presentation) -> Result<serde_json:
         "slides": slides,
         "diagnostics": diagnostics,
     }))
+}
+
+/// Run geometric (`out_of_bounds`, `shape_overlap`, `text_overflow`) and
+/// readability (`font_shrunk`, `dense_table`, `high_text_density`) diagnostics
+/// on a presentation (or a single 0-based `slide_filter` slide).
+pub fn diagnose_presentation_layout(
+    presentation: &Presentation,
+    slide_filter: Option<usize>,
+) -> serde_json::Value {
+    use serde_json::json;
+
+    let mut diagnostics = Vec::new();
+    for (idx, slide) in presentation.slides.iter().enumerate() {
+        if slide_filter.is_some_and(|want| want != idx) {
+            continue;
+        }
+        for diag in slide_layout::diagnose_slide_layout_with_size(slide, idx, presentation.slide_size) {
+            diagnostics.push(json!({
+                "code": diag.kind,
+                "slide": diag.slide_index + 1,
+                "slideIndex": diag.slide_index,
+                "message": diag.message,
+            }));
+        }
+    }
+    json!({
+        "slideCount": presentation.slides.len(),
+        "slideSize": [presentation.slide_size.width, presentation.slide_size.height],
+        "issueCount": diagnostics.len(),
+        "healthy": diagnostics.is_empty(),
+        "diagnostics": diagnostics,
+    })
 }
 
 /// Resolve an AI citation against a fresh export of the exact original input.
@@ -15727,9 +15931,31 @@ pub fn build(n: usize) -> String {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../www/samples/slide-auto-layout-walkthrough.md");
         let data = std::fs::read(&path).expect("read walkthrough sample");
+        // Verify live in-memory open (used by Web/Split preview) populates math.linear() & Cambria Math
+        let live = open_markdown_presentation(data.clone()).expect("open walkthrough live");
+        let live_math_runs: Vec<_> = live.presentation.slides[11]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .flat_map(|b| b.paragraphs.iter())
+            .flat_map(|p| p.runs.iter())
+            .filter(|r| r.style.math.is_some())
+            .collect();
+        assert!(live_math_runs.len() >= 2, "expected inline and display math runs on slide 12");
+        for r in &live_math_runs {
+            assert!(
+                !r.text.trim().is_empty(),
+                "live math run must have non-whitespace linear text for rich_text rendering: {r:?}"
+            );
+            assert_eq!(
+                r.style.font.as_deref(),
+                Some("Cambria Math"),
+                "live math run must use Cambria Math font: {r:?}"
+            );
+        }
         let pptx = import_markdown_to_pptx_bytes(&data).expect("convert walkthrough deck to pptx");
         let deck = crate::read(&pptx).expect("read generated walkthrough pptx");
-        assert_eq!(deck.slides.len(), 12, "expected 12 walkthrough slides");
+        assert_eq!(deck.slides.len(), 16, "expected 16 walkthrough slides");
         for (idx, slide) in deck.slides.iter().enumerate() {
             for shape in &slide.shapes {
                 let f = shape.frame;
@@ -15988,5 +16214,354 @@ footer: "soraneDocs"
             broken_diags.iter().any(|d| d.kind == "shape_overlap"),
             "expected shape_overlap diagnostic: {broken_diags:?}"
         );
+    }
+
+    #[test]
+    fn slide_auto_layout_svg_qr_diff_csv_matrix_layers_and_checklist() {
+        let md = r##"---
+marp: true
+theme: dads
+---
+
+# Inline SVG & QR Code
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120" width="320" height="120">
+  <rect width="320" height="120" rx="16" fill="#0017C1"/>
+  <text x="160" y="68" text-anchor="middle" fill="#FFFFFF" font-size="24">Custom SVG</text>
+</svg>
+```
+
+```qr
+https://ibis.sorane.dev
+soraneDocs
+```
+
+---
+
+# Unified Diff Highlighting
+
+```diff
+@@ -1,3 +1,3 @@
+ fn render() {
+-    let legacy = true;
++    let auto_layout = true;
+ }
+```
+
+---
+
+<!-- _chart: bar "地域別導入数" -->
+
+# CSV to Native Chart
+
+```csv
+地域,導入数
+関東,420
+関西,280
+九州,190
+```
+
+---
+
+# SWOT 分析（2×2 マトリクス自動検出）
+
+### 強み (S)
+- ネイティブ編集可能 PPTX
+
+### 弱み (W)
+- 認知拡大が途上
+
+### 機会 (O)
+- AI 生成資料の需要急増
+
+### 脅威 (T)
+- 既存スライドツールの慣性
+
+---
+
+<!-- _layout: layers -->
+
+# 3層アーキテクチャ
+
+### プレゼンテーション層
+- Markdown / Marp / Split プレビュー
+
+### 自動レイアウト層
+- KPI / Matrix / Layers / 幾何診断
+
+### OOXML 生成層
+- ネイティブ図形・表・グラフ・数式
+
+---
+
+# リリースチェックリスト
+
+- [x] SVG・QRコード埋め込み
+- [x] Diff ハイライト・CSV 変換
+- [ ] Graphviz / D2 レンダラ
+"##;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert rich visuals deck");
+        let deck = crate::read(&pptx).expect("read rich visuals pptx");
+        assert_eq!(deck.slides.len(), 6);
+
+        // Slide 1: 2 SVG pictures (inline SVG + QR code)
+        let s1_pics = deck.slides[0]
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+            .count();
+        assert_eq!(s1_pics, 2, "expected inline SVG and QR SVG pictures on slide 1");
+
+        // Slide 2: Diff code box with green (+) and red (-) runs
+        let diff_runs: Vec<_> = deck.slides[1]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .flat_map(|b| b.paragraphs.iter())
+            .flat_map(|p| p.runs.iter())
+            .collect();
+        assert!(
+            diff_runs.iter().any(|r| r.text.starts_with('+') && r.style.color == Some(Rgb(0x15803D))),
+            "expected green diff addition run, shapes: {:?}",
+            deck.slides[1].shapes
+        );
+        assert!(
+            diff_runs.iter().any(|r| r.text.starts_with('-') && r.style.color == Some(Rgb(0xB91C1C))),
+            "expected red diff deletion run"
+        );
+
+        // Slide 3: CSV converted into a native editable bar chart via `_chart: bar`
+        let csv_chart = deck.slides[2]
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                ShapeKind::Chart(c) => Some(c.as_ref()),
+                _ => None,
+            })
+            .expect("expected native chart from ```csv + _chart: bar");
+        assert_eq!(csv_chart.title.as_ref().map(|t| t.text.as_str()), Some("地域別導入数"));
+
+        // Slide 4: SWOT auto-detected as 2x2 matrix (2 distinct rows, 2 distinct columns)
+        let s4_cards: Vec<_> = deck.slides[3]
+            .shapes
+            .iter()
+            .skip(1)
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if a.text.is_some()))
+            .collect();
+        assert_eq!(s4_cards.len(), 4, "expected 4 SWOT quadrant cards");
+        assert!(s4_cards[0].frame.y == s4_cards[1].frame.y && s4_cards[2].frame.y > s4_cards[0].frame.y);
+        assert!(s4_cards[1].frame.x > s4_cards[0].frame.x);
+
+        // Slide 5: 3 horizontal layers (3 label pills + 3 body cards = 6 AutoShapes with text)
+        let s5_bands: Vec<_> = deck.slides[4]
+            .shapes
+            .iter()
+            .skip(1)
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if a.text.is_some()))
+            .collect();
+        assert_eq!(s5_bands.len(), 6, "expected 3 layer label pills + 3 layer body cards");
+
+        // Slide 6: Checklist with green ☑ and muted ☐ runs
+        let s6_runs: Vec<_> = deck.slides[5]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .flat_map(|b| b.paragraphs.iter())
+            .flat_map(|p| p.runs.iter())
+            .collect();
+        assert!(s6_runs.iter().any(|r| r.text.contains('☑') && r.style.color == Some(Rgb(0x16A34A))));
+        assert!(s6_runs.iter().any(|r| r.text.contains('☐')));
+
+        // All 6 slides pass geometric layout diagnostics cleanly
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_graphviz_dot_and_d2_diagrams() {
+        let md = r#"---
+marp: true
+theme: carbon
+---
+
+# Graphviz DOT 依存関係図
+
+```dot
+digraph deps {
+  rankdir=LR;
+  cli [label="CLI", shape=rounded];
+  core [label="Layout Engine", shape=box];
+  pptx [label="PPTX Writer", shape=cylinder];
+  cli -> core [label="Markdown"];
+  core -> pptx [label="Shapes"];
+}
+```
+
+---
+
+# D2 クラウド構成図
+
+```d2
+direction: right
+user: "利用者"
+cloud: "Cloudflare + WASM" {
+  ui: "soraneDocs UI"
+  engine: "ibisOffice Engine"
+  ui -> engine: "WASM"
+}
+user -> cloud.ui: "HTTPS"
+```
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert dot & d2 deck");
+        let deck = crate::read(&pptx).expect("read dot & d2 pptx");
+        assert_eq!(deck.slides.len(), 2);
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let has_svg_pic = slide.shapes.iter().any(|s| matches!(s.kind, ShapeKind::Picture(_)));
+            assert!(has_svg_pic, "expected rendered diagram SVG picture on slide {}", idx + 1);
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_chat_progress_link_browser_funnel_and_pullquote() {
+        let md = r#"---
+marp: true
+theme: dads
+---
+
+# 対話デモ（チャット吹き出し）
+
+```chat
+< ユーザー: Markdownだけでプレゼンが作れますか？
+> AI: はい。見出しとテキストを書くだけで自動配置します。
+< ユーザー: PowerPointで編集できますか？
+> AI: すべてネイティブ図形なのでそのまま編集できます。
+```
+
+---
+
+# プロジェクト進捗ゲージ
+
+```progress
+自動レイアウト基盤: 100%
+デザインシステム対応: 95%
+MCP 自己検証ループ: 60%
+上流 Issue 提案: 20%
+```
+
+---
+
+# Web リンクカード & ブラウザモック
+
+```link
+url: https://ibis.sorane.dev
+title: soraneDocs
+description: Markdown からネイティブ編集可能 PPTX を生成
+```
+
+```browser
+https://ibis.sorane.dev
+# soraneDocs Live Split
+- Markdown 編集と即時プレビュー
+- ワンクリックでテーマ切替
+```
+
+---
+
+<!-- _layout: funnel -->
+
+# 導入ファネル
+
+### 認知（10,000）
+- 記事・SNS・OSS 公開
+
+### 試用（3,200）
+- ブラウザでサンプルを即時体験
+
+### 導入（850）
+- チーム資料作成へ定着
+
+---
+
+# プルクォート（出典自動右寄せ）
+
+> デザインは見た目だけではない。どう機能するかだ。
+> — スティーブ・ジョブズ
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert idioms deck");
+        let deck = crate::read(&pptx).expect("read idioms pptx");
+        assert_eq!(deck.slides.len(), 5);
+
+        // Slide 1: 4 chat turns => 4 Ellipse avatars + 4 RoundRect speech bubbles
+        let ellipses = deck.slides[0]
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse)))
+            .count();
+        assert_eq!(ellipses, 4, "expected 4 circular speaker avatars");
+
+        // Slide 2: 4 progress items => percentage labels including 100% and 20%
+        let s2_text: String = deck.slides[1]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(s2_text.contains("100%") && s2_text.contains("20%"));
+
+        // Slide 3: Link card SVG + Browser mock SVG
+        let s3_pics = deck.slides[2]
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+            .count();
+        assert_eq!(s3_pics, 2, "expected link card and browser mock SVGs");
+
+        // Slide 4: Funnel bands narrow progressively from top to bottom
+        let funnel_bands: Vec<_> = deck.slides[3]
+            .shapes
+            .iter()
+            .skip(1)
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if a.text.is_some()))
+            .collect();
+        assert_eq!(funnel_bands.len(), 3);
+        assert!(funnel_bands[0].frame.width > funnel_bands[1].frame.width);
+        assert!(funnel_bands[1].frame.width > funnel_bands[2].frame.width);
+
+        // Slide 5: Pull-quote attribution right-aligned
+        let quote_box = deck.slides[4]
+            .shapes
+            .iter()
+            .skip(1)
+            .find_map(|s| s.text_body())
+            .expect("quote text body");
+        assert_eq!(
+            quote_box.paragraphs.last().and_then(|p| p.align),
+            Some(ibis_doc_model::TextAlign::Right),
+            "pull-quote attribution should be right-aligned"
+        );
+
+        // Zero geometric issues across all 5 slides
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
     }
 }

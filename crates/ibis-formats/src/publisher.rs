@@ -214,9 +214,7 @@ use crate::format_util::escape_xml;
 pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let summary = inspect_publisher(data)?;
     if summary.paragraphs.is_empty() && summary.images.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let vw = 680.0;
@@ -233,20 +231,22 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let page_h = (text_h + img_gallery_h + 96.0).max(320.0);
     let vh = page_h + 76.0;
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#e2e8f0\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"16\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[Publisher] {} ({} 段落 / {} 画像)</text>\n\
-         <rect x=\"{page_x:.1}\" y=\"54\" width=\"{page_w:.1}\" height=\"{page_h:.1}\" fill=\"#ffffff\" stroke=\"#64748b\" stroke-width=\"1.2\"/>\n\
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#e2e8f0").with_dark_header(
+        &format!(
+            "[Publisher] {} ({} 段落 / {} 画像)",
+            summary.title.chars().take(32).collect::<String>(),
+            summary.paragraphs.len(),
+            summary.embedded_image_count,
+        ),
+    );
+    let out = canvas.body_mut();
+    out.push_str(&format!(
+        "<rect x=\"{page_x:.1}\" y=\"54\" width=\"{page_w:.1}\" height=\"{page_h:.1}\" fill=\"#ffffff\" stroke=\"#64748b\" stroke-width=\"1.2\"/>\n\
          <rect x=\"{:.1}\" y=\"78\" width=\"{:.1}\" height=\"{:.1}\" fill=\"none\" stroke=\"#f472b6\" stroke-width=\"0.8\" stroke-dasharray=\"3,2\"/>\n",
-        escape_xml(&summary.title.chars().take(32).collect::<String>()),
-        summary.paragraphs.len(),
-        summary.embedded_image_count,
         page_x + 28.0,
         page_w - 56.0,
         page_h - 48.0
-    );
+    ));
 
     for (idx, para) in visible.iter().enumerate() {
         let y = 92.0 + idx as f64 * 32.0;
@@ -289,8 +289,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         }
     }
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders a Microsoft Publisher `.pub` file as structured Markdown.

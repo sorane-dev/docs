@@ -235,16 +235,11 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
 }
 
 fn escape_md(s: &str) -> String {
-    s.replace('|', "\\|").replace(['\r', '\n'], " ")
+    crate::format_util::escape_md_cell(s)
 }
 
 fn decode_utf8_or_sjis(bytes: &[u8]) -> String {
-    let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if let Ok(s) = std::str::from_utf8(stripped) {
-        return s.to_string();
-    }
-    let (cow, _, _) = encoding_rs::SHIFT_JIS.decode(stripped);
-    cow.into_owned()
+    crate::format_util::decode_text_auto(bytes)
 }
 
 fn parse_csv_rows(text: &str) -> Vec<Vec<String>> {
@@ -383,24 +378,12 @@ fn extract_feed_info(text: &str) -> Vec<(String, String)> {
 mod tests {
     use super::*;
 
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xFFFF_FFFFu32;
-        for &b in data {
-            crc ^= b as u32;
-            for _ in 0..8 {
-                let mask = (crc & 1).wrapping_neg();
-                crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            }
-        }
-        !crc
-    }
-
     fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for &(name, data) in entries {
             let offset = out.len() as u32;
-            let crc = crc32(data);
+            let crc = ibis_ooxml::zip::crc32(data);
             let size = data.len() as u32;
             let name_bytes = name.as_bytes();
             let name_len = name_bytes.len() as u16;

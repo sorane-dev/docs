@@ -9373,8 +9373,8 @@ version = "0.8.0"
 dependencies = [
  "ag-psd",
  "base64 0.22.1",
+ "c2pa",
  "chrono",
- "cms",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "delharc",
@@ -9385,6 +9385,7 @@ dependencies = [
  "encoding_rs",
  "exr",
  "foreign-types",
+ "getrandom 0.4.3",
  "glam",
  "hdf5-pure",
  "ibis-calc",
@@ -9415,15 +9416,15 @@ dependencies = [
  "serde_json",
  "sevenz-rust2",
  "sha2 0.10.9",
+ "sorane-format-kit",
+ "sorane-pki",
  "tempfile",
  "tiff",
  "tiny-skia 0.11.4",
  "unicode-segmentation",
- "ureq",
  "url",
  "wait-timeout",
  "x509-cert",
- "x509-ocsp",
 ]
 
 [[package]]
@@ -10004,6 +10005,19 @@ dependencies = [
  "image",
  "log",
  "tiny-skia 0.11.4",
+]
+
+[[package]]
+name = "ibis-xml-discovery"
+version = "0.8.0"
+dependencies = [
+ "ibis-formats",
+ "ibis-ooxml",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]
@@ -16621,12 +16635,40 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b8a731ed60e89177c8a7ab05fe0f1511cedd3e70e773f288f9de33a9cfdc21e"
 
 [[package]]
+name = "sorane-format-kit"
+version = "0.8.0"
+dependencies = [
+ "encoding_rs",
+ "quick-xml 0.42.0",
+]
+
+[[package]]
 name = "sorane-github"
 version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sorane-pki"
+version = "0.8.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "cms",
+ "der 0.7.10",
+ "ibis-ooxml",
+ "ibis-pdf",
+ "ring",
+ "roxmltree 0.21.1",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sorane-format-kit",
+ "x509-cert",
+ "x509-ocsp",
 ]
 
 [[package]]

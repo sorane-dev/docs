@@ -19,6 +19,22 @@ use crate::tools_docx::color_schema;
 pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
+            name: "pptx_diagnose_layout",
+            description: "Inspect a presentation (or a single 1-based slide) for geometric and readability layout issues: out_of_bounds, shape_overlap, text_overflow, font_shrunk, dense_table, and high_text_density.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        document_id(),
+                        ("slide", integer("Optional 1-based slide number; omit to inspect every slide.")),
+                    ],
+                    &["document_id"],
+                )
+            },
+            run: diagnose_layout,
+        },
+        Tool {
             name: "pptx_set_line",
             description: "Set the outline of shapes and lines: color (\"#RRGGBB\" or a theme colour; null: no line), width (pt), dash (solid, dot, dash, long_dash, dash_dot, long_dash_dot, long_dash_dot_dot), arrow_head and arrow_tail (none, triangle, stealth, arrow, diamond, oval). What is not given is not changed.",
             access: Access::Edit,
@@ -1613,4 +1629,27 @@ pub(crate) fn line_json(stroke: Option<&Stroke>) -> Value {
         LineEnd::Oval(_) => "oval",
     };
     json!({ "color": colour_json(s.color.rgb, s.color.theme_ref()), "width": s.width as f64 / 12700.0, "dash": dash, "arrow_head": end(s.head), "arrow_tail": end(s.tail) })
+}
+
+fn diagnose_layout(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    only_known(args, &["document_id", "slide"])?;
+    let id = args.str_arg("document_id")?;
+    let slide_filter = match args.get("slide") {
+        None | Some(Value::Null) => None,
+        Some(_) => {
+            let n = args.usize_arg("slide")?;
+            if n == 0 {
+                return Err(ToolError::invalid("slide is 1-based"));
+            }
+            Some(n - 1)
+        }
+    };
+    let open = service.tool_document(id)?;
+    let pres = presentation_of(open)?;
+    if let Some(idx) = slide_filter
+        && idx >= pres.slides.len()
+    {
+        return Err(ToolError::invalid("slide out of range"));
+    }
+    Ok(ibis_formats::markdown::diagnose_presentation_layout(pres, slide_filter))
 }

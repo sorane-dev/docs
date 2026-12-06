@@ -504,9 +504,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
     let summary = inspect_infopath(data)?;
     let visible_fields: Vec<&InfoPathField> = summary.fields.iter().take(24).collect();
     if visible_fields.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let vw = 760.0;
@@ -520,14 +518,12 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         "InfoPath Form"
     };
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f8fafc\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"38\" fill=\"#0f172a\"/>\n\
-         <text x=\"16\" y=\"24\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[{badge}] {} ({} 項目)</text>\n",
-        escape_xml(&summary.form_name),
-        summary.fields.len()
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#f8fafc").with_header(
+        &format!("[{badge}] {} ({} 項目)", summary.form_name, summary.fields.len()),
+        38.0,
+        "#0f172a",
     );
+    let out = canvas.body_mut();
 
     for (idx, f) in visible_fields.iter().enumerate() {
         let y = header_h + pad + idx as f64 * row_h;
@@ -558,8 +554,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         ));
     }
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders an InfoPath form or template as structured Markdown.

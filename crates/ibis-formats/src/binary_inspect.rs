@@ -119,7 +119,7 @@ impl DetectedFormat {
             Self::EncryptedOoxml => &["docx", "xlsx", "pptx"],
             Self::CfbCompound => &["cfb", "ole", "doc", "xls", "ppt", "vsd", "mpp", "jtd", "hwp"],
             Self::Pdf => &["pdf"],
-            Self::Sqlite => &["sqlite", "sqlite3", "db"],
+            Self::Sqlite => &["sqlite", "sqlite3", "db", "gpkg"],
             Self::Parquet => &["parquet"],
             Self::ArrowIpc => &["arrow", "ipc"],
             Self::Png => &["png"],

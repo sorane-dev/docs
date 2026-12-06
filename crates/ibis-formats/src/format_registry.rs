@@ -726,7 +726,7 @@ const CALS_XML: FormatDesc = FormatDesc {
     mime_by_ext: &[],
     web_open: false,
     sniff: Some(crate::cals_xml::is_cals_xml),
-    extract: None,
+    extract: Some(ExtractHow::SniffOnly(crate::cals_xml::to_markdown)),
     svg: None,
     preview: Some(PreviewHow::MarkdownOnly(crate::cals_xml::is_cals_xml, crate::cals_xml::to_markdown)),
 };
@@ -737,20 +737,39 @@ const GTFS: FormatDesc = FormatDesc {
     mime_by_ext: &[],
     web_open: false,
     sniff: Some(crate::gtfs::is_gtfs),
-    extract: None,
+    extract: Some(ExtractHow::SniffOnly(crate::gtfs::to_markdown)),
     svg: None,
     preview: Some(PreviewHow::MarkdownOnly(crate::gtfs::is_gtfs, crate::gtfs::to_markdown)),
 };
 
 const ACCESS: FormatDesc = FormatDesc {
     id: "access",
-    extensions: &[],
+    extensions: &["mdb", "accdb", "mde", "accde"],
     mime_by_ext: &[],
-    web_open: false,
+    web_open: true,
     sniff: Some(crate::access::is_access),
-    extract: None,
+    extract: Some(ExtractHow::SniffOnly(crate::access::to_markdown)),
     svg: None,
     preview: Some(PreviewHow::MarkdownOnly(crate::access::is_access, crate::access::to_markdown)),
+};
+
+fn export_just_legacy_svg(_ext: Option<&str>, data: &[u8]) -> Result<Option<String>, Error> {
+    if crate::just_legacy::is_hanako(data) {
+        crate::just_legacy::to_svg(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+const JUST_LEGACY: FormatDesc = FormatDesc {
+    id: "just-legacy",
+    extensions: &["jsd", "jst", "jhd", "jhb"],
+    mime_by_ext: &[],
+    web_open: false,
+    sniff: Some(crate::just_legacy::is_just_legacy),
+    extract: Some(ExtractHow::SniffOnly(crate::just_legacy::to_markdown)),
+    svg: Some(SvgHow::Custom(export_just_legacy_svg)),
+    preview: None,
 };
 
 const OASYS: FormatDesc = FormatDesc {
@@ -826,13 +845,13 @@ const PKI: FormatDesc = FormatDesc {
 pub static EXTRACT_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
+    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &CALS_XML, &GTFS, &JUST_LEGACY, &ACCESS, &OASYS, &DICOM, &ARCHIVE, &EMAIL,
 ];
 
 /// SVG walk order: the historical `export_svg` chain.
 pub static SVG_ORDER: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML, &FGD, &KSJ_JPGIS, &CITYGML, &IDML, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &CAD,
-    &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC,
+    &GIS, &VSD, &ONENOTE, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &JUST_LEGACY,
 ];
 
 /// Preview-cluster walk order in `save/mod.rs` (email … archive). Earlier
@@ -848,7 +867,7 @@ pub static PREVIEW_ORDER: &[&FormatDesc] = &[
 pub static FORMATS: &[&FormatDesc] = &[
     &SHP_ZIP, &KSJ_GEOJSON_ZIP, &EPUB, &HWP, &HWPX, &WPD, &UOT, &MARKDOWN, &GEOTIFF, &IFC, &GSI_DEM, &POINT_CLOUD, &LANDXML,
     &FGD, &KSJ_JPGIS, &CITYGML, &PLATEAU_ZIP, &IDML, &ETAX, &MS_PROJECT, &INFOPATH, &PUBLISHER, &GEOPACKAGE, &HDF5, &CAD, &GIS, &VSD, &ONENOTE,
-    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS,
+    &IWORK, &MODEL3D, &PIM, &DIAGRAM, &XBRL, &TECHDOC, &ARCHIVE, &EMAIL, &CALS_XML, &GTFS, &JUST_LEGACY,
     &ACCESS, &OASYS, &DICOM, &PKI,
 ];
 

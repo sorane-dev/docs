@@ -1,0 +1,49 @@
+# soraneDocs 拡張アーキテクチャと設計負債防止ガイドライン
+
+soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォークとして、多数の独自フォーマット・業務ワークフロー・ワークスペース機能を追加している。本ドキュメントでは、リファクタリングで確立した共通基盤・依存分離ルール、および今後の段階的なクレート切り出し方針を定める。
+
+## 1. 共通フォーマット基盤 (`crates/sorane-format-kit`)
+
+拡張フォーマット間で重複しやすい低レベルユーティリティは `crates/sorane-format-kit`（依存は `quick-xml` と `encoding_rs` のみ）に集約し、`ibis-formats::format_util` から再エクスポートする。
+
+新規フォーマットや既存パーサを改修する際は、以下を自前実装せず再利用すること：
+
+- **XML / SVG**: `matches_xml_root`, `escape_xml`
+- **Markdown**: `escape_md_cell`
+- **テキストデコード**: `decode_text_auto`（UTF-8 BOM / UTF-8 / ISO-2022-JP / Shift_JIS）
+- **2D SVG プレビュー**: `BBox2D`, `SvgCanvas`（`empty_placeholder`, `new`, `with_dark_header`, `with_header`, `body_mut`, `finish`）
+- **CRC-32**: `ibis_ooxml::zip::crc32` を使用し、モジュール内に自前実装を持たない。
+
+## 2. フォーマット登録の単一情報源 (`format_registry.rs`)
+
+読み取り専用／プレビュー／抽出対応フォーマットを追加する際は、CLI や UI 側に個別の `if/else if` 分岐を増やさず、`crates/ibis-formats/src/format_registry.rs` に `FormatDesc` を登録する：
+
+- **CLI (`ibis-office-app --export svg|md`)**: パス依存の特殊ケース（Shapefile の同ディレクトリ `.dbf` 読み込み、Access の Jet 移行レポート）を除き、`format_registry::extract_registered` / `extract::export_svg` に委譲する。
+- **Web ピッカー (`www/local-file.ts`)**: `web_open: true` にした拡張子は `OPEN_EXTENSIONS` と `OPEN_FILE_GROUPS` の両方に追加し、`cargo test -p ibis-formats --lib -- format_registry` で同期を検証する。
+- **ワークスペース UI (`sorane-workspace/src/model.rs`)**: `chrome_policy_for` は `format_registry::FORMATS` のプレビュー登録を参照する。
+
+## 3. Cargo Feature Flags と軽量ターゲットの保護
+
+`crates/ibis-formats/Cargo.toml` は `default = ["full"]` を維持しつつ、重い外部依存を機能フラグで分離している：
+
+| Feature | 対象依存 | 用途 |
+|---|---|---|
+| `geopackage-sqlite` | `rusqlite` (bundled) | GeoPackage (`.gpkg`) デスクトップ読み込み |
+| `hdf5` | `hdf5-pure` | HDF5 メタデータ一覧 |
+| `point-cloud` | `laz` | LAZ 圧縮点群デコード（非圧縮 LAS は常時有効） |
+| `archive-7z` / `archive-lzh` | `sevenz-rust2` / `delharc` | 7z / LZH アーカイブ展開 |
+| `vba` | `ovba` | VBA マクロ静的解析 |
+| `pro-image` | `exr`, `ag-psd`, `ibis-heic-web`, `image/exr` | OpenEXR / PSD / Win・Linux HEIC |
+| `dicom-native` | `dicom-*`, `pure_jpegls`, `jxl-oxide` | ネイティブ DICOM（OFF 時は pure-Rust `dicom_wasm.rs` へフォールバック） |
+| `form-pdf` | `krilla`, `rustybuzz` | 帳票 PDF 生成（`docx_form` バイナリは `required-features = ["form-pdf"]`） |
+
+- 軽量クレート（`ibis-law-viewer`, `ibis-lawtext` 等）は `ibis-formats = { workspace = true, default-features = false }` を指定する。
+- 単体 CLI ツール専用の重い依存（`ureq` + `rustls` 等）はライブラリクレートへ入れず、`tools/` 配下の独立クレート（例: `tools/ibis-xml-discovery`）として切り出す。
+
+## 4. upstream 境界と今後のクレート分離ロードマップ
+
+- **upstream 由来ファイルの保護**: `ibis-formats/src/markdown.rs`, `ibis-office-shell/src/editor.rs`, `chrome.rs` 等への直接追記を避け、sorane 独自機能は専用モジュール（例: `egov_law_client.rs`）または独立クレートへ分離する。upstream 由来のモジュール（`mermaid/`, `dicom.rs`, `fhir.rs` の基盤等）はマージ衝突を避けるため元の配置を尊重する。
+- **今後の段階的整理対象（Phase 3 継続）**:
+  1. **フォーム基盤の一本化**: `form_assist` / `tools_prefill` / `building_confirmation::prefill_xlsx_bytes` の評価・適用エンジンを `binding_ir` へ統合し、`sorane-workspace/src/form_assist.rs` も `binding_ir` 経由へ移行する。
+  2. **AI ツール定義の一元化**: `ibis-office-shell/src/{ai_tools,ai_assistant}.rs` の重複ツールを `ibis-doc-service/src/catalog.rs` へ寄せる。
+  3. **ドメインクレート切り出し**: `sorane-format-kit` を共通基盤として、`sorane-geo`（GIS/CAD/BIM/点群）、`sorane-pki-sbom`（PKI/CBOM/SBOM）、`sorane-forms`（Binding IR/届出）、`sorane-identity`（JPKI/Passport/VC）を段階的に分離する。

@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn decodes_explicit_and_implicit_cades_revocation_values() {
         let fixture =
-            include_bytes!("../../../../ibis-ooxml/tests/fixtures/signatures/ocsp-good.der");
+            include_bytes!("../../../ibis-ooxml/tests/fixtures/signatures/ocsp-good.der");
         let response = OcspResponse::from_der(fixture)
             .unwrap()
             .response_bytes

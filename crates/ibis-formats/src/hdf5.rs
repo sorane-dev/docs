@@ -3,17 +3,24 @@
 // Additional terms under AGPL-3.0 section 7(b): see NOTICE.
 //! Read-only metadata inventory for HDF5 containers.
 
+#[cfg(feature = "hdf5")]
 use std::fmt::Write;
 
+#[cfg(feature = "hdf5")]
 use hdf5_pure::{AttrValue, File, Group};
 
 use crate::Error;
 
+#[cfg(feature = "hdf5")]
 const MAX_FILE_BYTES: usize = 128 * 1024 * 1024;
+#[cfg(feature = "hdf5")]
 const MAX_OBJECTS: usize = 128;
+#[cfg(feature = "hdf5")]
 const MAX_DEPTH: usize = 8;
+#[cfg(feature = "hdf5")]
 const MAX_ATTRIBUTES: usize = 256;
 
+#[cfg(feature = "hdf5")]
 const OBSERVATION_ATTRIBUTES: &[&str] = &[
     // GCOM-C/SGLI and common HDF-EOS / CF conventions.
     "satellite",
@@ -49,10 +56,22 @@ const OBSERVATION_ATTRIBUTES: &[&str] = &[
     "gridmapping",
 ];
 
+#[cfg(feature = "hdf5")]
 pub fn is_hdf5(data: &[u8]) -> bool {
     hdf5_pure::is_hdf5_bytes(data)
 }
 
+#[cfg(not(feature = "hdf5"))]
+pub fn is_hdf5(_data: &[u8]) -> bool {
+    false
+}
+
+#[cfg(not(feature = "hdf5"))]
+pub fn to_markdown(_data: &[u8]) -> Result<String, Error> {
+    Err(Error::new("HDF5 support is disabled (enable `hdf5` feature)"))
+}
+
+#[cfg(feature = "hdf5")]
 pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     if data.len() > MAX_FILE_BYTES {
         return Err(Error::new("HDF5: file exceeds the 128 MiB preview limit"));
@@ -89,6 +108,7 @@ pub fn to_markdown(data: &[u8]) -> Result<String, Error> {
     Ok(result)
 }
 
+#[cfg(feature = "hdf5")]
 struct Inventory {
     objects: usize,
     attributes: usize,
@@ -97,6 +117,7 @@ struct Inventory {
     metadata: String,
 }
 
+#[cfg(feature = "hdf5")]
 impl Inventory {
     fn visit(&mut self, group: Group, path: &str, depth: usize) -> Result<(), Error> {
         if depth > MAX_DEPTH || self.objects == MAX_OBJECTS {
@@ -203,10 +224,12 @@ impl Inventory {
     }
 }
 
+#[cfg(feature = "hdf5")]
 fn child(parent: &str, name: &str) -> String {
     format!("{parent}/{name}")
 }
 
+#[cfg(feature = "hdf5")]
 fn attribute_text(value: AttrValue) -> Option<String> {
     fn numeric_array<T: ToString>(values: &[T]) -> Option<String> {
         if values.len() > 8 {
@@ -250,6 +273,7 @@ fn attribute_text(value: AttrValue) -> Option<String> {
     })
 }
 
+#[cfg(feature = "hdf5")]
 fn cell(text: &str) -> String {
     let mut output = String::new();
     for c in text.chars().take(256) {

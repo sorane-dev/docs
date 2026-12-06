@@ -6,14 +6,47 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["full"]
+full = [
+    "geopackage-sqlite",
+    "hdf5",
+    "point-cloud",
+    "archive-7z",
+    "archive-lzh",
+    "vba",
+    "pro-image",
+    "dicom-native",
+    "form-pdf",
+    "c2pa-provenance",
+]
+geopackage-sqlite = ["dep:rusqlite"]
+hdf5 = ["dep:hdf5-pure"]
+point-cloud = ["dep:laz"]
+archive-7z = ["dep:sevenz-rust2"]
+archive-lzh = ["dep:delharc"]
+vba = ["dep:ovba"]
+pro-image = ["dep:exr", "dep:ag-psd", "dep:ibis-heic-web", "image/exr"]
+dicom-native = [
+    "dep:dicom-object",
+    "dep:dicom-core",
+    "dep:dicom-dictionary-std",
+    "dep:pure_jpegls",
+    "dep:jxl-oxide",
+]
+form-pdf = ["dep:krilla", "dep:rustybuzz"]
+c2pa-provenance = ["dep:c2pa"]
+
 [dependencies]
 glam = "0.30"
 base64 = "0.22"
 chrono = "0.4"
-cms = { version = "0.2.3", features = ["std"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
 ibis-doc-model.workspace = true
+sorane-format-kit.workspace = true
+sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
@@ -26,7 +59,7 @@ miniz_oxide = "0.8"
 quick-xml = "0.42"
 roxmltree = "0.21"
 encoding_rs = "0.8"
-delharc = { version = "0.8", default-features = false }
+delharc = { version = "0.8", default-features = false, optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 percent-encoding = "2"
@@ -35,32 +68,29 @@ sha2 = "0.10"
 lewton = "0.10"
 serde-saphyr = "2.2"
 unicode-segmentation = "1.13.3"
-x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
-x509-ocsp = { version = "0.2.1", default-features = false }
-ovba = "0.7"
+ovba = { version = "0.7", optional = true }
 ibis-pdf.workspace = true
-hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"] }
-laz = { version = "0.14.0", default-features = false }
+hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "checksum"], optional = true }
+laz = { version = "0.14.0", default-features = false, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-ureq = { version = "3.5", default-features = false, features = ["rustls"] }
-sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"] }
-exr = { version = "1.74", default-features = false }
-ag-psd = "0.3.0"
-image = { version = "0.25", default-features = false, features = ["exr"] }
-dicom-object = { version = "0.10.1", default-features = false, features = ["deflate"] }
-pure_jpegls = "2.1"
-jxl-oxide = { version = "0.12", default-features = false }
+sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"], optional = true }
+exr = { version = "1.74", default-features = false, optional = true }
+ag-psd = { version = "0.3.0", optional = true }
+dicom-object = { version = "0.10.1", default-features = false, features = ["deflate"], optional = true }
+pure_jpegls = { version = "2.1", optional = true }
+jxl-oxide = { version = "0.12", default-features = false, optional = true }
 # The tag names of the medical image dialog's table (list_tags; Apache-2.0 OR MIT, already a dependency of dicom-object).
-dicom-core = "0.10.1"
-dicom-dictionary-std = "0.10.1"
-krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"] }
-rustybuzz = "0.20.1"
+dicom-core = { version = "0.10.1", optional = true }
+dicom-dictionary-std = { version = "0.10.1", optional = true }
+krilla = { version = "=0.8.2", default-features = false, features = ["simple-text"], optional = true }
+rustybuzz = { version = "0.20.1", optional = true }
 tempfile = "3"
 wait-timeout = "0.2"
+c2pa = { version = "0.92.2", default-features = false, features = ["rust_native_crypto"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
@@ -68,11 +98,12 @@ core-graphics = "0.24"
 foreign-types = "0.5"
 
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-ibis-heic-web = { path = "../ibis-heic-web" }
+ibis-heic-web = { path = "../ibis-heic-web", optional = true }
 
 [dev-dependencies]
 ibis-test-support.workspace = true
 ibis-odf.workspace = true
+x509-cert = { version = "0.2.5", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "ibis-office-roundtrip"
@@ -85,3 +116,8 @@ path = "src/bin/geometry.rs"
 [[bin]]
 name = "ibis-calc-check"
 path = "src/bin/calc_check.rs"
+
+[[bin]]
+name = "docx_form"
+path = "src/bin/docx_form.rs"
+required-features = ["form-pdf"]

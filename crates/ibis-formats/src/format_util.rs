@@ -5,65 +5,9 @@ use std::collections::HashSet;
 
 use crate::{Error, Opened};
 
-/// Test the expanded name at the document root without decoding or parsing
-/// the rest of a text file (or trying to interpret an unrelated binary file).
-pub(crate) fn matches_xml_root(
-    data: &[u8],
-    matches: impl FnOnce(&str, &str) -> bool,
-) -> bool {
-    use quick_xml::{NsReader, events::Event, name::ResolveResult};
-
-    let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
-    if data.iter().copied().find(|byte| !byte.is_ascii_whitespace()) != Some(b'<') {
-        return false;
-    }
-    let mut reader = NsReader::from_reader(data);
-    loop {
-        match reader.read_resolved_event() {
-            Ok((namespace, Event::Start(root) | Event::Empty(root))) => {
-                let namespace = match namespace {
-                    ResolveResult::Bound(namespace) => namespace.into_inner(),
-                    ResolveResult::Unbound => "",
-                    ResolveResult::Unknown(_) => return false,
-                };
-                return matches(root.local_name().into_inner(), namespace);
-            }
-            Ok((_, Event::Decl(_) | Event::PI(_) | Event::Comment(_))) => {}
-            Ok((_, Event::Text(text)))
-                if text.as_ref().as_bytes().iter().all(u8::is_ascii_whitespace) => {}
-            _ => return false,
-        }
-    }
-}
-
-pub(crate) fn escape_xml(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            c if c.is_control() && c != '\n' && c != '\r' && c != '\t' => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-pub(crate) fn decode_text_auto(data: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(data) {
-        return s.to_string();
-    }
-    if data
-        .windows(3)
-        .any(|w| w == b"\x1b$B" || w == b"\x1b(B" || w == b"\x1b$@")
-    {
-        return encoding_rs::ISO_2022_JP.decode(data).0.into_owned();
-    }
-    encoding_rs::SHIFT_JIS.decode(data).0.into_owned()
-}
+pub(crate) use sorane_format_kit::{
+    BBox2D, SvgCanvas, decode_text_auto, escape_md_cell, escape_xml, matches_xml_root,
+};
 
 pub(crate) fn extract_utf16le_strings(bytes: &[u8], min_chars: usize) -> Vec<String> {
     let mut out = Vec::new();

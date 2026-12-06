@@ -529,9 +529,7 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         .filter(|tri| tri.iter().all(|p| p.iter().all(|v| v.is_finite())))
         .collect();
     if finite_tris.is_empty() {
-        return Ok(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"></svg>"#.to_string(),
-        );
+        return Ok(crate::format_util::SvgCanvas::empty_placeholder());
     }
 
     let step = (finite_tris.len() / MAX_SVG_TRIANGLES).max(1);
@@ -561,26 +559,22 @@ pub fn to_svg(data: &[u8]) -> Result<String, Error> {
         String::new()
     };
 
-    let mut out = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vw:.1} {vh:.1}\" width=\"{vw:.0}\" height=\"{vh:.0}\">\n\
-         <rect width=\"100%\" height=\"100%\" fill=\"#f1f5f9\"/>\n\
-         <rect x=\"0\" y=\"0\" width=\"{vw:.1}\" height=\"36\" fill=\"#0f172a\"/>\n\
-         <text x=\"14\" y=\"23\" font-family=\"sans-serif\" font-size=\"13\" font-weight=\"bold\" fill=\"#f8fafc\">[3D Mesh] {} ({} 面 / {} 頂点{})</text>\n",
-        s.format_label,
-        s.face_count,
-        s.vertex_count,
-        dim_text
+    let mut canvas = crate::format_util::SvgCanvas::new(vw, vh, "#f1f5f9").with_dark_header(
+        &format!(
+            "[3D Mesh] {} ({} 面 / {} 頂点{})",
+            s.format_label, s.face_count, s.vertex_count, dim_text
+        ),
     );
+    let out = canvas.body_mut();
 
     let pw = 426.0;
     let ph = 282.0;
-    render_mesh_panel(&mut out, &sorted, s.base_color, "上面図 (Top XY)", 16.0, 48.0, pw, ph, |p| (p[0], -p[1]));
-    render_mesh_panel(&mut out, &sorted, s.base_color, "アイソメ図 (3D Isometric)", 458.0, 48.0, pw, ph, iso_proj);
-    render_mesh_panel(&mut out, &sorted, s.base_color, "正面図 (Front XZ)", 16.0, 342.0, pw, ph, |p| (p[0], -p[2]));
-    render_mesh_panel(&mut out, &sorted, s.base_color, "側面図 (Side YZ)", 458.0, 342.0, pw, ph, |p| (p[1], -p[2]));
+    render_mesh_panel(out, &sorted, s.base_color, "上面図 (Top XY)", 16.0, 48.0, pw, ph, |p| (p[0], -p[1]));
+    render_mesh_panel(out, &sorted, s.base_color, "アイソメ図 (3D Isometric)", 458.0, 48.0, pw, ph, iso_proj);
+    render_mesh_panel(out, &sorted, s.base_color, "正面図 (Front XZ)", 16.0, 342.0, pw, ph, |p| (p[0], -p[2]));
+    render_mesh_panel(out, &sorted, s.base_color, "側面図 (Side YZ)", 458.0, 342.0, pw, ph, |p| (p[1], -p[2]));
 
-    out.push_str("</svg>\n");
-    Ok(out)
+    Ok(canvas.finish())
 }
 
 /// Renders a 3D model summary as Markdown.
