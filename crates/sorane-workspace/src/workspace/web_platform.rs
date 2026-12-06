@@ -393,6 +393,18 @@ impl Folder {
         rel.to_lowercase().contains(query)
     }
 
+    pub fn resolve_file_path(&self, relative: &str) -> Result<PathBuf, String> {
+        let trimmed = relative.trim().trim_start_matches('/');
+        if trimmed.is_empty()
+            || Path::new(trimmed)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("invalid relative path: {relative}"));
+        }
+        Ok(self.root.join(trimmed))
+    }
+
     pub fn search_content(&self, query: &str, limit: usize) -> Vec<ContentSearchHit> {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() || limit == 0 {
