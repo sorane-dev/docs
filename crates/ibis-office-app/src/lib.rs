@@ -877,8 +877,16 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         {
             return Err("--export cbom-compare requires --old-sbom, --new-sbom and --out-file <report.xlsx>".into());
         }
+    } else if args.export.as_deref() == Some("cbom-reconcile") {
+        let [old_bom, new_bom, old_scan, new_scan] = &args.sbom_review_inputs;
+        if input_count != 1 || old_bom.is_none() || new_bom.is_some()
+            || old_scan.is_some() || new_scan.is_some()
+            || !args.out_file.as_deref().is_some_and(is_xlsx_path)
+        {
+            return Err("--export cbom-reconcile requires --old-sbom <cbom.json>, one PKI artifact input and --out-file <report.xlsx>".into());
+        }
     } else if args.sbom_review_inputs.iter().any(Option::is_some) {
-        return Err("SBOM inputs require --export sbom-review or --export cbom-compare".into());
+        return Err("SBOM inputs require --export sbom-review, --export cbom-compare or --export cbom-reconcile".into());
     }
     if args.export.as_deref() == Some("sbom-table")
         && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
@@ -889,6 +897,12 @@ fn parse_args_from(arguments: impl IntoIterator<Item = String>) -> Result<Args, 
         && (input_count != 1 || !args.out_file.as_deref().is_some_and(is_xlsx_path))
     {
         return Err("--export cbom-migration requires one JSON input and --out-file <report.xlsx>".into());
+    }
+    if args.export.as_deref() == Some("cbom-draft")
+        && (input_count != 1
+            || !args.out_file.as_ref().and_then(|p| p.extension()).is_some_and(|e| e.eq_ignore_ascii_case("json")))
+    {
+        return Err("--export cbom-draft requires one PKI artifact input and --out-file <draft.cdx.json>".into());
     }
     let has_area_options = args.gis_area_layer.is_some() || args.gis_area_key.is_some()
         || args.gis_area_where.is_some() || args.gis_value.is_some() || args.gis_keep_unmatched;
@@ -1180,6 +1194,25 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         let path = args.path.as_deref().ok_or("CBOM migration ledger requires one JSON input")?;
         let (name, bytes) = read_sbom_input(path)?;
         let report = ibis_formats::sbom_review::cbom_migration_xlsx((name.as_ref(), &bytes))?;
+        return write_export_bytes(args.out_file.as_deref(), &report);
+    }
+    if format == "cbom-draft" {
+        let path = args.path.as_deref().ok_or("CBOM draft requires one PKI artifact input")?;
+        let (name, bytes) = read_sbom_input(path)?;
+        let draft = ibis_formats::sbom_review::cbom_draft_from_files(&[(name.as_ref(), &bytes)])?;
+        return write_export_bytes(args.out_file.as_deref(), &draft);
+    }
+    if format == "cbom-reconcile" {
+        let [Some(declared), None, None, None] = &args.sbom_review_inputs else {
+            return Err("CBOM reconciliation requires --old-sbom <cbom.json>".into());
+        };
+        let path = args.path.as_deref().ok_or("CBOM reconciliation requires one PKI artifact input")?;
+        let (bom_name, bom_bytes) = read_sbom_input(declared)?;
+        let (art_name, art_bytes) = read_sbom_input(path)?;
+        let report = ibis_formats::sbom_review::reconcile_cbom_with_files_xlsx(
+            (bom_name.as_ref(), &bom_bytes),
+            &[(art_name.as_ref(), &art_bytes)],
+        )?;
         return write_export_bytes(args.out_file.as_deref(), &report);
     }
     if format == "sbom-review" {
