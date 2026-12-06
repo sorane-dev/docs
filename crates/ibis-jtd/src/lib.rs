@@ -417,7 +417,7 @@ fn checked_text(container: &Container<'_>) -> Result<Vec<u8>, Error> {
 
 /// Known content that the preview cannot currently import. Counts report
 /// detected container entries, not all possible unsupported JTD constructs.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct OmittedContent {
     pub additional_sheets: usize,
     pub embedded_objects: usize,

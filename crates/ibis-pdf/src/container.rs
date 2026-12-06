@@ -22,6 +22,18 @@ pub enum SaveMode {
     FullRewrite,
 }
 
+/// Zero-copy shared view over [`PdfContainer`]'s raw bytes for `hayro-syntax`.
+#[cfg(feature = "interpret")]
+#[derive(Clone)]
+pub(crate) struct SharedPdfBytes(Arc<[u8]>);
+
+#[cfg(feature = "interpret")]
+impl AsRef<[u8]> for SharedPdfBytes {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Lossless PDF container keeping original bytes, revision history, and pending edits.
 pub struct PdfContainer {
     raw: Arc<[u8]>,
@@ -139,6 +151,12 @@ impl PdfContainer {
 
     pub fn raw_bytes(&self) -> &[u8] {
         &self.raw
+    }
+
+    /// Share the underlying raw PDF buffer with `hayro-syntax` without copying the file per page.
+    #[cfg(feature = "interpret")]
+    pub(crate) fn raw_pdf_data(&self) -> Arc<SharedPdfBytes> {
+        Arc::new(SharedPdfBytes(Arc::clone(&self.raw)))
     }
 
     pub fn revisions(&self) -> &[Revision] {

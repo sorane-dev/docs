@@ -385,6 +385,8 @@ enum WebDocumentOrigin {
 pub struct JtdState {
     /// Original JTD bytes: presence makes this document permanently read-only.
     pub original: Option<std::sync::Arc<[u8]>>,
+    /// Precomputed omitted-content summary (computed on the 8 MiB file-read thread when possible).
+    pub omissions: Option<ibis_jtd::OmittedContent>,
     /// An auxiliary preview, not a reconstruction of the source document.
     pub gallery: bool,
     /// Body preview retained while its unplaced image list is open.
@@ -1408,15 +1410,52 @@ impl BaseEditor {
 
     pub fn load_jtd(&mut self, presentation: Presentation, name: SharedString, bytes: impl Into<std::sync::Arc<[u8]>>, gallery: bool, window: &mut Window, cx: &mut Context<Self>) {
         let bytes = bytes.into();
-        let omissions = (!gallery).then(|| ibis_jtd::omitted_content(&bytes).ok()).flatten();
+        let omissions = if gallery {
+            None
+        } else {
+            Self::compute_jtd_omissions(&bytes)
+        };
+        self.load_jtd_with_omissions(presentation, name, bytes, gallery, omissions, window, cx);
+    }
+
+    pub fn load_jtd_with_omissions(
+        &mut self,
+        presentation: Presentation,
+        name: SharedString,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        gallery: bool,
+        omissions: Option<ibis_jtd::OmittedContent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bytes = bytes.into();
         self.load(presentation, name, window, cx);
         self.jtd.original = Some(bytes);
+        self.jtd.omissions = omissions;
         self.jtd.gallery = gallery;
         self.document.set_read_only(true);
         self.sidebar_open = false;
         let mut notice = crate::i18n::text(if gallery { "jtd.gallery-notice" } else { "jtd.read-only-notice" }).to_string();
         if !gallery { Self::jtd_omission_notice(&mut notice, omissions); }
         self.set_status(notice, cx);
+    }
+
+    fn compute_jtd_omissions(bytes: &std::sync::Arc<[u8]>) -> Option<ibis_jtd::OmittedContent> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let bytes = std::sync::Arc::clone(bytes);
+            std::thread::Builder::new()
+                .name("jtd-omissions".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || ibis_jtd::omitted_content(&bytes).ok())
+                .ok()
+                .and_then(|handle| handle.join().ok())
+                .flatten()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            ibis_jtd::omitted_content(bytes).ok()
+        }
     }
 
     /// Inspect unplaced images without treating them as part of the body layout.
@@ -1504,9 +1543,10 @@ impl BaseEditor {
 
     fn replace_jtd_preview(&mut self, presentation: Presentation, bytes: std::sync::Arc<[u8]>, gallery: bool, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.file_name.clone().unwrap_or_else(|| "document.jtd".into());
+        let omissions = self.jtd.omissions;
         #[cfg(not(target_family = "wasm"))]
         let (path, stamp) = (self.path.clone(), self.watch.known.clone());
-        self.load_jtd(presentation, name, bytes, gallery, window, cx);
+        self.load_jtd_with_omissions(presentation, name, bytes, gallery, omissions, window, cx);
         #[cfg(not(target_family = "wasm"))]
         { self.set_file_path(path); self.watch.known = stamp; }
     }
@@ -1518,7 +1558,7 @@ impl BaseEditor {
     /// Convert the recognized preview into a separate editable Word document.
     pub fn edit_jtd_as_docx(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit_jtd_as_docx() { return; }
-        let omissions = self.jtd.original.as_deref().and_then(|bytes| ibis_jtd::omitted_content(bytes).ok());
+        let omissions = self.jtd.omissions.or_else(|| self.jtd.original.as_ref().and_then(Self::compute_jtd_omissions));
         let result = ibis_jtd::export_docx(self.presentation()).and_then(ibis_formats::open);
         match result {
             Ok(opened) => {
@@ -1668,6 +1708,7 @@ impl BaseEditor {
         self.signature = Default::default();
         self.save_loss_acknowledged = false;
         self.jtd.original = None;
+        self.jtd.omissions = None;
         self.production_image_view = None;
         #[cfg(not(target_family = "wasm"))]
         {
@@ -2900,7 +2941,7 @@ impl BaseEditor {
                         .is_some_and(ibis_formats::production_image::supports_extension);
                     let is_tmpl = path.extension().and_then(|e| e.to_str()).is_some_and(ibis_formats::is_template);
                     if let Some(bytes) = loaded.jtd_original {
-                        this.load_jtd(loaded.presentation, name, bytes, loaded.jtd_gallery, window, cx);
+                        this.load_jtd_with_omissions(loaded.presentation, name, bytes, loaded.jtd_gallery, loaded.jtd_omissions, window, cx);
                         this.set_file_path(Some(path.clone()));
                         this.refresh_window_title(window);
                         this.watch.known = stamp_before_read;
@@ -3864,6 +3905,7 @@ impl BaseEditor {
         #[cfg(not(target_family = "wasm"))]
         let protection_password = self.protection_password.clone();
         let jtd_original = self.jtd.original.clone();
+        let jtd_omissions = self.jtd.omissions;
         let jtd_gallery = self.jtd.gallery;
         let jtd_gallery_body = self.jtd.gallery_body.clone();
         let jtd_thumbnail = self.jtd.thumbnail;
@@ -3908,6 +3950,7 @@ impl BaseEditor {
                 #[cfg(not(target_family = "wasm"))]
                 { editor.standard_source_path = standard_source_path; editor.protection_password = protection_password; editor.bom_source = bom_source; }
                 editor.jtd.original = jtd_original;
+                editor.jtd.omissions = jtd_omissions;
                 editor.jtd.gallery = jtd_gallery;
                 editor.jtd.gallery_body = jtd_gallery_body;
                 editor.jtd.thumbnail = jtd_thumbnail;

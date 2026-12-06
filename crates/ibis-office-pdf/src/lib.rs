@@ -164,6 +164,25 @@ impl PdfViewerState {
     /// without eagerly interpreting page content streams.
     pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Self> {
         let raw: Arc<[u8]> = bytes.into();
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // Android's NativeActivity main thread has a 1 MiB stack, which can overflow during
+            // recursive PDF page-tree walks or AcroForm/CMS/X.509 signature inspection.
+            std::thread::Builder::new()
+                .name("pdf-open".into())
+                .stack_size(8 * 1024 * 1024)
+                .spawn(move || isolated(|| Self::open_inner(raw)))
+                .map_err(|e| ibis_pdf::Error::new(format!("failed to spawn pdf-open worker: {e}")))?
+                .join()
+                .map_err(|_| ibis_pdf::Error::new(PAGE_PANIC))?
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            Self::open_inner(raw)
+        }
+    }
+
+    fn open_inner(raw: Arc<[u8]>) -> Result<Self> {
         if ibis_xdw::is_xdw(&raw) {
             let xdw = ibis_xdw::XdwContainer::from_bytes(raw.clone()).map_err(|e| ibis_pdf::Error::new(ibis_office_shell::i18n::text(e.message()).to_string()))?;
             return Ok(Self {
@@ -200,14 +219,6 @@ impl PdfViewerState {
                 source: ViewerSource::Xps(Arc::new(xps)),
                 pages,
                 ofd_signature_status,
-                ..Self::empty()
-            });
-        }
-        if ibis_vsdx::is_vsdx(&raw) {
-            let visio = ibis_vsdx::VsdxContainer::from_bytes(raw)?;
-            return Ok(Self {
-                pages: visio.page_infos(),
-                source: ViewerSource::Vsdx(Arc::new(visio)),
                 ..Self::empty()
             });
         }
@@ -477,35 +488,16 @@ impl PdfViewerState {
         let scene = match &self.source {
             ViewerSource::Empty => return Err(ibis_pdf::Error::new("empty pdf viewer")),
             ViewerSource::Pdf(container) => {
-                #[cfg(target_os = "android")]
-                {
-                    let container = Arc::clone(container);
-                    let font_resolver = self.font_resolver.clone();
-                    let scene = std::thread::Builder::new()
-                        .name("pdf-interpret".into())
-                        .stack_size(8 * 1024 * 1024)
-                        .spawn(move || {
-                            let mut guard = container.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                            entry::page_scene(
-                                &mut guard,
-                                page_index,
-                                font_resolver.as_ref(),
-                            )
-                        })
-                        .map_err(|e| ibis_pdf::Error::new(format!("failed to spawn pdf worker: {e}")))?
-                        .join()
-                        .map_err(|_| ibis_pdf::Error::new("pdf page interpretation panicked"))??;
-                    Arc::new(scene)
-                }
-                #[cfg(not(target_os = "android"))]
-                {
-                    let mut guard = container.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    self.isolated_scene(isolated(|| entry::page_scene(
-                        &mut guard,
-                        page_index,
-                        self.font_resolver.as_ref(),
-                    )), page_index)?
-                }
+                // `entry::page_scene` -> `ibis_pdf::interpret::interpret_page_scene_with_font_resolver`
+                // already runs on an 8 MiB `pdf-interpret` worker thread on all native platforms
+                // (including Android), so spawning another outer worker here only wastes stack
+                // and bypasses `isolated_scene`.
+                let mut guard = container.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                self.isolated_scene(isolated(|| entry::page_scene(
+                    &mut guard,
+                    page_index,
+                    self.font_resolver.as_ref(),
+                )), page_index)?
             }
             ViewerSource::Ofd(ofd) => self.isolated_scene(isolated(|| ofd.interpret_page_scene(page_index).map_err(|e| ibis_pdf::Error::new(e.to_string()))), page_index)?,
             ViewerSource::Vsdx(visio) => {
@@ -527,7 +519,9 @@ impl PdfViewerState {
     /// The scene a page gave, an error as it was, and a panic of the interpreter as a page that says it cannot be shown (the other pages are as they were).
     fn isolated_scene(&self, scene: Result<PageScene>, page_index: usize) -> Result<Arc<PageScene>> {
         match scene {
-            Err(error) if error.message() == PAGE_PANIC => self.scene_or_error(Err(error), page_index, "pdf.page-error"),
+            Err(error) if error.message() == PAGE_PANIC || error.message() == "pdf-interpret thread panicked" => {
+                self.scene_or_error(Err(ibis_pdf::Error::new(PAGE_PANIC)), page_index, "pdf.page-error")
+            }
             other => other.map(Arc::new),
         }
     }
@@ -782,6 +776,12 @@ mod tests {
         let scene = viewer.isolated_scene(panicked, 1).expect("a page that says it cannot be shown");
         assert_eq!(scene.info.index, 1);
         assert!(scene.display_list.iter().any(|c| matches!(c, ibis_pdf::scene::DisplayCmd::DrawGlyphRun { text, .. } if !text.is_empty())));
+        // Worker-thread panics returned by `ibis_pdf::interpret` also become error pages.
+        let worker_panicked = viewer
+            .isolated_scene(Err(ibis_pdf::Error::new("pdf-interpret thread panicked")), 0)
+            .expect("worker panic turns into an error page");
+        assert_eq!(worker_panicked.info.index, 0);
+        assert!(worker_panicked.display_list.iter().any(|c| matches!(c, ibis_pdf::scene::DisplayCmd::DrawGlyphRun { text, .. } if !text.is_empty())));
         // An error that is not a panic stays an error.
         assert!(viewer.isolated_scene(Err(ibis_pdf::Error::new("not a page")), 0).is_err());
         // The pages go on after one: the next scene is made as usual.
@@ -792,6 +792,23 @@ mod tests {
                 assert!(table.lines().any(|l| l.split(char::from(9u8)).next() == Some(key)), "{key} is missing");
             }
         }
+    }
+
+    #[test]
+    fn pdf_open_and_page_scene_work_from_a_small_stack() {
+        let bytes = pdf_with_images(2, 4);
+        let page_count = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                let mut viewer = PdfViewerState::open(bytes).unwrap();
+                let scene = viewer.page_scene(0).unwrap();
+                assert_eq!(scene.info.index, 0);
+                viewer.page_count()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(page_count, 2);
     }
 
     /// A PDF of `pages` pages, each with one grey image of `side` x `side` pixels (raw, 1 byte a pixel).
