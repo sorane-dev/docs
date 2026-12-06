@@ -525,6 +525,27 @@ pub fn render_live_base_view(
                                 })),
                         );
                     }
+                } else if issue.kind == DataHealthIssueKind::EntityVariant {
+                    if let (Some(cid), Some(label)) = (
+                        issue.entity_canonical_id.clone(),
+                        issue.entity_canonical_label.clone(),
+                    ) {
+                        row = row.child(
+                            div()
+                                .id(ElementId::Name(format!("base-health-unify-{idx}").into()))
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .text_color(theme.accent_foreground)
+                                .cursor_pointer()
+                                .child("統一")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.unify_entity_variant_issue(&cid, &label, window, cx);
+                                })),
+                        );
+                    }
                 } else if let Some(target_path) = issue.path.clone() {
                     row = row.child(
                         div()

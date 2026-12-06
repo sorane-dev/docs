@@ -543,6 +543,14 @@ impl Folder {
         Vec::new()
     }
 
+    pub fn unify_entity_variants(
+        &self,
+        _canonical_id: &str,
+        _canonical_label: &str,
+    ) -> Result<usize, String> {
+        Err("WASM Vault では表記ゆれ一括統一は未対応です".to_owned())
+    }
+
     pub fn matching_binding_specs_for_sheet(
         &self,
         presentation: &ibis_doc_model::Presentation,

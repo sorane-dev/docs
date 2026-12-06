@@ -2376,6 +2376,10 @@ pub struct DataHealthIssue {
     pub alias_key: Option<String>,
     #[serde(default)]
     pub canonical_key: Option<String>,
+    #[serde(default)]
+    pub entity_canonical_id: Option<String>,
+    #[serde(default)]
+    pub entity_canonical_label: Option<String>,
 }
 
 /// Aggregated Data Health & Schema Drift audit report for a Vault.
@@ -2418,6 +2422,8 @@ pub fn audit_vault_data_health(
             suggestion: format!("Crosswalk で `{}` → `{}` へ統合", cand.alias_key, cand.canonical_key),
             alias_key: Some(cand.alias_key),
             canonical_key: Some(cand.canonical_key),
+            entity_canonical_id: None,
+            entity_canonical_label: None,
         });
     }
 
@@ -2439,7 +2445,9 @@ pub fn audit_vault_data_health(
                 ),
                 suggestion: format!("表記を「{}」へ統一", cluster.canonical_label),
                 alias_key: None,
-                canonical_key: None,
+                canonical_key: Some(cluster.property_key.clone()),
+                entity_canonical_id: Some(cluster.canonical_id),
+                entity_canonical_label: Some(cluster.canonical_label),
             });
         }
     }
@@ -2465,6 +2473,8 @@ pub fn audit_vault_data_health(
                         suggestion: "対象ファイルの移動先に追従するか、不要なら削除してください".to_owned(),
                         alias_key: None,
                         canonical_key: None,
+                        entity_canonical_id: None,
+                        entity_canonical_label: None,
                     });
                 }
             }
@@ -2493,6 +2503,8 @@ pub fn audit_vault_data_health(
                     suggestion: "ステータスを見直すか、最新情報を追記してください".to_owned(),
                     alias_key: None,
                     canonical_key: None,
+                    entity_canonical_id: None,
+                    entity_canonical_label: None,
                 });
             }
         }
@@ -2508,6 +2520,272 @@ pub fn audit_vault_data_health(
         orphan_sidecar_count,
         issues,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2B: Actionable Entity Unification, Data Lineage & Binding IR Bridge
+// ---------------------------------------------------------------------------
+
+/// One deterministic file change planned by [`plan_entity_unification`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityUnifyChange {
+    pub path: String,
+    pub target_write_path: String,
+    pub is_sidecar: bool,
+    pub property_key: String,
+    pub old_value: String,
+    pub new_value: String,
+}
+
+/// Previewable plan for unifying entity surface-form variants across a Vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityUnifyPlan {
+    pub canonical_id: String,
+    pub property_key: String,
+    pub canonical_label: String,
+    pub changes: Vec<EntityUnifyChange>,
+    pub unchanged_count: usize,
+}
+
+/// Build a deterministic unification plan for `cluster` -> `canonical_label`.
+/// Markdown notes are targeted for surgical Frontmatter updates; non-Markdown files
+/// are targeted via non-destructive `.meta.md` sidecars so binaries remain untouched.
+pub fn plan_entity_unification(
+    cluster: &EntityCluster,
+    canonical_label: &str,
+    objects: &[VaultObjectRecord],
+) -> EntityUnifyPlan {
+    let target_label = canonical_label.trim();
+    let mut changes = Vec::new();
+    let mut unchanged_count = 0usize;
+    let mut seen_paths = BTreeSet::new();
+
+    for mention in &cluster.mentions {
+        if !seen_paths.insert(mention.path.clone()) {
+            continue;
+        }
+        if mention.raw_value == target_label {
+            unchanged_count += 1;
+            continue;
+        }
+        let obj = objects.iter().find(|o| o.path == mention.path);
+        let is_md = mention.kind == BaseObjectKind::Markdown && !is_sidecar_meta_path(&mention.path);
+        let (target_write_path, is_sidecar) = if is_md {
+            (mention.path.clone(), false)
+        } else {
+            let sc = obj
+                .and_then(|o| o.sidecar_path.clone())
+                .unwrap_or_else(|| default_sidecar_path(&mention.path));
+            (sc, true)
+        };
+        // Preserve the original raw key on Markdown when possible, otherwise canonical key.
+        let write_key = obj
+            .and_then(|o| o.properties.get(&cluster.property_key))
+            .map(|p| p.raw_key.clone())
+            .unwrap_or_else(|| cluster.property_key.clone());
+
+        changes.push(EntityUnifyChange {
+            path: mention.path.clone(),
+            target_write_path,
+            is_sidecar,
+            property_key: write_key,
+            old_value: mention.raw_value.clone(),
+            new_value: target_label.to_owned(),
+        });
+    }
+
+    EntityUnifyPlan {
+        canonical_id: cluster.canonical_id.clone(),
+        property_key: cluster.property_key.clone(),
+        canonical_label: target_label.to_owned(),
+        changes,
+        unchanged_count,
+    }
+}
+
+/// Typed edge kind in a Vault Data Lineage graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineageEdgeKind {
+    SidecarOf,
+    MappedByCrosswalk,
+    SubmittedReceiptFor,
+    SharesEntity,
+}
+
+impl LineageEdgeKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SidecarOf => "sidecar_of",
+            Self::MappedByCrosswalk => "mapped_by",
+            Self::SubmittedReceiptFor => "receipt_for",
+            Self::SharesEntity => "shares_entity",
+        }
+    }
+}
+
+/// Directed edge representing provenance, sidecar attachment, crosswalk mapping, or entity sharing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageEdge {
+    pub from_path: String,
+    pub to_path: String,
+    pub kind: LineageEdgeKind,
+    pub detail: String,
+}
+
+/// Vault-wide typed Data Lineage graph.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineageGraph {
+    pub node_count: usize,
+    pub edges: Vec<LineageEdge>,
+}
+
+/// Build a typed Data Lineage graph across all Vault objects, sidecars, Crosswalks, and entities.
+pub fn build_vault_lineage(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> LineageGraph {
+    let mut nodes: BTreeSet<String> = BTreeSet::new();
+    let mut edges: Vec<LineageEdge> = Vec::new();
+
+    for obj in objects {
+        nodes.insert(obj.path.clone());
+        if let Some(sc) = &obj.sidecar_path {
+            nodes.insert(sc.clone());
+            edges.push(LineageEdge {
+                from_path: sc.clone(),
+                to_path: obj.path.clone(),
+                kind: LineageEdgeKind::SidecarOf,
+                detail: "非破壊メタデータ".to_owned(),
+            });
+        }
+        if obj
+            .doc_type
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("submission-receipt"))
+        {
+            if let Some(target) = obj
+                .properties
+                .get("source_document")
+                .or_else(|| obj.properties.get("form_path"))
+                .map(|p| p.value.display_text())
+            {
+                nodes.insert(target.clone());
+                edges.push(LineageEdge {
+                    from_path: obj.path.clone(),
+                    to_path: target,
+                    kind: LineageEdgeKind::SubmittedReceiptFor,
+                    detail: "提出レシート".to_owned(),
+                });
+            }
+        }
+        if let Some(cw) = crosswalk {
+            if !cw.path.is_empty() && obj.path != cw.path && !is_sidecar_meta_path(&obj.path) {
+                for raw_key in obj.properties.keys() {
+                    let canonical = cw.canonical_key_for(raw_key);
+                    if canonical != *raw_key {
+                        nodes.insert(cw.path.clone());
+                        edges.push(LineageEdge {
+                            from_path: cw.path.clone(),
+                            to_path: obj.path.clone(),
+                            kind: LineageEdgeKind::MappedByCrosswalk,
+                            detail: format!("{raw_key} -> {canonical}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Link files that share the same resolved entity (bounded per cluster to avoid dense cliques).
+    let clusters = resolve_vault_entities(objects, crosswalk, DEFAULT_ENTITY_KEYS);
+    for cluster in clusters {
+        if cluster.mentions.len() < 2 {
+            continue;
+        }
+        let hub = &cluster.mentions[0].path;
+        for other in cluster.mentions.iter().skip(1).take(12) {
+            if other.path != *hub {
+                edges.push(LineageEdge {
+                    from_path: hub.clone(),
+                    to_path: other.path.clone(),
+                    kind: LineageEdgeKind::SharesEntity,
+                    detail: format!("{}: {}", cluster.property_key, cluster.canonical_label),
+                });
+            }
+        }
+    }
+
+    LineageGraph {
+        node_count: nodes.len(),
+        edges,
+    }
+}
+
+/// Return all Lineage edges touching `target_path` (upstream & downstream impact analysis).
+pub fn impact_analysis_for(target_path: &str, graph: &LineageGraph) -> Vec<LineageEdge> {
+    graph
+        .edges
+        .iter()
+        .filter(|e| e.from_path == target_path || e.to_path == target_path)
+        .cloned()
+        .collect()
+}
+
+/// Render a [`LineageGraph`] (or filtered edge list) as a Mermaid `flowchart LR` diagram.
+pub fn render_lineage_mermaid(edges: &[LineageEdge], max_edges: usize) -> String {
+    let mut out = String::from("flowchart LR\n");
+    let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut next_id = 1usize;
+
+    let mut get_id = |path: &str, buf: &mut String| -> String {
+        if let Some(id) = id_map.get(path) {
+            return id.clone();
+        }
+        let id = format!("N{next_id}");
+        next_id += 1;
+        let safe_label = path.replace('"', "'");
+        buf.push_str(&format!("    {id}[\"{safe_label}\"]\n"));
+        id_map.insert(path.to_owned(), id.clone());
+        id
+    };
+
+    for edge in edges.iter().take(max_edges) {
+        let from_id = get_id(&edge.from_path, &mut out);
+        let to_id = get_id(&edge.to_path, &mut out);
+        let label = format!("{}: {}", edge.kind.label(), edge.detail).replace('"', "'");
+        out.push_str(&format!("    {from_id} -->|\"{label}\"| {to_id}\n"));
+    }
+    out
+}
+
+/// Convert a synthesized [`GoldenEntityRecord`] into a structured JSON payload compatible
+/// with Binding IR (`app_get_binding_plan`) and Form Assist prefill workflows.
+pub fn golden_record_to_prefill_payload(record: &GoldenEntityRecord) -> Value {
+    let mut data = Map::new();
+    data.insert(
+        record.property_key.clone(),
+        Value::String(record.canonical_label.clone()),
+    );
+    let mut provenance = Map::new();
+    for attr in &record.attributes {
+        data.insert(attr.key.clone(), Value::String(attr.value.clone()));
+        provenance.insert(
+            attr.key.clone(),
+            serde_json::json!({
+                "source_path": attr.source_path,
+                "source_layer": attr.source_layer,
+            }),
+        );
+    }
+    serde_json::json!({
+        "canonical_id": record.canonical_id,
+        "canonical_label": record.canonical_label,
+        "data": Value::Object(data),
+        "provenance": Value::Object(provenance),
+        "has_conflicts": !record.conflicts.is_empty(),
+        "conflicts": record.conflicts,
+    })
 }
 
 #[cfg(test)]
@@ -2802,6 +3080,54 @@ mod tests {
         assert_eq!(report.variant_count, 1, "should detect org variant");
         assert!(report.stale_count >= 1, "should detect stale 精読中 PDF");
         assert_eq!(report.orphan_sidecar_count, 1, "should detect orphan sidecar");
+    }
+
+    #[test]
+    fn plans_entity_unification_builds_lineage_mermaid_and_prefill_payload() {
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[1].insert_property(
+            "organization",
+            PropertyValue::Text("㈱ソラネ".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        assert_eq!(clusters.len(), 1);
+        let plan = plan_entity_unification(&clusters[0], "株式会社ソラネ", &objects);
+        assert_eq!(plan.unchanged_count, 1);
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes[0].path, "notes/comparison.md");
+        assert!(!plan.changes[0].is_sidecar);
+        assert_eq!(plan.changes[0].new_value, "株式会社ソラネ");
+
+        let lineage = build_vault_lineage(&objects, None);
+        assert!(
+            lineage
+                .edges
+                .iter()
+                .any(|e| e.kind == LineageEdgeKind::SidecarOf)
+        );
+        assert!(
+            lineage
+                .edges
+                .iter()
+                .any(|e| e.kind == LineageEdgeKind::SharesEntity)
+        );
+        let impact = impact_analysis_for("refs/ontology_2026.pdf", &lineage);
+        assert!(!impact.is_empty());
+        let mermaid = render_lineage_mermaid(&impact, 20);
+        assert!(mermaid.starts_with("flowchart LR"));
+        assert!(mermaid.contains("sidecar_of"));
+
+        let golden = synthesize_entity_record(&clusters[0], &objects, None);
+        let payload = golden_record_to_prefill_payload(&golden);
+        assert_eq!(payload["data"]["organization"], "株式会社ソラネ");
+        assert_eq!(payload["has_conflicts"], true);
     }
 }
 
