@@ -9748,17 +9748,14 @@ dependencies = [
 name = "ibis-office-shell"
 version = "0.8.0"
 dependencies = [
- "aes",
  "aes-gcm",
  "anyhow",
  "base64 0.22.1",
  "c2pa",
- "cmac",
  "core-foundation 0.10.1",
  "core-graphics 0.24.0",
  "core-text",
  "crc32fast",
- "crypto-bigint",
  "encoding_rs",
  "futures",
  "getrandom 0.3.4",
@@ -9806,15 +9803,12 @@ dependencies = [
  "moxcms",
  "notify",
  "objc",
- "p256",
- "p384",
  "pollster 0.4.0",
  "pulldown-cmark",
  "reqwest",
  "ring",
  "rmcp",
  "rpassword",
- "rsa",
  "same-file",
  "serde",
  "serde_json",
@@ -9822,8 +9816,8 @@ dependencies = [
  "sha2 0.10.9",
  "similar",
  "sorane-github",
+ "sorane-identity",
  "sorane-vc",
- "subtle",
  "tempfile",
  "time",
  "tokio",
@@ -16651,6 +16645,30 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sorane-identity"
+version = "0.8.0"
+dependencies = [
+ "aes",
+ "cmac",
+ "crypto-bigint",
+ "encoding_rs",
+ "getrandom 0.3.4",
+ "gpui-android",
+ "gpui-ios",
+ "ibis-ooxml",
+ "libloading 0.8.9",
+ "p256",
+ "p384",
+ "rsa",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "sorane-vc",
+ "subtle",
+ "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

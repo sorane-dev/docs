@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ibis-calc", "crates/ibis-m-lang", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/gpui-ios", "crates/gpui-android", "crates/j2k-rs", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-office-vsdx", "crates/ibis-ofd", "crates/ibis-office-pdf", "crates/ibis-pdf", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-imgdiff", "crates/sorane-format-kit", "crates/sorane-pki", "crates/sorane-vc", "crates/ibis-formats", "crates/ibis-odf", "crates/ibis-jtd", "crates/ibis-office-updater", "crates/ibis-secret-store", "crates/ibis-appimage", "crates/ibis-quicklook", "crates/ibis-office-app", "crates/ibis-office-shellext", "tools/ibis-bench", "crates/ibis-doc-service", "crates/ibis-mcp", "tools/ibis-font-subsetter", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-heic-web", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "tools/ibis-image-provenance-check", "tools/ibis-xml-discovery", "crates/ibis-test-support", "crates/ibis-wgpu-viewport"]
+members = ["crates/ibis-calc", "crates/ibis-m-lang", "crates/ibis-office-base", "crates/ibis-office-macros", "crates/ibis-office-render", "crates/ibis-office-shell", "crates/ibis-office-docx", "crates/ibis-office-pptx", "crates/ibis-office-xlsx", "crates/ibis-doc-model", "crates/ibis-ooxml", "crates/gpui-ios", "crates/gpui-android", "crates/j2k-rs", "crates/ibis-xps", "crates/ibis-xdw", "crates/ibis-xdw-read", "crates/ibis-vsdx", "crates/ibis-office-vsdx", "crates/ibis-ofd", "crates/ibis-office-pdf", "crates/ibis-pdf", "crates/ibis-emf", "crates/ibis-eot", "crates/ibis-imgdiff", "crates/sorane-format-kit", "crates/sorane-pki", "crates/sorane-vc", "crates/sorane-identity", "crates/ibis-formats", "crates/ibis-odf", "crates/ibis-jtd", "crates/ibis-office-updater", "crates/ibis-secret-store", "crates/ibis-appimage", "crates/ibis-quicklook", "crates/ibis-office-app", "crates/ibis-office-shellext", "tools/ibis-bench", "crates/ibis-doc-service", "crates/ibis-mcp", "tools/ibis-font-subsetter", "crates/ibis-ocr", "crates/ibis-asr", "crates/ibis-heic-web", "crates/ibis-lawtext", "crates/ibis-law-viewer", "crates/sorane-github", "crates/sorane-workspace", "crates/sorane-pocket", "tools/ibis-image-provenance-check", "tools/ibis-xml-discovery", "crates/ibis-test-support", "crates/ibis-wgpu-viewport"]
 # The GPUI forks under forks/ are separate packages patched in below, not members.
 exclude = ["forks"]
 
@@ -15,6 +15,7 @@ ibis-ocr = { path = "crates/ibis-ocr", default-features = false }
 sorane-format-kit = { path = "crates/sorane-format-kit" }
 sorane-pki = { path = "crates/sorane-pki" }
 sorane-vc = { path = "crates/sorane-vc" }
+sorane-identity = { path = "crates/sorane-identity" }
 sorane-github = { path = "crates/sorane-github" }
 sorane-workspace = { path = "crates/sorane-workspace" }
 ibis-lawtext = { path = "crates/ibis-lawtext" }

@@ -45,13 +45,14 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
 - **upstream 由来ファイルの保護**: `ibis-formats/src/markdown.rs`, `ibis-office-shell/src/editor.rs`, `chrome.rs` 等への直接追記を避け、sorane 独自機能は専用モジュール（例: `egov_law_client.rs`）または独立クレートへ分離する。upstream 由来のモジュール（`mermaid/`, `dicom.rs`, `fhir.rs` の基盤等）はマージ衝突を避けるため元の配置を尊重する。
 - **完了済みの大型分離（Phase 3）**:
   - **`crates/sorane-vc`**: SD-JWT VC / ISO mDoc (CBOR) / ECDSA-SD-2023 / OID4VP 1.0 / 本人確認クレーム（マイナンバー・免許証・パスポート）およびシートクレームバインディング（約 10,000 行）を `ibis-doc-model` から独立クレートへ切り出し、`ibis-doc-model` から `p256` と `zeroize` の依存を撤去。
+  - **`crates/sorane-identity`**: JPKI（マイナンバーカード）・JPDL（運転免許証）・ICAO 9303 ePassport（BAC/PACE/Passive Auth）・CSCA Master List 検証（約 4,500 行＋CSCA データ＋テストフィクスチャ）を `ibis-office-shell` から独立クレートへ切り出し、`ibis-office-shell` から `aes`, `cmac`, `crypto-bigint`, `subtle`, `rsa`, `p256`, `p384` の 7 暗号依存を撤去。
   - **`crates/sorane-pki`**: X.509 / CMS / CAdES / OCSP / TSA / CRL / EU LOTL / detached OpenPGP・SSHSIG / `age` / OpenPGP 対称暗号（約 8,500 行）を独立クレートへ切り出し、`ibis-formats` から `cms`, `x509-cert`, `x509-ocsp`, `ring` の直接依存を削除。`ibis-formats::pki` は薄い `structured_preview` アダプタ兼再エクスポート層として維持。
   - **`crates/sorane-workspace/src/workspace/`**: `web_platform.rs`, `compare_panel.rs`, `left_sidebar.rs`, `right_sidebar.rs` をサブモジュールとして分離し、`workspace.rs` を約 7,720 行 → 約 3,450 行へ削減。
   - **`crates/sorane-workspace/src/form_assist/`**: 4,219 行の単一ファイルを `mod.rs`, `actions.rs`, `submit.rs`, `render.rs`, `render_fill.rs`, `render_submit.rs`, `render_verify.rs` の 7 モジュールへ分割。
   - **`crates/ibis-formats/src/form_assist/`**: 3,850 行の単一ファイルを `profile.rs`, `date.rs`, `mapping.rs`, `sheet_eval.rs`, `receipt.rs`, `flow_eval.rs`, `pdf_eval.rs` に責務分割（公開 API は `form_assist/mod.rs` から互換再エクスポート）。
   - **`crates/ibis-doc-service/src/tools_sqlite/`**: 3,630 行の単一ファイルを `mod.rs`（ツール定義・エントリポイント）, `legacy_db.rs`（Jet/ESE/PST/DBF/XML/固定長/BSON/Tensor 変換）, `query.rs`（SQLite クエリ・Dataset ローダ）, `reports.rs`（クエリレポート・リフレッシュ）へ分割。
 - **今後の段階的整理対象**:
-  1. **フォーム基盤の一本化**: `form_assist` / `tools_prefill` / `building_confirmation::prefill_xlsx_bytes` の評価・適用エンジンを `binding_ir` へ統合する。
-  2. **AI ツール定義の一元化**: `ibis-office-shell/src/{ai_tools,ai_assistant}.rs` の重複ツールを `ibis-doc-service/src/catalog.rs` へ寄せる。
-  3. **ドメインクレート切り出し**: `sorane-format-kit` を共通基盤として、`sorane-geo`（GIS/CAD/BIM/点群）、`sorane-forms`（Binding IR/届出）、`sorane-identity`（JPKI/Passport/VC）を段階的に分離する。
+  1. **データソース層の分離**: `ibis-doc-model/src/query/` の重い外部データソース群（Jet/Parquet/Arrow/Avro/Turso 等）を独立クレートまたは feature 単位で分離する。
+  2. **フォーム基盤の一本化**: `form_assist` / `tools_prefill` / `building_confirmation::prefill_xlsx_bytes` の評価・適用エンジンを `binding_ir` へ統合する。
+  3. **ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、`tools_security.rs` / `binary_inspect.rs` / `base_view.rs` のサブモジュール分割、および `www/sorane-*.js` の TypeScript 化。
 
