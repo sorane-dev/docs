@@ -14,27 +14,67 @@ use crate::format::with_format;
 use crate::editor::BaseEditor;
 
 #[cfg(not(target_family = "wasm"))]
-fn compare_cbom_files(source: &crate::read_file::BomSource, path: &std::path::Path) -> Result<ibis_formats::Opened, String> {
-    use sha2::{Digest, Sha256};
+fn read_bounded_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
-
-    fn read(path: &std::path::Path) -> Result<(std::borrow::Cow<'_, str>, Vec<u8>), String> {
-        const LIMIT: u64 = 32 * 1024 * 1024;
-        let mut data = Vec::new();
-        std::fs::File::open(path).and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
-            .map_err(|err| format!("{}: {err}", path.display()))?;
-        if data.len() as u64 > LIMIT {
-            return Err(format!("{} exceeds the 32 MiB input limit", path.display()));
-        }
-        Ok((path.file_name().unwrap_or(path.as_os_str()).to_string_lossy(), data))
+    const LIMIT: u64 = 32 * 1024 * 1024;
+    let mut data = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
+        .map_err(|err| format!("{}: {err}", path.display()))?;
+    if data.len() as u64 > LIMIT {
+        return Err(format!("{} exceeds the 32 MiB input limit", path.display()));
     }
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    Ok((name, data))
+}
 
-    let (old_name, old) = read(&source.path)?;
-    if <[u8; 32]>::from(Sha256::digest(&old)) != source.digest {
+#[cfg(not(target_family = "wasm"))]
+fn read_verified_bom_source(source: &crate::read_file::BomSource) -> Result<(String, Vec<u8>), String> {
+    use sha2::{Digest, Sha256};
+    let (name, bytes) = read_bounded_file(&source.path)?;
+    if <[u8; 32]>::from(Sha256::digest(&bytes)) != source.digest {
         return Err(crate::i18n::text("xlsx.cbom-source-changed").to_string());
     }
-    let (new_name, new) = read(path)?;
+    Ok((name, bytes))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn compare_cbom_files(source: &crate::read_file::BomSource, path: &std::path::Path) -> Result<ibis_formats::Opened, String> {
+    let (old_name, old) = read_verified_bom_source(source)?;
+    let (new_name, new) = read_bounded_file(path)?;
     let report = ibis_formats::sbom_review::compare_cbom_xlsx([(&old_name, &old), (&new_name, &new)])?;
+    ibis_formats::open(report).map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn build_cbom_migration_ledger(source: &crate::read_file::BomSource) -> Result<ibis_formats::Opened, String> {
+    let (name, bytes) = read_verified_bom_source(source)?;
+    let report = ibis_formats::sbom_review::cbom_migration_xlsx((&name, &bytes))?;
+    ibis_formats::open(report).map_err(|err| err.to_string())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn reconcile_cbom_with_paths(
+    source: &crate::read_file::BomSource,
+    paths: &[std::path::PathBuf],
+) -> Result<ibis_formats::Opened, String> {
+    let (bom_name, bom_bytes) = read_verified_bom_source(source)?;
+    let mut loaded = Vec::with_capacity(paths.len());
+    for path in paths.iter().take(32) {
+        loaded.push(read_bounded_file(path)?);
+    }
+    let refs: Vec<(&str, &[u8])> = loaded
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let report = ibis_formats::sbom_review::reconcile_cbom_with_files_xlsx(
+        (&bom_name, &bom_bytes),
+        &refs,
+    )?;
     ibis_formats::open(report).map_err(|err| err.to_string())
 }
 
@@ -346,6 +386,61 @@ impl BaseEditor {
         }).detach();
     }
 
+    /// Generate a PQC migration assessment and carry-forward ledger workbook from the open CBOM.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn open_cbom_migration_ledger(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_executor().spawn(async move {
+                std::thread::Builder::new().name("cbom-migration".into()).stack_size(8 * 1024 * 1024)
+                    .spawn(move || build_cbom_migration_ledger(&source))
+                    .map_err(|error| error.to_string())?
+                    .join().map_err(|_| "CBOM migration worker failed".to_string())?
+            }).await;
+            this.update_in(cx, |this, _, cx| match result {
+                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
+                }),
+                Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-migration-failed", &[("error", &error)]), cx),
+            }).ok();
+        }).detach();
+    }
+
+    /// Reconcile the open CBOM against one or more observed PKI / cryptographic files.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn reconcile_open_cbom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(source) = self.bom_source.clone().filter(|source| source.has_crypto_assets) else {
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            extensions: ibis_formats::pki::EXTENSIONS.iter().map(|e| (*e).into()).collect(),
+            multiple: true,
+            prompt: Some(crate::i18n::text("xlsx.cbom-select-artifacts").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            if paths.is_empty() {
+                return;
+            }
+            let result = cx.background_executor().spawn(async move {
+                std::thread::Builder::new().name("cbom-reconcile".into()).stack_size(8 * 1024 * 1024)
+                    .spawn(move || reconcile_cbom_with_paths(&source, &paths))
+                    .map_err(|error| error.to_string())?
+                    .join().map_err(|_| "CBOM reconciliation worker failed".to_string())?
+            }).await;
+            this.update_in(cx, |this, _, cx| match result {
+                Ok(opened) => crate::app::open_tab_or_window_with(cx, move |editor, window, cx| {
+                    editor.show_new(opened, next_new_file_name(ibis_formats::Kind::Workbook), window, cx)
+                }),
+                Err(error) => this.set_status(crate::i18n::format("xlsx.cbom-reconcile-failed", &[("error", &error)]), cx),
+            }).ok();
+        }).detach();
+    }
+
     /// Show today's findings that require attention without editing the source.
     #[cfg(not(target_family = "wasm"))]
     pub fn open_sbom_action_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,31 +463,33 @@ impl BaseEditor {
     #[cfg(not(target_family = "wasm"))]
     pub fn refresh_sbom_review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_edit(window, cx);
-        if !ibis_formats::sbom_review::can_refresh(self.presentation()) {
+        let is_cbom_ledger = ibis_formats::sbom_review::can_refresh_cbom_migration(self.presentation());
+        if !is_cbom_ledger && !ibis_formats::sbom_review::can_refresh(self.presentation()) {
             return;
         }
         let previous = self.presentation().clone();
+        let prompt_key = if is_cbom_ledger {
+            "xlsx.cbom-select-new"
+        } else {
+            "xlsx.refresh-sbom-review"
+        };
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             extensions: vec!["json".into()],
             multiple: false,
-            prompt: Some(crate::i18n::text("xlsx.refresh-sbom-review").into()),
+            prompt: Some(crate::i18n::text(prompt_key).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
             let result = cx.background_executor().spawn(async move {
-                use std::io::Read;
-                const LIMIT: u64 = 32 * 1024 * 1024;
-                let mut data = Vec::new();
-                std::fs::File::open(&path).and_then(|file| file.take(LIMIT + 1).read_to_end(&mut data))
-                    .map_err(|err| err.to_string())?;
-                if data.len() as u64 > LIMIT {
-                    return Err("Scan exceeds the 32 MiB input limit".into());
-                }
-                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-                let bytes = ibis_formats::sbom_review::refresh_xlsx(&previous, (&name, &data))?;
+                let (name, data) = read_bounded_file(&path)?;
+                let bytes = if is_cbom_ledger {
+                    ibis_formats::sbom_review::refresh_cbom_migration_xlsx(&previous, (&name, &data))?
+                } else {
+                    ibis_formats::sbom_review::refresh_xlsx(&previous, (&name, &data))?
+                };
                 ibis_formats::open(bytes).map_err(|err| err.to_string())
             }).await;
             this.update_in(cx, |this, _, cx| match result {

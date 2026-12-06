@@ -3328,8 +3328,26 @@ fn menus_of_sheet(editor: &BaseEditor, menus: &mut Menus) {
     #[cfg(not(target_family = "wasm"))]
     {
         if editor.can_compare_cbom() {
-            let mut entry = MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
-                .on(|this, window, cx| this.compare_open_cbom(window, cx)).into();
+            for (anchor, item) in [
+                ("file.open", MenuItem::tr("xlsx.cbom-compare").icon("compare_arrows")
+                    .on(|this, window, cx| this.compare_open_cbom(window, cx))),
+                ("xlsx.cbom-compare", MenuItem::tr("xlsx.cbom-migration").icon("assignment")
+                    .on(|this, window, cx| this.open_cbom_migration_ledger(window, cx))),
+                ("xlsx.cbom-migration", MenuItem::tr("xlsx.cbom-reconcile").icon("fact_check")
+                    .on(|this, window, cx| this.reconcile_open_cbom(window, cx))),
+            ] {
+                let mut entry = item.into();
+                for (_, entries) in menus.menus.iter_mut() {
+                    match insert_after(entries, anchor, entry) {
+                        Ok(()) => break,
+                        Err(back) => entry = back,
+                    }
+                }
+            }
+        }
+        if ibis_formats::sbom_review::can_refresh_cbom_migration(editor.presentation()) {
+            let mut entry = MenuItem::tr("xlsx.refresh-cbom-migration").icon("refresh")
+                .on(|this, window, cx| this.refresh_sbom_review(window, cx)).into();
             for (_, entries) in menus.menus.iter_mut() {
                 match insert_after(entries, "file.open", entry) {
                     Ok(()) => break,
