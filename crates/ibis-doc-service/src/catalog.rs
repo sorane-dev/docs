@@ -71,6 +71,7 @@ pub fn catalog() -> &'static [Tool] {
         all.extend(crate::tools_wallet::tools());
         all.extend(crate::tools_building::tools());
         all.extend(crate::tools_binding::tools());
+        all.extend(crate::tools_ontology::tools());
         all.extend(crate::tools_pdf::tools());
         all.extend(crate::tools_sanitize::tools());
         all.extend(crate::tools_security::tools());

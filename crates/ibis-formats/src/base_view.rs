@@ -2095,6 +2095,421 @@ fn extract_significant_tokens(title: &str) -> BTreeSet<String> {
         .collect()
 }
 
+// ---------------------------------------------------------------------------
+// Phase 2: Cross-Vault Entity Resolution, Golden Record & Data Health Audit
+// ---------------------------------------------------------------------------
+
+/// One occurrence of an entity value inside a Vault object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityMention {
+    pub path: String,
+    pub title: String,
+    pub kind: BaseObjectKind,
+    pub property_key: String,
+    pub raw_value: String,
+    pub source: PropertySourceLayer,
+}
+
+/// Resolved entity cluster grouping equivalent surface forms (e.g., `株式会社ソラネ` / `㈱ソラネ`)
+/// across multiple files and formats in a Vault.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityCluster {
+    pub canonical_id: String,
+    pub property_key: String,
+    pub canonical_label: String,
+    pub variants: Vec<String>,
+    pub has_variants: bool,
+    pub mentions: Vec<EntityMention>,
+}
+
+/// Default property keys inspected by cross-Vault Entity Resolution.
+pub const DEFAULT_ENTITY_KEYS: &[&str] = &["organization", "author", "topic"];
+
+/// Cluster entities across `objects` by normalized surface form (full/half-width,
+/// whitespace, punctuation, and Japanese corporate designators such as `株式会社` / `㈱` / `(株)`).
+pub fn resolve_vault_entities(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    property_keys: &[&str],
+) -> Vec<EntityCluster> {
+    let keys: &[&str] = if property_keys.is_empty() {
+        DEFAULT_ENTITY_KEYS
+    } else {
+        property_keys
+    };
+
+    // Map: (canonical_prop_key, normalized_entity_token) -> mentions
+    let mut grouped: BTreeMap<(String, String), Vec<EntityMention>> = BTreeMap::new();
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path) {
+            continue;
+        }
+        for &raw_prop in keys {
+            let prop_key = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_prop))
+                .unwrap_or_else(|| normalize_key(raw_prop));
+            let Some(val) = obj.resolve_value(&prop_key, crosswalk) else {
+                continue;
+            };
+            let source_layer = obj
+                .properties
+                .get(&prop_key)
+                .map(|p| p.source)
+                .unwrap_or(PropertySourceLayer::FileMeta);
+            let raw_items: Vec<String> = match val {
+                PropertyValue::List(items) => items,
+                other => vec![other.display_text()],
+            };
+            for item in raw_items {
+                let trimmed = item.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let norm = normalize_token(trimmed);
+                if norm.is_empty() {
+                    continue;
+                }
+                grouped
+                    .entry((prop_key.clone(), norm))
+                    .or_default()
+                    .push(EntityMention {
+                        path: obj.path.clone(),
+                        title: obj.title.clone(),
+                        kind: obj.kind,
+                        property_key: prop_key.clone(),
+                        raw_value: trimmed.to_owned(),
+                        source: source_layer,
+                    });
+            }
+        }
+    }
+
+    let mut clusters = Vec::new();
+    for ((prop_key, norm), mentions) in grouped {
+        let mut variant_counts: BTreeMap<String, (usize, PropertySourceLayer)> = BTreeMap::new();
+        for m in &mentions {
+            let entry = variant_counts
+                .entry(m.raw_value.clone())
+                .or_insert((0, m.source));
+            entry.0 += 1;
+            if m.source < entry.1 {
+                entry.1 = m.source;
+            }
+        }
+        let variants: Vec<String> = variant_counts.keys().cloned().collect();
+        let has_variants = variants.len() > 1;
+        // Pick canonical label by highest trust layer, then highest frequency, then longest surface form.
+        let canonical_label = variant_counts
+            .into_iter()
+            .min_by(|(la, (ca, sa)), (lb, (cb, sb))| {
+                sa.cmp(sb)
+                    .then_with(|| cb.cmp(ca))
+                    .then_with(|| lb.chars().count().cmp(&la.chars().count()))
+                    .then_with(|| la.cmp(lb))
+            })
+            .map(|(label, _)| label)
+            .unwrap_or_else(|| norm.clone());
+
+        clusters.push(EntityCluster {
+            canonical_id: format!("{prop_key}:{norm}"),
+            property_key: prop_key,
+            canonical_label,
+            variants,
+            has_variants,
+            mentions,
+        });
+    }
+
+    clusters.sort_by(|a, b| {
+        b.has_variants
+            .cmp(&a.has_variants)
+            .then_with(|| b.mentions.len().cmp(&a.mentions.len()))
+            .then_with(|| a.canonical_id.cmp(&b.canonical_id))
+    });
+    clusters
+}
+
+/// Winning attribute value for a synthesized Golden Entity Record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoldenEntityProperty {
+    pub key: String,
+    pub value: String,
+    pub source_path: String,
+    pub source_layer: PropertySourceLayer,
+}
+
+/// Disagreement between two files claiming different values for the same entity attribute.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityPropertyConflict {
+    pub key: String,
+    pub values: Vec<(String, String, PropertySourceLayer)>,
+}
+
+/// Synthesized Golden Record for a resolved [`EntityCluster`], combining properties across
+/// all mentioning files with trust-layer precedence and surfacing conflicts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoldenEntityRecord {
+    pub canonical_id: String,
+    pub canonical_label: String,
+    pub property_key: String,
+    pub mention_count: usize,
+    pub variants: Vec<String>,
+    pub attributes: Vec<GoldenEntityProperty>,
+    pub conflicts: Vec<EntityPropertyConflict>,
+}
+
+/// Synthesize a [`GoldenEntityRecord`] from an [`EntityCluster`] and the full Vault object list.
+pub fn synthesize_entity_record(
+    cluster: &EntityCluster,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> GoldenEntityRecord {
+    let mention_paths: BTreeSet<&str> = cluster.mentions.iter().map(|m| m.path.as_str()).collect();
+    let mut candidates: BTreeMap<String, Vec<(String, String, PropertySourceLayer, u64)>> =
+        BTreeMap::new();
+
+    let skip: BTreeSet<&str> = [
+        "title",
+        "path",
+        "page_count",
+        "row_count_est",
+        "sheet_count",
+        "column_count",
+        "columns",
+        "sheets",
+    ]
+    .into_iter()
+    .collect();
+
+    for obj in objects {
+        if !mention_paths.contains(obj.path.as_str()) {
+            continue;
+        }
+        for (raw_key, prop) in &obj.properties {
+            let key = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_key))
+                .unwrap_or_else(|| raw_key.clone());
+            if skip.contains(key.as_str()) || key == cluster.property_key {
+                continue;
+            }
+            let display = prop.value.display_text();
+            if display.trim().is_empty() {
+                continue;
+            }
+            candidates.entry(key).or_default().push((
+                display,
+                obj.path.clone(),
+                prop.source,
+                obj.modified_epoch,
+            ));
+        }
+    }
+
+    let mut attributes = Vec::new();
+    let mut conflicts = Vec::new();
+    for (key, mut entries) in candidates {
+        // Order by trust layer (lower = higher trust), then newest modified_epoch, then path.
+        entries.sort_by(|a, b| {
+            a.2.cmp(&b.2)
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        if let Some(winner) = entries.first() {
+            attributes.push(GoldenEntityProperty {
+                key: key.clone(),
+                value: winner.0.clone(),
+                source_path: winner.1.clone(),
+                source_layer: winner.2,
+            });
+        }
+        let unique_norm: BTreeSet<String> =
+            entries.iter().map(|e| normalize_token(&e.0)).collect();
+        if unique_norm.len() > 1 {
+            conflicts.push(EntityPropertyConflict {
+                key,
+                values: entries
+                    .into_iter()
+                    .map(|(v, p, s, _)| (v, p, s))
+                    .collect(),
+            });
+        }
+    }
+
+    GoldenEntityRecord {
+        canonical_id: cluster.canonical_id.clone(),
+        canonical_label: cluster.canonical_label.clone(),
+        property_key: cluster.property_key.clone(),
+        mention_count: cluster.mentions.len(),
+        variants: cluster.variants.clone(),
+        attributes,
+        conflicts,
+    }
+}
+
+/// Severity of a Vault Data Health finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataHealthSeverity {
+    Warning,
+    Info,
+}
+
+/// Category of a Vault Data Health finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DataHealthIssueKind {
+    SchemaDrift,
+    EntityVariant,
+    StaleDocument,
+    OrphanSidecar,
+}
+
+/// One actionable finding from [`audit_vault_data_health`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataHealthIssue {
+    pub kind: DataHealthIssueKind,
+    pub severity: DataHealthSeverity,
+    pub path: Option<String>,
+    pub summary: String,
+    pub suggestion: String,
+    #[serde(default)]
+    pub alias_key: Option<String>,
+    #[serde(default)]
+    pub canonical_key: Option<String>,
+}
+
+/// Aggregated Data Health & Schema Drift audit report for a Vault.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataHealthReport {
+    pub total_objects: usize,
+    pub issue_count: usize,
+    pub drift_count: usize,
+    pub variant_count: usize,
+    pub stale_count: usize,
+    pub orphan_sidecar_count: usize,
+    pub issues: Vec<DataHealthIssue>,
+}
+
+/// Audit a Vault's objects for schema drift, entity surface-form variants, stale active
+/// documents, and orphan sidecar notes.
+pub fn audit_vault_data_health(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    now_epoch: u64,
+    stale_days: u64,
+) -> DataHealthReport {
+    let mut issues = Vec::new();
+    let mut drift_count = 0usize;
+    let mut variant_count = 0usize;
+    let mut stale_count = 0usize;
+    let mut orphan_sidecar_count = 0usize;
+
+    // 1. Schema drift: unmerged synonym keys
+    for cand in suggest_property_merges(objects, crosswalk) {
+        drift_count += 1;
+        issues.push(DataHealthIssue {
+            kind: DataHealthIssueKind::SchemaDrift,
+            severity: DataHealthSeverity::Warning,
+            path: None,
+            summary: format!(
+                "未統合プロパティ `{}`（{} 件）— `{}` と同義の可能性があります",
+                cand.alias_key, cand.affected_count, cand.canonical_key
+            ),
+            suggestion: format!("Crosswalk で `{}` → `{}` へ統合", cand.alias_key, cand.canonical_key),
+            alias_key: Some(cand.alias_key),
+            canonical_key: Some(cand.canonical_key),
+        });
+    }
+
+    // 2. Entity surface-form variants
+    for cluster in resolve_vault_entities(objects, crosswalk, DEFAULT_ENTITY_KEYS) {
+        if cluster.has_variants {
+            variant_count += 1;
+            let sample_path = cluster.mentions.first().map(|m| m.path.clone());
+            issues.push(DataHealthIssue {
+                kind: DataHealthIssueKind::EntityVariant,
+                severity: DataHealthSeverity::Warning,
+                path: sample_path,
+                summary: format!(
+                    "表記ゆれ（{}）: {} → 推奨「{}」（{} 件）",
+                    cluster.property_key,
+                    cluster.variants.join(" / "),
+                    cluster.canonical_label,
+                    cluster.mentions.len()
+                ),
+                suggestion: format!("表記を「{}」へ統一", cluster.canonical_label),
+                alias_key: None,
+                canonical_key: None,
+            });
+        }
+    }
+
+    // 3. Stale active documents (in-progress status untouched for >= stale_days)
+    let stale_secs = stale_days.saturating_mul(86_400);
+    let non_sidecar_paths: BTreeSet<&str> = objects
+        .iter()
+        .filter(|o| !is_sidecar_meta_path(&o.path))
+        .map(|o| o.path.as_str())
+        .collect();
+
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path) {
+            if let Some(target) = obj.path.strip_suffix(".meta.md") {
+                if !non_sidecar_paths.contains(target) {
+                    orphan_sidecar_count += 1;
+                    issues.push(DataHealthIssue {
+                        kind: DataHealthIssueKind::OrphanSidecar,
+                        severity: DataHealthSeverity::Info,
+                        path: Some(obj.path.clone()),
+                        summary: format!("孤立サイドカー: {}（対象 {} が見つかりません）", obj.path, target),
+                        suggestion: "対象ファイルの移動先に追従するか、不要なら削除してください".to_owned(),
+                        alias_key: None,
+                        canonical_key: None,
+                    });
+                }
+            }
+            continue;
+        }
+
+        if now_epoch > 0 && stale_secs > 0 && obj.modified_epoch > 0 {
+            let age = now_epoch.saturating_sub(obj.modified_epoch);
+            let is_wip = obj
+                .resolve_value("status", crosswalk)
+                .map(|v| v.display_text().to_lowercase())
+                .is_some_and(|s| {
+                    matches!(
+                        s.as_str(),
+                        "未読" | "精読中" | "対応中" | "確認中" | "draft" | "wip" | "in_progress" | "todo"
+                    )
+                });
+            if is_wip && age >= stale_secs {
+                let days = age / 86_400;
+                stale_count += 1;
+                issues.push(DataHealthIssue {
+                    kind: DataHealthIssueKind::StaleDocument,
+                    severity: DataHealthSeverity::Info,
+                    path: Some(obj.path.clone()),
+                    summary: format!("鮮度低下: {}（{} 日間未更新）", obj.title, days),
+                    suggestion: "ステータスを見直すか、最新情報を追記してください".to_owned(),
+                    alias_key: None,
+                    canonical_key: None,
+                });
+            }
+        }
+    }
+
+    issues.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.summary.cmp(&b.summary)));
+    DataHealthReport {
+        total_objects: non_sidecar_paths.len(),
+        issue_count: issues.len(),
+        drift_count,
+        variant_count,
+        stale_count,
+        orphan_sidecar_count,
+        issues,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2284,6 +2699,109 @@ mod tests {
         assert!(!hits.is_empty());
         assert_eq!(hits[0].path, "notes/comparison.md");
         assert!(hits[0].reasons.iter().any(|r| r.contains("#research")));
+    }
+
+    #[test]
+    fn resolves_japanese_entity_variants_and_synthesizes_golden_record() {
+        let mut a = VaultObjectRecord {
+            path: "certs/employment.xlsx".into(),
+            title: "就労証明書".into(),
+            kind: BaseObjectKind::Xlsx,
+            doc_type: None,
+            sidecar_path: None,
+            size_bytes: 10_000,
+            modified_epoch: 1_765_000_000,
+            tags: Vec::new(),
+            properties: BTreeMap::new(),
+        };
+        a.insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Credential,
+        );
+        a.insert_property(
+            "status",
+            PropertyValue::Text("提出済".into()),
+            PropertySourceLayer::Credential,
+        );
+
+        let mut b = VaultObjectRecord {
+            path: "notes/vendor_memo.md".into(),
+            title: "取引先メモ".into(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: Some("note".into()),
+            sidecar_path: None,
+            size_bytes: 2_000,
+            modified_epoch: 1_764_000_000,
+            tags: Vec::new(),
+            properties: BTreeMap::new(),
+        };
+        b.insert_property(
+            "organization",
+            PropertyValue::Text("㈱ソラネ".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+        b.insert_property(
+            "status",
+            PropertyValue::Text("確認中".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let objects = vec![a, b];
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        assert_eq!(clusters.len(), 1);
+        assert!(clusters[0].has_variants);
+        assert_eq!(clusters[0].canonical_label, "株式会社ソラネ");
+        assert_eq!(clusters[0].mentions.len(), 2);
+
+        let golden = synthesize_entity_record(&clusters[0], &objects, None);
+        assert_eq!(golden.canonical_label, "株式会社ソラネ");
+        assert_eq!(golden.conflicts.len(), 1);
+        assert_eq!(golden.conflicts[0].key, "status");
+        assert_eq!(
+            golden
+                .attributes
+                .iter()
+                .find(|p| p.key == "status")
+                .map(|p| p.value.as_str()),
+            Some("提出済")
+        );
+    }
+
+    #[test]
+    fn audits_vault_data_health_for_drift_variants_staleness_and_orphans() {
+        let mut objects = sample_research_objects();
+        // Add an orphan sidecar whose target no longer exists
+        objects.push(VaultObjectRecord {
+            path: "refs/deleted.pdf.meta.md".into(),
+            title: "deleted.pdf.meta.md".into(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: Some("file-meta".into()),
+            sidecar_path: None,
+            size_bytes: 120,
+            modified_epoch: 1_765_000_000,
+            tags: Vec::new(),
+            properties: BTreeMap::new(),
+        });
+        // Add a variant organization across two files
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[1].insert_property(
+            "organization",
+            PropertyValue::Text("㈱ソラネ".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        // Simulate 120 days after the PDF's modified_epoch
+        let now = 1_765_000_000 + 120 * 86_400;
+        let report = audit_vault_data_health(&objects, None, now, 90);
+        assert!(report.drift_count >= 1, "should detect unmerged `category`");
+        assert_eq!(report.variant_count, 1, "should detect org variant");
+        assert!(report.stale_count >= 1, "should detect stale 精読中 PDF");
+        assert_eq!(report.orphan_sidecar_count, 1, "should detect orphan sidecar");
     }
 }
 
