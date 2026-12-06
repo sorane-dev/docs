@@ -48,6 +48,10 @@ const RELATIONSHIP_COLUMNS: &[&str] = &[
 ];
 
 mod impact;
+mod migration;
+pub use migration::{
+    can_refresh_migration_ledger, migration_ledger_xlsx, refresh_migration_ledger_xlsx,
+};
 
 struct CryptoInventory {
     assets: Vec<Row>,
@@ -288,7 +292,7 @@ pub fn compare_xlsx(inputs: [(&str, &[u8]); 2]) -> Result<Vec<u8>, String> {
         .cloned()
         .collect();
     let (dependents, providers) = impact::rows(
-        [
+        &[
             (impact::SNAPSHOT_LABELS[0], &old),
             (impact::SNAPSHOT_LABELS[1], &new),
         ],
