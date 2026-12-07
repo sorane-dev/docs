@@ -26,6 +26,13 @@
       badge: '動的演出',
     },
     {
+      title: 'ソフトウェア設計書・仕様書ショーケース（UI定義 / STRIDE / SLO / 要件追跡）',
+      subtitle: '赤ピン付き画面モック・ui-spec・API契約・Gherkin・ADR・STRIDE・SLO・RACIをネイティブ DOCX 化＆自動診断',
+      name: 'software-spec-showcase.md',
+      url: '/samples/software-spec-showcase.md',
+      badge: '設計書',
+    },
+    {
       title: 'Spot 受付名簿テンプレート（JSON 展開・名寄せ）',
       subtitle: 'Sorane Spot の受付フォームから回収した JSON を SORANE.JSONTABLE・FIELDMATCH で一覧・集計',
       name: 'spot-roster-template.sheet.md',

@@ -1,0 +1,183 @@
+---
+title: soraneDocs ソフトウェア設計書・仕様書ショーケース
+design_system: dads
+---
+
+# soraneDocs ソフトウェア設計書・仕様書ショーケース
+
+本ドキュメントは、**Markdown だけで本格的なソフトウェア基本設計書・画面設計書・運用設計書を執筆し、そのまま Word（`.docx`）へネイティブ表・図表・赤ピン付き画面モックとして書き出せる** ことを示すエンジニア向けデモです（`https://docs.sorane.dev` でライブプレビュー・DOCX 出力・仕様自動診断が可能）。
+
+## 1. 改版履歴・承認欄（`rev-history`）
+
+```rev-history
+revisions:
+  - { version: "1.0", date: "2026-12-01", author: "Platform Eng", summary: "初版作成（要件・構成・画面項目定義）", approver: "Tech Lead" }
+  - { version: "1.1", date: "2026-12-07", author: "DX 推進チーム", summary: "STRIDE 脅威モデル・SLO・RACI を追加", approver: "VP Eng" }
+approvals:
+  prepared: "設計担当"
+  reviewed: "アーキテクト"
+  approved: "責任者"
+```
+
+## 2. 要件一覧（トレーサビリティ起点）
+
+| 要件 ID | 区分 | 要件内容 | 優先度 |
+| --- | --- | --- | --- |
+| REQ-001 | 画面・入力 | 申請者名（最大 60 文字・必須）とメールアドレスを入力検証できること | Must |
+| REQ-002 | API・処理 | 申請データを受付 API へ送信し、受付番号を即時返却して完了画面へ遷移すること | Must |
+| REQ-003 | 品質・運用 | API 可用性 99.9% および p99 レイテンシ 300ms 以下を維持すること | Should |
+| REQ-004 | セキュリティ | 改ざん防止のため受付データへ電子署名（COSE / VC）を付与し監査証跡を残すこと | Must |
+
+## 3. システム構成 & クレート構造（`arch` / `tree`）
+
+```arch
+title: "オンライン申請サブシステム構成"
+zones:
+  - id: edge
+    label: "Edge / Web UI"
+    nodes:
+      - { id: browser, label: "docs.sorane.dev", sub: "WASM + Split Editor", icon: "browser" }
+      - { id: worker, label: "Workers Edge", sub: "TLS + Rate Limit", icon: "cf:workers" }
+  - id: core
+    label: "Application Core"
+    nodes:
+      - { id: api, label: "Intake API", sub: "Validation + COSE Sign", icon: "api" }
+  - id: data
+    label: "Storage"
+    nodes:
+      - { id: db, label: "Vault / Ledger", sub: "Immutable Audit Log", icon: "db" }
+edges:
+  - "browser -> worker: HTTPS"
+  - "worker -> api: RPC"
+  - "api -> db: Write"
+```
+
+```tree title="crates/intake-service/"
+crates/intake-service/
+  src/
+    lib.rs          # 公開エントリポイント
+    handler.rs      # POST /api/v1/applications ハンドラ
+    validator.rs    # 項目検証（REQ-001）
+    signer.rs       # COSE / VC 電子署名（REQ-004）
+  tests/
+    acceptance.feature # Gherkin 受入シナリオ
+```
+
+## 4. 画面モック（`browser html annotate=true`）と画面項目定義（`ui-spec`）
+
+`browser html annotate=true` で `data-spec-id="..."` に自動で赤ピンを重畳し、直下の `ui-spec` と `diagnose_markdown_specification` で 1 対 1 突合します。
+
+```browser html annotate=true width=620 height=230
+<div style="padding:18px;font-family:sans-serif;background:#f8fafc;border:1px solid #cbd5e1;border-radius:10px">
+  <h3 style="margin:0 0 12px;color:#0f172a">オンライン申請入力（SCR-001）</h3>
+  <div style="margin-bottom:10px">
+    <label style="display:inline-block;width:120px;font-weight:700">申請者名 *</label>
+    <input data-spec-id="F-01" type="text" value="山田 太郎" style="padding:6px 10px;border:1px solid #94a3b8;border-radius:6px;width:240px" />
+  </div>
+  <div style="margin-bottom:14px">
+    <label style="display:inline-block;width:120px;font-weight:700">連絡先メール *</label>
+    <input data-spec-id="F-02" type="email" value="applicant@example.jp" style="padding:6px 10px;border:1px solid #94a3b8;border-radius:6px;width:240px" />
+  </div>
+  <button data-spec-id="B-01" type="submit" style="background:#0017c1;color:#fff;border:none;padding:8px 18px;border-radius:6px;font-weight:700">申請を送信</button>
+  <button data-spec-id="B-02" type="button" style="margin-left:10px;background:#e2e8f0;color:#1e293b;border:none;padding:8px 14px;border-radius:6px">下書き保存</button>
+</div>
+```
+
+```ui-spec
+screen_id: SCR-001
+title: オンライン申請入力
+route: /apply/new
+roles: [citizen, clerk]
+items:
+  - { id: F-01, label: 申請者名, type: text, required: true, max_length: 60, validation: "全角・半角文字のみ", bind: "submitApplication.applicantName", req: REQ-001 }
+  - { id: F-02, label: 連絡先メール, type: email, required: true, max_length: 120, validation: "RFC 5322 形式", bind: "submitApplication.email", req: REQ-001 }
+  - { id: B-01, label: 申請を送信, type: button, action: "POST /api/v1/applications", next: SCR-002, req: REQ-002 }
+  - { id: B-02, label: 下書き保存, type: button, action: "Local Vault Save", note: "オフライン一時保存", req: REQ-001 }
+```
+
+## 5. API 契約（`api`）と受入条件（`gherkin`）
+
+```api
+method: POST
+path: /api/v1/applications
+status: 201 Created
+summary: オンライン申請を受理し、COSE 署名付き受付番号を発行する
+request: '{"applicantName":"山田 太郎","email":"applicant@example.jp"}'
+response: '{"receiptId":"RCPT-2026-0001","signed":true}'
+```
+
+```gherkin
+# language: ja
+機能: オンライン申請の受理と改ざん防止
+
+  @REQ_001 @REQ_002 @REQ_004
+  シナリオ: 正常な申請入力で受付番号が発行される
+    前提 申請画面 SCR-001 を開いている
+    もし 申請者名に "山田 太郎"、連絡先メールに "applicant@example.jp" を入力して送信する
+    ならば 受付 API が 201 Created と COSE 署名付き受付番号を返し SCR-002 へ遷移する
+
+  @REQ_003
+  シナリオ: 高負荷時でも応答時間目標を満たす
+    前提 100 RPS の負荷がかかっている
+    ならば p99 レイテンシは 300ms 以下を維持する
+```
+
+## 6. アーキテクチャ決定記録（`adr`）
+
+```adr
+id: ADR-012
+title: 仕様書の正本を Markdown + YAML ブロックに統一する
+status: ACCEPTED
+context: Word 設計書とコード・テスト仕様が乖離し、レビュー時の差分確認に膨大な工数がかかっていた
+decision: Markdown を単一正本とし、DOCX 提出物と変更履歴（Track Changes）は soraneDocs から自動生成する
+options:
+  - { name: "Markdown 正本 + soraneDocs 自動生成", chosen: true, pros: "Git 差分・CI 診断・DOCX/PPTX 両対応", cons: "初回テンプレート整備が必要" }
+  - { name: "Word 手動編集", chosen: false, pros: "既存慣習に近い", cons: "マージ衝突・要件追跡不能" }
+consequences: CI で要件漏れ・画面項目不整合を 0 件に保ちつつ、提出用 Word も 1 コマンドで生成できる
+```
+
+## 7. セキュリティ脅威モデル（`stride`）・SLO（`slo`）・運用分担（`raci`）・計画（`roadmap`）
+
+```stride
+component: Intake API (/api/v1/applications)
+threats:
+  - { category: Spoofing, threat: 第三者によるなりすまし申請, severity: High, mitigation: マイナンバーカード / OIDC 認証, status: Mitigated }
+  - { category: Tampering, threat: 提出後の申請内容改ざん, severity: High, mitigation: COSE 署名＋追記専用監査ログ（REQ-004）, status: Mitigated }
+  - { category: DenialOfService, threat: 大量リクエストによる枯渇, severity: Medium, mitigation: Cloudflare Workers レート制限, status: Mitigated }
+```
+
+```slo
+service: Intake API
+window: 30d
+objectives:
+  - { name: 可用性, indicator: "非 5xx 応答率", target: "99.9%", budget: "43分/月", alert: "Burn rate > 6x (5m)" }
+  - { name: 応答遅延, indicator: "POST /applications p99", target: "<= 300ms", budget: "0.1%", alert: "p99 > 300ms (10m)" }
+```
+
+```raci
+roles: [DX推進課, 原課, 開発チーム, SRE]
+tasks:
+  - name: 要件定義・承認
+    assignments: { DX推進課: A, 原課: R, 開発チーム: C, SRE: I }
+  - name: 仕様診断・CI ゲート運用
+    assignments: { DX推進課: I, 原課: I, 開発チーム: R, SRE: A }
+  - name: 障害一次対応・ポストモーテム
+    assignments: { DX推進課: C, 原課: I, 開発チーム: C, SRE: R }
+```
+
+```roadmap
+title: "オンライン申請基盤 リリース計画"
+periods: [Q1, Q2, Q3, Q4]
+lanes:
+  - name: "設計・契約"
+    items:
+      - { title: "要件・UI-Spec・API 契約確定", start: Q1, end: Q1, status: done, owner: "DX課" }
+      - { title: "セキュリティ監査・STRIDE 検証", start: Q2, end: Q2, status: active, owner: "SRE" }
+  - name: "実装・運用"
+    items:
+      - { title: "Intake API + COSE 署名実装", start: Q2, end: Q3, status: active, owner: "開発" }
+      - { title: "本番切替・FAQ 連携公開", start: Q4, end: Q4, status: planned, owner: "全課" }
+milestones:
+  - { period: Q2, label: "β版リリース" }
+  - { period: Q4, label: "本番 GA" }
+```

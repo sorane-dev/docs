@@ -18292,6 +18292,41 @@ decision: ibis-formatsで直接生成する
     }
 
     #[test]
+    fn markdown_dogfood_software_spec_showcase_and_extension_architecture_pass_diagnostics() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (rel, min_tables) in [
+            ("www/samples/software-spec-showcase.md", 11usize),
+            ("docs/design/sorane-extension-architecture.md", 8usize),
+        ] {
+            let text = std::fs::read_to_string(root.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            let report = diagnose_markdown_specification(&text, Some(&root), None);
+            assert!(
+                report.diagnostics.is_empty(),
+                "{rel} must have 0 spec diagnostics, got: {:?}",
+                report.diagnostics
+            );
+            let opened = open_markdown(text.into_bytes())
+                .unwrap_or_else(|e| panic!("open {rel} as docx: {e:?}"));
+            let flow = opened.presentation.flow.as_deref().expect("flow");
+            let tables = flow
+                .body
+                .iter()
+                .filter(|b| matches!(b, Block::Table(_)))
+                .count();
+            assert!(
+                tables >= min_tables,
+                "{rel} expected >={min_tables} native DOCX tables, got {tables}"
+            );
+            let docx = opened
+                .source
+                .save(&opened.presentation, crate::SaveOptions::default())
+                .unwrap_or_else(|e| panic!("save {rel} docx: {e:?}"));
+            assert!(docx.len() > 8_000, "{rel} saved docx unexpectedly small");
+        }
+    }
+
+    #[test]
     fn markdown_classification_embeds_metadata_and_template_labels_in_docx_and_pptx() {
         // 1. Markdown -> DOCX auto classification header + custom.xml + roundtrip
         let md_doc = "\

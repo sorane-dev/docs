@@ -59,3 +59,97 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
 - **今後の段階的整理方針**:
   - GIS/CAD/点群（`gis.rs`, `cad.rs`, `point_cloud.rs`, `geopackage.rs`, `landxml.rs`）および `form_assist/` は `ibis-formats::Opened` / `Error` と密接に連携するため、当面は `ibis-formats` の Cargo feature flags（`geopackage-sqlite`, `point-cloud`, `form-pdf`）と `--no-default-features` CI チェックで軽量ビルド境界を維持する。
 
+---
+
+## 5. 構造化アーキテクチャ仕様（Dogfooding — `soraneDocs` 仕様ブロック）
+
+本節は `soraneDocs` 自身の設計書ブロック（`rev-history` / `arch` / `tree` / `adr` / `slo` / `stride` / `raci`）で記述しており、`docs.sorane.dev` で開くだけでそのまま Word 設計書（`.docx`）へ組版されます。
+
+```rev-history
+revisions:
+  - { version: "1.0", date: "2026-12-06", author: "sorane-dev", summary: "Phase 3 クレート分離と feature 境界を策定", approver: "Maintainer" }
+  - { version: "1.1", date: "2026-12-07", author: "sorane-dev", summary: "設計書ブロックによるアーキテクチャ・SLO・STRIDE・RACI を統合", approver: "Maintainer" }
+```
+
+```arch
+title: "soraneDocs クレート境界と依存方向"
+zones:
+  - id: apps
+    label: "Frontend / Surfaces"
+    nodes:
+      - { id: web, label: "docs.sorane.dev", sub: "WASM + Workers", icon: "browser" }
+      - { id: desktop, label: "ibis-office-app", sub: "GPUI Desktop + CLI", icon: "api" }
+      - { id: mcp, label: "ibis-doc-service", sub: "MCP Tools", icon: "api" }
+  - id: core
+    label: "Format & Model Core"
+    nodes:
+      - { id: formats, label: "ibis-formats", sub: "OOXML / Markdown / FAQ", icon: "api" }
+      - { id: model, label: "ibis-doc-model", sub: "Flow / Slide / Compare", icon: "db" }
+  - id: kits
+    label: "Isolated Sorane Crates"
+    nodes:
+      - { id: kit, label: "sorane-format-kit", sub: "XML / SVG / Encoding", icon: "k8s:pod" }
+      - { id: sec, label: "sorane-pki / vc / identity", sub: "Crypto & Credentials", icon: "auth" }
+edges:
+  - "web -> formats: WASM"
+  - "desktop -> formats: Native"
+  - "mcp -> formats: Service"
+  - "formats -> model: IR"
+  - "formats -> kit: Low-level"
+  - "formats -> sec: Verify"
+```
+
+```tree title="crates/ (主要モジュール配置)"
+crates/
+  sorane-format-kit/       # XML / SVG / 文字コード共通基盤
+  sorane-pki/              # X.509 / CMS / OpenPGP / age
+  sorane-vc/               # SD-JWT VC / ISO mDoc / OID4VP
+  sorane-identity/         # JPKI / JPDL / ePassport
+  ibis-doc-model/          # FlowDocument / Slide / Track Changes Compare
+  ibis-formats/src/
+    format_registry.rs     # 拡張フォーマット単一登録源
+    markdown/
+      slide_layout.rs      # 自動レイアウト & 幾何診断
+      tech_slides.rs       # arch / adr / roadmap / incident / tree
+      dynamic_slides.rs    # wordcloud / bar-race / code-morph / quiz / sankey
+      spec_blocks.rs       # ui-spec / rev-history / raci / slo / stride / redline DOCX
+      faq_dataset.rs       # sorane-faq/0.1 Vault <-> XLSX / JSON-LD / Linter
+```
+
+```adr
+id: ADR-ARCH-001
+title: sorane 独自拡張は専用モジュール・独立クレートへ隔離し upstream 衝突を最小化する
+status: ACCEPTED
+context: upstream ibisjp/ibis-office への追従を続けながら、自治体・技術文書向け拡張を高速に追加する必要がある
+decision: 暗号・VC・本人確認は独立クレートへ分離し、Markdown 拡張は markdown/ 配下の専用サブモジュールへ閉じ込める
+options:
+  - { name: "専用モジュール＋独立クレート分離", chosen: true, pros: "upstream マージ衝突を最小化し WASM/軽量ビルドを保護", cons: "再エクスポート層の維持が必要" }
+  - { name: "既存ファイルへ直接追記", chosen: false, pros: "初期実装がわずかに速い", cons: "リベース衝突と依存肥大化が頻発" }
+consequences: --no-default-features ビルドと WASM ビルドを壊さずに新フォーマット・設計書機能を追加できる
+```
+
+```slo
+service: soraneDocs Core & Web (docs.sorane.dev)
+window: 30d
+objectives:
+  - { name: 設計書・スライド診断, indicator: "主要ショーケースの幾何・仕様警告件数", target: "0 warnings", budget: "0", alert: "CI テスト失敗で即時ブロック" }
+  - { name: 軽量クレートビルド, indicator: "default-features=false コンパイル", target: "100% PASS", budget: "0", alert: "PR/push CI で検知" }
+```
+
+```stride
+component: soraneDocs Markdown / WASM / Vault パイプライン
+threats:
+  - { category: InformationDisclosure, threat: 公開 FAQ や提出資料への PII 誤混入, severity: High, mitigation: FAQ Linter + PII チェック + FOI 墨消し, status: Mitigated }
+  - { category: Tampering, threat: 外部 HTML / SVG によるスクリプト実行, severity: High, mitigation: JS エンジン非搭載の純 Rust ラスタライザ（browser_html.rs）, status: Mitigated }
+```
+
+```raci
+roles: [Maintainer, Core Eng, Web Eng, CI]
+tasks:
+  - name: upstream 追従リベース
+    assignments: { Maintainer: A, Core Eng: R, Web Eng: C, CI: I }
+  - name: Web ビルド & docs.sorane.dev デプロイ
+    assignments: { Maintainer: A, Core Eng: C, Web Eng: R, CI: R }
+```
+
+
