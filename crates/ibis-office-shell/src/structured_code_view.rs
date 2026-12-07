@@ -234,28 +234,15 @@ impl StructuredCodeView {
         if !card.evidence.expired
             && let Some(path) = card.path.clone()
         {
-            if let Some(digest) = card.evidence.passkey_digest {
-                let button = Button::new("card-present");
-                #[cfg(feature = "scenarios")]
-                let button = crate::scenario::button_probe::observe(button, "card-present".into());
+            if card.evidence.passkey_digest.is_some() {
                 actions = actions.child(
-                    button
+                    Button::new("card-present")
                         .xsmall()
                         .primary()
                         .label(text("card-presentation.action"))
                         .disabled(card.exporting_vp)
                         .on_click(cx.listener(move |view, _, window, cx| {
-                            if let Some(card) = view.card.as_mut().filter(|card| !card.exporting_vp)
-                            {
-                                card.exporting_vp = true;
-                                crate::card_presentation_dialog::export(
-                                    path.clone(),
-                                    digest,
-                                    window,
-                                    cx,
-                                );
-                                cx.notify();
-                            }
+                            view.present_passkey_evidence(window, cx);
                         })),
                 );
             } else if card.evidence.cose_mdoc {
@@ -384,6 +371,20 @@ impl StructuredCodeView {
             };
         }
         Some(header)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn present_passkey_evidence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.card.as_mut().filter(|card| !card.exporting_vp && !card.evidence.expired)
+        else {
+            return;
+        };
+        let (Some(path), Some(digest)) = (card.path.clone(), card.evidence.passkey_digest) else {
+            return;
+        };
+        card.exporting_vp = true;
+        crate::card_presentation_dialog::export(path, digest, window, cx);
+        cx.notify();
     }
 
     #[cfg(any(target_os = "macos", target_os = "android", target_os = "ios"))]

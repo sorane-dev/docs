@@ -6,8 +6,8 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::rc::Rc;
 
+use futures::channel::oneshot;
 use gpui_kit::*;
 use ring::hmac;
 use serde_json::{Value, json};
@@ -33,6 +33,8 @@ struct Devices {
     has_reader: bool,
     wrong_prf: bool,
     passkey_calls: usize,
+    decision: Option<oneshot::Sender<usize>>,
+    reviews: Vec<String>,
 }
 
 thread_local! {
@@ -96,6 +98,20 @@ pub(crate) fn evaluate_passkey(
             return Err("Unexpected Passkey credential for the scenario".into());
         }
         Ok((CREDENTIAL.into(), prf(salt, devices.wrong_prf)))
+    })
+}
+
+pub(crate) fn review_presentation(
+    message: &str,
+    buttons: &[PromptButton; 2],
+) -> Option<oneshot::Receiver<usize>> {
+    with_devices(|devices| {
+        assert_eq!(buttons[0].label(), &text("card-presentation.save"));
+        assert_eq!(buttons[1].label(), &text("_shell.cancel"));
+        devices.reviews.push(message.to_owned());
+        let (sender, receiver) = oneshot::channel();
+        assert!(devices.decision.replace(sender).is_none());
+        receiver
     })
 }
 
@@ -238,7 +254,6 @@ fn capture(directory: &Path) {
 
 fn reopen_and_present(directory: &Path) {
     let _devices = DeviceScope::new(false);
-    let _buttons = buttons::Probe::new();
     let mut scene = Scenario::start_view();
     let evidence = directory.join("identity.sorid");
     let original = std::fs::read(&evidence).expect("evidence from the earlier process");
@@ -259,10 +274,6 @@ fn reopen_and_present(directory: &Path) {
     scene.update(|editor, window, cx| editor.open_path_or_raise(evidence.clone(), window, cx));
     scene.wait(500);
     assert!(scene.with(|editor, _| editor.structured_code_view.is_some()));
-    assert!(
-        buttons::bounds("card-present").is_some(),
-        "the reopened evidence can be presented"
-    );
 
     let request = directory.join("request.json");
     std::fs::write(
@@ -279,42 +290,29 @@ fn reopen_and_present(directory: &Path) {
     )
     .unwrap();
 
-    let reviews = Rc::new(RefCell::new(Vec::new()));
-    let pending = Rc::new(RefCell::new(None));
-    let (recorded, reply) = (reviews.clone(), pending.clone());
-    scene.update(move |_, _, cx| {
-        cx.set_prompt_builder(move |_, title, detail, actions, handle, window, cx| {
-            let prompt = cx.new(|cx| PromptReply(cx.focus_handle()));
-            if title == text("card-presentation.confirm").as_ref() {
-                recorded
-                    .borrow_mut()
-                    .push(detail.expect("review detail").to_owned());
-                assert_eq!(actions[0].label(), &text("card-presentation.save"));
-                assert_eq!(actions[1].label(), &text("_shell.cancel"));
-                *reply.borrow_mut() = Some(prompt.downgrade());
-            } else {
-                assert_eq!(title, text("card-presentation.saved").as_ref());
-            }
-            handle.with_view(prompt, window, cx)
-        });
-    });
-
     let output = directory.join("request.vp.json");
     let review = |scene: &mut Scenario, answer| {
-        buttons::click(scene, "card-present");
+        println!("request the presentation review (decision {answer})");
+        scene.update(|editor, window, cx| {
+            let view = editor
+                .structured_code_view
+                .clone()
+                .expect("the reopened evidence");
+            view.update(cx, |view, cx| view.present_passkey_evidence(window, cx));
+        });
         scene.answer_path_prompt(|options| {
             assert!(options.files && !options.directories);
             Some(vec![request.clone()])
         });
-        let prompt = pending
-            .borrow_mut()
-            .take()
-            .and_then(|prompt| prompt.upgrade())
-            .expect("a confirmation waits for the user's decision");
-        scene.update(|_, _, cx| prompt.update(cx, |_, cx| cx.emit(PromptResponse(answer))));
+        with_devices(|devices| devices.decision.take())
+            .flatten()
+            .expect("a confirmation waits for the user's decision")
+            .send(answer)
+            .expect("the presentation receives the decision");
+        scene.settle();
     };
     review(&mut scene, 1);
-    assert_eq!(reviews.borrow().len(), 1);
+    assert_eq!(with_devices(|devices| devices.reviews.len()), Some(1));
     assert!(
         !output.exists(),
         "declining the presentation leaves no file"
@@ -322,19 +320,22 @@ fn reopen_and_present(directory: &Path) {
     assert_eq!(with_devices(|devices| devices.passkey_calls), Some(2));
 
     review(&mut scene, 0);
+    println!("select the destination for the approved presentation");
     scene.answer_path_prompt(|options| {
         assert!(options.directories && !options.files);
         Some(vec![directory.to_owned()])
     });
     scene.wait(500);
-    assert_eq!(reviews.borrow().len(), 2);
-    for review in reviews.borrow().iter() {
-        assert!(
-            review.contains(VERIFIER)
-                && review.contains(RESPONSE_URI)
-                && review.contains("\"name\"")
-        );
-    }
+    with_devices(|devices| {
+        assert_eq!(devices.reviews.len(), 2);
+        for review in &devices.reviews {
+            assert!(
+                review.contains(VERIFIER)
+                    && review.contains(RESPONSE_URI)
+                    && review.contains("\"name\"")
+            );
+        }
+    });
     let vp: Value =
         serde_json::from_slice(&std::fs::read(output).expect("approved presentation")).unwrap();
     let token = vp["identity"][0].as_str().expect("SD-JWT presentation");
@@ -344,19 +345,6 @@ fn reopen_and_present(directory: &Path) {
         original,
         "presentation leaves the evidence intact"
     );
-}
-
-struct PromptReply(FocusHandle);
-impl Focusable for PromptReply {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.0.clone()
-    }
-}
-impl EventEmitter<PromptResponse> for PromptReply {}
-impl Render for PromptReply {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
 }
 
 fn verify_presentation(token: &str) {

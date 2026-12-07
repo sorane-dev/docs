@@ -126,6 +126,12 @@ pub(crate) fn export(
                 PromptButton::cancel(text("_shell.cancel")),
             ];
             let Ok(confirmation) = view.update_in(cx, |_, window, cx| {
+                #[cfg(feature = "scenarios")]
+                if let Some(reply) = crate::scenario::native_card_evidence::review_presentation(
+                    &message, &buttons,
+                ) {
+                    return reply;
+                }
                 window.prompt(
                     PromptLevel::Warning,
                     &text("card-presentation.confirm"),
