@@ -5,23 +5,11 @@
 
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { extname, join, resolve } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { createMemoryRelayStore, dispatchSpotRelay } from '../worker/spot-relay.js';
-
-const ROOT = resolve(import.meta.dirname, '..');
-const WWW_DIR = join(ROOT, 'www');
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.mjs': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.webmanifest': 'application/manifest+json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-};
+import { startLocalBrowserWorker } from './local-browser-worker.mjs';
 
 function findBrowserExecutable() {
   const envPath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || process.env.IBIS_CHROME_PATH;
@@ -40,62 +28,28 @@ function findBrowserExecutable() {
   return undefined;
 }
 
-const store = createMemoryRelayStore();
-
-const server = createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
-  if (urlPath.startsWith('/api/relay/v1/')) {
-    const chunks = [];
-    for await (const c of req) chunks.push(c);
-    const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
-    const webReq = new Request(`http://127.0.0.1${req.url}`, {
-      method: req.method,
-      headers: req.headers,
-      body,
-    });
-    const webRes = await dispatchSpotRelay(webReq, {}, store);
-    if (webRes) {
-      res.writeHead(webRes.status, Object.fromEntries(webRes.headers.entries()));
-      res.end(Buffer.from(await webRes.arrayBuffer()));
-      return;
-    }
-  }
-
-  let rel = urlPath === '/' ? '/index.html' : urlPath;
-  if (rel.endsWith('/')) rel += 'index.html';
-  const filePath = resolve(WWW_DIR, '.' + rel);
-  if (!filePath.startsWith(WWW_DIR)) {
-    res.writeHead(403).end('Forbidden');
-    return;
-  }
-  try {
-    const bytes = await readFile(filePath);
-    res.writeHead(200, { 'content-type': MIME[extname(filePath)] || 'application/octet-stream' });
-    res.end(bytes);
-  } catch {
-    res.writeHead(404).end('Not found');
-  }
-});
-
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const { port } = server.address();
-const baseUrl = `http://127.0.0.1:${port}`;
-
-const executablePath = findBrowserExecutable();
-const browser = await chromium.launch({
-  headless: true,
-  args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-  ...(executablePath ? { executablePath } : {}),
-});
-
+const persist = await mkdtemp(join(tmpdir(), 'sorane-spot-e2e-'));
+let worker;
+let browser;
 try {
+  worker = await startLocalBrowserWorker({ persist });
+  const baseUrl = worker.url.origin;
+  const submitUrl = `${baseUrl}/api/relay/v1/submit`;
+  const executablePath = findBrowserExecutable();
+  browser = await chromium.launch({
+    headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
+    ...(executablePath ? { executablePath } : {}),
+  });
+
   // 1. Organizer issues tenant keys, shareable ?mz= URL, and display QR.
-  const orgContext = await browser.newContext({ acceptDownloads: true });
+  const orgContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });
+  orgContext.setDefaultTimeout(15_000);
   const orgPage = await orgContext.newPage();
   const errors = [];
   orgPage.on('pageerror', (e) => errors.push(e.message));
 
-  await orgPage.goto(`${baseUrl}/spot/`, { waitUntil: 'networkidle' });
+  await orgPage.goto(`${baseUrl}/spot/`, { waitUntil: 'domcontentloaded' });
   await orgPage.click('#tab-setup');
   await orgPage.fill('#setup-tenant', 'テスト避難所');
   await orgPage.click('#btn-issue-tenant');
@@ -103,7 +57,8 @@ try {
   await orgPage.waitForSelector('#setup-output:not(.hidden)');
   await orgPage.waitForSelector('#setup-share-qr svg');
   const shareUrl = await orgPage.inputValue('#setup-share-url');
-  assert.ok(shareUrl.includes('?mz='), `Expected ?mz= in shareUrl, got ${shareUrl}`);
+  assert.equal(new URL(shareUrl).origin, baseUrl);
+  assert.ok(new URL(shareUrl).searchParams.get('mz'), 'Missing compressed manifest in share URL');
 
   const [receiverDownload] = await Promise.all([
     orgPage.waitForEvent('download'),
@@ -117,11 +72,13 @@ try {
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    serviceWorkers: 'block',
   });
+  mobileContext.setDefaultTimeout(15_000);
   const mobilePage = await mobileContext.newPage();
   mobilePage.on('pageerror', (e) => errors.push(e.message));
 
-  await mobilePage.goto(shareUrl, { waitUntil: 'networkidle' });
+  await mobilePage.goto(shareUrl, { waitUntil: 'domcontentloaded' });
   assert.equal(await mobilePage.getAttribute('#spot-form', 'autocomplete'), 'on');
   assert.equal(await mobilePage.getAttribute('#field-name', 'autocomplete'), 'name');
   assert.equal(await mobilePage.getAttribute('#field-birth_date', 'type'), 'date');
@@ -142,25 +99,74 @@ try {
   await mobilePage.fill('#field-phone', '090-1234-5678');
   await mobilePage.fill('#field-address', '東京都千代田区霞が関1-1-1');
   await mobilePage.fill('#field-shelter', '第一小学校');
+  // The relay commits the envelope, but the attendee loses the acknowledgment.
+  let firstSubmit;
+  await mobilePage.route(submitUrl, async (route) => {
+    const response = await route.fetch({ timeout: 10_000 });
+    firstSubmit = {
+      status: response.status(),
+      body: await response.json(),
+      request: route.request().postDataJSON(),
+    };
+    await route.abort('connectionreset');
+  }, { times: 1 });
   await mobilePage.click('#spot-form button[type="submit"]');
-
-  await mobilePage.waitForFunction(() => {
-    const el = document.getElementById('submit-status');
-    return el && el.textContent && el.textContent.includes('提出完了');
-  });
+  await mobilePage.getByText('オフライン待機中', { exact: false }).waitFor();
   await mobilePage.waitForSelector('#queue-list svg');
+  const [envelope] = firstSubmit.request.items;
+  assert.equal(firstSubmit.request.items.length, 1);
+  assert.match(envelope.envelope, /^spot1:/);
+  assert.equal(firstSubmit.status, 200);
+  assert.deepEqual(firstSubmit.body.accepted, [envelope.envelope_id]);
+  assert.deepEqual(firstSubmit.body.duplicates, []);
+
+  // Load the persisted mobile queue and retry against a new Worker process.
+  const port = Number(worker.url.port);
+  await worker.stop();
+  worker = undefined;
+  worker = await startLocalBrowserWorker({ persist, port });
+  await mobilePage.reload({ waitUntil: 'domcontentloaded' });
+  await mobilePage.locator('#queue-list').getByText('未送信（待機中）').waitFor();
+  let retrySubmit;
+  await mobilePage.route(submitUrl, async (route) => {
+    const response = await route.fetch({ timeout: 10_000 });
+    retrySubmit = {
+      status: response.status(),
+      body: await response.json(),
+      request: route.request().postDataJSON(),
+    };
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await mobilePage.click('#btn-flush');
+  await mobilePage.locator('#queue-list').getByText('送信済み', { exact: true }).waitFor();
+  assert.equal(retrySubmit.status, 200);
+  assert.deepEqual(retrySubmit.request, firstSubmit.request);
+  assert.deepEqual(retrySubmit.body.accepted, []);
+  assert.deepEqual(retrySubmit.body.duplicates, [envelope.envelope_id]);
 
   // 3. Receptionist opens the same manifest URL, loads receiver.json, fetches inbox, and exports .sheet.md.
-  const rxContext = await browser.newContext({ acceptDownloads: true });
+  const rxContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block' });
+  rxContext.setDefaultTimeout(15_000);
   const rxPage = await rxContext.newPage();
   rxPage.on('pageerror', (e) => errors.push(e.message));
 
-  await rxPage.goto(shareUrl, { waitUntil: 'networkidle' });
+  await rxPage.goto(shareUrl, { waitUntil: 'domcontentloaded' });
   await rxPage.click('#tab-receive');
   await rxPage.setInputFiles('#receiver-bundle-file', receiverPath);
-  await rxPage.click('#btn-fetch-inbox');
+  await rxPage.waitForFunction((tenantId) =>
+    localStorage.getItem(`sorane.spot.signing-key.${tenantId}`) !== null, firstSubmit.request.tenant_id);
+  const [inbox] = await Promise.all([
+    rxPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/relay/v1/inbox'),
+    rxPage.click('#btn-fetch-inbox'),
+  ]);
+  assert.equal(inbox.status(), 200);
+  const { items } = await inbox.json();
+  assert.equal(items.length, 1);
+  assert.equal(items[0].envelope_id, envelope.envelope_id);
+  assert.equal(items[0].envelope, envelope.envelope);
 
   await rxPage.waitForSelector('#inbox-list table tbody tr');
+  assert.equal(await rxPage.locator('#inbox-list table tbody tr').count(), 1);
   const rowText = await rxPage.textContent('#inbox-list table tbody');
   assert.ok(rowText?.includes('山田 太郎'), `Missing name in roster table: ${rowText}`);
   assert.ok(rowText?.includes('1985-04-12'), `Missing birth_date in roster table: ${rowText}`);
@@ -180,8 +186,15 @@ try {
   assert.ok(sheetMd.includes('山田 太郎'));
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-  console.log('Spot roster browser E2E passed: QR -> mobile form -> COSE relay -> roster .sheet.md');
+  console.log('Spot roster browser E2E passed: QR -> mobile form -> Durable Object restart and retry -> roster .sheet.md');
 } finally {
-  await browser.close();
-  server.close();
+  try {
+    await browser?.close();
+  } finally {
+    try {
+      await worker?.stop();
+    } finally {
+      await rm(persist, { recursive: true, force: true });
+    }
+  }
 }
