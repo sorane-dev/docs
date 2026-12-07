@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from xml.etree import ElementTree
@@ -66,15 +68,21 @@ class CourtEvidenceStatementTest(unittest.TestCase):
         self.assertEqual(cell.findtext("is/t"), "=1&2")
         self.assertIsNone(cell.find("f"))
 
-
-    def write_package(self, portal, statement=None):
+    def write_package(self, portal, statement=None, *, cli=False):
         source = self.root / self.exhibit["forFiling"]
         source.write_bytes(b"%PDF-1.7\ncase exhibit")
         case_path = self.root / "case.json"
         self.case["case"] = "架空事件"
         case_path.write_text(json.dumps(self.case, ensure_ascii=False), encoding="utf-8")
         output = self.root / f"{portal}.zip"
-        STATEMENT.write_package(case_path, output, portal, statement)
+        if cli:
+            subprocess.run(
+                [sys.executable, str(SCRIPT), "prepare", str(case_path), str(output), "--portal", portal],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            STATEMENT.write_package(case_path, output, portal, statement)
         return output
 
     def test_mints_includes_statement_and_only_requested_original(self):
@@ -108,6 +116,42 @@ class CourtEvidenceStatementTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "拡張子"):
             self.write_package("treees")
         self.assertFalse(output.exists())
+
+    def test_treees_preserves_explicit_image_substitution(self):
+        for kind, selection, label in [
+            ("copy", True, "原本に代え写し（画像情報）"),
+            ("copy", False, "写し"),
+            ("original", False, "原本"),
+            ("electronic", False, ""),
+        ]:
+            with self.subTest(kind=kind, image_substitution=selection):
+                self.exhibit.update(kind=kind, treeesImageSubstitution=selection)
+                output = self.write_package("treees", cli=True)
+                try:
+                    with ZipFile(output) as archive:
+                        form = archive.read("treees-form.txt").decode()
+                        self.assertIn(f"原本／写し　{label}\n", form)
+                        item = json.loads(archive.read("manifest.json"))["exhibits"][0]["evidence"]
+                        self.assertEqual(
+                            item["sha256"], hashlib.sha256(archive.read(item["path"])).hexdigest()
+                        )
+                finally:
+                    output.unlink()
+
+    def test_rejects_image_substitution_in_other_contexts(self):
+        for portal, kind, selection in [
+            ("mints", "copy", True),
+            ("treees", "original", True),
+            ("treees", "electronic", True),
+            ("treees", "copy", "true"),
+        ]:
+            with self.subTest(portal=portal, kind=kind, image_substitution=selection):
+                self.exhibit.update(kind=kind, treeesImageSubstitution=selection)
+                (self.root / "review.pdf").write_bytes(b"%PDF-1.7\nreview")
+                statement = "review.pdf" if portal == "mints" else None
+                with self.assertRaisesRegex(ValueError, "treeesImageSubstitution"):
+                    self.write_package(portal, statement)
+                self.assertFalse((self.root / f"{portal}.zip").exists())
 
 
 if __name__ == "__main__":

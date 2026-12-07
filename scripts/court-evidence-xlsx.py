@@ -23,6 +23,7 @@ FIRST_ROW = 12
 LAST_ROW = 20
 NUMBER = r"([甲乙丙丁戊][A-Za-z]*)([0-9]+)(?:-([0-9]+))?"
 EVIDENCE_SUFFIX = {"original": "原本", "copy": "写し", "electronic": ""}
+TREEES_IMAGE_SUBSTITUTION = "原本に代え写し（画像情報）"
 
 
 def text(value, label, *, optional=False):
@@ -246,6 +247,11 @@ def write_package(case_path, output_path, portal, statement):
     names = set()
     with new_archive(output_path) as archive:
         for row, exhibit in zip(rows, exhibits):
+            image_substitution = exhibit.get("treeesImageSubstitution", False)
+            if type(image_substitution) is not bool:
+                raise ValueError(f"treeesImageSubstitutionにはtrueまたはfalseを指定してください ({row['number']})")
+            if image_substitution and (portal != "treees" or row["kind"] != "copy"):
+                raise ValueError(f"treeesImageSubstitutionはTreeeS提出用の写しにのみ指定できます ({row['number']})")
             formats = RECORD_FORMATS if row["kind"] == "electronic" else {".pdf"}
             check_upload_path(row["path"], row["filename"], formats)
             filing = copy_for_package(archive, row["path"], f"evidence/{row['filename']}", names)
@@ -268,7 +274,7 @@ def write_package(case_path, output_path, portal, statement):
                     "証拠の表示": row["title"],
                     "作成年月日": row["created"].strftime("%Y/%m/%d") if row["created"] else "",
                     "立証趣旨": row["purpose"],
-                    "原本／写し": EVIDENCE_SUFFIX[row["kind"]],
+                    "原本／写し": TREEES_IMAGE_SUBSTITUTION if image_substitution else EVIDENCE_SUFFIX[row["kind"]],
                     "作成者": row["creator"],
                     "補足事項": row["notes"],
                 })
