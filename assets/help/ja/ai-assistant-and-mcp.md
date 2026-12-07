@@ -16,6 +16,7 @@ soraneDocs は、文書編集・サンプル探索・電子申請・法制執務
 ## 1. 内蔵 AI アシスタント（Web / デスクトップ / モバイル）
 
 - **文書を開く前（ランチャー状態）**：Vault 内ファイルの検索・オープン、内蔵サンプル（一太郎 `.jtd`・法令 `.lawtext`・Excel・Marp・Mermaid 等）の体験、新規 Markdown ノート作成、電子申請の開始をチャットから直接指示できます。
+- 起動時のチャットで「サンプルを開く」または「Vault の文書」を選ぶと、AI 接続なしで一覧が表示されます。文書名のリンクを押すとアプリ内で開きます。Markdown リンクは、内蔵サンプルなら `[ナレッジノート](./help/samples/knowledge-note.md)`、開いているローカル Vault 内なら `[議事録](./vault/notes/minutes.md)` のように指定します。Web のサンプルやクラウド Vault には一覧が返すリンクを使えます。
 - **文書を開いている状態**：DOCX / XLSX / PPTX / Markdown / Mermaid の読み取りと変更案の作成を行います。デスクトップ版ではすべての編集が **レビュー用の変更案（下書き）** として提示され、適用後も 1 回の Undo で戻せます。
 - **対応接続先**：Web 版は GitHub Copilot、Google Gemini（OAuth）、OpenAI 互換 / Gemini / Claude の直接接続に対応。デスクトップ版はこれに加えて Amazon Bedrock（API キー / AWS SSO）にも対応します。
 
