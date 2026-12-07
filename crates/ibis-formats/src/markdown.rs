@@ -440,8 +440,10 @@ pub fn open_markdown_with_design_system_dirs(
     base_dir: Option<&std::path::Path>,
     system_design_systems_dir: Option<&std::path::Path>,
 ) -> Result<Opened, Error> {
-    let text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let raw_text = std::str::from_utf8(&data).map_err(|_| Error::new("Markdown ファイルが UTF-8 ではありません"))?;
+    let raw_text = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+    let handout_buf = tech_slides::prepare_markdown_for_handout_docx(raw_text);
+    let text = handout_buf.as_deref().unwrap_or(raw_text);
 
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Document)?)?;
     let baseline_pres = opened.presentation.clone();
@@ -10883,7 +10885,7 @@ fn format_text_run(text: &str, fmt: &RunFormat, is_link: bool) -> String {
 /// Slides are split on thematic breaks (`---` / `***` / `___`) outside fenced code blocks,
 /// or on top-level `# Heading` sections when no thematic break is present.
 pub fn open_markdown_presentation(data: Vec<u8>) -> Result<Opened, Error> {
-    open_markdown_presentation_with_base_dir(data, None)
+    open_markdown_presentation_with_in_memory_assets(data, None, None, None, None)
 }
 
 const PPTX_SLIDE_MARKER: &str = "<!-- pptx-slide -->";
@@ -11000,7 +11002,7 @@ pub fn open_markdown_presentation_with_base_dir(
     data: Vec<u8>,
     base_dir: Option<&std::path::Path>,
 ) -> Result<Opened, Error> {
-    open_markdown_presentation_with_design_system_dirs(data, base_dir, None)
+    open_markdown_presentation_with_in_memory_assets(data, base_dir, None, None, None)
 }
 
 /// Open a Markdown document as a PowerPoint presentation, resolving relative image paths and project
@@ -11009,6 +11011,24 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     data: Vec<u8>,
     base_dir: Option<&std::path::Path>,
     system_design_systems_dir: Option<&std::path::Path>,
+) -> Result<Opened, Error> {
+    open_markdown_presentation_with_in_memory_assets(
+        data,
+        base_dir,
+        system_design_systems_dir,
+        None,
+        None,
+    )
+}
+
+/// Open a Markdown document as a PowerPoint presentation with optional in-memory CSP SVG icon packs
+/// (`path/key -> svg bytes`) and an optional in-memory single-file `brand.yaml` (ideal for WASM / GitHub Vault).
+pub fn open_markdown_presentation_with_in_memory_assets(
+    data: Vec<u8>,
+    base_dir: Option<&std::path::Path>,
+    system_design_systems_dir: Option<&std::path::Path>,
+    in_memory_icons: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    in_memory_brand_yaml: Option<&str>,
 ) -> Result<Opened, Error> {
     let raw_text_buf = String::from_utf8(data)
         .map_err(|_| Error::new("Markdown ファイルが有効な UTF-8 ではありません"))?;
@@ -11019,16 +11039,20 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
-    let ds_theme = match frontmatter.and_then(extract_design_system_name) {
-        Some(ds_name) => match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
-            Ok(ds) => Some(ds.theme()?),
-            Err(_) if slide_layout::is_builtin_theme_name(&ds_name) => {
-                builtin_ds_name = Some(ds_name);
-                None
-            }
-            Err(err) => return Err(err),
-        },
-        None => None,
+    let ds_theme = if let Some(brand_yaml) = in_memory_brand_yaml {
+        Some(crate::design_system::DesignSystem::from_single_yaml("brand.yaml", brand_yaml)?.theme()?)
+    } else {
+        match frontmatter.and_then(extract_design_system_name) {
+            Some(ds_name) => match crate::design_system::load(&ds_name, base_dir, system_design_systems_dir) {
+                Ok(ds) => Some(ds.theme()?),
+                Err(_) if slide_layout::is_builtin_theme_name(&ds_name) => {
+                    builtin_ds_name = Some(ds_name);
+                    None
+                }
+                Err(err) => return Err(err),
+            },
+            None => None,
+        }
     };
     let is_marp = frontmatter.is_some_and(marp::enabled);
     let heading_dividers = frontmatter.filter(|_| is_marp)
@@ -11289,6 +11313,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 has_header: header.is_some() || will_have_auto_class_header,
                 has_footer: footer.is_some() || will_have_auto_class_footer,
                 icon_pack_dirs: &icon_pack_dirs,
+                in_memory_icons,
             };
             let suppress_chrome = (has_explicit_theme
                 || matches!(layout_hint, slide_layout::LayoutHint::Cover | slide_layout::LayoutHint::Section))
@@ -17650,6 +17675,174 @@ Keep this note on the first half after auto-splitting.
                 .collect();
             assert!(geom.is_empty(), "vault tech review slide {} had geometric issues: {:?}", idx + 1, geom);
         }
+    }
+
+    #[test]
+    fn slide_auto_layout_brand_yaml_in_memory_icons_handout_and_roadmap() {
+        let brand_yaml = "\
+primary: \"#7C3AED\"
+secondary: \"#059669\"
+text: \"#111827\"
+surface: \"#FFFFFF\"
+heading_font: \"Noto Sans JP\"
+body_font: \"Noto Sans JP\"
+";
+        let md = "\
+---
+marp: true
+design_system: ./brand.yaml
+vars:
+  release: \"v1.0\"
+---
+
+# Single-Source {{vars.release}} Roadmap
+
+Key executive summary for projected slides.
+
+:::notes
+Mention our Q3 WASM milestone verbally.
+:::
+
+:::handout
+## Detailed Engineering Appendix (Handout Only)
+
+This detailed specification paragraph appears in the exported DOCX/PDF handout, not on the projected slide.
+:::
+
+---
+
+# 2026 Delivery Roadmap
+
+```roadmap
+title: soraneDocs {{vars.release}} Release Plan
+periods: [Q1, Q2, Q3, Q4]
+lanes:
+  - label: Core Engine
+    color: blue
+    items:
+      - { label: Auto-Layout & OMML, start: 1, span: 2 }
+      - { label: WASM CSP Packs, start: 3, span: 2, milestone: true }
+  - label: AI & Vault
+    color: green
+    items:
+      - { label: Live Base & MCP, start: 2, span: 2 }
+      - { label: Surgical Self-Heal, start: 4, span: 1, milestone: true }
+```
+
+---
+
+# In-Memory WASM CSP Architecture
+
+```arch
+zones:
+  - id: edge
+    label: Edge
+    nodes:
+      - { id: w, label: API Worker, sub: Cloudflare, icon: cf:workers }
+  - id: core
+    label: Core
+    nodes:
+      - { id: f, label: Render Fn, sub: AWS Lambda, icon: aws:lambda }
+edges:
+  - w -> f: HTTPS
+```
+";
+        let mut mem_icons = std::collections::BTreeMap::new();
+        mem_icons.insert(
+            ".sorane/icons/cf/workers.svg".to_string(),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="28" fill="#F38020"/></svg>"##.to_vec(),
+        );
+
+        // 1. PPTX path: in-memory brand.yaml + in-memory CSP icon + :::handout stripped + :::notes kept + ```roadmap rendered
+        let opened_pptx = open_markdown_presentation_with_in_memory_assets(
+            md.as_bytes().to_vec(),
+            None,
+            None,
+            Some(&mem_icons),
+            Some(brand_yaml),
+        )
+        .expect("open pptx with in-memory assets");
+        assert_eq!(opened_pptx.presentation.slides.len(), 3);
+        assert!(
+            opened_pptx
+                .presentation
+                .theme_colors
+                .iter()
+                .any(|(slot, rgb)| slot == "accent1" && *rgb == ibis_doc_model::Rgb::from_rgb(0x7C, 0x3A, 0xED)),
+            "expected brand.yaml primary #7C3AED in theme_colors"
+        );
+        assert!(opened_pptx.presentation.slides[0].notes.contains("Q3 WASM milestone"));
+
+        let s1_text: String = opened_pptx.presentation.slides[0]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(s1_text.contains("Single-Source v1.0 Roadmap"), "s1={s1_text}");
+        assert!(!s1_text.contains("Handout Only"), ":::handout must be omitted from slides: {s1_text}");
+
+        let s2_text: String = opened_pptx.presentation.slides[1]
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            s2_text.contains("Q1")
+                && s2_text.contains("Q4")
+                && s2_text.contains("Core Engine")
+                && s2_text.contains("◆ WASM CSP Packs"),
+            "s2={s2_text}"
+        );
+
+        let s3_pics = opened_pptx.presentation.slides[2]
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+            .count();
+        assert_eq!(s3_pics, 1, "expected in-memory cf:workers SVG embedded as Picture");
+
+        for (idx, slide) in opened_pptx.presentation.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(
+                slide,
+                idx,
+                opened_pptx.presentation.slide_size,
+            );
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {geom:?}", idx + 1);
+        }
+
+        // 2. DOCX handout path: :::handout INCLUDED, :::notes OMITTED, vars expanded, brand.yaml loaded from disk
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::write(tmp.path().join("brand.yaml"), brand_yaml).expect("write brand.yaml");
+        let opened_docx = open_markdown_with_design_system_dirs(
+            md.as_bytes().to_vec(),
+            Some(tmp.path()),
+            None,
+        )
+        .expect("open docx handout");
+        let flow_text = opened_docx
+            .presentation
+            .flow
+            .as_deref()
+            .expect("flow")
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(flow_paragraph_plain_text(p)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(flow_text.contains("Detailed Engineering Appendix (Handout Only)"), "missing handout in DOCX: {flow_text}");
+        assert!(flow_text.contains("Single-Source v1.0 Roadmap"), "vars not expanded in DOCX: {flow_text}");
+        assert!(!flow_text.contains("Q3 WASM milestone"), ":::notes must be stripped from DOCX: {flow_text}");
     }
 
     #[test]

@@ -534,6 +534,48 @@ impl CspIconRef {
         }
     }
 
+    /// Resolves an official CSP SVG icon first from an in-memory map (WASM / GitHub Vault),
+    /// then from local filesystem icon pack directories.
+    pub fn resolve_svg_with_memory(
+        &self,
+        icon_pack_dirs: &[PathBuf],
+        in_memory: Option<&BTreeMap<String, Vec<u8>>>,
+    ) -> Option<Vec<u8>> {
+        if !Self::is_safe_slug(&self.service) {
+            return None;
+        }
+        if let Some(prov) = &self.provider
+            && !Self::is_safe_slug(prov)
+        {
+            return None;
+        }
+        const MAX_ICON_BYTES: usize = 512 * 1024;
+        if let Some(map) = in_memory {
+            let mut keys = Vec::new();
+            if let Some(prov) = &self.provider {
+                keys.push(format!("{prov}:{}", self.service));
+                keys.push(format!("{prov}/{}.svg", self.service));
+                keys.push(format!(".sorane/icons/{prov}/{}.svg", self.service));
+                keys.push(format!("icons/{prov}/{}.svg", self.service));
+            } else {
+                keys.push(self.service.clone());
+                keys.push(format!("{}.svg", self.service));
+                keys.push(format!(".sorane/icons/{}.svg", self.service));
+                keys.push(format!("icons/{}.svg", self.service));
+            }
+            for k in keys {
+                if let Some(bytes) = map.get(&k)
+                    && !bytes.is_empty()
+                    && bytes.len() <= MAX_ICON_BYTES
+                    && bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"<svg"))
+                {
+                    return Some(bytes.clone());
+                }
+            }
+        }
+        self.resolve_svg(icon_pack_dirs)
+    }
+
     /// Safely resolves an official CSP SVG icon from user-mounted icon pack directories
     /// (e.g. `.sorane/icons/aws/lambda.svg`, `.sorane/icons/gcp/bigquery.svg`, `.sorane/icons/cf/workers.svg`).
     pub fn resolve_svg(&self, icon_pack_dirs: &[PathBuf]) -> Option<Vec<u8>> {
@@ -829,6 +871,7 @@ pub(super) fn build_arch_shapes(
     yaml: &str,
     palette: &SlidePalette,
     icon_pack_dirs: &[PathBuf],
+    in_memory_icons: Option<&BTreeMap<String, Vec<u8>>>,
     presentation: &mut Presentation,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Option<Vec<Shape>> {
@@ -1010,7 +1053,7 @@ pub(super) fn build_arch_shapes(
             let icon_ref = icon.as_deref().map(CspIconRef::parse);
             let resolved_svg = icon_ref
                 .as_ref()
-                .and_then(|r| r.resolve_svg(icon_pack_dirs));
+                .and_then(|r| r.resolve_svg_with_memory(icon_pack_dirs, in_memory_icons));
             let (badge_txt, badge_rgb) = icon_ref
                 .as_ref()
                 .map(|r| r.badge_style(accent))
@@ -3710,4 +3753,310 @@ pub(super) fn remediation_suggestions_for_slide(
     }
 
     out
+}
+
+// ---------------------------------------------------------------------------
+// 13. Single-Source Multi-Output (`:::handout` / `:::notes` for DOCX Handouts)
+// ---------------------------------------------------------------------------
+
+/// Prepares a Single-Source Markdown file for DOCX/PDF handout export:
+/// - Expands frontmatter `vars:` placeholders if present
+/// - Unwraps `:::handout` / `:::doc-only` containers (keeping all detailed content)
+/// - Strips `:::notes` / `:::speaker-notes` presentation-only blocks
+/// Returns `None` when none of these markers are present (zero-cost fast path).
+pub(super) fn prepare_markdown_for_handout_docx(raw_text: &str) -> Option<String> {
+    let has_markers = raw_text.contains(":::handout")
+        || raw_text.contains("::: handout")
+        || raw_text.contains(":::doc-only")
+        || raw_text.contains(":::notes")
+        || raw_text.contains("::: notes")
+        || raw_text.contains(":::speaker-notes")
+        || raw_text.contains("vars:");
+    if !has_markers {
+        return None;
+    }
+
+    let initial_fm = super::roundtrip::frontmatter(raw_text.trim_start()).map(|(m, _)| m);
+    let expanded = expand_frontmatter_vars(initial_fm, raw_text);
+    let src = expanded.as_deref().unwrap_or(raw_text);
+
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    let mut in_notes = false;
+    let mut in_handout = false;
+
+    for line in src.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            if !in_notes {
+                out.push(line);
+            }
+            continue;
+        }
+        if !in_fence {
+            if in_notes {
+                if t == ":::" {
+                    in_notes = false;
+                }
+                continue;
+            }
+            if in_handout && t == ":::" {
+                in_handout = false;
+                continue;
+            }
+            if let Some(after) = t.strip_prefix(":::") {
+                let kind = after.trim().to_ascii_lowercase();
+                if matches!(kind.as_str(), "notes" | "note" | "speaker-notes") {
+                    in_notes = true;
+                    continue;
+                }
+                if matches!(kind.as_str(), "handout" | "doc-only" | "details") {
+                    in_handout = true;
+                    continue;
+                }
+            }
+        }
+        out.push(line);
+    }
+
+    let mut joined = out.join("\n");
+    if src.ends_with('\n') {
+        joined.push('\n');
+    }
+    (joined != raw_text).then_some(joined)
+}
+
+// ---------------------------------------------------------------------------
+// 14. Native Quarterly / Milestone Roadmap (` ```roadmap ` / ` ```gantt `)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct RoadmapSpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    periods: Vec<String>,
+    #[serde(default)]
+    lanes: Vec<RoadmapLane>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RoadmapLane {
+    label: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    items: Vec<RoadmapItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RoadmapItem {
+    label: String,
+    #[serde(default = "default_one")]
+    start: usize, // 1-based period index
+    #[serde(default = "default_one")]
+    span: usize,
+    #[serde(default)]
+    milestone: bool,
+}
+
+fn default_one() -> usize {
+    1
+}
+
+/// Renders a YAML-declarative roadmap / Gantt timeline (` ```roadmap `) as
+/// native editable PowerPoint swimlanes, period headers, and proportional phase bars.
+pub(super) fn build_roadmap_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: RoadmapSpec = serde_saphyr::from_str(yaml).ok()?;
+    if spec.lanes.is_empty() {
+        return None;
+    }
+    let periods = if spec.periods.is_empty() {
+        vec!["Q1".into(), "Q2".into(), "Q3".into(), "Q4".into()]
+    } else {
+        spec.periods
+    };
+    let p_count = periods.len().max(1);
+    let mut shapes = Vec::new();
+    let mut y = frame.y;
+
+    // Optional top title
+    if let Some(title) = &spec.title {
+        let th: Emu = 320_000;
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, th),
+            ShapeKind::TextBox(make_text_body(
+                vec![Paragraph {
+                    runs: vec![Run {
+                        text: title.clone(),
+                        style: RunStyle {
+                            font_size: Some(1350),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            )),
+        ));
+        y += th + 70_000;
+    }
+
+    let lane_label_w: Emu = (frame.width * 20 / 100).clamp(1_250_000, 2_100_000);
+    let grid_x = frame.x + lane_label_w + 90_000;
+    let grid_w = (frame.width - lane_label_w - 90_000).max(1_200_000);
+    let col_gap: Emu = 55_000;
+    let col_w = ((grid_w - col_gap * (p_count.saturating_sub(1) as i64)) / p_count as i64)
+        .max(300_000);
+
+    // Period header pills
+    let header_h: Emu = 320_000;
+    for (pi, period) in periods.iter().enumerate() {
+        let px = grid_x + (pi as i64) * (col_w + col_gap);
+        let mut p_pill = AutoShape::new(
+            Geometry::RoundRect { radius: 6_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        p_pill.text = Some(make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: period.clone(),
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(palette.primary),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        ));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(px, y, col_w, header_h),
+            ShapeKind::Auto(p_pill),
+        ));
+    }
+    y += header_h + 90_000;
+
+    let n_lanes = spec.lanes.len();
+    let avail_h = (frame.y + frame.height - y).max(500_000);
+    let lane_gap: Emu = if n_lanes > 1 { 110_000 } else { 0 };
+    let lane_h = ((avail_h - lane_gap * (n_lanes as i64 - 1)) / n_lanes as i64)
+        .clamp(480_000, 1_050_000);
+
+    for (l_idx, lane) in spec.lanes.into_iter().enumerate() {
+        let ly = y + (l_idx as i64) * (lane_h + lane_gap);
+        let accent = zone_accent_color(lane.color.as_deref(), l_idx, palette);
+
+        // Swimlane backdrop (decorative: text = None)
+        let track = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(grid_x, ly, grid_w, lane_h),
+            ShapeKind::Auto(track),
+        ));
+
+        // Lane label on the left
+        let mut lbl_card = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(accent, 15_875)),
+        );
+        let mut l_paras = vec![Paragraph {
+            runs: vec![Run {
+                text: lane.label,
+                style: RunStyle {
+                    font_size: Some(1200),
+                    bold: Some(true),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }];
+        let l_insets = Insets {
+            left: 110_000,
+            right: 80_000,
+            top: 40_000,
+            bottom: 40_000,
+        };
+        autofit_paragraphs(&mut l_paras, lane_label_w, lane_h, l_insets, 900);
+        lbl_card.text = Some(make_text_body(l_paras, VerticalAnchor::Middle, l_insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, ly, lane_label_w, lane_h),
+            ShapeKind::Auto(lbl_card),
+        ));
+
+        // Phase bars inside the lane
+        let bar_h = (lane_h * 66 / 100).clamp(300_000, 620_000);
+        let by = ly + (lane_h - bar_h) / 2;
+        for item in lane.items {
+            let start_idx = item.start.saturating_sub(1).min(p_count - 1);
+            let span = item.span.max(1).min(p_count - start_idx);
+            let bx = grid_x + (start_idx as i64) * (col_w + col_gap) + 24_000;
+            let bw = (col_w * span as i64 + col_gap * (span as i64 - 1) - 48_000).max(260_000);
+
+            let display_txt = if item.milestone {
+                format!("◆ {}", item.label)
+            } else {
+                item.label
+            };
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: display_txt,
+                    style: RunStyle {
+                        font_size: Some(1100),
+                        bold: Some(true),
+                        color: Some(Rgb::from_rgb(255, 255, 255)),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }];
+            let b_insets = Insets {
+                left: 60_000,
+                right: 60_000,
+                top: 30_000,
+                bottom: 30_000,
+            };
+            autofit_paragraphs(&mut paras, bw, bar_h, b_insets, 800);
+
+            let mut bar = AutoShape::new(
+                Geometry::RoundRect { radius: 22_000 },
+                Fill::Solid(Color::opaque(accent)),
+                None,
+            );
+            bar.shadow = Some(subtle_card_shadow(palette.is_dark));
+            bar.text = Some(make_text_body(paras, VerticalAnchor::Middle, b_insets));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(bx, by, bw, bar_h),
+                ShapeKind::Auto(bar),
+            ));
+        }
+    }
+
+    Some(shapes)
 }

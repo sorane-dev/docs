@@ -3374,6 +3374,7 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_header: bool,
     pub has_footer: bool,
     pub icon_pack_dirs: &'a [std::path::PathBuf],
+    pub in_memory_icons: Option<&'a std::collections::BTreeMap<String, Vec<u8>>>,
 }
 
 /// Returns true if the slide will be rendered as a Cover or Section divider
@@ -4513,7 +4514,9 @@ fn layout_vertical_stack(
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
                     "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
-                    | "incident" | "postmortem" => area.height.clamp(2_400_000, 4_800_000),
+                    | "incident" | "postmortem" | "roadmap" | "gantt" => {
+                        area.height.clamp(2_400_000, 4_800_000)
+                    }
                     "tree" | "filetree" => {
                         let lines = code.lines().count().max(1) as i64;
                         (lines * 230_000 + 680_000).clamp(1_000_000, 4_200_000)
@@ -4605,7 +4608,27 @@ fn layout_vertical_stack(
                             &code,
                             palette,
                             ctx.icon_pack_dirs,
+                            ctx.in_memory_icons,
                             presentation,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "roadmap" | "gantt" => {
+                        if let Some(shapes) = super::tech_slides::build_roadmap_shapes(
+                            frame,
+                            &code,
+                            palette,
                             fresh_shape_id,
                         ) {
                             presentation.slides[idx].shapes.extend(shapes);

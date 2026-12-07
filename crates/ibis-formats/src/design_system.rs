@@ -474,15 +474,111 @@ pub fn list(_project_dir: Option<&Path>, _system_dir: Option<&Path>) -> Vec<Desi
     Vec::new()
 }
 
-/// Resolves and loads a design system by name.
+impl DesignSystem {
+    /// Parses a single-file brand / design-system YAML (either full `DesignTokens` YAML
+    /// or concise flat shorthand: `primary`, `secondary`, `text`, `surface`, `heading_font`, `body_font`).
+    /// Works identically on native and WASM targets without filesystem access.
+    pub fn from_single_yaml(name: &str, yaml: &str) -> Result<Self, Error> {
+        let tokens = if let Ok(t) = DesignTokens::from_yaml(yaml)
+            && (t.colors.primary.is_some()
+                || t.colors.secondary.is_some()
+                || t.colors.text.is_some()
+                || t.typography.font_family.is_some()
+                || t.typography.heading_font_family.is_some())
+        {
+            t
+        } else {
+            let val: serde_json::Value = serde_saphyr::from_str(yaml)
+                .map_err(|e| Error::new(format!("brand.yaml の解析に失敗しました: {e}")))?;
+            let get_str = |k: &str| {
+                val.get(k)
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+            };
+            let mut normalized = String::new();
+            normalized.push_str(&format!("name: \"{}\"\n", name.replace('"', "\\\"")));
+            normalized.push_str("colors:\n");
+            for (src, dst) in [
+                ("primary", "primary"),
+                ("secondary", "secondary"),
+                ("accent", "secondary"),
+                ("text", "text"),
+                ("surface", "surface"),
+                ("background", "surface"),
+                ("surface_subtle", "surface_subtle"),
+            ] {
+                if let Some(hex) = get_str(src) {
+                    normalized.push_str(&format!("  {dst}: \"{hex}\"\n"));
+                }
+            }
+            normalized.push_str("typography:\n");
+            if let Some(f) = get_str("heading_font_family")
+                .or_else(|| get_str("heading_font"))
+                .or_else(|| get_str("font_heading"))
+            {
+                normalized.push_str(&format!("  heading_font_family: \"{f}\"\n"));
+            }
+            if let Some(f) = get_str("font_family")
+                .or_else(|| get_str("body_font"))
+                .or_else(|| get_str("font_body"))
+            {
+                normalized.push_str(&format!("  font_family: \"{f}\"\n"));
+            }
+            if let Some(f) = get_str("east_asian_font") {
+                normalized.push_str(&format!("  east_asian_font: \"{f}\"\n"));
+            }
+            if let Some(f) = get_str("mono_font_family").or_else(|| get_str("mono_font")) {
+                normalized.push_str(&format!("  mono_font_family: \"{f}\"\n"));
+            }
+            DesignTokens::from_yaml(&normalized)?
+        };
+        Ok(DesignSystem {
+            name: name.to_owned(),
+            root: PathBuf::new(),
+            scope: DesignSystemScope::Project,
+            tokens,
+            layouts: None,
+            styles: None,
+            base_pptx: None,
+            base_docx: None,
+        })
+    }
+}
+
+/// Resolves and loads a design system by name or relative single-file `.yaml`/`.yml` path.
 #[cfg(not(target_family = "wasm"))]
 pub fn load(
     name: &str,
     project_dir: Option<&Path>,
     system_dir: Option<&Path>,
 ) -> Result<DesignSystem, Error> {
+    let trimmed = name.trim();
+    if trimmed.ends_with(".yaml") || trimmed.ends_with(".yml") {
+        let rel = trimmed.trim_start_matches("./");
+        let rel_path = Path::new(rel);
+        if rel_path.is_absolute()
+            || rel_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(Error::new(format!(
+                "不正なデザインシステムパスです: {trimmed}"
+            )));
+        }
+        if let Some(base) = project_dir {
+            let full = base.join(rel_path);
+            if full.is_file() {
+                let raw = std::fs::read_to_string(&full)
+                    .map_err(|e| Error::new(format!("{}: {e}", full.display())))?;
+                let mut ds = DesignSystem::from_single_yaml(trimmed, &raw)?;
+                ds.root = base.to_path_buf();
+                return Ok(ds);
+            }
+        }
+    }
     let (root, scope) = resolve_dir(name, project_dir, system_dir)?;
-    load_from_dir(name.trim(), &root, scope)
+    load_from_dir(trimmed, &root, scope)
 }
 
 #[cfg(target_family = "wasm")]

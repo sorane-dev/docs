@@ -462,12 +462,19 @@ impl Directives {
         let mut spot_classes = self.first_classes.take();
         let mut fence = None;
         let mut in_notes_block = false;
+        let mut in_handout_block = false;
         let mut notes_block_lines: Vec<&str> = Vec::new();
         let mut lines = chunk.lines();
         while let Some(line) = lines.next() {
             let trimmed = line.trim();
             let in_code_fence = super::is_fenced_line(trimmed, &mut fence);
             if !in_code_fence {
+                if in_handout_block {
+                    if trimmed == ":::" {
+                        in_handout_block = false;
+                    }
+                    continue;
+                }
                 if in_notes_block {
                     if trimmed == ":::" {
                         in_notes_block = false;
@@ -487,6 +494,10 @@ impl Directives {
                     if matches!(kind.as_str(), "notes" | "note" | "speaker-notes") {
                         in_notes_block = true;
                         notes_block_lines.clear();
+                        continue;
+                    }
+                    if matches!(kind.as_str(), "handout" | "doc-only" | "details") {
+                        in_handout_block = true;
                         continue;
                     }
                 }
