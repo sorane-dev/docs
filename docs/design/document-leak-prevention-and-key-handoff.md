@@ -183,9 +183,9 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 4. **既存ファイルへの冪等適用・公開前クリーンアップ & デスクトップ UI / 配布ポリシー強制 (`crates/ibis-formats/src/{classification_stamp,pdf_banner_render,distribution}.rs`, `crates/ibis-pdf/src/page_ops.rs`, `ibis-office-shell/src/{read_file,status_bar,classification_dialog,infobar}.rs`)**:
    - `apply_classification_label` / `apply_classification_to_presentation` / `remove_classification_from_presentation` / `app_set_sensitivity_label` により、既存の `.docx` / `.pptx` / `.xlsx` / `.pdf` / `.md`（および編集中のインメモリ文書）へタグ／メタデータと視覚ラベルを冪等に適用・解除でき、`effective_policy` と `suggested_filename`（例: `【機２】...`）を返す。
    - **PDF 日本語・Unicode 視覚バナー描画 (`pdf_banner_render.rs` + `page_ops::apply_classification_overlay_pdf`)**: 日本語を含む分類タグ・配布範囲・目的・連絡先を PDF に押印する際、システムから埋め込み可能な日本語ゴシックフォント（`BIZ UDPGothic` / `Hiragino Sans` / `Yu Gothic` / `Noto Sans CJK JP` / `IPAexGothic` 等）を検出し、`krilla` でサブセット化された Type0/CIDFont＋`/ToUnicode` CMap を持つベクター角丸ピルバッジ＋フッター帯を Form XObject（`/XO_SoraneCL`）としてページへ冪等合成する（ページ回転 `/Rotate` 0/90/180/270 および混在ページサイズ対応、同一ページサイズ間でフォント・XObject 共有）。利用可能な日本語フォントが無い環境や WASM では自動的に ASCII フォールバックへ縮退し、公開前クリーンアップ時には `/XO_SoraneCL` と埋め込みサブセットフォントを完全に除去・GC する。
-   - **公開前クリーンアップ (`remove_classification_label` / `strip_filename_prefix` / `app_export_public_copy`)**: 公開用コピーの作成時に Sorane 管理の分類メタデータと視覚ラベル（PPTX バッジ/フッター、DOCX ヘッダー/フッター、XLSX ヘッダー/フッター、PDF バナーストリームおよび `/XO_SoraneCL` 埋め込みフォント、Markdown frontmatter 分類キー）を除去し、同時に個人情報・隠しメタデータのサニタイズとファイル名プレフィックス（例: `【機１】`）の解除候補（`suggested_public_filename`）を返す。安全ガードとして、`Confidential` / `Restricted` や `block_external_ai` / `require_encryption` を持つ文書は `allow_confidential=true` を明示しない限り既定で拒否し、機密情報の誤公開を防ぐ。
+   - **公開前クリーンアップ (`remove_classification_label` / `strip_filename_prefix` / `app_export_public_copy` / デスクトップ GUI)**: 公開用コピーの作成時に Sorane 管理の分類メタデータと視覚ラベル（PPTX バッジ/フッター、DOCX ヘッダー/フッター、XLSX ヘッダー/フッター、PDF バナーストリームおよび `/XO_SoraneCL` 埋め込みフォント、Markdown frontmatter 分類キー）を除去し、同時に個人情報・隠しメタデータのサニタイズとファイル名プレフィックス（例: `【機１】`）の解除候補（`suggested_public_filename`）を返す。安全ガードとして、`Confidential` / `Restricted` や `block_external_ai` / `require_encryption` を持つ文書は `allow_confidential=true` を明示しない限り既定で拒否する。デスクトップ版では `ファイル > 公開用コピーを書き出し…` および分類ダイアログ内の「公開用コピーを保存…」から直接実行できる。
    - デスクトップアプリではファイル読込時（`read_file.rs`）に親ディレクトリの `.sorane/classification-tags.yaml` を自動探索して独自タグの色・DLP・暗号化ポリシーを反映する。ステータスバー右側の常設分類バッジ（未設定時も含む）または `ファイル > 分類・取扱ラベル…` から対話型ダイアログ（`classification_dialog.rs`）を開き、プロファイル切替・機密区分単一選択・取扱制限複数選択・配布情報入力・リアルタイムポリシープレビュー・推奨ファイル名プレフィックスへのリネーム・ラベル付き PDF 保存・ラベル解除を行える。
-   - **配布ポリシー強制 & 自動分離署名 (`prepare_distribution_packages` / `app_export_distribution_package`)**: `classification_profile` / `classification_tags`（およびワークスペースの `.sorane/classification-tags.yaml`）と宛先別の `distribution_scope` を各配布コピーへ自動焼付けする。`enforce_policy=true` 指定時は `require_encryption=true` なのに `encrypt=false` の配布をエラーで遮断する（`false` の場合は従来通り `manifest.policy_warnings` に警告を記録）。また `sign=true` または `sign_when_recommended=true`（`recommend_signature=true` となる NCO `完全性2` 等での自動発火）により、各配布コピーに対して Ed25519 分離署名（`SSHSIG` `.sig` または OpenPGP `.asc`）と検証用公開鍵（`distribution-signing-key.pub`/`.asc`）を自動出力し、`DistributionManifest` へ記録する。デスクトップの機密保護 InfoBar にも副次タグ・配布範囲・目的・暗号化必須／電子署名推奨ヒントを併記する。
+   - **配布ポリシー強制・自動分離署名 & デスクトップ配布ウィザード (`prepare_distribution_packages` / `app_export_distribution_package` / `distribution_dialog.rs`)**: `classification_profile` / `classification_tags`（およびワークスペースの `.sorane/classification-tags.yaml`）と宛先別の `distribution_scope` を各配布コピーへ自動焼付けする。`enforce_policy=true` 指定時は `require_encryption=true` なのに `encrypt=false` の配布をエラーで遮断する（`false` の場合は従来通り `manifest.policy_warnings` に警告を記録）。また `sign=true` または `sign_when_recommended=true`（`recommend_signature=true` となる NCO `完全性2` 等での自動発火）により、各配布コピーに対して Ed25519 分離署名（`SSHSIG` `.sig` または OpenPGP `.asc`）と検証用公開鍵（`distribution-signing-key.pub`/`.asc`）を自動出力し、`DistributionManifest` へ記録する。デスクトップ版では `ファイル > 配布パッケージを作成…` から宛先一覧（メール / DID / `age1...`・`ssh-ed25519` 公開鍵）・透かし・暗号化・ポリシー強制・推奨時自動署名・帯域外 `soraneSend` 鍵受け渡し JSON（`out-of-band-handoff/handoff-*.json`）を一括生成できる。デスクトップの機密保護 InfoBar にも副次タグ・配布範囲・目的・暗号化必須／電子署名推奨ヒントを併記する。
 
 ---
 
@@ -193,18 +193,19 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 
 単なる黒矩形の重ね描きではコピー＆ペーストや PDF テキスト抽出で元文字が露出する「墨塗り事故」が起きる。`soraneDocs` は文字データ・Form XObject・埋め込み画像・注釈・隠しメタデータまで不可逆に破壊し、書き出し直後に自動検証する情報公開（FOI）対応 PDF 墨塗りパイプラインを提供する。
 
-1. **グリフ単位の外科的テキスト除去 (`crates/ibis-pdf/src/redaction.rs`, `page_ops.rs`)**:
-   - 従来のオペレータ丸ごと削除ではなく、Type0/CIDFont（2 バイト CID、`/DW` + `/W` 幅テーブル）および 1 バイトフォント（`/Widths`・`/FirstChar`）のメトリクスを解析し、`Tj` / `TJ` / `'` / `"` の文字列をグリフ境界ごとに計算する。
-   - 墨塗り矩形と交差する文字コードだけをストリームから物理的に除去し、同じ行の非墨塗り文字列は `TJ` のカーニング補正（1000 分の 1 em 単位）で元の位置を保ったまま残す。
-2. **Form XObject 再帰墨塗り & 埋め込み画像ピクセル破壊 (`redact_boxes_with_decoder`, `pdf_redaction.rs`)**:
+1. **グリフ単位の外科的テキスト除去（横書き・縦書き `/Identity-V` 対応）(`crates/ibis-pdf/src/redaction.rs`, `page_ops.rs`)**:
+   - 従来のオペレータ丸ごと削除ではなく、Type0/CIDFont（2 バイト CID、横書き `/DW` + `/W` および縦書き `/Identity-V`・`/WMode 1`・`/DW2` + `/W2`）および 1 バイトフォント（`/Widths`・`/FirstChar`）のメトリクスを解析し、`Tj` / `TJ` / `'` / `"` の文字列をグリフ境界ごとに計算する。
+   - 墨塗り矩形と交差する文字コードだけをストリームから物理的に除去し、同じ行・同じ縦列の非墨塗り文字列は `TJ` のカーニング補正（1000 分の 1 em 単位）で元の位置を保ったまま残す。
+2. **Form XObject 再帰墨塗り & 埋め込み／インライン画像のピクセル破壊 (`redact_boxes_with_decoder`, `pdf_redaction.rs`)**:
    - **Form XObject**: `/Subtype /Form` の変換行列（`/Matrix`）とページ CTM を合成し、内部のテキスト・ネストされた Form XObject・画像を再帰的に墨塗りする。複数ページで共有される XObject はページごとに複製して他ページへの副作用を防ぐ。
-   - **埋め込み画像**: 画像配置時の CTM を逆変換してピクセル座標へ写像し、Raw / FlateDecode（PNG 予測子 10〜15 含む）および `image::load_from_memory` 経由（JPEG 等）のデコード済みピクセル矩形を完全な黒（RGB `0` / Gray `0` / CMYK `0,0,0,255`）で上書きし、`FlateDecode` で再圧縮して差し替える（元の画像バイト列は残らない）。
+   - **埋め込み画像 & インライン画像（`BI ... ID ... EI`）**: 画像配置時の CTM を逆変換してピクセル座標へ写像し、Raw / FlateDecode（PNG 予測子 10〜15 含む）および `image::load_from_memory` 経由（JPEG 等）のデコード済みピクセル矩形を完全な黒（RGB `0` / Gray `0` / CMYK `0,0,0,255`）で上書きし、`FlateDecode` で再圧縮して差し替える（インライン画像は安全な Image XObject `/XO_SoraneRI_*` へ昇格して元ストリームを残さない）。
    - **注釈・メタデータ完全除去**: 墨塗り領域と交差する `/Annots` を削除し、`/Info`・`/Metadata`（XMP）・`/StructTreeRoot`・`/Outlines`・`/PieceInfo` 等を除去して PDF を完全再書き出し（増分更新を使わないため旧リビジョンも残留しない）。
-3. **日本語・ASCII PII プリセット検出と不開示理由の白字印字 (`scan_redaction_candidates`, `stamp_redaction_reason_labels`)**:
-   - 純 Rust（ReDoS 耐性・正規表現エンジン非依存）で `my_number`（12 桁チェックディジット検証付き）・`corporate_number`（13 桁チェックディジット検証付き）・`phone`・`email`・`postal_code`・`bank_account`・`jp_name_field`・`jp_address_field` および `all_pii` プリセットを検出し、情報公開法の推奨不開示理由（`5条1号`、`5条2号イ`、`非開示` 等）を候補ごとに提案する。
+3. **日本語・ASCII PII プリセット検出、OCR 連携、不開示理由の白字印字 (`scan_redaction_candidates`, `scan_page_text_index_candidates`, `stamp_redaction_reason_labels`)**:
+   - 純 Rust（ReDoS 耐性・正規表現エンジン非依存）で `my_number`（12 桁チェックディジット検証付き）・`corporate_number`（13 桁チェックディジット検証付き）・`phone`・`email`・`postal_code`・`bank_account`・`jp_name_field`・`jp_address_field` および `all_pii` プリセットを検出し、情報公開法の推奨不開示理由（`5条1号`、`5条2号イ`、`非開示` 等）を候補ごとに提案する。スキャン PDF では OCR 出力（`PageTextIndex`）に対しても同一スキャナを実行できる。
    - `krilla` サブセット埋め込み日本語ゴシックフォントを用いて、黒塗り矩形の中央に白字で不開示理由（例: `5条1号`）を自動フィット描画する（日本語フォント未導入環境では ASCII フォールバック）。
-4. **必須の漏洩ゼロ検証 & プライバシー安全な監査証明書 (`verify_redaction`, `tools_pdf.rs`, `pdf_redaction_dialog.rs`)**:
+4. **必須の漏洩ゼロ検証 & プライバシー安全な監査証明書 (`verify_redaction`, `tools_pdf.rs`, `pdf_redaction_dialog.rs`, `ibis-office-pdf/src/editor.rs`)**:
    - **検証順序**: 墨塗り完了後、白字理由ラベルを印字する**前**に `verify_redaction` を必ず実行し、出力 PDF をテキスト再抽出して「禁止語句の再出現 0 件」「墨塗り矩形内の残留文字 0 件」「メタデータ除去済み」を確認する。検証に失敗した場合はエラーとして出力を中断する。
    - **監査証明書 (`sorane.docs.pdf_redaction_audit.v1`)**: 原本・出力の SHA-256、墨塗りページ・矩形・カテゴリ・不開示理由・除去件数・検証結果を JSON 出力する。**墨塗りされた生の個人情報・語句は証明書へ一切記録しない**。
-   - **デスクトップ UI (`crates/ibis-office-shell/src/pdf_redaction_dialog.rs`)**: PDF を開いた状態で `ファイル > 情報公開用の墨塗り（PDF）…` から対話型ダイアログを開き、PII プリセット切替・追加語句入力・候補ごとの個別 ON/OFF・不開示理由上書き・Form/画像/分類ラベル除去/監査証明書オプションを設定し、原本を変更せず開示用コピー（例: `議事録-redacted.pdf` と `*.audit.json`）を保存できる。
+   - **デスクトップ UI（対話ダイアログ＋ページ上ドラッグ矩形指定＆ライブプレビュー＋OCR 検出）**: PDF を開いた状態で `ファイル > 情報公開用の墨塗り（PDF）…` からダイアログを開き、PII プリセット切替・追加語句入力・候補ごとの個別 ON/OFF に加え、「ページ上で矩形を追加…」から PDF キャンバス上で直接ドラッグして印影・手書き欄・スキャン箇所の手動墨塗り矩形を追加し、赤枠オーバーレイでプレビューしながら原本非破壊の開示用コピー（例: `議事録-redacted.pdf` と `*.audit.json`）を保存できる。スキャンページではフローティングバーから OCR 候補検出も実行できる。
+
 

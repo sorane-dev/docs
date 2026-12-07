@@ -2721,3 +2721,30 @@ shell.pdf-redact.draw-bar-status	ページ上をドラッグして墨塗り範�
 shell.pdf-redact.ocr-scan-page	このページを OCR 検出
 shell.pdf-redact.ocr-added	OCR 結果から墨塗り候補を {count} 件追加しました
 shell.pdf-redact.back-to-dialog	墨塗り設定に戻る
+file.export-public	公開用コピーを書き出し…
+file.distribution-package	配布パッケージを作成…
+shell.classification.export-public	公開用コピーを保存…
+shell.public-copy.title	公開用コピーの書き出し
+shell.public-copy.saved	公開用コピーを保存しました: {name}（分類ラベル・隠しメタデータ除去済み）
+shell.distribution.title	宛先別の配布パッケージを作成
+shell.distribution.intro	原本をサニタイズし、宛先ごとの動的透かし・個別暗号化（公開鍵があれば age、なければ高エントロピーパスワード）・任意の Ed25519 分離署名・パスワード非含有の監査マニフェスト・帯域外鍵受け渡し JSON を一括生成します。
+shell.distribution.recipients	宛先一覧（セミコロンまたは改行区切り。各宛先は「氏名, メールまたはDID, 公開鍵」形式）
+shell.distribution.recipients-placeholder	例: 株式会社A, alice@example.com; 株式会社B, did:key:z6Mk..., age1...
+shell.distribution.recipients-hint	宛先を入力するとここにプレビュー表示されます（age1... / ssh-ed25519 公開鍵がある宛先は脱パスワード暗号化）
+shell.distribution.watermark-prefix	透かしプレフィックス
+shell.distribution.purpose	配布目的（任意）
+shell.distribution.purpose-placeholder	例: 見積審査用・定例会議資料
+shell.distribution.notice	取扱注意（任意）
+shell.distribution.notice-placeholder	例: 再配布・外部AI入力禁止
+shell.distribution.opt-sanitize	配布前に作成者・コメント・非表示データをサニタイズする
+shell.distribution.opt-watermark	宛先別の動的フォレンジック透かしを押印する（PDF / DOCX）
+shell.distribution.opt-encrypt	宛先ごとに個別暗号化する（公開鍵 age / AES-256）
+shell.distribution.opt-enforce	暗号化必須タグ（機密性2/3 等）がある場合に無暗号配布を遮断する
+shell.distribution.opt-sign-rec	電子署名推奨タグ（NCO 完全性2 等）がある場合に Ed25519 分離署名を自動付与する
+shell.distribution.opt-sign-always	タグの有無に関わらず常に Ed25519 分離署名を付与する
+shell.distribution.sig-format	分離署名の形式:
+shell.distribution.opt-handoff	帯域外受け渡し用の soraneSend 鍵エンベロープ（handoff-*.json / 6桁SAS）を別フォルダへ出力する
+shell.distribution.export	出力先フォルダを選んで作成…
+shell.distribution.choose-dir	配布パッケージの出力先フォルダを選択
+shell.distribution.error-recipients	宛先を少なくとも 1 件入力してください。
+shell.distribution.saved	配布パッケージを作成しました: {dir}（{count} 宛先・署名 {signed} 件）

@@ -2723,3 +2723,30 @@ shell.pdf-redact.draw-bar-status	Drag on a page to add a redaction box ({selecte
 shell.pdf-redact.ocr-scan-page	OCR Scan This Page
 shell.pdf-redact.ocr-added	Added {count} redaction candidate(s) from OCR
 shell.pdf-redact.back-to-dialog	Back to Redaction Dialog
+file.export-public	Export Public Copy…
+file.distribution-package	Create Distribution Package…
+shell.classification.export-public	Save Public Copy…
+shell.public-copy.title	Export Public-Release Copy
+shell.public-copy.saved	Saved public copy: {name} (classification labels & hidden metadata stripped)
+shell.distribution.title	Create Controlled Distribution Package
+shell.distribution.intro	Sanitizes the source document and produces per-recipient copies with dynamic forensic watermarks, individual encryption (public-key age or high-entropy password), optional Ed25519 detached signatures, a password-free audit manifest, and separate out-of-band key-handoff JSON files.
+shell.distribution.recipients	Recipients (semicolon or newline separated; each entry: Name, email or DID, optional public key)
+shell.distribution.recipients-placeholder	e.g. Acme Corp, alice@example.com; Beta Org, did:key:z6Mk..., age1...
+shell.distribution.recipients-hint	Enter recipients above to preview (recipients with age1... or ssh-ed25519 keys use passwordless encryption)
+shell.distribution.watermark-prefix	Watermark prefix
+shell.distribution.purpose	Distribution purpose (optional)
+shell.distribution.purpose-placeholder	e.g. Vendor quote review
+shell.distribution.notice	Handling notice (optional)
+shell.distribution.notice-placeholder	e.g. Do not redistribute or input to external AI
+shell.distribution.opt-sanitize	Sanitize author metadata, comments, and hidden data before distribution
+shell.distribution.opt-watermark	Stamp per-recipient dynamic forensic watermark (PDF / DOCX)
+shell.distribution.opt-encrypt	Encrypt each copy individually (age public key / AES-256)
+shell.distribution.opt-enforce	Enforce policy: block unencrypted distribution when require_encryption tag is set
+shell.distribution.opt-sign-rec	Auto-attach Ed25519 detached signature when recommended by tag policy (e.g. NCO Integrity 2)
+shell.distribution.opt-sign-always	Always attach Ed25519 detached signatures regardless of tags
+shell.distribution.sig-format	Signature format:
+shell.distribution.opt-handoff	Write separate out-of-band soraneSend key-handoff envelopes (handoff-*.json with 6-digit SAS)
+shell.distribution.export	Choose Output Folder & Create…
+shell.distribution.choose-dir	Choose output folder for distribution package
+shell.distribution.error-recipients	Enter at least one recipient.
+shell.distribution.saved	Created distribution package: {dir} ({count} recipient(s), {signed} signed)
