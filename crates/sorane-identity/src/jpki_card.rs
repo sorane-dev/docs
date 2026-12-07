@@ -662,6 +662,7 @@ pub mod pcsc_native {
     #[cfg(target_os = "macos")]
     mod sys {
         use super::*;
+        use std::ffi::c_void;
         pub type SCardContext = u32;
         pub type SCardHandle = u32;
         pub type DWord = u32;
@@ -730,6 +731,7 @@ pub mod pcsc_native {
     #[cfg(target_os = "windows")]
     mod sys {
         use super::*;
+        use std::ffi::c_void;
         pub type SCardContext = usize;
         pub type SCardHandle = usize;
         pub type DWord = u32;
@@ -845,8 +847,9 @@ pub mod pcsc_native {
                 .map_err(|(operation, rc)| format!("{operation} failed: 0x{rc:08X}"))
         }
 
+        /// Connect to the named reader, returning `None` when it has no card.
         #[cfg(target_os = "macos")]
-        pub(crate) fn connect_if_present(reader: &str) -> Result<Option<Self>, String> {
+        pub fn connect_if_present(reader: &str) -> Result<Option<Self>, String> {
             let reader = CString::new(reader).map_err(|_| "Invalid reader name".to_string())?;
             match Self::connect_named(&reader) {
                 Ok(card) => Ok(Some(card)),
@@ -855,8 +858,9 @@ pub mod pcsc_native {
             }
         }
 
+        /// Check whether the connected card session is still active.
         #[cfg(target_os = "macos")]
-        pub(crate) fn is_present(&self) -> bool {
+        pub fn is_present(&self) -> bool {
             let mut reader = [0; 256];
             let mut reader_len = reader.len() as sys::DWord;
             let mut state = 0;
