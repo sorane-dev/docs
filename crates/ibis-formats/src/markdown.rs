@@ -5835,13 +5835,28 @@ fn is_fenced_line<'a>(line: &'a str, fence: &mut Option<&'a str>) -> bool {
     }
 }
 
-fn is_literal_diagram_fence(text: &str) -> bool {
-    let Some((first, remaining)) = text.split_once('\n') else { return false };
-    let Some((marker, info)) = opening_fence(first) else { return false };
-    if !matches!(info, "mermaid" | "bpmn-yaml") { return false; }
+const BPMN_YAML_DIAGNOSTIC_PREFIX: &str = "BPMN YAML: ";
+
+/// Recover the editable fence, omitting the derived diagnostic shown in Office.
+fn literal_diagram_fence(text: &str) -> Option<&str> {
+    let (text, diagnostic) = if text.starts_with(BPMN_YAML_DIAGNOSTIC_PREFIX) {
+        (text.split_once('\n')?.1, true)
+    } else {
+        (text, false)
+    };
+    let (first, remaining) = text.split_once('\n')?;
+    let (marker, info) = opening_fence(first)?;
+    if info != "bpmn-yaml" && (diagnostic || info != "mermaid") {
+        return None;
+    }
     let mut lines = remaining.lines();
-    let Some(last) = lines.next_back() else { return false };
-    closes_fence(last, marker) && !lines.any(|line| closes_fence(line.trim(), marker))
+    let last = lines.next_back()?;
+    (closes_fence(last, marker) && !lines.any(|line| closes_fence(line.trim(), marker)))
+        .then_some(text)
+}
+
+fn is_literal_diagram_fence(text: &str) -> bool {
+    literal_diagram_fence(text).is_some()
 }
 
 fn build_plantuml_block(
@@ -6036,7 +6051,12 @@ fn build_bpmn_block(language: &str, fence_info: &str, content: &str, ctx: &mut P
         Ok((svg, width, height)) => {
             build_diagram_svg_paragraph(svg.into_bytes(), width, height, marker, content, ctx)
         }
-        Err(_) if language == "bpmn-yaml" => build_literal_diagram_code_block(language, content, ctx),
+        Err(error) if language == "bpmn-yaml" => {
+            let message = error.to_string().lines().collect::<Vec<_>>().join(" ");
+            let mut source = format!("{BPMN_YAML_DIAGNOSTIC_PREFIX}{message}\n");
+            write_named_fence(language, content, &mut source);
+            build_code_block(source.trim_end_matches('\n'), ctx)
+        }
         Err(_) => build_styled_code_block(content, fence_info, ctx),
     }
 }
@@ -9880,8 +9900,8 @@ fn serialize_paragraph(
                 out.push('\n');
             }
             out.push('\n');
-        } else if is_literal_diagram_fence(&code) {
-            out.push_str(&code);
+        } else if let Some(fence) = literal_diagram_fence(&code) {
+            out.push_str(fence);
             out.push_str("\n\n");
         } else {
             if !p.runs.is_empty() {
@@ -11918,8 +11938,8 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
 
 fn serialize_slide_paragraph(para: &ibis_doc_model::Paragraph, out: &mut String) {
     let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-    if is_literal_diagram_fence(&text) {
-        out.push_str(&text);
+    if let Some(fence) = literal_diagram_fence(&text) {
+        out.push_str(fence);
         out.push_str("\n\n");
         return;
     }

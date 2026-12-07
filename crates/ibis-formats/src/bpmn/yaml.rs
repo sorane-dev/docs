@@ -309,6 +309,9 @@ impl Diagram {
                 .get_or_insert_default()
                 .insert("name".into(), name);
         }
+        super::layout::refine(&mut diagram.plane, &model.processes[0].contents, |id| {
+            lane_indices.contains_key(id)
+        });
         // The layout library's generated DI IDs can collide with authored IDs.
         diagram.id = generated_id(&mut ids, &diagram.id);
         diagram.plane.id = generated_id(&mut ids, &diagram.plane.id);
