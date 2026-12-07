@@ -51,6 +51,8 @@ sorane-pki.workspace = true
 j2k-rs = { workspace = true, features = ["color-managed-preview"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "tga", "tiff"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std"] }
+turbo-dom-layout = { version = "=0.8.9", default-features = false }
+turbo-dom-raster = "=0.8.9"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "fax", "lzw"] }
 ibis-ooxml.workspace = true
 ibis-emf.workspace = true
@@ -75,6 +77,7 @@ hdf5-pure = { version = "0.47.0", default-features = false, features = ["std", "
 laz = { version = "0.14.0", default-features = false, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+fontdb = "0.24"
 sevenz-rust2 = { version = "0.27", default-features = false, features = ["compress"], optional = true }
 exr = { version = "1.74", default-features = false, optional = true }
 ag-psd = { version = "0.3.0", optional = true }

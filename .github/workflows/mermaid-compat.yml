@@ -44,6 +44,9 @@ jobs:
           shared-key: mermaid-compat
           save-if: ${{ github.ref == 'refs/heads/sorane' }}
       - name: Mermaid unit tests (renderer and Markdown round trip)
+        # Use the same test-thread stack as the Web CI Markdown round trips.
+        env:
+          RUST_MIN_STACK: '16777216'
         run: cargo test --locked -p ibis-formats --lib mermaid
       - name: Official docs corpus
         if: success() || failure()
