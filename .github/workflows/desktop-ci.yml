@@ -179,6 +179,23 @@ jobs:
         run: |
           cargo test --locked -p ibis-office-shell --lib --no-default-features submission_copy::tests
           cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::submission_copy_reviews_the_prepared_docx shell::pii_check_is_a_review_line
+      - name: Test native card evidence and VC transport
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          suites=(card_evidence card_evidence_cli card_scan_dialog card_presentation_dialog vc_transport)
+          test_args=(--locked -p ibis-office-shell --lib --no-default-features)
+          listed=$(cargo test "${test_args[@]}" -- --list)
+          filters=()
+          for suite in "${suites[@]}"; do
+            if ! grep -E "^${suite}::.*: test$" <<< "$listed" >/dev/null; then
+              echo "No tests found for ${suite}" >&2
+              exit 1
+            fi
+            filters+=("${suite}::")
+          done
+          cargo test "${test_args[@]}" -- "${filters[@]}"
       - name: Test offline image Content Credentials
         run: cargo test --locked -p ibis-office-shell --lib --no-default-features image_provenance
       - name: Test ShareGPT JSONL record warnings

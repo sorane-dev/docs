@@ -5,6 +5,9 @@ on:
     paths:
       - 'crates/ibis-mcp/**'
       - 'crates/ibis-doc-service/**'
+      - 'crates/ibis-formats/**'
+      - 'crates/sorane-pki/**'
+      - 'crates/sorane-vc/**'
       - 'Cargo.lock'
       - 'scripts/check-mcp-conformance.sh'
       - '.github/workflows/mcp-compat.yml'
@@ -12,6 +15,9 @@ on:
     paths:
       - 'crates/ibis-mcp/**'
       - 'crates/ibis-doc-service/**'
+      - 'crates/ibis-formats/**'
+      - 'crates/sorane-pki/**'
+      - 'crates/sorane-vc/**'
       - 'Cargo.lock'
       - 'scripts/check-mcp-conformance.sh'
       - '.github/workflows/mcp-compat.yml'
@@ -36,6 +42,16 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - run: cargo test --locked -p ibis-mcp
+      - name: Test document security and Binding IR service flows
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ibis-doc-service --test binding_ir_mcp
+          cargo test --locked -p ibis-doc-service --lib -- --exact \
+            tools_security::tests::detached_signature_tools_sign_and_verify_markdown_sidecars \
+            tools_security::tests::encrypted_envelope_tools_roundtrip_age_and_openpgp_v6 \
+            | tee "$RUNNER_TEMP/sorane-document-security.log"
+          grep -F 'test result: ok. 2 passed;' "$RUNNER_TEMP/sorane-document-security.log"
       - run: cargo build --locked -p ibis-mcp --bin ibisOffice-mcp
       - name: Check MCP 2025-11-25 and 2026-07-28 compatibility
         run: bash scripts/check-mcp-conformance.sh
