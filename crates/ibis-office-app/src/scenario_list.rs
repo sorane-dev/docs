@@ -555,6 +555,8 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(crate::shell::scenario::title_buttons_scenarios::all());
     #[cfg(not(target_family = "wasm"))]
     all.extend(crate::shell::scenario::signature_open_scenarios::all());
+    #[cfg(target_os = "macos")]
+    all.extend(crate::shell::scenario::native_card_evidence::all());
     all.extend(bar_keys_scenarios::all());
     all.extend(access_key_menus_scenarios::all());
     all.extend(k0070_access_keys::all());

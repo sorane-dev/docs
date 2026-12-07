@@ -196,6 +196,14 @@ jobs:
             filters+=("${suite}::")
           done
           cargo test "${test_args[@]}" -- "${filters[@]}"
+      - name: Reopen and present native card evidence across processes
+        if: matrix.platform == 'macos-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::native_card_evidence_roundtrip \
+            | tee "$RUNNER_TEMP/native-card-evidence.log"
+          grep -F 'scenario result: ok. 1 passed; 0 failed;' "$RUNNER_TEMP/native-card-evidence.log"
       - name: Test offline image Content Credentials
         run: cargo test --locked -p ibis-office-shell --lib --no-default-features image_provenance
       - name: Test ShareGPT JSONL record warnings

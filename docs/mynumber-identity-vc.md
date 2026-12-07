@@ -102,6 +102,17 @@ Passkey で保存した証跡を Docs で開き、**提示を作成…** から�
 
 コマンドラインで将来の提出に備えて個人番号を保管する場合は、`scan.json` の `retain_number` を `true` にして端末で保存を確認します。読み取った12桁は文字列として暗号化保存されます。従来の `number_purpose` を指定した読取設定でも、保存を確認すると個人番号を含む証跡を作れます。提出時は `claims` に `my_number` を追加し、`request.json` の `number_purpose` に今回の法令に基づく事務を指定します。端末で提出目的、受領者と開示項目を確認すると、番号を含む VP を作成できます。個人番号を含む出力ファイルも特定個人情報として扱ってください。[個人情報保護委員会の研修資料](https://www.ppc.go.jp/files/pdf/mynumber_kensyuu.pdf#page=18)
 
+## 自動回帰テスト
+
+macOS の Desktop CI では、合成カードの読取から Passkey 保護の `.sorid` を保存し、
+別プロセスで開き直して SD-JWT を提示する流れを確認します。保存と提示の取り消し、誤った解除情報、
+開示項目、署名と取引ごとの nonce を検証します。カードリーダー、Passkey 認証器、
+OS のダイアログはテスト用の応答を使います。
+
+```sh
+cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::native_card_evidence_roundtrip
+```
+
 ## 仕様
 
 - [RFC 9901 Selective Disclosure for JSON Web Tokens](https://www.rfc-editor.org/rfc/rfc9901.html)

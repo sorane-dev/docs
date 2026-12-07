@@ -235,6 +235,10 @@ pub(crate) mod mac {
     // The call starts on GPUI's foreground executor. The ObjC delegate owns
     // the authorization until it reports completion on the main thread.
     async fn evaluate(id: &[u8], salt: &[u8; 32]) -> Result<Output, String> {
+        #[cfg(feature = "scenarios")]
+        if let Some(result) = crate::scenario::native_card_evidence::evaluate_passkey(id, salt) {
+            return result.map(|(id, key)| (id, Some(key)));
+        }
         let challenge = random::<32>()?;
         let user = random::<32>()?;
         let rp = std::ffi::CString::new(RP_ID).unwrap();
