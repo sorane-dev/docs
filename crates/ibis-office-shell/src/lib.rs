@@ -258,6 +258,7 @@ pub(crate) mod menu_scrollbar;
 pub mod keyboard_toolbar;
 pub mod keyboard_scroll;
 pub mod mobile_os;
+pub mod mobile_menu_sheet;
 pub mod mobile_viewer;
 pub mod safe_area;
 pub mod text_field_registry;

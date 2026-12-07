@@ -24,9 +24,17 @@ thread_local! {
     static FORCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether the start window draws its menus in a menu bar of its own: Windows and Linux (macOS has the system's; the browser has no start menus).
+/// Whether the start window draws its menus in a menu bar of its own: Windows and Linux (macOS has the system's; the browser and mobile OSes have no start menu bar).
 pub(crate) fn shows_bar() -> bool {
-    FORCED.with(std::cell::Cell::get) || cfg!(not(any(target_os = "macos", target_family = "wasm")))
+    shows_bar_for(
+        FORCED.with(std::cell::Cell::get),
+        crate::mobile_os::is_mobile_os(),
+        cfg!(not(any(target_os = "macos", target_family = "wasm"))),
+    )
+}
+
+fn shows_bar_for(forced: bool, mobile_os: bool, platform_shows_bar: bool) -> bool {
+    !mobile_os && (forced || platform_shows_bar)
 }
 
 /// For the scenarios: draw the bar on this system too.
@@ -91,5 +99,19 @@ impl BaseEditor {
             return vec![(MenuId::File, file), (MenuId::Help, help)];
         }
         vec![(MenuId::File, file), (MenuId::Window, window), (MenuId::Help, help)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shows_bar_for;
+
+    #[test]
+    fn start_menu_bar_hidden_on_mobile_os_and_preserved_on_desktop() {
+        assert!(!shows_bar_for(false, true, true), "iOS/Android hide start menu bar");
+        assert!(!shows_bar_for(true, true, true), "mobile OS hides start menu bar even when forced");
+        assert!(shows_bar_for(false, false, true), "Windows/Linux show start menu bar");
+        assert!(!shows_bar_for(false, false, false), "macOS/wasm hide start menu bar by default");
+        assert!(shows_bar_for(true, false, false), "desktop scenarios can force start menu bar");
     }
 }

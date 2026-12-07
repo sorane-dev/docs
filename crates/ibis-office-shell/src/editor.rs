@@ -808,6 +808,9 @@ pub struct BaseEditor {
     pub(crate) mobile_hud_hidden: bool,
     pub(crate) mobile_page_picker_open: bool,
     pub(crate) mobile_last_tap: Option<(crate::clock::Instant, Point<Pixels>)>,
+    pub(crate) mobile_sheet: Option<crate::mobile_menu_sheet::MobileMenuSheet>,
+    /// Optional toggle on tablet-sized mobile OS viewports to show the classic desktop menu bar.
+    pub(crate) mobile_desktop_menu_bar: bool,
     /// A Standard-encrypted document remains read-only until saved as a copy.
     pub standard_read_only: bool,
     pub(crate) structured_preview: bool,
@@ -1221,6 +1224,8 @@ impl BaseEditor {
             mobile_hud_hidden: false,
             mobile_page_picker_open: false,
             mobile_last_tap: None,
+            mobile_sheet: None,
+            mobile_desktop_menu_bar: false,
             vsdx_viewer,
             visio_draft: false,
             resumable_visio: Default::default(),
@@ -1356,18 +1361,29 @@ impl BaseEditor {
         }
     }
 
+    /// Whether this build targets a native mobile OS (iOS / iPadOS / Android) and uses the
+    /// mobile-first top bar + bottom-sheet command navigator instead of a desktop pull-down menu bar.
+    pub(crate) fn is_native_mobile_ui() -> bool {
+        cfg!(any(target_os = "android", target_os = "ios"))
+    }
+
     /// Android Material Design 3 Compact Window Size Class (`width < 600dp`).
     /// Tablets, Chromebooks (Googlebook), and desktop windows (`>= 600dp`) return `false`.
     pub fn is_compact_viewport(window: &Window) -> bool {
         window.viewport_size().width < px(600.)
     }
 
+    /// Compact phone editor layout (`< 720px` on iOS/Android to eliminate the 600–719px gap;
+    /// `< 600px` in embedded web phone mode).
     pub(crate) fn narrow_phone_editor(window: &Window) -> bool {
         #[cfg(not(target_family = "wasm"))]
-        let enabled = cfg!(any(target_os = "android", target_os = "ios"));
+        {
+            Self::is_native_mobile_ui() && crate::narrow_layout::is_narrow(window)
+        }
         #[cfg(target_family = "wasm")]
-        let enabled = crate::embed::phone_editor();
-        enabled && Self::is_compact_viewport(window)
+        {
+            crate::embed::phone_editor() && Self::is_compact_viewport(window)
+        }
     }
 
     #[cfg(any(target_os = "android", target_os = "ios", target_family = "wasm"))]
@@ -1379,11 +1395,13 @@ impl BaseEditor {
         if viewing {
             self.commit_pending_edit(window, cx);
             self.close_menu(cx);
+            self.mobile_sheet = None;
             window.dismiss_virtual_keyboard();
         } else {
             self.mobile_viewer_menu_open = false;
             self.mobile_hud_hidden = false;
             self.mobile_page_picker_open = false;
+            self.mobile_sheet = None;
             self.mobile_last_tap = None;
         }
         self.phone_view_only = viewing;
@@ -6003,10 +6021,12 @@ impl BaseEditor {
                     ))
                     .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
             }
+            let mobile_sheet = self.render_mobile_menu_sheet(window, cx);
             return d
                 .child(self.render_start_view(narrow_phone, cx))
                 .when(show_start_menu && at_bottom, |d| d.child(self.render_menu_bar(window, cx)))
-                .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()));
+                .when(start_kb_height > 0.0, |d| d.child(div().w_full().h(px(start_kb_height)).flex_none()))
+                .children(mobile_sheet);
         }
         if let Some(view) = self.structured_code_view.clone() {
             return d
@@ -6042,7 +6062,10 @@ impl BaseEditor {
         let keyboard_toolbar_drawn = keyboard_bar && self.toolbar_search_open != Some("menu-search");
         let bottom_bars = !keyboard_toolbar_drawn;
         let focus = with_format!(self, chrome_hidden(self));
-        let show_menu_bar = !narrow_phone && self.show_menu_bar && embedded.is_none_or(|p| p.show_menu_bar);
+        let show_menu_bar = !narrow_phone
+            && self.show_menu_bar
+            && (!Self::is_native_mobile_ui() || self.mobile_desktop_menu_bar)
+            && embedded.is_none_or(|p| p.show_menu_bar);
         let show_toolbar = !narrow_phone && self.show_toolbar && embedded.is_none_or(|p| p.show_toolbar);
         let show_title_row = embedded.is_none_or(|p| p.show_title_row)
             && (mobile_viewer || narrow_phone || !self.is_read_only() || show_menu_bar || {
@@ -6149,12 +6172,14 @@ impl BaseEditor {
         #[cfg(target_family = "wasm")]
         // A wrapped notice above the phone canvas shifts document touch targets.
         let d = d.when(!focus && narrow_phone, |d| d.children(self.device_file_banner(cx)));
+        let mobile_sheet = self.render_mobile_menu_sheet(window, cx);
         d.when(!focus && show_status_bar && (bottom_bars || !at_bottom), |d| d.child(self.render_status_bar(at_bottom && self.is_touch_device(), cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_menu_bar, |d| d.child(self.render_menu_bar(window, cx)))
             .when(!mobile_viewer && at_bottom && bottom_bars && !focus && show_toolbar, |d| d.child(self.render_toolbar(window, cx)))
             .children(bottom_row)
             .when(keyboard_bar, |d| d.when(keyboard_toolbar_drawn, |d| d.child(self.render_keyboard_toolbar(window, cx))).child(div().w_full().h(px(keyboard_height)).flex_none()))
             .when(!keyboard_bar && self.is_touch_device() && self.soft_keyboard.height > 0.0, |d| d.child(div().w_full().h(px(self.soft_keyboard.height)).flex_none()))
+            .children(mobile_sheet)
     }
 
     /// The row that is last at the bottom of the window now (what `render_window` lays out in this order: the status bar, the menu bar and the toolbar of a narrow touch window's bottom, the
