@@ -210,6 +210,13 @@ jobs:
         run: |
           export IBIS_CHROME_PATH="$(command -v google-chrome)"
           npm run test:spot-roster-browser
+      - name: Exercise Web VC import and holder signing in Chrome
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+          IBIS_HTML_ARTIFACTS: ${{ runner.temp }}/ibis-html-artifacts
+        run: |
+          export IBIS_CHROME_PATH="$(command -v google-chrome)"
+          npm run test:web-vc-browser
       - name: Exercise HTML downloads and MDBX in Chrome
         run: |
           export IBIS_CHROME_PATH="$(command -v google-chrome)"

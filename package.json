@@ -18,6 +18,7 @@
     "test:mdbx-browser": "node scripts/test-mdbx-browser.mjs",
     "test:touch-browser": "node scripts/touch-browser-smoke.mjs",
     "test:spot-roster-browser": "node scripts/test-spot-roster-browser.mjs",
+    "test:web-vc-browser": "node scripts/test-web-vc-browser.mjs",
     "test:html-browser": "node scripts/test-html-browser.mjs",
     "test:office-html-browser": "node scripts/test-office-html-browser.mjs",
     "test:pwa-offline": "node scripts/test-pwa-offline.mjs"

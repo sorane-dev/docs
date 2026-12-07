@@ -799,6 +799,7 @@ export async function openCrossDeviceVcModal({
         session,
         since,
       });
+      if (closed || !polling) return;
       since = outcome.nextSince;
       if (outcome.found) {
         stopPolling();
