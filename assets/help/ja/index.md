@@ -21,6 +21,7 @@ profile: sorane-okf/0.1
 
 ### 2. Markdown と構造化記法
 - [[help/markdown-basics|Markdown 基本・拡張記法]] — 見出し、文字装飾、表、タスクリスト、Callout、脚注、数式
+- [[help/markdown-blocks|Markdown ブロックガイド]] — 本文、図表、ソフトウェア仕様、スライドの用途別に記法を選ぶ
 - [[help/marp-slides|Marp スライド記法]] — `marp: true` でプレゼンテーションを作成する
 - [[help/workbook-markdown|Workbook Markdown 記法]] — `type: workbook` で表計算・数式・複数シートを扱う
 - [[help/mermaid-diagrams|Mermaid 図表ガイド]] — フローチャート、シーケンス図、円グラフ、XY チャート等の記述例

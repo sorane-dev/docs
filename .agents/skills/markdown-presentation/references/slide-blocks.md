@@ -1,0 +1,58 @@
+# Blocks for slide decks
+
+## Slide-specific content
+
+### KPI Dashboard Cards
+Use numeric `###` headings for metrics—the engine automatically promotes them to oversized KPI cards:
+
+```markdown
+# Q4 成果ハイライト
+
+### 98.4%
+サービス稼働率
+
+### +42%
+処理スループット向上
+
+### 0 ms
+手作業レイアウト時間
+```
+
+### Before / After Comparisons & Arrow Timelines
+Write paired `Before` / `After` (or `課題` / `解決策`) headings for an arrow-bridged comparison, or `Step 1` / `Step 2` / `Step 3` for a numbered horizontal timeline with arrow connectors.
+
+## Shared diagrams, tables, and embedded visuals
+Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) automatically expand to full width when paired with a 1-line lead takeaway. Mermaid `pie` and `xychart-beta` fences compile into **native editable PowerPoint charts**. Beyond Mermaid/PlantUML:
+- ```` ```dot ```` / ```` ```graphviz ```` — pure-Rust Graphviz DOT renderer (`digraph`/`graph`, `rankdir`, `subgraph cluster_*`, `shape`, edge labels/styles)
+- ```` ```d2 ```` — pure-Rust D2 architecture diagram renderer (`direction`, nested containers `{ ... }`, `shape: cylinder|diamond|circle`, labeled/chained edges)
+- ```` ```svg ```` — embed custom vector SVG diagrams/icons directly (auto-upscaled cleanly, with automatic light backing card on dark slides)
+- ```` ```qr ```` / ```` ```qrcode ```` — pure-Rust vector QR code (line 1 = URL/payload, optional line 2 = caption below)
+- ```` ```link ```` / ```` ```url ```` — Web link card with domain badge, title, description, URL, and embedded scannable QR code
+- ```` ```browser ```` / ```` ```window ```` — macOS-style browser window frame with URL bar, content lines, and QR shortcut
+- ```` ```chat ```` — native editable left/right speech bubbles with circular speaker avatar badges (`< Name: msg` / `> Name: msg`)
+- ```` ```progress ```` — native editable horizontal progress bars with percentage labels (`Label: 85%`)
+- ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart
+- `<!-- _chart: column "四半期売上" -->` / `bar` / `line` / `pie` — converts a numeric Markdown/CSV table into a native editable OOXML chart
+
+Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes. Blockquotes ending with `— Author` automatically style as magazine pull-quotes with right-aligned attribution.
+
+### Native LaTeX Math (OMML)
+Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
+
+### Callout Cards, Syntax-Highlighted Code & Unified Diffs
+GitHub / Obsidian callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, or custom `x-ibis-blocks`) render as rounded cards with a colored left accent bar. Fenced code blocks (`rust`, `ts`, `js`, `py`, `sql`, `sh`, `yaml`, `markdown`, `diff`/`patch`, etc.) render in a rounded monospace box with a language badge and **native multi-color syntax highlighting** (including red/green `+`/`-` and cyan `@@` diff highlighting, light/dark aware).
+
+## Software design previews
+
+Use the [block guide](../../../../assets/help/ja/markdown-blocks.md) to choose BPMN, API contracts, requirements, decisions, data models, or architecture views. These fences create SVG previews and preserve their Markdown source through PPTX. Use `operation=`, `tag=`, `decision=`, `table=`, or `view=` where supported to fit a review item on a slide.
+
+## Presentation-only effects
+
+Add motion with single-line directives:
+- `<!-- _animate: bullets -->` — reveal bullet paragraphs one click at a time (native `Fade` entrance)
+- `<!-- _animate: cards -->` — reveal each card/step one click at a time
+- `<!-- _animate: fade -->` — reveal each content shape on click
+- `<!-- _transition: morph 650ms -->` — automatically assigns matching `!!ibis-*` Morph names across consecutive slides so titles, cards, and visuals morph smoothly
+
+### Japanese Vertical Writing (`vertical`)
+Add `<!-- _layout: vertical -->` on a slide to render native East Asian vertical text (`TextBody.vertical = true`), ideal for Japanese quotes, statutory excerpts, or editorial openings.

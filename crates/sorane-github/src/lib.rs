@@ -136,6 +136,10 @@ const JA_HELP_FILES: &[HelpFile] = &[
         content: include_str!("../../../assets/help/ja/markdown-basics.md"),
     },
     HelpFile {
+        path: "help/markdown-blocks.md",
+        content: include_str!("../../../assets/help/ja/markdown-blocks.md"),
+    },
+    HelpFile {
         path: "help/marp-slides.md",
         content: include_str!("../../../assets/help/ja/marp-slides.md"),
     },
@@ -185,6 +189,10 @@ const EN_HELP_FILES: &[HelpFile] = &[
     HelpFile {
         path: "help/markdown-basics.md",
         content: include_str!("../../../assets/help/en/markdown-basics.md"),
+    },
+    HelpFile {
+        path: "help/markdown-blocks.md",
+        content: include_str!("../../../assets/help/en/markdown-blocks.md"),
     },
     HelpFile {
         path: "help/marp-slides.md",
@@ -272,6 +280,7 @@ pub fn build_initial_help_index_markdown_for_locale(repo: &str, locale: HelpLoca
             "- [[help/getting-started|基本操作ガイド]]",
             "- [[help/shortcuts|キーボードショートカット一覧]]",
             "- [[help/markdown-basics|Markdown 基本・拡張記法]]",
+            "- [[help/markdown-blocks|Markdown ブロックガイド]]",
             "- [[help/marp-slides|Marp スライド記法]]",
             "- [[help/workbook-markdown|Workbook Markdown 記法]]",
             "- [[help/mermaid-diagrams|Mermaid 図表ガイド]]",
@@ -348,6 +357,7 @@ pub fn build_initial_help_index_markdown_for_locale(repo: &str, locale: HelpLoca
             "- [[help/getting-started|Getting Started]]",
             "- [[help/shortcuts|Keyboard Shortcuts]]",
             "- [[help/markdown-basics|Markdown Basics & Extensions]]",
+            "- [[help/markdown-blocks|Markdown Block Guide]]",
             "- [[help/marp-slides|Marp Slide Syntax]]",
             "- [[help/workbook-markdown|Workbook Markdown Syntax]]",
             "- [[help/mermaid-diagrams|Mermaid Diagrams Guide]]",
@@ -972,10 +982,14 @@ mod tests {
     fn builtin_help_files_exist_for_ja_and_en() {
         for locale in [HelpLocale::Ja, HelpLocale::En] {
             let files = help_files(locale);
-            assert_eq!(files.len(), 22);
+            assert_eq!(files.len(), 23);
             assert!(help_file(locale, "help/index.md").is_some());
             assert!(help_file(locale, "help/shortcuts.md").is_some());
             assert!(help_file(locale, "help/markdown-basics.md").is_some());
+            assert!(help_file(locale, "help/index.md").unwrap().contains("[[help/markdown-blocks|"));
+            assert!(assistant_harness::search_help_guides(locale, "OpenAPI", 5)
+                .iter()
+                .any(|hit| hit.path == "help/markdown-blocks.md"));
             assert!(help_file(locale, "help/marp-slides.md").is_some());
             assert!(help_file(locale, "help/workbook-markdown.md").is_some());
             assert!(help_file(locale, "help/mermaid-diagrams.md").is_some());
@@ -992,7 +1006,7 @@ mod tests {
             assert!(help_file(locale, "help/samples/stations.xml").is_some());
             assert!(help_file(locale, "help/samples/field-match-candidates.csv").is_some());
             let initial = build_initial_vault_files("soraneDocs", locale);
-            assert_eq!(initial.len(), 23);
+            assert_eq!(initial.len(), 24);
             assert_eq!(initial[0].0, "index.md");
         }
     }

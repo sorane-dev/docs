@@ -4,6 +4,8 @@ title: "Docs Markdown Reference Manual"
 
 # Docs Markdown Reference Manual
 
+本文・図表・仕様・出力のどこから始めるかは [Markdown ブロックガイド](../assets/help/ja/markdown-blocks.md) を参照してください。
+
 形式判定、YAML、変換経路ごとの保持範囲は [Markdown・YAML 入出力仕様](markdown-yaml-spec-ja.md) を参照してください。
 
 ## ibisOffice と Docs
