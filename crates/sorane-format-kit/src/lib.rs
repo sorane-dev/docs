@@ -65,15 +65,20 @@ pub fn escape_md_cell(s: &str) -> String {
 
 /// Decode UTF-8 (stripping optional BOM), ISO-2022-JP, or Shift_JIS / CP932 text.
 pub fn decode_text_auto(data: &[u8]) -> String {
-    let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
-    if let Ok(s) = std::str::from_utf8(data) {
-        return s.to_string();
+    if let Some(rest) = data.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(s) = std::str::from_utf8(rest) {
+            return s.to_string();
+        }
+        return encoding_rs::SHIFT_JIS.decode(rest).0.into_owned();
     }
     if data
         .windows(3)
         .any(|w| w == b"\x1b$B" || w == b"\x1b(B" || w == b"\x1b$@")
     {
         return encoding_rs::ISO_2022_JP.decode(data).0.into_owned();
+    }
+    if let Ok(s) = std::str::from_utf8(data) {
+        return s.to_string();
     }
     encoding_rs::SHIFT_JIS.decode(data).0.into_owned()
 }
@@ -227,8 +232,40 @@ mod tests {
 
         let mut canvas = SvgCanvas::new(800.0, 600.0, "#f8fafc").with_dark_header("A & B");
         canvas.push_raw("<rect x=\"10\" y=\"50\" width=\"20\" height=\"20\"/>\n");
+        canvas.body_mut().push_str("<circle cx=\"5\" cy=\"5\" r=\"2\"/>\n");
         let svg = canvas.finish();
         assert!(svg.contains("A &amp; B"));
+        assert!(svg.contains("<circle "));
         assert!(svg.ends_with("</svg>\n"));
+        assert!(SvgCanvas::empty_placeholder().starts_with("<svg "));
+    }
+
+    #[test]
+    fn decodes_iso2022jp_and_plain_utf8_and_preserves_whitespace_controls() {
+        let (jis, _, _) = encoding_rs::ISO_2022_JP.encode("東京都庁");
+        assert_eq!(decode_text_auto(&jis), "東京都庁");
+        assert_eq!(decode_text_auto(b"plain utf8"), "plain utf8");
+        assert_eq!(decode_text_auto(b""), "");
+        assert_eq!(escape_xml("a\tb\nc\rd\x01\x1fe"), "a\tb\nc\rde");
+    }
+
+    #[test]
+    fn matches_xml_root_handles_comments_pis_unbound_and_unknown_prefixes() {
+        let with_comment = b"  <!-- comment --><?pi target?><Root/>";
+        assert!(matches_xml_root(with_comment, |name, ns| name == "Root" && ns.is_empty()));
+        assert!(!matches_xml_root(b"<unbound:Root/>", |_, _| true));
+        assert!(!matches_xml_root(b"   ", |_, _| true));
+    }
+
+    #[test]
+    fn bbox_default_ignores_infinities_and_clamps_degenerate_dimensions() {
+        let mut bbox = BBox2D::default();
+        bbox.expand(f64::INFINITY, 1.0);
+        bbox.expand(1.0, f64::NEG_INFINITY);
+        assert!(!bbox.is_valid());
+        bbox.expand(42.0, -3.5);
+        assert!(bbox.is_valid());
+        assert_eq!(bbox.width(), 1e-9);
+        assert_eq!(bbox.height(), 1e-9);
     }
 }

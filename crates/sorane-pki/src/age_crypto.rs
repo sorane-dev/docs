@@ -1116,4 +1116,17 @@ mod tests {
         tampered[last] ^= 0x01;
         assert!(decrypt_age(&tampered, &id_alice.secret_key).is_err());
     }
+
+    #[test]
+    fn age_rejects_invalid_recipients_and_malformed_headers() {
+        assert!(parse_age_recipient("").is_err());
+        assert!(parse_age_recipient("age1invalidchecksum").is_err());
+        assert!(parse_age_recipient("ssh-ed25519 !!!not-base64!!!").is_err());
+        assert!(parse_age_recipient("ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQ==").is_err());
+        assert!(!is_age_encrypted(b"not an age file"));
+        assert!(inspect_age_header(b"not an age file").is_err());
+
+        let mut rng = lcg_random(0x2026_A6E2);
+        assert!(encrypt_age(b"hello", &[], false, &mut rng).is_err());
+    }
 }

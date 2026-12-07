@@ -423,4 +423,32 @@ mod tests {
             assert!(decrypt_openpgp_v6_password(&ct, "wrong-password").is_err());
         }
     }
+
+    #[test]
+    fn openpgp_v6_aead_handles_multi_chunk_payload_and_rejects_tampering() {
+        let mut rng = lcg_random(0x9580_7777);
+        let payload: Vec<u8> = (0..(SEIPD_V2_CHUNK_SIZE + 1024))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let ct = encrypt_openpgp_v6_password(
+            &payload,
+            "multi-chunk-pass",
+            "big.bin",
+            1_700_000_001,
+            false,
+            &mut rng,
+        )
+        .unwrap();
+        let (pt, fname) = decrypt_openpgp_v6_password(&ct, "multi-chunk-pass").unwrap();
+        assert_eq!(pt, payload);
+        assert_eq!(fname.as_deref(), Some("big.bin"));
+
+        let mut tampered = ct.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x80;
+        assert!(decrypt_openpgp_v6_password(&tampered, "multi-chunk-pass").is_err());
+
+        assert!(!is_openpgp_encrypted(b"plain text file"));
+        assert!(!is_openpgp_encrypted(b""));
+    }
 }
