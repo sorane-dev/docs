@@ -2223,14 +2223,28 @@ impl SoraneWorkspace {
         let parsed = ibis_formats::base_view::parse_inline_property_value(key_trimmed, raw_value);
         let mut updates = std::collections::BTreeMap::new();
         updates.insert(key_trimmed.to_owned(), parsed);
-        match vault.set_object_properties(target_rel, &updates, None) {
-            Ok(saved_path) => {
-                let name = saved_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("metadata.md")
-                    .to_owned();
-                self.refresh_vault_folder(window, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let write_res = vault.set_object_properties(target_rel, &updates, None).map(|saved_path| {
+            let name = saved_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("metadata.md")
+                .to_owned();
+            self.refresh_vault_folder(window, cx);
+            name
+        });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let write_res = {
+            let _ = window;
+            vault
+                .with_updated_object_properties(target_rel, &updates, None)
+                .map(|updated| {
+                    self.vault = Some(Arc::new(updated));
+                    "in-memory".to_owned()
+                })
+        };
+        match write_res {
+            Ok(name) => {
                 self.base_view.status_message = Some(format!(
                     "属性を更新しました: {key_trimmed} = {} ({name})",
                     if raw_value.trim().is_empty() {
@@ -2420,9 +2434,14 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (bytes, window);
-            self.base_view.status_message =
-                Some("WASM 環境でのローカル XLSX 書き出しは今後対応予定です".to_owned());
+            let _ = window;
+            let file_name = "base-export.xlsx";
+            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
+            ibis_office_shell::web::download_bytes(file_name, mime, &bytes);
+            self.base_view.status_message = Some(format!(
+                "XLSX をダウンロードしました: {file_name} ({} 行)",
+                result.rows.len()
+            ));
         }
         cx.notify();
     }
@@ -2475,9 +2494,14 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (rendered, window);
-            self.base_view.status_message =
-                Some("WASM 環境でのローカル JSON-LD 書き出しは今後対応予定です".to_owned());
+            let _ = window;
+            let file_name = "ontology-export.json";
+            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
+            ibis_office_shell::web::download_bytes(file_name, mime, rendered.as_bytes());
+            self.base_view.status_message = Some(format!(
+                "JSON-LD をダウンロードしました: {file_name} (クラスタ {} 件)",
+                clusters.len()
+            ));
         }
         cx.notify();
     }
@@ -2570,9 +2594,19 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (rendered, window);
-            self.base_view.status_message =
-                Some("WASM 環境でのローカルファイル書き出しは今後対応予定です".to_owned());
+            let _ = window;
+            let file_name = if as_marp_deck {
+                "briefing-deck.md"
+            } else {
+                "summary-report.md"
+            };
+            let mime = ibis_office_shell::web::mime_for_file_name(file_name);
+            ibis_office_shell::web::download_bytes(file_name, mime, rendered.as_bytes());
+            let label = if as_marp_deck { "Marp スライド" } else { "Markdown レポート" };
+            self.base_view.status_message = Some(format!(
+                "{label}をダウンロードしました: {file_name} ({} 件)",
+                result.rows.len()
+            ));
         }
         cx.notify();
     }
@@ -2829,9 +2863,80 @@ impl SoraneWorkspace {
         }
         #[cfg(target_family = "wasm")]
         {
-            let _ = (golden, spec, action_kind, window);
-            self.base_view.status_message =
-                Some("WASM 環境でのローカルファイル生成は今後対応予定です".to_owned());
+            use ibis_formats::base_view::{
+                OntologyActionKind, evaluate_base_view_with_taxonomy, export_base_view_xlsx,
+                golden_record_to_prefill_payload, render_base_markdown_report_with_taxonomy,
+                render_base_marp_deck_with_taxonomy, render_vault_tech_review_deck,
+            };
+            let _ = window;
+            let taxonomy = Some(vault.classification_taxonomy());
+            let res: Result<(&'static str, Vec<u8>, &'static str), String> = match action_kind {
+                OntologyActionKind::GenerateMarpDeck => {
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    let md = render_base_marp_deck_with_taxonomy(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                        taxonomy,
+                    );
+                    Ok(("entity-deck.md", md.into_bytes(), "Marp スライド"))
+                }
+                OntologyActionKind::GenerateTechReviewDeck => {
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    let md = render_vault_tech_review_deck(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                    );
+                    Ok(("entity-tech-review.md", md.into_bytes(), "技術レビュースライド"))
+                }
+                OntologyActionKind::GenerateMarkdownReport => {
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    let md = render_base_markdown_report_with_taxonomy(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                        taxonomy,
+                    );
+                    Ok(("entity-report.md", md.into_bytes(), "Markdown レポート"))
+                }
+                OntologyActionKind::ExportBaseXlsx => {
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    export_base_view_xlsx(&eval, &golden.canonical_label)
+                        .map(|bytes| ("entity-table.xlsx", bytes, "比較表 XLSX"))
+                        .map_err(|e| e.to_string())
+                }
+                OntologyActionKind::BindingPrefill => {
+                    let payload = golden_record_to_prefill_payload(&golden);
+                    serde_json::to_string_pretty(&payload)
+                        .map(|s| ("entity-prefill.json", s.into_bytes(), "Binding IR 申請 JSON"))
+                        .map_err(|e| e.to_string())
+                }
+                _ => Err("未対応のアクション種別です".to_owned()),
+            };
+            match res {
+                Ok((file_name, bytes, kind_label)) => {
+                    let mime = ibis_office_shell::web::mime_for_file_name(file_name);
+                    ibis_office_shell::web::download_bytes(file_name, mime, &bytes);
+                    self.base_view.status_message = Some(format!(
+                        "「{}」の{kind_label}をダウンロードしました: {file_name}",
+                        golden.canonical_label
+                    ));
+                }
+                Err(err) => {
+                    self.base_view.status_message = Some(format!("アクション実行に失敗: {err}"));
+                }
+            }
         }
         cx.notify();
     }
@@ -2856,9 +2961,21 @@ impl SoraneWorkspace {
             tags.push(tag.to_owned());
         }
         let updates = std::collections::BTreeMap::new();
-        match vault.set_object_properties(target_rel, &updates, Some(&tags)) {
-            Ok(_) => {
-                self.refresh_vault_folder(window, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let res = vault
+            .set_object_properties(target_rel, &updates, Some(&tags))
+            .map(|_| self.refresh_vault_folder(window, cx));
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let res = {
+            let _ = window;
+            vault
+                .with_updated_object_properties(target_rel, &updates, Some(&tags))
+                .map(|updated| {
+                    self.vault = Some(Arc::new(updated));
+                })
+        };
+        match res {
+            Ok(()) => {
                 self.base_view.status_message = Some(format!(
                     "「{target_rel}」に機密タグ #{tag} を付与しました"
                 ));
@@ -2918,7 +3035,8 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(vault) = self.vault.clone() else {
+        #[allow(unused_mut)]
+        let Some(mut vault) = self.vault.clone() else {
             return;
         };
         let targets: Vec<String> = self.base_view.bulk_selected_paths.iter().cloned().collect();
@@ -2935,8 +3053,16 @@ impl SoraneWorkspace {
         let mut ok_count = 0usize;
         let mut first_err: Option<String> = None;
         for rel in &targets {
-            match vault.set_object_properties(rel, &updates, None) {
-                Ok(_) => ok_count += 1,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            let res = vault.set_object_properties(rel, &updates, None).map(|_| ());
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            let res = vault
+                .with_updated_object_properties(rel, &updates, None)
+                .map(|updated| {
+                    vault = Arc::new(updated);
+                });
+            match res {
+                Ok(()) => ok_count += 1,
                 Err(err) => {
                     if first_err.is_none() {
                         first_err = Some(err);
@@ -2945,7 +3071,13 @@ impl SoraneWorkspace {
             }
         }
         if ok_count > 0 {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             self.refresh_vault_folder(window, cx);
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            {
+                let _ = window;
+                self.vault = Some(vault);
+            }
             self.base_view.bulk_selected_paths.clear();
             self.base_view.status_message = Some(format!(
                 "{ok_count} 件のステータスを「{status}」へ一括更新しました"
@@ -2962,7 +3094,8 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(vault) = self.vault.clone() else {
+        #[allow(unused_mut)]
+        let Some(mut vault) = self.vault.clone() else {
             return;
         };
         let targets: Vec<String> = self.base_view.bulk_selected_paths.iter().cloned().collect();
@@ -2982,8 +3115,18 @@ impl SoraneWorkspace {
             if !tags.iter().any(|existing| existing == tag) {
                 tags.push(tag.to_owned());
             }
-            match vault.set_object_properties(rel, &updates, Some(&tags)) {
-                Ok(_) => ok_count += 1,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            let res = vault
+                .set_object_properties(rel, &updates, Some(&tags))
+                .map(|_| ());
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            let res = vault
+                .with_updated_object_properties(rel, &updates, Some(&tags))
+                .map(|updated| {
+                    vault = Arc::new(updated);
+                });
+            match res {
+                Ok(()) => ok_count += 1,
                 Err(err) => {
                     if first_err.is_none() {
                         first_err = Some(err);
@@ -2992,7 +3135,13 @@ impl SoraneWorkspace {
             }
         }
         if ok_count > 0 {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             self.refresh_vault_folder(window, cx);
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+            {
+                let _ = window;
+                self.vault = Some(vault);
+            }
             self.base_view.bulk_selected_paths.clear();
             self.base_view.status_message =
                 Some(format!("{ok_count} 件に機密タグ #{tag} を一括付与しました"));

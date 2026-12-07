@@ -611,6 +611,76 @@ impl Folder {
         Err("この環境の Vault では属性書き戻しは未対応です".to_owned())
     }
 
+    /// Update Markdown frontmatter or create/update a non-destructive `.meta.md` sidecar
+    /// purely in memory, returning a freshly indexed [`Folder`] for live Web/WASM editing.
+    pub fn with_updated_object_properties(
+        &self,
+        target_relative: &str,
+        updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
+        tags_override: Option<&[String]>,
+    ) -> Result<Self, String> {
+        use ibis_formats::base_view::{
+            FileMetaSidecar, default_sidecar_path, parse_file_meta_sidecar,
+            render_file_meta_sidecar, update_markdown_frontmatter_props,
+        };
+        let lower = target_relative.to_ascii_lowercase();
+        let mut files = self.files.clone();
+        let mut contents = self.contents.clone();
+
+        if lower.ends_with(".md") || lower.ends_with(".markdown") {
+            let existing = contents
+                .get(target_relative)
+                .cloned()
+                .unwrap_or_default();
+            let updated = update_markdown_frontmatter_props(&existing, updates, tags_override);
+            if !files.iter().any(|f| f == target_relative) {
+                files.push(target_relative.to_owned());
+            }
+            contents.insert(target_relative.to_owned(), updated);
+        } else {
+            let sidecar_rel = self
+                .base_objects
+                .iter()
+                .find(|o| o.path == target_relative)
+                .and_then(|o| o.sidecar_path.clone())
+                .unwrap_or_else(|| default_sidecar_path(target_relative));
+            let existing_text = contents.get(&sidecar_rel).cloned();
+            let mut sidecar = existing_text
+                .as_deref()
+                .and_then(|txt| parse_file_meta_sidecar(&sidecar_rel, txt).ok().flatten())
+                .unwrap_or_else(|| FileMetaSidecar {
+                    sidecar_path: sidecar_rel.clone(),
+                    target_path: target_relative.to_owned(),
+                    target_sha256: None,
+                    title: None,
+                    tags: Vec::new(),
+                    properties: std::collections::BTreeMap::new(),
+                });
+            if let Some(tags) = tags_override {
+                sidecar.tags = tags.to_vec();
+            }
+            for (k, v) in updates {
+                if let Some(val) = v {
+                    sidecar.properties.insert(k.clone(), val.clone());
+                } else {
+                    sidecar.properties.remove(k);
+                }
+            }
+            let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+            if !files.iter().any(|f| f == &sidecar_rel) {
+                files.push(sidecar_rel.clone());
+            }
+            contents.insert(sidecar_rel, rendered);
+        }
+
+        Ok(Self::from_web_files(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+        ))
+    }
+
     pub fn save_crosswalk_alias(
         &self,
         _canonical_key: &str,
