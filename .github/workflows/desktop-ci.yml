@@ -124,6 +124,9 @@ jobs:
       - name: Verify protected Save As, Markdown reopen and SQL query persistence
         if: matrix.platform == 'macos-arm64'
         run: cargo test --locked -p ibis-office-app --features scenarios --test scenarios -- shell::standard_encryption_read_only shell::markdown_desktop_roundtrip xlsx::issue263_u2 xlsx::issue263_u4
+      - name: Verify PKI preview opens from a workspace document
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p ibis-office-app --test workspace_pki_tab
       - name: Verify bounded SQLite workbook Save As
         if: matrix.platform == 'macos-arm64'
         run: |

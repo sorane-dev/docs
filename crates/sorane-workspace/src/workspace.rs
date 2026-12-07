@@ -1291,9 +1291,17 @@ impl SoraneWorkspace {
             pane.active_tab = pane.tabs.len() - 1;
         }
         self.active_pane = pane_id;
-        self.enforce_tab_budget(cx);
         self.focus_active_editor(window, cx);
-        cx.notify();
+
+        // The caller can still be updating the editor that just became inactive.
+        // Wait until GPUI has returned it to the app before checking whether it is dirty.
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |workspace, cx| {
+                workspace.enforce_tab_budget(cx);
+                cx.notify();
+            });
+        });
     }
 
     #[cfg(target_family = "wasm")]
