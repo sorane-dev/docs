@@ -667,6 +667,8 @@ struct ArchSpec {
     nodes: Vec<ArchNodeSpec>,
     #[serde(default)]
     edges: Vec<ArchEdgeInput>,
+    #[serde(default)]
+    trace: Vec<super::dynamic_slides::ArchTraceInput>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -874,7 +876,7 @@ pub(super) fn build_arch_shapes(
     in_memory_icons: Option<&BTreeMap<String, Vec<u8>>>,
     presentation: &mut Presentation,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
-) -> Option<Vec<Shape>> {
+) -> Option<(Vec<Shape>, Vec<ibis_doc_model::animation::Animation>)> {
     let mut spec: ArchSpec = serde_saphyr::from_str(yaml).ok()?;
     if spec.zones.is_empty() && !spec.nodes.is_empty() {
         spec.zones.push(ArchZoneSpec {
@@ -1411,7 +1413,24 @@ pub(super) fn build_arch_shapes(
         }
     }
 
-    Some(shapes)
+    let mut animations = Vec::new();
+    if !spec.trace.is_empty() {
+        let node_centers: std::collections::HashMap<String, (Emu, Emu)> = node_rects
+            .iter()
+            .map(|(k, (_, r))| (k.clone(), (r.x + r.width / 2, r.y + r.height / 2)))
+            .collect();
+        let (trace_shapes, trace_anims) = super::dynamic_slides::build_arch_trace_flow(
+            &spec.trace,
+            &node_centers,
+            presentation.slide_size,
+            palette,
+            fresh_shape_id,
+        );
+        shapes.extend(trace_shapes);
+        animations.extend(trace_anims);
+    }
+
+    Some((shapes, animations))
 }
 
 // ---------------------------------------------------------------------------

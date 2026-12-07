@@ -47,6 +47,7 @@ mod okf_metadata;
 mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
+mod dynamic_slides;
 mod tech_slides;
 pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub mod roundtrip;
@@ -11035,7 +11036,9 @@ pub fn open_markdown_presentation_with_in_memory_assets(
     let raw_trimmed = raw_text_buf.trim_start_matches('\u{feff}');
     let initial_fm = roundtrip::frontmatter(raw_trimmed.trim_start()).map(|(m, _)| m);
     let expanded_buf = tech_slides::expand_frontmatter_vars(initial_fm, raw_trimmed);
-    let raw_text = expanded_buf.as_deref().unwrap_or(raw_trimmed);
+    let after_vars = expanded_buf.as_deref().unwrap_or(raw_trimmed);
+    let bar_race_buf = dynamic_slides::expand_bar_race_slides(after_vars);
+    let raw_text = bar_race_buf.as_deref().unwrap_or(after_vars);
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
@@ -17843,6 +17846,105 @@ edges:
         assert!(flow_text.contains("Detailed Engineering Appendix (Handout Only)"), "missing handout in DOCX: {flow_text}");
         assert!(flow_text.contains("Single-Source v1.0 Roadmap"), "vars not expanded in DOCX: {flow_text}");
         assert!(!flow_text.contains("Q3 WASM milestone"), ":::notes must be stripped from DOCX: {flow_text}");
+    }
+
+    #[test]
+    fn slide_auto_layout_dynamic_motion_showcase_wordcloud_bar_race_chart_and_trace() {
+        use ibis_doc_model::animation::{AnimationClass, AnimationLook};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../www/samples/dynamic-motion-showcase.md");
+        let md = std::fs::read(&path).expect("read dynamic-motion-showcase.md");
+        let opened = open_markdown_presentation(md).expect("build dynamic showcase pptx");
+        let deck = &opened.presentation;
+
+        // 6 authored slides, where slide #2 (bar-race with 4 frames) expands into 4 slides => 9 slides total!
+        assert_eq!(deck.slides.len(), 9, "bar-race should expand 1 slide into 4 frames");
+
+        // Slide 1 (index 1): wordcloud with Zoom cascade + Emphasis::Scale pulse
+        let wc = &deck.slides[1];
+        let zoom_count = wc
+            .animations
+            .iter()
+            .filter(|a| a.class == AnimationClass::Entrance && a.look == AnimationLook::Zoom)
+            .count();
+        let pulse_count = wc
+            .animations
+            .iter()
+            .filter(|a| a.class == AnimationClass::Emphasis && matches!(a.look, AnimationLook::Scale(_, _)))
+            .count();
+        assert!(zoom_count >= 10, "expected >=10 staggered Zoom word animations, got {zoom_count}");
+        assert_eq!(pulse_count, 3, "expected 3 top-word emphasis pulses");
+
+        // Slides 2..=5: 4 auto-Morph bar-race frames
+        for frame_idx in 2..=5 {
+            let s = &deck.slides[frame_idx];
+            assert!(
+                s.shape_names.values().any(|n| n == "!!race-bar-rust"),
+                "bar-race frame {frame_idx} missing !!race-bar-rust morph name"
+            );
+            assert!(
+                s.shape_names.values().any(|n| n == "!!race-period"),
+                "bar-race frame {frame_idx} missing !!race-period morph name"
+            );
+            assert_eq!(
+                s.transition.as_ref().and_then(|t| t.after),
+                Some(1400),
+                "bar-race frame {frame_idx} should carry auto_advance_ms=1400"
+            );
+            if frame_idx > 2 {
+                assert_eq!(
+                    s.transition.as_ref().map(|t| t.effect.as_str()),
+                    Some("morph"),
+                    "bar-race frame {frame_idx} should use morph transition"
+                );
+            }
+        }
+
+        // Slide 6: animated-chart (staggered Wipe bars + target line + Zoom peak callout)
+        let ac = &deck.slides[6];
+        let wipe_count = ac
+            .animations
+            .iter()
+            .filter(|a| a.class == AnimationClass::Entrance && matches!(a.look, AnimationLook::Wipe(_)))
+            .count();
+        assert!(wipe_count >= 7, "expected >=7 Wipe animations (6 bars + target line), got {wipe_count}");
+
+        // Slide 7: waterfall chart
+        let wf = &deck.slides[7];
+        assert!(
+            wf.animations.iter().filter(|a| matches!(a.look, AnimationLook::Wipe(_))).count() >= 6,
+            "expected >=6 waterfall Wipe animations"
+        );
+
+        // Slide 8: arch with trace: glowing packet orbs flying along Path::Motion
+        let tr = &deck.slides[8];
+        let motion_count = tr
+            .animations
+            .iter()
+            .filter(|a| a.class == AnimationClass::Path && matches!(a.look, AnimationLook::Motion(_, _)))
+            .count();
+        assert_eq!(motion_count, 6, "expected 6 Motion hops (3 forward + 3 return)");
+
+        // Zero geometric layout issues across ALL 9 slides
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom.is_empty(),
+                "dynamic showcase slide {} had geometric issues: {geom:?}",
+                idx + 1
+            );
+        }
+
+        // Full PPTX save round-trip succeeds cleanly
+        let pptx_bytes = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save dynamic showcase pptx");
+        assert!(pptx_bytes.len() > 20_000, "saved pptx unexpectedly small");
     }
 
     #[test]

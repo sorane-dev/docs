@@ -4514,7 +4514,9 @@ fn layout_vertical_stack(
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
                     "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
-                    | "incident" | "postmortem" | "roadmap" | "gantt" => {
+                    | "incident" | "postmortem" | "roadmap" | "gantt" | "wordcloud"
+                    | "tagcloud" | "bar-race" | "bar-race-frame" | "animated-chart"
+                    | "waterfall" => {
                         area.height.clamp(2_400_000, 4_800_000)
                     }
                     "tree" | "filetree" => {
@@ -4603,7 +4605,7 @@ fn layout_vertical_stack(
                         presentation.slides[idx].shapes.extend(shapes);
                     }
                     "arch" | "c4" => {
-                        if let Some(shapes) = super::tech_slides::build_arch_shapes(
+                        if let Some((shapes, animations)) = super::tech_slides::build_arch_shapes(
                             frame,
                             &code,
                             palette,
@@ -4613,6 +4615,94 @@ fn layout_vertical_stack(
                             fresh_shape_id,
                         ) {
                             presentation.slides[idx].shapes.extend(shapes);
+                            presentation.slides[idx].animations.extend(animations);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "wordcloud" | "tagcloud" => {
+                        if let Some(dyn_out) = super::dynamic_slides::build_wordcloud_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            let slide = &mut presentation.slides[idx];
+                            slide.shapes.extend(dyn_out.shapes);
+                            slide.animations.extend(dyn_out.animations);
+                            for (sid, name) in dyn_out.morph_names {
+                                slide.shape_names.insert(sid, name);
+                            }
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "bar-race-frame" => {
+                        if let Some(dyn_out) = super::dynamic_slides::build_bar_race_frame_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            let slide = &mut presentation.slides[idx];
+                            slide.shapes.extend(dyn_out.shapes);
+                            slide.animations.extend(dyn_out.animations);
+                            for (sid, name) in dyn_out.morph_names {
+                                slide.shape_names.insert(sid, name);
+                            }
+                            if dyn_out.morph_transition_ms.is_some()
+                                || dyn_out.auto_advance_ms.is_some()
+                            {
+                                let tr = slide.transition.get_or_insert_with(|| {
+                                    ibis_doc_model::model::Transition::new("")
+                                });
+                                if let Some(dur) = dyn_out.morph_transition_ms {
+                                    tr.effect = "morph".to_owned();
+                                    tr.duration = dur;
+                                }
+                                if let Some(ms) = dyn_out.auto_advance_ms {
+                                    tr.after = Some(ms);
+                                }
+                            }
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "animated-chart" | "waterfall" => {
+                        if let Some(dyn_out) = super::dynamic_slides::build_animated_chart_shapes(
+                            frame,
+                            &meta.lang,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            let slide = &mut presentation.slides[idx];
+                            slide.shapes.extend(dyn_out.shapes);
+                            slide.animations.extend(dyn_out.animations);
+                            for (sid, name) in dyn_out.morph_names {
+                                slide.shape_names.insert(sid, name);
+                            }
                         } else {
                             let shapes = super::tech_slides::build_enhanced_code_shapes(
                                 frame,
