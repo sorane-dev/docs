@@ -133,3 +133,41 @@ items:
 Highlight the 23.3x cold-start speedup over headless browser pipelines.
 Because everything is pure Rust, it runs identically on desktop, CLI, MCP server, and browser WASM.
 :::
+
+---
+
+# Binary Frame Header (`bitfield`)
+
+```bitfield
+title: soraneDocs Envelope Header (32-bit aligned words)
+bits: 32
+fields:
+  - { name: Version, bits: 4, color: blue, note: "v2" }
+  - { name: Flags, bits: 4, color: orange, note: "enc/sig" }
+  - { name: Msg Type, bits: 8, color: purple }
+  - { name: Payload Length, bits: 16, color: green, note: "bytes" }
+  - { name: Sequence ID, bits: 32, color: slate, note: "monotonic u32" }
+```
+
+---
+
+# API Endpoint Contract (`api`)
+
+```api
+method: POST
+path: /v1/slides/diagnose
+status: "200 OK"
+summary: Run pure-Rust geometric layout diagnostics on a Markdown presentation
+request: |
+  {
+    "format": "marp",
+    "theme": "carbon",
+    "check": ["out_of_bounds", "shape_overlap", "text_overflow"]
+  }
+response: |
+  {
+    "slides": 8,
+    "issues": [],
+    "status": "clean"
+  }
+```

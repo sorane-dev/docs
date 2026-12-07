@@ -11209,6 +11209,14 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                                 | crate::sensitivity::LabelPlacement::HeaderAndFooter
                         ))
             });
+            let mut icon_pack_dirs: Vec<std::path::PathBuf> = Vec::new();
+            if let Some(dir) = base_dir {
+                icon_pack_dirs.push(dir.join(".sorane").join("icons"));
+                icon_pack_dirs.push(dir.join("icons"));
+            }
+            if let Some(d) = system_design_systems_dir {
+                icon_pack_dirs.push(d.join("icons"));
+            }
             let ctx = slide_layout::AutoLayoutContext {
                 slide_index: idx,
                 slide_id,
@@ -11224,6 +11232,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                 has_explicit_theme,
                 has_header: header.is_some() || will_have_auto_class_header,
                 has_footer: footer.is_some() || will_have_auto_class_footer,
+                icon_pack_dirs: &icon_pack_dirs,
             };
             let suppress_chrome = (has_explicit_theme
                 || matches!(layout_hint, slide_layout::LayoutHint::Cover | slide_layout::LayoutHint::Section))
@@ -17086,7 +17095,7 @@ https://ibis.sorane.dev
         .expect("read tech-architecture-showcase.md");
         let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert tech arch deck");
         let deck = crate::read(&pptx).expect("read tech arch pptx");
-        assert_eq!(deck.slides.len(), 6);
+        assert_eq!(deck.slides.len(), 8);
 
         let slide_text = |idx: usize| -> String {
             deck.slides[idx]
@@ -17138,7 +17147,15 @@ https://ibis.sorane.dev
         assert!(s6.contains("23.3x faster") && s6.contains("420 ms") && s6.contains("18 ms"), "s6={s6}");
         assert!(deck.slides[5].notes.contains("23.3x"));
 
-        // Zero geometric layout issues across all 6 slides
+        // Slide 7: Bitfield diagram with ruler and multi-row fields
+        let s7 = slide_text(6);
+        assert!(s7.contains("bit 0") && s7.contains("Version") && s7.contains("Payload Length") && s7.contains("Sequence ID"), "s7={s7}");
+
+        // Slide 8: API endpoint contract with POST badge, path, status, and Request/Response panels
+        let s8 = slide_text(7);
+        assert!(s8.contains("POST") && s8.contains("/v1/slides/diagnose") && s8.contains("200 OK") && s8.contains("Request") && s8.contains("Response"), "s8={s8}");
+
+        // Zero geometric layout issues across all 8 slides
         for (idx, slide) in deck.slides.iter().enumerate() {
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
@@ -17147,6 +17164,66 @@ https://ibis.sorane.dev
                 .collect();
             assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
         }
+    }
+
+    #[test]
+    fn slide_auto_layout_arch_resolves_external_csp_svg_icon_packs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let aws_dir = tmp.path().join(".sorane").join("icons").join("aws");
+        std::fs::create_dir_all(&aws_dir).expect("create aws icon dir");
+        std::fs::write(
+            aws_dir.join("lambda.svg"),
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="8" fill="#FF9900"/></svg>"##,
+        )
+        .expect("write lambda.svg");
+
+        let md = "\
+---
+marp: true
+theme: carbon
+---
+
+# CSP Icon Pack Resolution
+
+```arch
+zones:
+  - id: compute
+    label: Cloud Compute
+    nodes:
+      - { id: fn, label: Render Function, sub: AWS Lambda, icon: aws:lambda }
+      - { id: bq, label: Analytics DW, sub: BigQuery, icon: gcp:bigquery }
+```
+";
+        let opened = open_markdown_presentation_with_design_system_dirs(
+            md.as_bytes().to_vec(),
+            Some(tmp.path()),
+            None,
+        )
+        .expect("open deck with icon pack");
+        let slide = &opened.presentation.slides[0];
+        let svg_pics = slide
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.kind, ShapeKind::Picture(_)))
+            .count();
+        assert_eq!(svg_pics, 1, "expected aws:lambda SVG to be embedded as a Picture");
+
+        let text: String = slide
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Render Function"), "text={text}");
+        assert!(text.contains("[GCP]") && text.contains("Analytics DW"), "unmounted icon should fall back to [GCP]: {text}");
+
+        let diags = slide_layout::diagnose_slide_layout_with_size(slide, 0, opened.presentation.slide_size);
+        let geom: Vec<_> = diags
+            .iter()
+            .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+            .collect();
+        assert!(geom.is_empty(), "CSP icon pack slide had geometric issues: {geom:?}");
     }
 
     #[test]

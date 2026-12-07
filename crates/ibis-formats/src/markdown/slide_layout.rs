@@ -3373,6 +3373,7 @@ pub(super) struct AutoLayoutContext<'a> {
     pub has_explicit_theme: bool,
     pub has_header: bool,
     pub has_footer: bool,
+    pub icon_pack_dirs: &'a [std::path::PathBuf],
 }
 
 /// Returns true if the slide will be rendered as a Cover or Section divider
@@ -4511,7 +4512,9 @@ fn layout_vertical_stack(
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
-                    "arch" | "c4" | "adr" => area.height.clamp(2_400_000, 4_800_000),
+                    "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" => {
+                        area.height.clamp(2_400_000, 4_800_000)
+                    }
                     "bench" => {
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(2) as i64;
                         (count * 520_000 + 600_000).clamp(1_600_000, area.height)
@@ -4595,6 +4598,46 @@ fn layout_vertical_stack(
                     }
                     "arch" | "c4" => {
                         if let Some(shapes) = super::tech_slides::build_arch_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            ctx.icon_pack_dirs,
+                            presentation,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "bitfield" | "packet" => {
+                        if let Some(shapes) = super::tech_slides::build_bitfield_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "api" | "http" => {
+                        if let Some(shapes) = super::tech_slides::build_api_shapes(
                             frame,
                             &code,
                             palette,

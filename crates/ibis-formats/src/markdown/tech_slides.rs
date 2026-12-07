@@ -9,10 +9,12 @@
 //! - Benchmark / performance comparison charts (```bench)
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use ibis_doc_model::{
-    AutoShape, Color, Emu, EmuRect, EndSize, Fill, Geometry, Insets, LineDash, LineEnd, Paragraph,
-    Rgb, Run, RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+    AltText, AutoShape, BlipEffects, Color, Crop, Emu, EmuRect, EndSize, Fill, Geometry, Insets,
+    LineDash, LineEnd, MediaFormat, Paragraph, Picture, Presentation, Rgb, Run, RunStyle, Shape,
+    ShapeId, ShapeKind, TextAlign, VerticalAnchor,
 };
 use serde::Deserialize;
 
@@ -532,6 +534,53 @@ impl CspIconRef {
         }
     }
 
+    /// Safely resolves an official CSP SVG icon from user-mounted icon pack directories
+    /// (e.g. `.sorane/icons/aws/lambda.svg`, `.sorane/icons/gcp/bigquery.svg`, `.sorane/icons/cf/workers.svg`).
+    pub fn resolve_svg(&self, icon_pack_dirs: &[PathBuf]) -> Option<Vec<u8>> {
+        if icon_pack_dirs.is_empty() || !Self::is_safe_slug(&self.service) {
+            return None;
+        }
+        if let Some(prov) = &self.provider
+            && !Self::is_safe_slug(prov)
+        {
+            return None;
+        }
+        const MAX_ICON_BYTES: u64 = 512 * 1024;
+        for dir in icon_pack_dirs {
+            let mut candidates = Vec::new();
+            if let Some(prov) = &self.provider {
+                candidates.push(dir.join(prov).join(format!("{}.svg", self.service)));
+                candidates.push(dir.join(format!("{prov}_{}.svg", self.service)));
+                candidates.push(dir.join(format!("{prov}-{}.svg", self.service)));
+            } else {
+                candidates.push(dir.join(format!("{}.svg", self.service)));
+            }
+            for path in candidates {
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICON_BYTES {
+                    continue;
+                }
+                if let Ok(bytes) = std::fs::read(&path)
+                    && bytes
+                        .windows(4)
+                        .any(|w| w.eq_ignore_ascii_case(b"<svg"))
+                {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
+    }
+
+    fn is_safe_slug(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }
+
     /// Returns `(short_badge_label, brand_rgb)` for built-in vector/shape rendering.
     pub fn badge_style(&self, fallback: Rgb) -> (&'static str, Rgb) {
         if let Some(prov) = self.provider.as_deref() {
@@ -735,6 +784,8 @@ pub(super) fn build_arch_shapes(
     frame: EmuRect,
     yaml: &str,
     palette: &SlidePalette,
+    icon_pack_dirs: &[PathBuf],
+    presentation: &mut Presentation,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
 ) -> Option<Vec<Shape>> {
     let mut spec: ArchSpec = serde_saphyr::from_str(yaml).ok()?;
@@ -872,25 +923,77 @@ pub(super) fn build_arch_shapes(
             node_rects.insert(id, (z_idx, n_rect));
 
             let icon_ref = icon.as_deref().map(CspIconRef::parse);
+            let resolved_svg = icon_ref
+                .as_ref()
+                .and_then(|r| r.resolve_svg(icon_pack_dirs));
             let (badge_txt, badge_rgb) = icon_ref
                 .as_ref()
                 .map(|r| r.badge_style(accent))
                 .unwrap_or(("SVC", accent));
 
-            // Node card with inline CSP badge tag in first run (zero shape overlap!)
-            let mut paras = vec![Paragraph {
-                runs: vec![
-                    Run {
-                        text: format!("[{badge_txt}] "),
-                        style: RunStyle {
-                            font_size: Some(1050),
-                            bold: Some(true),
-                            font: Some("Consolas".to_string()),
-                            color: Some(badge_rgb),
-                            ..RunStyle::default()
+            let card_bg = if palette.is_dark {
+                Rgb::from_rgb(30, 41, 59)
+            } else {
+                Rgb::from_rgb(255, 255, 255)
+            };
+
+            if let Some(svg_bytes) = resolved_svg {
+                // Decorative card backdrop (text: None so 0 overlap warnings)
+                let mut card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(card_bg)),
+                    Some(solid_stroke(badge_rgb, 15_875)),
+                );
+                card.shadow = Some(subtle_card_shadow(palette.is_dark));
+                shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
+
+                // Left square CSP SVG icon slot
+                let icon_pad: Emu = 90_000;
+                let icon_side = (n_rect.height - icon_pad * 2).clamp(240_000, 440_000);
+                let icon_rect = EmuRect::new(
+                    n_rect.x + icon_pad,
+                    n_rect.y + (n_rect.height - icon_side) / 2,
+                    icon_side,
+                    icon_side,
+                );
+                let mid = presentation.add_media(MediaFormat::Svg, svg_bytes);
+                let icon_sid = fresh_shape_id();
+                let icon_name = icon.clone().unwrap_or_else(|| badge_txt.to_string());
+                shapes.push(Shape::new(
+                    icon_sid,
+                    icon_rect,
+                    ShapeKind::Picture(Picture {
+                        media: mid,
+                        crop: Crop::default(),
+                        stroke: None,
+                        corner: 0,
+                        duotone: None,
+                        clear: None,
+                        luminance: None,
+                        clip: None,
+                        shadow: None,
+                        reflection: None,
+                        soft_edge: None,
+                        alt_text: AltText {
+                            title: icon_name.clone(),
+                            description: format!("CSP icon {icon_name}"),
                         },
-                    },
-                    Run {
+                        decorative: false,
+                        name: format!("CSP Icon {icon_name}"),
+                        geometry: None,
+                        effects: BlipEffects::default(),
+                        tile: None,
+                        fill_rect: None,
+                        artistic_effect: None,
+                    }),
+                ));
+
+                // Right text box cleanly separated from the icon slot
+                let text_x = icon_rect.x + icon_rect.width + 70_000;
+                let text_w = (n_rect.x + n_rect.width - text_x - 80_000).max(300_000);
+                let text_rect = EmuRect::new(text_x, n_rect.y + 30_000, text_w, (n_rect.height - 60_000).max(240_000));
+                let mut paras = vec![Paragraph {
+                    runs: vec![Run {
                         text: label,
                         style: RunStyle {
                             font_size: Some(1250),
@@ -898,45 +1001,92 @@ pub(super) fn build_arch_shapes(
                             color: Some(palette.text),
                             ..RunStyle::default()
                         },
-                    },
-                ],
-                space_after: if sub.is_some() { 60 } else { 0 },
-                ..Paragraph::default()
-            }];
-            if let Some(sub_txt) = sub {
-                paras.push(Paragraph {
-                    runs: vec![Run {
-                        text: sub_txt,
-                        style: RunStyle {
-                            font_size: Some(1000),
-                            color: Some(palette.muted),
-                            ..RunStyle::default()
-                        },
                     }],
+                    space_after: if sub.is_some() { 50 } else { 0 },
                     ..Paragraph::default()
-                });
-            }
-            let insets = Insets {
-                left: 120_000,
-                right: 110_000,
-                top: 60_000,
-                bottom: 60_000,
-            };
-            autofit_paragraphs(&mut paras, n_rect.width, n_rect.height, insets, 900);
-
-            let card_bg = if palette.is_dark {
-                Rgb::from_rgb(30, 41, 59)
+                }];
+                if let Some(sub_txt) = sub {
+                    paras.push(Paragraph {
+                        runs: vec![Run {
+                            text: sub_txt,
+                            style: RunStyle {
+                                font_size: Some(1000),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    });
+                }
+                let insets = Insets {
+                    left: 30_000,
+                    right: 40_000,
+                    top: 30_000,
+                    bottom: 30_000,
+                };
+                autofit_paragraphs(&mut paras, text_rect.width, text_rect.height, insets, 850);
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    text_rect,
+                    ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, insets)),
+                ));
             } else {
-                Rgb::from_rgb(255, 255, 255)
-            };
-            let mut card = AutoShape::new(
-                Geometry::RoundRect { radius: 8_000 },
-                Fill::Solid(Color::opaque(card_bg)),
-                Some(solid_stroke(badge_rgb, 15_875)),
-            );
-            card.shadow = Some(subtle_card_shadow(palette.is_dark));
-            card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
-            shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
+                // Built-in CSP badge tag in first run (zero shape overlap!)
+                let mut paras = vec![Paragraph {
+                    runs: vec![
+                        Run {
+                            text: format!("[{badge_txt}] "),
+                            style: RunStyle {
+                                font_size: Some(1050),
+                                bold: Some(true),
+                                font: Some("Consolas".to_string()),
+                                color: Some(badge_rgb),
+                                ..RunStyle::default()
+                            },
+                        },
+                        Run {
+                            text: label,
+                            style: RunStyle {
+                                font_size: Some(1250),
+                                bold: Some(true),
+                                color: Some(palette.text),
+                                ..RunStyle::default()
+                            },
+                        },
+                    ],
+                    space_after: if sub.is_some() { 60 } else { 0 },
+                    ..Paragraph::default()
+                }];
+                if let Some(sub_txt) = sub {
+                    paras.push(Paragraph {
+                        runs: vec![Run {
+                            text: sub_txt,
+                            style: RunStyle {
+                                font_size: Some(1000),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    });
+                }
+                let insets = Insets {
+                    left: 120_000,
+                    right: 110_000,
+                    top: 60_000,
+                    bottom: 60_000,
+                };
+                autofit_paragraphs(&mut paras, n_rect.width, n_rect.height, insets, 900);
+
+                let mut card = AutoShape::new(
+                    Geometry::RoundRect { radius: 8_000 },
+                    Fill::Solid(Color::opaque(card_bg)),
+                    Some(solid_stroke(badge_rgb, 15_875)),
+                );
+                card.shadow = Some(subtle_card_shadow(palette.is_dark));
+                card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+                shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
+            }
         }
     }
 
@@ -1698,6 +1848,446 @@ pub(super) fn build_bench_shapes(
             EmuRect::new(bar_x + bar_max_w + 80_000, ry, value_w, row_h),
             ShapeKind::TextBox(val_body),
         ));
+    }
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Native Bitfield / Packet / Binary Protocol Diagram (```bitfield / ```packet)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct BitfieldSpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default = "default_word_bits")]
+    bits: u32,
+    #[serde(default)]
+    fields: Vec<BitfieldField>,
+}
+
+fn default_word_bits() -> u32 {
+    32
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BitfieldField {
+    name: String,
+    bits: u32,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+/// Renders a YAML-declarative bitfield / binary packet header diagram as
+/// proportional native editable PowerPoint shapes wrapped into `bits`-wide rows.
+pub(super) fn build_bitfield_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: BitfieldSpec = serde_saphyr::from_str(yaml).ok()?;
+    if spec.fields.is_empty() {
+        return None;
+    }
+    let word_bits = spec.bits.clamp(4, 128);
+
+    // Pack fields into rows of `word_bits`, splitting fields that span row boundaries.
+    let mut rows: Vec<Vec<(String, u32, Option<String>, Option<String>)>> = Vec::new();
+    let mut cur_row = Vec::new();
+    let mut cur_used: u32 = 0;
+    for field in spec.fields {
+        let mut remaining = field.bits.max(1);
+        let mut cont = false;
+        while remaining > 0 {
+            let space = word_bits - cur_used;
+            if space == 0 {
+                rows.push(std::mem::take(&mut cur_row));
+                cur_used = 0;
+                continue;
+            }
+            let take = remaining.min(space);
+            let label = if cont {
+                format!("{} (cont.)", field.name)
+            } else {
+                field.name.clone()
+            };
+            cur_row.push((label, take, field.color.clone(), field.note.clone()));
+            cur_used += take;
+            remaining -= take;
+            cont = true;
+            if cur_used == word_bits {
+                rows.push(std::mem::take(&mut cur_row));
+                cur_used = 0;
+            }
+        }
+    }
+    if !cur_row.is_empty() {
+        rows.push(cur_row);
+    }
+
+    let mut shapes = Vec::new();
+    let mut y = frame.y;
+
+    // Optional title
+    if let Some(title) = &spec.title {
+        let th: Emu = 320_000;
+        let title_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: title.clone(),
+                    style: RunStyle {
+                        font_size: Some(1350),
+                        bold: Some(true),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, th),
+            ShapeKind::TextBox(title_body),
+        ));
+        y += th + 70_000;
+    }
+
+    // Bit ruler strip (0, 8, 16, 24, ..., word_bits-1)
+    let ruler_h: Emu = 240_000;
+    let tick_step = if word_bits >= 32 {
+        8
+    } else if word_bits >= 16 {
+        4
+    } else {
+        2
+    };
+    let mut ticks = Vec::new();
+    let mut b = 0u32;
+    while b < word_bits {
+        ticks.push(b);
+        b += tick_step;
+    }
+    let tick_count = ticks.len().max(1);
+    let tick_w = frame.width / tick_count as i64;
+    for (ti, bit_idx) in ticks.into_iter().enumerate() {
+        let tx = frame.x + (ti as i64) * tick_w;
+        let ruler_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: format!("bit {bit_idx}"),
+                    style: RunStyle {
+                        font_size: Some(900),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Bottom,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(tx, y, tick_w.max(200_000), ruler_h),
+            ShapeKind::TextBox(ruler_body),
+        ));
+    }
+    y += ruler_h + 40_000;
+
+    let n_rows = rows.len().max(1);
+    let avail_h = (frame.y + frame.height - y).max(400_000);
+    let row_gap: Emu = if n_rows > 1 { 110_000 } else { 0 };
+    let row_h = ((avail_h - row_gap * (n_rows as i64 - 1)) / n_rows as i64).clamp(480_000, 920_000);
+    let cell_gap: Emu = 36_000;
+
+    let mut color_idx = 0usize;
+    for (r_idx, row) in rows.into_iter().enumerate() {
+        let ry = y + (r_idx as i64) * (row_h + row_gap);
+        let mut x = frame.x;
+        let field_count = row.len();
+        let usable_w = frame.width - cell_gap * (field_count.saturating_sub(1) as i64);
+        for (f_idx, (name, bits, color_opt, note)) in row.into_iter().enumerate() {
+            let fw = if f_idx + 1 == field_count && bits == word_bits {
+                frame.x + frame.width - x
+            } else {
+                ((usable_w as f64) * (bits as f64 / word_bits as f64)).round() as Emu
+            };
+            let fw = fw.clamp(220_000, (frame.x + frame.width - x).max(220_000));
+            let accent = zone_accent_color(color_opt.as_deref(), color_idx, palette);
+            color_idx += 1;
+
+            let mut paras = vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: name,
+                    style: RunStyle {
+                        font_size: Some(1200),
+                        bold: Some(true),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                }],
+                space_after: 40,
+                ..Paragraph::default()
+            }];
+            let sub_line = match note {
+                Some(n) if !n.trim().is_empty() => format!("{bits}b · {n}"),
+                _ => format!("{bits} bits"),
+            };
+            paras.push(Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: sub_line,
+                    style: RunStyle {
+                        font_size: Some(950),
+                        font: Some("Consolas".to_string()),
+                        color: Some(accent),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            });
+            let insets = Insets {
+                left: 45_000,
+                right: 45_000,
+                top: 40_000,
+                bottom: 40_000,
+            };
+            autofit_paragraphs(&mut paras, fw, row_h, insets, 750);
+
+            let mut cell = AutoShape::new(
+                Geometry::RoundRect { radius: 6_000 },
+                Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
+                Some(solid_stroke(accent, 15_875)),
+            );
+            cell.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(x, ry, fw, row_h),
+                ShapeKind::Auto(cell),
+            ));
+            x += fw + cell_gap;
+        }
+    }
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 7. Native API Endpoint Contract Card (```api / ```http)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApiSpec {
+    method: String,
+    path: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    request: Option<String>,
+    #[serde(default)]
+    response: Option<String>,
+}
+
+/// Renders an API endpoint contract card (` ```api ` / ` ```http `) with
+/// color-coded HTTP method badge, path bar, status pill, and side-by-side
+/// Request / Response native code panels.
+pub(super) fn build_api_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: ApiSpec = serde_saphyr::from_str(yaml).ok()?;
+    let method = spec.method.trim().to_ascii_uppercase();
+    if method.is_empty() || spec.path.trim().is_empty() {
+        return None;
+    }
+
+    let method_rgb = match method.as_str() {
+        "GET" => Rgb::from_rgb(37, 99, 235),
+        "POST" => Rgb::from_rgb(5, 150, 105),
+        "PUT" | "PATCH" => Rgb::from_rgb(217, 119, 6),
+        "DELETE" => Rgb::from_rgb(220, 38, 38),
+        _ => palette.primary,
+    };
+
+    let mut shapes = Vec::new();
+    let gap: Emu = 110_000;
+    let mut y = frame.y;
+
+    // 1. Endpoint header bar: [METHOD]  /v1/path  [200 OK]
+    let header_h: Emu = 420_000;
+    let method_w: Emu = 1_150_000;
+    let status_w: Emu = if spec.status.is_some() { 1_350_000 } else { 0 };
+
+    let mut m_pill = AutoShape::new(
+        Geometry::RoundRect { radius: 45_000 },
+        Fill::Solid(Color::opaque(method_rgb)),
+        None,
+    );
+    m_pill.text = Some(make_text_body(
+        vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: method,
+                style: RunStyle {
+                    font_size: Some(1200),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(Rgb::from_rgb(255, 255, 255)),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets::default(),
+    ));
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(frame.x, y, method_w, header_h),
+        ShapeKind::Auto(m_pill),
+    ));
+
+    let path_x = frame.x + method_w + 110_000;
+    let path_w = (frame.width - method_w - status_w - if status_w > 0 { 220_000 } else { 110_000 }).max(600_000);
+    let mut path_bar = AutoShape::new(
+        Geometry::RoundRect { radius: 8_000 },
+        Fill::Solid(Color::opaque(palette.surface_subtle)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    path_bar.text = Some(make_text_body(
+        vec![Paragraph {
+            runs: vec![Run {
+                text: spec.path.trim().to_owned(),
+                style: RunStyle {
+                    font_size: Some(1300),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets {
+            left: 140_000,
+            right: 120_000,
+            top: 30_000,
+            bottom: 30_000,
+        },
+    ));
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(path_x, y, path_w, header_h),
+        ShapeKind::Auto(path_bar),
+    ));
+
+    if let Some(st) = &spec.status {
+        let st_trim = st.trim();
+        let st_rgb = if st_trim.starts_with('2') {
+            Rgb::from_rgb(5, 150, 105)
+        } else if st_trim.starts_with('4') || st_trim.starts_with('5') {
+            Rgb::from_rgb(220, 38, 38)
+        } else {
+            palette.primary
+        };
+        let mut s_pill = AutoShape::new(
+            Geometry::RoundRect { radius: 45_000 },
+            Fill::Solid(Color::opaque(tint_rgb(st_rgb, palette.is_dark))),
+            Some(solid_stroke(st_rgb, 12_700)),
+        );
+        s_pill.text = Some(make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: st_trim.to_owned(),
+                    style: RunStyle {
+                        font_size: Some(1100),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(st_rgb),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        ));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x + frame.width - status_w, y, status_w, header_h),
+            ShapeKind::Auto(s_pill),
+        ));
+    }
+    y += header_h + gap;
+
+    // 2. Optional summary line
+    if let Some(summary) = &spec.summary {
+        let sh: Emu = 320_000;
+        let sum_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: summary.trim().to_owned(),
+                    style: RunStyle {
+                        font_size: Some(1250),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, sh),
+            ShapeKind::TextBox(sum_body),
+        ));
+        y += sh + gap;
+    }
+
+    // 3. Side-by-side Request & Response panels
+    let body_h = (frame.y + frame.height - y).max(600_000);
+    let panels: Vec<(&str, &str)> = [
+        spec.request.as_deref().map(|s| ("Request", s)),
+        spec.response.as_deref().map(|s| ("Response", s)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    if !panels.is_empty() {
+        let col_gap: Emu = 140_000;
+        let n = panels.len();
+        let col_w = ((frame.width - col_gap * (n as i64 - 1)) / n as i64).max(700_000);
+        for (i, (title, payload)) in panels.into_iter().enumerate() {
+            let px = frame.x + (i as i64) * (col_w + col_gap);
+            let p_rect = EmuRect::new(px, y, col_w, body_h);
+            let info = format!("json title=\"{title}\"");
+            shapes.extend(build_enhanced_code_shapes(
+                p_rect,
+                Some(&info),
+                payload.trim(),
+                palette,
+                fresh_shape_id,
+            ));
+        }
     }
 
     Some(shapes)
