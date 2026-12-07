@@ -676,7 +676,7 @@ fn scale_y(v: i64, slide: EmuSize) -> Emu {
     v * slide.height / STANDARD_H
 }
 
-fn solid_stroke(color: Rgb, width: Emu) -> Stroke {
+pub(super) fn solid_stroke(color: Rgb, width: Emu) -> Stroke {
     Stroke {
         color: Color::opaque(color),
         width,
@@ -693,7 +693,7 @@ fn solid_stroke(color: Rgb, width: Emu) -> Stroke {
     }
 }
 
-fn subtle_card_shadow(is_dark: bool) -> Shadow {
+pub(super) fn subtle_card_shadow(is_dark: bool) -> Shadow {
     Shadow {
         color: Color {
             rgb: Rgb::BLACK,
@@ -722,7 +722,7 @@ fn is_code_style(style: Option<&str>) -> bool {
 }
 
 fn code_language_from_style(style: Option<&str>) -> Option<String> {
-    super::markdown_code_language(style)
+    super::markdown_code_fence_info(style)
 }
 
 fn is_quote_style(style: Option<&str>) -> bool {
@@ -1307,7 +1307,7 @@ fn estimate_paragraphs_height(paragraphs: &[Paragraph], box_width: Emu, insets: 
 
 /// Shrink spacing and font sizes when estimated text height exceeds
 /// `available_height`, preventing overflow while preserving readability.
-fn autofit_paragraphs(
+pub(super) fn autofit_paragraphs(
     paragraphs: &mut [Paragraph],
     box_width: Emu,
     available_height: Emu,
@@ -1343,7 +1343,7 @@ fn autofit_paragraphs(
     }
 }
 
-fn make_text_body(paragraphs: Vec<Paragraph>, anchor: VerticalAnchor, insets: Insets) -> TextBody {
+pub(super) fn make_text_body(paragraphs: Vec<Paragraph>, anchor: VerticalAnchor, insets: Insets) -> TextBody {
     TextBody {
         paragraphs,
         insets,
@@ -2213,7 +2213,7 @@ fn is_code_keyword(word: &str, lang: &str) -> bool {
     }
 }
 
-fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePalette) -> Vec<Run> {
+pub(super) fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePalette) -> Vec<Run> {
     if line.is_empty() {
         return vec![Run {
             text: " ".to_string(),
@@ -2352,62 +2352,6 @@ fn highlight_code_line(line: &str, lang: &str, base_hp: u32, palette: &SlidePale
         runs.push(make_run(plain, palette.code_text, false, false));
     }
     runs
-}
-
-fn build_code_shape(
-    frame: EmuRect,
-    language: Option<&str>,
-    code: &str,
-    palette: &SlidePalette,
-    fresh_shape_id: &mut impl FnMut() -> ShapeId,
-) -> Shape {
-    let line_count = code.lines().count().max(1);
-    let base_hp = if line_count > 14 {
-        1100
-    } else if line_count > 9 {
-        1250
-    } else {
-        1400
-    };
-    let lang_norm = language.unwrap_or("").trim().to_ascii_lowercase();
-    let mut paragraphs = Vec::new();
-    if let Some(lang) = language {
-        paragraphs.push(Paragraph {
-            runs: vec![Run {
-                text: lang.to_uppercase(),
-                style: RunStyle {
-                    font_size: Some(1000),
-                    bold: Some(true),
-                    font: Some("Consolas".to_string()),
-                    color: Some(palette.primary),
-                    ..RunStyle::default()
-                },
-            }],
-            space_after: 250,
-            ..Paragraph::default()
-        });
-    }
-    for line in code.lines() {
-        paragraphs.push(Paragraph {
-            runs: highlight_code_line(line, &lang_norm, base_hp, palette),
-            space_after: 80,
-            ..Paragraph::default()
-        });
-    }
-    let insets = Insets {
-        left: 160_000,
-        right: 160_000,
-        top: 110_000,
-        bottom: 110_000,
-    };
-    autofit_paragraphs(&mut paragraphs, frame.width, frame.height, insets, 950);
-    let mut card = AutoShape::new(
-        Geometry::RoundRect { radius: 8_000 },
-        Fill::Solid(Color::opaque(palette.code_bg)),
-        Some(solid_stroke(palette.card_border, 9_525)),
-    );
-    card.text = Some(make_text_body(paragraphs, VerticalAnchor::Top, insets));
-    Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card))
 }
 
 fn build_card_shapes(
@@ -4561,13 +4505,26 @@ fn layout_vertical_stack(
             )
             .max(840_000),
             FlowItem::Code { language, code } => {
-                let lang_low = language.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-                if matches!(lang_low.as_str(), "chat" | "progress") {
-                    let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
-                    (count * 900_000).clamp(1_200_000, area.height)
-                } else {
-                    let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
-                    (lines * 220_000 + 240_000).clamp(520_000, 3_400_000)
+                let meta = super::tech_slides::parse_code_fence_meta(language.as_deref());
+                match meta.lang.as_str() {
+                    "chat" | "progress" => {
+                        let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
+                        (count * 900_000).clamp(1_200_000, area.height)
+                    }
+                    "arch" | "c4" | "adr" => area.height.clamp(2_400_000, 4_800_000),
+                    "bench" => {
+                        let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(2) as i64;
+                        (count * 520_000 + 600_000).clamp(1_600_000, area.height)
+                    }
+                    "terminal" | "console" | "shell-session" => {
+                        let lines = code.lines().count().max(1) as i64;
+                        (lines * 230_000 + 680_000).clamp(900_000, 4_000_000)
+                    }
+                    _ => {
+                        let lines = code.lines().count().max(1) as i64 + i64::from(language.is_some());
+                        let header_extra = if meta.title.is_some() { 380_000 } else { 0 };
+                        (lines * 220_000 + 240_000 + header_extra).clamp(520_000, 3_800_000)
+                    }
                 }
             }
             FlowItem::DisplayMath { paragraph } => {
@@ -4617,16 +4574,92 @@ fn layout_vertical_stack(
                 presentation.slides[idx].shapes.extend(shapes);
             }
             FlowItem::Code { language, code } => {
-                let lang_low = language.as_deref().unwrap_or("").trim().to_ascii_lowercase();
-                if lang_low == "chat" {
-                    let shapes = build_chat_shapes(frame, &code, palette, fresh_shape_id);
-                    presentation.slides[idx].shapes.extend(shapes);
-                } else if lang_low == "progress" {
-                    let shapes = build_progress_shapes(frame, &code, palette, fresh_shape_id);
-                    presentation.slides[idx].shapes.extend(shapes);
-                } else {
-                    let shape = build_code_shape(frame, language.as_deref(), &code, palette, fresh_shape_id);
-                    presentation.slides[idx].shapes.push(shape);
+                let meta = super::tech_slides::parse_code_fence_meta(language.as_deref());
+                match meta.lang.as_str() {
+                    "chat" => {
+                        let shapes = build_chat_shapes(frame, &code, palette, fresh_shape_id);
+                        presentation.slides[idx].shapes.extend(shapes);
+                    }
+                    "progress" => {
+                        let shapes = build_progress_shapes(frame, &code, palette, fresh_shape_id);
+                        presentation.slides[idx].shapes.extend(shapes);
+                    }
+                    "terminal" | "console" | "shell-session" => {
+                        let shapes = super::tech_slides::build_terminal_shapes(
+                            frame,
+                            language.as_deref(),
+                            &code,
+                            fresh_shape_id,
+                        );
+                        presentation.slides[idx].shapes.extend(shapes);
+                    }
+                    "arch" | "c4" => {
+                        if let Some(shapes) = super::tech_slides::build_arch_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "adr" => {
+                        if let Some(shapes) = super::tech_slides::build_adr_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "bench" => {
+                        if let Some(shapes) = super::tech_slides::build_bench_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    _ => {
+                        let shapes = super::tech_slides::build_enhanced_code_shapes(
+                            frame,
+                            language.as_deref(),
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        );
+                        presentation.slides[idx].shapes.extend(shapes);
+                    }
                 }
             }
             FlowItem::DisplayMath { mut paragraph } => {

@@ -452,9 +452,37 @@ impl Directives {
         let mut spot_chart = self.first_chart.take();
         let mut spot_classes = self.first_classes.take();
         let mut fence = None;
+        let mut in_notes_block = false;
+        let mut notes_block_lines: Vec<&str> = Vec::new();
         let mut lines = chunk.lines();
         while let Some(line) = lines.next() {
-            if !super::is_fenced_line(line.trim(), &mut fence)
+            let trimmed = line.trim();
+            let in_code_fence = super::is_fenced_line(trimmed, &mut fence);
+            if !in_code_fence {
+                if in_notes_block {
+                    if trimmed == ":::" {
+                        in_notes_block = false;
+                        let block_text = notes_block_lines.join("\n");
+                        let block_text = block_text.trim();
+                        if !block_text.is_empty() {
+                            notes.push(block_text.to_owned());
+                        }
+                        notes_block_lines.clear();
+                    } else {
+                        notes_block_lines.push(line);
+                    }
+                    continue;
+                }
+                if let Some(after) = trimmed.strip_prefix(":::") {
+                    let kind = after.trim().to_ascii_lowercase();
+                    if matches!(kind.as_str(), "notes" | "note" | "speaker-notes") {
+                        in_notes_block = true;
+                        notes_block_lines.clear();
+                        continue;
+                    }
+                }
+            }
+            if !in_code_fence
                 && let Some(comment) = block_comment(line, lines.clone())
             {
                 let text = comment.text.trim();
@@ -508,6 +536,13 @@ impl Directives {
                 body.extend(lines.by_ref().take(comment.following_lines));
             } else {
                 body.push(line);
+            }
+        }
+        if in_notes_block && !notes_block_lines.is_empty() {
+            let block_text = notes_block_lines.join("\n");
+            let block_text = block_text.trim();
+            if !block_text.is_empty() {
+                notes.push(block_text.to_owned());
             }
         }
         let page = is_marp

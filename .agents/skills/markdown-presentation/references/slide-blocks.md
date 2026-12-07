@@ -29,18 +29,22 @@ Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) au
 - ```` ```qr ```` / ```` ```qrcode ```` — pure-Rust vector QR code (line 1 = URL/payload, optional line 2 = caption below)
 - ```` ```link ```` / ```` ```url ```` — Web link card with domain badge, title, description, URL, and embedded scannable QR code
 - ```` ```browser ```` / ```` ```window ```` — macOS-style browser window frame with URL bar, content lines, and QR shortcut
+- ```` ```arch ```` / ```` ```c4 ```` — YAML-declarative **native editable architecture diagram** (`zones`, `nodes`, `edges`) with pluggable CSP icon taxonomy (`aws:lambda`, `gcp:bigquery`, `azure:functions`, `cf:workers`, `k8s:pod`, or generic `browser`/`api`/`db`/`queue`/`auth`) and arrow connectors with protocol labels
+- ```` ```adr ```` — YAML-declarative **Architecture Decision Record** card (`id`, `title`, `status: ACCEPTED|PROPOSED|DEPRECATED`, `context`, `decision`, `options: [{ name, chosen, pros, cons }]`, `consequences`)
+- ```` ```bench ```` — YAML or `Label: 420ms` **benchmark comparison** with proportional horizontal bars and automatic speedup badge (`23.3x faster`)
+- ```` ```terminal ```` / ```` ```console ```` — macOS-style dark terminal session window (`title="..."`, green `$ ` prompts, PASS/FAIL coloring)
 - ```` ```chat ```` — native editable left/right speech bubbles with circular speaker avatar badges (`< Name: msg` / `> Name: msg`)
 - ```` ```progress ```` — native editable horizontal progress bars with percentage labels (`Label: 85%`)
 - ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart
 - `<!-- _chart: column "四半期売上" -->` / `bar` / `line` / `pie` — converts a numeric Markdown/CSV table into a native editable OOXML chart
 
-Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes. Blockquotes ending with `— Author` automatically style as magazine pull-quotes with right-aligned attribution.
+Regular Markdown tables automatically right-align numeric columns and highlight short status cells (`完了` / `OK` green, `進行中` / `WIP` amber, `リスク` / `NG` red). GFM task lists (`- [x]` / `- [ ]`) render with semantic green/muted checkboxes. Blockquotes ending with `— Author` automatically style as magazine pull-quotes with right-aligned attribution. Speaker notes can be authored in fenced `:::notes` ... `:::` containers (exported to native PowerPoint `notesSlide` XML).
 
 ### Native LaTeX Math (OMML)
 Both inline (`$E = mc^2$`) and display (`$$ ... $$`) equations compile into native PowerPoint OMML formulas—editable inside PowerPoint without rasterization.
 
-### Callout Cards, Syntax-Highlighted Code & Unified Diffs
-GitHub / Obsidian callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, or custom `x-ibis-blocks`) render as rounded cards with a colored left accent bar. Fenced code blocks (`rust`, `ts`, `js`, `py`, `sql`, `sh`, `yaml`, `markdown`, `diff`/`patch`, etc.) render in a rounded monospace box with a language badge and **native multi-color syntax highlighting** (including red/green `+`/`-` and cyan `@@` diff highlighting, light/dark aware).
+### Callout Cards, Focused Code Blocks & Unified Diffs
+GitHub / Obsidian callouts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`, or custom `x-ibis-blocks`) render as rounded cards with a colored left accent bar. Fenced code blocks (`rust`, `ts`, `js`, `py`, `sql`, `sh`, `yaml`, `markdown`, `diff`/`patch`, etc.) support optional **`title="path/to/file.rs"` header bars**, **line numbers (`linenos`)**, and **highlighted focus lines (`{3,7-9}`)** with **native multi-color syntax highlighting** (including red/green `+`/`-` and cyan `@@` diff highlighting, light/dark aware).
 
 ## Software design previews
 

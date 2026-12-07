@@ -1,0 +1,1704 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc.
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Native PowerPoint shape builders for technical design & architecture slides:
+//! - Enhanced code blocks (`title="..."`, `{3,7-9}` line highlights, line numbers)
+//! - Native terminal session windows (```terminal / ```console)
+//! - YAML-declarative architecture diagrams (```arch / ```c4) with pluggable CSP icon taxonomy
+//! - Architecture Decision Record cards (```adr)
+//! - Benchmark / performance comparison charts (```bench)
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ibis_doc_model::{
+    AutoShape, Color, Emu, EmuRect, EndSize, Fill, Geometry, Insets, LineDash, LineEnd, Paragraph,
+    Rgb, Run, RunStyle, Shape, ShapeId, ShapeKind, TextAlign, VerticalAnchor,
+};
+use serde::Deserialize;
+
+use super::slide_layout::{
+    SlidePalette, autofit_paragraphs, highlight_code_line, make_text_body, solid_stroke,
+    subtle_card_shadow,
+};
+
+// ---------------------------------------------------------------------------
+// 1. Code fence metadata + enhanced code block
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct CodeFenceMeta {
+    pub lang: String,
+    pub title: Option<String>,
+    pub highlight_lines: BTreeSet<usize>,
+    pub show_line_numbers: bool,
+}
+
+/// Parses a Markdown fenced code info string such as:
+/// `rust title="slide_layout.rs" {3,7-9}` or `ts file="main.ts" linenos`.
+pub(super) fn parse_code_fence_meta(info: Option<&str>) -> CodeFenceMeta {
+    let Some(raw) = info else {
+        return CodeFenceMeta::default();
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return CodeFenceMeta::default();
+    }
+
+    let mut meta = CodeFenceMeta::default();
+    let mut chars = trimmed.chars().peekable();
+    let mut tokens: Vec<String> = Vec::new();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut tok = String::new();
+        let mut in_quote: Option<char> = None;
+        while let Some(&c) = chars.peek() {
+            if let Some(q) = in_quote {
+                tok.push(c);
+                chars.next();
+                if c == q {
+                    in_quote = None;
+                }
+            } else if c.is_whitespace() {
+                break;
+            } else {
+                if c == '"' || c == '\'' {
+                    in_quote = Some(c);
+                }
+                tok.push(c);
+                chars.next();
+            }
+        }
+        if !tok.is_empty() {
+            tokens.push(tok);
+        }
+    }
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        if idx == 0 && !tok.starts_with('{') && !tok.contains('=') {
+            meta.lang = tok.to_ascii_lowercase();
+            continue;
+        }
+        if let Some(val) = tok
+            .strip_prefix("title=")
+            .or_else(|| tok.strip_prefix("file="))
+            .or_else(|| tok.strip_prefix("path="))
+        {
+            let unquoted = val.trim_matches(|c| c == '"' || c == '\'').trim();
+            if !unquoted.is_empty() {
+                meta.title = Some(unquoted.to_owned());
+            }
+        } else if tok.starts_with('{') && tok.ends_with('}') && tok.len() >= 3 {
+            let inner = &tok[1..tok.len() - 1];
+            for part in inner.split(',') {
+                let part = part.trim();
+                if let Some((a, b)) = part.split_once('-') {
+                    if let (Ok(start), Ok(end)) =
+                        (a.trim().parse::<usize>(), b.trim().parse::<usize>())
+                    {
+                        let (lo, hi) = if start <= end { (start, end) } else { (end, start) };
+                        for n in lo..=hi.min(lo + 500) {
+                            if n > 0 {
+                                meta.highlight_lines.insert(n);
+                            }
+                        }
+                    }
+                } else if let Ok(n) = part.parse::<usize>()
+                    && n > 0
+                {
+                    meta.highlight_lines.insert(n);
+                }
+            }
+        } else if matches!(
+            tok.to_ascii_lowercase().as_str(),
+            "linenos" | "numbers" | "showlinenumbers" | "line-numbers"
+        ) {
+            meta.show_line_numbers = true;
+        }
+    }
+
+    if !meta.highlight_lines.is_empty() || meta.title.is_some() {
+        meta.show_line_numbers = true;
+    }
+    meta
+}
+
+/// Renders an enhanced native code block with optional header bar (`title="..."`),
+/// muted line numbers, and highlighted focus lines (`{3,7-9}`).
+pub(super) fn build_enhanced_code_shapes(
+    frame: EmuRect,
+    info: Option<&str>,
+    code: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let meta = parse_code_fence_meta(info);
+    let has_header = meta.title.is_some();
+    let header_h: Emu = if has_header {
+        (frame.height / 7).clamp(320_000, 420_000)
+    } else {
+        0
+    };
+    let line_count = code.lines().count().max(1);
+    let base_hp = if line_count > 14 {
+        1100
+    } else if line_count > 9 {
+        1250
+    } else {
+        1400
+    };
+    let line_num_width = line_count.to_string().len().max(2);
+    let mut shapes = Vec::new();
+
+    if has_header {
+        // Outer decorative backdrop (text: None so geometric overlap checks ignore it)
+        let mut backdrop = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(palette.code_bg)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        backdrop.shadow = Some(subtle_card_shadow(palette.is_dark));
+        shapes.push(Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(backdrop)));
+
+        // Top title bar
+        let header_bg = if palette.is_dark {
+            Rgb::from_rgb(30, 41, 59)
+        } else {
+            Rgb::from_rgb(226, 232, 240)
+        };
+        let header_fg = if palette.is_dark {
+            Rgb::from_rgb(226, 232, 240)
+        } else {
+            Rgb::from_rgb(15, 23, 42)
+        };
+        let header_frame = EmuRect::new(frame.x, frame.y, frame.width, header_h);
+        let mut header_bar = AutoShape::new(
+            Geometry::Rect,
+            Fill::Solid(Color::opaque(header_bg)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        let mut header_runs = vec![Run {
+            text: meta.title.clone().unwrap_or_default(),
+            style: RunStyle {
+                font_size: Some(1150),
+                bold: Some(true),
+                font: Some("Consolas".to_string()),
+                color: Some(header_fg),
+                ..RunStyle::default()
+            },
+        }];
+        if !meta.lang.is_empty() {
+            header_runs.push(Run {
+                text: format!("   [{}]", meta.lang.to_uppercase()),
+                style: RunStyle {
+                    font_size: Some(1000),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.primary),
+                    ..RunStyle::default()
+                },
+            });
+        }
+        header_bar.text = Some(make_text_body(
+            vec![Paragraph {
+                runs: header_runs,
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets {
+                left: 160_000,
+                right: 160_000,
+                top: 30_000,
+                bottom: 30_000,
+            },
+        ));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            header_frame,
+            ShapeKind::Auto(header_bar),
+        ));
+    }
+
+    let mut paragraphs = Vec::new();
+    if !has_header && !meta.lang.is_empty() {
+        paragraphs.push(Paragraph {
+            runs: vec![Run {
+                text: meta.lang.to_uppercase(),
+                style: RunStyle {
+                    font_size: Some(1000),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.primary),
+                    ..RunStyle::default()
+                },
+            }],
+            space_after: 220,
+            ..Paragraph::default()
+        });
+    }
+
+    let gutter_color = if palette.is_dark {
+        Rgb::from_rgb(100, 116, 139)
+    } else {
+        Rgb::from_rgb(148, 163, 184)
+    };
+    let highlight_marker_color = palette.secondary;
+
+    for (idx, line) in code.lines().enumerate() {
+        let line_no = idx + 1;
+        let is_hl = meta.highlight_lines.contains(&line_no);
+        let mut runs = Vec::new();
+        if meta.show_line_numbers {
+            let marker = if is_hl { "▸" } else { " " };
+            runs.push(Run {
+                text: format!("{marker}{line_no:>line_num_width$} │ "),
+                style: RunStyle {
+                    font_size: Some(base_hp),
+                    bold: Some(is_hl),
+                    font: Some("Consolas".to_string()),
+                    color: Some(if is_hl {
+                        highlight_marker_color
+                    } else {
+                        gutter_color
+                    }),
+                    ..RunStyle::default()
+                },
+            });
+        }
+        let mut line_runs = highlight_code_line(line, &meta.lang, base_hp, palette);
+        if is_hl {
+            for r in &mut line_runs {
+                r.style.bold = Some(true);
+            }
+        }
+        runs.extend(line_runs);
+        paragraphs.push(Paragraph {
+            runs,
+            space_after: 75,
+            ..Paragraph::default()
+        });
+    }
+
+    let body_frame = EmuRect::new(
+        frame.x,
+        frame.y + header_h,
+        frame.width,
+        (frame.height - header_h).max(240_000),
+    );
+    let insets = Insets {
+        left: 160_000,
+        right: 160_000,
+        top: 100_000,
+        bottom: 100_000,
+    };
+    autofit_paragraphs(&mut paragraphs, body_frame.width, body_frame.height, insets, 950);
+
+    if has_header {
+        let body = make_text_body(paragraphs, VerticalAnchor::Top, insets);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            body_frame,
+            ShapeKind::TextBox(body),
+        ));
+    } else {
+        let mut card = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(palette.code_bg)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        card.text = Some(make_text_body(paragraphs, VerticalAnchor::Top, insets));
+        shapes.push(Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(card)));
+    }
+
+    shapes
+}
+
+// ---------------------------------------------------------------------------
+// 2. Native terminal session window (```terminal / ```console)
+// ---------------------------------------------------------------------------
+
+pub(super) fn build_terminal_shapes(
+    frame: EmuRect,
+    info: Option<&str>,
+    code: &str,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Vec<Shape> {
+    let meta = parse_code_fence_meta(info);
+    let title = meta.title.unwrap_or_else(|| "zsh — terminal".to_string());
+
+    let term_bg = Rgb::from_rgb(15, 23, 42);
+    let chrome_bg = Rgb::from_rgb(30, 41, 59);
+    let border_col = Rgb::from_rgb(51, 65, 85);
+    let header_h: Emu = (frame.height / 7).clamp(320_000, 420_000);
+
+    let mut shapes = Vec::new();
+
+    // Window backdrop (decorative, text: None)
+    let mut backdrop = AutoShape::new(
+        Geometry::RoundRect { radius: 10_000 },
+        Fill::Solid(Color::opaque(term_bg)),
+        Some(solid_stroke(border_col, 12_700)),
+    );
+    backdrop.shadow = Some(subtle_card_shadow(true));
+    shapes.push(Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(backdrop)));
+
+    // Top chrome bar (decorative, text: None)
+    let bar_frame = EmuRect::new(frame.x, frame.y, frame.width, header_h);
+    let bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(chrome_bg)),
+        Some(solid_stroke(border_col, 9_525)),
+    );
+    shapes.push(Shape::new(fresh_shape_id(), bar_frame, ShapeKind::Auto(bar)));
+
+    // Traffic-light dots (decorative, text: None)
+    let dot_d: Emu = 110_000;
+    let dot_y = frame.y + (header_h - dot_d) / 2;
+    for (i, rgb) in [
+        Rgb::from_rgb(239, 68, 68),
+        Rgb::from_rgb(245, 158, 11),
+        Rgb::from_rgb(34, 197, 94),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dot_x = frame.x + 150_000 + (i as i64) * 165_000;
+        let dot = AutoShape::new(Geometry::Ellipse, Fill::Solid(Color::opaque(*rgb)), None);
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(dot_x, dot_y, dot_d, dot_d),
+            ShapeKind::Auto(dot),
+        ));
+    }
+
+    // Centered window title
+    let title_frame = EmuRect::new(
+        frame.x + 680_000,
+        frame.y,
+        (frame.width - 1_360_000).max(400_000),
+        header_h,
+    );
+    let title_body = make_text_body(
+        vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: title,
+                style: RunStyle {
+                    font_size: Some(1100),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(Rgb::from_rgb(148, 163, 184)),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets::default(),
+    );
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        title_frame,
+        ShapeKind::TextBox(title_body),
+    ));
+
+    // Terminal lines
+    let line_count = code.lines().count().max(1);
+    let base_hp = if line_count > 12 {
+        1100
+    } else if line_count > 8 {
+        1250
+    } else {
+        1350
+    };
+    let mut paragraphs = Vec::new();
+    for line in code.lines() {
+        let trimmed = line.trim_start();
+        let runs = if let Some(cmd) = trimmed
+            .strip_prefix("$ ")
+            .or_else(|| trimmed.strip_prefix("% "))
+            .or_else(|| trimmed.strip_prefix("> "))
+        {
+            let prompt = &trimmed[..2];
+            vec![
+                Run {
+                    text: prompt.to_string(),
+                    style: RunStyle {
+                        font_size: Some(base_hp),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(Rgb::from_rgb(52, 211, 153)),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: cmd.to_string(),
+                    style: RunStyle {
+                        font_size: Some(base_hp),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(Rgb::from_rgb(248, 250, 252)),
+                        ..RunStyle::default()
+                    },
+                },
+            ]
+        } else {
+            let low = trimmed.to_ascii_lowercase();
+            let color = if trimmed.starts_with('#') {
+                Rgb::from_rgb(100, 116, 139)
+            } else if trimmed.contains("FAIL")
+                || trimmed.contains("ERROR")
+                || low.starts_with("error")
+                || trimmed.contains('✗')
+            {
+                Rgb::from_rgb(248, 113, 113)
+            } else if trimmed.contains("PASS")
+                || trimmed.contains("OK")
+                || trimmed.contains('✓')
+                || trimmed.starts_with("Finished ")
+                || trimmed.starts_with("test result: ok")
+            {
+                Rgb::from_rgb(52, 211, 153)
+            } else {
+                Rgb::from_rgb(203, 213, 225)
+            };
+            vec![Run {
+                text: line.to_string(),
+                style: RunStyle {
+                    font_size: Some(base_hp),
+                    font: Some("Consolas".to_string()),
+                    color: Some(color),
+                    ..RunStyle::default()
+                },
+            }]
+        };
+        paragraphs.push(Paragraph {
+            runs,
+            space_after: 70,
+            ..Paragraph::default()
+        });
+    }
+
+    let body_frame = EmuRect::new(
+        frame.x,
+        frame.y + header_h,
+        frame.width,
+        (frame.height - header_h).max(240_000),
+    );
+    let insets = Insets {
+        left: 180_000,
+        right: 180_000,
+        top: 110_000,
+        bottom: 110_000,
+    };
+    autofit_paragraphs(&mut paragraphs, body_frame.width, body_frame.height, insets, 950);
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        body_frame,
+        ShapeKind::TextBox(make_text_body(paragraphs, VerticalAnchor::Top, insets)),
+    ));
+
+    shapes
+}
+
+// ---------------------------------------------------------------------------
+// 3. YAML-declarative Architecture Diagram (```arch / ```c4) + CSP Icon Taxonomy
+// ---------------------------------------------------------------------------
+
+/// Provider-qualified icon reference (e.g. `aws:lambda`, `gcp:cloud-run`, `cf:workers`, `db`).
+/// Designed so external official CSP SVG icon packs can be resolved by `(provider, service)`
+/// later without changing any Markdown/YAML source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspIconRef {
+    pub provider: Option<String>,
+    pub service: String,
+}
+
+impl CspIconRef {
+    pub fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if let Some((prov, svc)) = trimmed.split_once(':') {
+            Self {
+                provider: Some(prov.trim().to_owned()),
+                service: svc.trim().to_owned(),
+            }
+        } else {
+            Self {
+                provider: None,
+                service: trimmed,
+            }
+        }
+    }
+
+    /// Returns `(short_badge_label, brand_rgb)` for built-in vector/shape rendering.
+    pub fn badge_style(&self, fallback: Rgb) -> (&'static str, Rgb) {
+        if let Some(prov) = self.provider.as_deref() {
+            return match prov {
+                "aws" => ("AWS", Rgb::from_rgb(234, 138, 0)),
+                "gcp" | "google" => ("GCP", Rgb::from_rgb(66, 133, 244)),
+                "azure" | "az" => ("AZ", Rgb::from_rgb(0, 120, 212)),
+                "cf" | "cloudflare" => ("CF", Rgb::from_rgb(243, 128, 32)),
+                "k8s" | "cncf" | "kubernetes" => ("K8S", Rgb::from_rgb(50, 108, 229)),
+                "github" | "gh" => ("GH", Rgb::from_rgb(36, 41, 47)),
+                _ => ("CSP", fallback),
+            };
+        }
+        match self.service.as_str() {
+            "browser" | "web" | "ui" | "frontend" => ("WEB", Rgb::from_rgb(37, 99, 235)),
+            "api" | "gateway" | "rest" | "grpc" => ("API", Rgb::from_rgb(14, 165, 233)),
+            "db" | "database" | "sql" | "postgres" | "sqlite" => ("DB", Rgb::from_rgb(124, 58, 237)),
+            "cache" | "redis" | "mem" => ("MEM", Rgb::from_rgb(220, 38, 38)),
+            "queue" | "mq" | "kafka" | "pubsub" | "event" => ("MQ", Rgb::from_rgb(217, 119, 6)),
+            "worker" | "job" | "fn" | "lambda" | "compute" => ("RUN", Rgb::from_rgb(234, 88, 12)),
+            "auth" | "lock" | "security" | "pki" | "kms" => ("SEC", Rgb::from_rgb(5, 150, 105)),
+            "storage" | "bucket" | "s3" | "r2" | "blob" => ("OBJ", Rgb::from_rgb(16, 185, 129)),
+            "cdn" | "edge" => ("EDGE", Rgb::from_rgb(243, 128, 32)),
+            "ai" | "llm" | "mcp" | "agent" => ("AI", Rgb::from_rgb(147, 51, 234)),
+            "user" | "client" | "person" => ("USR", Rgb::from_rgb(71, 85, 105)),
+            "code" | "engine" | "rust" | "wasm" => ("ENG", Rgb::from_rgb(180, 83, 9)),
+            "doc" | "pptx" | "ooxml" | "pdf" => ("DOC", Rgb::from_rgb(29, 78, 216)),
+            _ => ("SVC", fallback),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ArchSpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    zones: Vec<ArchZoneSpec>,
+    #[serde(default)]
+    nodes: Vec<ArchNodeSpec>,
+    #[serde(default)]
+    edges: Vec<ArchEdgeInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ArchZoneSpec {
+    #[serde(default)]
+    #[allow(dead_code)]
+    id: String,
+    label: String,
+    #[serde(default)]
+    color: Option<String>,
+    #[serde(default)]
+    nodes: Vec<ArchNodeSpec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ArchNodeSpec {
+    Detailed {
+        id: String,
+        label: String,
+        #[serde(default)]
+        sub: Option<String>,
+        #[serde(default)]
+        icon: Option<String>,
+    },
+    Mapping(BTreeMap<String, String>),
+    Compact(String),
+}
+
+impl ArchNodeSpec {
+    fn into_parts(self) -> (String, String, Option<String>, Option<String>) {
+        match self {
+            ArchNodeSpec::Detailed { id, label, sub, icon } => (id, label, sub, icon),
+            ArchNodeSpec::Mapping(map) => {
+                if let Some((id, label)) = map.into_iter().next() {
+                    (id.trim().to_owned(), label.trim().to_owned(), None, None)
+                } else {
+                    (String::new(), String::new(), None, None)
+                }
+            }
+            ArchNodeSpec::Compact(s) => {
+                if let Some((id, rest)) = s.split_once(':') {
+                    (id.trim().to_owned(), rest.trim().to_owned(), None, None)
+                } else {
+                    let t = s.trim().to_owned();
+                    (t.clone(), t, None, None)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum ArchEdgeInput {
+    Detailed {
+        from: String,
+        to: String,
+        #[serde(default)]
+        label: Option<String>,
+    },
+    Mapping(BTreeMap<String, String>),
+    Compact(String),
+}
+
+#[derive(Debug, Clone)]
+struct ArchEdge {
+    from: String,
+    to: String,
+    label: Option<String>,
+}
+
+fn push_edge_chain(chain: &str, label: Option<String>, out: &mut Vec<ArchEdge>) {
+    let parts: Vec<&str> = chain
+        .split("->")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    for pair in parts.windows(2) {
+        out.push(ArchEdge {
+            from: pair[0].to_owned(),
+            to: pair[1].to_owned(),
+            label: label.clone(),
+        });
+    }
+}
+
+fn parse_arch_edges(inputs: Vec<ArchEdgeInput>) -> Vec<ArchEdge> {
+    let mut out = Vec::new();
+    for item in inputs {
+        match item {
+            ArchEdgeInput::Detailed { from, to, label } => out.push(ArchEdge {
+                from: from.trim().to_owned(),
+                to: to.trim().to_owned(),
+                label: label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+            }),
+            ArchEdgeInput::Mapping(map) => {
+                for (chain, label) in map {
+                    let lbl = (!label.trim().is_empty()).then(|| label.trim().to_owned());
+                    push_edge_chain(&chain, lbl, &mut out);
+                }
+            }
+            ArchEdgeInput::Compact(line) => {
+                let (chain, label) = match line.split_once(':') {
+                    Some((lhs, rhs)) => (
+                        lhs.trim(),
+                        Some(rhs.trim().to_owned()).filter(|s| !s.is_empty()),
+                    ),
+                    None => (line.trim(), None),
+                };
+                push_edge_chain(chain, label, &mut out);
+            }
+        }
+    }
+    out
+}
+
+fn zone_accent_color(name: Option<&str>, idx: usize, palette: &SlidePalette) -> Rgb {
+    if let Some(c) = name.map(|s| s.trim().to_ascii_lowercase()) {
+        return match c.as_str() {
+            "orange" | "aws" | "cf" | "cloudflare" => Rgb::from_rgb(234, 88, 12),
+            "blue" | "gcp" | "azure" | "k8s" => Rgb::from_rgb(37, 99, 235),
+            "green" | "emerald" | "security" => Rgb::from_rgb(5, 150, 105),
+            "purple" | "violet" | "ai" => Rgb::from_rgb(124, 58, 237),
+            "red" | "rose" => Rgb::from_rgb(220, 38, 38),
+            "slate" | "gray" => Rgb::from_rgb(71, 85, 105),
+            _ => palette.primary,
+        };
+    }
+    let cycle = [
+        palette.primary,
+        palette.secondary,
+        Rgb::from_rgb(124, 58, 237),
+        Rgb::from_rgb(5, 150, 105),
+    ];
+    cycle[idx % cycle.len()]
+}
+
+fn tint_rgb(base: Rgb, is_dark: bool) -> Rgb {
+    if is_dark {
+        Rgb::from_rgb(
+            (base.r() as u16 / 6 + 22).min(255) as u8,
+            (base.g() as u16 / 6 + 28).min(255) as u8,
+            (base.b() as u16 / 6 + 38).min(255) as u8,
+        )
+    } else {
+        Rgb::from_rgb(
+            (255 - (255 - base.r() as u16) / 10) as u8,
+            (255 - (255 - base.g() as u16) / 10) as u8,
+            (255 - (255 - base.b() as u16) / 10) as u8,
+        )
+    }
+}
+
+/// Renders a YAML-declarative architecture diagram (` ```arch ` / ` ```c4 `) as
+/// native editable PowerPoint shapes (zone backdrops, node cards with CSP badges,
+/// and directional arrow connectors with protocol pills).
+pub(super) fn build_arch_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let mut spec: ArchSpec = serde_saphyr::from_str(yaml).ok()?;
+    if spec.zones.is_empty() && !spec.nodes.is_empty() {
+        spec.zones.push(ArchZoneSpec {
+            id: "default".to_string(),
+            label: spec.title.clone().unwrap_or_else(|| "System".to_string()),
+            color: None,
+            nodes: std::mem::take(&mut spec.nodes),
+        });
+    }
+    if spec.zones.is_empty() {
+        return None;
+    }
+
+    let edges = parse_arch_edges(spec.edges);
+    let mut shapes = Vec::new();
+
+    // Optional top diagram title strip
+    let title_h: Emu = if spec.title.is_some() { 320_000 } else { 0 };
+    if let Some(title) = &spec.title {
+        let title_frame = EmuRect::new(frame.x, frame.y, frame.width, title_h);
+        let body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: title.clone(),
+                    style: RunStyle {
+                        font_size: Some(1300),
+                        bold: Some(true),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            title_frame,
+            ShapeKind::TextBox(body),
+        ));
+    }
+
+    let canvas = EmuRect::new(
+        frame.x,
+        frame.y + title_h,
+        frame.width,
+        (frame.height - title_h).max(800_000),
+    );
+
+    let zone_count = spec.zones.len();
+    let gutter_w: Emu = if zone_count > 1 {
+        (canvas.width / (zone_count as i64 * 4)).clamp(560_000, 900_000)
+    } else {
+        0
+    };
+    let total_gutters = gutter_w * (zone_count as i64 - 1);
+    let zone_w = ((canvas.width - total_gutters) / zone_count as i64).max(900_000);
+    let zone_header_h: Emu = 320_000;
+    let zone_pad: Emu = 110_000;
+
+    // Map node id -> (zone_index, rect) for inter-zone edge routing
+    let mut node_rects: BTreeMap<String, (usize, EmuRect)> = BTreeMap::new();
+
+    for (z_idx, zone) in spec.zones.into_iter().enumerate() {
+        let zx = canvas.x + (z_idx as i64) * (zone_w + gutter_w);
+        let z_rect = EmuRect::new(zx, canvas.y, zone_w, canvas.height);
+        let accent = zone_accent_color(zone.color.as_deref(), z_idx, palette);
+
+        // Dashed zone backdrop (decorative: text = None so 0 overlap warnings)
+        let mut stroke = solid_stroke(accent, 12_700);
+        stroke.dashed = true;
+        stroke.dash = LineDash::Dash;
+        let zone_box = AutoShape::new(
+            Geometry::RoundRect { radius: 9_000 },
+            Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
+            Some(stroke),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            z_rect,
+            ShapeKind::Auto(zone_box),
+        ));
+
+        // Zone header label (strictly in reserved top band above nodes)
+        let header_frame = EmuRect::new(
+            zx + 90_000,
+            canvas.y + 40_000,
+            zone_w - 180_000,
+            zone_header_h - 40_000,
+        );
+        let header_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: zone.label,
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        bold: Some(true),
+                        color: Some(accent),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            header_frame,
+            ShapeKind::TextBox(header_body),
+        ));
+
+        // Layout nodes vertically inside the zone body
+        let n_count = zone.nodes.len();
+        if n_count == 0 {
+            continue;
+        }
+        let body_y = canvas.y + zone_header_h + 40_000;
+        let body_h = (canvas.height - zone_header_h - 140_000).max(400_000);
+        let node_gap: Emu = if n_count > 1 { 110_000 } else { 0 };
+        let node_h = ((body_h - node_gap * (n_count as i64 - 1)) / n_count as i64)
+            .clamp(380_000, 1_150_000);
+        let used_h = node_h * n_count as i64 + node_gap * (n_count as i64 - 1);
+        let start_y = body_y + ((body_h - used_h) / 2).max(0);
+        let node_w = (zone_w - zone_pad * 2).max(600_000);
+        let node_x = zx + zone_pad;
+
+        for (n_idx, node_spec) in zone.nodes.into_iter().enumerate() {
+            let (id, label, sub, icon) = node_spec.into_parts();
+            let ny = start_y + (n_idx as i64) * (node_h + node_gap);
+            let n_rect = EmuRect::new(node_x, ny, node_w, node_h);
+            node_rects.insert(id, (z_idx, n_rect));
+
+            let icon_ref = icon.as_deref().map(CspIconRef::parse);
+            let (badge_txt, badge_rgb) = icon_ref
+                .as_ref()
+                .map(|r| r.badge_style(accent))
+                .unwrap_or(("SVC", accent));
+
+            // Node card with inline CSP badge tag in first run (zero shape overlap!)
+            let mut paras = vec![Paragraph {
+                runs: vec![
+                    Run {
+                        text: format!("[{badge_txt}] "),
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(badge_rgb),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: label,
+                        style: RunStyle {
+                            font_size: Some(1250),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                space_after: if sub.is_some() { 60 } else { 0 },
+                ..Paragraph::default()
+            }];
+            if let Some(sub_txt) = sub {
+                paras.push(Paragraph {
+                    runs: vec![Run {
+                        text: sub_txt,
+                        style: RunStyle {
+                            font_size: Some(1000),
+                            color: Some(palette.muted),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                });
+            }
+            let insets = Insets {
+                left: 120_000,
+                right: 110_000,
+                top: 60_000,
+                bottom: 60_000,
+            };
+            autofit_paragraphs(&mut paras, n_rect.width, n_rect.height, insets, 900);
+
+            let card_bg = if palette.is_dark {
+                Rgb::from_rgb(30, 41, 59)
+            } else {
+                Rgb::from_rgb(255, 255, 255)
+            };
+            let mut card = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(card_bg)),
+                Some(solid_stroke(badge_rgb, 15_875)),
+            );
+            card.shadow = Some(subtle_card_shadow(palette.is_dark));
+            card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+            shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
+        }
+    }
+
+    // Draw inter-zone arrows + protocol labels inside the reserved gutters (0 overlaps!)
+    let mut gutter_edges: BTreeMap<usize, Vec<(Emu, Option<String>)>> = BTreeMap::new();
+    for edge in &edges {
+        if let (Some(&(z_from, r_from)), Some(&(z_to, r_to))) =
+            (node_rects.get(&edge.from), node_rects.get(&edge.to))
+            && z_from != z_to
+        {
+            let g_idx = z_from.min(z_to);
+            let mid_y = (r_from.y + r_from.height / 2 + r_to.y + r_to.height / 2) / 2;
+            gutter_edges
+                .entry(g_idx)
+                .or_default()
+                .push((mid_y, edge.label.clone()));
+        }
+    }
+
+    for (g_idx, items) in gutter_edges {
+        let gx = canvas.x + (g_idx as i64) * (zone_w + gutter_w) + zone_w;
+        let count = items.len();
+        for (i, (raw_y, label)) in items.into_iter().enumerate() {
+            let y = if count == 1 {
+                raw_y
+            } else {
+                canvas.y
+                    + zone_header_h
+                    + ((canvas.height - zone_header_h) * (i as i64 + 1)) / (count as i64 + 1)
+            };
+            let arrow_x = gx + 35_000;
+            let arrow_w = (gutter_w - 70_000).max(120_000);
+            let mut arrow_stroke = solid_stroke(palette.primary, 19_050);
+            arrow_stroke.tail = LineEnd::Triangle(EndSize { width: 1, length: 1 });
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(arrow_x, y, arrow_w, 0),
+                ShapeKind::Line(arrow_stroke),
+            ));
+
+            if let Some(proto) = label {
+                let pill_h: Emu = 280_000;
+                let pill_frame = EmuRect::new(
+                    gx + 10_000,
+                    y - pill_h - 20_000,
+                    (gutter_w - 20_000).max(200_000),
+                    pill_h,
+                );
+                let mut pill_paras = vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: proto,
+                        style: RunStyle {
+                            font_size: Some(850),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(palette.primary),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }];
+                autofit_paragraphs(&mut pill_paras, pill_frame.width, pill_frame.height, Insets::default(), 700);
+                let pill_body = make_text_body(
+                    pill_paras,
+                    VerticalAnchor::Middle,
+                    Insets::default(),
+                );
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    pill_frame,
+                    ShapeKind::TextBox(pill_body),
+                ));
+            }
+        }
+    }
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Native ADR Decision Card (```adr)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct AdrSpec {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    decision: Option<String>,
+    #[serde(default)]
+    options: Vec<AdrOption>,
+    #[serde(default)]
+    consequences: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AdrOption {
+    name: String,
+    #[serde(default)]
+    chosen: bool,
+    #[serde(default)]
+    pros: Option<String>,
+    #[serde(default)]
+    cons: Option<String>,
+}
+
+pub(super) fn build_adr_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: AdrSpec = serde_saphyr::from_str(yaml).ok()?;
+    let status = spec
+        .status
+        .as_deref()
+        .unwrap_or("PROPOSED")
+        .trim()
+        .to_ascii_uppercase();
+    let status_rgb = match status.as_str() {
+        "ACCEPTED" | "APPROVED" => Rgb::from_rgb(5, 150, 105),
+        "DEPRECATED" | "REJECTED" => Rgb::from_rgb(220, 38, 38),
+        "SUPERSEDED" => Rgb::from_rgb(100, 116, 139),
+        _ => Rgb::from_rgb(217, 119, 6),
+    };
+
+    let mut shapes = Vec::new();
+    let gap: Emu = 110_000;
+    let mut y = frame.y;
+
+    // 1. Header row: Status pill + ADR ID/Title
+    let header_h: Emu = 380_000;
+    let badge_w: Emu = 1_550_000;
+    let mut badge = AutoShape::new(
+        Geometry::RoundRect { radius: 45_000 },
+        Fill::Solid(Color::opaque(status_rgb)),
+        None,
+    );
+    badge.text = Some(make_text_body(
+        vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: status,
+                style: RunStyle {
+                    font_size: Some(1100),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(Rgb::from_rgb(255, 255, 255)),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets::default(),
+    ));
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(frame.x, y, badge_w, header_h),
+        ShapeKind::Auto(badge),
+    ));
+
+    let heading_text = match (&spec.id, &spec.title) {
+        (Some(id), Some(t)) => format!("{id}: {t}"),
+        (Some(id), None) => id.clone(),
+        (None, Some(t)) => t.clone(),
+        (None, None) => "Architecture Decision Record".to_string(),
+    };
+    let title_box = make_text_body(
+        vec![Paragraph {
+            runs: vec![Run {
+                text: heading_text,
+                style: RunStyle {
+                    font_size: Some(1500),
+                    bold: Some(true),
+                    color: Some(palette.text),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets::default(),
+    );
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(
+            frame.x + badge_w + 140_000,
+            y,
+            (frame.width - badge_w - 140_000).max(500_000),
+            header_h,
+        ),
+        ShapeKind::TextBox(title_box),
+    ));
+    y += header_h + gap;
+
+    // 2. Context & Decision band
+    let has_summary = spec.context.is_some() || spec.decision.is_some();
+    let has_conseq = spec.consequences.is_some();
+    let conseq_h: Emu = if has_conseq { 520_000 } else { 0 };
+    let remaining_after_header = (frame.y + frame.height - y).max(600_000);
+
+    if has_summary {
+        let sum_h = if spec.options.is_empty() {
+            (remaining_after_header - conseq_h - if has_conseq { gap } else { 0 }).max(480_000)
+        } else {
+            (remaining_after_header * 28 / 100).clamp(560_000, 1_100_000)
+        };
+        let mut paras = Vec::new();
+        if let Some(ctx_txt) = &spec.context {
+            paras.push(Paragraph {
+                runs: vec![
+                    Run {
+                        text: "Context: ".to_string(),
+                        style: RunStyle {
+                            font_size: Some(1200),
+                            bold: Some(true),
+                            color: Some(palette.primary),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: ctx_txt.clone(),
+                        style: RunStyle {
+                            font_size: Some(1200),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                space_after: 90,
+                ..Paragraph::default()
+            });
+        }
+        if let Some(dec_txt) = &spec.decision {
+            paras.push(Paragraph {
+                runs: vec![
+                    Run {
+                        text: "Decision: ".to_string(),
+                        style: RunStyle {
+                            font_size: Some(1200),
+                            bold: Some(true),
+                            color: Some(status_rgb),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: dec_txt.clone(),
+                        style: RunStyle {
+                            font_size: Some(1200),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                ..Paragraph::default()
+            });
+        }
+        let insets = Insets {
+            left: 160_000,
+            right: 140_000,
+            top: 80_000,
+            bottom: 80_000,
+        };
+        autofit_paragraphs(&mut paras, frame.width, sum_h, insets, 950);
+        let mut card = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, sum_h),
+            ShapeKind::Auto(card),
+        ));
+        y += sum_h + gap;
+    }
+
+    // 3. Side-by-side Option comparison cards
+    if !spec.options.is_empty() {
+        let opt_h = (frame.y + frame.height - y - conseq_h - if has_conseq { gap } else { 0 })
+            .max(700_000);
+        let n = spec.options.len();
+        let col_gap: Emu = 140_000;
+        let col_w = ((frame.width - col_gap * (n as i64 - 1)) / n as i64).max(700_000);
+        for (i, opt) in spec.options.into_iter().enumerate() {
+            let ox = frame.x + (i as i64) * (col_w + col_gap);
+            let o_rect = EmuRect::new(ox, y, col_w, opt_h);
+            let border_col = if opt.chosen {
+                status_rgb
+            } else {
+                palette.card_border
+            };
+            let border_w = if opt.chosen { 22_225 } else { 9_525 };
+            let tag = if opt.chosen { "✓ CHOSEN  " } else { "OPTION  " };
+
+            let mut paras = vec![Paragraph {
+                runs: vec![
+                    Run {
+                        text: tag.to_string(),
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(if opt.chosen { status_rgb } else { palette.muted }),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: opt.name,
+                        style: RunStyle {
+                            font_size: Some(1300),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                space_after: 110,
+                ..Paragraph::default()
+            }];
+            if let Some(pros) = opt.pros {
+                paras.push(Paragraph {
+                    runs: vec![
+                        Run {
+                            text: "+ ".to_string(),
+                            style: RunStyle {
+                                font_size: Some(1150),
+                                bold: Some(true),
+                                color: Some(Rgb::from_rgb(5, 150, 105)),
+                                ..RunStyle::default()
+                            },
+                        },
+                        Run {
+                            text: pros,
+                            style: RunStyle {
+                                font_size: Some(1150),
+                                color: Some(palette.text),
+                                ..RunStyle::default()
+                            },
+                        },
+                    ],
+                    space_after: 80,
+                    ..Paragraph::default()
+                });
+            }
+            if let Some(cons) = opt.cons {
+                paras.push(Paragraph {
+                    runs: vec![
+                        Run {
+                            text: "− ".to_string(),
+                            style: RunStyle {
+                                font_size: Some(1150),
+                                bold: Some(true),
+                                color: Some(Rgb::from_rgb(220, 38, 38)),
+                                ..RunStyle::default()
+                            },
+                        },
+                        Run {
+                            text: cons,
+                            style: RunStyle {
+                                font_size: Some(1150),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        },
+                    ],
+                    ..Paragraph::default()
+                });
+            }
+
+            let insets = Insets {
+                left: 150_000,
+                right: 140_000,
+                top: 110_000,
+                bottom: 100_000,
+            };
+            autofit_paragraphs(&mut paras, o_rect.width, o_rect.height, insets, 950);
+            let card_bg = if opt.chosen {
+                tint_rgb(status_rgb, palette.is_dark)
+            } else {
+                palette.surface_subtle
+            };
+            let mut card = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(card_bg)),
+                Some(solid_stroke(border_col, border_w)),
+            );
+            card.shadow = Some(subtle_card_shadow(palette.is_dark));
+            card.text = Some(make_text_body(paras, VerticalAnchor::Top, insets));
+            shapes.push(Shape::new(fresh_shape_id(), o_rect, ShapeKind::Auto(card)));
+        }
+        y += opt_h + gap;
+    }
+
+    // 4. Consequences strip
+    if let Some(conseq) = spec.consequences {
+        let rem_h = (frame.y + frame.height - y).max(340_000);
+        let mut paras = vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: "Consequences: ".to_string(),
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        bold: Some(true),
+                        color: Some(palette.secondary),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: conseq,
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }];
+        let insets = Insets {
+            left: 150_000,
+            right: 140_000,
+            top: 60_000,
+            bottom: 60_000,
+        };
+        autofit_paragraphs(&mut paras, frame.width, rem_h, insets, 950);
+        let mut strip = AutoShape::new(
+            Geometry::RoundRect { radius: 6_000 },
+            Fill::Solid(Color::opaque(palette.surface_subtle)),
+            Some(solid_stroke(palette.card_border, 9_525)),
+        );
+        strip.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, rem_h),
+            ShapeKind::Auto(strip),
+        ));
+    }
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Native Benchmark Comparison (```bench)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct BenchSpec {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default = "default_true")]
+    lower_is_better: bool,
+    #[serde(default)]
+    items: Vec<BenchItem>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BenchItem {
+    label: String,
+    value: f64,
+    #[serde(default)]
+    baseline: bool,
+    #[serde(default)]
+    highlight: bool,
+}
+
+fn parse_bench_spec(raw: &str) -> Option<BenchSpec> {
+    if let Ok(spec) = serde_saphyr::from_str::<BenchSpec>(raw)
+        && !spec.items.is_empty()
+    {
+        return Some(spec);
+    }
+    // Fallback simple syntax: `Label: 420ms` per line
+    let mut items = Vec::new();
+    let mut detected_unit: Option<String> = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((lhs, rhs)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let rhs = rhs.trim();
+        let num_end = rhs
+            .find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',')
+            .unwrap_or(rhs.len());
+        let num_str = rhs[..num_end].replace(',', "");
+        if let Ok(val) = num_str.parse::<f64>() {
+            let unit = rhs[num_end..].trim();
+            if detected_unit.is_none() && !unit.is_empty() {
+                detected_unit = Some(unit.to_owned());
+            }
+            items.push(BenchItem {
+                label: lhs.trim().to_owned(),
+                value: val,
+                baseline: items.is_empty(),
+                highlight: false,
+            });
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(BenchSpec {
+        title: None,
+        unit: detected_unit,
+        lower_is_better: true,
+        items,
+    })
+}
+
+fn format_bench_value(v: f64, unit: &str) -> String {
+    let num = if (v.fract()).abs() < 1e-6 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v:.1}")
+    };
+    if unit.is_empty() {
+        num
+    } else {
+        format!("{num} {unit}")
+    }
+}
+
+pub(super) fn build_bench_shapes(
+    frame: EmuRect,
+    raw: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec = parse_bench_spec(raw)?;
+    let unit = spec.unit.as_deref().unwrap_or("");
+    let max_val = spec
+        .items
+        .iter()
+        .map(|it| it.value.abs())
+        .fold(0.0_f64, f64::max)
+        .max(1e-9);
+
+    let baseline_val = spec
+        .items
+        .iter()
+        .find(|it| it.baseline)
+        .or_else(|| spec.items.first())
+        .map(|it| it.value)
+        .unwrap_or(max_val);
+    let best_idx = spec
+        .items
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            if spec.lower_is_better {
+                a.value.total_cmp(&b.value)
+            } else {
+                b.value.total_cmp(&a.value)
+            }
+        })
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    let best_val = spec.items[best_idx].value;
+
+    let speedup_badge = if spec.items.len() >= 2 && baseline_val > 0.0 && best_val > 0.0 {
+        if spec.lower_is_better && baseline_val > best_val {
+            let ratio = baseline_val / best_val;
+            Some(format!("{ratio:.1}x faster"))
+        } else if !spec.lower_is_better && best_val > baseline_val {
+            let ratio = best_val / baseline_val;
+            Some(format!("{ratio:.1}x higher"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut shapes = Vec::new();
+    let mut y = frame.y;
+    let header_h: Emu = if spec.title.is_some() || speedup_badge.is_some() {
+        380_000
+    } else {
+        0
+    };
+
+    if header_h > 0 {
+        let badge_w: Emu = if speedup_badge.is_some() { 1_650_000 } else { 0 };
+        if let Some(title) = &spec.title {
+            let title_body = make_text_body(
+                vec![Paragraph {
+                    runs: vec![Run {
+                        text: title.clone(),
+                        style: RunStyle {
+                            font_size: Some(1400),
+                            bold: Some(true),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            );
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(
+                    frame.x,
+                    y,
+                    (frame.width - badge_w - 100_000).max(500_000),
+                    header_h,
+                ),
+                ShapeKind::TextBox(title_body),
+            ));
+        }
+        if let Some(badge_txt) = speedup_badge {
+            let mut pill = AutoShape::new(
+                Geometry::RoundRect { radius: 45_000 },
+                Fill::Solid(Color::opaque(Rgb::from_rgb(5, 150, 105))),
+                None,
+            );
+            pill.text = Some(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: badge_txt,
+                        style: RunStyle {
+                            font_size: Some(1150),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(Rgb::from_rgb(255, 255, 255)),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(frame.x + frame.width - badge_w, y, badge_w, header_h),
+                ShapeKind::Auto(pill),
+            ));
+        }
+        y += header_h + 120_000;
+    }
+
+    let n = spec.items.len();
+    let avail_h = (frame.y + frame.height - y).max(400_000);
+    let row_gap: Emu = if n > 1 { 120_000 } else { 0 };
+    let row_h = ((avail_h - row_gap * (n as i64 - 1)) / n as i64).clamp(320_000, 680_000);
+    let label_w: Emu = (frame.width * 28 / 100).clamp(1_300_000, 2_500_000);
+    let value_w: Emu = 1_250_000;
+    let bar_x = frame.x + label_w + 100_000;
+    let bar_max_w = (frame.width - label_w - value_w - 200_000).max(600_000);
+    let track_h = (row_h * 56 / 100).clamp(180_000, 320_000);
+    let track_bg = if palette.is_dark {
+        Rgb::from_rgb(30, 41, 59)
+    } else {
+        Rgb::from_rgb(226, 232, 240)
+    };
+
+    for (idx, item) in spec.items.into_iter().enumerate() {
+        let ry = y + (idx as i64) * (row_h + row_gap);
+        let is_best = item.highlight || idx == best_idx;
+        let bar_color = if is_best {
+            Rgb::from_rgb(5, 150, 105)
+        } else {
+            palette.primary
+        };
+
+        // Label
+        let lbl_body = make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: item.label,
+                    style: RunStyle {
+                        font_size: Some(1250),
+                        bold: Some(is_best),
+                        color: Some(if is_best { palette.text } else { palette.muted }),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, ry, label_w, row_h),
+            ShapeKind::TextBox(lbl_body),
+        ));
+
+        // Track (decorative, text: None)
+        let ty = ry + (row_h - track_h) / 2;
+        let track = AutoShape::new(
+            Geometry::RoundRect { radius: 45_000 },
+            Fill::Solid(Color::opaque(track_bg)),
+            None,
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(bar_x, ty, bar_max_w, track_h),
+            ShapeKind::Auto(track),
+        ));
+
+        // Proportional bar (decorative, text: None)
+        let frac = (item.value.abs() / max_val).clamp(0.04, 1.0);
+        let fill_w = ((bar_max_w as f64) * frac).round() as Emu;
+        let bar = AutoShape::new(
+            Geometry::RoundRect { radius: 45_000 },
+            Fill::Solid(Color::opaque(bar_color)),
+            None,
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(bar_x, ty, fill_w.max(120_000), track_h),
+            ShapeKind::Auto(bar),
+        ));
+
+        // Value text
+        let val_body = make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Right),
+                runs: vec![Run {
+                    text: format_bench_value(item.value, unit),
+                    style: RunStyle {
+                        font_size: Some(1250),
+                        bold: Some(is_best),
+                        font: Some("Consolas".to_string()),
+                        color: Some(if is_best { bar_color } else { palette.text }),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        );
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(bar_x + bar_max_w + 80_000, ry, value_w, row_h),
+            ShapeKind::TextBox(val_body),
+        ));
+    }
+
+    Some(shapes)
+}

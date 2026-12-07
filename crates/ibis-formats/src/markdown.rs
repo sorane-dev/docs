@@ -47,6 +47,7 @@ mod okf_metadata;
 mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
+mod tech_slides;
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
@@ -1686,9 +1687,22 @@ impl<'a> ParseContext<'a> {
         if !is_code_language(language) {
             return None;
         }
+        let full_trimmed = info.trim();
+        let has_slide_meta = full_trimmed.len() > language.len()
+            && full_trimmed.len() <= 160
+            && (full_trimmed.contains("title=")
+                || full_trimmed.contains("file=")
+                || full_trimmed.contains("path=")
+                || full_trimmed.contains('{')
+                || full_trimmed.contains("linenos"));
         use std::fmt::Write;
-        let mut id = MARKDOWN_CODE_STYLE_PREFIX.to_owned();
-        for byte in language.bytes() {
+        let (prefix, payload) = if has_slide_meta {
+            (MARKDOWN_CODE_INFO_STYLE_PREFIX, full_trimmed)
+        } else {
+            (MARKDOWN_CODE_STYLE_PREFIX, language)
+        };
+        let mut id = prefix.to_owned();
+        for byte in payload.bytes() {
             let _ = write!(id, "{byte:02x}");
         }
         self.styles.styles.entry(id.clone()).or_insert_with(|| FlowStyle {
@@ -4647,14 +4661,36 @@ fn is_code_language(language: &str) -> bool {
         && language.chars().all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '+' | '#' | ';'))
 }
 
-fn markdown_code_language(style: Option<&str>) -> Option<String> {
-    let encoded = style?.strip_prefix(MARKDOWN_CODE_STYLE_PREFIX)?;
-    if encoded.is_empty() || encoded.len() > 64 || !encoded.is_ascii() || encoded.len() % 2 != 0 {
+const MARKDOWN_CODE_INFO_STYLE_PREFIX: &str = "IbisMarkdownCodeInfo";
+
+fn decode_hex_utf8(encoded: &str, max_hex_len: usize) -> Option<String> {
+    if encoded.is_empty() || encoded.len() > max_hex_len || !encoded.is_ascii() || encoded.len() % 2 != 0 {
         return None;
     }
-    let bytes = (0..encoded.len()).step_by(2)
-        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok()).collect::<Option<Vec<_>>>()?;
-    let language = String::from_utf8(bytes).ok()?;
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).ok())
+        .collect::<Option<Vec<_>>>()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn markdown_code_fence_info(style: Option<&str>) -> Option<String> {
+    let s = style?;
+    if let Some(encoded) = s.strip_prefix(MARKDOWN_CODE_INFO_STYLE_PREFIX) {
+        return decode_hex_utf8(encoded, 320);
+    }
+    markdown_code_language(Some(s))
+}
+
+fn markdown_code_language(style: Option<&str>) -> Option<String> {
+    let s = style?;
+    if let Some(encoded) = s.strip_prefix(MARKDOWN_CODE_INFO_STYLE_PREFIX) {
+        let full = decode_hex_utf8(encoded, 320)?;
+        let language = full.split_whitespace().next()?.to_owned();
+        return is_code_language(&language).then_some(language);
+    }
+    let encoded = s.strip_prefix(MARKDOWN_CODE_STYLE_PREFIX)?;
+    let language = decode_hex_utf8(encoded, 64)?;
     is_code_language(&language).then_some(language)
 }
 
@@ -17031,6 +17067,78 @@ https://ibis.sorane.dev
         );
 
         // Zero geometric issues across all 5 slides
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
+    fn slide_auto_layout_tech_architecture_deck() {
+        let md = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../www/samples/tech-architecture-showcase.md"),
+        )
+        .expect("read tech-architecture-showcase.md");
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert tech arch deck");
+        let deck = crate::read(&pptx).expect("read tech arch pptx");
+        assert_eq!(deck.slides.len(), 6);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 1: :::notes extracted into native Slide.notes and stripped from body
+        assert!(
+            deck.slides[0].notes.contains("notesSlide XML"),
+            "expected :::notes in slide 1 notes, got {:?}",
+            deck.slides[0].notes
+        );
+        assert!(!slide_text(0).contains(":::notes"));
+
+        // Slide 2: YAML arch diagram with CSP badges & native arrow connectors
+        let s2 = slide_text(1);
+        assert!(s2.contains("[CF]") && s2.contains("[AWS]") && s2.contains("[K8S]") && s2.contains("[GCP]"), "s2={s2}");
+        assert!(
+            deck.slides[1].shapes.iter().any(|s| matches!(s.kind, ShapeKind::Line(_))),
+            "expected native arrow connector lines in arch diagram"
+        );
+        assert!(deck.slides[1].notes.contains("cf:workers"));
+
+        // Slide 3: ADR decision card with ACCEPTED badge and chosen option
+        let s3 = slide_text(2);
+        assert!(s3.contains("ACCEPTED") && s3.contains("ADR-012") && s3.contains("✓ CHOSEN"), "s3={s3}");
+
+        // Slide 4: Enhanced code block with title header and line highlight markers
+        let s4 = slide_text(3);
+        assert!(s4.contains("tech_slides.rs") && s4.contains("[RUST]") && s4.contains('▸'), "s4={s4}");
+
+        // Slide 5: Terminal window with 3 traffic-light dots & title
+        let s5 = slide_text(4);
+        assert!(s5.contains("zsh — sorane-dev/docs") && s5.contains("cargo test"), "s5={s5}");
+        let dots = deck.slides[4]
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.kind, ShapeKind::Auto(a) if matches!(a.geometry, ibis_doc_model::Geometry::Ellipse)))
+            .count();
+        assert_eq!(dots, 3, "expected 3 terminal chrome dots");
+
+        // Slide 6: Benchmark comparison with auto-computed 23.3x faster badge + notes
+        let s6 = slide_text(5);
+        assert!(s6.contains("23.3x faster") && s6.contains("420 ms") && s6.contains("18 ms"), "s6={s6}");
+        assert!(deck.slides[5].notes.contains("23.3x"));
+
+        // Zero geometric layout issues across all 6 slides
         for (idx, slide) in deck.slides.iter().enumerate() {
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
