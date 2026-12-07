@@ -1,6 +1,6 @@
 # Live Base View × ダイナミックオントロジー設計書（RFC）
 
-> **ステータス**: Phase 1A〜1C + Phase 2（Entity Resolution / Data Health）+ Phase 3（MCP オントロジーツール 5 種）実装・検証完了（2026-12-06）  
+> **ステータス**: Phase 1A〜5D（Instant Base / Cards・Board / AI 抽出 / Action 実行・Binding IR 実テンプレート自動記入 / Vault SQL / 機密タグガバナンス / Web サンプル Vault / MCP 14 ツール / キャッシュ最適化）実装・検証完了（2026-12-07）  
 > **関連ドキュメント**: [デスクトップ Workspace UI 設計書](desktop-workspace-ui.md) / [統一 Binding IR 設計書](binding-ir-architecture.md) / [Vault × Form × VC 統合設計書](vault-form-vc-architecture.md) / [JetEngine × Turso 統合設計](jet-engine-turso-integration.md) / [データクレンジング Phase 1](data-cleansing-phase1.md)
 
 ---
@@ -219,4 +219,17 @@ flowchart LR
   8. `app_apply_vault_crosswalk_alias`
   9. `app_unify_vault_entity_variants`
   10. `app_export_vault_base_xlsx`
+
+### Phase 4（完了：Zero-Config Instant Base・AI 抽出・Action 実行・Vault SQL）
+- **Zero-Config Instant Base & レイアウト拡張**: `synthesize_instant_base` でビュー定義なしでも主要列を自動構成し、Table / Cards / Board（カンバン）切替・`group_by` 数値小計（`group_base_rows`）・任意プロパティのインライン編集（`Folder::set_object_properties`）を実装。合成サンプル Vault（`docs/samples/research-vault/`）を同梱。
+- **AI 支援サイドカー自動抽出**: `build_extraction_schema_bundle` / `parse_extraction_proposals` / `plan_extraction_diffs` / `Folder::apply_extraction_diff_plan` と MCP ツール 2 種（`app_prepare_vault_extraction_schema` / `app_apply_vault_sidecar_extraction`）を実装。既定 `dry_run: true` で差分確認後に非破壊書き戻し可能。
+- **宣言的 Action 実行エンジン**: `render_base_markdown_report` / `render_base_marp_deck` と `app_execute_vault_ontology_action` を実装し、`type: ontology-action` ノートからレポート・Marp スライド・XLSX を決定論的に生成。
+- **Vault Ontology × Turso SQL / BI JOIN**: `vault_ontology_to_qtables`（`vault_objects` / `vault_properties` / `vault_entities` / `vault_entity_mentions`）と RFC 4180 CSV パーサ（`csv_text_to_qtable`）、MCP ツール `app_query_vault_sql` を追加し、MCP オントロジーツールは計 **14 種** に到達。
+
+### Phase 5（完了：GUI 統合・Binding IR 実テンプレート記入・機密タグガバナンス・Web/WASM 対応・キャッシュ最適化）
+- **GUI 統合（Phase 5A）**: Live Base ツールバーにレポート／スライド生成ボタンと折りたたみ式 Vault SQL パネルを追加し、右ドックにアクティブ文書の Golden Entity Record と 1 クリック Action ボタンを統合。
+- **Binding IR 実テンプレート自動記入（Phase 5B）**: `golden_record_to_document_payload` / `apply_golden_record_to_template_bytes` により、Golden Entity Record から実 XLSX / DOCX / PDF AcroForm テンプレートへ書式維持のまま直接記入可能（MCP および右ドック `BindingPrefill` アクション双方に対応）。
+- **タグ駆動の機密区分ガバナンス（Phase 5C）**: `VaultObjectRecord::effective_classification` / `aggregate_vault_classification` を導入。組み込み `classification` 列、`DataHealthIssueKind::UnclassifiedSensitive` 検知（1 クリック「社外秘付与」ボタン付き）、`block_external_ai` 対象ファイルの AI 抽出バンドル自動除外、レポート／Marp 出力への最高機密区分（High-Water Mark）バナー自動伝播、`vault_objects` SQL テーブルへの `classification` / `block_external_ai` 列露出を実装。
+- **Web / WASM ゼロインストール体験 & 最適化（Phase 5D + Polish）**: WASM 互換インメモリインデクサ（`index_in_memory_vault_files`）と同梱サンプル Vault（`bundled_research_sample_vault_files` / 「サンプル Vault を試す」ボタン）を実装。さらに `entity_clusters` / `data_health` / `ontology_actions` を `Folder`（Desktop `MarkdownIndex` および Web `web_platform::Folder`）にキャッシュし、毎フレーム再計算を排除。
+
 

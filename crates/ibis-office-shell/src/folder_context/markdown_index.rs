@@ -47,11 +47,13 @@ pub(super) struct RawLink {
 }
 
 use ibis_formats::base_view::{
-    BaseObjectKind, BaseViewSpec, FileMetaSidecar, PropertyCrosswalk, PropertySourceLayer,
-    PropertyValue, VaultObjectRecord, extract_csv_lightweight_meta,
+    BaseObjectKind, BaseViewSpec, DEFAULT_ENTITY_KEYS, DataHealthReport, EntityCluster,
+    FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
+    VaultObjectRecord, audit_vault_data_health, extract_csv_lightweight_meta,
     extract_markdown_frontmatter_props, extract_ooxml_lightweight_meta,
     extract_pdf_lightweight_meta, parse_base_view_markdown, parse_file_meta_sidecar,
-    parse_obsidian_base_yaml, parse_property_crosswalk,
+    parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
+    resolve_vault_entities,
 };
 use ibis_formats::binding_ir::{
     BindingSpec, VaultExtractedSource, extract_vault_source_bytes, is_vault_binding_spec_path,
@@ -82,6 +84,8 @@ pub(super) struct CachedObjectMeta {
     pub(super) base_view: Option<BaseViewSpec>,
     pub(super) sidecar: Option<FileMetaSidecar>,
     pub(super) crosswalk: Option<PropertyCrosswalk>,
+    #[serde(default)]
+    pub(super) ontology_action: Option<OntologyActionSpec>,
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +128,9 @@ pub(super) struct MarkdownIndex {
     base_objects: Vec<VaultObjectRecord>,
     base_views: Vec<BaseViewSpec>,
     merged_crosswalk: Option<PropertyCrosswalk>,
+    ontology_actions: Vec<OntologyActionSpec>,
+    entity_clusters: Vec<EntityCluster>,
+    data_health: DataHealthReport,
     pub(super) partial: bool,
     #[cfg(test)]
     pub(super) cache_hits: usize,
@@ -450,7 +457,7 @@ impl MarkdownIndex {
             log::warn!("Failed to persist vault objects cache: {err}");
         }
 
-        let (base_objects, base_views, merged_crosswalk) = assemble_base_index(
+        let (base_objects, base_views, merged_crosswalk, ontology_actions) = assemble_base_index(
             &current_objects,
             &tags,
             &credentials,
@@ -463,6 +470,21 @@ impl MarkdownIndex {
         ) {
             log::warn!("Failed to sync vault base SQL tables: {err}");
         }
+        let entity_clusters = resolve_vault_entities(
+            &base_objects,
+            merged_crosswalk.as_ref(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let now_epoch = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let data_health = audit_vault_data_health(
+            &base_objects,
+            merged_crosswalk.as_ref(),
+            now_epoch,
+            90,
+        );
 
         Self {
             entries,
@@ -478,6 +500,9 @@ impl MarkdownIndex {
             base_objects,
             base_views,
             merged_crosswalk,
+            ontology_actions,
+            entity_clusters,
+            data_health,
             partial: incomplete
                 || markdown.next().is_some()
                 || folder.truncated
@@ -559,6 +584,18 @@ impl MarkdownIndex {
 
     pub(super) fn merged_crosswalk(&self) -> Option<&PropertyCrosswalk> {
         self.merged_crosswalk.as_ref()
+    }
+
+    pub(super) fn ontology_actions(&self) -> &[OntologyActionSpec] {
+        &self.ontology_actions
+    }
+
+    pub(super) fn entity_clusters(&self) -> &[EntityCluster] {
+        &self.entity_clusters
+    }
+
+    pub(super) fn data_health(&self) -> &DataHealthReport {
+        &self.data_health
     }
 
     pub(super) fn search(
@@ -783,6 +820,7 @@ fn extract_object_meta(relative: &str, path: &Path, stamp: Stamp) -> CachedObjec
         base_view: None,
         sidecar: None,
         crosswalk: None,
+        ontology_action: None,
     };
 
     if matches!(ext.as_str(), "md" | "markdown") {
@@ -800,6 +838,9 @@ fn extract_object_meta(relative: &str, path: &Path, stamp: Stamp) -> CachedObjec
             }
             if let Ok(Some(cw)) = parse_property_crosswalk(relative, &content) {
                 meta.crosswalk = Some(cw);
+            }
+            if let Ok(Some(act)) = parse_ontology_action_markdown(relative, &content) {
+                meta.ontology_action = Some(act);
             }
         }
         return meta;
@@ -858,10 +899,12 @@ fn assemble_base_index(
     Vec<VaultObjectRecord>,
     Vec<BaseViewSpec>,
     Option<PropertyCrosswalk>,
+    Vec<OntologyActionSpec>,
 ) {
     let mut base_views = Vec::new();
     let mut sidecars_by_target: BTreeMap<String, FileMetaSidecar> = BTreeMap::new();
     let mut merged_cw: Option<PropertyCrosswalk> = None;
+    let mut ontology_actions = Vec::new();
 
     for meta in objects_meta.values() {
         if let Some(bv) = &meta.base_view {
@@ -876,8 +919,12 @@ fn assemble_base_index(
                 None => merged_cw = Some(cw.clone()),
             }
         }
+        if let Some(act) = &meta.ontology_action {
+            ontology_actions.push(act.clone());
+        }
     }
     base_views.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
+    ontology_actions.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
 
     let cred_by_path: BTreeMap<&str, &VaultCredentialSummary> = credentials
         .iter()
@@ -970,6 +1017,6 @@ fn assemble_base_index(
         records.push(record);
     }
 
-    (records, base_views, merged_cw)
+    (records, base_views, merged_cw, ontology_actions)
 }
 

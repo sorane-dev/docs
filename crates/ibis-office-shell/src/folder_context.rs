@@ -788,6 +788,18 @@ impl Folder {
         self.markdown_index.merged_crosswalk()
     }
 
+    pub fn ontology_actions(&self) -> &[ibis_formats::base_view::OntologyActionSpec] {
+        self.markdown_index.ontology_actions()
+    }
+
+    pub fn entity_clusters(&self) -> &[ibis_formats::base_view::EntityCluster] {
+        self.markdown_index.entity_clusters()
+    }
+
+    pub fn data_health(&self) -> &ibis_formats::base_view::DataHealthReport {
+        self.markdown_index.data_health()
+    }
+
     /// Create or update a non-destructive sidecar metadata note (`*.meta.md`) for `target_relative`,
     /// preserving any existing Markdown body and keeping the target binary untouched.
     pub fn save_sidecar_meta(

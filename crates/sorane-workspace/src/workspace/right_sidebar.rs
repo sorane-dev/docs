@@ -299,11 +299,7 @@ impl SoraneWorkspace {
                     }
 
                     // Golden Entity Record & 1-click Ontology Actions for the active document
-                    let all_clusters = ibis_formats::base_view::resolve_vault_entities(
-                        vault.base_objects(),
-                        vault.merged_crosswalk(),
-                        ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
-                    );
+                    let all_clusters = vault.entity_clusters();
                     let active_clusters: Vec<_> = all_clusters
                         .iter()
                         .filter(|c| c.mentions.iter().any(|m| m.path == rel))

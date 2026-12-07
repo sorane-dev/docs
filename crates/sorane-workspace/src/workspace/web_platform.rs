@@ -70,6 +70,9 @@ pub struct Folder {
     base_objects: Vec<ibis_formats::base_view::VaultObjectRecord>,
     base_views: Vec<ibis_formats::base_view::BaseViewSpec>,
     merged_crosswalk: Option<ibis_formats::base_view::PropertyCrosswalk>,
+    ontology_actions: Vec<ibis_formats::base_view::OntologyActionSpec>,
+    entity_clusters: Vec<ibis_formats::base_view::EntityCluster>,
+    data_health: ibis_formats::base_view::DataHealthReport,
 }
 
 fn extract_tags(content: &str) -> Vec<String> {
@@ -207,6 +210,9 @@ impl Folder {
             base_objects: Vec::new(),
             base_views: Vec::new(),
             merged_crosswalk: None,
+            ontology_actions: Vec::new(),
+            entity_clusters: Vec::new(),
+            data_health: ibis_formats::base_view::DataHealthReport::default(),
         })
     }
 
@@ -236,6 +242,9 @@ impl Folder {
             base_objects: Vec::new(),
             base_views: Vec::new(),
             merged_crosswalk: None,
+            ontology_actions: Vec::new(),
+            entity_clusters: Vec::new(),
+            data_health: ibis_formats::base_view::DataHealthReport::default(),
         };
         folder.rebuild_index();
         folder
@@ -301,6 +310,18 @@ impl Folder {
         self.base_objects = indexed.objects;
         self.base_views = indexed.views;
         self.merged_crosswalk = indexed.crosswalk;
+        self.ontology_actions = indexed.actions;
+        self.entity_clusters = ibis_formats::base_view::resolve_vault_entities(
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+        );
+        self.data_health = ibis_formats::base_view::audit_vault_data_health(
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            0,
+            90,
+        );
 
         let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
         for (rel, content) in &self.contents {
@@ -525,6 +546,18 @@ impl Folder {
 
     pub fn merged_crosswalk(&self) -> Option<&ibis_formats::base_view::PropertyCrosswalk> {
         self.merged_crosswalk.as_ref()
+    }
+
+    pub fn ontology_actions(&self) -> &[ibis_formats::base_view::OntologyActionSpec] {
+        &self.ontology_actions
+    }
+
+    pub fn entity_clusters(&self) -> &[ibis_formats::base_view::EntityCluster] {
+        &self.entity_clusters
+    }
+
+    pub fn data_health(&self) -> &ibis_formats::base_view::DataHealthReport {
+        &self.data_health
     }
 
     pub fn save_sidecar_meta(

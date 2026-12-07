@@ -2347,15 +2347,11 @@ impl SoraneWorkspace {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        let clusters = ibis_formats::base_view::resolve_vault_entities(
-            vault.base_objects(),
-            vault.merged_crosswalk(),
-            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
-        );
+        let clusters = vault.entity_clusters();
         let jsonld = ibis_formats::base_view::export_ontology_jsonld(
             vault.base_objects(),
             vault.merged_crosswalk(),
-            &clusters,
+            clusters,
         );
         let rendered = match serde_json::to_string_pretty(&jsonld) {
             Ok(s) => s,
@@ -2507,13 +2503,9 @@ impl SoraneWorkspace {
             }
             let objects = vault.base_objects();
             let crosswalk = vault.merged_crosswalk();
-            let clusters = ibis_formats::base_view::resolve_vault_entities(
-                objects,
-                crosswalk,
-                ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
-            );
+            let clusters = vault.entity_clusters();
             let tables =
-                ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, &clusters);
+                ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, clusters);
             match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024)
             {
                 Ok(res) => {
@@ -2565,17 +2557,13 @@ impl SoraneWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use ibis_formats::base_view::{
-            DEFAULT_ENTITY_KEYS, OntologyActionKind, evaluate_base_view, export_base_view_xlsx,
-            golden_record_to_prefill_payload, render_base_markdown_report, render_base_marp_deck,
-            resolve_vault_entities, synthesize_entity_record, synthesize_instant_base,
-        };
+        use ibis_formats::base_view::{synthesize_entity_record, synthesize_instant_base};
         let Some(vault) = self.vault.clone() else {
             return;
         };
         let objects = vault.base_objects();
         let crosswalk = vault.merged_crosswalk();
-        let clusters = resolve_vault_entities(objects, crosswalk, DEFAULT_ENTITY_KEYS);
+        let clusters = vault.entity_clusters();
         let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
             self.base_view.status_message = Some("対象エンティティが見つかりません".to_owned());
             cx.notify();
@@ -2593,6 +2581,11 @@ impl SoraneWorkspace {
 
         #[cfg(not(target_family = "wasm"))]
         {
+            use ibis_formats::base_view::{
+                OntologyActionKind, apply_golden_record_to_template_bytes, evaluate_base_view,
+                export_base_view_xlsx, golden_record_to_prefill_payload, match_actions_for_entity,
+                render_base_markdown_report, render_base_marp_deck,
+            };
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -2631,16 +2624,63 @@ impl SoraneWorkspace {
                         .map_err(|e| e.to_string())
                 }
                 OntologyActionKind::BindingPrefill => {
-                    let payload = golden_record_to_prefill_payload(&golden);
-                    serde_json::to_string_pretty(&payload)
-                        .map(|s| {
-                            (
-                                format!("entity-prefill-{ts}.json"),
-                                s.into_bytes(),
-                                "Binding IR 申請 JSON",
-                            )
-                        })
-                        .map_err(|e| e.to_string())
+                    let matched_template_action =
+                        match_actions_for_entity(&golden, vault.ontology_actions())
+                            .into_iter()
+                            .find(|act| {
+                                act.action_kind == OntologyActionKind::BindingPrefill
+                                    && act
+                                        .binding_spec_path
+                                        .as_deref()
+                                        .is_some_and(|p| vault.root().join(p).is_file())
+                                    && act
+                                        .template_path
+                                        .as_deref()
+                                        .is_some_and(|p| vault.root().join(p).is_file())
+                            });
+
+                    if let Some(act) = matched_template_action {
+                        let spec_rel = act.binding_spec_path.as_deref().unwrap_or_default();
+                        let tmpl_rel = act.template_path.as_deref().unwrap_or_default();
+                        let spec_bytes = std::fs::read(vault.root().join(spec_rel))
+                            .map_err(|e| format!("Binding 仕様の読込に失敗 ({spec_rel}): {e}"));
+                        let tmpl_bytes = std::fs::read(vault.root().join(tmpl_rel))
+                            .map_err(|e| format!("テンプレートの読込に失敗 ({tmpl_rel}): {e}"));
+                        match (spec_bytes, tmpl_bytes) {
+                            (Ok(sb), Ok(tb)) => {
+                                if let Some(bspec) =
+                                    ibis_formats::binding_ir::load_vault_binding_spec(spec_rel, &sb)
+                                {
+                                    apply_golden_record_to_template_bytes(
+                                        tmpl_rel, &tb, &bspec, &golden, true,
+                                    )
+                                    .map(|filled| {
+                                        let ext = filled.format;
+                                        (
+                                            format!("entity-filled-{ts}.{ext}"),
+                                            filled.output_bytes,
+                                            "Binding IR 記入済みテンプレート",
+                                        )
+                                    })
+                                    .map_err(|e| e.to_string())
+                                } else {
+                                    Err(format!("Binding 仕様のパースに失敗: {spec_rel}"))
+                                }
+                            }
+                            (Err(e), _) | (_, Err(e)) => Err(e),
+                        }
+                    } else {
+                        let payload = golden_record_to_prefill_payload(&golden);
+                        serde_json::to_string_pretty(&payload)
+                            .map(|s| {
+                                (
+                                    format!("entity-prefill-{ts}.json"),
+                                    s.into_bytes(),
+                                    "Binding IR 申請 JSON",
+                                )
+                            })
+                            .map_err(|e| e.to_string())
+                    }
                 }
                 _ => Err("未対応のアクション種別です".to_owned()),
             };
@@ -2672,6 +2712,40 @@ impl SoraneWorkspace {
             let _ = (golden, spec, action_kind, window);
             self.base_view.status_message =
                 Some("WASM 環境でのローカルファイル生成は今後対応予定です".to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_classification_tag_to_object(
+        &mut self,
+        target_rel: &str,
+        tag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let mut tags = vault
+            .base_objects()
+            .iter()
+            .find(|obj| obj.path == target_rel)
+            .map(|obj| obj.tags.clone())
+            .unwrap_or_default();
+        if !tags.iter().any(|existing| existing == tag) {
+            tags.push(tag.to_owned());
+        }
+        let updates = std::collections::BTreeMap::new();
+        match vault.set_object_properties(target_rel, &updates, Some(&tags)) {
+            Ok(_) => {
+                self.refresh_vault_folder(window, cx);
+                self.base_view.status_message = Some(format!(
+                    "「{target_rel}」に機密タグ #{tag} を付与しました"
+                ));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("機密タグの付与に失敗: {err}"));
+            }
         }
         cx.notify();
     }

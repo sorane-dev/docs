@@ -13,7 +13,7 @@ use gpui_kit::*;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewLayout, BaseViewResult, BaseViewSpec,
     DataHealthIssueKind, PropertyCrosswalk, SortDirection, VaultObjectRecord,
-    audit_vault_data_health, default_column_label, evaluate_base_view, group_base_rows,
+    default_column_label, evaluate_base_view, group_base_rows,
     suggest_board_group_key, suggest_property_merges, synthesize_instant_base,
 };
 
@@ -233,11 +233,7 @@ pub fn render_live_base_view(
     let crosswalk = vault.merged_crosswalk();
     let search_text = ws.base_view.search_input.read(cx).value().to_string();
     let result = evaluate_workspace_base(&ws.base_view, objects, views, crosswalk, &search_text);
-    let now_epoch = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let health = audit_vault_data_health(objects, crosswalk, now_epoch, 90);
+    let health = vault.data_health();
 
     // Header toolbar: title, view selector, health badge, save view, width toggle, XLSX export, close
     let mut header = h_flex()
@@ -685,11 +681,12 @@ pub fn render_live_base_view(
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .child(format!(
-                                "データ健全性監査 — ドリフト:{} / 表記ゆれ:{} / 鮮度低下:{} / 孤立サイドカー:{}",
+                                "データ健全性監査 — ドリフト:{} / 表記ゆれ:{} / 鮮度低下:{} / 孤立サイドカー:{} / 未分類機密:{}",
                                 health.drift_count,
                                 health.variant_count,
                                 health.stale_count,
-                                health.orphan_sidecar_count
+                                health.orphan_sidecar_count,
+                                health.unclassified_sensitive_count
                             )),
                     ),
             );
@@ -775,6 +772,29 @@ pub fn render_live_base_view(
                                 .child("統一")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.unify_entity_variant_issue(&cid, &label, window, cx);
+                                })),
+                        );
+                    }
+                } else if issue.kind == DataHealthIssueKind::UnclassifiedSensitive {
+                    if let Some(target_path) = issue.path.clone() {
+                        row = row.child(
+                            div()
+                                .id(ElementId::Name(format!("base-health-classify-{idx}").into()))
+                                .px_2()
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .text_color(theme.accent_foreground)
+                                .cursor_pointer()
+                                .child("社外秘付与")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.apply_classification_tag_to_object(
+                                        &target_path,
+                                        "社外秘",
+                                        window,
+                                        cx,
+                                    );
                                 })),
                         );
                     }
