@@ -4688,7 +4688,7 @@ fn layout_vertical_stack(
                         }
                     }
                     "arch" | "c4" => {
-                        if let Some((shapes, animations)) = super::tech_slides::build_arch_shapes(
+                        if let Some(dyn_out) = super::tech_slides::build_arch_shapes(
                             frame,
                             &code,
                             palette,
@@ -4697,8 +4697,19 @@ fn layout_vertical_stack(
                             presentation,
                             fresh_shape_id,
                         ) {
-                            presentation.slides[idx].shapes.extend(shapes);
-                            presentation.slides[idx].animations.extend(animations);
+                            let slide = &mut presentation.slides[idx];
+                            slide.shapes.extend(dyn_out.shapes);
+                            slide.animations.extend(dyn_out.animations);
+                            for (sid, name) in dyn_out.morph_names {
+                                slide.shape_names.insert(sid, name);
+                            }
+                            if let Some(dur) = dyn_out.morph_transition_ms {
+                                let tr = slide.transition.get_or_insert_with(|| {
+                                    ibis_doc_model::model::Transition::new("")
+                                });
+                                tr.effect = "morph".to_owned();
+                                tr.duration = dur;
+                            }
                         } else {
                             let shapes = super::tech_slides::build_enhanced_code_shapes(
                                 frame,

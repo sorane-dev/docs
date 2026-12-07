@@ -11040,7 +11040,9 @@ pub fn open_markdown_presentation_with_in_memory_assets(
     let bar_race_buf = dynamic_slides::expand_bar_race_slides(after_vars);
     let after_race = bar_race_buf.as_deref().unwrap_or(after_vars);
     let code_morph_buf = dynamic_slides::expand_code_morph_slides(after_race);
-    let raw_text = code_morph_buf.as_deref().unwrap_or(after_race);
+    let after_code_morph = code_morph_buf.as_deref().unwrap_or(after_race);
+    let arch_tour_buf = dynamic_slides::expand_arch_tour_slides(after_code_morph);
+    let raw_text = arch_tour_buf.as_deref().unwrap_or(after_code_morph);
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
@@ -17859,8 +17861,8 @@ edges:
         let opened = open_markdown_presentation(md).expect("build dynamic showcase pptx");
         let deck = &opened.presentation;
 
-        // 10 authored slides: bar-race (1->4) + code-morph (1->3) => 15 slides total!
-        assert_eq!(deck.slides.len(), 15, "bar-race(4) + code-morph(3) should expand to 15 slides");
+        // 11 authored slides: bar-race (1->4) + code-morph (1->3) + arch tour (1->4) => 19 slides total!
+        assert_eq!(deck.slides.len(), 19, "bar-race(4) + code-morph(3) + arch tour(4) should expand to 19 slides");
 
         // Slide 1 (index 1): wordcloud with Zoom cascade + Emphasis::Scale pulse
         let wc = &deck.slides[1];
@@ -17970,7 +17972,27 @@ edges:
         let para_anims = tm.animations.iter().filter(|a| a.paragraph.is_some()).count();
         assert_eq!(para_anims, 6, "expected 6 per-line terminal typewriter animations");
 
-        // Zero geometric layout issues across ALL 15 slides
+        // Slides 15..=18: 4 arch tour slides (Overview -> Edge -> Core Engine -> Storage) with Morph!
+        for tour_idx in 15..=18 {
+            let s = &deck.slides[tour_idx];
+            assert!(
+                s.shape_names.values().any(|n| n == "!!arch-zone-0"),
+                "arch tour frame {tour_idx} missing !!arch-zone-0 morph name"
+            );
+            assert!(
+                s.shape_names.values().any(|n| n.starts_with("!!arch-node-")),
+                "arch tour frame {tour_idx} missing !!arch-node-* morph names"
+            );
+            if tour_idx > 15 {
+                assert_eq!(
+                    s.transition.as_ref().map(|t| t.effect.as_str()),
+                    Some("morph"),
+                    "arch tour frame {tour_idx} should use morph transition"
+                );
+            }
+        }
+
+        // Zero geometric layout issues across ALL 19 slides
         for (idx, slide) in deck.slides.iter().enumerate() {
             let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
             let geom: Vec<_> = diags
@@ -17990,6 +18012,39 @@ edges:
             .save(&opened.presentation, crate::SaveOptions::default())
             .expect("save dynamic showcase pptx");
         assert!(pptx_bytes.len() > 25_000, "saved pptx unexpectedly small");
+
+        // Also verify Engineering Vault Markdown Expressiveness Showcase (brand.yaml + tour + code-morph + handout)
+        let vault_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/engineering-vault");
+        let vault_md = std::fs::read(vault_dir.join("markdown-expressiveness-showcase.md"))
+            .expect("read vault showcase");
+        let vault_opened = open_markdown_presentation_with_design_system_dirs(
+            vault_md,
+            Some(&vault_dir),
+            None,
+        )
+        .expect("build vault showcase pptx");
+        assert!(
+            vault_opened.presentation.slides.len() >= 11,
+            "expected expanded vault showcase slides, got {}",
+            vault_opened.presentation.slides.len()
+        );
+        for (idx, slide) in vault_opened.presentation.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(
+                slide,
+                idx,
+                vault_opened.presentation.slide_size,
+            );
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(
+                geom.is_empty(),
+                "vault showcase slide {} had geometric issues: {geom:?}",
+                idx + 1
+            );
+        }
     }
 
     #[test]

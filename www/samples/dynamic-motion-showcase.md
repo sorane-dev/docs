@@ -218,6 +218,38 @@ $ sorane build dynamic-motion-showcase.md --out deck.pptx
   ✓ Placed 12 wordcloud tags (0 overlaps, 0 out-of-bounds)
   ✓ Compiled 4 bar-race + 3 code-morph transitions (morph 650ms)
 $ sorane diagnose deck.pptx --strict
-  PASS — 0 geometric warnings across 15 slides (18ms)
+  PASS — 0 geometric warnings across 19 slides (18ms)
 ```
+
+---
+
+# 10. カメラ・パン＆ズームツアー（`arch` + `tour:`）
+
+1 枚のアーキテクチャ図に対して `tour:` を指定するだけで、全体俯瞰 → 各ゾーンに自動ズームイン＆他ゾーン淡色化を Morph スライド列として展開します。
+
+```arch
+title: "soraneDocs 分散レンダリング基盤"
+tour: [Edge, Core Engine, Storage]
+zones:
+  - id: edge
+    label: "Edge"
+    nodes:
+      - { id: browser, label: "Web UI", sub: "docs.sorane.dev", icon: "browser" }
+      - { id: worker, label: "Workers Edge", sub: "CDN + Auth", icon: "cf:workers" }
+  - id: core
+    label: "Core Engine"
+    nodes:
+      - { id: layout, label: "Auto-Layout", sub: "Morph + Anim", icon: "api" }
+      - { id: ooxml, label: "OOXML Writer", sub: "Pure Rust", icon: "k8s:pod" }
+  - id: storage
+    label: "Storage"
+    nodes:
+      - { id: vault, label: "GitHub Vault", sub: "Markdown + Base", icon: "db" }
+edges:
+  - "browser -> worker: HTTPS"
+  - "worker -> layout: WASM"
+  - "layout -> ooxml: IR"
+  - "ooxml -> vault: Commit"
+```
+
 

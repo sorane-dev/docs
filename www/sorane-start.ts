@@ -19,6 +19,13 @@
       badge: '技術設計',
     },
     {
+      title: '動的スライド表現ショーケース（Morph / タグクラウド / ライブクイズ）',
+      subtitle: 'バーチャートレース・動的タグクラウド・コード進化Morph・パケット追跡・サンキー・archカメラツアーをテキストから生成',
+      name: 'dynamic-motion-showcase.md',
+      url: '/samples/dynamic-motion-showcase.md',
+      badge: '動的演出',
+    },
+    {
       title: 'Spot 受付名簿テンプレート（JSON 展開・名寄せ）',
       subtitle: 'Sorane Spot の受付フォームから回収した JSON を SORANE.JSONTABLE・FIELDMATCH で一覧・集計',
       name: 'spot-roster-template.sheet.md',

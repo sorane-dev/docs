@@ -2413,3 +2413,178 @@ pub(super) fn build_sankey_shapes(
     Some(out)
 }
 
+// ============================================================================
+// 8. Architecture Camera Pan & Zoom Tour (```arch `tour: [...]`)
+// ============================================================================
+
+#[derive(Debug, Clone, Deserialize)]
+struct ArchTourProbe {
+    #[serde(default)]
+    tour: Vec<String>,
+}
+
+/// Expands any Markdown slide containing a ` ```arch ` / ` ```c4 ` fence with `tour: [...]`
+/// into N consecutive slides linked by `<!-- _transition: morph 700ms -->`, injecting
+/// `focus_zone:` and `tour_step:` into each frame so Morph smoothly pans & zooms per zone.
+pub(super) fn expand_arch_tour_slides(markdown: &str) -> Option<String> {
+    if !markdown.contains("tour:") {
+        return None;
+    }
+    let (fm_prefix, body) = if markdown.starts_with("---\n") || markdown.starts_with("---\r\n") {
+        let mut offset = 0usize;
+        let mut found_end = None;
+        for (idx, line) in markdown.split_inclusive('\n').enumerate() {
+            offset += line.len();
+            if idx > 0 && line.trim() == "---" {
+                found_end = Some(offset);
+                break;
+            }
+        }
+        if let Some(end) = found_end {
+            (&markdown[..end], &markdown[end..])
+        } else {
+            ("", markdown)
+        }
+    } else {
+        ("", markdown)
+    };
+
+    let mut slides: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_fence = false;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            cur.push_str(line);
+        } else if !in_fence && trimmed == "---" {
+            slides.push(std::mem::take(&mut cur));
+        } else {
+            cur.push_str(line);
+        }
+    }
+    slides.push(cur);
+
+    let mut changed = false;
+    let mut out_slides: Vec<String> = Vec::with_capacity(slides.len());
+    for slide in slides {
+        if let Some(expanded) = try_expand_single_arch_tour_slide(&slide) {
+            changed = true;
+            out_slides.extend(expanded);
+        } else {
+            out_slides.push(slide);
+        }
+    }
+    if !changed {
+        return None;
+    }
+
+    let mut result = String::with_capacity(markdown.len() * 2);
+    result.push_str(fm_prefix);
+    for (idx, s) in out_slides.iter().enumerate() {
+        if idx > 0 {
+            if !result.ends_with('\n') {
+                result.push('\n');
+            }
+            result.push_str("---\n");
+        }
+        result.push_str(s);
+    }
+    Some(result)
+}
+
+fn try_expand_single_arch_tour_slide(slide: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = slide.lines().collect();
+    let mut fence_start = None;
+    let mut fence_end = None;
+    let mut fence_tag = "arch";
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if fence_start.is_none() {
+            if trimmed == "```arch" || trimmed.starts_with("```arch ") {
+                fence_start = Some(i);
+                fence_tag = "arch";
+            } else if trimmed == "```c4" || trimmed.starts_with("```c4 ") {
+                fence_start = Some(i);
+                fence_tag = "c4";
+            }
+        } else if trimmed == "```" {
+            fence_end = Some(i);
+            break;
+        }
+    }
+    let (start, end) = (fence_start?, fence_end?);
+    let yaml_lines = &lines[start + 1..end];
+    let yaml = yaml_lines.join("\n");
+    let probe: ArchTourProbe = serde_saphyr::from_str(&yaml).ok()?;
+    if probe.tour.is_empty() {
+        return None;
+    }
+
+    let mut steps = probe.tour;
+    if !steps
+        .first()
+        .is_some_and(|s| s.eq_ignore_ascii_case("all"))
+    {
+        steps.insert(0, "all".to_owned());
+    }
+    if steps.len() < 2 {
+        return None;
+    }
+
+    // Strip the `tour:` top-level key block from the YAML so expanded frames don't re-expand
+    let mut base_yaml_lines: Vec<&str> = Vec::with_capacity(yaml_lines.len());
+    let mut skipping_tour = false;
+    for &l in yaml_lines {
+        let trimmed = l.trim_start();
+        let indent = l.len() - trimmed.len();
+        if indent == 0 && trimmed.starts_with("tour:") {
+            skipping_tour = true;
+            continue;
+        }
+        if skipping_tour {
+            if !trimmed.is_empty() && indent == 0 && !trimmed.starts_with('-') {
+                skipping_tour = false;
+            } else {
+                continue;
+            }
+        }
+        base_yaml_lines.push(l);
+    }
+    let base_yaml = base_yaml_lines.join("\n");
+
+    let before = lines[..start].join("\n");
+    let after = lines[end + 1..].join("\n");
+    let total = steps.len();
+    let mut generated = Vec::with_capacity(total);
+
+    for (s_idx, focus) in steps.iter().enumerate() {
+        let mut s = String::new();
+        if s_idx > 0 {
+            s.push_str("<!-- _transition: morph 700ms -->\n");
+        }
+        if !before.trim().is_empty() {
+            s.push_str(before.trim_end());
+            s.push('\n');
+        }
+        s.push_str(&format!("```{fence_tag}\n"));
+        s.push_str(&format!("focus_zone: {:?}\n", focus));
+        s.push_str(&format!("tour_step: \"{}/{}\"\n", s_idx + 1, total));
+        s.push_str(&base_yaml);
+        if !base_yaml.ends_with('\n') {
+            s.push('\n');
+        }
+        s.push_str("```\n");
+        if s_idx == 0 && !after.trim().is_empty() {
+            s.push_str(after.trim_start_matches('\n'));
+            if !s.ends_with('\n') {
+                s.push('\n');
+            }
+        }
+        generated.push(s);
+    }
+
+    Some(generated)
+}
+
+

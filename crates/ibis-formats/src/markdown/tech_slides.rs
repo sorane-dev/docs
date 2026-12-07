@@ -704,6 +704,10 @@ struct ArchSpec {
     edges: Vec<ArchEdgeInput>,
     #[serde(default)]
     trace: Vec<super::dynamic_slides::ArchTraceInput>,
+    #[serde(default)]
+    focus_zone: Option<String>,
+    #[serde(default)]
+    tour_step: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -911,7 +915,7 @@ pub(super) fn build_arch_shapes(
     in_memory_icons: Option<&BTreeMap<String, Vec<u8>>>,
     presentation: &mut Presentation,
     fresh_shape_id: &mut impl FnMut() -> ShapeId,
-) -> Option<(Vec<Shape>, Vec<ibis_doc_model::animation::Animation>)> {
+) -> Option<super::dynamic_slides::DynamicVisualOutput> {
     let mut spec: ArchSpec = serde_saphyr::from_str(yaml).ok()?;
     if spec.zones.is_empty() && !spec.nodes.is_empty() {
         spec.zones.push(ArchZoneSpec {
@@ -925,17 +929,44 @@ pub(super) fn build_arch_shapes(
         return None;
     }
 
+    let is_tour = spec.focus_zone.is_some();
+    let focused_idx: Option<usize> = spec.focus_zone.as_deref().and_then(|fz| {
+        if fz.eq_ignore_ascii_case("all") {
+            None
+        } else {
+            let needle = fz.trim().to_ascii_lowercase();
+            spec.zones.iter().position(|z| {
+                z.id.trim().to_ascii_lowercase() == needle
+                    || z.label.trim().to_ascii_lowercase() == needle
+                    || z.label.to_ascii_lowercase().contains(&needle)
+            })
+        }
+    });
+
     let edges = parse_arch_edges(spec.edges);
     let mut shapes = Vec::new();
+    let mut morph_names: Vec<(ShapeId, String)> = Vec::new();
 
-    // Optional top diagram title strip
-    let title_h: Emu = if spec.title.is_some() { 320_000 } else { 0 };
-    if let Some(title) = &spec.title {
+    // Optional top diagram title strip (with tour step badge when touring!)
+    let title_text = match (&spec.title, &spec.tour_step, &spec.focus_zone) {
+        (Some(t), Some(step), Some(fz)) if !fz.eq_ignore_ascii_case("all") => {
+            Some(format!("{t}  —  Focus: {fz} ({step})"))
+        }
+        (Some(t), Some(step), _) => Some(format!("{t}  —  Overview ({step})")),
+        (Some(t), None, _) => Some(t.clone()),
+        (None, Some(step), Some(fz)) if !fz.eq_ignore_ascii_case("all") => {
+            Some(format!("Focus: {fz} ({step})"))
+        }
+        (None, Some(step), _) => Some(format!("Architecture Overview ({step})")),
+        (None, None, _) => None,
+    };
+    let title_h: Emu = if title_text.is_some() { 320_000 } else { 0 };
+    if let Some(title) = title_text {
         let title_frame = EmuRect::new(frame.x, frame.y, frame.width, title_h);
         let body = make_text_body(
             vec![Paragraph {
                 runs: vec![Run {
-                    text: title.clone(),
+                    text: title,
                     style: RunStyle {
                         font_size: Some(1300),
                         bold: Some(true),
@@ -948,11 +979,11 @@ pub(super) fn build_arch_shapes(
             VerticalAnchor::Middle,
             Insets::default(),
         );
-        shapes.push(Shape::new(
-            fresh_shape_id(),
-            title_frame,
-            ShapeKind::TextBox(body),
-        ));
+        let tid = fresh_shape_id();
+        shapes.push(Shape::new(tid, title_frame, ShapeKind::TextBox(body)));
+        if is_tour {
+            morph_names.push((tid, "!!arch-title".to_owned()));
+        }
     }
 
     let canvas = EmuRect::new(
@@ -981,12 +1012,38 @@ pub(super) fn build_arch_shapes(
     } else {
         0
     };
-    let zone_w = if is_tb {
-        canvas.width
+    let total_zone_w = (canvas.width - gutter_w * (zone_count.saturating_sub(1) as i64))
+        .max(900_000 * zone_count as i64);
+    let mut zone_ws: Vec<Emu> = Vec::with_capacity(zone_count);
+    let mut zone_xs: Vec<Emu> = Vec::with_capacity(zone_count);
+    if is_tb {
+        for _ in 0..zone_count {
+            zone_ws.push(canvas.width);
+            zone_xs.push(canvas.x);
+        }
+    } else if let Some(fi) = focused_idx
+        && zone_count >= 2
+    {
+        let other_min: Emu = 1_400_000;
+        let focus_w = (total_zone_w * 50 / 100)
+            .min(total_zone_w - other_min * (zone_count as i64 - 1))
+            .max(total_zone_w / zone_count as i64);
+        let other_w = ((total_zone_w - focus_w) / (zone_count as i64 - 1)).max(900_000);
+        let mut cur_x = canvas.x;
+        for z_idx in 0..zone_count {
+            let w = if z_idx == fi { focus_w } else { other_w };
+            zone_xs.push(cur_x);
+            zone_ws.push(w);
+            cur_x += w + gutter_w;
+        }
     } else {
-        ((canvas.width - gutter_w * (zone_count.saturating_sub(1) as i64)) / zone_count as i64)
-            .max(900_000)
-    };
+        let eq_w = (total_zone_w / zone_count as i64).max(900_000);
+        for z_idx in 0..zone_count {
+            zone_xs.push(canvas.x + (z_idx as i64) * (eq_w + gutter_w));
+            zone_ws.push(eq_w);
+        }
+    }
+
     let zone_h = if is_tb {
         ((canvas.height - gutter_h * (zone_count.saturating_sub(1) as i64)) / zone_count as i64)
             .max(760_000)
@@ -998,57 +1055,64 @@ pub(super) fn build_arch_shapes(
     let mut node_rects: BTreeMap<String, (usize, EmuRect)> = BTreeMap::new();
 
     for (z_idx, zone) in spec.zones.into_iter().enumerate() {
+        let zone_w = zone_ws[z_idx];
         let (zx, zy) = if is_tb {
             (canvas.x, canvas.y + (z_idx as i64) * (zone_h + gutter_h))
         } else {
-            (canvas.x + (z_idx as i64) * (zone_w + gutter_w), canvas.y)
+            (zone_xs[z_idx], canvas.y)
         };
         let z_rect = EmuRect::new(zx, zy, zone_w, zone_h);
-        let accent = zone_accent_color(zone.color.as_deref(), z_idx, palette);
+        let is_focused = focused_idx == Some(z_idx);
+        let is_dimmed = focused_idx.is_some() && !is_focused;
+        let base_accent = zone_accent_color(zone.color.as_deref(), z_idx, palette);
+        let accent = if is_dimmed { palette.muted } else { base_accent };
 
-        // Dashed zone backdrop (decorative: text = None so 0 overlap warnings)
-        let mut stroke = solid_stroke(accent, 12_700);
-        stroke.dashed = true;
-        stroke.dash = LineDash::Dash;
-        let zone_box = AutoShape::new(
+        // Zone backdrop (solid bold border + shadow when spotlighted in tour!)
+        let mut stroke = solid_stroke(accent, if is_focused { 25_400 } else { 12_700 });
+        if !is_focused {
+            stroke.dashed = true;
+            stroke.dash = LineDash::Dash;
+        }
+        let mut zone_box = AutoShape::new(
             Geometry::RoundRect { radius: 9_000 },
             Fill::Solid(Color::opaque(tint_rgb(accent, palette.is_dark))),
             Some(stroke),
         );
-        shapes.push(Shape::new(
-            fresh_shape_id(),
-            z_rect,
-            ShapeKind::Auto(zone_box),
-        ));
+        if is_focused {
+            zone_box.shadow = Some(subtle_card_shadow(palette.is_dark));
+        }
+        let zid = fresh_shape_id();
+        shapes.push(Shape::new(zid, z_rect, ShapeKind::Auto(zone_box)));
+        if is_tour {
+            morph_names.push((zid, format!("!!arch-zone-{z_idx}")));
+        }
 
         // Zone header label (strictly in reserved top band above nodes)
         let header_frame = EmuRect::new(
             zx + 90_000,
             zy + 30_000,
-            zone_w - 180_000,
+            (zone_w - 180_000).max(400_000),
             zone_header_h - 30_000,
         );
-        let header_body = make_text_body(
-            vec![Paragraph {
-                runs: vec![Run {
-                    text: zone.label,
-                    style: RunStyle {
-                        font_size: Some(1150),
-                        bold: Some(true),
-                        color: Some(accent),
-                        ..RunStyle::default()
-                    },
-                }],
-                ..Paragraph::default()
+        let mut header_paras = vec![Paragraph {
+            runs: vec![Run {
+                text: zone.label,
+                style: RunStyle {
+                    font_size: Some(if is_focused { 1250 } else { 1150 }),
+                    bold: Some(true),
+                    color: Some(accent),
+                    ..RunStyle::default()
+                },
             }],
-            VerticalAnchor::Middle,
-            Insets::default(),
-        );
-        shapes.push(Shape::new(
-            fresh_shape_id(),
-            header_frame,
-            ShapeKind::TextBox(header_body),
-        ));
+            ..Paragraph::default()
+        }];
+        autofit_paragraphs(&mut header_paras, header_frame.width, header_frame.height, Insets::default(), 850);
+        let header_body = make_text_body(header_paras, VerticalAnchor::Middle, Insets::default());
+        let zhid = fresh_shape_id();
+        shapes.push(Shape::new(zhid, header_frame, ShapeKind::TextBox(header_body)));
+        if is_tour {
+            morph_names.push((zhid, format!("!!arch-zhead-{z_idx}")));
+        }
 
         let n_count = zone.nodes.len();
         if n_count == 0 {
@@ -1085,6 +1149,7 @@ pub(super) fn build_arch_shapes(
                 (start_x, start_y + (n_idx as i64) * (node_h + node_gap))
             };
             let n_rect = EmuRect::new(nx, ny, node_w, node_h);
+            let node_morph_id = format!("!!arch-node-{id}");
             node_rects.insert(id, (z_idx, n_rect));
 
             let icon_ref = icon.as_deref().map(CspIconRef::parse);
@@ -1251,7 +1316,11 @@ pub(super) fn build_arch_shapes(
                 );
                 card.shadow = Some(subtle_card_shadow(palette.is_dark));
                 card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
-                shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
+                let nid = fresh_shape_id();
+                shapes.push(Shape::new(nid, n_rect, ShapeKind::Auto(card)));
+                if is_tour {
+                    morph_names.push((nid, node_morph_id));
+                }
             }
         }
     }
@@ -1389,7 +1458,7 @@ pub(super) fn build_arch_shapes(
                     ));
                 }
             } else {
-                let gx = canvas.x + (g_idx as i64) * (zone_w + gutter_w) + zone_w;
+                let gx = zone_xs[g_idx] + zone_ws[g_idx];
                 let y = if count == 1 {
                     raw_pos
                 } else {
@@ -1465,7 +1534,23 @@ pub(super) fn build_arch_shapes(
         animations.extend(trace_anims);
     }
 
-    Some((shapes, animations))
+    let morph_transition_ms = if spec
+        .tour_step
+        .as_deref()
+        .is_some_and(|s| !s.starts_with("1/"))
+    {
+        Some(700)
+    } else {
+        None
+    };
+
+    Some(super::dynamic_slides::DynamicVisualOutput {
+        shapes,
+        animations,
+        morph_names,
+        auto_advance_ms: None,
+        morph_transition_ms,
+    })
 }
 
 // ---------------------------------------------------------------------------
