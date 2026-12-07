@@ -15,15 +15,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::container::PdfContainer;
-use crate::cos::{CosDict, CosObj, CosString, ObjectId, StreamData, write_cos};
+use crate::cos::{CosDict, CosObj, CosString, Lexer, ObjectId, StreamData, Token, write_cos};
 use crate::page_ops::{
     ContentOp, Matrix, PageTransformSpec, RedactionBox, RedactionOptions, RedactionReport,
     parse_content_ops, parse_pdf_rect, read_page_contents, rects_intersect,
     resolve_inherited_resources, transform_pages, transformed_bbox,
 };
-#[cfg(feature = "interpret")]
-use crate::scene::PageInfo;
-use crate::scene::{PdfRect, collect_pages};
+use crate::scene::{PageInfo, PageTextIndex, PdfRect, collect_pages};
 use crate::xref::decode_stream_bytes;
 use crate::{Error, Result};
 
@@ -69,8 +67,13 @@ pub struct RedactionVerification {
 #[derive(Clone, Debug)]
 struct FontMetrics {
     is_two_byte: bool,
+    is_vertical: bool,
     default_width: f32,
     widths: HashMap<u16, f32>,
+    /// Default vertical displacement `w1y` in 1/1000 em units (from `/DW2 [vy w1y]`, default -1000).
+    default_v_advance: f32,
+    /// Per-CID vertical displacements `w1y` (from `/W2`).
+    v_advances: HashMap<u16, f32>,
     /// Scale factor from glyph-space width units to 1/1000 text-space units
     /// (1.0 for standard fonts; `FontMatrix[0] * 1000.0` for Type3).
     width_scale: f32,
@@ -80,8 +83,11 @@ impl Default for FontMetrics {
     fn default() -> Self {
         Self {
             is_two_byte: false,
+            is_vertical: false,
             default_width: 556.0,
             widths: HashMap::new(),
+            default_v_advance: -1000.0,
+            v_advances: HashMap::new(),
             width_scale: 1.0,
         }
     }
@@ -94,6 +100,13 @@ impl FontMetrics {
             .copied()
             .unwrap_or(self.default_width)
             * self.width_scale
+    }
+
+    fn v_advance_for_code(&self, code: u16) -> f32 {
+        self.v_advances
+            .get(&code)
+            .copied()
+            .unwrap_or(self.default_v_advance)
     }
 }
 
@@ -143,6 +156,62 @@ fn parse_cid_w_array(arr: &[CosObj], widths: &mut HashMap<u16, f32>) {
     }
 }
 
+/// Parse CIDFont `/W2` vertical metrics array:
+/// - `c [w1y vx vy w1y vx vy ...]`
+/// - `c_first c_last w1y vx vy`
+fn parse_cid_w2_array(arr: &[CosObj], v_advances: &mut HashMap<u16, f32>) {
+    let mut i = 0usize;
+    while i + 1 < arr.len() {
+        let Some(first) = cos_i64(&arr[i]) else {
+            i += 1;
+            continue;
+        };
+        match &arr[i + 1] {
+            CosObj::Array(triples) => {
+                for (offset, chunk) in triples.chunks(3).enumerate() {
+                    if let Some(w1y) = chunk.first().and_then(|o| o.as_f64())
+                        && let Ok(code) = u16::try_from(first + offset as i64)
+                    {
+                        v_advances.insert(code, w1y as f32);
+                    }
+                }
+                i += 2;
+            }
+            other => {
+                if i + 4 < arr.len()
+                    && let (Some(last), Some(w1y)) = (cos_i64(other), arr[i + 2].as_f64())
+                {
+                    let start = first.clamp(0, u16::MAX as i64) as u16;
+                    let end = last.clamp(0, u16::MAX as i64) as u16;
+                    if start <= end && (end - start) <= 8192 {
+                        for code in start..=end {
+                            v_advances.insert(code, w1y as f32);
+                        }
+                    }
+                    i += 5;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+}
+
+fn is_vertical_type0_encoding(container: &mut PdfContainer, fdict: &CosDict) -> bool {
+    let Some(enc_obj) = fdict.get(b"Encoding").cloned() else {
+        return false;
+    };
+    let Ok(resolved) = container.deref(&enc_obj) else {
+        return false;
+    };
+    match resolved {
+        CosObj::Name(name) => name.ends_with(b"-V") || name == b"Identity-V",
+        CosObj::Stream { dict, .. } => dict.get(b"WMode").and_then(cos_i64) == Some(1),
+        CosObj::Dict(dict) => dict.get(b"WMode").and_then(cos_i64) == Some(1),
+        _ => false,
+    }
+}
+
 fn parse_resource_fonts(
     container: &mut PdfContainer,
     resources_obj: Option<&CosObj>,
@@ -173,10 +242,14 @@ fn parse_resource_fonts(
         };
         let subtype = fdict.get_name(b"Subtype").unwrap_or_default();
         if subtype == b"Type0" {
+            let is_vertical = is_vertical_type0_encoding(container, fdict);
             let mut metrics = FontMetrics {
                 is_two_byte: true,
+                is_vertical,
                 default_width: 1000.0,
                 widths: HashMap::new(),
+                default_v_advance: -1000.0,
+                v_advances: HashMap::new(),
                 width_scale: 1.0,
             };
             if let Some(desc_obj) = fdict.get(b"DescendantFonts").cloned()
@@ -192,6 +265,17 @@ fn parse_resource_fonts(
                     && let Ok(CosObj::Array(w_arr)) = container.deref(&w_obj)
                 {
                     parse_cid_w_array(&w_arr, &mut metrics.widths);
+                }
+                if let Some(dw2_obj) = cid_dict.get(b"DW2").cloned()
+                    && let Ok(CosObj::Array(dw2_arr)) = container.deref(&dw2_obj)
+                    && let Some(w1y) = dw2_arr.get(1).and_then(|o| o.as_f64())
+                {
+                    metrics.default_v_advance = w1y as f32;
+                }
+                if let Some(w2_obj) = cid_dict.get(b"W2").cloned()
+                    && let Ok(CosObj::Array(w2_arr)) = container.deref(&w2_obj)
+                {
+                    parse_cid_w2_array(&w2_arr, &mut metrics.v_advances);
                 }
             }
             out.insert(name.clone(), metrics);
@@ -237,8 +321,11 @@ fn parse_resource_fonts(
                 name.clone(),
                 FontMetrics {
                     is_two_byte: false,
+                    is_vertical: false,
                     default_width,
                     widths,
+                    default_v_advance: -1000.0,
+                    v_advances: HashMap::new(),
                     width_scale,
                 },
             );
@@ -286,27 +373,60 @@ fn decode_glyph_codes(bytes: &[u8], is_two_byte: bool) -> Vec<(u16, Vec<u8>)> {
     }
 }
 
-fn glyph_advance_pt(code: u16, metrics: &FontMetrics, gs: &TextGState) -> f32 {
-    let w_units = metrics.width_for_code(code);
-    let word_sp = if !metrics.is_two_byte && code == 0x20 {
-        gs.word_space
+fn glyph_advance_vec(code: u16, metrics: &FontMetrics, gs: &TextGState) -> (f32, f32) {
+    if metrics.is_vertical {
+        let w1y = metrics.v_advance_for_code(code);
+        let dy = (w1y / 1000.0) * gs.font_size + gs.char_space;
+        (0.0, dy)
     } else {
-        0.0
-    };
-    ((w_units / 1000.0) * gs.font_size + gs.char_space + word_sp) * (gs.h_scale / 100.0)
+        let w_units = metrics.width_for_code(code);
+        let word_sp = if !metrics.is_two_byte && code == 0x20 {
+            gs.word_space
+        } else {
+            0.0
+        };
+        let dx =
+            ((w_units / 1000.0) * gs.font_size + gs.char_space + word_sp) * (gs.h_scale / 100.0);
+        (dx, 0.0)
+    }
 }
 
-fn glyph_bbox(ctm: Matrix, tm: Matrix, font_size: f32, rise: f32, advance: f32) -> PdfRect {
+fn glyph_bbox(
+    ctm: Matrix,
+    tm: Matrix,
+    font_size: f32,
+    rise: f32,
+    dx: f32,
+    dy: f32,
+    is_vertical: bool,
+) -> PdfRect {
     let m = tm.mul(ctm);
-    let w = advance.max(font_size * 0.25);
-    let y_bot = rise - 0.22 * font_size;
-    let y_top = rise + 0.90 * font_size;
-    let corners = [
-        m.transform_point(0.0, y_bot),
-        m.transform_point(w, y_bot),
-        m.transform_point(0.0, y_top),
-        m.transform_point(w, y_top),
-    ];
+    let corners = if is_vertical {
+        let half_w = 0.5 * font_size;
+        let (y_lo, y_hi) = if dy.abs() < font_size * 0.1 {
+            (-font_size, 0.0)
+        } else if dy < 0.0 {
+            (dy, 0.0)
+        } else {
+            (0.0, dy)
+        };
+        [
+            m.transform_point(-half_w, y_lo),
+            m.transform_point(half_w, y_lo),
+            m.transform_point(-half_w, y_hi),
+            m.transform_point(half_w, y_hi),
+        ]
+    } else {
+        let w = dx.max(font_size * 0.25);
+        let y_bot = rise - 0.22 * font_size;
+        let y_top = rise + 0.90 * font_size;
+        [
+            m.transform_point(0.0, y_bot),
+            m.transform_point(w, y_bot),
+            m.transform_point(0.0, y_top),
+            m.transform_point(w, y_top),
+        ]
+    };
     let mut x0 = f32::INFINITY;
     let mut y0 = f32::INFINITY;
     let mut x1 = f32::NEG_INFINITY;
@@ -345,14 +465,15 @@ fn make_cos_string(bytes: Vec<u8>, is_hex: bool) -> CosObj {
 }
 
 /// Split a single `CosString` into kept fragments + TJ kerning adjustments for any
-/// removed glyphs. Returns `(tj_elements, removed_glyph_count, total_advance_pt)`.
+/// removed glyphs (supports both horizontal and vertical `/Identity-V` CID fonts).
+/// Returns `(tj_elements, removed_glyph_count, (total_dx, total_dy))`.
 fn redact_cos_string_glyphs(
     s: &CosString,
     metrics: &FontMetrics,
     gs: &TextGState,
     start_tm: Matrix,
     rects: &[PdfRect],
-) -> (Vec<CosObj>, usize, f32) {
+) -> (Vec<CosObj>, usize, (f32, f32)) {
     let is_hex = matches!(s, CosString::Hex(_)) || metrics.is_two_byte;
     let glyphs = decode_glyph_codes(s.as_bytes(), metrics.is_two_byte);
     let mut elements: Vec<CosObj> = Vec::new();
@@ -360,25 +481,41 @@ fn redact_cos_string_glyphs(
     let mut pending_removed_pt = 0.0_f32;
     let mut removed_glyphs = 0usize;
     let mut local_tm = start_tm;
-    let mut total_adv = 0.0_f32;
+    let mut total_dx = 0.0_f32;
+    let mut total_dy = 0.0_f32;
 
-    let scale_factor = (gs.font_size * (gs.h_scale / 100.0)).max(0.01);
+    let scale_factor = if metrics.is_vertical {
+        gs.font_size.max(0.01)
+    } else {
+        (gs.font_size * (gs.h_scale / 100.0)).max(0.01)
+    };
 
     for (code, raw) in glyphs {
-        let adv = glyph_advance_pt(code, metrics, gs);
-        let gbox = glyph_bbox(gs.ctm, local_tm, gs.font_size, gs.rise, adv);
-        local_tm = Matrix([1.0, 0.0, 0.0, 1.0, adv, 0.0]).mul(local_tm);
-        total_adv += adv;
+        let (dx, dy) = glyph_advance_vec(code, metrics, gs);
+        let gbox = glyph_bbox(
+            gs.ctm,
+            local_tm,
+            gs.font_size,
+            gs.rise,
+            dx,
+            dy,
+            metrics.is_vertical,
+        );
+        local_tm = Matrix([1.0, 0.0, 0.0, 1.0, dx, dy]).mul(local_tm);
+        total_dx += dx;
+        total_dy += dy;
+        let axis_adv = if metrics.is_vertical { dy } else { dx };
 
         if rects.iter().any(|r| glyph_hits_rect(gbox, *r)) {
             removed_glyphs += 1;
             if !current_bytes.is_empty() {
                 elements.push(make_cos_string(std::mem::take(&mut current_bytes), is_hex));
             }
-            pending_removed_pt += adv;
+            pending_removed_pt += axis_adv;
         } else {
-            if pending_removed_pt > 0.0 {
-                // TJ adjustment is subtracted from glyph advance: negative moves right.
+            if pending_removed_pt.abs() > 1e-4 {
+                // PDF ISO 32000-1 §9.4.3: TJ subtracts `num/1000 * Tfs` from tx (horizontal)
+                // or ty (vertical), so `num = -(pending / scale_factor) * 1000` works for both.
                 let kern = -((pending_removed_pt / scale_factor) * 1000.0).round() as i64;
                 if kern != 0 {
                     elements.push(CosObj::Int(kern));
@@ -392,14 +529,14 @@ fn redact_cos_string_glyphs(
     if !current_bytes.is_empty() {
         elements.push(make_cos_string(current_bytes, is_hex));
     }
-    if pending_removed_pt > 0.0 && !elements.is_empty() {
+    if pending_removed_pt.abs() > 1e-4 && !elements.is_empty() {
         let kern = -((pending_removed_pt / scale_factor) * 1000.0).round() as i64;
         if kern != 0 {
             elements.push(CosObj::Int(kern));
         }
     }
 
-    (elements, removed_glyphs, total_adv)
+    (elements, removed_glyphs, (total_dx, total_dy))
 }
 
 #[derive(Clone, Debug)]
@@ -687,9 +824,21 @@ fn redact_image_xobject_pixels(
         }
     };
 
-    let Some((w, h, mode, mut pixels)) = decoded else {
+    let Some((w, h, mode, pixels)) = decoded else {
         return Ok(None);
     };
+    let new_id = black_out_pixels_to_image_xobject(container, w, h, mode, pixels, unit_rects);
+    Ok(Some(new_id))
+}
+
+fn black_out_pixels_to_image_xobject(
+    container: &mut PdfContainer,
+    w: usize,
+    h: usize,
+    mode: ImageColorMode,
+    mut pixels: Vec<u8>,
+    unit_rects: &[PdfRect],
+) -> ObjectId {
     let comps = mode.components();
 
     // Paint intersecting regions destructively to solid black.
@@ -740,14 +889,173 @@ fn redact_image_xobject_pixels(
     new_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
     new_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
 
-    let new_id = container.alloc_object(CosObj::Stream {
+    container.alloc_object(CosObj::Stream {
         dict: new_dict,
         data: StreamData::Owned {
             bytes: compressed,
             encoded: true,
         },
-    });
-    Ok(Some(new_id))
+    })
+}
+
+/// Destructively redact a PDF inline image (`BI ... ID <bytes> EI`) by decoding its
+/// pixels, blacking out all intersecting `unit_rects`, and promoting the redacted
+/// result to a regular `FlateDecode` Image XObject (avoiding any `EI` delimiter hazard).
+fn redact_inline_image_pixels(
+    container: &mut PdfContainer,
+    raw_after_bi: &[u8],
+    unit_rects: &[PdfRect],
+    image_decoder: Option<ImageDecoder<'_>>,
+) -> Option<ObjectId> {
+    let mut lexer = Lexer::new(raw_after_bi, 0);
+    let mut dict = CosDict::new();
+
+    let mut data_start = loop {
+        match lexer.next_token() {
+            Ok(Token::Keyword(kw)) if kw == b"ID" => break lexer.pos,
+            Ok(Token::Obj(CosObj::Name(key))) => {
+                let Ok(Token::Obj(val)) = lexer.next_token() else {
+                    return None;
+                };
+                dict.set(key, val);
+            }
+            _ => return None,
+        }
+    };
+    // PDF ISO 32000-1 §8.9.7: single whitespace character follows `ID` (`\r\n` counts as one).
+    if raw_after_bi.get(data_start) == Some(&b'\r')
+        && raw_after_bi.get(data_start + 1) == Some(&b'\n')
+    {
+        data_start += 2;
+    } else if raw_after_bi
+        .get(data_start)
+        .is_some_and(|b| b.is_ascii_whitespace())
+    {
+        data_start += 1;
+    }
+
+    // Strip trailing `EI` and its preceding whitespace separator.
+    let mut data_end = raw_after_bi.len();
+    while data_end > data_start && raw_after_bi[data_end - 1].is_ascii_whitespace() {
+        data_end -= 1;
+    }
+    if data_end >= data_start + 2 && &raw_after_bi[data_end - 2..data_end] == b"EI" {
+        data_end -= 2;
+        if data_end > data_start && raw_after_bi[data_end - 1].is_ascii_whitespace() {
+            data_end -= 1;
+            if data_end > data_start
+                && raw_after_bi[data_end] == b'\n'
+                && raw_after_bi[data_end - 1] == b'\r'
+            {
+                data_end -= 1;
+            }
+        }
+    }
+    let raw_data = raw_after_bi.get(data_start..data_end)?;
+
+    let width = dict
+        .get(b"W")
+        .or_else(|| dict.get(b"Width"))
+        .and_then(cos_i64)
+        .unwrap_or(0) as usize;
+    let height = dict
+        .get(b"H")
+        .or_else(|| dict.get(b"Height"))
+        .and_then(cos_i64)
+        .unwrap_or(0) as usize;
+    if width == 0 || height == 0 || width.saturating_mul(height) > 64_000_000 {
+        return None;
+    }
+    let bpc = dict
+        .get(b"BPC")
+        .or_else(|| dict.get(b"BitsPerComponent"))
+        .and_then(cos_i64)
+        .unwrap_or(8);
+
+    let cs_name = dict
+        .get(b"CS")
+        .or_else(|| dict.get(b"ColorSpace"))
+        .and_then(|o| match o {
+            CosObj::Name(n) => Some(n.as_slice()),
+            CosObj::Array(a) => a.first().and_then(|x| match x {
+                CosObj::Name(n) => Some(n.as_slice()),
+                _ => None,
+            }),
+            _ => None,
+        });
+    let color_mode = match cs_name {
+        Some(b"G") | Some(b"DeviceGray") => Some(ImageColorMode::Gray),
+        Some(b"RGB") | Some(b"DeviceRGB") => Some(ImageColorMode::Rgb),
+        Some(b"CMYK") | Some(b"DeviceCMYK") => Some(ImageColorMode::Cmyk),
+        _ => None,
+    };
+
+    let filter_names: Vec<Vec<u8>> = match dict.get(b"F").or_else(|| dict.get(b"Filter")) {
+        Some(CosObj::Name(n)) => vec![n.clone()],
+        Some(CosObj::Array(arr)) => arr
+            .iter()
+            .filter_map(|o| match o {
+                CosObj::Name(n) => Some(n.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
+    let decoded: Option<(usize, usize, ImageColorMode, Vec<u8>)> = if bpc == 8
+        && (filter_names.is_empty()
+            || (filter_names.len() == 1
+                && (filter_names[0] == b"Fl" || filter_names[0] == b"FlateDecode")))
+    {
+        if let Some(mode) = color_mode {
+            let inflated = if filter_names.is_empty() {
+                Some(raw_data.to_vec())
+            } else {
+                miniz_oxide::inflate::decompress_to_vec_zlib(raw_data).ok()
+            };
+            inflated.and_then(|bytes| {
+                let predictor = dict
+                    .get(b"DP")
+                    .or_else(|| dict.get(b"DecodeParms"))
+                    .and_then(|o| o.as_dict())
+                    .and_then(|dp| dp.get(b"Predictor").and_then(cos_i64))
+                    .unwrap_or(1);
+                let expected = width.checked_mul(height)?.checked_mul(mode.components())?;
+                let pixels = if predictor >= 10 {
+                    unfilter_png_predictor(&bytes, width, height, mode.components())?
+                } else if bytes.len() >= expected {
+                    bytes[..expected].to_vec()
+                } else {
+                    return None;
+                };
+                Some((width, height, mode, pixels))
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let decoded = match decoded {
+        Some(d) => Some(d),
+        None => image_decoder.and_then(|decoder| {
+            decoder(raw_data).and_then(|img| {
+                let w = img.width as usize;
+                let h = img.height as usize;
+                if w > 0 && h > 0 && img.rgb.len() == w.checked_mul(h)?.checked_mul(3)? {
+                    Some((w, h, ImageColorMode::Rgb, img.rgb))
+                } else {
+                    None
+                }
+            })
+        }),
+    };
+
+    let (w, h, mode, pixels) = decoded?;
+    Some(black_out_pixels_to_image_xobject(
+        container, w, h, mode, pixels, unit_rects,
+    ))
 }
 
 struct StreamRedactionOutcome {
@@ -784,6 +1092,7 @@ fn redact_stream_surgical(
     let mut redacted_images = 0usize;
     let mut unremovable = Vec::new();
     let mut replaced_xobjects: HashMap<Vec<u8>, ObjectId> = HashMap::new();
+    let mut inline_img_counter = 0usize;
     let default_font = FontMetrics::default();
 
     // Collect per-XObject hits in local space so an XObject drawn once or multiple times
@@ -794,10 +1103,33 @@ fn redact_stream_surgical(
     for item in ops {
         let op = item.op.as_slice();
         if op == b"BI_RAW" {
-            if rects
+            let bbox = transformed_bbox(gs.ctm, UNIT_SQUARE);
+            let hitting: Vec<PdfRect> = rects
                 .iter()
-                .any(|r| rects_intersect(transformed_bbox(gs.ctm, UNIT_SQUARE), *r))
-            {
+                .copied()
+                .filter(|r| rects_intersect(bbox, *r))
+                .collect();
+            if !hitting.is_empty() {
+                if opts.redact_images
+                    && let Some(CosObj::Str(CosString::Literal(raw))) = item.operands.first()
+                    && let Some(inv) = gs.ctm.inverse()
+                {
+                    let unit_rects: Vec<PdfRect> =
+                        hitting.iter().map(|hr| transformed_bbox(inv, *hr)).collect();
+                    if let Some(new_img_id) =
+                        redact_inline_image_pixels(container, raw, &unit_rects, image_decoder)
+                    {
+                        let xobj_name =
+                            format!("XO_SoraneRI_{depth}_{inline_img_counter}").into_bytes();
+                        inline_img_counter += 1;
+                        redacted_images += 1;
+                        replaced_xobjects.insert(xobj_name.clone(), new_img_id);
+                        out.push(b'/');
+                        out.extend_from_slice(&xobj_name);
+                        out.extend_from_slice(b" Do\n");
+                        continue;
+                    }
+                }
                 unremovable.push("an inline image".to_string());
             }
             out.extend_from_slice(b"BI");
@@ -918,9 +1250,9 @@ fn redact_stream_surgical(
                     .and_then(|n| fonts.get(n))
                     .unwrap_or(&default_font);
                 if let Some(CosObj::Str(s)) = item.operands.last() {
-                    let (kept_elems, removed_cnt, total_adv) =
+                    let (kept_elems, removed_cnt, (total_dx, total_dy)) =
                         redact_cos_string_glyphs(s, metrics, &gs, tm, rects);
-                    tm = Matrix([1.0, 0.0, 0.0, 1.0, total_adv, 0.0]).mul(tm);
+                    tm = Matrix([1.0, 0.0, 0.0, 1.0, total_dx, total_dy]).mul(tm);
                     if removed_cnt > 0 {
                         removed_text_ops += 1;
                         removed_glyphs += removed_cnt;
@@ -954,9 +1286,9 @@ fn redact_stream_surgical(
                     for elem in arr {
                         match elem {
                             CosObj::Str(s) => {
-                                let (sub_elems, rem, adv) =
+                                let (sub_elems, rem, (dx, dy)) =
                                     redact_cos_string_glyphs(s, metrics, &gs, local_tm, rects);
-                                local_tm = Matrix([1.0, 0.0, 0.0, 1.0, adv, 0.0]).mul(local_tm);
+                                local_tm = Matrix([1.0, 0.0, 0.0, 1.0, dx, dy]).mul(local_tm);
                                 if rem > 0 {
                                     removed_in_op += rem;
                                     kept_arr.extend(sub_elems);
@@ -966,11 +1298,17 @@ fn redact_stream_surgical(
                             }
                             other => {
                                 if let Some(n) = other.as_f64() {
-                                    let dx = -(n as f32 / 1000.0)
-                                        * gs.font_size
-                                        * (gs.h_scale / 100.0);
-                                    local_tm =
-                                        Matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0]).mul(local_tm);
+                                    if metrics.is_vertical {
+                                        let dy = -(n as f32 / 1000.0) * gs.font_size;
+                                        local_tm =
+                                            Matrix([1.0, 0.0, 0.0, 1.0, 0.0, dy]).mul(local_tm);
+                                    } else {
+                                        let dx = -(n as f32 / 1000.0)
+                                            * gs.font_size
+                                            * (gs.h_scale / 100.0);
+                                        local_tm =
+                                            Matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0]).mul(local_tm);
+                                    }
                                 }
                                 kept_arr.push(other.clone());
                             }
@@ -1312,11 +1650,10 @@ pub fn redact_boxes_with_decoder(
     Ok((out, report))
 }
 
-#[cfg(feature = "interpret")]
-pub(crate) fn scene_rect_to_pdf_rect(r: PdfRect, page_info: &PageInfo) -> PdfRect {
+/// Convert a top-down scene rectangle (viewer / `PageTextIndex` coordinates) to
+/// PDF user-space coordinates (bottom-up, accounting for `/CropBox` and `/Rotate`).
+pub fn scene_rect_to_pdf_rect(r: PdfRect, page_info: &PageInfo) -> PdfRect {
     let cb = page_info.crop_box;
-    let raw_w = cb.x1 - cb.x0;
-    let raw_h = cb.y1 - cb.y0;
     match page_info.rotate % 360 {
         90 => PdfRect {
             x0: cb.x0 + r.y0,
@@ -1336,15 +1673,44 @@ pub(crate) fn scene_rect_to_pdf_rect(r: PdfRect, page_info: &PageInfo) -> PdfRec
             x1: cb.x1 - r.y0,
             y1: cb.y0 + r.x1,
         },
-        _ => {
-            let _ = (raw_w, raw_h);
-            PdfRect {
-                x0: cb.x0 + r.x0,
-                y0: cb.y1 - r.y1,
-                x1: cb.x0 + r.x1,
-                y1: cb.y1 - r.y0,
-            }
-        }
+        _ => PdfRect {
+            x0: cb.x0 + r.x0,
+            y0: cb.y1 - r.y1,
+            x1: cb.x0 + r.x1,
+            y1: cb.y1 - r.y0,
+        },
+    }
+}
+
+/// Convert a PDF user-space rectangle back to top-down scene coordinates
+/// (inverse of [`scene_rect_to_pdf_rect`], used for canvas overlay previews).
+pub fn pdf_rect_to_scene_rect(r: PdfRect, page_info: &PageInfo) -> PdfRect {
+    let cb = page_info.crop_box;
+    match page_info.rotate % 360 {
+        90 => PdfRect {
+            x0: cb.y1 - r.y1,
+            y0: r.x0 - cb.x0,
+            x1: cb.y1 - r.y0,
+            y1: r.x1 - cb.x0,
+        },
+        180 => PdfRect {
+            x0: cb.x1 - r.x1,
+            y0: r.y0 - cb.y0,
+            x1: cb.x1 - r.x0,
+            y1: r.y1 - cb.y0,
+        },
+        270 => PdfRect {
+            x0: r.y0 - cb.y0,
+            y0: cb.x1 - r.x1,
+            x1: r.y1 - cb.y0,
+            y1: cb.x1 - r.x0,
+        },
+        _ => PdfRect {
+            x0: r.x0 - cb.x0,
+            y0: cb.y1 - r.y1,
+            x1: r.x1 - cb.x0,
+            y1: cb.y1 - r.y0,
+        },
     }
 }
 
@@ -1828,7 +2194,6 @@ pub struct RedactionCandidate {
     pub context: String,
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn to_ascii_digit(ch: char) -> Option<u8> {
     if ch.is_ascii_digit() {
         Some((ch as u8) - b'0')
@@ -1839,12 +2204,10 @@ fn to_ascii_digit(ch: char) -> Option<u8> {
     }
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn is_dash_like(ch: char) -> bool {
     matches!(ch, '-' | '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' | '－' | 'ー')
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn is_my_number_check_digit_valid(digits: &[u8; 12]) -> bool {
     // Official Japanese Individual Number check digit (総務省令第85号第5条).
     let mut sum: u32 = 0;
@@ -1858,7 +2221,6 @@ fn is_my_number_check_digit_valid(digits: &[u8; 12]) -> bool {
     digits[11] == expected
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn is_corporate_number_check_digit_valid(digits: &[u8; 13]) -> bool {
     // Official Japanese Corporate Number check digit (国税庁).
     if digits[0] == 0 {
@@ -1874,7 +2236,6 @@ fn is_corporate_number_check_digit_valid(digits: &[u8; 13]) -> bool {
     digits[0] == expected
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn find_pii_spans_in_text(text: &str, preset: PiiPreset) -> Vec<(usize, usize)> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let n = chars.len();
@@ -2153,7 +2514,6 @@ fn find_pii_spans_in_text(text: &str, preset: PiiPreset) -> Vec<(usize, usize)> 
     spans
 }
 
-#[cfg(any(feature = "interpret", test))]
 fn collect_labeled_field_spans(
     text: &str,
     label_kw: &str,
@@ -2217,6 +2577,103 @@ fn collect_labeled_field_spans(
     }
 }
 
+/// Scan a single page's [`PageTextIndex`] (either native PDF text extraction or OCR output)
+/// for literal `queries` and/or PII `presets`, returning PDF-space [`RedactionCandidate`]s.
+pub fn scan_page_text_index_candidates(
+    page_info: &PageInfo,
+    text_index: &PageTextIndex,
+    queries: &[&str],
+    presets: &[PiiPreset],
+) -> Vec<RedactionCandidate> {
+    let page_1 = page_info.index + 1;
+    let mut candidates: Vec<RedactionCandidate> = Vec::new();
+    let page_text: String = text_index.chars.iter().map(|c| c.ch).collect();
+    if page_text.is_empty() {
+        return candidates;
+    }
+    let char_offsets: Vec<usize> = page_text.char_indices().map(|(i, _)| i).collect();
+
+    let mut push_span = |start_byte: usize, end_byte: usize, category: &str, reason: &str| {
+        let start_char = char_offsets.partition_point(|&b| b < start_byte);
+        let end_char = char_offsets.partition_point(|&b| b < end_byte);
+        let mut union: Option<PdfRect> = None;
+        for c in text_index
+            .chars
+            .get(start_char..end_char)
+            .unwrap_or_default()
+        {
+            if c.rect_pt.width() <= 0.0 && c.rect_pt.height() <= 0.0 {
+                continue;
+            }
+            union = Some(match union {
+                None => c.rect_pt,
+                Some(u) => PdfRect {
+                    x0: u.x0.min(c.rect_pt.x0),
+                    y0: u.y0.min(c.rect_pt.y0),
+                    x1: u.x1.max(c.rect_pt.x1),
+                    y1: u.y1.max(c.rect_pt.y1),
+                },
+            });
+        }
+        if let Some(r) = union {
+            let pdf_rect = scene_rect_to_pdf_rect(r, page_info);
+            let rect = PdfRect {
+                x0: pdf_rect.x0 - 0.2,
+                y0: pdf_rect.y0 - 0.5,
+                x1: pdf_rect.x1 + 0.2,
+                y1: pdf_rect.y1 + 0.5,
+            };
+            let dup = candidates.iter().any(|existing| {
+                existing.page_1based == page_1
+                    && (existing.rect.x0 - rect.x0).abs() < 1.0
+                    && (existing.rect.y0 - rect.y0).abs() < 1.0
+                    && (existing.rect.x1 - rect.x1).abs() < 1.0
+                    && (existing.rect.y1 - rect.y1).abs() < 1.0
+            });
+            if dup {
+                return;
+            }
+            let ctx_start_char = start_char.saturating_sub(12);
+            let ctx_end_char = (end_char + 12).min(char_offsets.len());
+            let ctx_start_byte = char_offsets.get(ctx_start_char).copied().unwrap_or(0);
+            let ctx_end_byte = char_offsets
+                .get(ctx_end_char)
+                .copied()
+                .unwrap_or(page_text.len());
+            let context = page_text[ctx_start_byte..ctx_end_byte].replace(['\r', '\n'], " ");
+            candidates.push(RedactionCandidate {
+                page_1based: page_1,
+                rect,
+                matched_text: page_text[start_byte..end_byte].to_string(),
+                category: category.to_string(),
+                suggested_reason: reason.to_string(),
+                context,
+            });
+        }
+    };
+
+    for &query in queries {
+        if query.is_empty() {
+            continue;
+        }
+        let mut search_from = 0;
+        while let Some(rel) = page_text[search_from..].find(query) {
+            let s = search_from + rel;
+            let e = s + query.len();
+            push_span(s, e, "query", "非開示");
+            search_from = e;
+        }
+    }
+
+    for &preset in presets {
+        for (s, e) in find_pii_spans_in_text(&page_text, preset) {
+            push_span(s, e, preset.id(), preset.default_reason_code());
+        }
+    }
+
+    candidates
+}
+
 /// Scan a PDF for redaction candidates matching literal `queries` and/or `presets`
 /// (PII / FOI patterns) without modifying the file.
 #[cfg(feature = "interpret")]
@@ -2240,89 +2697,12 @@ pub fn scan_redaction_candidates(
             continue;
         }
         let scene = interpret_page_scene(&mut container, page_info.index)?;
-        let page_text: String = scene.text_index.chars.iter().map(|c| c.ch).collect();
-        let char_offsets: Vec<usize> = page_text.char_indices().map(|(i, _)| i).collect();
-
-        let mut push_span = |start_byte: usize, end_byte: usize, category: &str, reason: &str| {
-            let start_char = char_offsets.partition_point(|&b| b < start_byte);
-            let end_char = char_offsets.partition_point(|&b| b < end_byte);
-            let mut union: Option<PdfRect> = None;
-            for c in scene
-                .text_index
-                .chars
-                .get(start_char..end_char)
-                .unwrap_or_default()
-            {
-                if c.rect_pt.width() <= 0.0 && c.rect_pt.height() <= 0.0 {
-                    continue;
-                }
-                union = Some(match union {
-                    None => c.rect_pt,
-                    Some(u) => PdfRect {
-                        x0: u.x0.min(c.rect_pt.x0),
-                        y0: u.y0.min(c.rect_pt.y0),
-                        x1: u.x1.max(c.rect_pt.x1),
-                        y1: u.y1.max(c.rect_pt.y1),
-                    },
-                });
-            }
-            if let Some(r) = union {
-                let pdf_rect = scene_rect_to_pdf_rect(r, page_info);
-                let rect = PdfRect {
-                    x0: pdf_rect.x0 - 0.2,
-                    y0: pdf_rect.y0 - 0.5,
-                    x1: pdf_rect.x1 + 0.2,
-                    y1: pdf_rect.y1 + 0.5,
-                };
-                // Deduplicate exact overlapping boxes on the same page.
-                let dup = candidates.iter().any(|existing| {
-                    existing.page_1based == page_1
-                        && (existing.rect.x0 - rect.x0).abs() < 1.0
-                        && (existing.rect.y0 - rect.y0).abs() < 1.0
-                        && (existing.rect.x1 - rect.x1).abs() < 1.0
-                        && (existing.rect.y1 - rect.y1).abs() < 1.0
-                });
-                if dup {
-                    return;
-                }
-                let ctx_start_char = start_char.saturating_sub(12);
-                let ctx_end_char = (end_char + 12).min(char_offsets.len());
-                let ctx_start_byte = char_offsets.get(ctx_start_char).copied().unwrap_or(0);
-                let ctx_end_byte = char_offsets
-                    .get(ctx_end_char)
-                    .copied()
-                    .unwrap_or(page_text.len());
-                let context = page_text[ctx_start_byte..ctx_end_byte]
-                    .replace(['\r', '\n'], " ");
-                candidates.push(RedactionCandidate {
-                    page_1based: page_1,
-                    rect,
-                    matched_text: page_text[start_byte..end_byte].to_string(),
-                    category: category.to_string(),
-                    suggested_reason: reason.to_string(),
-                    context,
-                });
-            }
-        };
-
-        for &query in queries {
-            if query.is_empty() {
-                continue;
-            }
-            let mut search_from = 0;
-            while let Some(rel) = page_text[search_from..].find(query) {
-                let s = search_from + rel;
-                let e = s + query.len();
-                push_span(s, e, "query", "非開示");
-                search_from = e;
-            }
-        }
-
-        for &preset in presets {
-            for (s, e) in find_pii_spans_in_text(&page_text, preset) {
-                push_span(s, e, preset.id(), preset.default_reason_code());
-            }
-        }
+        candidates.extend(scan_page_text_index_candidates(
+            page_info,
+            &scene.text_index,
+            queries,
+            presets,
+        ));
     }
 
     candidates.sort_by(|a, b| {
@@ -2787,4 +3167,204 @@ mod tests {
         assert_eq!(extract(PiiPreset::JpNameField), vec!["山田太郎"]);
         assert_eq!(extract(PiiPreset::JpAddressField), vec!["東京都千代田区霞が関1-2-3"]);
     }
+
+    #[test]
+    fn destructive_inline_image_redaction_blacks_out_pixels_and_promotes_to_xobject() {
+        // 4x2 RGB inline image placed at [100..200, 300..400], filled with bright green (0, 200, 0).
+        let mut raw_pixels = Vec::new();
+        for _ in 0..(4 * 2) {
+            raw_pixels.extend_from_slice(&[0u8, 200, 0]);
+        }
+        let mut content = Vec::new();
+        content.extend_from_slice(b"q 100 0 0 100 100 300 cm\nBI /W 4 /H 2 /CS /RGB /BPC 8 ID ");
+        content.extend_from_slice(&raw_pixels);
+        content.extend_from_slice(b" EI\nQ\n");
+
+        let pdf = build_pdf_with_page_streams(vec![(content, CosDict::new())]);
+        // Redact only the left half [100..150, 300..400].
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect {
+                x0: 100.0,
+                y0: 300.0,
+                x1: 150.0,
+                y1: 400.0,
+            },
+        };
+        let (redacted, report) = redact_boxes_with_decoder(
+            &pdf,
+            &[rbox],
+            RedactionOptions::foi_default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.redacted_images, 1);
+
+        // Verify inline image was promoted to an Image XObject with left half blacked out
+        // and right half preserved (0, 200, 0), and no raw BI inline bytes remain.
+        let mut container = PdfContainer::from_bytes(redacted).unwrap();
+        let pages = collect_pages(&mut container).unwrap();
+        let page_dict = container.resolve(pages[0].object_id).unwrap();
+        let res = resolve_inherited_resources(&mut container, pages[0].object_id).unwrap();
+        let stream = read_page_contents(&mut container, page_dict.as_dict().unwrap()).unwrap();
+        assert!(!stream.windows(2).any(|w| w == b"BI"));
+        assert!(stream.windows(12).any(|w| w == b"XO_SoraneRI_"));
+
+        let xobjs = container
+            .deref(res.unwrap().as_dict().unwrap().get(b"XObject").unwrap())
+            .unwrap();
+        let xobj_ref = xobjs
+            .as_dict()
+            .unwrap()
+            .entries()
+            .iter()
+            .find(|(k, _)| k.starts_with(b"XO_SoraneRI_"))
+            .map(|(_, v)| v.clone())
+            .expect("promoted XObject");
+        let CosObj::Stream { dict, data } = container.deref(&xobj_ref).unwrap() else {
+            panic!("expected Image XObject stream");
+        };
+        let pixels = decode_stream_bytes(&dict, &data, container.raw_bytes()).unwrap();
+        assert_eq!(pixels.len(), 4 * 2 * 3);
+        // Left columns (px 0, 1) must be solid black; right columns (px 2, 3) still green.
+        for row in 0..2 {
+            for col in 0..2 {
+                let off = (row * 4 + col) * 3;
+                assert_eq!(&pixels[off..off + 3], &[0, 0, 0]);
+            }
+            for col in 2..4 {
+                let off = (row * 4 + col) * 3;
+                assert_eq!(&pixels[off..off + 3], &[0, 200, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_cid_identity_v_redaction_preserves_surrounding_vertical_glyphs() {
+        // Vertical Type0 font (/Identity-V) with /DW2 [880 -1000]:
+        // 3 vertical glyphs at x=200, starting y=700, font size 20pt:
+        //   glyph 0 (0x0001): y in [680..700]
+        //   glyph 1 (0x0002): y in [660..680]  <-- redact this middle glyph
+        //   glyph 2 (0x0003): y in [640..660]
+        let mut cid_dict = CosDict::new();
+        cid_dict.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        cid_dict.set(b"Subtype".to_vec(), CosObj::Name(b"CIDFontType2".to_vec()));
+        cid_dict.set(b"BaseFont".to_vec(), CosObj::Name(b"MockVert".to_vec()));
+        cid_dict.set(
+            b"DW2".to_vec(),
+            CosObj::Array(vec![CosObj::Int(880), CosObj::Int(-1000)]),
+        );
+        let mut type0 = CosDict::new();
+        type0.set(b"Type".to_vec(), CosObj::Name(b"Font".to_vec()));
+        type0.set(b"Subtype".to_vec(), CosObj::Name(b"Type0".to_vec()));
+        type0.set(b"BaseFont".to_vec(), CosObj::Name(b"MockVert-V".to_vec()));
+        type0.set(b"Encoding".to_vec(), CosObj::Name(b"Identity-V".to_vec()));
+        type0.set(
+            b"DescendantFonts".to_vec(),
+            CosObj::Array(vec![CosObj::Dict(cid_dict)]),
+        );
+
+        let mut fonts_dict = CosDict::new();
+        fonts_dict.set(b"FV".to_vec(), CosObj::Dict(type0));
+        let mut res = CosDict::new();
+        res.set(b"Font".to_vec(), CosObj::Dict(fonts_dict));
+
+        let stream = b"BT /FV 20 Tf 200 700 Td <000100020003> Tj ET\n".to_vec();
+        let pdf = build_pdf_with_page_streams(vec![(stream, res)]);
+
+        let rbox = RedactionBox {
+            page_1based: 1,
+            rect: PdfRect {
+                x0: 185.0,
+                y0: 662.0,
+                x1: 215.0,
+                y1: 678.0,
+            },
+        };
+        let (redacted, report) =
+            redact_boxes_with_decoder(&pdf, &[rbox], RedactionOptions::foi_default(), None)
+                .unwrap();
+        assert_eq!(report.removed_glyphs, 1);
+
+        let mut container = PdfContainer::from_bytes(redacted).unwrap();
+        let pages = collect_pages(&mut container).unwrap();
+        let pdict = container.resolve(pages[0].object_id).unwrap();
+        let new_stream = read_page_contents(&mut container, pdict.as_dict().unwrap()).unwrap();
+        let ops = parse_content_ops(&new_stream);
+        let tj = ops
+            .iter()
+            .find(|o| o.op == b"TJ")
+            .expect("rewritten vertical TJ operator");
+        let CosObj::Array(elems) = &tj.operands[0] else {
+            panic!("expected TJ array");
+        };
+        // Expect: [<0001> 1000 <0003>] — glyph 0x0002 removed, vertical advance +1000 preserved!
+        assert_eq!(elems.len(), 3);
+        assert_eq!(elems[0], CosObj::Str(CosString::Hex(vec![0x00, 0x01])));
+        assert_eq!(elems[1], CosObj::Int(1000));
+        assert_eq!(elems[2], CosObj::Str(CosString::Hex(vec![0x00, 0x03])));
+    }
+
+    #[test]
+    fn ocr_text_index_candidate_scan_and_scene_pdf_rect_roundtrip() {
+        use crate::scene::CharBox;
+
+        // Roundtrip scene <-> pdf rect across all 4 rotations.
+        let sample_scene = PdfRect {
+            x0: 40.0,
+            y0: 120.0,
+            x1: 210.0,
+            y1: 145.0,
+        };
+        for rot in [0u16, 90, 180, 270] {
+            let info = PageInfo {
+                index: 0,
+                object_id: ObjectId::new(1, 0),
+                media_box: PdfRect { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 },
+                crop_box: PdfRect { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 },
+                rotate: rot,
+            };
+            let pdf_r = scene_rect_to_pdf_rect(sample_scene, &info);
+            let back = pdf_rect_to_scene_rect(pdf_r, &info);
+            assert!((back.x0 - sample_scene.x0).abs() < 1e-3, "rot {rot}");
+            assert!((back.y0 - sample_scene.y0).abs() < 1e-3, "rot {rot}");
+            assert!((back.x1 - sample_scene.x1).abs() < 1e-3, "rot {rot}");
+            assert!((back.y1 - sample_scene.y1).abs() < 1e-3, "rot {rot}");
+        }
+
+        // Synthetic OCR PageTextIndex (as produced by ibis-office-pdf::ocr) on a scanned page.
+        let info = PageInfo {
+            index: 0,
+            object_id: ObjectId::new(1, 0),
+            media_box: PdfRect { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 },
+            crop_box: PdfRect { x0: 0.0, y0: 0.0, x1: 595.0, y1: 842.0 },
+            rotate: 0,
+        };
+        let text = "連絡先 03-9999-8888 氏名：鈴木花子";
+        let mut idx = PageTextIndex::default();
+        for (i, ch) in text.chars().enumerate() {
+            let x0 = 50.0 + i as f32 * 10.0;
+            idx.chars.push(CharBox {
+                ch,
+                rect_pt: PdfRect {
+                    x0,
+                    y0: 100.0,
+                    x1: x0 + 9.0,
+                    y1: 114.0,
+                },
+                vertical: false,
+                stream_op_index: 0,
+            });
+        }
+        let cands = scan_page_text_index_candidates(
+            &info,
+            &idx,
+            &[],
+            &[PiiPreset::Phone, PiiPreset::JpNameField],
+        );
+        assert_eq!(cands.len(), 2);
+        assert!(cands.iter().any(|c| c.matched_text == "03-9999-8888" && c.category == "phone"));
+        assert!(cands.iter().any(|c| c.matched_text == "鈴木花子" && c.category == "jp_name_field"));
+    }
 }
+
