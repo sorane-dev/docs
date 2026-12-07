@@ -564,7 +564,7 @@ pub(super) fn try_build_schema_or_openapi_blocks(
     None
 }
 
-fn build_json_schema_preview(
+pub(crate) fn build_json_schema_preview(
     map: &Map<String, Value>,
     byte_size: usize,
     field_count: usize,
@@ -717,7 +717,7 @@ fn schema_properties_table(
     }
 }
 
-fn build_openapi_preview(
+pub(crate) fn build_openapi_preview(
     map: &Map<String, Value>,
     byte_size: usize,
     field_count: usize,

@@ -659,6 +659,48 @@ ibisOffice --export bpmn --out-dir /tmp/bpmn application.md
 
 出力は `/tmp/bpmn/application.bpmn` です。入力エラーの詳細もこのコマンドで確認できます。
 
+## API とデータの契約
+
+`openapi` フェンスに OpenAPI 3 の YAML または JSON を入れると、操作とスキーマの概要を表示します。`operation=` に `operationId` を指定すると、その操作の認証要件、パラメーター、リクエストとレスポンスを表示します。
+
+```openapi operation=submitApplication
+# 受付 API の原稿
+openapi: 3.1.0
+info: { title: 申請受付 API, version: '1' }
+paths:
+  /applications:
+    post:
+      operationId: submitApplication
+      summary: 申請を受け付ける
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [applicationId]
+              properties:
+                applicationId: { type: string }
+            example: { applicationId: A-001 }
+      responses:
+        '201': { description: 受理 }
+        '409': { description: 同じ申請 ID が登録済み }
+```
+
+`json-schema` フェンスでは、オブジェクトのプロパティと必須条件を一覧できます。
+
+```json-schema
+title: 申請の状態
+type: object
+required: [status]
+properties:
+  status: { type: string, enum: [accepted, returned] }
+```
+
+デスクトップで Markdown と同じフォルダーに原本がある場合は、本文を空にして `openapi src=api.yaml operation=submitApplication` または `json-schema src=application.schema.json` と指定できます。OpenAPI の詳細表示は、原稿と同じフォルダー内のファイル参照と JSON Pointer による `$ref` を解決します。Web 版ではフェンスに仕様を直接記述します。
+
+DOCX・PPTX にはプレビューとフェンス原稿を保存します。Markdown に書き戻すと、インラインの仕様や `src=` の指定が復元されます。参照先が解決できないときは、元の指定を保持してエラーを表示します。
+
 ## Mermaid
 
 `mermaid` フェンス内の flowchart、sequence、ER、state、Gantt、ZenUML などは SVG として表示されます。`pie` と `xychart` は通常、編集可能な Office グラフになります。取り込み経路によっては SVG になります。グラフを編集すると、再書き出し時には編集結果を表す `chart` ブロックになる場合があります。[Mermaid の対応範囲](mermaid-compatibility.md)
