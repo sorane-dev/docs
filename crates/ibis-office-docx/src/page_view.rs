@@ -146,11 +146,12 @@ pub fn page_element(document: &Arc<FlowDocument>, index: usize, frame: EmuRect, 
                     let faint = dim_body && i < page.body_items_count;
                     match item {
                         // A table's cell sides with no border: the screen's dashed grid line (Word's View Gridlines; not in print, PDF or an image).
-                        Item::Cell { x, y, w, h, bare, .. } if !print && table_gridlines && *bare != 0 => {
+                        Item::Cell { x, y, w, h, bare, grid_rect, .. } if !print && table_gridlines && *bare != 0 => {
                             // Word 365's grid line (measured on its window at 100, 150 and 200% zoom, `scripts/corpus/k0355_word_gridline_shots_win.ps1`): one device pixel thick, colour #939393,
                             // 3 device pixels on and 1 off, whatever the zoom. (On a dark page the colour is not measured: the same.)
                             let color = hsla(0.0, 0.0, 147.0 / 255.0, 1.0);
                             let device = 1.0 / window.scale_factor();
+                            let [x, y, w, h] = grid_rect.unwrap_or([*x, *y, *w, *h]);
                             let (x0, y0, x1, y1) = (o.x + px(x * k), o.y + px(y * k), o.x + px((x + w) * k), o.y + px((y + h) * k));
                             let (on, period) = (px(GRIDLINE_ON_PX * device), px(GRIDLINE_PERIOD_PX * device));
                             let mut dashes = |horizontal: bool, from: Pixels, to: Pixels, at: Pixels| {
