@@ -10,6 +10,7 @@ use crate::Error;
 use crate::format_util::escape_xml;
 
 mod yaml;
+mod layout;
 pub use yaml::{yaml_markdown_to_xml, yaml_to_xml};
 
 pub(crate) const XML_MARKER: &str = "__bpmn__";
@@ -28,6 +29,9 @@ const BPMN_DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
 const DI: &str = "http://www.omg.org/spec/DD/20100524/DI";
 const DC: &str = "http://www.omg.org/spec/DD/20100524/DC";
 const MAX_COORDINATE: f64 = 1_000_000.0;
+const LABEL_FONT_SIZE: f64 = 14.0;
+const LABEL_LINE_HEIGHT: f64 = 16.0;
+const HORIZONTAL_LANE_HEADER_WIDTH: f64 = 28.0;
 
 type Element<'a, 'input> = Node<'a, 'input>;
 
@@ -133,10 +137,10 @@ impl Extent {
 fn label(out: &mut String, name: &str, x: f64, y: f64) {
     let line_count = name.lines().count();
     for (index, line) in name.lines().enumerate() {
-        let dy = (index as f64 - (line_count as f64 - 1.0) / 2.0) * 16.0;
+        let dy = (index as f64 - (line_count as f64 - 1.0) / 2.0) * LABEL_LINE_HEIGHT;
         let _ = write!(
             out,
-            r##"<text x="{x:.2}" y="{:.2}" fill="#172c43" stroke="none" font-family="sans-serif" font-size="14" text-anchor="middle" dominant-baseline="middle">{}</text>"##,
+            r##"<text x="{x:.2}" y="{:.2}" fill="#172c43" stroke="none" font-family="sans-serif" font-size="{LABEL_FONT_SIZE}" text-anchor="middle" dominant-baseline="middle">{}</text>"##,
             y + dy,
             escape_xml(line)
         );
@@ -176,11 +180,11 @@ fn shape(
                     label_center = (cx, y + 13.0);
                 }
             } else if h >= name.chars().count() as f64 * 14.0 + 8.0 {
-                let column = x + 14.0;
+                let column = x + HORIZONTAL_LANE_HEADER_WIDTH / 2.0;
                 let _ = write!(
                     out,
                     r#"<path d="M{} {y}v{h}"/><g transform="rotate(-90 {column} {cy})">"#,
-                    x + 28.0
+                    x + HORIZONTAL_LANE_HEADER_WIDTH
                 );
                 label(out, name, column, cy);
                 out.push_str("</g>");

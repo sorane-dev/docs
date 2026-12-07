@@ -156,6 +156,101 @@ flows:
 }
 
 #[test]
+fn bpmn_yaml_compacts_lanes_and_keeps_japanese_flow_labels_clear() {
+    let source = r#"
+process: { id: process }
+lanes:
+  - { id: intake, name: 受付 }
+  - { id: review, name: 審査 }
+  - { id: register, name: 登録 }
+nodes:
+  - { id: start, type: startEvent, lane: intake }
+  - { id: receive, type: task, name: 受付を開始, lane: intake }
+  - { id: check, type: userTask, name: 内容を審査, lane: review }
+  - { id: complete, type: exclusiveGateway, lane: review }
+  - { id: return, type: endEvent, lane: review }
+  - { id: authorize, type: task, name: 申請を許可, lane: intake }
+  - { id: approve, type: task, name: 内容を承認, lane: review }
+  - { id: verify, type: serviceTask, name: 許可を検証, lane: register }
+  - { id: valid, type: exclusiveGateway, lane: register }
+  - { id: reject, type: endEvent, lane: register }
+  - { id: confirm, type: task, name: 登録結果を確認, lane: intake }
+  - { id: done, type: endEvent, lane: intake }
+flows:
+  - { from: start, to: receive }
+  - { from: receive, to: check }
+  - { from: check, to: complete }
+  - { id: review_failed, from: complete, to: return, name: 不備あり・要確認 }
+  - { from: complete, to: authorize, name: 審査済み }
+  - { from: authorize, to: approve }
+  - { from: approve, to: verify }
+  - { from: verify, to: valid }
+  - { from: valid, to: reject, name: 許可不成立 }
+  - { from: valid, to: confirm, name: 登録結果を返す }
+  - { from: confirm, to: done }
+"#;
+    let xml = bpmn::yaml_to_xml(source).unwrap();
+    let document = roxmltree::Document::parse(&xml).unwrap();
+    let bounds = |parent: roxmltree::Node<'_, '_>| {
+        let bounds = parent
+            .children()
+            .find(|n| n.has_tag_name("Bounds"))
+            .unwrap();
+        ["x", "y", "width", "height"]
+            .map(|attribute| bounds.attribute(attribute).unwrap().parse::<f64>().unwrap())
+    };
+    let shapes: Vec<_> = document
+        .descendants()
+        .filter(|n| n.has_tag_name("BPMNShape"))
+        .collect();
+    let edges: Vec<_> = document
+        .descendants()
+        .filter(|n| n.has_tag_name("BPMNEdge"))
+        .collect();
+    assert_eq!(shapes.len(), 15);
+    assert_eq!(edges.len(), 11);
+    let is_lane = |shape: &roxmltree::Node<'_, '_>| {
+        matches!(
+            shape.attribute("bpmnElement"),
+            Some("intake" | "review" | "register")
+        )
+    };
+    let intake = shapes
+        .iter()
+        .find(|s| s.attribute("bpmnElement") == Some("intake"))
+        .unwrap();
+    assert!(
+        bounds(*intake)[2] < 1200.0,
+        "lanes should fit a compact diagram"
+    );
+    let start = shapes
+        .iter()
+        .find(|s| s.attribute("bpmnElement") == Some("start"))
+        .unwrap();
+    assert!(
+        bounds(*start)[0] > bounds(*intake)[0] + 28.0,
+        "start event must clear the lane heading"
+    );
+    let labels: Vec<_> = edges
+        .iter()
+        .filter_map(|edge| edge.children().find(|n| n.has_tag_name("BPMNLabel")))
+        .map(bounds)
+        .collect();
+    assert_eq!(labels.len(), 4);
+    assert!(labels[0][2] >= 8.0 * 14.0, "full-width label must fit");
+    for &[x, y, width, height] in &labels {
+        for [left, top, w, h] in shapes.iter().filter(|s| !is_lane(s)).copied().map(bounds) {
+            assert!(x + width <= left || left + w <= x || y + height <= top || top + h <= y);
+        }
+    }
+    assert!(
+        bpmn::to_svg(xml.as_bytes())
+            .unwrap()
+            .contains("不備あり・要確認")
+    );
+}
+
+#[test]
 fn invalid_bpmn_yaml_stays_editable_and_reports_export_error() {
     let missing_endpoint = YAML_MARKDOWN.replace("to: returned", "to: unknown");
     let error = bpmn::yaml_markdown_to_xml(&missing_endpoint).unwrap_err();
@@ -167,10 +262,28 @@ fn invalid_bpmn_yaml_stays_editable_and_reports_export_error() {
             .source
             .save(&opened.presentation, SaveOptions::default())
             .unwrap();
+        let package = ibis_ooxml::Package::open(saved.clone()).unwrap();
+        assert!(
+            package
+                .names()
+                .filter(|part| {
+                    *part == "word/document.xml"
+                        || (part.starts_with("ppt/slides/") && part.ends_with(".xml"))
+                })
+                .any(|part| String::from_utf8(package.read(part).unwrap())
+                    .unwrap()
+                    .contains("BPMN YAML: Unknown BPMN flow endpoint"))
+        );
         let reopened = open(saved).unwrap();
         let exported = export_presentation_to_markdown(&reopened.presentation).unwrap();
-        assert!(exported.contains("from: complete, to: unknown"));
-        assert!(exported.contains("```bpmn-yaml"), "{exported}");
+        assert!(
+            exported.contains(missing_endpoint.split_once("\n\n").unwrap().1.trim_end()),
+            "{exported}"
+        );
+        assert!(
+            !exported.contains("BPMN YAML: Unknown BPMN flow endpoint"),
+            "{exported}"
+        );
     }
 
     for invalid in [

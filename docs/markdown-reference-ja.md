@@ -629,7 +629,7 @@ DOCX・PPTX には画像とソースを保存します。Docs で Markdown に�
 
 ### YAML で業務フローを書く
 
-`bpmn-yaml` フェンスでは、単一プロセスの要素と接続を YAML で記述します。図形の座標と接続線の経由点は自動で生成されます。
+`bpmn-yaml` フェンスでは、単一プロセスの要素と接続を YAML で記述します。図形と接続線を自動で配置し、分岐ラベルは日本語などの全角文字を含む幅で配置します。
 
 ```bpmn-yaml
 # 受付と審査の担当を分ける
@@ -654,7 +654,7 @@ flows:
 
 `from` と `to` にはノードの ID を指定します。フローの ID は省略でき、排他ゲートウェイの `default` が参照するときは明示します。`condition` は排他ゲートウェイから出るフローの条件式として XML に保存します。soraneDocs は条件式を実行せず、図にはフローの `name` を表示します。
 
-DOCX・PPTX には図と元の YAML を保存し、Markdown 書き出しでフェンスを復元します。入力に誤りがあるときは原稿をコードとして表示します。外部モデラー用の BPMN 2.0 XML は、`bpmn-yaml` フェンスが一つある Markdown ファイルから書き出せます。
+DOCX・PPTX には図と元の YAML を保存し、Markdown 書き出しでフェンスを復元します。入力に誤りがあるときは、原因と編集可能な YAML 原稿を図の位置に表示します。外部モデラー用の BPMN 2.0 XML は、`bpmn-yaml` フェンスが一つある Markdown ファイルから書き出せます。
 
 ```sh
 ibisOffice --export bpmn --out-dir /tmp/bpmn application.md
