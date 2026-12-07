@@ -61,7 +61,6 @@ impl BaseEditor {
         let theme = cx.theme();
         let name = self.file_name.clone().unwrap_or_else(|| "soraneDocs".into());
         let can_edit = narrow_phone && !self.file_is_read_only() && self.host.read_only.is_none();
-        let ai_open = self.ai_assistant.is_some();
 
         if !editing {
             return h_flex()
@@ -130,77 +129,35 @@ impl BaseEditor {
                 .into_any_element();
         }
 
+        let can_undo = self.document.can_undo() && !self.loading;
+        let can_redo = self.document.can_redo() && !self.loading;
+        let is_dirty = self.is_dirty();
+        let icon_btn = |id: &'static str, icon_name: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(36.))
+                .rounded_md()
+                .when(enabled, |d| {
+                    d.cursor_pointer()
+                        .text_color(theme.foreground)
+                        .hover(|s| s.bg(theme.list_hover))
+                })
+                .when(!enabled, |d| d.text_color(theme.muted_foreground.opacity(0.38)))
+                .child(Icon::new(Material(icon_name)).size(px(20.)))
+        };
+
         h_flex()
             .h(px(48.))
             .flex_shrink_0()
             .px_2()
-            .gap_1()
+            .gap_0p5()
             .items_center()
             .bg(theme.title_bar)
             .border_b_1()
             .border_color(theme.title_bar_border)
-            .child(div().flex_1().min_w_0().px_1().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(name))
-            .when(can_edit, |bar| {
-                bar.child(
-                    div()
-                        .id("mobile-save-file")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_w(px(48.))
-                        .h(px(40.))
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .text_sm()
-                        .text_color(theme.foreground)
-                        .child(crate::i18n::text("file.save"))
-                        .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
-                )
-            })
-            .when(narrow_phone, |bar| {
-                bar.child(
-                    div()
-                        .id("mobile-ai-toggle")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_w(px(44.))
-                        .h(px(40.))
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(ai_open, |d| d.bg(theme.accent).text_color(theme.accent_foreground).font_weight(FontWeight::SEMIBOLD))
-                        .when(!ai_open, |d| d.text_color(theme.foreground))
-                        .text_sm()
-                        .child("AI")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if this.ai_assistant.is_some() {
-                                this.ai_assistant = None;
-                                this.sidebar_open = false;
-                                cx.notify();
-                            } else {
-                                this.open_ai_assistant_panel(window, cx);
-                            }
-                        })),
-                )
-            })
-            .child(
-                div()
-                    .id("mobile-open-file")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .min_w(px(52.))
-                    .h(px(40.))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(theme.foreground)
-                    .child(crate::i18n::text("start.open"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_file(&Open, window, cx))),
-            )
             .when(can_edit, |bar| {
                 bar.child(
                     div()
@@ -208,21 +165,67 @@ impl BaseEditor {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .min_w(px(56.))
-                        .h(px(40.))
-                        .px_2()
+                        .size(px(38.))
                         .rounded_md()
                         .cursor_pointer()
                         .bg(theme.accent)
                         .text_color(theme.accent_foreground)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_sm()
-                        .child(crate::i18n::text("docx.interaction.viewing"))
+                        .child(Icon::new(Material("check")).size(px(20.)))
                         .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_mobile_sheet(cx);
                             this.set_phone_editing(false, window, cx);
                         })),
                 )
             })
+            .child(icon_btn("mobile-edit-undo", "undo", can_undo).when(can_undo, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.undo(&crate::actions::Undo, window, cx);
+                }))
+            }))
+            .child(icon_btn("mobile-edit-redo", "redo", can_redo).when(can_redo, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    this.redo(&crate::actions::Redo, window, cx);
+                }))
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .child(name),
+            )
+            .when(can_edit, |bar| {
+                bar.child(
+                    div()
+                        .id("mobile-save-file")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(36.))
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(if is_dirty { theme.accent } else { theme.foreground })
+                        .hover(|s| s.bg(theme.list_hover))
+                        .child(Icon::new(Material("save")).size(px(20.)))
+                        .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+                )
+            })
+            .child(icon_btn("mobile-edit-insert", "add", true).on_click(cx.listener(|this, _, window, cx| {
+                this.open_mobile_sheet_menu(crate::chrome::MenuId::Insert, window, cx);
+            })))
+            .child(icon_btn("mobile-edit-format", "text_format", true).on_click(cx.listener(|this, _, window, cx| {
+                this.open_mobile_sheet_menu(crate::chrome::MenuId::Format, window, cx);
+            })))
+            .child(icon_btn("mobile-edit-search", "search", true).on_click(cx.listener(|this, _, window, cx| {
+                this.open_mobile_sheet_search(window, cx);
+            })))
+            .child(icon_btn("mobile-edit-more", "more_horiz", true).on_click(cx.listener(|this, _, window, cx| {
+                this.open_mobile_sheet_root(window, cx);
+            })))
             .into_any_element()
     }
 
@@ -328,6 +331,22 @@ impl BaseEditor {
                                     cx.notify();
                                 })),
                         )
+                        .when(self.has_document, |menu| {
+                            menu.child(
+                                row("mobile-menu-command-search", "search", crate::i18n::text("_shell.search-menus"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_mobile_sheet_search(window, cx);
+                                    })),
+                            )
+                            .child(
+                                row("mobile-menu-all-menus", "menu", SharedString::from("すべてのメニュー…"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.mobile_viewer_menu_open = false;
+                                        this.open_mobile_sheet_root(window, cx);
+                                    })),
+                            )
+                        })
                         .when(can_edit, |menu| {
                             menu.child(
                                 row("mobile-menu-edit", "edit", crate::i18n::text("menu.edit"))
@@ -699,6 +718,7 @@ impl BaseEditor {
             || self.dialog_is_modal()
             || self.mobile_viewer_menu_open
             || self.mobile_page_picker_open
+            || self.mobile_sheet.is_some()
             || self.open_menu.is_some()
             || self.toolbar_search_open.is_some()
             || !self.workspace_bounds.is_some_and(|b| b.contains(&position))

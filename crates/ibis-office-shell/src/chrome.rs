@@ -1884,9 +1884,13 @@ impl BaseEditor {
         let row = h_flex().h(px(ibis_office_base::touch_mode::control_size(36.))).flex_shrink_0().pl(px(TITLE_ROW_PADDING_LEFT)).pr(pr).gap(px(8.)).items_center().bg(rgb(APP_BG)).text_color(rgb(TEXT));
         if !self.has_document {
             // The start view: the app's logo (開く and 新規作成 are in the view).
+            let start_more: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_root(window, cx));
             return row
                 .child(apply_title_drag(div().flex_1().h_full(), window))
                 .child(title_button("help", "help", "_shell.help", None, &editor))
+                .when(crate::mobile_os::is_mobile_os(), |d| {
+                    d.child(title_button("mobile-start-menu", "more_horiz", "menu.file", Some(start_more), &editor))
+                })
                 .children(self.embed_buttons(&editor))
                 .children(controls)
                 .into_any_element();
@@ -1912,7 +1916,16 @@ impl BaseEditor {
             let (hide_draw, hide_comments) = self.title_buttons_hidden(f32::from(window.viewport_size().width));
             let format_buttons_hidden = self.title_format_buttons_hidden(f32::from(window.viewport_size().width));
             let ai_handler: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.toggle_ai_panel(window, cx));
+            let mobile_insert: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_menu(MenuId::Insert, window, cx));
+            let mobile_format: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_menu(MenuId::Format, window, cx));
+            let mobile_search: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_search(window, cx));
+            let mobile_more: Handler = Rc::new(|this: &mut BaseEditor, window, cx| this.open_mobile_sheet_root(window, cx));
             let d = d
+                .when(BaseEditor::is_native_mobile_ui(), |d| {
+                    d.child(title_button("mobile-tablet-insert", "add", "menu.insert", Some(mobile_insert), &editor))
+                        .child(title_button("mobile-tablet-format", "text_format", "menu.format", Some(mobile_format), &editor))
+                        .child(title_button("mobile-tablet-search", "search", "_shell.search-menus", Some(mobile_search), &editor))
+                })
                 .children(crate::ai::available().then(|| title_button_face("ai-assistant", crate::ai::panel::title_face(self.ai_panel.is_some() && self.sidebar_open), "shell.ai.title-button", Some(ai_handler), &editor)))
                 .when(!hide_draw, |d| d.child(self.render_draw_button(cx)))
                 .when(!hide_comments, |d| d.child(match &show_comments {
@@ -1937,6 +1950,9 @@ impl BaseEditor {
                         pane.available.then(|| -> Handler { Rc::new(|this: &mut BaseEditor, window, cx| this.toggle_sidebar(window, cx)) }),
                         &editor,
                     )
+                })
+                .when(BaseEditor::is_native_mobile_ui(), |d| {
+                    d.child(title_button("mobile-tablet-more", "more_horiz", "_shell.search-menus", Some(mobile_more), &editor))
                 });
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let d = {
