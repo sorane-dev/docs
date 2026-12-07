@@ -13,13 +13,14 @@ use ibis_pdf::{CosObj, PdfContainer};
 use serde::{Deserialize, Serialize};
 
 pub use crate::classification_stamp::{
-    ApplyLabelOptions, ApplyLabelReport, apply_classification_label,
-    apply_classification_to_presentation, remove_classification_from_presentation,
+    ApplyLabelOptions, ApplyLabelReport, RemoveLabelOptions, RemoveLabelReport,
+    apply_classification_label, apply_classification_to_presentation,
+    remove_classification_from_presentation, remove_classification_label,
 };
 pub use crate::classification_taxonomy::{
     ClassificationTaxonomy, EffectivePolicySummary, ResolvedTag, TagCategory, TagDefinition,
     TagPolicy, apply_filename_prefix, builtin_profile, builtin_profiles, profile_corporate,
-    profile_nco_gov, profile_tlp,
+    profile_nco_gov, profile_tlp, strip_filename_prefix,
 };
 
 /// Canonical OOXML `docProps/custom.xml` and PDF `/Info` property names for Sorane

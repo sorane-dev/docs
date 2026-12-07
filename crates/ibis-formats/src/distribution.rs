@@ -41,6 +41,34 @@ pub struct RecipientSpec {
     pub distribution_scope: Option<String>,
 }
 
+/// Detached signature format produced for each distributed copy when signing is enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DistributionSignatureFormat {
+    /// OpenSSH `SSHSIG` armored detached signature (`<file>.sig`).
+    Sshsig,
+    /// OpenPGP RFC 9580 Ed25519 armored detached signature (`<file>.asc`).
+    OpenPgpDetached,
+}
+
+/// Signing configuration for [`DistributionOptions::signing`].
+#[derive(Clone, Debug)]
+pub struct DistributionSigningConfig {
+    /// Detached signature format (`.sig` or `.asc`).
+    pub format: DistributionSignatureFormat,
+    /// 32-byte Ed25519 signing seed.
+    pub seed: [u8; 32],
+    /// Human-readable signer label embedded in the exported verification public key.
+    pub signer_label: String,
+    /// SSHSIG signing namespace (e.g. `"file"`). Ignored for OpenPGP.
+    pub namespace: String,
+    /// Creation UNIX timestamp (seconds) for OpenPGP signatures/public keys.
+    pub created_unix: u32,
+    /// When `true`, only sign automatically if the resolved classification policy has
+    /// `recommend_signature == true` (e.g. NCO `完全性2` / 要保全情報).
+    pub only_when_recommended: bool,
+}
+
 /// Options controlling [`prepare_distribution_packages`].
 #[derive(Clone, Debug)]
 pub struct DistributionOptions {
@@ -74,6 +102,13 @@ pub struct DistributionOptions {
     /// Automatically activated whenever `classification_tags`, `sensitivity`, `distribution_purpose`,
     /// `handling_notice`, or a recipient's `distribution_scope` is specified.
     pub embed_classification_label: bool,
+    /// When `true`, abort distribution with an error if the resolved classification tag policy
+    /// requires encryption (`require_encryption == true`) and `encrypt == false`.
+    pub enforce_policy: bool,
+    /// Optional detached signature configuration applied to each distributed copy.
+    pub signing: Option<DistributionSigningConfig>,
+    /// Optional caller-resolved taxonomy (e.g. loaded from `.sorane/classification-tags.yaml`).
+    pub taxonomy: Option<crate::sensitivity::ClassificationTaxonomy>,
 }
 
 impl Default for DistributionOptions {
@@ -98,6 +133,9 @@ impl Default for DistributionOptions {
             distribution_purpose: None,
             handling_notice: None,
             embed_classification_label: false,
+            enforce_policy: false,
+            signing: None,
+            taxonomy: None,
         }
     }
 }
@@ -122,6 +160,12 @@ pub struct DistributionManifestEntry {
     pub watermark_text: Option<String>,
     #[serde(default)]
     pub classification_label_applied: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -138,6 +182,10 @@ pub struct DistributionManifest {
     pub distribution_purpose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivity_label: Option<SensitivityLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy_warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,6 +202,8 @@ pub struct DistributedArtifact {
     pub bytes: Vec<u8>,
     /// High-entropy password generated for this recipient (must travel out-of-band, never in the manifest).
     pub password: Option<String>,
+    /// Optional detached signature sidecar bytes (`.sig` or `.asc`) covering `bytes`.
+    pub signature_bytes: Option<Vec<u8>>,
 }
 
 /// Complete result of [`prepare_distribution_packages`].
@@ -303,6 +353,98 @@ pub fn prepare_distribution_packages(
         (None, None, label)
     };
 
+    // 1b. Resolve effective classification policy before producing copies so
+    // `enforce_policy` can abort early and `signing` knows whether signatures are recommended.
+    let batch_taxonomy = opts.taxonomy.clone().unwrap_or_else(|| {
+        crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            None,
+            opts.classification_profile
+                .as_deref()
+                .or_else(|| sensitivity_label.as_ref().and_then(|l| l.profile.as_deref())),
+        )
+    });
+    let effective_batch_label: Option<SensitivityLabel> = if !opts.classification_tags.is_empty() {
+        let mut lbl = SensitivityLabel::from_tags(
+            opts.classification_tags.clone(),
+            opts.classification_profile.as_deref(),
+            Some(&batch_taxonomy),
+        );
+        if let Some(ref name) = opts.sensitivity {
+            lbl.display_name = name.clone();
+        }
+        lbl.distribution_purpose = opts.distribution_purpose.clone();
+        lbl.handling_notice = opts.handling_notice.clone();
+        Some(lbl)
+    } else if let Some(ref name) = opts.sensitivity {
+        let mut lbl = SensitivityLabel::from_name(name);
+        if let Some(ref prof) = opts.classification_profile {
+            lbl.profile = Some(prof.clone());
+        }
+        lbl.distribution_purpose = opts.distribution_purpose.clone();
+        lbl.handling_notice = opts.handling_notice.clone();
+        lbl.resolve_with_taxonomy(&batch_taxonomy);
+        Some(lbl)
+    } else {
+        sensitivity_label.clone().map(|mut l| {
+            l.resolve_with_taxonomy(&batch_taxonomy);
+            l
+        })
+    };
+
+    let require_encryption = effective_batch_label
+        .as_ref()
+        .and_then(|l| l.effective_policy.as_ref())
+        .is_some_and(|p| p.require_encryption);
+    let recommend_signature = effective_batch_label
+        .as_ref()
+        .and_then(|l| l.effective_policy.as_ref())
+        .is_some_and(|p| p.recommend_signature);
+
+    if opts.enforce_policy && require_encryption && !opts.encrypt {
+        let label_name = effective_batch_label
+            .as_ref()
+            .map(|l| l.display_name.as_str())
+            .unwrap_or("classified document");
+        return Err(format!(
+            "distribution policy violation: {label_name:?} requires encryption (require_encryption=true), but encrypt=false was requested while enforce_policy=true"
+        ));
+    }
+
+    let active_signing: Option<&DistributionSigningConfig> = opts
+        .signing
+        .as_ref()
+        .filter(|cfg| !cfg.only_when_recommended || recommend_signature);
+
+    let (signing_public_key, signing_fingerprint): (Option<String>, Option<String>) =
+        if let Some(cfg) = active_signing {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let (pk, fp) = match cfg.format {
+                    DistributionSignatureFormat::Sshsig => {
+                        crate::detached_sig::export_ssh_ed25519_public_key(
+                            &cfg.seed,
+                            &cfg.signer_label,
+                        )?
+                    }
+                    DistributionSignatureFormat::OpenPgpDetached => {
+                        crate::detached_sig::export_openpgp_ed25519_public_key(
+                            &cfg.seed,
+                            &cfg.signer_label,
+                            cfg.created_unix,
+                        )?
+                    }
+                };
+                (Some(pk), Some(fp))
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = cfg;
+                return Err("Ed25519 detached signing is unavailable on wasm".to_string());
+            }
+        } else {
+            (None, None)
+        };
+
     // 2. Sanitize shared base bytes once when requested.
     let base_bytes: Vec<u8> = if opts.sanitize {
         if is_pdf {
@@ -327,7 +469,7 @@ pub fn prepare_distribution_packages(
         source_bytes.to_vec()
     };
 
-    // 3. Produce a unique watermarked + encrypted copy per recipient.
+    // 3. Produce a unique watermarked + encrypted (+ optionally signed) copy per recipient.
     let mut artifacts = Vec::with_capacity(recipients.len());
     let mut entries = Vec::with_capacity(recipients.len());
 
@@ -384,12 +526,6 @@ pub fn prepare_distribution_packages(
             base_bytes.clone()
         };
 
-        let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
-            None,
-            opts.classification_profile
-                .as_deref()
-                .or_else(|| sensitivity_label.as_ref().and_then(|l| l.profile.as_deref())),
-        );
         let should_embed_label = opts.embed_classification_label
             || !opts.classification_tags.is_empty()
             || opts.sensitivity.is_some()
@@ -410,7 +546,7 @@ pub fn prepare_distribution_packages(
                 let mut lbl = SensitivityLabel::from_tags(
                     opts.classification_tags.clone(),
                     opts.classification_profile.as_deref(),
-                    Some(&taxonomy),
+                    Some(&batch_taxonomy),
                 );
                 if let Some(ref name) = opts.sensitivity {
                     lbl.display_name = name.clone();
@@ -421,11 +557,11 @@ pub fn prepare_distribution_packages(
                 if let Some(ref prof) = opts.classification_profile {
                     lbl.profile = Some(prof.clone());
                 }
-                lbl.resolve_with_taxonomy(&taxonomy);
+                lbl.resolve_with_taxonomy(&batch_taxonomy);
                 lbl
             } else if let Some(existing) = sensitivity_label.as_ref() {
                 let mut lbl = existing.clone();
-                lbl.resolve_with_taxonomy(&taxonomy);
+                lbl.resolve_with_taxonomy(&batch_taxonomy);
                 lbl
             } else if !opts.watermark_prefix.trim().is_empty() {
                 SensitivityLabel::from_name(&opts.watermark_prefix)
@@ -523,6 +659,49 @@ pub fn prepare_distribution_packages(
             (base_filename, working, None, None)
         };
 
+        let (signature_bytes, signature_filename, signature_format, signature_fingerprint) =
+            if let Some(cfg) = active_signing {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    match cfg.format {
+                        DistributionSignatureFormat::Sshsig => {
+                            let (sig_text, fp) = crate::detached_sig::sign_sshsig_ed25519(
+                                &final_bytes,
+                                &cfg.seed,
+                                &cfg.namespace,
+                            )?;
+                            (
+                                Some(sig_text.into_bytes()),
+                                Some(format!("{filename}.sig")),
+                                Some("sshsig".to_string()),
+                                Some(fp),
+                            )
+                        }
+                        DistributionSignatureFormat::OpenPgpDetached => {
+                            let (sig_text, fp) =
+                                crate::detached_sig::sign_openpgp_ed25519_detached(
+                                    &final_bytes,
+                                    &cfg.seed,
+                                    cfg.created_unix,
+                                )?;
+                            (
+                                Some(sig_text.into_bytes()),
+                                Some(format!("{filename}.asc")),
+                                Some("openpgp_detached".to_string()),
+                                Some(fp),
+                            )
+                        }
+                    }
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    let _ = cfg;
+                    return Err("Ed25519 detached signing is unavailable on wasm".to_string());
+                }
+            } else {
+                (None, None, None, None)
+            };
+
         let sha256 = sha256_hex(&final_bytes);
         let entry = DistributionManifestEntry {
             recipient_id: recipient.id.clone(),
@@ -537,6 +716,9 @@ pub fn prepare_distribution_packages(
             watermark_applied,
             watermark_text,
             classification_label_applied,
+            signature_filename,
+            signature_format,
+            signature_fingerprint,
             note,
         };
         entries.push(entry.clone());
@@ -544,60 +726,22 @@ pub fn prepare_distribution_packages(
             manifest_entry: entry,
             bytes: final_bytes,
             password,
+            signature_bytes,
         });
     }
 
-    // Evaluate effective classification policy for manifest-level warnings (e.g. NCO 暗号化必須 / 完全性2).
-    let batch_taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
-        None,
-        opts.classification_profile
-            .as_deref()
-            .or_else(|| sensitivity_label.as_ref().and_then(|l| l.profile.as_deref())),
-    );
-    let effective_batch_label: Option<SensitivityLabel> = if !opts.classification_tags.is_empty() {
-        let mut lbl = SensitivityLabel::from_tags(
-            opts.classification_tags.clone(),
-            opts.classification_profile.as_deref(),
-            Some(&batch_taxonomy),
-        );
-        if let Some(ref name) = opts.sensitivity {
-            lbl.display_name = name.clone();
-        }
-        lbl.distribution_purpose = opts.distribution_purpose.clone();
-        lbl.handling_notice = opts.handling_notice.clone();
-        Some(lbl)
-    } else if let Some(ref name) = opts.sensitivity {
-        let mut lbl = SensitivityLabel::from_name(name);
-        if let Some(ref prof) = opts.classification_profile {
-            lbl.profile = Some(prof.clone());
-        }
-        lbl.distribution_purpose = opts.distribution_purpose.clone();
-        lbl.handling_notice = opts.handling_notice.clone();
-        lbl.resolve_with_taxonomy(&batch_taxonomy);
-        Some(lbl)
-    } else {
-        sensitivity_label.map(|mut l| {
-            l.resolve_with_taxonomy(&batch_taxonomy);
-            l
-        })
-    };
-
     let mut policy_warnings = Vec::new();
-    if let Some(ref lbl) = effective_batch_label
-        && let Some(ref pol) = lbl.effective_policy
-    {
-        if pol.require_encryption && !opts.encrypt {
-            policy_warnings.push(
-                "Classification tag policy requires encryption (require_encryption=true), but encrypt=false was requested."
-                    .to_string(),
-            );
-        }
-        if pol.recommend_signature {
-            policy_warnings.push(
-                "Classification tag policy recommends a tamper-evident digital signature or timestamp (e.g. app_apply_detached_signature)."
-                    .to_string(),
-            );
-        }
+    if require_encryption && !opts.encrypt {
+        policy_warnings.push(
+            "Classification tag policy requires encryption (require_encryption=true), but encrypt=false was requested."
+                .to_string(),
+        );
+    }
+    if recommend_signature && active_signing.is_none() {
+        policy_warnings.push(
+            "Classification tag policy recommends a tamper-evident digital signature or timestamp (e.g. app_apply_detached_signature)."
+                .to_string(),
+        );
     }
 
     let manifest = DistributionManifest {
@@ -608,6 +752,8 @@ pub fn prepare_distribution_packages(
         sanitized: opts.sanitize,
         distribution_purpose: opts.distribution_purpose.clone(),
         sensitivity_label: effective_batch_label,
+        signing_public_key,
+        signing_fingerprint,
         policy_warnings,
         ooxml_risks,
         pdf_risks,
@@ -832,5 +978,153 @@ mod tests {
         let bob_pw = b.password.as_deref().unwrap();
         let (pt, _) = crate::openpgp_sym::decrypt_openpgp_v6_password(&b.bytes, bob_pw).unwrap();
         assert_eq!(pt, md);
+    }
+
+    #[test]
+    fn enforce_policy_blocks_unencrypted_nco_c2_distribution() {
+        let mut rng = lcg_random(0x1122_3344);
+        let recipients = vec![RecipientSpec {
+            id: "partner".to_string(),
+            display_name: "Partner".to_string(),
+            recipient_did: None,
+            alias: None,
+            public_keys: Vec::new(),
+            distribution_scope: None,
+        }];
+        let opts = DistributionOptions {
+            encrypt: false,
+            enforce_policy: true,
+            classification_profile: Some("nco-gov".to_string()),
+            classification_tags: vec!["機密性2".to_string()],
+            ..Default::default()
+        };
+        let err = prepare_distribution_packages(
+            &minimal_pdf(),
+            "notice.pdf",
+            &recipients,
+            &opts,
+            &mut rng,
+        )
+        .err()
+        .expect("enforce_policy must reject unencrypted 機密性2");
+        assert!(
+            err.contains("require_encryption=true"),
+            "unexpected error: {err}"
+        );
+
+        // When enforce_policy=false, it succeeds with a manifest policy_warning instead.
+        let relaxed = DistributionOptions {
+            enforce_policy: false,
+            ..opts
+        };
+        let batch = prepare_distribution_packages(
+            &minimal_pdf(),
+            "notice.pdf",
+            &recipients,
+            &relaxed,
+            &mut rng,
+        )
+        .expect("relaxed batch succeeds with warning");
+        assert!(
+            batch
+                .manifest
+                .policy_warnings
+                .iter()
+                .any(|w| w.contains("require_encryption=true"))
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn auto_signs_when_nco_integrity2_recommends_signature() {
+        let mut rng = lcg_random(0x5566_7788);
+        let recipients = vec![RecipientSpec {
+            id: "agency".to_string(),
+            display_name: "Agency".to_string(),
+            recipient_did: None,
+            alias: None,
+            public_keys: Vec::new(),
+            distribution_scope: None,
+        }];
+        let signing_cfg = DistributionSigningConfig {
+            format: DistributionSignatureFormat::Sshsig,
+            seed: [0x42u8; 32],
+            signer_label: "dist-signer@example.go.jp".to_string(),
+            namespace: "file".to_string(),
+            created_unix: 1_765_000_000,
+            only_when_recommended: true,
+        };
+
+        // 1. Only 機密性1 (recommend_signature=false) with only_when_recommended=true -> NOT signed.
+        let c1_batch = prepare_distribution_packages(
+            &minimal_pdf(),
+            "public.pdf",
+            &recipients,
+            &DistributionOptions {
+                encrypt: false,
+                classification_profile: Some("nco-gov".to_string()),
+                classification_tags: vec!["機密性1".to_string()],
+                signing: Some(signing_cfg.clone()),
+                ..Default::default()
+            },
+            &mut rng,
+        )
+        .expect("c1 batch");
+        assert!(c1_batch.manifest.signing_public_key.is_none());
+        assert!(c1_batch.artifacts[0].signature_bytes.is_none());
+
+        // 2. 機密性2 + 完全性2 (recommend_signature=true) -> auto-signed with SSHSIG & warning suppressed.
+        let i2_batch = prepare_distribution_packages(
+            &minimal_pdf(),
+            "official.pdf",
+            &recipients,
+            &DistributionOptions {
+                encrypt: true,
+                enforce_policy: true,
+                classification_profile: Some("nco-gov".to_string()),
+                classification_tags: vec!["機密性2".to_string(), "完全性2".to_string()],
+                signing: Some(signing_cfg),
+                ..Default::default()
+            },
+            &mut rng,
+        )
+        .expect("i2 batch");
+
+        let pk = i2_batch
+            .manifest
+            .signing_public_key
+            .as_deref()
+            .expect("public key recorded on manifest");
+        assert!(i2_batch.manifest.signing_fingerprint.is_some());
+        assert!(
+            !i2_batch
+                .manifest
+                .policy_warnings
+                .iter()
+                .any(|w| w.contains("tamper-evident")),
+            "signature recommendation warning should be cleared once signed"
+        );
+        let art = &i2_batch.artifacts[0];
+        let sig_bytes = art
+            .signature_bytes
+            .as_deref()
+            .expect("detached .sig bytes produced");
+        assert!(
+            art.manifest_entry
+                .signature_filename
+                .as_deref()
+                .is_some_and(|f| f.ends_with(".pdf.sig"))
+        );
+        assert_eq!(art.manifest_entry.signature_format.as_deref(), Some("sshsig"));
+        let verification = crate::detached_sig::verify_detached_signature(
+            &art.bytes,
+            sig_bytes,
+            Some(pk.as_bytes()),
+            Some("file"),
+        );
+        assert!(
+            verification.verified && verification.crypto_valid,
+            "SSHSIG sidecar must verify against encrypted artifact: {verification:?}"
+        );
     }
 }

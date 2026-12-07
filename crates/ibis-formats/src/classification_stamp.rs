@@ -395,8 +395,17 @@ pub fn remove_classification_from_presentation(pres: &mut ibis_doc_model::Presen
         let before_f = flow.footer.len();
         flow.footer
             .retain(|b| !is_managed_docx_label_block(b, prev_badge.as_deref()));
-        if flow.header.len() != before_h || flow.footer.len() != before_f {
+        if flow.header.len() != before_h {
             removed = true;
+            if flow.header.is_empty() && flow.watermark.is_none() {
+                flow.linked[0] = true;
+            }
+        }
+        if flow.footer.len() != before_f {
+            removed = true;
+            if flow.footer.is_empty() {
+                flow.linked[1] = true;
+            }
         }
         return removed;
     }
@@ -500,12 +509,29 @@ fn apply_to_docx_presentation(
                 flow.header.insert(0, Block::Paragraph(p));
                 flow.linked[0] = false;
                 visual_locations.push("header".to_string());
+            } else if flow.header.len() != before_h
+                && flow.header.is_empty()
+                && flow.watermark.is_none()
+            {
+                flow.linked[0] = true;
             }
             if want_footer {
                 let p = build_docx_label_paragraph(flow, opts, true);
                 flow.footer.push(Block::Paragraph(p));
                 flow.linked[1] = false;
                 visual_locations.push("footer".to_string());
+            } else if flow.footer.len() != before_f && flow.footer.is_empty() {
+                flow.linked[1] = true;
+            }
+        } else {
+            if flow.header.len() != before_h
+                && flow.header.is_empty()
+                && flow.watermark.is_none()
+            {
+                flow.linked[0] = true;
+            }
+            if flow.footer.len() != before_f && flow.footer.is_empty() {
+                flow.linked[1] = true;
             }
         }
     }
@@ -1147,4 +1173,342 @@ mod tests {
         assert!(remove_classification_from_presentation(&mut xlsx.presentation));
         assert!(SensitivityLabel::from_doc_properties(&xlsx.presentation.workbook.as_ref().unwrap().properties).is_none());
     }
+
+    #[test]
+    fn public_release_cleanup_strips_nco_c1_and_refuses_confidential_by_default() {
+        // 1. NCO 機密性1 (strip_on_publish=true) on DOCX -> stripped & sanitized + prefix removed
+        let blank_docx = crate::blank::blank_file(crate::Kind::Document).unwrap();
+        let c1 = SensitivityLabel::from_tags(vec!["機密性1".to_string()], Some("nco-gov"), None);
+        let (labeled_c1, _) = apply_classification_label(
+            &blank_docx,
+            Some("公表資料.docx"),
+            &ApplyLabelOptions::new(c1),
+        )
+        .unwrap();
+
+        let (public_docx, rep) = remove_classification_label(
+            &labeled_c1,
+            Some("【機１】公表資料.docx"),
+            &RemoveLabelOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(rep.format, "docx");
+        assert!(rep.classification_removed);
+        assert!(rep.sanitized);
+        assert_eq!(rep.suggested_public_filename.as_deref(), Some("公表資料.docx"));
+        assert!(inspect_bytes_sensitivity(&public_docx, Some("公表資料.docx")).is_none());
+        let opened = crate::open(public_docx).unwrap();
+        assert!(opened.presentation.flow.as_ref().unwrap().header.is_empty());
+
+        // 2. NCO 機密性2 -> refused unless allow_confidential=true
+        let c2 = SensitivityLabel::from_tags(
+            vec!["機密性2".to_string(), "複製禁止".to_string()],
+            Some("nco-gov"),
+            None,
+        );
+        let (labeled_c2, _) = apply_classification_label(
+            &blank_docx,
+            Some("秘密計画.docx"),
+            &ApplyLabelOptions::new(c2),
+        )
+        .unwrap();
+        let err = remove_classification_label(
+            &labeled_c2,
+            Some("【機２】秘密計画.docx"),
+            &RemoveLabelOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.contains("allow_confidential"), "err={err}");
+
+        let (forced, rep_forced) = remove_classification_label(
+            &labeled_c2,
+            Some("【機２】秘密計画.docx"),
+            &RemoveLabelOptions {
+                allow_confidential: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(rep_forced.classification_removed);
+        assert!(inspect_bytes_sensitivity(&forced, Some("秘密計画.docx")).is_none());
+
+        // 3. Markdown block-list frontmatter cleanup removes empty frontmatter cleanly
+        let md_c1 = b"---\nclassification_profile: nco-gov\nclassification_tags:\n  - \xe6\xa9\x9f\xe5\xaf\x86\xe6\x80\xa71\n---\n\n# Public Notice\n";
+        let (public_md, rep_md) = remove_classification_label(
+            md_c1,
+            Some("【機１】notice.md"),
+            &RemoveLabelOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(rep_md.format, "md");
+        assert!(rep_md.classification_removed);
+        assert_eq!(rep_md.suggested_public_filename.as_deref(), Some("notice.md"));
+        let md_text = String::from_utf8(public_md).unwrap();
+        assert!(!md_text.contains("---"), "empty frontmatter should be removed: {md_text}");
+        assert!(md_text.contains("# Public Notice"));
+    }
+}
+
+/// Options controlling [`remove_classification_label`] (public-release / `strip_on_publish` cleanup).
+#[derive(Clone, Debug)]
+pub struct RemoveLabelOptions {
+    /// Also sanitize author/comments/hidden data on OOXML and strip `/Info` metadata on PDF (default `true`).
+    pub sanitize: bool,
+    /// Detailed OOXML sanitization flags (`preserve_sensitivity_metadata` is always forced `false`).
+    pub ooxml_sanitize: crate::sanitize::SanitizeOptions,
+    /// Permit stripping labels from `Confidential`/`Restricted` or `block_external_ai`/`require_encryption`
+    /// documents (default `false`, preventing accidental declassification during public release).
+    pub allow_confidential: bool,
+    /// Optional custom taxonomy used to resolve policies and strip custom filename prefixes.
+    pub taxonomy: Option<ClassificationTaxonomy>,
+}
+
+impl Default for RemoveLabelOptions {
+    fn default() -> Self {
+        let mut ooxml_sanitize = crate::sanitize::SanitizeOptions::default();
+        ooxml_sanitize.preserve_sensitivity_metadata = false;
+        Self {
+            sanitize: true,
+            ooxml_sanitize,
+            allow_confidential: false,
+            taxonomy: None,
+        }
+    }
+}
+
+/// Summary returned by [`remove_classification_label`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveLabelReport {
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_label: Option<SensitivityLabel>,
+    pub classification_removed: bool,
+    pub sanitized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_public_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Strip Sorane-managed classification metadata, visual badges/headers/footers, and
+/// optionally sanitize personal/hidden metadata to produce a clean public-release copy
+/// (fulfilling NCO Unified Standards 3.1.1(1)-2 `strip_on_publish` for 機密性1 / Public).
+///
+/// Refuses documents classified as `Confidential`/`Restricted` or carrying `block_external_ai`
+/// / `require_encryption` tags unless `opts.allow_confidential` is explicitly set to `true`.
+pub fn remove_classification_label(
+    bytes: &[u8],
+    filename: Option<&str>,
+    opts: &RemoveLabelOptions,
+) -> Result<(Vec<u8>, RemoveLabelReport), String> {
+    if crate::is_encrypted(bytes) {
+        return Err(
+            "document is encrypted; decrypt before preparing a public-release copy".to_string(),
+        );
+    }
+
+    let taxonomy = opts
+        .taxonomy
+        .clone()
+        .unwrap_or_else(ClassificationTaxonomy::builtin_default);
+
+    let mut previous_label = crate::sensitivity::inspect_bytes_sensitivity(bytes, filename);
+    if let Some(ref mut lbl) = previous_label {
+        lbl.resolve_with_taxonomy(&taxonomy);
+    }
+
+    if let Some(ref lbl) = previous_label
+        && !opts.allow_confidential
+    {
+        let blocked_by_policy = lbl
+            .effective_policy
+            .as_ref()
+            .is_some_and(|p| p.block_external_ai || p.require_encryption);
+        if lbl.level.requires_dlp_guard() || blocked_by_policy {
+            return Err(format!(
+                "refusing to strip classification label '{}' (level={}) for public release; pass allow_confidential=true only after authorized declassification",
+                lbl.display_name,
+                lbl.level.as_str()
+            ));
+        }
+    }
+
+    let suggested_public_filename = filename
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|name| crate::classification_taxonomy::strip_filename_prefix(name, &taxonomy));
+
+    let ext = filename
+        .and_then(|n| n.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut warnings = Vec::new();
+    if let Some(ref lbl) = previous_label
+        && lbl.label_id.is_some()
+    {
+        warnings.push(
+            "Microsoft Purview (MSIP_Label_*) properties were detected; sanitize=true removes custom properties from OOXML.".to_string(),
+        );
+    }
+
+    if bytes.starts_with(b"%PDF-") || ext == "pdf" {
+        let strip_opts = ibis_pdf::page_ops::ClassificationBannerOptions {
+            header_text: None,
+            footer_text: None,
+            rgb: [0.0, 0.0, 0.0],
+            font_size_pt: 8.5,
+            info_entries: Vec::new(),
+            remove_info_keys: ALL_SORANE_PROPERTY_NAMES
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        };
+        let (mut out, rep) = ibis_pdf::page_ops::apply_classification_banner(bytes, &strip_opts)
+            .map_err(|e| e.to_string())?;
+        let mut sanitized = false;
+        if opts.sanitize {
+            let mut c = ibis_pdf::PdfContainer::from_bytes(out.clone()).map_err(|e| e.to_string())?;
+            let page_count = ibis_pdf::scene::collect_pages(&mut c)
+                .map_err(|e| e.to_string())?
+                .len();
+            let specs: Vec<ibis_pdf::page_ops::PageTransformSpec> = (1..=page_count)
+                .map(|p| ibis_pdf::page_ops::PageTransformSpec {
+                    page_1based: p,
+                    rotate_delta_deg: 0,
+                })
+                .collect();
+            out = ibis_pdf::page_ops::transform_pages(&out, &specs, true)
+                .map_err(|e| e.to_string())?;
+            sanitized = true;
+        }
+        let classification_removed = rep.replaced_existing || previous_label.is_some();
+        return Ok((
+            out,
+            RemoveLabelReport {
+                format: "pdf".to_string(),
+                previous_label,
+                classification_removed,
+                sanitized,
+                suggested_public_filename,
+                warnings,
+            },
+        ));
+    }
+
+    if bytes.starts_with(b"PK\x03\x04") || matches!(ext.as_str(), "docx" | "pptx" | "xlsx") {
+        let mut opened = crate::open(bytes.to_vec()).map_err(|e| e.to_string())?;
+        let format = if opened.presentation.flow.is_some() {
+            "docx"
+        } else if opened.presentation.workbook.is_some() {
+            "xlsx"
+        } else {
+            "pptx"
+        }
+        .to_string();
+        let removed_in_mem = remove_classification_from_presentation(&mut opened.presentation);
+        let mut out = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .map_err(|e| e.to_string())?;
+        let mut sanitized = false;
+        if opts.sanitize {
+            let mut san_opts = opts.ooxml_sanitize;
+            san_opts.preserve_sensitivity_metadata = false;
+            let (clean, _) = crate::sanitize::sanitize_ooxml(&out, san_opts)?;
+            out = clean;
+            sanitized = true;
+        }
+        let classification_removed = removed_in_mem || previous_label.is_some();
+        return Ok((
+            out,
+            RemoveLabelReport {
+                format,
+                previous_label,
+                classification_removed,
+                sanitized,
+                suggested_public_filename,
+                warnings,
+            },
+        ));
+    }
+
+    if matches!(ext.as_str(), "md" | "markdown")
+        || bytes.starts_with(b"---\n")
+        || bytes.starts_with(b"---\r\n")
+    {
+        let raw = std::str::from_utf8(bytes)
+            .map_err(|_| "Markdown file is not valid UTF-8".to_string())?;
+        let (bom, text) = match raw.strip_prefix('\u{feff}') {
+            Some(rest) => ("\u{feff}", rest),
+            None => ("", raw),
+        };
+        let mut removed = false;
+        let out_str = if let Some(after_open) = text
+            .strip_prefix("---\n")
+            .or_else(|| text.strip_prefix("---\r\n"))
+        {
+            let mut found_end = None;
+            let mut offset = 0usize;
+            for line in after_open.split_inclusive('\n') {
+                let trimmed = line.trim();
+                if trimmed == "---" || trimmed == "..." {
+                    found_end = Some((offset, offset + line.len()));
+                    break;
+                }
+                offset += line.len();
+            }
+            if let Some((fm_end, body_start)) = found_end {
+                let fm_block = &after_open[..fm_end];
+                let mut kept_fm_lines = Vec::new();
+                let mut skipping_managed_block = false;
+                for line in fm_block.lines() {
+                    if skipping_managed_block && (line.starts_with(' ') || line.starts_with('\t')) {
+                        continue;
+                    }
+                    if is_managed_markdown_key(line) {
+                        removed = true;
+                        skipping_managed_block = true;
+                    } else {
+                        skipping_managed_block = false;
+                        kept_fm_lines.push(line);
+                    }
+                }
+                let body = &after_open[body_start..];
+                if kept_fm_lines.iter().all(|l| l.trim().is_empty()) {
+                    format!("{bom}{}", body.trim_start_matches(['\r', '\n']))
+                } else {
+                    let mut buf = String::with_capacity(raw.len());
+                    buf.push_str(bom);
+                    buf.push_str("---\n");
+                    for line in kept_fm_lines {
+                        buf.push_str(line);
+                        buf.push('\n');
+                    }
+                    buf.push_str("---\n");
+                    buf.push_str(body);
+                    buf
+                }
+            } else {
+                raw.to_string()
+            }
+        } else {
+            raw.to_string()
+        };
+        return Ok((
+            out_str.into_bytes(),
+            RemoveLabelReport {
+                format: "md".to_string(),
+                previous_label,
+                classification_removed: removed,
+                sanitized: false,
+                suggested_public_filename,
+                warnings,
+            },
+        ));
+    }
+
+    Err(format!(
+        "unsupported format for public-release label cleanup (ext={ext:?}); expected docx, pptx, xlsx, pdf, or md"
+    ))
 }

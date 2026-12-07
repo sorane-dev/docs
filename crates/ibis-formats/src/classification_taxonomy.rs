@@ -950,6 +950,49 @@ pub fn apply_filename_prefix(filename: &str, prefix: &str) -> String {
     format!("{prefix}{filename}")
 }
 
+/// Strip any classification filename prefix defined by `taxonomy` (and built-in profiles,
+/// such as `【機１】`, `【機２】`, `【社外秘】`, `[TLP-AMBER]`) from `filename`, returning
+/// a clean publishable filename.
+pub fn strip_filename_prefix(filename: &str, taxonomy: &ClassificationTaxonomy) -> String {
+    let mut prefixes: Vec<String> = taxonomy
+        .tags
+        .iter()
+        .filter_map(|t| t.filename_prefix.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for builtin in ClassificationTaxonomy::builtin_default().tags {
+        if let Some(p) = builtin.filename_prefix.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && !prefixes.iter().any(|existing| existing == p)
+        {
+            prefixes.push(p.to_string());
+        }
+    }
+    // Try longest prefixes first so `[TLP-AMBER-STRICT]` matches before `[TLP-AMBER]`.
+    prefixes.sort_by(|a, b| b.len().cmp(&a.len()));
+
+    let mut cur = filename.trim_start();
+    loop {
+        let mut matched = false;
+        for prefix in &prefixes {
+            if let Some(rest) = cur.strip_prefix(prefix.as_str()) {
+                cur = rest.trim_start_matches([' ', '_', '-', '　']);
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    if cur.is_empty() {
+        filename.to_string()
+    } else {
+        cur.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -980,6 +1023,10 @@ mod tests {
             apply_filename_prefix("【機２】整備計画.pptx", eff.filename_prefix.as_deref().unwrap()),
             "【機２】整備計画.pptx"
         );
+        // Strip prefix cleanly for public release
+        assert_eq!(strip_filename_prefix("【機１】公表資料.docx", &tax), "公表資料.docx");
+        assert_eq!(strip_filename_prefix("【機２】整備計画.pptx", &tax), "整備計画.pptx");
+        assert_eq!(strip_filename_prefix("[TLP-AMBER-STRICT] advisory.pdf", &tax), "advisory.pdf");
         // Unknown custom tag is preserved verbatim.
         let custom = eff.resolved_tags.last().unwrap();
         assert!(!custom.known);
@@ -1019,5 +1066,6 @@ tags:
         assert_eq!(eff.primary_badge_label.as_deref(), Some("取締役会極秘"));
         assert_eq!(eff.primary_badge_bg_hex.as_deref(), Some("#7F1D1D"));
         assert_eq!(eff.filename_prefix.as_deref(), Some("【BOD】"));
+        assert_eq!(strip_filename_prefix("【BOD】議案書.docx", &tax), "議案書.docx");
     }
 }
