@@ -4138,6 +4138,230 @@ pub fn render_base_marp_deck(
     out
 }
 
+// ---------------------------------------------------------------------------
+// Vault Ontology x SQL / BI Integration (Step 4)
+// ---------------------------------------------------------------------------
+
+/// Materialize the Vault's dynamic ontology into 3 normalized [`ibis_doc_model::query::QTable`]s
+/// ready for in-memory Turso/SQLite `SELECT` / `JOIN` queries alongside CSV / Parquet / SQLite datasets:
+/// - `vault_objects`: `(path, title, kind, doc_type, has_sidecar, size_bytes, updated_at, tags)`
+/// - `vault_props`: `(path, key, value_text, value_num, source_layer)`
+/// - `vault_entities`: `(canonical_id, canonical_label, property_key, path, surface_form, has_variants, mention_count)`
+pub fn vault_ontology_to_qtables(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    clusters: &[EntityCluster],
+) -> Vec<(String, ibis_doc_model::query::QTable)> {
+    use ibis_doc_model::query::QTable;
+
+    let mut obj_rows = Vec::with_capacity(objects.len());
+    let mut prop_rows = Vec::new();
+
+    for obj in objects {
+        obj_rows.push(vec![
+            CellValue::Text(obj.path.clone()),
+            CellValue::Text(obj.title.clone()),
+            CellValue::Text(obj.kind.as_str().to_owned()),
+            obj.doc_type
+                .as_ref()
+                .map(|t| CellValue::Text(t.clone()))
+                .unwrap_or(CellValue::Empty),
+            CellValue::Bool(obj.sidecar_path.is_some()),
+            CellValue::Number(obj.size_bytes as f64),
+            CellValue::Text(format_epoch_utc(obj.modified_epoch)),
+            if obj.tags.is_empty() {
+                CellValue::Empty
+            } else {
+                CellValue::Text(obj.tags.join(", "))
+            },
+        ]);
+
+        let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+        for (raw_k, prop) in &obj.properties {
+            let canonical = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_k))
+                .unwrap_or_else(|| normalize_key(raw_k));
+            if canonical.is_empty() || !seen_keys.insert(canonical.clone()) {
+                continue;
+            }
+            let resolved = obj
+                .resolve_value(&canonical, crosswalk)
+                .unwrap_or_else(|| prop.value.clone());
+            let num_cell = resolved
+                .as_number()
+                .map(CellValue::Number)
+                .unwrap_or(CellValue::Empty);
+            prop_rows.push(vec![
+                CellValue::Text(obj.path.clone()),
+                CellValue::Text(canonical),
+                CellValue::Text(resolved.display_text()),
+                num_cell,
+                CellValue::Text(format!("{:?}", prop.source).to_lowercase()),
+            ]);
+        }
+    }
+
+    let mut entity_rows = Vec::new();
+    for cluster in clusters {
+        for mention in &cluster.mentions {
+            entity_rows.push(vec![
+                CellValue::Text(cluster.canonical_id.clone()),
+                CellValue::Text(cluster.canonical_label.clone()),
+                CellValue::Text(cluster.property_key.clone()),
+                CellValue::Text(mention.path.clone()),
+                CellValue::Text(mention.raw_value.clone()),
+                CellValue::Bool(cluster.has_variants),
+                CellValue::Number(cluster.mentions.len() as f64),
+            ]);
+        }
+    }
+
+    let objects_table = QTable::from_rows(
+        vec![
+            "path".into(),
+            "title".into(),
+            "kind".into(),
+            "doc_type".into(),
+            "has_sidecar".into(),
+            "size_bytes".into(),
+            "updated_at".into(),
+            "tags".into(),
+        ],
+        obj_rows,
+    );
+    let props_table = QTable::from_rows(
+        vec![
+            "path".into(),
+            "key".into(),
+            "value_text".into(),
+            "value_num".into(),
+            "source_layer".into(),
+        ],
+        prop_rows,
+    );
+    let entities_table = QTable::from_rows(
+        vec![
+            "canonical_id".into(),
+            "canonical_label".into(),
+            "property_key".into(),
+            "path".into(),
+            "surface_form".into(),
+            "has_variants".into(),
+            "mention_count".into(),
+        ],
+        entity_rows,
+    );
+
+    vec![
+        ("vault_objects".into(), objects_table),
+        ("vault_props".into(), props_table),
+        ("vault_entities".into(), entities_table),
+    ]
+}
+
+/// Parse bounded UTF-8 CSV text into a [`ibis_doc_model::query::QTable`] for SQL JOINs
+/// alongside Vault ontology tables (auto-typing clean numeric cells while preserving leading-zero codes).
+pub fn csv_text_to_qtable(
+    csv_text: &str,
+    max_rows: usize,
+) -> Result<ibis_doc_model::query::QTable, Error> {
+    use ibis_doc_model::query::QTable;
+
+    let parsed_rows = parse_rfc4180_csv(csv_text, max_rows.saturating_add(1));
+    let Some(header_row) = parsed_rows.first() else {
+        return Err(Error::new("CSV にヘッダー列がありません"));
+    };
+    let headers: Vec<String> = header_row
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let trimmed = h.trim().trim_start_matches('\u{feff}');
+            if trimmed.is_empty() {
+                format!("col_{}", i + 1)
+            } else {
+                trimmed.to_owned()
+            }
+        })
+        .collect();
+    if headers.is_empty() {
+        return Err(Error::new("CSV にヘッダー列がありません"));
+    }
+
+    let mut rows = Vec::new();
+    for rec in parsed_rows.iter().skip(1).take(max_rows.max(1)) {
+        if rec.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        let mut row = Vec::with_capacity(headers.len());
+        for i in 0..headers.len() {
+            let raw = rec.get(i).map(String::as_str).unwrap_or("").trim();
+            if raw.is_empty() {
+                row.push(CellValue::Empty);
+            } else if let Some(pv) = parse_inline_property_value(&headers[i], raw) {
+                row.push(pv.to_cell_value());
+            } else {
+                row.push(CellValue::Empty);
+            }
+        }
+        rows.push(row);
+    }
+
+    Ok(QTable::from_rows(headers, rows))
+}
+
+fn parse_rfc4180_csv(input: &str, max_records: usize) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() >= max_records {
+                        return records;
+                    }
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() >= max_records {
+                        return records;
+                    }
+                }
+                _ => field.push(ch),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        records.push(row);
+    }
+    records
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4655,6 +4879,51 @@ mod tests {
         assert!(deck.contains("## サマリ KPI"));
         assert!(deck.contains("## エンティティ統合ビュー: 株式会社ソラネ"));
         assert!(deck.contains("## 比較一覧 (1/1)"));
+    }
+
+    #[test]
+    fn queries_vault_ontology_tables_joined_with_external_csv_via_turso_sql() {
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[0].insert_property(
+            "amount",
+            PropertyValue::Number(120_000.0),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[1].insert_property(
+            "organization",
+            PropertyValue::Text("㈱ソラネ".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+        objects[1].insert_property(
+            "amount",
+            PropertyValue::Number(80_000.0),
+            PropertySourceLayer::Frontmatter,
+        );
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        let mut tables = vault_ontology_to_qtables(&objects, None, &clusters);
+        let csv_table = csv_text_to_qtable(
+            "organization,actual_spend\n株式会社ソラネ,195000\n",
+            100,
+        )
+        .unwrap();
+        tables.push(("actuals".into(), csv_table));
+
+        let sql = "SELECT e.canonical_label, SUM(p.value_num) AS planned, MAX(a.actual_spend) AS actual \
+                   FROM vault_entities e \
+                   JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
+                   JOIN actuals a ON a.organization = e.canonical_label \
+                   GROUP BY e.canonical_label";
+        let res = ibis_doc_model::query::sqlite_query_datasets(&tables, sql, &[], 50, 256 * 1024)
+            .unwrap();
+        assert_eq!(res.rows.len(), 1);
+        assert_eq!(res.rows[0][0], serde_json::json!("株式会社ソラネ"));
+        assert_eq!(res.rows[0][1].as_f64().unwrap(), 200_000.0);
+        assert_eq!(res.rows[0][2].as_f64().unwrap(), 195_000.0);
     }
 }
 
