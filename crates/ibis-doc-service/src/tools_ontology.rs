@@ -18,16 +18,17 @@ use std::time::UNIX_EPOCH;
 
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewSpec, CrosswalkPropertyDef, DEFAULT_ENTITY_KEYS,
-    FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
-    SortDirection, VaultObjectRecord, audit_vault_data_health, build_extraction_schema_bundle,
-    build_vault_lineage, collect_observed_property_keys, default_sidecar_path, evaluate_base_view,
-    export_base_view_xlsx, export_ontology_jsonld, extract_csv_lightweight_meta,
-    extract_markdown_frontmatter_props, extract_ooxml_lightweight_meta,
-    extract_pdf_lightweight_meta, golden_record_to_prefill_payload, impact_analysis_for,
-    is_sidecar_meta_path, match_actions_for_entity, normalize_key, parse_base_view_markdown,
-    parse_extraction_proposals, parse_file_meta_sidecar, parse_obsidian_base_yaml,
-    parse_ontology_action_markdown, parse_property_crosswalk, plan_entity_unification,
-    plan_extraction_diffs, render_file_meta_sidecar, render_lineage_mermaid,
+    FileMetaSidecar, OntologyActionKind, OntologyActionSpec, PropertyCrosswalk,
+    PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord, audit_vault_data_health,
+    build_extraction_schema_bundle, build_vault_lineage, collect_observed_property_keys,
+    default_sidecar_path, evaluate_base_view, export_base_view_xlsx, export_ontology_jsonld,
+    extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
+    extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
+    impact_analysis_for, is_sidecar_meta_path, match_actions_for_entity, normalize_key,
+    parse_base_view_markdown, parse_extraction_proposals, parse_file_meta_sidecar,
+    parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
+    plan_entity_unification, plan_extraction_diffs, render_base_markdown_report,
+    render_base_marp_deck, render_file_meta_sidecar, render_lineage_mermaid,
     render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
@@ -130,6 +131,14 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: true,
             schema: &schema_apply_extraction,
             run: apply_sidecar_extraction,
+        },
+        Tool {
+            name: "app_execute_vault_ontology_action",
+            description: "Preview (dry_run=true, default) or execute (dry_run=false) a declarative OKF `type: ontology-action` (or built-in action kind: binding_prefill, export_base_xlsx, generate_markdown_report, generate_marp_deck) against a Vault and optional entity canonical_id, writing a new deliverable file without overwriting existing files.",
+            access: Access::File,
+            returns_content: true,
+            schema: &schema_execute_action,
+            run: execute_ontology_action,
         },
         Tool {
             name: "app_export_vault_base_xlsx",
@@ -1268,6 +1277,266 @@ fn apply_sidecar_extraction(svc: &mut Service, args: &Value) -> Result<Value, To
     }))
 }
 
+fn schema_execute_action() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "action_id",
+                string("ID of a Vault `type: ontology-action` note, or built-in action kind: binding_prefill, export_base_xlsx, generate_markdown_report, generate_marp_deck."),
+            ),
+            (
+                "canonical_id",
+                string("Optional resolved entity canonical_id to scope the deliverable and attach Golden Entity Record data."),
+            ),
+            (
+                "view_path",
+                string("Optional Vault-relative *.base.md / .base path (defaults to synthesized Instant Base)."),
+            ),
+            (
+                "group_by",
+                string("Optional property key for grouped summaries in Markdown reports and Marp slide decks."),
+            ),
+            (
+                "output_path",
+                string("Absolute path for the generated deliverable file under --allow-dir (required when dry_run=false; refuses to overwrite existing files)."),
+            ),
+            (
+                "dry_run",
+                json!({
+                    "type": "boolean",
+                    "description": "When true (default), return a preview of the generated artifact without writing any file."
+                }),
+            ),
+        ],
+        &["vault_dir", "action_id"],
+    )
+}
+
+fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_root = resolve_vault_dir(svc, args)?;
+    let action_id = args.str_arg("action_id")?;
+    let canonical_id_opt = args.opt_str("canonical_id")?;
+    let view_path_opt = args.opt_str("view_path")?;
+    let group_by_opt = args.opt_str("group_by")?;
+    let output_path_opt = args.opt_str("output_path")?;
+    let dry_run = args.opt_bool("dry_run")?.unwrap_or(true);
+
+    let scanned = scan_vault_folder(&vault_root);
+    let action_spec = scanned
+        .actions
+        .iter()
+        .find(|a| a.id == action_id)
+        .cloned();
+    let (action_kind, action_title) = if let Some(ref spec) = action_spec {
+        (spec.action_kind, spec.title.clone())
+    } else if let Some(builtin) = OntologyActionKind::parse_str(action_id) {
+        (builtin, format!("Built-in action: {action_id}"))
+    } else {
+        return Err(ToolError::new(
+            "not_found",
+            format!("Ontology action not found: {action_id}"),
+        ));
+    };
+
+    // Resolve optional entity cluster & Golden Entity Record
+    let mut golden_opt = None;
+    let mut scoped_objects = scanned.objects.clone();
+    if let Some(cid) = canonical_id_opt {
+        let clusters = resolve_vault_entities(
+            &scanned.objects,
+            scanned.crosswalk.as_ref(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let cluster = clusters
+            .iter()
+            .find(|c| c.canonical_id == cid)
+            .ok_or_else(|| ToolError::new("not_found", format!("Entity cluster not found: {cid}")))?;
+        let golden = synthesize_entity_record(cluster, &scanned.objects, scanned.crosswalk.as_ref());
+        let mentioned: BTreeSet<&str> = cluster.mentions.iter().map(|m| m.path.as_str()).collect();
+        scoped_objects = scanned
+            .objects
+            .iter()
+            .filter(|o| mentioned.contains(o.path.as_str()))
+            .cloned()
+            .collect();
+        golden_opt = Some(golden);
+    }
+
+    let view_spec = if let Some(vp) = view_path_opt {
+        scanned
+            .views
+            .iter()
+            .find(|v| v.path == vp)
+            .cloned()
+            .ok_or_else(|| ToolError::new("not_found", format!("Base view not found: {vp}")))?
+    } else {
+        synthesize_instant_base(&scoped_objects, scanned.crosswalk.as_ref())
+    };
+    let effective_group_by = group_by_opt
+        .map(str::to_owned)
+        .or_else(|| view_spec.group_by.clone());
+
+    let resolve_new_output = |allowed_exts: &[&str]| -> Result<PathBuf, ToolError> {
+        let raw = output_path_opt.ok_or_else(|| {
+            ToolError::new("invalid_argument", "output_path is required when dry_run=false")
+        })?;
+        let resolved = paths::resolve(&svc.allow_dirs, raw, allowed_exts, false)?;
+        if resolved.exists() {
+            return Err(ToolError::new(
+                "already_exists",
+                format!("Refusing to overwrite existing file: {}", paths::shown(&resolved)),
+            ));
+        }
+        Ok(resolved)
+    };
+
+    match action_kind {
+        OntologyActionKind::BindingPrefill => {
+            let golden = golden_opt.as_ref().ok_or_else(|| {
+                ToolError::new(
+                    "invalid_argument",
+                    "canonical_id is required for binding_prefill action",
+                )
+            })?;
+            let mut payload = golden_record_to_prefill_payload(golden);
+            if let Some(spec) = &action_spec {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("action_id".into(), Value::String(spec.id.clone()));
+                    if let Some(bs) = &spec.binding_spec_path {
+                        obj.insert("binding_spec_path".into(), Value::String(bs.clone()));
+                    }
+                    if let Some(tp) = &spec.template_path {
+                        obj.insert("template_path".into(), Value::String(tp.clone()));
+                    }
+                }
+            }
+            if dry_run {
+                return Ok(json!({
+                    "action_id": action_id,
+                    "action_title": action_title,
+                    "action_kind": "binding_prefill",
+                    "dry_run": true,
+                    "prefill_payload": payload,
+                }));
+            }
+            let out_path = resolve_new_output(&["json"])?;
+            let serialized = serde_json::to_string_pretty(&payload)
+                .map_err(|err| ToolError::new("serialize_error", err.to_string()))?;
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to create dir: {err}"))
+                })?;
+            }
+            std::fs::write(&out_path, serialized.as_bytes()).map_err(|err| {
+                ToolError::new("io_error", format!("failed to write prefill json: {err}"))
+            })?;
+            Ok(json!({
+                "action_id": action_id,
+                "action_title": action_title,
+                "action_kind": "binding_prefill",
+                "dry_run": false,
+                "output_path": paths::shown(&out_path),
+                "bytes": serialized.len(),
+                "prefill_payload": payload,
+            }))
+        }
+        OntologyActionKind::GenerateMarkdownReport | OntologyActionKind::GenerateMarpDeck => {
+            let eval = evaluate_base_view(&scoped_objects, &view_spec, scanned.crosswalk.as_ref(), "");
+            let rendered = if action_kind == OntologyActionKind::GenerateMarpDeck {
+                render_base_marp_deck(
+                    &eval,
+                    &scoped_objects,
+                    scanned.crosswalk.as_ref(),
+                    golden_opt.as_ref(),
+                    effective_group_by.as_deref(),
+                )
+            } else {
+                render_base_markdown_report(
+                    &eval,
+                    &scoped_objects,
+                    scanned.crosswalk.as_ref(),
+                    golden_opt.as_ref(),
+                    effective_group_by.as_deref(),
+                )
+            };
+            let kind_str = if action_kind == OntologyActionKind::GenerateMarpDeck {
+                "generate_marp_deck"
+            } else {
+                "generate_markdown_report"
+            };
+            if dry_run {
+                return Ok(json!({
+                    "action_id": action_id,
+                    "action_title": action_title,
+                    "action_kind": kind_str,
+                    "dry_run": true,
+                    "row_count": eval.rows.len(),
+                    "preview_markdown": rendered,
+                }));
+            }
+            let out_path = resolve_new_output(&["md", "markdown"])?;
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to create dir: {err}"))
+                })?;
+            }
+            std::fs::write(&out_path, rendered.as_bytes()).map_err(|err| {
+                ToolError::new("io_error", format!("failed to write markdown: {err}"))
+            })?;
+            Ok(json!({
+                "action_id": action_id,
+                "action_title": action_title,
+                "action_kind": kind_str,
+                "dry_run": false,
+                "output_path": paths::shown(&out_path),
+                "row_count": eval.rows.len(),
+                "bytes": rendered.len(),
+            }))
+        }
+        OntologyActionKind::ExportBaseXlsx => {
+            let eval = evaluate_base_view(&scoped_objects, &view_spec, scanned.crosswalk.as_ref(), "");
+            if dry_run {
+                return Ok(json!({
+                    "action_id": action_id,
+                    "action_title": action_title,
+                    "action_kind": "export_base_xlsx",
+                    "dry_run": true,
+                    "row_count": eval.rows.len(),
+                    "column_count": eval.columns.len(),
+                }));
+            }
+            let out_path = resolve_new_output(&["xlsx"])?;
+            let bytes = export_base_view_xlsx(&eval, &eval.title)
+                .map_err(|err| ToolError::new("export_error", err.to_string()))?;
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to create dir: {err}"))
+                })?;
+            }
+            std::fs::write(&out_path, &bytes).map_err(|err| {
+                ToolError::new("io_error", format!("failed to write xlsx: {err}"))
+            })?;
+            Ok(json!({
+                "action_id": action_id,
+                "action_title": action_title,
+                "action_kind": "export_base_xlsx",
+                "dry_run": false,
+                "output_path": paths::shown(&out_path),
+                "row_count": eval.rows.len(),
+                "bytes": bytes.len(),
+            }))
+        }
+        OntologyActionKind::UnifyVariants | OntologyActionKind::SidecarTag => Err(ToolError::new(
+            "unsupported_action",
+            "Use app_unify_vault_entity_variants or app_apply_vault_sidecar_extraction for this action kind",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1504,5 +1773,89 @@ mod tests {
         assert!(sc_text.contains("株式会社ソラネ"));
         assert!(sc_text.contains("42000"));
         assert!(sc_text.contains("ai-extracted"));
+
+        // 13. Execute ontology actions: Marp deck, Markdown report, and BindingPrefill JSON
+        let deck_preview = execute_ontology_action(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "action_id": "generate_marp_deck",
+                "canonical_id": cid,
+                "group_by": "status",
+                "dry_run": true
+            }),
+        )
+        .unwrap();
+        assert!(
+            deck_preview["preview_markdown"]
+                .as_str()
+                .unwrap()
+                .contains("marp: true")
+        );
+
+        let deck_out = root.join("briefing-deck.md");
+        let deck_exec = execute_ontology_action(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "action_id": "generate_marp_deck",
+                "canonical_id": cid,
+                "group_by": "status",
+                "output_path": deck_out.to_str().unwrap(),
+                "dry_run": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(deck_exec["action_kind"], "generate_marp_deck");
+        assert!(deck_out.is_file());
+        // Refuses to overwrite existing file
+        assert!(
+            execute_ontology_action(
+                &mut svc,
+                &json!({
+                    "vault_dir": dir_str,
+                    "action_id": "generate_marp_deck",
+                    "output_path": deck_out.to_str().unwrap(),
+                    "dry_run": false
+                }),
+            )
+            .is_err()
+        );
+
+        let report_out = root.join("summary-report.md");
+        let report_exec = execute_ontology_action(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "action_id": "generate_markdown_report",
+                "canonical_id": cid,
+                "output_path": report_out.to_str().unwrap(),
+                "dry_run": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(report_exec["action_kind"], "generate_markdown_report");
+        assert!(std::fs::read_to_string(&report_out)
+            .unwrap()
+            .contains("Golden Entity Record: 株式会社ソラネ"));
+
+        let prefill_out = root.join("employment-prefill.json");
+        let prefill_exec = execute_ontology_action(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "action_id": "fill-employment-cert",
+                "canonical_id": cid,
+                "output_path": prefill_out.to_str().unwrap(),
+                "dry_run": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(prefill_exec["action_kind"], "binding_prefill");
+        assert_eq!(
+            prefill_exec["prefill_payload"]["binding_spec_path"],
+            "forms/employment.binding.json"
+        );
+        assert!(prefill_out.is_file());
     }
 }

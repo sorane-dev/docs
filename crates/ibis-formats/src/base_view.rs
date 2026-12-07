@@ -2877,6 +2877,8 @@ pub enum OntologyActionKind {
     ExportBaseXlsx,
     UnifyVariants,
     SidecarTag,
+    GenerateMarkdownReport,
+    GenerateMarpDeck,
 }
 
 impl OntologyActionKind {
@@ -2886,6 +2888,10 @@ impl OntologyActionKind {
             "export_base_xlsx" | "export_xlsx" | "xlsx" => Some(Self::ExportBaseXlsx),
             "unify_variants" | "reconcile" | "unify" => Some(Self::UnifyVariants),
             "sidecar_tag" | "tag" | "annotate" => Some(Self::SidecarTag),
+            "generate_markdown_report" | "markdown_report" | "report" => {
+                Some(Self::GenerateMarkdownReport)
+            }
+            "generate_marp_deck" | "marp_deck" | "slides" | "deck" => Some(Self::GenerateMarpDeck),
             _ => None,
         }
     }
@@ -3867,6 +3873,271 @@ pub fn plan_extraction_diffs(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Action Execution Deliverables: Markdown Report & Marp Slide Deck (Step 3)
+// ---------------------------------------------------------------------------
+
+fn md_escape_cell(raw: &str) -> String {
+    raw.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+/// Generate a portable Markdown summary & comparison report from an evaluated [`BaseViewResult`],
+/// optionally scoped to a [`GoldenEntityRecord`] and grouped by `group_by`.
+pub fn render_base_markdown_report(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+) -> String {
+    let report_title = if let Some(g) = golden {
+        format!("{} — {} レポート", result.title, g.canonical_label)
+    } else {
+        format!("{} レポート", result.title)
+    };
+    let mut out = String::new();
+    out.push_str("---\ntype: generated-report\n");
+    out.push_str(&format!("title: {}\n", yaml_quote(&report_title)));
+    if let Some(g) = golden {
+        out.push_str(&format!("entity: {}\n", yaml_quote(&g.canonical_label)));
+    }
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {report_title}\n\n"));
+    out.push_str(&format!(
+        "- 対象件数: **{} 件**（Vault 全体 {} 件）\n",
+        result.rows.len(),
+        result.total_objects
+    ));
+    for (col, summary) in result.columns.iter().zip(&result.summaries) {
+        if let Some(sum) = summary.sum {
+            let label = col.display_label();
+            if sum.fract().abs() < 1e-6 {
+                out.push_str(&format!("- {label} 合計: **{}**\n", sum as i64));
+            } else {
+                out.push_str(&format!("- {label} 合計: **{sum:.2}**\n"));
+            }
+        }
+    }
+    out.push('\n');
+
+    if let Some(g) = golden {
+        out.push_str(&format!("## Golden Entity Record: {}\n\n", g.canonical_label));
+        out.push_str("| 属性 | 統合値 | 出典 |\n| --- | --- | --- |\n");
+        for attr in &g.attributes {
+            out.push_str(&format!(
+                "| {} | {} | `[[{}]]` |\n",
+                md_escape_cell(default_column_label(&attr.key)),
+                md_escape_cell(&attr.value),
+                md_escape_cell(&attr.source_path)
+            ));
+        }
+        out.push('\n');
+        if !g.conflicts.is_empty() {
+            out.push_str("### 要確認（値・表記の衝突）\n\n");
+            for c in &g.conflicts {
+                let vals: Vec<String> = c
+                    .values
+                    .iter()
+                    .map(|(val, src, _)| format!("{val} (`{src}`)"))
+                    .collect();
+                out.push_str(&format!(
+                    "- **{}**: {}\n",
+                    default_column_label(&c.key),
+                    vals.join(" / ")
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    if let Some(gb) = group_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let buckets = group_base_rows(result, objects, crosswalk, gb);
+        if !buckets.is_empty() {
+            out.push_str(&format!(
+                "## グループ別サマリ（{}）\n\n",
+                default_column_label(gb)
+            ));
+            out.push_str("| グループ | 件数 | 数値小計 |\n| --- | ---: | --- |\n");
+            for b in &buckets {
+                let sub = b
+                    .numeric_sums
+                    .iter()
+                    .map(|(k, v)| {
+                        if v.fract().abs() < 1e-6 {
+                            format!("{}: {}", default_column_label(k), *v as i64)
+                        } else {
+                            format!("{}: {v:.2}", default_column_label(k))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                out.push_str(&format!(
+                    "| {} | {} | {} |\n",
+                    md_escape_cell(&b.label),
+                    b.rows.len(),
+                    md_escape_cell(&sub)
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str("## 一覧テーブル\n\n");
+    if result.columns.is_empty() || result.rows.is_empty() {
+        out.push_str("_一致するレコードがありません。_\n");
+        return out;
+    }
+    let headers: Vec<String> = result
+        .columns
+        .iter()
+        .map(|c| md_escape_cell(&c.display_label()))
+        .collect();
+    out.push_str(&format!("| {} |\n", headers.join(" | ")));
+    out.push_str(&format!(
+        "| {} |\n",
+        vec!["---"; headers.len()].join(" | ")
+    ));
+    for row in &result.rows {
+        let cells: Vec<String> = result
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let txt = row
+                    .cells
+                    .get(i)
+                    .and_then(|o| o.as_ref())
+                    .map(|v| v.display_text())
+                    .unwrap_or_default();
+                if col.key == "title" {
+                    format!("[[{}|{}]]", md_escape_cell(&row.path), md_escape_cell(&txt))
+                } else {
+                    md_escape_cell(&txt)
+                }
+            })
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    out
+}
+
+/// Generate a ready-to-present Marp Markdown slide deck (`marp: true`) from an evaluated
+/// [`BaseViewResult`], chunking comparison tables cleanly so slides never overflow.
+pub fn render_base_marp_deck(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+) -> String {
+    let deck_title = if let Some(g) = golden {
+        format!("{} — {}", result.title, g.canonical_label)
+    } else {
+        result.title.clone()
+    };
+    let mut out = String::new();
+    out.push_str("---\nmarp: true\npaginate: true\n");
+    out.push_str(&format!("title: {}\n", yaml_quote(&deck_title)));
+    out.push_str("---\n\n");
+
+    // Slide 1: Cover
+    out.push_str(&format!("# {deck_title}\n\n"));
+    out.push_str(&format!(
+        "対象ドキュメント **{} 件**（Vault 全体 {} 件）の自動集計ブリーフィング\n\n",
+        result.rows.len(),
+        result.total_objects
+    ));
+
+    // Slide 2: KPI & Grouped Summary
+    out.push_str("---\n\n## サマリ KPI\n\n");
+    out.push_str(&format!("- 対象件数: **{} 件**\n", result.rows.len()));
+    for (col, summary) in result.columns.iter().zip(&result.summaries) {
+        if let Some(sum) = summary.sum {
+            let label = col.display_label();
+            if sum.fract().abs() < 1e-6 {
+                out.push_str(&format!("- {label} 合計: **{}**\n", sum as i64));
+            } else {
+                out.push_str(&format!("- {label} 合計: **{sum:.2}**\n"));
+            }
+        }
+    }
+    if let Some(gb) = group_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let buckets = group_base_rows(result, objects, crosswalk, gb);
+        if !buckets.is_empty() {
+            out.push_str(&format!("\n### {} 別内訳\n\n", default_column_label(gb)));
+            out.push_str("| グループ | 件数 |\n| --- | ---: |\n");
+            for b in buckets.iter().take(8) {
+                out.push_str(&format!("| {} | {} |\n", md_escape_cell(&b.label), b.rows.len()));
+            }
+        }
+    }
+    out.push('\n');
+
+    // Optional Slide 3: Golden Entity Record
+    if let Some(g) = golden {
+        out.push_str(&format!(
+            "---\n\n## エンティティ統合ビュー: {}\n\n",
+            g.canonical_label
+        ));
+        out.push_str("| 属性 | 統合値 | 出典 |\n| --- | --- | --- |\n");
+        for attr in g.attributes.iter().take(8) {
+            out.push_str(&format!(
+                "| {} | {} | `{}` |\n",
+                md_escape_cell(default_column_label(&attr.key)),
+                md_escape_cell(&attr.value),
+                md_escape_cell(&attr.source_path)
+            ));
+        }
+        if !g.conflicts.is_empty() {
+            out.push_str(&format!(
+                "\n> 要確認: {} 件の属性に複数候補・表記ゆれがあります。\n",
+                g.conflicts.len()
+            ));
+        }
+        out.push('\n');
+    }
+
+    // Comparison table slides (max 6 columns x 8 rows per slide)
+    let visible_cols: Vec<(usize, &BaseColumnSpec)> =
+        result.columns.iter().enumerate().take(6).collect();
+    if !visible_cols.is_empty() && !result.rows.is_empty() {
+        let headers: Vec<String> = visible_cols
+            .iter()
+            .map(|(_, c)| md_escape_cell(&c.display_label()))
+            .collect();
+        let total_pages = result.rows.len().div_ceil(8);
+        for (page_idx, chunk) in result.rows.chunks(8).enumerate() {
+            out.push_str(&format!(
+                "---\n\n## 比較一覧 ({}/{})\n\n",
+                page_idx + 1,
+                total_pages
+            ));
+            out.push_str(&format!("| {} |\n", headers.join(" | ")));
+            out.push_str(&format!(
+                "| {} |\n",
+                vec!["---"; headers.len()].join(" | ")
+            ));
+            for row in chunk {
+                let cells: Vec<String> = visible_cols
+                    .iter()
+                    .map(|(i, _)| {
+                        let txt = row
+                            .cells
+                            .get(*i)
+                            .and_then(|o| o.as_ref())
+                            .map(|v| v.display_text())
+                            .unwrap_or_default();
+                        md_escape_cell(&txt)
+                    })
+                    .collect();
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4353,6 +4624,37 @@ mod tests {
         // Ensure sample_research_objects remains usable
         objects.clear();
         assert!(objects.is_empty());
+    }
+
+    #[test]
+    fn renders_markdown_report_and_marp_deck_from_base_and_golden_record() {
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[0].insert_property(
+            "amount",
+            PropertyValue::Number(120_000.0),
+            PropertySourceLayer::Sidecar,
+        );
+        let spec = synthesize_instant_base(&objects, None);
+        let eval = evaluate_base_view(&objects, &spec, None, "");
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        let golden = synthesize_entity_record(&clusters[0], &objects, None);
+
+        let report = render_base_markdown_report(&eval, &objects, None, Some(&golden), Some("status"));
+        assert!(report.contains("type: generated-report"));
+        assert!(report.contains("Golden Entity Record: 株式会社ソラネ"));
+        assert!(report.contains("グループ別サマリ"));
+        assert!(report.contains("[[refs/ontology_2026.pdf|Dynamic Ontology Survey]]"));
+
+        let deck = render_base_marp_deck(&eval, &objects, None, Some(&golden), Some("status"));
+        assert!(deck.contains("marp: true"));
+        assert!(deck.contains("## サマリ KPI"));
+        assert!(deck.contains("## エンティティ統合ビュー: 株式会社ソラネ"));
+        assert!(deck.contains("## 比較一覧 (1/1)"));
     }
 }
 
