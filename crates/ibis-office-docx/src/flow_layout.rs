@@ -106,7 +106,13 @@ pub enum Item {
     /// Not drawn: a cell of table `table` (its id), in row `row` from grid column `col` over `span` columns, `x`, `y`, `w` × `h`
     /// (the row's height; a cell merged down has one of these in each row it covers). Where the borders between cells are, for
     /// dragging a border (#355). `bare`: the sides with no border of its own (bits 0 top, 1 right, 2 bottom, 3 left), where the screen shows a grid line.
-    Cell { table: u32, row: u32, col: u32, span: u32, x: f32, y: f32, w: f32, h: f32, down: bool, bare: u8 },
+    Cell {
+        table: u32, row: u32, col: u32, span: u32,
+        x: f32, y: f32, w: f32, h: f32, down: bool, bare: u8,
+        /// The screen grid's rectangle on a turned page. The cell's layout
+        /// coordinates above are also used for table border gestures.
+        grid_rect: Option<[f32; 4]>,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -8247,7 +8253,12 @@ impl<'r> Layouter<'r> {
                     VerticalMerge::Start => spans_down(&grid, r, laid.col) > 1,
                     VerticalMerge::Continue => continues_below(t, &grid, r, laid.col),
                 };
-                items.push(Item::Cell { table: t.id, row: r as u32, col: laid.col as u32, span: laid.span as u32, x: raw_left, y: 0.0, w: raw_right - raw_left, h: heights[r], down, bare: cell.borders.iter().enumerate().fold(0u8, |m, (i, b)| if b.is_none() { m | 1 << i } else { m }) });
+                items.push(Item::Cell {
+                    table: t.id, row: r as u32, col: laid.col as u32, span: laid.span as u32,
+                    x: raw_left, y: 0.0, w: raw_right - raw_left, h: heights[r], down,
+                    bare: cell.borders.iter().enumerate().fold(0u8, |m, (i, b)| if b.is_none() { m | 1 << i } else { m }),
+                    grid_rect: None,
+                });
                 let (left, right) = if spacing > 0.0 {
                     (raw_left + half_sp, raw_right - half_sp)
                 } else {
@@ -10489,7 +10500,10 @@ fn offset(item: Item, dx: f32, dy: f32) -> Item {
         Item::Stroke { x, y, x2, y2, w, color } => Item::Stroke { x: x + dx, y: y + dy, x2: x2 + dx, y2: y2 + dy, w, color },
         Item::Shading { pattern, color, x, y, w, h } => Item::Shading { pattern, color, x: x + dx, y: y + dy, w, h },
         Item::CommentBubble { x, y, size } => Item::CommentBubble { x: x + dx, y: y + dy, size },
-        Item::Cell { table, row, col, span, x, y, w, h, down, bare } => Item::Cell { table, row, col, span, x: x + dx, y: y + dy, w, h, down, bare },
+        Item::Cell { table, row, col, span, x, y, w, h, down, bare, grid_rect } => Item::Cell {
+            table, row, col, span, x: x + dx, y: y + dy, w, h, down, bare,
+            grid_rect: grid_rect.map(|[x, y, w, h]| [x + dx, y + dy, w, h]),
+        },
     }
 }
 
@@ -11781,6 +11795,15 @@ fn turn_page_items(items: Vec<Item>, direction: ibis_doc_model::CellDirection, w
                 let (x, y, w, h) = rect(x, y, rw, rh);
                 out.push(Item::Rect { x, y, w, h, color });
             }
+            Item::Cell { table, row, col, span, x, y, w: rw, h: rh, down, bare, .. } => {
+                let (gx, gy, gw, gh) = rect(x, y, rw, rh);
+                // The four bits follow the edges clockwise from the top.
+                let bare = if tb { (bare << 1) | (bare >> 3) } else { (bare >> 1) | (bare << 3) };
+                out.push(Item::Cell {
+                    table, row, col, span, x, y, w: rw, h: rh, down,
+                    bare: bare & 0b1111, grid_rect: Some([gx, gy, gw, gh]),
+                });
+            }
             Item::Stroke { x, y, x2, y2, w: sw, color } => {
                 let ((x, y), (x2, y2)) = (at(x, y), at(x2, y2));
                 out.push(Item::Stroke { x, y, x2, y2, w: sw, color });
@@ -11826,6 +11849,30 @@ fn turn_page_items(items: Vec<Item>, direction: ibis_doc_model::CellDirection, w
 mod turn_japanese_tests {
     use super::{Item, turn_japanese};
     use std::sync::Arc;
+
+    #[test]
+    fn vertical_table_gridlines_follow_the_cell_bounds_and_edges() {
+        use ibis_doc_model::CellDirection;
+
+        // In layout coordinates the top and left edges have no border.
+        let cell = Item::Cell {
+            table: 1, row: 0, col: 0, span: 1,
+            x: 40.0, y: 60.0, w: 700.0, h: 20.0, down: false,
+            bare: 0b1001, grid_rect: None,
+        };
+        for (direction, expected_rect, expected_edges) in [
+            (CellDirection::TbRl, [520.0, 40.0, 20.0, 700.0], 0b0011),
+            (CellDirection::BtLr, [60.0, 60.0, 20.0, 700.0], 0b1100),
+        ] {
+            let items = super::turn_page_items(vec![cell.clone()], direction, 600.0, 800.0, &|_, _, _| 0.0);
+            let [Item::Cell { x, y, w, h, bare, grid_rect, .. }] = items.as_slice() else {
+                panic!("expected one cell");
+            };
+            assert_eq!(*grid_rect, Some(expected_rect), "{direction:?}");
+            assert_eq!(*bare, expected_edges, "{direction:?}");
+            assert_eq!([*x, *y, *w, *h], [40.0, 60.0, 700.0, 20.0]);
+        }
+    }
 
     #[test]
     fn cell_direction_distinguishes_rotated_and_upright_japanese() {
