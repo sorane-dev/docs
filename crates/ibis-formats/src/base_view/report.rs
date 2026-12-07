@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) ibis inc. and masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+
+use std::collections::BTreeSet;
+use ibis_doc_model::CellValue;
+use super::*;
+
+// ---------------------------------------------------------------------------
+// Action Execution Deliverables: Markdown Report & Marp Slide Deck (Step 3)
+// ---------------------------------------------------------------------------
+
+fn md_escape_cell(raw: &str) -> String {
+    raw.replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+/// Generate a portable Markdown summary & comparison report from an evaluated [`BaseViewResult`],
+/// optionally scoped to a [`GoldenEntityRecord`] and grouped by `group_by`.
+pub fn render_base_markdown_report(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+) -> String {
+    let report_title = if let Some(g) = golden {
+        format!("{} — {} レポート", result.title, g.canonical_label)
+    } else {
+        format!("{} レポート", result.title)
+    };
+    let mut out = String::new();
+    out.push_str("---\ntype: generated-report\n");
+    out.push_str(&format!("title: {}\n", yaml_quote(&report_title)));
+    if let Some(g) = golden {
+        out.push_str(&format!("entity: {}\n", yaml_quote(&g.canonical_label)));
+    }
+    out.push_str("---\n\n");
+    out.push_str(&format!("# {report_title}\n\n"));
+    out.push_str(&format!(
+        "- 対象件数: **{} 件**（Vault 全体 {} 件）\n",
+        result.rows.len(),
+        result.total_objects
+    ));
+    for (col, summary) in result.columns.iter().zip(&result.summaries) {
+        if let Some(sum) = summary.sum {
+            let label = col.display_label();
+            if sum.fract().abs() < 1e-6 {
+                out.push_str(&format!("- {label} 合計: **{}**\n", sum as i64));
+            } else {
+                out.push_str(&format!("- {label} 合計: **{sum:.2}**\n"));
+            }
+        }
+    }
+    out.push('\n');
+
+    if let Some(g) = golden {
+        out.push_str(&format!("## Golden Entity Record: {}\n\n", g.canonical_label));
+        out.push_str("| 属性 | 統合値 | 出典 |\n| --- | --- | --- |\n");
+        for attr in &g.attributes {
+            out.push_str(&format!(
+                "| {} | {} | `[[{}]]` |\n",
+                md_escape_cell(default_column_label(&attr.key)),
+                md_escape_cell(&attr.value),
+                md_escape_cell(&attr.source_path)
+            ));
+        }
+        out.push('\n');
+        if !g.conflicts.is_empty() {
+            out.push_str("### 要確認（値・表記の衝突）\n\n");
+            for c in &g.conflicts {
+                let vals: Vec<String> = c
+                    .values
+                    .iter()
+                    .map(|(val, src, _)| format!("{val} (`{src}`)"))
+                    .collect();
+                out.push_str(&format!(
+                    "- **{}**: {}\n",
+                    default_column_label(&c.key),
+                    vals.join(" / ")
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    if let Some(gb) = group_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let buckets = group_base_rows(result, objects, crosswalk, gb);
+        if !buckets.is_empty() {
+            out.push_str(&format!(
+                "## グループ別サマリ（{}）\n\n",
+                default_column_label(gb)
+            ));
+            out.push_str("| グループ | 件数 | 数値小計 |\n| --- | ---: | --- |\n");
+            for b in &buckets {
+                let sub = b
+                    .numeric_sums
+                    .iter()
+                    .map(|(k, v)| {
+                        if v.fract().abs() < 1e-6 {
+                            format!("{}: {}", default_column_label(k), *v as i64)
+                        } else {
+                            format!("{}: {v:.2}", default_column_label(k))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                out.push_str(&format!(
+                    "| {} | {} | {} |\n",
+                    md_escape_cell(&b.label),
+                    b.rows.len(),
+                    md_escape_cell(&sub)
+                ));
+            }
+            out.push('\n');
+        }
+    }
+
+    out.push_str("## 一覧テーブル\n\n");
+    if result.columns.is_empty() || result.rows.is_empty() {
+        out.push_str("_一致するレコードがありません。_\n");
+        return out;
+    }
+    let headers: Vec<String> = result
+        .columns
+        .iter()
+        .map(|c| md_escape_cell(&c.display_label()))
+        .collect();
+    out.push_str(&format!("| {} |\n", headers.join(" | ")));
+    out.push_str(&format!(
+        "| {} |\n",
+        vec!["---"; headers.len()].join(" | ")
+    ));
+    for row in &result.rows {
+        let cells: Vec<String> = result
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, col)| {
+                let txt = row
+                    .cells
+                    .get(i)
+                    .and_then(|o| o.as_ref())
+                    .map(|v| v.display_text())
+                    .unwrap_or_default();
+                if col.key == "title" {
+                    format!("[[{}|{}]]", md_escape_cell(&row.path), md_escape_cell(&txt))
+                } else {
+                    md_escape_cell(&txt)
+                }
+            })
+            .collect();
+        out.push_str(&format!("| {} |\n", cells.join(" | ")));
+    }
+    out
+}
+
+/// Generate a ready-to-present Marp Markdown slide deck (`marp: true`) from an evaluated
+/// [`BaseViewResult`], chunking comparison tables cleanly so slides never overflow.
+pub fn render_base_marp_deck(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+) -> String {
+    let deck_title = if let Some(g) = golden {
+        format!("{} — {}", result.title, g.canonical_label)
+    } else {
+        result.title.clone()
+    };
+    let mut out = String::new();
+    out.push_str("---\nmarp: true\npaginate: true\n");
+    out.push_str(&format!("title: {}\n", yaml_quote(&deck_title)));
+    out.push_str("---\n\n");
+
+    // Slide 1: Cover
+    out.push_str(&format!("# {deck_title}\n\n"));
+    out.push_str(&format!(
+        "対象ドキュメント **{} 件**（Vault 全体 {} 件）の自動集計ブリーフィング\n\n",
+        result.rows.len(),
+        result.total_objects
+    ));
+
+    // Slide 2: KPI & Grouped Summary
+    out.push_str("---\n\n## サマリ KPI\n\n");
+    out.push_str(&format!("- 対象件数: **{} 件**\n", result.rows.len()));
+    for (col, summary) in result.columns.iter().zip(&result.summaries) {
+        if let Some(sum) = summary.sum {
+            let label = col.display_label();
+            if sum.fract().abs() < 1e-6 {
+                out.push_str(&format!("- {label} 合計: **{}**\n", sum as i64));
+            } else {
+                out.push_str(&format!("- {label} 合計: **{sum:.2}**\n"));
+            }
+        }
+    }
+    if let Some(gb) = group_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let buckets = group_base_rows(result, objects, crosswalk, gb);
+        if !buckets.is_empty() {
+            out.push_str(&format!("\n### {} 別内訳\n\n", default_column_label(gb)));
+            out.push_str("| グループ | 件数 |\n| --- | ---: |\n");
+            for b in buckets.iter().take(8) {
+                out.push_str(&format!("| {} | {} |\n", md_escape_cell(&b.label), b.rows.len()));
+            }
+        }
+    }
+    out.push('\n');
+
+    // Optional Slide 3: Golden Entity Record
+    if let Some(g) = golden {
+        out.push_str(&format!(
+            "---\n\n## エンティティ統合ビュー: {}\n\n",
+            g.canonical_label
+        ));
+        out.push_str("| 属性 | 統合値 | 出典 |\n| --- | --- | --- |\n");
+        for attr in g.attributes.iter().take(8) {
+            out.push_str(&format!(
+                "| {} | {} | `{}` |\n",
+                md_escape_cell(default_column_label(&attr.key)),
+                md_escape_cell(&attr.value),
+                md_escape_cell(&attr.source_path)
+            ));
+        }
+        if !g.conflicts.is_empty() {
+            out.push_str(&format!(
+                "\n> 要確認: {} 件の属性に複数候補・表記ゆれがあります。\n",
+                g.conflicts.len()
+            ));
+        }
+        out.push('\n');
+    }
+
+    // Comparison table slides (max 6 columns x 8 rows per slide)
+    let visible_cols: Vec<(usize, &BaseColumnSpec)> =
+        result.columns.iter().enumerate().take(6).collect();
+    if !visible_cols.is_empty() && !result.rows.is_empty() {
+        let headers: Vec<String> = visible_cols
+            .iter()
+            .map(|(_, c)| md_escape_cell(&c.display_label()))
+            .collect();
+        let total_pages = result.rows.len().div_ceil(8);
+        for (page_idx, chunk) in result.rows.chunks(8).enumerate() {
+            out.push_str(&format!(
+                "---\n\n## 比較一覧 ({}/{})\n\n",
+                page_idx + 1,
+                total_pages
+            ));
+            out.push_str(&format!("| {} |\n", headers.join(" | ")));
+            out.push_str(&format!(
+                "| {} |\n",
+                vec!["---"; headers.len()].join(" | ")
+            ));
+            for row in chunk {
+                let cells: Vec<String> = visible_cols
+                    .iter()
+                    .map(|(i, _)| {
+                        let txt = row
+                            .cells
+                            .get(*i)
+                            .and_then(|o| o.as_ref())
+                            .map(|v| v.display_text())
+                            .unwrap_or_default();
+                        md_escape_cell(&txt)
+                    })
+                    .collect();
+                out.push_str(&format!("| {} |\n", cells.join(" | ")));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Vault Ontology x SQL / BI Integration (Step 4)
+// ---------------------------------------------------------------------------
+
+/// Materialize the Vault's dynamic ontology into 3 normalized [`ibis_doc_model::query::QTable`]s
+/// ready for in-memory Turso/SQLite `SELECT` / `JOIN` queries alongside CSV / Parquet / SQLite datasets:
+/// - `vault_objects`: `(path, title, kind, doc_type, has_sidecar, size_bytes, updated_at, tags)`
+/// - `vault_props`: `(path, key, value_text, value_num, source_layer)`
+/// - `vault_entities`: `(canonical_id, canonical_label, property_key, path, surface_form, has_variants, mention_count)`
+pub fn vault_ontology_to_qtables(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    clusters: &[EntityCluster],
+) -> Vec<(String, ibis_doc_model::query::QTable)> {
+    use ibis_doc_model::query::QTable;
+
+    let mut obj_rows = Vec::with_capacity(objects.len());
+    let mut prop_rows = Vec::new();
+
+    for obj in objects {
+        obj_rows.push(vec![
+            CellValue::Text(obj.path.clone()),
+            CellValue::Text(obj.title.clone()),
+            CellValue::Text(obj.kind.as_str().to_owned()),
+            obj.doc_type
+                .as_ref()
+                .map(|t| CellValue::Text(t.clone()))
+                .unwrap_or(CellValue::Empty),
+            CellValue::Bool(obj.sidecar_path.is_some()),
+            CellValue::Number(obj.size_bytes as f64),
+            CellValue::Text(format_epoch_utc(obj.modified_epoch)),
+            if obj.tags.is_empty() {
+                CellValue::Empty
+            } else {
+                CellValue::Text(obj.tags.join(", "))
+            },
+        ]);
+
+        let mut seen_keys: BTreeSet<String> = BTreeSet::new();
+        for (raw_k, prop) in &obj.properties {
+            let canonical = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_k))
+                .unwrap_or_else(|| normalize_key(raw_k));
+            if canonical.is_empty() || !seen_keys.insert(canonical.clone()) {
+                continue;
+            }
+            let resolved = obj
+                .resolve_value(&canonical, crosswalk)
+                .unwrap_or_else(|| prop.value.clone());
+            let num_cell = resolved
+                .as_number()
+                .map(CellValue::Number)
+                .unwrap_or(CellValue::Empty);
+            prop_rows.push(vec![
+                CellValue::Text(obj.path.clone()),
+                CellValue::Text(canonical),
+                CellValue::Text(resolved.display_text()),
+                num_cell,
+                CellValue::Text(format!("{:?}", prop.source).to_lowercase()),
+            ]);
+        }
+    }
+
+    let mut entity_rows = Vec::new();
+    for cluster in clusters {
+        for mention in &cluster.mentions {
+            entity_rows.push(vec![
+                CellValue::Text(cluster.canonical_id.clone()),
+                CellValue::Text(cluster.canonical_label.clone()),
+                CellValue::Text(cluster.property_key.clone()),
+                CellValue::Text(mention.path.clone()),
+                CellValue::Text(mention.raw_value.clone()),
+                CellValue::Bool(cluster.has_variants),
+                CellValue::Number(cluster.mentions.len() as f64),
+            ]);
+        }
+    }
+
+    let objects_table = QTable::from_rows(
+        vec![
+            "path".into(),
+            "title".into(),
+            "kind".into(),
+            "doc_type".into(),
+            "has_sidecar".into(),
+            "size_bytes".into(),
+            "updated_at".into(),
+            "tags".into(),
+        ],
+        obj_rows,
+    );
+    let props_table = QTable::from_rows(
+        vec![
+            "path".into(),
+            "key".into(),
+            "value_text".into(),
+            "value_num".into(),
+            "source_layer".into(),
+        ],
+        prop_rows,
+    );
+    let entities_table = QTable::from_rows(
+        vec![
+            "canonical_id".into(),
+            "canonical_label".into(),
+            "property_key".into(),
+            "path".into(),
+            "surface_form".into(),
+            "has_variants".into(),
+            "mention_count".into(),
+        ],
+        entity_rows,
+    );
+
+    vec![
+        ("vault_objects".into(), objects_table),
+        ("vault_props".into(), props_table),
+        ("vault_entities".into(), entities_table),
+    ]
+}
+
+/// Parse bounded UTF-8 CSV text into a [`ibis_doc_model::query::QTable`] for SQL JOINs
+/// alongside Vault ontology tables (auto-typing clean numeric cells while preserving leading-zero codes).
+pub fn csv_text_to_qtable(
+    csv_text: &str,
+    max_rows: usize,
+) -> Result<ibis_doc_model::query::QTable, Error> {
+    use ibis_doc_model::query::QTable;
+
+    let parsed_rows = parse_rfc4180_csv(csv_text, max_rows.saturating_add(1));
+    let Some(header_row) = parsed_rows.first() else {
+        return Err(Error::new("CSV にヘッダー列がありません"));
+    };
+    let headers: Vec<String> = header_row
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let trimmed = h.trim().trim_start_matches('\u{feff}');
+            if trimmed.is_empty() {
+                format!("col_{}", i + 1)
+            } else {
+                trimmed.to_owned()
+            }
+        })
+        .collect();
+    if headers.is_empty() {
+        return Err(Error::new("CSV にヘッダー列がありません"));
+    }
+
+    let mut rows = Vec::new();
+    for rec in parsed_rows.iter().skip(1).take(max_rows.max(1)) {
+        if rec.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        let mut row = Vec::with_capacity(headers.len());
+        for i in 0..headers.len() {
+            let raw = rec.get(i).map(String::as_str).unwrap_or("").trim();
+            if raw.is_empty() {
+                row.push(CellValue::Empty);
+            } else if let Some(pv) = parse_inline_property_value(&headers[i], raw) {
+                row.push(pv.to_cell_value());
+            } else {
+                row.push(CellValue::Empty);
+            }
+        }
+        rows.push(row);
+    }
+
+    Ok(QTable::from_rows(headers, rows))
+}
+
+fn parse_rfc4180_csv(input: &str, max_records: usize) -> Vec<Vec<String>> {
+    let mut records = Vec::new();
+    let mut row = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    field.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                field.push(ch);
+            }
+        } else {
+            match ch {
+                '"' if field.is_empty() => in_quotes = true,
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                }
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() >= max_records {
+                        return records;
+                    }
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    records.push(std::mem::take(&mut row));
+                    if records.len() >= max_records {
+                        return records;
+                    }
+                }
+                _ => field.push(ch),
+            }
+        }
+    }
+    if !field.is_empty() || !row.is_empty() {
+        row.push(field);
+        records.push(row);
+    }
+    records
+}
+
