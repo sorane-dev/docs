@@ -548,6 +548,75 @@ fn set_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
     }))
 }
 
+fn export_public_copy(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("path")?,
+        &["docx", "pptx", "xlsx", "pdf", "md", "markdown"],
+        true,
+    )?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("docx")
+        .to_ascii_lowercase();
+    let out_path = paths::resolve(
+        &service.allow_dirs,
+        args.str_arg("output_path")?,
+        &[ext.as_str()],
+        false,
+    )?;
+
+    let opt_str = |key: &str| -> Option<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let taxonomy = if let Some(tax_arg) = opt_str("taxonomy_path") {
+        let tax_path = paths::resolve(&service.allow_dirs, &tax_arg, &["yaml", "yml"], true)?;
+        let raw = fs::read_to_string(&tax_path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", tax_path.display())))?;
+        ibis_formats::sensitivity::ClassificationTaxonomy::from_yaml(&raw)
+            .map_err(ToolError::invalid)?
+    } else {
+        ibis_formats::sensitivity::ClassificationTaxonomy::resolve_for_dir(path.parent(), None)
+    };
+
+    let mut opts = ibis_formats::sensitivity::RemoveLabelOptions::default();
+    opts.sanitize = args
+        .get("sanitize")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    opts.ooxml_sanitize.strip_image_provenance = args
+        .get("strip_image_provenance")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    opts.allow_confidential = args
+        .get("allow_confidential")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    opts.taxonomy = Some(taxonomy);
+
+    let bytes = fs::read(&path)
+        .map_err(|e| ToolError::invalid(format!("{}: {e}", path.display())))?;
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let (out_bytes, report) =
+        ibis_formats::sensitivity::remove_classification_label(&bytes, file_name, &opts)
+            .map_err(ToolError::invalid)?;
+    write_new_copy(&out_path, &out_bytes)?;
+
+    Ok(json!({
+        "written": out_path.display().to_string(),
+        "bytes": out_bytes.len(),
+        "sha256": sha256_hex(&out_bytes),
+        "suggested_public_filename": report.suggested_public_filename,
+        "report": report,
+    }))
+}
+
 fn apply_pdf_watermark(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let path = paths::resolve(&service.allow_dirs, args.str_arg("path")?, &["pdf"], true)?;
     let out_path = paths::resolve(
@@ -721,6 +790,26 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: set_sensitivity_label,
         },
         Tool {
+            name: "app_export_public_copy",
+            description: "Prepare a public-release copy of a .docx, .pptx, .xlsx, .pdf, or .md file (strip_on_publish): removes Sorane-managed classification metadata and visual badges/headers/footers, sanitizes personal/hidden metadata by default, and suggests a filename with classification prefixes (e.g. 【機１】) stripped. Refuses Confidential/Restricted or DLP-blocked documents unless allow_confidential=true. The destination must not exist.",
+            access: Access::File,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Source unencrypted .docx, .pptx, .xlsx, .pdf, or .md path.")),
+                        ("output_path", string("New destination path (same extension). The file must not exist.")),
+                        ("taxonomy_path", string("Optional path to a custom classification taxonomy YAML file inside an allowed folder.")),
+                        ("sanitize", boolean("Run personal/hidden metadata sanitization alongside label removal (default true).")),
+                        ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance from embedded JPEG/PNG images during OOXML sanitization (default false).")),
+                        ("allow_confidential", boolean("Allow stripping Confidential/Restricted or DLP-blocked documents (default false; safety guard prevents accidental publication).")),
+                    ],
+                    &["path", "output_path"],
+                )
+            },
+            run: export_public_copy,
+        },
+        Tool {
             name: "app_set_pdf_password",
             description: "Write a new ISO 32000-2 Revision 6 (AES-256 / AESV3) password-protected copy of a PDF. Auto-generates a >=128-bit password if password is omitted or generate_password=true. The destination must not exist.",
             access: Access::File,
@@ -772,7 +861,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_distribution_package",
-            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, .json): inspect risks, sanitize, optionally embed per-recipient tag-driven classification/scope/purpose labels, stamp forensic watermarks, encrypt each copy (age public key or unique >=128-bit password), write a password-free audit manifest with policy warnings, and return separated out-of-band secrets.",
+            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, .json): inspect risks, sanitize, optionally embed per-recipient tag-driven classification/scope/purpose labels, enforce tag encryption policy, stamp forensic watermarks, encrypt each copy (age public key or unique >=128-bit password), optionally auto-sign with detached Ed25519 signatures (SSHSIG .sig or OpenPGP .asc), write a password-free audit manifest, and return separated out-of-band secrets.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -812,11 +901,20 @@ pub(crate) fn tools() -> Vec<Tool> {
                                 "items": { "type": "string" }
                             }),
                         ),
+                        ("taxonomy_path", string("Optional path to a custom classification taxonomy YAML file inside an allowed folder.")),
                         ("sensitivity", string("Optional sensitivity classification name stamped into every copy (e.g. '社外秘').")),
                         ("distribution_purpose", string("Optional distribution purpose recorded in manifest and embedded in copies (e.g. '見積審査用').")),
                         ("handling_notice", string("Optional handling instruction embedded in copies (e.g. '再配布・外部AI入力禁止').")),
                         ("embed_classification_label", boolean("Embed per-recipient classification metadata + visual labels in each copy (auto-enabled when classification_tags, sensitivity, distribution_purpose, handling_notice, or distribution_scope is set).")),
                         ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password or recipient age public keys (default true).")),
+                        ("enforce_policy", boolean("Abort with an error if the resolved classification policy has require_encryption=true and encrypt=false (default false; otherwise records a manifest policy_warning).")),
+                        ("sign", boolean("Generate a detached Ed25519 signature sidecar (.sig or .asc) for every distributed copy (default false).")),
+                        ("sign_when_recommended", boolean("Automatically sign every distributed copy when the resolved classification policy has recommend_signature=true, e.g. NCO 完全性2 (default false).")),
+                        ("signature_format", string("Detached signature format when signing: sshsig (default, writes .sig) or openpgp_detached (writes .asc).")),
+                        ("signing_seed_hex", string("Optional 64-hex-char 32-byte Ed25519 signing seed. If omitted when signing, a fresh OS-random key is generated.")),
+                        ("signer_label", string("Optional signer identity comment embedded in the exported verification public key.")),
+                        ("signing_namespace", string("Optional SSHSIG signing namespace (default 'file').")),
+                        ("write_public_key", boolean("Write distribution-signing-key.pub/.asc into output_dir when copies are signed (default true).")),
                         ("preset", string("Password preset: compact96, standard128 (default), or high256.")),
                         ("allow_print", boolean("Allow printing for encrypted PDF copies (default true).")),
                         ("allow_copy", boolean("Allow copying for encrypted PDF copies (default false).")),
@@ -1641,5 +1739,163 @@ tags:
         assert_eq!(res_custom["suggested_filename"], "【閣議】整備計画.docx");
         assert_eq!(res_custom["effective_policy"]["require_encryption"], true);
         assert_eq!(res_custom["effective_policy"]["recommend_signature"], true);
+    }
+
+    #[test]
+    fn export_public_copy_strips_nco_c1_and_refuses_c2_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        let blank = ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap();
+        let src = dir.path().join("draft.docx");
+        fs::write(&src, &blank).unwrap();
+
+        // 1. Stamp NCO 機密性1 (Public) into a prefixed file and export a public copy.
+        let c1_path = dir.path().join("【機１】プレスリリース.docx");
+        svc.call(
+            "app_set_sensitivity_label",
+            &json!({
+                "path": src.to_string_lossy(),
+                "output_path": c1_path.to_string_lossy(),
+                "profile": "nco-gov",
+                "tags": ["機密性1"],
+                "distribution_scope": "報道関係各位",
+            }),
+        )
+        .unwrap();
+
+        let pub_path = dir.path().join("プレスリリース-public.docx");
+        let pub_res = svc
+            .call(
+                "app_export_public_copy",
+                &json!({
+                    "path": c1_path.to_string_lossy(),
+                    "output_path": pub_path.to_string_lossy(),
+                }),
+            )
+            .unwrap();
+        assert_eq!(pub_res["suggested_public_filename"], "プレスリリース.docx");
+        assert_eq!(pub_res["report"]["sanitized"], true);
+        assert_eq!(pub_res["report"]["classification_removed"], true);
+
+        let inspected = svc
+            .call(
+                "app_get_sensitivity_label",
+                &json!({ "path": pub_path.to_string_lossy() }),
+            )
+            .unwrap();
+        assert!(inspected["sensitivity_label"].is_null());
+
+        // 2. Stamp NCO 機密性2 (Confidential) -> refused by default, allowed with allow_confidential=true.
+        let c2_path = dir.path().join("【機２】内部会議資料.docx");
+        svc.call(
+            "app_set_sensitivity_label",
+            &json!({
+                "path": src.to_string_lossy(),
+                "output_path": c2_path.to_string_lossy(),
+                "profile": "nco-gov",
+                "tags": ["機密性2", "複製禁止"],
+            }),
+        )
+        .unwrap();
+
+        let blocked_out = dir.path().join("should-not-exist.docx");
+        let err = svc
+            .call(
+                "app_export_public_copy",
+                &json!({
+                    "path": c2_path.to_string_lossy(),
+                    "output_path": blocked_out.to_string_lossy(),
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("allow_confidential=true"), "got: {}", err.message);
+        assert!(!blocked_out.exists());
+
+        let forced_out = dir.path().join("内部会議資料-declassified.docx");
+        let forced = svc
+            .call(
+                "app_export_public_copy",
+                &json!({
+                    "path": c2_path.to_string_lossy(),
+                    "output_path": forced_out.to_string_lossy(),
+                    "allow_confidential": true,
+                }),
+            )
+            .unwrap();
+        assert_eq!(forced["suggested_public_filename"], "内部会議資料.docx");
+        assert_eq!(forced["report"]["classification_removed"], true);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn distribution_package_enforces_policy_and_auto_signs_nco_i2() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("official.pdf");
+        fs::write(&src, minimal_pdf()).unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. enforce_policy=true rejects encrypt=false for NCO 機密性2.
+        let blocked_dir = dir.path().join("blocked");
+        let err = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": blocked_dir.to_string_lossy(),
+                    "recipients": [{ "id": "agency", "display_name": "Agency" }],
+                    "classification_profile": "nco-gov",
+                    "classification_tags": ["機密性2", "完全性2"],
+                    "encrypt": false,
+                    "enforce_policy": true,
+                }),
+            )
+            .unwrap_err();
+        assert!(err.message.contains("require_encryption=true"), "got: {}", err.message);
+
+        // 2. encrypt=true + enforce_policy=true + sign_when_recommended=true signs with SSHSIG and writes .sig + .pub.
+        let out_dir = dir.path().join("signed-out");
+        let res = svc
+            .call(
+                "app_export_distribution_package",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_dir": out_dir.to_string_lossy(),
+                    "recipients": [{ "id": "agency", "display_name": "Agency" }],
+                    "classification_profile": "nco-gov",
+                    "classification_tags": ["機密性2", "完全性2"],
+                    "encrypt": true,
+                    "enforce_policy": true,
+                    "sign_when_recommended": true,
+                    "signature_format": "sshsig",
+                    "signer_label": "gov-dist@example.go.jp",
+                }),
+            )
+            .unwrap();
+
+        let pub_key_path = res["signing_public_key_path"]
+            .as_str()
+            .expect("signing public key written");
+        assert!(pub_key_path.ends_with("distribution-signing-key.pub"));
+        let file0 = &res["written_files"][0];
+        let doc_path = file0["path"].as_str().unwrap();
+        let sig_path = file0["signature_path"].as_str().expect("sidecar .sig written");
+        assert!(sig_path.ends_with(".pdf.sig"));
+
+        // Verify the written encrypted copy + detached .sig sidecar using app_get_detached_signature.
+        let verify = svc
+            .call(
+                "app_get_detached_signature",
+                &json!({
+                    "path": doc_path,
+                    "signature_path": sig_path,
+                    "public_key_path": pub_key_path,
+                    "namespace": "file",
+                }),
+            )
+            .unwrap();
+        assert_eq!(verify["verification"]["verified"], true);
+        assert_eq!(verify["verification"]["crypto_valid"], true);
     }
 }
