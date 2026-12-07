@@ -2479,7 +2479,7 @@ pub(crate) fn classification_badge_shape(
     id: ShapeId,
 ) -> Shape {
     let badge_text = label.format_badge_text();
-    let colors = label.level.badge_colors();
+    let colors = label.badge_colors();
     let bg = bg_override.unwrap_or(colors.bg);
     let border = if bg_override.is_some() { bg } else { colors.border };
 

@@ -18,7 +18,8 @@ use crate::markdown::slide_layout::{
     CLASSIFICATION_HEADER_SHAPE_NAME, classification_badge_shape, classification_banner_shape,
 };
 use crate::sensitivity::{
-    ALL_SORANE_PROPERTY_NAMES, LabelPlacement, SensitivityLabel, is_sensitivity_property_name,
+    ALL_SORANE_PROPERTY_NAMES, ClassificationTaxonomy, EffectivePolicySummary, LabelPlacement,
+    SensitivityLabel, is_sensitivity_property_name,
 };
 
 /// Invisible U+2060 WORD JOINER marker prepended to Sorane-managed DOCX header/footer
@@ -35,10 +36,10 @@ pub struct ApplyLabelOptions {
     /// Whether to place the visual badge on cover/first slides in PPTX (default `true`).
     #[serde(default = "default_true")]
     pub show_on_cover: bool,
-    /// Optional custom header template (supports `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
+    /// Optional custom header template (supports `{sensitivity}`, `{tags}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header_template: Option<String>,
-    /// Optional custom footer template (supports `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
+    /// Optional custom footer template (supports `{sensitivity}`, `{tags}`, `{distribution_scope}`, `{distribution_purpose}`, etc.).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footer_template: Option<String>,
 }
@@ -69,8 +70,27 @@ pub struct ApplyLabelReport {
     pub visual_label_applied: bool,
     pub visual_locations: Vec<String>,
     pub replaced_existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_filename: Option<String>,
+    #[serde(default)]
+    pub effective_policy: EffectivePolicySummary,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+fn resolve_report_policy(label: &SensitivityLabel) -> EffectivePolicySummary {
+    label
+        .effective_policy
+        .clone()
+        .unwrap_or_else(|| label.evaluate_policy(&ClassificationTaxonomy::builtin_default()))
+}
+
+fn compute_suggested_filename(label: &SensitivityLabel, filename: Option<&str>) -> Option<String> {
+    let name = filename?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    label.suggested_filename(name)
 }
 
 /// Idempotently embed sensitivity classification, distribution scope/purpose, and
@@ -92,22 +112,24 @@ pub fn apply_classification_label(
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default();
 
-    if bytes.starts_with(b"%PDF-") || ext == "pdf" {
-        return apply_to_pdf(bytes, opts);
-    }
-    if bytes.starts_with(b"PK\x03\x04") || matches!(ext.as_str(), "docx" | "pptx" | "xlsx") {
-        return apply_to_ooxml(bytes, opts);
-    }
-    if matches!(ext.as_str(), "md" | "markdown")
+    let (out, mut report) = if bytes.starts_with(b"%PDF-") || ext == "pdf" {
+        apply_to_pdf(bytes, opts)?
+    } else if bytes.starts_with(b"PK\x03\x04") || matches!(ext.as_str(), "docx" | "pptx" | "xlsx") {
+        apply_to_ooxml(bytes, opts)?
+    } else if matches!(ext.as_str(), "md" | "markdown")
         || bytes.starts_with(b"---\n")
         || bytes.starts_with(b"---\r\n")
     {
-        return apply_to_markdown(bytes, opts);
-    }
+        apply_to_markdown(bytes, opts)?
+    } else {
+        return Err(format!(
+            "unsupported format for classification labeling (ext={ext:?}); expected docx, pptx, xlsx, pdf, or md"
+        ));
+    };
 
-    Err(format!(
-        "unsupported format for classification labeling (ext={ext:?}); expected docx, pptx, xlsx, pdf, or md"
-    ))
+    report.suggested_filename = compute_suggested_filename(&opts.label, filename);
+    report.effective_policy = resolve_report_policy(&opts.label);
+    Ok((out, report))
 }
 
 fn apply_to_pdf(
@@ -172,7 +194,7 @@ fn apply_to_pdf(
     let pdf_opts = ibis_pdf::page_ops::ClassificationBannerOptions {
         header_text,
         footer_text,
-        rgb: label.level.pdf_rgb(),
+        rgb: label.pdf_rgb(),
         font_size_pt: 8.5,
         info_entries: label.to_info_entries(),
         remove_info_keys: ALL_SORANE_PROPERTY_NAMES
@@ -191,6 +213,7 @@ fn apply_to_pdf(
         visual_locations.push("pdf_footer".to_string());
     }
     let has_non_ascii = !label.display_name.is_ascii()
+        || label.tags.iter().any(|t| !t.is_ascii())
         || label.distribution_scope.as_deref().is_some_and(|s| !s.is_ascii())
         || label.distribution_purpose.as_deref().is_some_and(|s| !s.is_ascii());
     let note = if has_non_ascii && !visual_locations.is_empty() {
@@ -212,6 +235,8 @@ fn apply_to_pdf(
             visual_label_applied: !visual_locations.is_empty(),
             visual_locations,
             replaced_existing: rep.replaced_existing,
+            suggested_filename: None,
+            effective_policy: EffectivePolicySummary::default(),
             note,
         },
     ))
@@ -271,7 +296,7 @@ fn build_docx_label_paragraph(
         .paragraph_style_named(style_name)
         .map(str::to_string)
         .or_else(|| flow.styles.default_paragraph.clone());
-    let badge_color = label.level.badge_colors().bg;
+    let badge_color = label.badge_colors().bg;
 
     let custom_tpl = if footer {
         opts.footer_template.as_deref()
@@ -406,6 +431,8 @@ fn apply_to_docx(
             visual_label_applied: !visual_locations.is_empty(),
             visual_locations,
             replaced_existing,
+            suggested_filename: None,
+            effective_policy: EffectivePolicySummary::default(),
             note: None,
         },
     ))
@@ -506,7 +533,7 @@ fn apply_to_pptx(
                     true,
                     slide_size,
                     font.as_deref(),
-                    opts.label.level.badge_colors().bg,
+                    opts.label.badge_colors().bg,
                     hid,
                 ));
                 slide
@@ -574,6 +601,8 @@ fn apply_to_pptx(
             visual_label_applied: !visual_locations.is_empty(),
             visual_locations,
             replaced_existing,
+            suggested_filename: None,
+            effective_policy: EffectivePolicySummary::default(),
             note: None,
         },
     ))
@@ -685,6 +714,8 @@ fn apply_to_xlsx(
             visual_label_applied: !visual_locations.is_empty(),
             visual_locations,
             replaced_existing,
+            suggested_filename: None,
+            effective_policy: EffectivePolicySummary::default(),
             note: None,
         },
     ))
@@ -722,11 +753,16 @@ fn is_managed_markdown_key(line: &str) -> bool {
             norm.as_str(),
             "sensitivity"
                 | "sensitivity_level"
+                | "classification_profile"
+                | "classification_tags"
+                | "handling_tags"
+                | "restriction_tags"
                 | "distribution_scope"
                 | "distribution_purpose"
                 | "handling_notice"
                 | "classification_owner"
                 | "label_owner"
+                | "classification_contact"
                 | "valid_until"
                 | "label_placement"
                 | "classification_placement"
@@ -767,10 +803,16 @@ fn apply_to_markdown(
         }
         if let Some((fm_end, body_start)) = found_end {
             let fm_block = &after_open[..fm_end];
+            let mut skipping_managed_block = false;
             for line in fm_block.lines() {
+                if skipping_managed_block && (line.starts_with(' ') || line.starts_with('\t')) {
+                    continue;
+                }
                 if is_managed_markdown_key(line) {
                     replaced_existing = true;
+                    skipping_managed_block = true;
                 } else {
+                    skipping_managed_block = false;
                     kept_fm_lines.push(line.to_string());
                 }
             }
@@ -783,10 +825,23 @@ fn apply_to_markdown(
     }
 
     let label = &opts.label;
+    if let Some(profile) = label.profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("classification_profile: {}", quote_yaml_scalar(profile)));
+    }
     kept_fm_lines.push(format!(
         "sensitivity: {}",
         quote_yaml_scalar(&label.format_badge_text())
     ));
+    let clean_tags: Vec<String> = label
+        .tags
+        .iter()
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+        .map(quote_yaml_scalar)
+        .collect();
+    if !clean_tags.is_empty() {
+        kept_fm_lines.push(format!("classification_tags: [{}]", clean_tags.join(", ")));
+    }
     if let Some(scope) = label.distribution_scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         kept_fm_lines.push(format!("distribution_scope: {}", quote_yaml_scalar(scope)));
     }
@@ -798,6 +853,9 @@ fn apply_to_markdown(
     }
     if let Some(owner) = label.owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         kept_fm_lines.push(format!("classification_owner: {}", quote_yaml_scalar(owner)));
+    }
+    if let Some(contact) = label.contact.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        kept_fm_lines.push(format!("classification_contact: {}", quote_yaml_scalar(contact)));
     }
     if let Some(until) = label.valid_until.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         kept_fm_lines.push(format!("valid_until: {}", quote_yaml_scalar(until)));
@@ -829,6 +887,8 @@ fn apply_to_markdown(
             visual_label_applied: false,
             visual_locations: vec!["frontmatter".to_string()],
             replaced_existing,
+            suggested_filename: None,
+            effective_policy: EffectivePolicySummary::default(),
             note: Some(
                 "Classification metadata written to YAML frontmatter; visual labels render automatically when exporting to DOCX or PPTX."
                     .to_string(),

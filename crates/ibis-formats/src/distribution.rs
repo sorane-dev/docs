@@ -60,6 +60,10 @@ pub struct DistributionOptions {
     pub pdf_permissions: Permissions,
     /// Caller-supplied UTC date/timestamp string (e.g. `"2026-12-06"`).
     pub timestamp_label: String,
+    /// Optional classification profile name (e.g. `"nco-gov"`, `"corporate"`, `"tlp"`).
+    pub classification_profile: Option<String>,
+    /// Optional structured classification & handling restriction tags (e.g. `["機密性2", "完全性2", "複製禁止"]`).
+    pub classification_tags: Vec<String>,
     /// Optional sensitivity classification name stamped into each copy (e.g. `"社外秘"`).
     pub sensitivity: Option<String>,
     /// Optional distribution purpose stamped into each copy & manifest (e.g. `"見積審査用"`).
@@ -67,8 +71,8 @@ pub struct DistributionOptions {
     /// Optional handling notice stamped into each copy (e.g. `"再配布・外部AI入力禁止"`).
     pub handling_notice: Option<String>,
     /// Embed per-recipient classification metadata + visual label on each distributed copy.
-    /// Automatically activated whenever `sensitivity`, `distribution_purpose`, `handling_notice`,
-    /// or a recipient's `distribution_scope` is specified.
+    /// Automatically activated whenever `classification_tags`, `sensitivity`, `distribution_purpose`,
+    /// `handling_notice`, or a recipient's `distribution_scope` is specified.
     pub embed_classification_label: bool,
 }
 
@@ -88,6 +92,8 @@ impl Default for DistributionOptions {
                 annotate: false,
             },
             timestamp_label: String::new(),
+            classification_profile: None,
+            classification_tags: Vec::new(),
             sensitivity: None,
             distribution_purpose: None,
             handling_notice: None,
@@ -132,6 +138,8 @@ pub struct DistributionManifest {
     pub distribution_purpose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sensitivity_label: Option<SensitivityLabel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ooxml_risks: Option<RiskReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -376,7 +384,14 @@ pub fn prepare_distribution_packages(
             base_bytes.clone()
         };
 
+        let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            None,
+            opts.classification_profile
+                .as_deref()
+                .or_else(|| sensitivity_label.as_ref().and_then(|l| l.profile.as_deref())),
+        );
         let should_embed_label = opts.embed_classification_label
+            || !opts.classification_tags.is_empty()
             || opts.sensitivity.is_some()
             || opts.distribution_purpose.is_some()
             || opts.handling_notice.is_some()
@@ -391,10 +406,27 @@ pub fn prepare_distribution_packages(
             || is_ooxml
             || matches!(format.as_str(), "md" | "markdown");
         if should_embed_label && can_stamp_label {
-            let mut per_recipient_label = if let Some(ref name) = opts.sensitivity {
-                SensitivityLabel::from_name(name)
+            let mut per_recipient_label = if !opts.classification_tags.is_empty() {
+                let mut lbl = SensitivityLabel::from_tags(
+                    opts.classification_tags.clone(),
+                    opts.classification_profile.as_deref(),
+                    Some(&taxonomy),
+                );
+                if let Some(ref name) = opts.sensitivity {
+                    lbl.display_name = name.clone();
+                }
+                lbl
+            } else if let Some(ref name) = opts.sensitivity {
+                let mut lbl = SensitivityLabel::from_name(name);
+                if let Some(ref prof) = opts.classification_profile {
+                    lbl.profile = Some(prof.clone());
+                }
+                lbl.resolve_with_taxonomy(&taxonomy);
+                lbl
             } else if let Some(existing) = sensitivity_label.as_ref() {
-                existing.clone()
+                let mut lbl = existing.clone();
+                lbl.resolve_with_taxonomy(&taxonomy);
+                lbl
             } else if !opts.watermark_prefix.trim().is_empty() {
                 SensitivityLabel::from_name(&opts.watermark_prefix)
             } else {
@@ -515,6 +547,59 @@ pub fn prepare_distribution_packages(
         });
     }
 
+    // Evaluate effective classification policy for manifest-level warnings (e.g. NCO 暗号化必須 / 完全性2).
+    let batch_taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+        None,
+        opts.classification_profile
+            .as_deref()
+            .or_else(|| sensitivity_label.as_ref().and_then(|l| l.profile.as_deref())),
+    );
+    let effective_batch_label: Option<SensitivityLabel> = if !opts.classification_tags.is_empty() {
+        let mut lbl = SensitivityLabel::from_tags(
+            opts.classification_tags.clone(),
+            opts.classification_profile.as_deref(),
+            Some(&batch_taxonomy),
+        );
+        if let Some(ref name) = opts.sensitivity {
+            lbl.display_name = name.clone();
+        }
+        lbl.distribution_purpose = opts.distribution_purpose.clone();
+        lbl.handling_notice = opts.handling_notice.clone();
+        Some(lbl)
+    } else if let Some(ref name) = opts.sensitivity {
+        let mut lbl = SensitivityLabel::from_name(name);
+        if let Some(ref prof) = opts.classification_profile {
+            lbl.profile = Some(prof.clone());
+        }
+        lbl.distribution_purpose = opts.distribution_purpose.clone();
+        lbl.handling_notice = opts.handling_notice.clone();
+        lbl.resolve_with_taxonomy(&batch_taxonomy);
+        Some(lbl)
+    } else {
+        sensitivity_label.map(|mut l| {
+            l.resolve_with_taxonomy(&batch_taxonomy);
+            l
+        })
+    };
+
+    let mut policy_warnings = Vec::new();
+    if let Some(ref lbl) = effective_batch_label
+        && let Some(ref pol) = lbl.effective_policy
+    {
+        if pol.require_encryption && !opts.encrypt {
+            policy_warnings.push(
+                "Classification tag policy requires encryption (require_encryption=true), but encrypt=false was requested."
+                    .to_string(),
+            );
+        }
+        if pol.recommend_signature {
+            policy_warnings.push(
+                "Classification tag policy recommends a tamper-evident digital signature or timestamp (e.g. app_apply_detached_signature)."
+                    .to_string(),
+            );
+        }
+    }
+
     let manifest = DistributionManifest {
         schema: "sorane.docs.distribution_manifest.v1".to_string(),
         source_filename: source_filename.to_string(),
@@ -522,7 +607,8 @@ pub fn prepare_distribution_packages(
         format,
         sanitized: opts.sanitize,
         distribution_purpose: opts.distribution_purpose.clone(),
-        sensitivity_label,
+        sensitivity_label: effective_batch_label,
+        policy_warnings,
         ooxml_risks,
         pdf_risks,
         entries,

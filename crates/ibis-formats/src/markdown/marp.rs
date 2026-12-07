@@ -168,11 +168,20 @@ fn is_directive(text: &str) -> bool {
                 | "sensitivity"
                 | "confidentiality"
                 | "classification"
+                | "classification_profile"
+                | "classification_tags"
+                | "handling_tags"
+                | "restriction_tags"
+                | "classification_owner"
+                | "classification_contact"
                 | "distribution_scope"
                 | "distribution_purpose"
                 | "handling_notice"
                 | "label_placement"
                 | "label_on_cover"
+                | "格付"
+                | "取扱制限"
+                | "連絡先"
         )
     })
 }
