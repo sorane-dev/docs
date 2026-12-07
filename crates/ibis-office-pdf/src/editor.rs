@@ -51,6 +51,8 @@ pub struct State {
 pub struct Ui {
     pub canvas: Option<(f32, f32, f32)>,
     pub dragging: bool,
+    #[cfg(not(target_family = "wasm"))]
+    pub redaction_drag_anchor: Option<(usize, f32, f32)>,
     /// The width in points of the widest page (kept here: the zoom that fits the width is asked for while the viewer's lock is held).
     pub widest: f32,
 }
@@ -609,6 +611,12 @@ impl FormatEditor for PdfDocument {
         if in_field && !((keystroke.modifiers.platform || (keystroke.modifiers.control && !cfg!(target_os = "macos"))) && keystroke.key == "f") {
             return false;
         }
+        // Escape in PDF redaction draw mode returns directly to the redaction modal dialog.
+        #[cfg(not(target_family = "wasm"))]
+        if editor.pdf_redaction_draw_mode() && keystroke.key == "escape" {
+            editor.pdf_redaction_set_draw_mode(false, window, cx);
+            return true;
+        }
         // PageDown and PageUp: the next and the previous page.
         let m = &keystroke.modifiers;
         if !in_field && !(m.platform || m.control || m.alt || m.shift) && matches!(keystroke.key.as_str(), "pagedown" | "pageup") {
@@ -775,6 +783,14 @@ impl FormatEditor for PdfDocument {
         });
         let geometry_handles = editor.format_state::<State>().and_then(|s| s.geometry_edit.as_ref())
             .map(|mode| (mode.targets_page, mode.targets.clone(), mode.drag.as_ref().map(|drag| geometry_drag::ghost(drag, &mode.targets)), mode.hover));
+        #[cfg(not(target_family = "wasm"))]
+        let redaction_boxes = editor.pdf_redaction_overlay_boxes();
+        #[cfg(not(target_family = "wasm"))]
+        let redaction_drag = editor.pdf_redaction_drag_preview();
+        #[cfg(not(target_family = "wasm"))]
+        let redaction_bar = editor.pdf_redaction_draw_mode().then(|| redaction_draw_bar(editor, cx));
+        #[cfg(target_family = "wasm")]
+        let redaction_bar: Option<AnyElement> = None;
 
         let pages = div()
             .relative()
@@ -848,6 +864,44 @@ impl FormatEditor for PdfDocument {
                                                     cx,
                                                 );
                                                 paint_marks(&mut guard, idx, x, y, scale, window);
+                                                #[cfg(not(target_family = "wasm"))]
+                                                {
+                                                    let page_info = guard.pages[idx].clone();
+                                                    for rbox in redaction_boxes.iter().filter(|b| b.page_0based == idx) {
+                                                        let sr = ibis_pdf::redaction::pdf_rect_to_scene_rect(rbox.pdf_rect, &page_info);
+                                                        let bx = x + sr.x0.min(sr.x1) * scale;
+                                                        let by = y + sr.y0.min(sr.y1) * scale;
+                                                        let bw = sr.width().max(2.0) * scale;
+                                                        let bh = sr.height().max(2.0) * scale;
+                                                        let (bg, border, width) = if rbox.selected {
+                                                            let border = if rbox.manual { rgb(0x991b1b) } else { rgb(0xdc2626) };
+                                                            (hsla(0.0, 0.85, 0.45, 0.25), border, 2.0)
+                                                        } else {
+                                                            (gpui_kit::transparent_black(), hsla(0.0, 0.0, 0.45, 0.50).into(), 1.0)
+                                                        };
+                                                        window.paint_quad(
+                                                            fill(Bounds { origin: point(px(bx), px(by)), size: size(px(bw), px(bh)) }, bg)
+                                                                .border_widths(px(width))
+                                                                .border_color(border),
+                                                        );
+                                                    }
+                                                    if let Some((drag_page, sr)) = redaction_drag
+                                                        && drag_page == idx
+                                                    {
+                                                        let bx = x + sr.x0.min(sr.x1) * scale;
+                                                        let by = y + sr.y0.min(sr.y1) * scale;
+                                                        let bw = sr.width().max(1.0) * scale;
+                                                        let bh = sr.height().max(1.0) * scale;
+                                                        window.paint_quad(
+                                                            fill(
+                                                                Bounds { origin: point(px(bx), px(by)), size: size(px(bw), px(bh)) },
+                                                                hsla(0.0, 0.90, 0.48, 0.22),
+                                                            )
+                                                            .border_widths(px(2.0))
+                                                            .border_color(rgb(0xef4444)),
+                                                        );
+                                                    }
+                                                }
                                                 if let Some((page, targets, ghost, hover)) = &geometry_handles
                                                     && *page == idx
                                                 {
@@ -898,7 +952,8 @@ impl FormatEditor for PdfDocument {
             .scrollbar(&editor.workspace_scroll, ScrollbarAxis::Both)
             .children(find_bar)
             .children(page_bar)
-            .children(label_bar);
+            .children(label_bar)
+            .children(redaction_bar);
         if let Some(bar) = editor.render_infobar(cx) {
             div()
                 .flex()
@@ -939,6 +994,17 @@ fn paint_marks(viewer: &mut PdfViewerState, page: usize, left: f32, top: f32, sc
 fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<BaseEditor>) {
     window.focus(&editor.focus_handle, cx);
     let Some((page, x, y)) = pdf_point(editor, event.position) else { return };
+    #[cfg(not(target_family = "wasm"))]
+    if editor.pdf_redaction_draw_mode() {
+        if let Some(state) = editor.format_state::<State>() {
+            state.ui.lock().expect("pdf ui lock").redaction_drag_anchor = Some((page, x, y));
+        }
+        editor.pdf_redaction_set_drag_preview(
+            Some((page, ibis_pdf::PdfRect { x0: x, y0: y, x1: x, y1: y })),
+            cx,
+        );
+        return;
+    }
     if geometry_drag::press(editor, page, x, y, cx) { return; }
     let Some(state) = editor.format_state::<State>() else { return };
     {
@@ -956,6 +1022,39 @@ fn press(editor: &mut BaseEditor, event: &MouseDownEvent, window: &mut Window, c
 
 /// The drag: the selection reaches to the character under the pointer.
 fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEditor>) {
+    #[cfg(not(target_family = "wasm"))]
+    if editor.pdf_redaction_draw_mode() {
+        if event.pressed_button == Some(MouseButton::Left)
+            && let Some(anchor) = editor
+                .format_state::<State>()
+                .and_then(|s| s.ui.lock().expect("pdf ui lock").redaction_drag_anchor)
+            && let Some((cur_page, cx_pt, cy_pt)) = pdf_point(editor, event.position)
+        {
+            let (start_page, sx, sy) = anchor;
+            let (ex, ey) = if cur_page == start_page {
+                (cx_pt, cy_pt)
+            } else {
+                // Clamp vertically to the starting page if the pointer dragged across a page gap.
+                let page_h = viewer_of(editor)
+                    .and_then(|v| v.lock().ok()?.pages.get(start_page).map(|p| p.crop_box.height()))
+                    .unwrap_or(842.0);
+                (cx_pt, if cur_page > start_page { page_h } else { 0.0 })
+            };
+            editor.pdf_redaction_set_drag_preview(
+                Some((
+                    start_page,
+                    ibis_pdf::PdfRect {
+                        x0: sx.min(ex),
+                        y0: sy.min(ey),
+                        x1: sx.max(ex),
+                        y1: sy.max(ey),
+                    },
+                )),
+                cx,
+            );
+        }
+        return;
+    }
     if event.pressed_button == Some(MouseButton::Left)
         && editor.format_state::<State>().is_some_and(|s| s.geometry_edit.is_some())
     {
@@ -981,6 +1080,23 @@ fn drag(editor: &mut BaseEditor, event: &MouseMoveEvent, cx: &mut Context<BaseEd
 
 /// The release ends the drag; a press that picked a single character and did not move picks nothing.
 fn release(editor: &mut BaseEditor, cx: &mut Context<BaseEditor>) {
+    #[cfg(not(target_family = "wasm"))]
+    if editor.pdf_redaction_draw_mode() {
+        let anchor = editor
+            .format_state::<State>()
+            .and_then(|s| s.ui.lock().expect("pdf ui lock").redaction_drag_anchor.take());
+        let preview = editor.pdf_redaction_drag_preview();
+        if anchor.is_some()
+            && let Some((page, rect)) = preview
+            && let Some(page_info) = viewer_of(editor)
+                .and_then(|v| v.lock().ok()?.pages.get(page).cloned())
+        {
+            editor.pdf_redaction_add_manual_box(&page_info, rect, cx);
+        } else {
+            editor.pdf_redaction_set_drag_preview(None, cx);
+        }
+        return;
+    }
     let Some(state) = editor.format_state::<State>() else { return };
     state.ui.lock().expect("pdf ui lock").dragging = false;
     let mut guard = state.viewer.lock().expect("pdf viewer lock");
@@ -1359,6 +1475,52 @@ fn geometry_edit_bar(mode: &GeometryEditor, cx: &mut Context<BaseEditor>) -> Any
         .into_any_element()
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn redaction_draw_bar(editor: &BaseEditor, cx: &mut Context<BaseEditor>) -> AnyElement {
+    use ibis_office_shell::chrome::action_button;
+    use ibis_office_shell::i18n::{format, text};
+    let (selected, manual) = editor.pdf_redaction_selected_counts();
+    let status = format(
+        "shell.pdf-redact.draw-bar-status",
+        &[("selected", &selected.to_string()), ("manual", &manual.to_string())],
+    );
+    #[allow(unused_mut)]
+    let mut bar = bar_style()
+        .id("pdf-redaction-draw-bar")
+        .absolute()
+        .top(px(12.0))
+        .right(px(24.0))
+        .child(div().text_xs().child(status));
+    #[cfg(feature = "ocr")]
+    {
+        bar = bar.child(
+            action_button("pdf-redact-ocr-scan")
+                .small()
+                .label(text("shell.pdf-redact.ocr-scan-page"))
+                .on_click(cx.listener(|editor, _, window, cx| {
+                    PdfDocument::run_ocr_on_current_page(editor, window, cx);
+                })),
+        );
+    }
+    bar.child(
+        action_button("pdf-redact-back-dialog")
+            .small()
+            .label(text("shell.pdf-redact.back-to-dialog"))
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.pdf_redaction_set_draw_mode(false, window, cx);
+            })),
+    )
+    .child(
+        action_button("pdf-redact-cancel-draw")
+            .small()
+            .label(text("_shell.close"))
+            .on_click(cx.listener(|editor, _, window, cx| {
+                editor.pdf_redaction_discard_session(window, cx);
+            })),
+    )
+    .into_any_element()
+}
+
 fn label_edit_bar(mode: &LabelEdit, cx: &mut Context<BaseEditor>) -> AnyElement {
     use gpui_kit::prelude::FluentBuilder;
     use ibis_office_shell::chrome::{FindNav, action_button, find_nav_button, text_field};
@@ -1486,6 +1648,21 @@ fn run_ocr_on_current_page(
         };
 
         if !scene.text_index.chars.is_empty() {
+            #[cfg(not(target_family = "wasm"))]
+            if editor.pdf_redaction_session_active()
+                && let Some(page_info) = viewer_of(editor)
+                    .and_then(|v| v.lock().ok()?.pages.get(page_index).cloned())
+            {
+                let added = editor.pdf_redaction_ingest_ocr_page(&page_info, &scene.text_index, cx);
+                editor.set_status(
+                    ibis_office_shell::i18n::format(
+                        "shell.pdf-redact.ocr-added",
+                        &[("count", &added.to_string())],
+                    ),
+                    cx,
+                );
+                return;
+            }
             editor.set_status(ibis_office_shell::i18n::text("fixed-layout.ocr.already").to_string(), cx);
             return;
         }
@@ -1522,14 +1699,31 @@ fn run_ocr_on_current_page(
                     }
                     Ok(text_index) => {
                         let char_count = text_index.chars.len();
+                        let mut page_info_opt = None;
                         if let Some(viewer_arc) = viewer_of(editor) {
                             let mut viewer = viewer_arc.lock().expect("pdf viewer lock");
+                            page_info_opt = viewer.pages.get(page_index).cloned();
                             if let Ok(cached) = viewer.page_scene(page_index) {
                                 let mut updated = (*cached).clone();
-                                updated.text_index = text_index;
+                                updated.text_index = text_index.clone();
                                 viewer.cache.insert_scene(page_index, Arc::new(updated));
                                 viewer.text_found = Some(true);
                             }
+                        }
+                        #[cfg(not(target_family = "wasm"))]
+                        if editor.pdf_redaction_session_active()
+                            && let Some(ref page_info) = page_info_opt
+                        {
+                            let added = editor.pdf_redaction_ingest_ocr_page(page_info, &text_index, cx);
+                            editor.set_status(
+                                ibis_office_shell::i18n::format(
+                                    "shell.pdf-redact.ocr-added",
+                                    &[("count", &added.to_string())],
+                                ),
+                                cx,
+                            );
+                            cx.notify();
+                            return;
                         }
                         editor.set_status(
                             ibis_office_shell::i18n::format(

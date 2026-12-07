@@ -21,7 +21,8 @@ use ibis_formats::sensitivity::{RemoveLabelOptions, remove_classification_label}
 use ibis_pdf::page_ops::{RedactionBox, RedactionOptions, RedactionReport};
 use ibis_pdf::redaction::{
     PiiPreset, RedactionCandidate, RedactionVerification, redact_boxes_with_decoder,
-    scan_redaction_candidates, verify_redaction,
+    scan_page_text_index_candidates, scan_redaction_candidates, scene_rect_to_pdf_rect,
+    verify_redaction,
 };
 use sha2::{Digest, Sha256};
 
@@ -43,6 +44,16 @@ const ALL_PRESET_ITEMS: &[(PiiPreset, &str)] = &[
     (PiiPreset::JpAddressField, "shell.pdf-redact.preset.address"),
 ];
 
+/// Live canvas preview box for the PDF viewer (`ibis-office-pdf`).
+#[derive(Clone, Debug)]
+pub struct PdfRedactionOverlayBox {
+    pub page_0based: usize,
+    /// PDF user-space rectangle (convert to top-down scene space via `pdf_rect_to_scene_rect`).
+    pub pdf_rect: ibis_pdf::PdfRect,
+    pub selected: bool,
+    pub manual: bool,
+}
+
 #[derive(Clone, Debug)]
 struct CandidateItem {
     candidate: RedactionCandidate,
@@ -61,6 +72,8 @@ pub(crate) struct PdfRedactionDialogState {
     redact_images: bool,
     strip_classification_label: bool,
     write_audit_json: bool,
+    draw_mode: bool,
+    drag_preview: Option<(usize, ibis_pdf::PdfRect)>,
     sidebar: bool,
 }
 
@@ -158,7 +171,8 @@ pub(crate) fn execute_foi_redaction_pipeline(
             page_1based: cand.page_1based,
             rect: cand.rect,
         };
-        if !cand.matched_text.is_empty()
+        if cand.category != "manual"
+            && !cand.matched_text.is_empty()
             && !forbidden_queries.iter().any(|q| q == &cand.matched_text)
         {
             forbidden_queries.push(cand.matched_text.clone());
@@ -268,13 +282,207 @@ fn category_display_label(category: &str) -> SharedString {
         "corporate_number" => text("shell.pdf-redact.preset.corp"),
         "jp_name_field" => text("shell.pdf-redact.preset.name"),
         "jp_address_field" => text("shell.pdf-redact.preset.address"),
+        "manual" => text("shell.pdf-redact.category.manual"),
         _ => text("shell.pdf-redact.category.query"),
     }
 }
 
 impl BaseEditor {
+    /// Whether the redaction modal dialog itself is currently displayed (false while
+    /// the user temporarily steps onto the PDF canvas in draw mode).
     pub(crate) fn pdf_redaction_dialog_is_open(&self) -> bool {
+        self.pdf_redaction_dialog_state()
+            .is_some_and(|st| !st.borrow().draw_mode)
+    }
+
+    /// Whether interactive on-page rectangle drawing mode is active for PDF redaction.
+    pub fn pdf_redaction_draw_mode(&self) -> bool {
+        self.pdf_redaction_dialog_state()
+            .is_some_and(|st| st.borrow().draw_mode)
+    }
+
+    /// Whether any PDF redaction session (modal or on-page draw mode) is active.
+    pub fn pdf_redaction_session_active(&self) -> bool {
         self.pdf_redaction_dialog_state().is_some()
+    }
+
+    /// Toggle on-page drag-to-redact mode without losing scanned or manual candidates.
+    pub fn pdf_redaction_set_draw_mode(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return;
+        };
+        {
+            let mut s = st.borrow_mut();
+            s.draw_mode = active;
+            s.drag_preview = None;
+        }
+        if active {
+            self.dialog = Default::default();
+            self.focus_handle.focus(window, cx);
+        } else {
+            self.sidebar_open = true;
+            self.dialog = Default::default();
+        }
+        cx.notify();
+    }
+
+    /// Current redaction boxes to highlight over the PDF canvas.
+    pub fn pdf_redaction_overlay_boxes(&self) -> Vec<PdfRedactionOverlayBox> {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return Vec::new();
+        };
+        st.borrow()
+            .candidates
+            .iter()
+            .map(|item| PdfRedactionOverlayBox {
+                page_0based: item.candidate.page_1based.saturating_sub(1),
+                pdf_rect: item.candidate.rect,
+                selected: item.selected,
+                manual: item.candidate.category == "manual",
+            })
+            .collect()
+    }
+
+    /// Live rubber-band rectangle (top-down scene coords) while dragging on a PDF page.
+    pub fn pdf_redaction_drag_preview(&self) -> Option<(usize, ibis_pdf::PdfRect)> {
+        self.pdf_redaction_dialog_state()
+            .and_then(|st| st.borrow().drag_preview)
+    }
+
+    /// Update the live rubber-band drag rectangle on the PDF canvas.
+    pub fn pdf_redaction_set_drag_preview(
+        &mut self,
+        preview: Option<(usize, ibis_pdf::PdfRect)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return;
+        };
+        st.borrow_mut().drag_preview = preview;
+        cx.notify();
+    }
+
+    /// Commit a user-dragged rectangle (in top-down scene coordinates) as a manual
+    /// redaction candidate on `page_info`. Returns `true` if added.
+    pub fn pdf_redaction_add_manual_box(
+        &mut self,
+        page_info: &ibis_pdf::PageInfo,
+        scene_rect: ibis_pdf::PdfRect,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return false;
+        };
+        let norm = ibis_pdf::PdfRect {
+            x0: scene_rect.x0.min(scene_rect.x1).max(0.0),
+            y0: scene_rect.y0.min(scene_rect.y1).max(0.0),
+            x1: scene_rect
+                .x0
+                .max(scene_rect.x1)
+                .min(page_info.crop_box.width()),
+            y1: scene_rect
+                .y0
+                .max(scene_rect.y1)
+                .min(page_info.crop_box.height()),
+        };
+        if norm.width() < 4.0 || norm.height() < 4.0 {
+            st.borrow_mut().drag_preview = None;
+            cx.notify();
+            return false;
+        }
+        let pdf_rect = scene_rect_to_pdf_rect(norm, page_info);
+        let page_1 = page_info.index + 1;
+        let label = format!("{:.0}×{:.0} pt", norm.width(), norm.height());
+        let ctx = format!(
+            "P.{page_1} ({:.0}, {:.0})–({:.0}, {:.0})",
+            norm.x0, norm.y0, norm.x1, norm.y1
+        );
+        {
+            let mut s = st.borrow_mut();
+            s.drag_preview = None;
+            s.candidates.push(CandidateItem {
+                candidate: RedactionCandidate {
+                    page_1based: page_1,
+                    rect: pdf_rect,
+                    matched_text: label,
+                    category: "manual".to_string(),
+                    suggested_reason: "非開示".to_string(),
+                    context: ctx,
+                },
+                selected: true,
+            });
+        }
+        cx.notify();
+        true
+    }
+
+    /// Scan an OCR-produced [`PageTextIndex`] using the active PII presets and custom
+    /// queries, merging any newly detected candidates without duplicating existing boxes.
+    pub fn pdf_redaction_ingest_ocr_page(
+        &mut self,
+        page_info: &ibis_pdf::PageInfo,
+        text_index: &ibis_pdf::scene::PageTextIndex,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return 0;
+        };
+        let (presets, queries) = {
+            let s = st.borrow();
+            let raw_q = s.queries_input.read(cx).value().to_string();
+            (s.selected_presets.clone(), parse_query_list(&raw_q))
+        };
+        let qrefs: Vec<&str> = queries.iter().map(String::as_str).collect();
+        let found = scan_page_text_index_candidates(page_info, text_index, &qrefs, &presets);
+        let mut added = 0usize;
+        {
+            let mut s = st.borrow_mut();
+            for cand in found {
+                let dup = s.candidates.iter().any(|existing| {
+                    existing.candidate.page_1based == cand.page_1based
+                        && (existing.candidate.rect.x0 - cand.rect.x0).abs() < 2.0
+                        && (existing.candidate.rect.y0 - cand.rect.y0).abs() < 2.0
+                        && (existing.candidate.rect.x1 - cand.rect.x1).abs() < 2.0
+                        && (existing.candidate.rect.y1 - cand.rect.y1).abs() < 2.0
+                });
+                if !dup {
+                    s.candidates.push(CandidateItem {
+                        candidate: cand,
+                        selected: true,
+                    });
+                    added += 1;
+                }
+            }
+        }
+        if added > 0 {
+            cx.notify();
+        }
+        added
+    }
+
+    /// Return `(selected_count, manual_count)` for the floating on-page drawing bar.
+    pub fn pdf_redaction_selected_counts(&self) -> (usize, usize) {
+        let Some(st) = self.pdf_redaction_dialog_state() else {
+            return (0, 0);
+        };
+        let s = st.borrow();
+        let sel = s.candidates.iter().filter(|c| c.selected).count();
+        let manual = s
+            .candidates
+            .iter()
+            .filter(|c| c.candidate.category == "manual")
+            .count();
+        (sel, manual)
+    }
+
+    /// Abort the entire PDF redaction session (both modal and on-page draw mode).
+    pub fn pdf_redaction_discard_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_pdf_redaction_dialog(window, cx);
     }
 
     fn pdf_redaction_dialog_state(&self) -> Option<Shared> {
@@ -285,7 +493,11 @@ impl BaseEditor {
 
     /// Open the interactive FOI PDF redaction modal dialog for the currently open PDF.
     pub fn open_pdf_redaction_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_document || self.pdf_redaction_dialog_state().is_some() {
+        if !self.has_document {
+            return;
+        }
+        if self.pdf_redaction_dialog_state().is_some() {
+            self.pdf_redaction_set_draw_mode(false, window, cx);
             return;
         }
         let Some(pdf_bytes) = self.presentation().pdf_bytes.as_deref().map(|b| b.to_vec()) else {
@@ -339,6 +551,8 @@ impl BaseEditor {
             redact_images: true,
             strip_classification_label: self.sensitivity_label.is_some(),
             write_audit_json: true,
+            draw_mode: false,
+            drag_preview: None,
             sidebar,
         }));
         self.document_memory.set(MEMORY_KEY, Some(state));
@@ -379,7 +593,7 @@ impl BaseEditor {
             )
         };
         let qrefs: Vec<&str> = queries.iter().map(String::as_str).collect();
-        let (candidates, scan_error) =
+        let (mut candidates, scan_error) =
             match scan_redaction_candidates(&pdf_bytes, None, &qrefs, &presets) {
                 Ok(found) => (
                     found
@@ -395,6 +609,14 @@ impl BaseEditor {
             };
         {
             let mut st = state_rc.borrow_mut();
+            // Preserve user-drawn manual boxes across automatic PII/keyword rescans.
+            let manual_items: Vec<CandidateItem> = st
+                .candidates
+                .iter()
+                .filter(|c| c.candidate.category == "manual")
+                .cloned()
+                .collect();
+            candidates.extend(manual_items);
             st.candidates = candidates;
             st.scan_error = scan_error;
         }
@@ -525,6 +747,9 @@ impl BaseEditor {
     ) -> Option<chrome::SidebarPanel> {
         let state_rc = self.pdf_redaction_dialog_state()?;
         let state = state_rc.borrow();
+        if state.draw_mode {
+            return None;
+        }
 
         let selected_presets = state.selected_presets.clone();
         let queries_input = state.queries_input.clone();
@@ -710,7 +935,27 @@ impl BaseEditor {
                                                 .text_xs()
                                                 .text_color(rgb(0x6b7280))
                                                 .child(reason),
-                                        ),
+                                        )
+                                        .children((item.candidate.category == "manual").then(|| {
+                                            div()
+                                                .id(("pdf-redact-del-manual", idx))
+                                                .px(px(4.))
+                                                .rounded(px(3.))
+                                                .text_xs()
+                                                .text_color(rgb(0xb91c1c))
+                                                .cursor_pointer()
+                                                .child("×")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    if let Some(st) = this.pdf_redaction_dialog_state() {
+                                                        let mut s = st.borrow_mut();
+                                                        if idx < s.candidates.len() {
+                                                            s.candidates.remove(idx);
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                        })),
                                 )
                                 .child(
                                     div()
@@ -726,6 +971,7 @@ impl BaseEditor {
         let select_bar = h_flex()
             .justify_between()
             .items_center()
+            .gap_2()
             .child(
                 div()
                     .text_xs()
@@ -735,6 +981,14 @@ impl BaseEditor {
             .child(
                 h_flex()
                     .gap_1()
+                    .child(
+                        chrome::action_button("pdf-redact-draw-page")
+                            .small()
+                            .label(text("shell.pdf-redact.draw-on-page"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pdf_redaction_set_draw_mode(true, window, cx);
+                            })),
+                    )
                     .child(
                         chrome::action_button("pdf-redact-sel-all")
                             .small()
@@ -947,10 +1201,25 @@ mod tests {
             .as_bytes(),
         );
 
-        let cands =
+        let mut cands =
             scan_redaction_candidates(&pdf, None, &[], &[PiiPreset::Phone, PiiPreset::Email])
                 .unwrap();
         assert_eq!(cands.len(), 2);
+        // Add a manual box whose display caption happens to match unredacted text ("Case#99"):
+        // manual boxes must NOT be treated as forbidden text queries.
+        cands.push(ibis_pdf::redaction::RedactionCandidate {
+            page_1based: 1,
+            rect: ibis_pdf::PdfRect {
+                x0: 400.0,
+                y0: 500.0,
+                x1: 480.0,
+                y1: 524.0,
+            },
+            matched_text: "Case#99".to_string(),
+            category: "manual".to_string(),
+            suggested_reason: "非開示".to_string(),
+            context: "P.1 manual".to_string(),
+        });
 
         let out = execute_foi_redaction_pipeline(&FoiRedactionRequest {
             pdf_bytes: &pdf,
@@ -967,8 +1236,8 @@ mod tests {
         .unwrap();
 
         assert!(out.verification.verified_zero_leak);
-        assert_eq!(out.report.boxes_applied, 2);
-        assert_eq!(out.reason_labels_applied, 2);
+        assert_eq!(out.report.boxes_applied, 3);
+        assert_eq!(out.reason_labels_applied, 3);
         let audit_str = out.audit_json.to_string();
         assert!(!audit_str.contains("03-5555-1234"));
         assert!(!audit_str.contains("bob@example.go.jp"));

@@ -2717,3 +2717,9 @@ shell.pdf-redact.opt-audit	Write privacy-safe audit certificate JSON (*.audit.js
 shell.pdf-redact.export	Redact & Save…
 shell.pdf-redact.error-empty	Select at least one candidate to redact.
 shell.pdf-redact.saved	Saved redacted PDF: {name} ({count} boxes, zero-leak verified)
+shell.pdf-redact.category.manual	Manual Box
+shell.pdf-redact.draw-on-page	Draw Box on Page…
+shell.pdf-redact.draw-bar-status	Drag on a page to add a redaction box ({selected} selected, {manual} manual / Esc to return)
+shell.pdf-redact.ocr-scan-page	OCR Scan This Page
+shell.pdf-redact.ocr-added	Added {count} redaction candidate(s) from OCR
+shell.pdf-redact.back-to-dialog	Back to Redaction Dialog

@@ -2715,3 +2715,9 @@ shell.pdf-redact.opt-audit	監査証明書 JSON（*.audit.json、元の機微語
 shell.pdf-redact.export	墨塗りして保存…
 shell.pdf-redact.error-empty	墨塗りする候補を少なくとも 1 件選択してください。
 shell.pdf-redact.saved	墨塗り済み PDF を保存しました: {name}（{count} 箇所、漏洩ゼロ検証済み）
+shell.pdf-redact.category.manual	手動範囲
+shell.pdf-redact.draw-on-page	ページ上で矩形を追加…
+shell.pdf-redact.draw-bar-status	ページ上をドラッグして墨塗り範囲を追加（選択中 {selected} 件・手動 {manual} 件 / Esc で戻る）
+shell.pdf-redact.ocr-scan-page	このページを OCR 検出
+shell.pdf-redact.ocr-added	OCR 結果から墨塗り候補を {count} 件追加しました
+shell.pdf-redact.back-to-dialog	墨塗り設定に戻る
