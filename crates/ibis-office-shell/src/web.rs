@@ -6,6 +6,8 @@
 
 use wasm_bindgen::prelude::*;
 
+pub(crate) mod math_font;
+
 /// Whether the browser runs on a Mac (or an iPad, which reports itself as
 /// one), where shortcuts use Command. Same test as gpui-pre-web's.
 pub fn is_mac() -> bool {

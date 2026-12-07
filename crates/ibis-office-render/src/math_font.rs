@@ -6,7 +6,8 @@
 //! their advance, the italic correction, the variants a sign grows through).
 //!
 //! The font is the one that draws the formula: Cambria Math when it is there (the test fonts of `IBIS_EXTRA_FONT_DIRS`, or
-//! Windows), else STIX Two Math, which macOS has. A font that cannot be read gives the numbers of STIX Two Math (below).
+//! Windows), else STIX Two Math, which macOS has. Web registers its own STIX Two Math face on demand. Until a font can be
+//! read, the default metrics below use STIX Two Math's constants.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -93,6 +94,34 @@ pub(crate) struct BigOperator {
 static OFFERED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 static METRICS: OnceLock<MathMetrics> = OnceLock::new();
 
+#[cfg(target_family = "wasm")]
+pub(crate) const WEB_FAMILY: &str = "STIX Two Math";
+#[cfg(target_family = "wasm")]
+static WEB_METRICS: OnceLock<MathMetrics> = OnceLock::new();
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn web_font_loaded() -> bool {
+    WEB_METRICS.get().is_some()
+}
+
+/// Register the bundled face before selecting its metrics for Web layout.
+#[cfg(target_family = "wasm")]
+pub(crate) fn register_web_font(cx: &gpui_kit::App, bytes: Vec<u8>) -> bool {
+    let has_math = Face::parse(&bytes, 0)
+        .ok()
+        .and_then(|face| face.tables().math?.constants)
+        .is_some();
+    if web_font_loaded() || !has_math || !crate::shape_view::add_fonts_now(cx, vec![bytes.clone()]) {
+        return false;
+    }
+    WEB_METRICS.get_or_init(|| {
+        let data = Box::leak(bytes.into_boxed_slice());
+        let face = Face::parse(data, 0).expect("validated math face");
+        MathMetrics::read(face).expect("validated MATH constants")
+    });
+    true
+}
+
 /// A font file given to the text system: kept when it is a maths font, to take the numbers from (ahead of the system's).
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn offer_font(data: &[u8]) {
@@ -108,6 +137,10 @@ fn has_math_table(data: &[u8]) -> bool {
 
 /// The maths font's numbers (read once).
 pub fn metrics() -> &'static MathMetrics {
+    #[cfg(target_family = "wasm")]
+    if let Some(metrics) = WEB_METRICS.get() {
+        return metrics;
+    }
     METRICS.get_or_init(|| {
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut candidates: Vec<Vec<u8>> = std::mem::take(&mut *OFFERED.lock().unwrap_or_else(|e| e.into_inner()));
