@@ -6785,14 +6785,131 @@ struct MarkdownInlineRanges {
     images: HashMap<usize, (usize, String, ibis_doc_model::AltText)>,
 }
 
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x309F
+            | 0x30A0..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+    )
+}
+
+fn is_cjk_opening_punct(c: char) -> bool {
+    matches!(
+        c,
+        '「' | '『' | '（' | '【' | '〔' | '〈' | '《' | '〝' | '“' | '‘' | '(' | '[' | '{' | '"' | '\''
+    )
+}
+
+fn is_cjk_closing_punct(c: char) -> bool {
+    matches!(
+        c,
+        '」' | '』' | '）' | '】' | '〕' | '〉' | '》' | '〟' | '”' | '’' | ')' | ']' | '}' | '"' | '\'' | '！' | '？' | '!' | '?' | '。' | '．' | '.'
+    )
+}
+
+/// Build `"x " + text` with synthetic ASCII spaces around `*` runs where strict
+/// CommonMark flanking rules fail for CJK text adjacent to opening/closing
+/// punctuation (e.g. `日本語**「太字」**テスト` or `**申請書（様式第1号）**を提出`),
+/// returning both the normalized string and a byte-offset table mapping each
+/// byte index in the normalized string back to the original byte index in `text`.
+fn cjk_friendly_inline_with_map(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut map = Vec::with_capacity(text.len() + 17);
+    // Force inline context, even for a label starting with a block marker.
+    out.push_str("x ");
+    map.push(0);
+    map.push(0);
+
+    if !text.contains('*') {
+        out.push_str(text);
+        map.extend(0..=text.len());
+        return (out, map);
+    }
+
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Copy backtick code spans verbatim so `*` inside code is untouched.
+        if bytes[i] == b'`' {
+            let tick_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_len = i - tick_start;
+            let mut close = None;
+            let mut j = i;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let s = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - s == tick_len {
+                        close = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            let end = close.unwrap_or(i);
+            out.push_str(&text[tick_start..end]);
+            for idx in tick_start..end {
+                map.push(idx);
+            }
+            i = end;
+            continue;
+        }
+
+        if bytes[i] == b'*' {
+            let run_start = i;
+            while i < bytes.len() && bytes[i] == b'*' {
+                i += 1;
+            }
+            let run_end = i;
+            let prev_char = text[..run_start].chars().next_back();
+            let next_char = text[run_end..].chars().next();
+
+            if prev_char.is_some_and(is_cjk_char) && next_char.is_some_and(is_cjk_opening_punct) {
+                out.push(' ');
+                map.push(run_start);
+            }
+            out.push_str(&text[run_start..run_end]);
+            for idx in run_start..run_end {
+                map.push(idx);
+            }
+            if prev_char.is_some_and(is_cjk_closing_punct) && next_char.is_some_and(is_cjk_char) {
+                out.push(' ');
+                map.push(run_end);
+            }
+            continue;
+        }
+
+        let ch = text[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        out.push(ch);
+        for idx in i..i + ch_len {
+            map.push(idx);
+        }
+        i += ch_len;
+    }
+    map.push(text.len());
+    (out, map)
+}
+
 fn markdown_inline_ranges(text: &str) -> MarkdownInlineRanges {
     use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
     let mut ranges = MarkdownInlineRanges::default();
     if !text.contains(['*', '_', '`', '[', '<']) {
         return ranges;
     }
-    // Force inline context, even for a label starting with a block marker.
-    let inline = format!("x {text}");
+    let (inline, map) = cjk_friendly_inline_with_map(text);
     let mut stack = Vec::new();
     let mut outer = None;
     let mut images = Vec::new();
@@ -6813,23 +6930,23 @@ fn markdown_inline_ranges(text: &str) -> MarkdownInlineRanges {
             Event::End(TagEnd::Strong | TagEnd::Emphasis) => {
                 stack.pop();
                 if stack.is_empty() && let Some((start, end, delimiter)) = outer.take() {
-                    ranges.emphasis.insert(start - 2, (end - 2, delimiter));
+                    ranges.emphasis.insert(map[start], (map[end], delimiter));
                 }
             }
             Event::InlineHtml(_) if is_preserved_html_block(&inline[span.clone()]) => {
-                ranges.html.insert(span.start - 2, span.end - 2);
+                ranges.html.insert(map[span.start], map[span.end]);
             }
             Event::Start(Tag::Link { link_type: LinkType::Autolink | LinkType::Email, .. })
                 if inline[span.clone()].contains('`') =>
             {
-                ranges.literal.insert(span.start - 2, span.end - 2);
+                ranges.literal.insert(map[span.start], map[span.end]);
             }
             Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, title, .. }) => {
-                ranges.links.insert(span.start - 2, (span.end - 2, dest_url.into_string(), title.into_string()));
+                ranges.links.insert(map[span.start], (map[span.end], dest_url.into_string(), title.into_string()));
             }
             Event::Start(Tag::Image { dest_url, title, .. }) => {
-                images.push(span.start - 2);
-                ranges.images.insert(span.start - 2, (span.end - 2, dest_url.into_string(), ibis_doc_model::AltText {
+                images.push(map[span.start]);
+                ranges.images.insert(map[span.start], (map[span.end], dest_url.into_string(), ibis_doc_model::AltText {
                     title: title.into_string(),
                     description: String::new(),
                 }));
@@ -6849,7 +6966,7 @@ fn markdown_inline_ranges(text: &str) -> MarkdownInlineRanges {
                 for start in &images {
                     ranges.images.get_mut(start).unwrap().2.description.push_str(&code);
                 }
-                ranges.code.insert(span.start - 2, (span.end - 2, code.into_string()));
+                ranges.code.insert(map[span.start], (map[span.end], code.into_string()));
             }
             _ => {}
         }

@@ -22,6 +22,7 @@ pub const VERSION: &str = env!("IBIS_VERSION");
 pub use ibis_office_base::app_data;
 pub mod actions;
 pub mod ai_assistant;
+pub mod ai_chat_cards;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub mod ai_assistant_mcp;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
