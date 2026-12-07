@@ -218,6 +218,17 @@ def write(build):
             filenames = ["NOTICE.txt"]
         elif name == "ring":
             filenames = ["LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits"]
+        elif name == "turbo-dom-layout":
+            # The browser HTML renderer links these fonts as bytes into the app.
+            filenames = ["assets/fonts/" + path for path in (
+                "NOTICE.md",
+                "inter/LICENSE.txt",
+                "roboto/OFL.txt",
+                "liberation-serif/LICENSE",
+                "pt-serif/OFL.txt",
+                "fira-code/OFL.txt",
+                "ibm-plex-mono/OFL.txt",
+            )]
         for filename in filenames:
             with open(os.path.join(folder, filename), encoding="utf-8") as source:
                 notice = source.read().strip()
