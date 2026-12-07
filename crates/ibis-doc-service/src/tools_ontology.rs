@@ -21,7 +21,7 @@ use ibis_formats::base_view::{
     FileMetaSidecar, OntologyActionKind, OntologyActionSpec, PropertyCrosswalk,
     PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord, audit_vault_data_health,
     build_extraction_schema_bundle, build_vault_lineage, collect_observed_property_keys,
-    csv_text_to_qtable, default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
+    default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
     export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
     extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
     impact_analysis_for, is_sidecar_meta_path, match_actions_for_entity, normalize_key,
@@ -31,8 +31,9 @@ use ibis_formats::base_view::{
     render_base_marp_deck, render_file_meta_sidecar, render_lineage_mermaid,
     render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
-    vault_ontology_to_qtables,
 };
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables};
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, integer, object, string};
@@ -109,6 +110,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             schema: &schema_prepare_extraction,
             run: prepare_extraction_schema,
         },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         Tool {
             name: "app_query_vault_sql",
             description: "Run a read-only SQLite/Turso SELECT query across materialized Vault ontology tables (`vault_objects`, `vault_props`, `vault_entities`) and optional external CSV datasets under --allow-dir.",
@@ -1546,6 +1548,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn schema_query_vault_sql() -> Value {
     object(
         &[
@@ -1581,6 +1584,7 @@ fn schema_query_vault_sql() -> Value {
     )
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let vault_root = resolve_vault_dir(svc, args)?;
     let sql = args.str_arg("sql")?;
@@ -1988,28 +1992,31 @@ mod tests {
         );
         assert!(prefill_out.is_file());
 
-        // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
-        let sales_csv = root.join("data/sales.csv");
-        std::fs::write(&sales_csv, "organization,revenue\n株式会社ソラネ,500000\n").unwrap();
-        let sql_res = query_vault_sql(
-            &mut svc,
-            &json!({
-                "vault_dir": dir_str,
-                "sql": "SELECT e.canonical_label, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue \
-                        FROM vault_entities e \
-                        JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
-                        JOIN sales s ON s.organization = e.canonical_label \
-                        GROUP BY e.canonical_label",
-                "datasets": [{
-                    "source": sales_csv.to_str().unwrap(),
-                    "alias": "sales"
-                }]
-            }),
-        )
-        .unwrap();
-        assert_eq!(sql_res["row_count"], 1);
-        assert_eq!(sql_res["rows"][0][0], "株式会社ソラネ");
-        assert_eq!(sql_res["rows"][0][1].as_f64().unwrap(), 42_000.0);
-        assert_eq!(sql_res["rows"][0][2].as_f64().unwrap(), 500_000.0);
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
+            let sales_csv = root.join("data/sales.csv");
+            std::fs::write(&sales_csv, "organization,revenue\n株式会社ソラネ,500000\n").unwrap();
+            let sql_res = query_vault_sql(
+                &mut svc,
+                &json!({
+                    "vault_dir": dir_str,
+                    "sql": "SELECT e.canonical_label, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue \
+                            FROM vault_entities e \
+                            JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
+                            JOIN sales s ON s.organization = e.canonical_label \
+                            GROUP BY e.canonical_label",
+                    "datasets": [{
+                        "source": sales_csv.to_str().unwrap(),
+                        "alias": "sales"
+                    }]
+                }),
+            )
+            .unwrap();
+            assert_eq!(sql_res["row_count"], 1);
+            assert_eq!(sql_res["rows"][0][0], "株式会社ソラネ");
+            assert_eq!(sql_res["rows"][0][1].as_f64().unwrap(), 42_000.0);
+            assert_eq!(sql_res["rows"][0][2].as_f64().unwrap(), 500_000.0);
+        }
     }
 }
