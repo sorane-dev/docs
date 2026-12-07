@@ -203,6 +203,7 @@ jobs:
           mkdir -p "$IBIS_HTML_ARTIFACTS"
           npm run test:html-browser
           npm run test:office-html-browser
+          node scripts/test-math-font-browser.mjs
           node scripts/test-citygml-mesh-browser.mjs
           node scripts/test-ifc-mesh-browser.mjs
           IBIS_IFC_TEST_ROOT=http://127.0.0.1:8795 IBIS_IFC_SOFTWARE_GPU=1 node scripts/test-ifc-workspace-browser.mjs

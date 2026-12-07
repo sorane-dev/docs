@@ -3345,7 +3345,7 @@ impl<'r> Layouter<'r> {
     /// A formula as a unit: typeset at the run's size in the run's typeface, as wide and as high as it comes. Word's math typeface
     /// is Cambria Math (the shared alias table finds a substitute for it).
     fn math_unit(&self, math: &ibis_doc_model::math::Math, display: bool, style: &ibis_doc_model::FlowRunStyle, size: f32) -> Unit {
-        let font = self.font(style, Some("Cambria Math"));
+        let font = crate::render::math_view::display_font(self.font(style, Some("Cambria Math")));
         let mut measure = |text: &str, size: f32, italic: bool| {
             let mut f = font.clone();
             if italic {

@@ -37,6 +37,8 @@ impl MathEditorState {
         cx: &mut Context<BaseEditor>,
         on_enter: fn(&mut BaseEditor, &mut Window, &mut Context<BaseEditor>),
     ) -> Self {
+        #[cfg(target_family = "wasm")]
+        crate::web::math_font::request(cx);
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx)
                 .placeholder(r"x^2/2 + √(a+b) or \frac{-b \pm \sqrt{b^2-4ac}}{2a}");

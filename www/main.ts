@@ -144,6 +144,7 @@ declare global {
      */
     ibisOfficeSubsetsInfo: () => string;
     ibisOfficeSubsetFetch: (fontId: string, key: string) => Promise<Uint8Array>;
+    ibisOfficeMathFont: () => Promise<Uint8Array | null>;
     /** Called from Rust for the PDF's fallback font: the one font kept under `file` in IndexedDB, or `null`. */
     ibisOfficeFontLoadOne: (file: string) => Promise<Uint8Array | null>;
     /** Called from Rust when the close or the download button is pressed. */
@@ -1128,6 +1129,20 @@ window.ibisOfficeSubsetFetch = (fontId, key) => {
     return Promise.reject(new Error('no blocks of fonts'));
   }
   return subsetLoader.fetchBlock(fontId, key);
+};
+// STIX Two Math v2.13b171, unmodified. Ship the full OTF so the drawing engine
+// can read the same MATH table and glyphs it uses for layout.
+let mathFont: Promise<Uint8Array> | undefined;
+window.ibisOfficeMathFont = async () => {
+  if (hostSession?.options.features?.fontDownload === false) return null;
+  const url = new URL('./math-font/STIXTwoMath-Regular.3a5f3f26f40d.otf', import.meta.url);
+  return mathFont ??= fetch(url, { signal: AbortSignal.timeout(5000) }).then(async response => {
+    if (!response.ok) throw new Error(`${url.pathname}: HTTP ${response.status}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }).catch(error => {
+    mathFont = undefined;
+    throw error;
+  });
 };
 window.ibisOfficeFontsInstalled = fontsInstalled;
 window.ibisOfficeFontDownload = fontDownload;
