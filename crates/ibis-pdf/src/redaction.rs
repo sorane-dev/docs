@@ -1711,6 +1711,640 @@ pub fn stamp_redaction_labels_overlay_pdf(
     container.save(crate::container::SaveMode::FullRewrite)
 }
 
+/// Built-in Freedom of Information (情報公開) PII / sensitive-pattern presets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PiiPreset {
+    /// Japanese 12-digit Individual Number (マイナンバー) with check-digit verification.
+    MyNumber,
+    /// Japanese landline / mobile / IP phone number (half- or full-width digits).
+    Phone,
+    /// Email address (`local@domain.tld`).
+    Email,
+    /// Japanese 7-digit postal code (`〒123-4567` or `123-4567`).
+    PostalCode,
+    /// Japanese bank account number (`普通 1234567`, `口座番号: ...`).
+    BankAccount,
+    /// Japanese 13-digit Corporate Number (法人番号) with check-digit verification.
+    CorporateNumber,
+    /// Labeled Japanese personal name values (e.g. `氏名：山田太郎`).
+    JpNameField,
+    /// Labeled Japanese address values (e.g. `住所：東京都千代田区…`).
+    JpAddressField,
+}
+
+impl PiiPreset {
+    /// All standard personal-information presets (`all_pii`).
+    pub const ALL_PII: &'static [Self] = &[
+        Self::MyNumber,
+        Self::Phone,
+        Self::Email,
+        Self::PostalCode,
+        Self::BankAccount,
+        Self::JpNameField,
+        Self::JpAddressField,
+    ];
+
+    /// Parse a preset name (case-insensitive). `"all_pii"` / `"all"` expands to [`Self::ALL_PII`].
+    pub fn parse_list(names: &[&str]) -> Vec<Self> {
+        let mut out = Vec::new();
+        let mut push_unique = |p: Self| {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        };
+        for raw in names {
+            match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+                "all" | "all_pii" | "pii" => {
+                    for &p in Self::ALL_PII {
+                        push_unique(p);
+                    }
+                }
+                "my_number" | "mynumber" | "individual_number" | "マイナンバー" | "個人番号" => {
+                    push_unique(Self::MyNumber);
+                }
+                "phone" | "tel" | "telephone" | "電話番号" => {
+                    push_unique(Self::Phone);
+                }
+                "email" | "mail" | "メールアドレス" => {
+                    push_unique(Self::Email);
+                }
+                "postal_code" | "postal" | "zip" | "郵便番号" => {
+                    push_unique(Self::PostalCode);
+                }
+                "bank_account" | "bank" | "account" | "口座番号" => {
+                    push_unique(Self::BankAccount);
+                }
+                "corporate_number" | "corp_number" | "法人番号" => {
+                    push_unique(Self::CorporateNumber);
+                }
+                "jp_name_field" | "name_field" | "氏名" => {
+                    push_unique(Self::JpNameField);
+                }
+                "jp_address_field" | "address_field" | "住所" => {
+                    push_unique(Self::JpAddressField);
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::MyNumber => "my_number",
+            Self::Phone => "phone",
+            Self::Email => "email",
+            Self::PostalCode => "postal_code",
+            Self::BankAccount => "bank_account",
+            Self::CorporateNumber => "corporate_number",
+            Self::JpNameField => "jp_name_field",
+            Self::JpAddressField => "jp_address_field",
+        }
+    }
+
+    /// Default short FOI non-disclosure reason code (行政機関情報公開法 第5条).
+    pub fn default_reason_code(self) -> &'static str {
+        match self {
+            Self::MyNumber
+            | Self::Phone
+            | Self::Email
+            | Self::PostalCode
+            | Self::BankAccount
+            | Self::JpNameField
+            | Self::JpAddressField => "5条1号",
+            Self::CorporateNumber => "5条2号イ",
+        }
+    }
+}
+
+/// One detected redaction candidate returned by [`scan_redaction_candidates`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RedactionCandidate {
+    pub page_1based: usize,
+    pub rect: PdfRect,
+    pub matched_text: String,
+    pub category: String,
+    pub suggested_reason: String,
+    pub context: String,
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn to_ascii_digit(ch: char) -> Option<u8> {
+    if ch.is_ascii_digit() {
+        Some((ch as u8) - b'0')
+    } else if ('０'..='９').contains(&ch) {
+        Some((ch as u32 - '０' as u32) as u8)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn is_dash_like(ch: char) -> bool {
+    matches!(ch, '-' | '‐' | '‑' | '‒' | '–' | '—' | '―' | '−' | '－' | 'ー')
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn is_my_number_check_digit_valid(digits: &[u8; 12]) -> bool {
+    // Official Japanese Individual Number check digit (総務省令第85号第5条).
+    let mut sum: u32 = 0;
+    for n in 1..=11usize {
+        let p_n = digits[11 - n] as u32;
+        let q_n = if n <= 6 { (n + 1) as u32 } else { (n - 5) as u32 };
+        sum += p_n * q_n;
+    }
+    let rem = sum % 11;
+    let expected = if rem <= 1 { 0 } else { (11 - rem) as u8 };
+    digits[11] == expected
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn is_corporate_number_check_digit_valid(digits: &[u8; 13]) -> bool {
+    // Official Japanese Corporate Number check digit (国税庁).
+    if digits[0] == 0 {
+        return false;
+    }
+    let mut sum: u32 = 0;
+    for i in 1..=12usize {
+        let p = digits[13 - i] as u32;
+        let q = if i % 2 == 1 { 1 } else { 2 };
+        sum += p * q;
+    }
+    let expected = (9 - (sum % 9)) as u8;
+    digits[0] == expected
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn find_pii_spans_in_text(text: &str, preset: PiiPreset) -> Vec<(usize, usize)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let n = chars.len();
+    let end_byte_of = |idx: usize| -> usize {
+        if idx < n {
+            chars[idx].0 + chars[idx].1.len_utf8()
+        } else {
+            text.len()
+        }
+    };
+    let mut spans = Vec::new();
+
+    match preset {
+        PiiPreset::MyNumber => {
+            let mut i = 0;
+            while i < n {
+                if to_ascii_digit(chars[i].1).is_none()
+                    || (i > 0 && to_ascii_digit(chars[i - 1].1).is_some())
+                {
+                    i += 1;
+                    continue;
+                }
+                let mut digits = [0u8; 12];
+                let mut count = 0usize;
+                let mut j = i;
+                let mut last_digit_idx = i;
+                while j < n && count < 12 {
+                    if let Some(d) = to_ascii_digit(chars[j].1) {
+                        digits[count] = d;
+                        count += 1;
+                        last_digit_idx = j;
+                        j += 1;
+                    } else if count > 0
+                        && (count == 4 || count == 8)
+                        && (is_dash_like(chars[j].1) || chars[j].1 == ' ' || chars[j].1 == '\u{3000}')
+                    {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let next_is_digit = j < n && to_ascii_digit(chars[j].1).is_some();
+                if count == 12 && !next_is_digit && is_my_number_check_digit_valid(&digits) {
+                    spans.push((chars[i].0, end_byte_of(last_digit_idx)));
+                    i = last_digit_idx + 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        PiiPreset::CorporateNumber => {
+            let mut i = 0;
+            while i < n {
+                if to_ascii_digit(chars[i].1).is_none()
+                    || (i > 0 && to_ascii_digit(chars[i - 1].1).is_some())
+                {
+                    i += 1;
+                    continue;
+                }
+                let mut digits = [0u8; 13];
+                let mut count = 0usize;
+                let mut j = i;
+                let mut last_digit_idx = i;
+                while j < n && count < 13 {
+                    if let Some(d) = to_ascii_digit(chars[j].1) {
+                        digits[count] = d;
+                        count += 1;
+                        last_digit_idx = j;
+                        j += 1;
+                    } else if count > 0
+                        && (count == 1 || count == 5 || count == 9)
+                        && (is_dash_like(chars[j].1) || chars[j].1 == ' ')
+                    {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let next_is_digit = j < n && to_ascii_digit(chars[j].1).is_some();
+                if count == 13 && !next_is_digit && is_corporate_number_check_digit_valid(&digits) {
+                    spans.push((chars[i].0, end_byte_of(last_digit_idx)));
+                    i = last_digit_idx + 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        PiiPreset::Phone => {
+            let mut i = 0;
+            while i < n {
+                let starts_zero = to_ascii_digit(chars[i].1) == Some(0)
+                    && (i == 0 || to_ascii_digit(chars[i - 1].1).is_none());
+                let starts_paren_zero = (chars[i].1 == '(' || chars[i].1 == '（')
+                    && i + 1 < n
+                    && to_ascii_digit(chars[i + 1].1) == Some(0);
+                if !starts_zero && !starts_paren_zero {
+                    i += 1;
+                    continue;
+                }
+                let mut groups: Vec<usize> = Vec::new();
+                let mut cur_len = 0usize;
+                let mut j = if starts_paren_zero { i + 1 } else { i };
+                let mut last_digit_idx = j;
+                let mut has_sep = starts_paren_zero;
+                while j < n && groups.len() < 4 {
+                    if to_ascii_digit(chars[j].1).is_some() {
+                        cur_len += 1;
+                        last_digit_idx = j;
+                        j += 1;
+                    } else if cur_len > 0
+                        && (is_dash_like(chars[j].1)
+                            || chars[j].1 == ')'
+                            || chars[j].1 == '）'
+                            || chars[j].1 == ' ')
+                    {
+                        groups.push(cur_len);
+                        cur_len = 0;
+                        has_sep = true;
+                        j += 1;
+                        // Skip optional space right after ')'
+                        if j < n && chars[j].1 == ' ' {
+                            j += 1;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if cur_len > 0 {
+                    groups.push(cur_len);
+                }
+                let total_digits: usize = groups.iter().sum();
+                let next_is_digit = j < n && to_ascii_digit(chars[j].1).is_some();
+                let valid = !next_is_digit
+                    && has_sep
+                    && groups.len() == 3
+                    && (total_digits == 10 || total_digits == 11)
+                    && (2..=5).contains(&groups[0])
+                    && (1..=4).contains(&groups[1])
+                    && (3..=4).contains(&groups[2]);
+                if valid {
+                    spans.push((chars[i].0, end_byte_of(last_digit_idx)));
+                    i = last_digit_idx + 1;
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        PiiPreset::Email => {
+            let is_local = |c: char| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
+            };
+            let is_domain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-');
+            let mut i = 0;
+            while i < n {
+                if chars[i].1 == '@' {
+                    let mut start = i;
+                    while start > 0 && is_local(chars[start - 1].1) {
+                        start -= 1;
+                    }
+                    let mut end = i + 1;
+                    while end < n && is_domain(chars[end].1) {
+                        end += 1;
+                    }
+                    while end > i + 1 && chars[end - 1].1 == '.' {
+                        end -= 1;
+                    }
+                    let local_len = i - start;
+                    let domain_slice = if end > i + 1 {
+                        &text[chars[i + 1].0..end_byte_of(end - 1)]
+                    } else {
+                        ""
+                    };
+                    if local_len >= 1
+                        && domain_slice.contains('.')
+                        && domain_slice
+                            .rsplit_once('.')
+                            .is_some_and(|(h, tld)| !h.is_empty() && tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic()))
+                    {
+                        spans.push((chars[start].0, end_byte_of(end - 1)));
+                        i = end;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
+        PiiPreset::PostalCode => {
+            let mut i = 0;
+            while i < n {
+                let has_mark = chars[i].1 == '〒';
+                let d_start = if has_mark {
+                    let mut k = i + 1;
+                    while k < n && (chars[k].1 == ' ' || chars[k].1 == '\u{3000}') {
+                        k += 1;
+                    }
+                    k
+                } else {
+                    if i > 0
+                        && (to_ascii_digit(chars[i - 1].1).is_some()
+                            || is_dash_like(chars[i - 1].1))
+                    {
+                        i += 1;
+                        continue;
+                    }
+                    i
+                };
+                if d_start + 7 < n
+                    && to_ascii_digit(chars[d_start].1).is_some()
+                    && to_ascii_digit(chars[d_start + 1].1).is_some()
+                    && to_ascii_digit(chars[d_start + 2].1).is_some()
+                    && is_dash_like(chars[d_start + 3].1)
+                    && to_ascii_digit(chars[d_start + 4].1).is_some()
+                    && to_ascii_digit(chars[d_start + 5].1).is_some()
+                    && to_ascii_digit(chars[d_start + 6].1).is_some()
+                    && to_ascii_digit(chars[d_start + 7].1).is_some()
+                    && (d_start + 8 >= n
+                        || (to_ascii_digit(chars[d_start + 8].1).is_none()
+                            && !is_dash_like(chars[d_start + 8].1)))
+                {
+                    spans.push((chars[i].0, end_byte_of(d_start + 7)));
+                    i = d_start + 8;
+                    continue;
+                }
+                i += 1;
+            }
+        }
+        PiiPreset::BankAccount => {
+            for kw in ["口座番号", "普通", "当座", "貯蓄"] {
+                let mut search_from = 0;
+                while let Some(rel) = text[search_from..].find(kw) {
+                    let after_kw = search_from + rel + kw.len();
+                    let rest = &text[after_kw..];
+                    let mut digits_start = None;
+                    let mut digits_end = None;
+                    let mut digit_count = 0usize;
+                    for (off, ch) in rest.char_indices() {
+                        if digits_start.is_none() {
+                            if ch.is_whitespace() || matches!(ch, ':' | '：' | '\u{3000}' | '.' | '・' | '番' | '号' | 'N' | 'o') {
+                                continue;
+                            }
+                            if to_ascii_digit(ch).is_some() {
+                                digits_start = Some(after_kw + off);
+                                digits_end = Some(after_kw + off + ch.len_utf8());
+                                digit_count = 1;
+                            } else {
+                                break;
+                            }
+                        } else if to_ascii_digit(ch).is_some() {
+                            digits_end = Some(after_kw + off + ch.len_utf8());
+                            digit_count += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if let (Some(s), Some(e)) = (digits_start, digits_end)
+                        && (6..=8).contains(&digit_count)
+                    {
+                        spans.push((s, e));
+                    }
+                    search_from = after_kw;
+                }
+            }
+        }
+        PiiPreset::JpNameField => {
+            for kw in ["氏名", "申請者", "代表者", "担当者", "請求者"] {
+                collect_labeled_field_spans(text, kw, 2, 24, &mut spans);
+            }
+        }
+        PiiPreset::JpAddressField => {
+            for kw in ["住所", "所在地", "居所"] {
+                collect_labeled_field_spans(text, kw, 4, 60, &mut spans);
+            }
+        }
+    }
+
+    spans
+}
+
+#[cfg(any(feature = "interpret", test))]
+fn collect_labeled_field_spans(
+    text: &str,
+    label_kw: &str,
+    min_chars: usize,
+    max_chars: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let mut search_from = 0;
+    while let Some(rel) = text[search_from..].find(label_kw) {
+        let after_kw = search_from + rel + label_kw.len();
+        let rest = &text[after_kw..];
+        let mut iter = rest.char_indices().peekable();
+        // Require a colon separator (`:` or `：`) immediately (or after a single space)
+        let mut saw_colon = false;
+        while let Some(&(_, ch)) = iter.peek() {
+            if ch == ' ' || ch == '\u{3000}' {
+                iter.next();
+            } else if ch == ':' || ch == '：' {
+                saw_colon = true;
+                iter.next();
+                break;
+            } else {
+                break;
+            }
+        }
+        if !saw_colon {
+            search_from = after_kw;
+            continue;
+        }
+        // Skip leading spaces after colon
+        while let Some(&(_, ch)) = iter.peek() {
+            if ch == ' ' || ch == '\u{3000}' {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+        let Some(&(start_off, _)) = iter.peek() else {
+            search_from = after_kw;
+            continue;
+        };
+        let mut end_off = start_off;
+        let mut char_count = 0usize;
+        for (off, ch) in iter {
+            if matches!(ch, '\n' | '\r' | '、' | '。' | ',' | ';' | '；' | '(' | '（' | '[' | '【' | '|') {
+                break;
+            }
+            end_off = off + ch.len_utf8();
+            char_count += 1;
+            if char_count >= max_chars {
+                break;
+            }
+        }
+        let raw_val = &rest[start_off..end_off];
+        let trimmed = raw_val.trim_end();
+        let trimmed_chars = trimmed.chars().count();
+        if trimmed_chars >= min_chars {
+            out.push((after_kw + start_off, after_kw + start_off + trimmed.len()));
+        }
+        search_from = after_kw;
+    }
+}
+
+/// Scan a PDF for redaction candidates matching literal `queries` and/or `presets`
+/// (PII / FOI patterns) without modifying the file.
+#[cfg(feature = "interpret")]
+pub fn scan_redaction_candidates(
+    bytes: &[u8],
+    pages_filter: Option<&[usize]>,
+    queries: &[&str],
+    presets: &[PiiPreset],
+) -> Result<Vec<RedactionCandidate>> {
+    use crate::interpret::interpret_page_scene;
+
+    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
+    let pages = collect_pages(&mut container)?;
+    let mut candidates: Vec<RedactionCandidate> = Vec::new();
+
+    for page_info in &pages {
+        let page_1 = page_info.index + 1;
+        if let Some(filter) = pages_filter
+            && !filter.contains(&page_1)
+        {
+            continue;
+        }
+        let scene = interpret_page_scene(&mut container, page_info.index)?;
+        let page_text: String = scene.text_index.chars.iter().map(|c| c.ch).collect();
+        let char_offsets: Vec<usize> = page_text.char_indices().map(|(i, _)| i).collect();
+
+        let mut push_span = |start_byte: usize, end_byte: usize, category: &str, reason: &str| {
+            let start_char = char_offsets.partition_point(|&b| b < start_byte);
+            let end_char = char_offsets.partition_point(|&b| b < end_byte);
+            let mut union: Option<PdfRect> = None;
+            for c in scene
+                .text_index
+                .chars
+                .get(start_char..end_char)
+                .unwrap_or_default()
+            {
+                if c.rect_pt.width() <= 0.0 && c.rect_pt.height() <= 0.0 {
+                    continue;
+                }
+                union = Some(match union {
+                    None => c.rect_pt,
+                    Some(u) => PdfRect {
+                        x0: u.x0.min(c.rect_pt.x0),
+                        y0: u.y0.min(c.rect_pt.y0),
+                        x1: u.x1.max(c.rect_pt.x1),
+                        y1: u.y1.max(c.rect_pt.y1),
+                    },
+                });
+            }
+            if let Some(r) = union {
+                let pdf_rect = scene_rect_to_pdf_rect(r, page_info);
+                let rect = PdfRect {
+                    x0: pdf_rect.x0 - 0.2,
+                    y0: pdf_rect.y0 - 0.5,
+                    x1: pdf_rect.x1 + 0.2,
+                    y1: pdf_rect.y1 + 0.5,
+                };
+                // Deduplicate exact overlapping boxes on the same page.
+                let dup = candidates.iter().any(|existing| {
+                    existing.page_1based == page_1
+                        && (existing.rect.x0 - rect.x0).abs() < 1.0
+                        && (existing.rect.y0 - rect.y0).abs() < 1.0
+                        && (existing.rect.x1 - rect.x1).abs() < 1.0
+                        && (existing.rect.y1 - rect.y1).abs() < 1.0
+                });
+                if dup {
+                    return;
+                }
+                let ctx_start_char = start_char.saturating_sub(12);
+                let ctx_end_char = (end_char + 12).min(char_offsets.len());
+                let ctx_start_byte = char_offsets.get(ctx_start_char).copied().unwrap_or(0);
+                let ctx_end_byte = char_offsets
+                    .get(ctx_end_char)
+                    .copied()
+                    .unwrap_or(page_text.len());
+                let context = page_text[ctx_start_byte..ctx_end_byte]
+                    .replace(['\r', '\n'], " ");
+                candidates.push(RedactionCandidate {
+                    page_1based: page_1,
+                    rect,
+                    matched_text: page_text[start_byte..end_byte].to_string(),
+                    category: category.to_string(),
+                    suggested_reason: reason.to_string(),
+                    context,
+                });
+            }
+        };
+
+        for &query in queries {
+            if query.is_empty() {
+                continue;
+            }
+            let mut search_from = 0;
+            while let Some(rel) = page_text[search_from..].find(query) {
+                let s = search_from + rel;
+                let e = s + query.len();
+                push_span(s, e, "query", "非開示");
+                search_from = e;
+            }
+        }
+
+        for &preset in presets {
+            for (s, e) in find_pii_spans_in_text(&page_text, preset) {
+                push_span(s, e, preset.id(), preset.default_reason_code());
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        a.page_1based
+            .cmp(&b.page_1based)
+            .then_with(|| {
+                b.rect
+                    .y1
+                    .partial_cmp(&a.rect.y1)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| {
+                a.rect
+                    .x0
+                    .partial_cmp(&b.rect.x0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+
+    Ok(candidates)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2103,5 +2737,54 @@ mod tests {
         assert!(text.contains("Public:"), "prefix lost: {text}");
         assert!(text.contains("end"), "suffix lost: {text}");
         assert!(!text.contains("1234"), "secret leaked: {text}");
+    }
+
+    #[test]
+    fn pii_presets_detect_japanese_and_ascii_patterns_with_check_digits() {
+        // Compute a valid 12-digit MyNumber for test (first 11 digits: 12345678901).
+        let mut mynum = [1u8, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 0];
+        let mut sum = 0u32;
+        for n in 1..=11usize {
+            let p_n = mynum[11 - n] as u32;
+            let q_n = if n <= 6 { (n + 1) as u32 } else { (n - 5) as u32 };
+            sum += p_n * q_n;
+        }
+        let rem = sum % 11;
+        mynum[11] = if rem <= 1 { 0 } else { (11 - rem) as u8 };
+        let mynum_str = format!(
+            "{}{}{}{}-{}{}{}{}-{}{}{}{}",
+            mynum[0], mynum[1], mynum[2], mynum[3],
+            mynum[4], mynum[5], mynum[6], mynum[7],
+            mynum[8], mynum[9], mynum[10], mynum[11]
+        );
+        // Invalid check digit should be rejected.
+        let bad_mynum = format!(
+            "{}{}{}{}-{}{}{}{}-{}{}{}{}",
+            mynum[0], mynum[1], mynum[2], mynum[3],
+            mynum[4], mynum[5], mynum[6], mynum[7],
+            mynum[8], mynum[9], mynum[10], (mynum[11] + 1) % 10
+        );
+
+        let sample = format!(
+            "氏名：山田太郎\n住所：東京都千代田区霞が関1-2-3\n〒100-0013\nTEL: 03-1234-5678 / 090-9876-5432\nMail: taro.yamada@example.go.jp\n個人番号: {mynum_str} (誤: {bad_mynum})\n口座: 普通 1234567\n"
+        );
+
+        let extract = |preset: PiiPreset| -> Vec<String> {
+            find_pii_spans_in_text(&sample, preset)
+                .into_iter()
+                .map(|(s, e)| sample[s..e].to_string())
+                .collect()
+        };
+
+        assert_eq!(extract(PiiPreset::MyNumber), vec![mynum_str]);
+        assert_eq!(
+            extract(PiiPreset::Phone),
+            vec!["03-1234-5678".to_string(), "090-9876-5432".to_string()]
+        );
+        assert_eq!(extract(PiiPreset::Email), vec!["taro.yamada@example.go.jp"]);
+        assert_eq!(extract(PiiPreset::PostalCode), vec!["〒100-0013"]);
+        assert_eq!(extract(PiiPreset::BankAccount), vec!["1234567"]);
+        assert_eq!(extract(PiiPreset::JpNameField), vec!["山田太郎"]);
+        assert_eq!(extract(PiiPreset::JpAddressField), vec!["東京都千代田区霞が関1-2-3"]);
     }
 }

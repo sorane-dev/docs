@@ -392,11 +392,98 @@ mod imp {
             font_family: cached.family.clone(),
         }))
     }
+
+    pub(crate) fn render_redaction_reason_overlay_pdf(
+        pages: &[(f32, f32, Vec<super::RedactionLabelBox>)],
+    ) -> Result<Option<RenderedOverlayPdf>, String> {
+        if pages.is_empty() {
+            return Ok(None);
+        }
+        let mut combined = String::new();
+        for (_, _, boxes) in pages {
+            for b in boxes {
+                combined.push_str(b.label.trim());
+            }
+        }
+        if combined.is_empty() {
+            return Ok(None);
+        }
+
+        let Some(cached) = pick_font_for_text(&combined) else {
+            return Ok(None);
+        };
+        let face = rustybuzz::Face::from_slice(&cached.bytes, cached.index)
+            .ok_or_else(|| "failed to parse cached banner font".to_string())?;
+        let font = Font::new(cached.bytes.clone().into(), cached.index)
+            .ok_or_else(|| "failed to construct krilla font".to_string())?;
+
+        let upem = face.units_per_em().max(1) as f32;
+        let asc_ratio = (face.ascender() as f32 / upem).clamp(0.6, 1.1);
+        let desc_ratio = ((-face.descender()) as f32 / upem).clamp(0.1, 0.4);
+
+        let mut doc = Document::new();
+        for (raw_w, raw_h, boxes) in pages {
+            let page_w = raw_w.max(100.0);
+            let page_h = raw_h.max(100.0);
+            let settings = PageSettings::from_wh(page_w, page_h)
+                .ok_or_else(|| "invalid PDF page size for redaction label overlay".to_string())?;
+            let mut page = doc.start_page_with(settings);
+            let mut surface = page.surface();
+            surface.set_fill(Some(Fill {
+                paint: rgb::Color::new(0xFF, 0xFF, 0xFF).into(),
+                ..Default::default()
+            }));
+            surface.set_stroke(None);
+
+            for b in boxes {
+                let text = b.label.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                let bw = (b.x1 - b.x0).max(1.0);
+                let bh = (b.y1 - b.y0).max(1.0);
+                if bw < 8.0 || bh < 5.0 {
+                    continue;
+                }
+                let pad_x = (bw * 0.08).clamp(1.0, 4.0);
+                let max_w = (bw - pad_x * 2.0).max(4.0);
+                let base_size = (bh * 0.62).clamp(4.5, 9.5);
+                let min_size = (base_size * 0.65).clamp(4.0, base_size);
+                let (fitted, size, text_w) =
+                    fit_single_line(&face, text, base_size, min_size, max_w);
+                if text_w > bw {
+                    continue;
+                }
+                let text_h = size * (asc_ratio + desc_ratio);
+                let tx = b.x0 + ((bw - text_w) * 0.5).max(0.5);
+                let baseline_y = b.y0 + (bh - text_h) * 0.5 + size * asc_ratio;
+                surface.draw_text(
+                    Point::from_xy(tx, baseline_y),
+                    font.clone(),
+                    size,
+                    &fitted,
+                    false,
+                    TextDirection::Auto,
+                );
+            }
+
+            surface.finish();
+            page.finish();
+        }
+
+        let pdf_bytes = doc
+            .finish()
+            .map_err(|e| format!("failed to build redaction reason overlay PDF: {e:?}"))?;
+        Ok(Some(RenderedOverlayPdf {
+            pdf_bytes,
+            font_family: cached.family.clone(),
+        }))
+    }
 }
 
 #[cfg(not(all(not(target_family = "wasm"), feature = "form-pdf")))]
 mod imp {
-    use super::{OverlayBannerSpec, RenderedOverlayPdf};
+    use super::{OverlayBannerSpec, RedactionLabelBox, RenderedOverlayPdf};
 
     pub(crate) fn render_classification_overlay_pdf(
         _page_sizes: &[(f32, f32)],
@@ -404,6 +491,23 @@ mod imp {
     ) -> Result<Option<RenderedOverlayPdf>, String> {
         Ok(None)
     }
+
+    pub(crate) fn render_redaction_reason_overlay_pdf(
+        _pages: &[(f32, f32, Vec<RedactionLabelBox>)],
+    ) -> Result<Option<RenderedOverlayPdf>, String> {
+        Ok(None)
+    }
 }
 
-pub(crate) use imp::render_classification_overlay_pdf;
+/// Top-down visual-space bounding box and white reason label rendered inside a
+/// black FOI redaction box.
+#[derive(Clone, Debug)]
+pub(crate) struct RedactionLabelBox {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub label: String,
+}
+
+pub(crate) use imp::{render_classification_overlay_pdf, render_redaction_reason_overlay_pdf};
