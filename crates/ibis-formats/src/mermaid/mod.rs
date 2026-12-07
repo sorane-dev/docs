@@ -62,6 +62,7 @@ mod plantuml_timing;
 mod plantuml_non_uml;
 mod plantuml_style;
 mod text;
+pub(crate) use text::wrap_piece;
 #[cfg(test)]
 mod test_support;
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Static BPMN 2.0 preview from model elements and authored BPMN DI.
+//! Static BPMN 2.0 previews and conversion from Markdown-authored YAML.
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
@@ -8,6 +8,20 @@ use roxmltree::{Document, Node};
 
 use crate::Error;
 use crate::format_util::escape_xml;
+
+mod yaml;
+pub use yaml::{yaml_markdown_to_xml, yaml_to_xml};
+
+pub(crate) const XML_MARKER: &str = "__bpmn__";
+pub(crate) const YAML_MARKER: &str = "__bpmn_yaml__";
+
+pub(crate) fn source_fence(marker: &str) -> Option<&'static str> {
+    match marker {
+        XML_MARKER => Some("bpmn"),
+        YAML_MARKER => Some("bpmn-yaml"),
+        _ => None,
+    }
+}
 
 const MODEL: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
 const BPMN_DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
@@ -263,6 +277,26 @@ fn shape(
                 out,
                 r##"<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="8" fill="#eaf3ff"/>"##
             );
+            if label_at.is_none() && (tag == "task" || tag.ends_with("Task")) {
+                let width = (w - 12.0).max(14.0) as f32;
+                let max_lines = ((h - 8.0) / 16.0).floor().max(1.0) as usize;
+                let mut lines: Vec<_> = name
+                    .lines()
+                    .flat_map(|line| crate::mermaid::wrap_piece(line, width, 14.0))
+                    .take(max_lines.saturating_add(1))
+                    .collect();
+                let truncated = lines.len() > max_lines;
+                if truncated {
+                    lines.truncate(max_lines);
+                    lines[max_lines - 1] = "…".to_owned();
+                    let _ = write!(out, "<g><title>{}</title>", escape_xml(name));
+                }
+                label(out, &lines.join("\n"), cx, cy);
+                if truncated {
+                    out.push_str("</g>");
+                }
+                return;
+            }
         }
     }
     if external && label_at.is_none() {

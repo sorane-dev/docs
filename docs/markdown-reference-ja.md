@@ -624,6 +624,41 @@ DOCX・PPTX には画像とソースを保存します。Docs で Markdown に�
 
 `bpmn` フェンスに BPMN 2.0 XML を記述するか、`.bpmn` ファイルを開くと業務フロー図が表示されます。プールとレーン、タスク、イベント、ゲートウェイ、データオブジェクト、接続線を、最初の図面の BPMN DI 座標と経由点で描きます。図面のないモデルはコードで表示します。DOCX・PPTX を経由する場合も、Markdown 書き出しで元の BPMN XML に戻せます。
 
+### YAML で業務フローを書く
+
+`bpmn-yaml` フェンスでは、単一プロセスの要素と接続を YAML で記述します。図形の座標と接続線の経由点は自動で生成されます。
+
+```bpmn-yaml
+# 受付と審査の担当を分ける
+process: { id: application, name: 申請受付 }
+lanes:
+  - { id: intake, name: 受付 }
+  - { id: review, name: 審査 }
+nodes:
+  - { id: received, type: startEvent, lane: intake }
+  - { id: check, type: userTask, name: 書類確認, lane: review }
+  - { id: complete, type: exclusiveGateway, lane: review, default: return }
+  - { id: accepted, type: endEvent, name: 受付完了, lane: review }
+  - { id: returned, type: endEvent, name: 差し戻し, lane: intake }
+flows:
+  - { from: received, to: check }
+  - { from: check, to: complete }
+  - { from: complete, to: accepted, name: "はい", condition: "missing < 1" }
+  - { id: return, from: complete, to: returned, name: "いいえ" }
+```
+
+`process` と `nodes` は必須です。`lanes` と `flows` は省略できます。対応する `type` は `startEvent`、`endEvent`、`task`、`userTask`、`manualTask`、`serviceTask`、`exclusiveGateway`、`parallelGateway` です。識別子は半角英字または `_` で始め、半角英数字・`_`・`-`・`.` を使えます。`name` には日本語も使えます。
+
+`from` と `to` にはノードの ID を指定します。フローの ID は省略でき、排他ゲートウェイの `default` が参照するときは明示します。`condition` は排他ゲートウェイから出るフローの条件式として XML に保存します。soraneDocs は条件式を実行せず、図にはフローの `name` を表示します。
+
+DOCX・PPTX には図と元の YAML を保存し、Markdown 書き出しでフェンスを復元します。入力に誤りがあるときは原稿をコードとして表示します。外部モデラー用の BPMN 2.0 XML は、`bpmn-yaml` フェンスが一つある Markdown ファイルから書き出せます。
+
+```sh
+ibisOffice --export bpmn --out-dir /tmp/bpmn application.md
+```
+
+出力は `/tmp/bpmn/application.bpmn` です。入力エラーの詳細もこのコマンドで確認できます。
+
 ## Mermaid
 
 `mermaid` フェンス内の flowchart、sequence、ER、state、Gantt、ZenUML などは SVG として表示されます。`pie` と `xychart` は通常、編集可能な Office グラフになります。取り込み経路によっては SVG になります。グラフを編集すると、再書き出し時には編集結果を表す `chart` ブロックになる場合があります。[Mermaid の対応範囲](mermaid-compatibility.md)

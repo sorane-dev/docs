@@ -41,6 +41,8 @@ c2pa-provenance = ["dep:c2pa"]
 glam = "0.30"
 base64 = "0.22"
 chrono = "0.4"
+bpmnkit-bpmn = "0.9.1"
+bpmnkit-layout = "0.9.1"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true

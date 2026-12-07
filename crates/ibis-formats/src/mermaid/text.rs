@@ -91,7 +91,7 @@ pub(super) fn break_label(text: &str) -> String {
     out
 }
 
-pub(super) fn wrap_piece(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
+pub(crate) fn wrap_piece(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
     if estimate_text_width(text, font_size) <= max_width {
         return vec![text.to_string()];
     }

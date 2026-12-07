@@ -775,7 +775,7 @@ pub(super) fn convert_flow_paragraph(
             _ => {}
         }
     }
-    if super::is_literal_mermaid_fence(&code_check) {
+    if super::is_literal_diagram_fence(&code_check) {
         return Some(Paragraph {
             runs: vec![Run {
                 text: code_check,
@@ -1142,7 +1142,7 @@ pub(super) fn extract_rich_blocks<'a>(
                         out
                     };
                     let raw = extract_code_text(p);
-                    if super::is_literal_mermaid_fence(&raw) {
+                    if super::is_literal_diagram_fence(&raw) {
                         if let Some(para) = convert_flow_paragraph(
                             p, palette, ds_theme, explicit_text, None, None, None, None,
                         ) {
@@ -1163,7 +1163,7 @@ pub(super) fn extract_rich_blocks<'a>(
                             && is_code_style(next_p.style.as_deref())
                         {
                             let next_raw = extract_code_text(next_p);
-                            if super::is_literal_mermaid_fence(&next_raw) {
+                            if super::is_literal_diagram_fence(&next_raw) {
                                 break;
                             }
                             code_lines.push(next_raw);
