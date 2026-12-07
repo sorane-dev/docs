@@ -48,11 +48,12 @@ mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
 mod dynamic_slides;
+pub mod faq_dataset;
 mod spec_blocks;
 mod tech_slides;
 pub use spec_blocks::{
     SpecDiagnostic, SpecDiagnosticsReport, diagnose_markdown_specification,
-    inline_external_spec_sources,
+    export_markdown_spec_redline_docx, inline_external_spec_sources,
 };
 pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub mod roundtrip;
@@ -18203,6 +18204,91 @@ decision: ibis-formatsで直接生成する
         let inlined = inline_external_spec_sources(split_md, &vault).expect("inline src=");
         assert!(inlined.contains("openapi: 3.0.3"), "inlined content missing: {inlined}");
         assert!(!inlined.contains("src=api/openapi.yaml"), "src= token should be stripped");
+    }
+
+    #[test]
+    fn markdown_faq_dataset_and_spec_redline_docx_end_to_end() {
+        use faq_dataset::*;
+        // --- Step 3: Municipal FAQ Vault <-> XLSX <-> soraneSites JSON-LD + Linter ---
+        let vault_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/samples/municipal-faq-vault");
+        let mut vault_records = Vec::new();
+        for rel in [
+            "tax/FAQ-TAX-001.md",
+            "welfare/FAQ-WEL-001.md",
+            "resident/FAQ-RES-001.md",
+        ] {
+            let raw = std::fs::read_to_string(vault_root.join(rel)).expect("read sample faq");
+            let rec = parse_faq_markdown(&raw).expect("parse sorane-faq/0.1");
+            // Round-trip Markdown serialization
+            let round = parse_faq_markdown(&serialize_faq_markdown(&rec)).expect("reparse faq");
+            assert_eq!(round.faq_id, rec.faq_id);
+            assert_eq!(round.question, rec.question);
+            vault_records.push(rec);
+        }
+        assert_eq!(vault_records.len(), 3);
+
+        // Export department slice ("市民税課") -> XLSX -> re-import -> edit & add -> ID-keyed merge!
+        let dept_xlsx = export_faq_dataset_xlsx(&vault_records, Some("市民税課"))
+            .expect("export dept xlsx");
+        let mut imported = import_faq_dataset_xlsx(&dept_xlsx).expect("import dept xlsx");
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].faq_id, "FAQ-TAX-001");
+        imported[0].answer = "オンライン申請で 24 時間受付（手数料 200 円へ改定）。".to_owned();
+        let mut added = imported[0].clone();
+        added.faq_id = "FAQ-TAX-002".to_owned();
+        added.question = "納税証明書の申請方法は？".to_owned();
+        imported.push(added);
+
+        let merged = merge_faq_records(&vault_records, &imported);
+        assert_eq!(merged.updated_ids, vec!["FAQ-TAX-001"]);
+        assert_eq!(merged.added_ids, vec!["FAQ-TAX-002"]);
+        assert_eq!(merged.merged.len(), 4, "other departments must remain untouched");
+
+        // Publish soraneSites Schema.org FAQPage JSON-LD (only approved + public!)
+        let jsonld = export_faq_schema_org_jsonld(&merged.merged, "https://docs.sorane.dev/faq");
+        assert!(jsonld.contains("\"@type\": \"FAQPage\""), "missing FAQPage: {jsonld}");
+        assert!(jsonld.contains("FAQ-TAX-001"), "approved FAQ should be published");
+        assert!(jsonld.contains("FAQ-WEL-001"), "approved welfare FAQ should be published");
+        assert!(!jsonld.contains("FAQ-RES-001"), "in-review FAQ must NOT be published yet");
+
+        // Search JSON & printable handbook -> DOCX
+        let search_json = export_faq_search_index_json(&merged.merged);
+        assert!(search_json.contains("FAQ-TAX-001"));
+        let handbook_md = export_faq_handbook_markdown(&merged.merged, "市民向け FAQ 集");
+        let handbook_docx = open_markdown(handbook_md.into_bytes()).expect("handbook docx");
+        assert!(handbook_docx.presentation.flow.is_some());
+
+        // FAQ Linter checks: duplicate question, expired FAQ, PII leak
+        let mut dirty = merged.merged.clone();
+        let mut dup = dirty[0].clone();
+        dup.faq_id = "FAQ-DUP-999".to_owned();
+        dup.department = "別課".to_owned();
+        dup.status = "approved".to_owned();
+        dup.expires_at = "2025-03-31".to_owned();
+        dup.answer = "担当 personal.user@example.com まで 123456789012 を送付".to_owned();
+        dirty.push(dup);
+        let issues = lint_faq_dataset(&dirty, "2026-12-07");
+        assert!(issues.iter().any(|i| i.kind == "duplicate_question"), "missing duplicate_question: {issues:?}");
+        assert!(issues.iter().any(|i| i.kind == "expired_faq"), "missing expired_faq: {issues:?}");
+        assert!(issues.iter().any(|i| i.kind == "possible_pii_in_public_faq"), "missing pii warning: {issues:?}");
+
+        // --- Step 4: Markdown Spec Diff -> Native Word Track Changes DOCX (w:ins / w:del) ---
+        let v1 = "# 画面仕様書\n\n申請者名は最大 40 文字まで入力可能とする。\n\n```ui-spec\nscreen_id: SCR-001\nitems:\n  - { id: F-01, label: 申請者名, type: text, required: true, max_length: 40 }\n```\n";
+        let v2 = "# 画面仕様書\n\n申請者名は最大 60 文字まで入力可能とする。\n\n```ui-spec\nscreen_id: SCR-001\nitems:\n  - { id: F-01, label: 申請者名, type: text, required: true, max_length: 60 }\n```\n";
+        let redline_docx = export_markdown_spec_redline_docx(
+            v1,
+            v2,
+            "DX推進課",
+            "2026-12-07T00:00:00Z",
+            None,
+        )
+        .expect("export track changes redline docx");
+        let pkg = ibis_ooxml::Package::open(redline_docx).expect("open redline docx zip");
+        let doc_xml = String::from_utf8(pkg.read("word/document.xml").expect("document.xml")).expect("utf8");
+        assert!(doc_xml.contains("<w:ins "), "expected native <w:ins> track change in redline DOCX");
+        assert!(doc_xml.contains("<w:del "), "expected native <w:del> track change in redline DOCX");
+        assert!(doc_xml.contains("DX推進課"), "expected author attribution in track changes");
     }
 
     #[test]

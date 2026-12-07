@@ -986,3 +986,46 @@ pub fn inline_external_spec_sources(
 
     if changed { Some(out) } else { None }
 }
+
+// ---------------------------------------------------------------------------
+// 8. Step 4: Markdown Spec Diff -> Native Word Track Changes DOCX (w:ins / w:del)
+// ---------------------------------------------------------------------------
+
+/// Compares two Markdown specification revisions (`original_md` -> `revised_md`) and exports
+/// a native Word `.docx` with real OOXML Track Changes (`<w:ins>` / `<w:del>`) across both
+/// prose paragraphs and structured specification tables (`ui-spec`, `rev-history`, `adr`, `slo`, etc.).
+pub fn export_markdown_spec_redline_docx(
+    original_md: &str,
+    revised_md: &str,
+    author: &str,
+    date_iso: &str,
+    base_dir: Option<&std::path::Path>,
+) -> Result<Vec<u8>, crate::Error> {
+    let orig_opened = super::open_markdown_with_design_system_dirs(
+        original_md.as_bytes().to_vec(),
+        base_dir,
+        None,
+    )?;
+    let mut rev_opened = super::open_markdown_with_design_system_dirs(
+        revised_md.as_bytes().to_vec(),
+        base_dir,
+        None,
+    )?;
+    let orig_flow = orig_opened
+        .presentation
+        .flow
+        .as_deref()
+        .ok_or_else(|| crate::Error::new("元の Markdown から DOCX フローを生成できませんでした"))?;
+    let rev_flow = rev_opened
+        .presentation
+        .flow
+        .as_deref()
+        .ok_or_else(|| crate::Error::new("改訂版 Markdown から DOCX フローを生成できませんでした"))?;
+
+    let redlined = ibis_doc_model::compare::compare_documents(orig_flow, rev_flow, author, date_iso);
+    rev_opened.presentation.flow = Some(std::sync::Arc::new(redlined));
+    rev_opened
+        .source
+        .save(&rev_opened.presentation, crate::SaveOptions::default())
+}
+
