@@ -17567,12 +17567,17 @@ Keep this note on the first half after auto-splitting.
             evaluate_base_view, render_vault_tech_review_deck, synthesize_instant_base,
         };
 
-        let mut adr = VaultObjectRecord::new(
-            "docs/adr/015-pure-rust-ooxml.md",
-            BaseObjectKind::Markdown,
-        );
-        adr.title = "Pure-Rust OOXML Engine".into();
-        adr.tags = vec!["adr".into(), "architecture".into()];
+        let mut adr = VaultObjectRecord {
+            path: "docs/adr/015-pure-rust-ooxml.md".into(),
+            title: "Pure-Rust OOXML Engine".into(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: Some("adr".into()),
+            sidecar_path: None,
+            size_bytes: 1200,
+            modified_epoch: 0,
+            tags: vec!["adr".into(), "architecture".into()],
+            properties: std::collections::BTreeMap::new(),
+        };
         adr.insert_property("doc_type", PropertyValue::Text("adr".into()), PropertySourceLayer::Frontmatter);
         adr.insert_property("id", PropertyValue::Text("ADR-015".into()), PropertySourceLayer::Frontmatter);
         adr.insert_property("status", PropertyValue::Text("ACCEPTED".into()), PropertySourceLayer::Frontmatter);
@@ -17588,12 +17593,17 @@ Keep this note on the first half after auto-splitting.
             PropertySourceLayer::Frontmatter,
         );
 
-        let mut inc = VaultObjectRecord::new(
-            "docs/incidents/042-edge-cache.md",
-            BaseObjectKind::Markdown,
-        );
-        inc.title = "Edge Cache Stampede".into();
-        inc.tags = vec!["incident".into()];
+        let mut inc = VaultObjectRecord {
+            path: "docs/incidents/042-edge-cache.md".into(),
+            title: "Edge Cache Stampede".into(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: Some("incident".into()),
+            sidecar_path: None,
+            size_bytes: 900,
+            modified_epoch: 0,
+            tags: vec!["incident".into()],
+            properties: std::collections::BTreeMap::new(),
+        };
         inc.insert_property("doc_type", PropertyValue::Text("incident".into()), PropertySourceLayer::Frontmatter);
         inc.insert_property("id", PropertyValue::Text("INC-042".into()), PropertySourceLayer::Frontmatter);
         inc.insert_property("status", PropertyValue::Text("RESOLVED".into()), PropertySourceLayer::Frontmatter);

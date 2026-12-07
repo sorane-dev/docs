@@ -447,11 +447,42 @@ pub fn render_vault_tech_review_deck(
                 out.push_str(&format!("unit: {unit}\n"));
             }
             out.push_str(&format!("lower_is_better: {lower_is_better}\n"));
+            let shown = &bench_items[..bench_items.len().min(6)];
+            let baseline_idx = shown
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| {
+                    if lower_is_better {
+                        a.1.total_cmp(&b.1)
+                    } else {
+                        b.1.total_cmp(&a.1)
+                    }
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            let highlight_idx = shown
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    if lower_is_better {
+                        a.1.total_cmp(&b.1)
+                    } else {
+                        b.1.total_cmp(&a.1)
+                    }
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0);
             out.push_str("items:\n");
-            for (idx, (lbl, num)) in bench_items.iter().take(6).enumerate() {
-                let base_flag = if idx == 0 { ", baseline: true" } else { "" };
+            for (idx, (lbl, num)) in shown.iter().enumerate() {
+                let mut flags = String::new();
+                if idx == baseline_idx {
+                    flags.push_str(", baseline: true");
+                }
+                if idx == highlight_idx && highlight_idx != baseline_idx {
+                    flags.push_str(", highlight: true");
+                }
                 out.push_str(&format!(
-                    "  - {{ label: {}, value: {num}{base_flag} }}\n",
+                    "  - {{ label: {}, value: {num}{flags} }}\n",
                     yaml_quote(lbl)
                 ));
             }

@@ -1567,7 +1567,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
             ) {
                 ibis_formats::markdown::open_markdown_presentation_with_base_dir(
                     rendered.as_bytes().to_vec(),
-                    Some(&vault_dir),
+                    Some(&vault_root),
                 )
                 .ok()
                 .map(|o| ibis_formats::markdown::diagnose_presentation_layout(&o.presentation, None))
