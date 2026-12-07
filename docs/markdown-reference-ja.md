@@ -421,6 +421,7 @@ PPTX の表でも横結合・縦結合の印を使えます。横と縦を組み
 | 変更履歴・コメント | `{++挿入++}`、`{--削除--}`、`{~~旧~>新~~}`、`{>>著者: コメント<<}` |
 | 文献引用 | [本文中の文献引用](#本文中の文献引用) の `{{cite:タグ}}`、`{{cite:タグ:ロケール}}`、`{{cite:タグ:ロケール#ページ範囲}}`、[参考文献一覧](#参考文献一覧) の `::: bibliography` と `::: bibliography ロケール` |
 | 図・グラフ | `mermaid` と `chart` フェンス。対応する図種・グラフ種は下記を参照してください。 |
+| UI 画面 | [`browser html`](#html-で-ui-画面を描く) フェンス。HTML と CSS で設計中の画面を書けます。 |
 | プレゼンテーション | `marp: true` / `slides: true` / `type: presentation` / `type: slides`。スライド区切り、サイズ、発表者ノートは [Marp 原稿と PPTX](#marp-原稿と-pptx) を参照してください。 |
 | スプレッドシート | CLI で Markdown 表を XLSX に変換できます。`<!-- xlsx-sheet "シート名" -->` で表をシートに分けられます。 |
 
@@ -593,6 +594,31 @@ categories: [1月, 2月]
 series:
 - 原稿: [10, 20]
 ```
+
+## HTML で UI 画面を描く
+
+`browser html` フェンスに HTML と CSS を書くと、Docs の本文やスライドに画面の静止画が入ります。`width` と `height` は CSS ピクセルで、実際にレイアウトするビューポートを指定します。既定は 720 × 480、指定範囲は幅 160–1600、高さ 120–1200 です。下端で切れる場合は `height` を増やします。
+
+### 通知設定・保存できない状態
+
+```browser html width=390 height=260
+<style>
+  body { font: 16px sans-serif; margin: 24px; color: #182238; background: #edf2f8; }
+  .settings { background: white; border-radius: 12px; padding: 20px; }
+  .actions { display: flex; gap: 12px; margin-top: 16px; }
+  h1 { font-size: 21px; margin: 0 0 16px; }
+  button { padding: 8px 16px; border: 0; border-radius: 6px; background: #dce3ec; color: #4b5563; }
+</style>
+<section class="settings" aria-labelledby="heading">
+  <h1 id="heading">通知設定</h1>
+  <label><input type="checkbox" checked> メール通知を受け取る</label>
+  <div class="actions"><button disabled>保存</button></div>
+</section>
+```
+
+Grid、Flexbox、メディアクエリ、フォーム部品の静的な状態を、描画エンジンの対応範囲で表現できます。描画はブロックごとに行い、スクリプト、フォーム送信、外部スタイルや画像の取得は行いません。描画には内蔵フォントを使い、デスクトップ版では利用可能な日本語フォントを補助として使います。Web 版では内蔵フォントの文字範囲に限られます。
+
+DOCX・PPTX には画像とソースを保存します。Docs で Markdown に書き出すと、フェンスと HTML 原稿に戻ります。画面を修正するときは Markdown のソースを編集します。`window html` も同じ描画を行います。`browser` / `window` のテキストモードは URL バーと QR コード付きの図を描きます。
 
 ## BPMN 2.0
 

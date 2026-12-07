@@ -31,6 +31,7 @@
 //!   - CriticMarkup Tracked Changes & Comments: `{++insert++}`, `{--delete--}`, `{~~old~>new~~}`, `{>>author: comment<<}`
 //!   - Inline Data URI images `![alt](data:image/png;base64,...){width=... height=...}`
 
+mod browser_html;
 mod diagrams;
 mod marp;
 mod metafile_preview;
@@ -5843,6 +5844,18 @@ fn build_diagram_svg_paragraph(
     content: &str,
     ctx: &mut ParseContext<'_>,
 ) -> Block {
+    build_picture_paragraph(MediaFormat::Svg, bytes, width_px, height_px, marker_title, content, ctx)
+}
+
+fn build_picture_paragraph(
+    format: MediaFormat,
+    bytes: Vec<u8>,
+    width_px: u32,
+    height_px: u32,
+    marker_title: &str,
+    content: &str,
+    ctx: &mut ParseContext<'_>,
+) -> Block {
     const EMU_PER_PX: i64 = 9_525;
     let raw_w = (width_px.max(1) as i64) * EMU_PER_PX;
     let raw_h = (height_px.max(1) as i64) * EMU_PER_PX;
@@ -5856,7 +5869,7 @@ fn build_diagram_svg_paragraph(
     let media_id = ctx.fresh_media_id();
     ctx.media.push(Media {
         id: media_id,
-        format: MediaFormat::Svg,
+        format,
         data: bytes.into(),
     });
     let mut look = PictureLook::default();
@@ -5944,7 +5957,7 @@ fn build_fenced_block(
         "svg" => build_svg_block(content, ctx),
         "qr" | "qrcode" => build_qr_block(content, ctx),
         "link" | "url" => build_link_card_block(content, ctx),
-        "browser" | "window" => build_browser_mock_block(content, ctx),
+        "browser" | "window" => build_browser_block(fence_info, content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
         "bpmn" => build_bpmn_block(fence_info, content, ctx),
@@ -6012,7 +6025,25 @@ fn build_link_card_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
 }
 
 #[inline(never)]
-fn build_browser_mock_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+fn build_browser_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    if let Some(args) = browser_html::arguments(fence_info) {
+        let mut source = format!("{}\n{content}", fence_info.trim());
+        if !content.is_empty() {
+            source.push('\n');
+        }
+        return match browser_html::render(args, content) {
+            Ok((png, viewport)) => build_picture_paragraph(
+                MediaFormat::Png, png, viewport.width, viewport.height, browser_html::SOURCE_MARKER, &source, ctx,
+            ),
+            Err(message) => {
+                let svg = format!(
+                    r##"<svg xmlns="http://www.w3.org/2000/svg" width="560" height="76" viewBox="0 0 560 76"><rect width="560" height="76" rx="8" fill="#F8FAFC"/><text x="16" y="30" font-family="sans-serif" font-size="16" fill="#0F172A">Browser HTML preview unavailable</text><text x="16" y="54" font-family="sans-serif" font-size="14" fill="#475569">{}</text></svg>"##,
+                    crate::docx_convert::xml_escape(message),
+                );
+                build_diagram_svg_paragraph(svg.into_bytes(), 560, 76, browser_html::SOURCE_MARKER, &source, ctx)
+            }
+        };
+    }
     if let Some((bytes, w, h)) = qr::render_browser_mock_svg(content) {
         build_diagram_svg_paragraph(bytes, w, h, "__browser__", content.trim(), ctx)
     } else {
@@ -9562,6 +9593,12 @@ fn serialize_paragraph(
                 write_named_fence(fence, &look.alt_text.description, out);
                 return;
             }
+            FlowRunKind::Picture { look, .. } => {
+                if let Some((info, html)) = browser_html::source_parts(&look.alt_text) {
+                    write_named_fence(info, html, out);
+                    return;
+                }
+            }
             _ => {}
         }
     }
@@ -10054,10 +10091,11 @@ fn write_mermaid_fence(source: &str, out: &mut String) {
 }
 
 pub(crate) fn write_named_fence(language: &str, source: &str, out: &mut String) {
+    let delimiter = if language.contains('`') { '~' } else { '`' };
     let longest = source.lines().map(|line| {
-        line.trim_start().bytes().take_while(|&byte| byte == b'`').count()
+        line.trim_start().chars().take_while(|&ch| ch == delimiter).count()
     }).max().unwrap_or(0);
-    let marker = "`".repeat(3.max(longest + 1));
+    let marker = delimiter.to_string().repeat(3.max(longest + 1));
     out.push_str(&marker);
     out.push_str(language);
     out.push('\n');
@@ -11540,6 +11578,8 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         write_mermaid_fence(&alt.description, &mut out);
                     } else if alt.title == "__bpmn__" {
                         write_named_fence("bpmn", &alt.description, &mut out);
+                    } else if let Some((info, html)) = browser_html::source_parts(alt) {
+                        write_named_fence(info, html, &mut out);
                     } else if alt.title == "__plantuml__" || alt.title.starts_with("__plantuml__:") {
                         let fence = alt
                             .title
@@ -13629,6 +13669,67 @@ series:
         assert!(out.contains("| **Left** | **Center** | **Right** |"));
         assert!(out.contains("| :--- | :---: | ---: |"));
         assert!(out.contains("| a | b | c |"));
+    }
+
+    #[test]
+    fn browser_html_renders_responsive_screens_and_roundtrips_through_office() {
+        let html = r#"<style>
+body { margin: 0; }
+main { display: grid; grid-template-columns: 1fr 1fr; }
+.first { height: 40px; background: #336699; }
+.second { height: 40px; background: #cc5500; }
+@media (max-width: 400px) { main { grid-template-columns: 1fr; } }
+</style>
+<main><section class="first"></section><section class="second"></section></main>
+<script>document.querySelector('main').remove()</script>
+<pre>
+```
+通知設定 &amp; 保存
+</pre>
+
+"#;
+        let screens = format!("````browser html width=480 height=120\n{html}````\n\n````window html width=320 height=120\n{html}````\n");
+        let raster = |p: &Presentation| {
+            p.media.iter().filter(|m| m.format == MediaFormat::Png)
+                .map(|m| image::load_from_memory_with_format(&m.data, image::ImageFormat::Png).unwrap().to_rgb8())
+                .collect::<Vec<_>>()
+        };
+        let verify = |p: &Presentation| {
+            let images = raster(p);
+            assert_eq!(images.len(), 2);
+            let wide = images.iter().find(|i| i.width() == 480).unwrap();
+            let narrow = images.iter().find(|i| i.width() == 320).unwrap();
+            assert_eq!(wide.height(), 120);
+            assert_eq!(narrow.height(), 120);
+            assert_eq!(wide.get_pixel(300, 20).0, [0xcc, 0x55, 0x00]);
+            assert_eq!(narrow.get_pixel(300, 20).0, [0x33, 0x66, 0x99]);
+            assert_eq!(narrow.get_pixel(300, 60).0, [0xcc, 0x55, 0x00]);
+            let markdown = export_presentation_to_markdown(p).unwrap();
+            for info in ["browser html width=480 height=120", "window html width=320 height=120"] {
+                assert!(markdown.contains(&format!("````{info}\n{html}````")), "{markdown}");
+            }
+        };
+
+        let docx = import_markdown_to_docx_bytes(screens.as_bytes()).unwrap();
+        verify(&crate::read(&docx).unwrap());
+        let slide = format!("---\nmarp: true\n---\n# Settings\n\n{screens}");
+        let pptx = import_markdown_to_pptx_bytes(slide.as_bytes()).unwrap();
+        verify(&crate::read(&pptx).unwrap());
+    }
+
+    #[test]
+    fn browser_html_preserves_failed_previews_and_plain_browser_stays_a_text_mockup() {
+        let bad = "~~~browser html width=15\n<button>Submit</button>\n~~~";
+        let plain = "```browser\nurl: https://example.org\n<button>Submit</button>\n```";
+        let markdown = format!("{bad}\n\n{plain}\n");
+        let p = read_markdown(markdown.as_bytes()).unwrap();
+        let images = p.media.iter().filter(|m| m.format == MediaFormat::Svg)
+            .map(|m| std::str::from_utf8(&m.data).unwrap()).collect::<Vec<_>>();
+        assert_eq!(images.len(), 2);
+        assert!(images[0].contains("Browser HTML preview unavailable"));
+        assert!(images[1].contains("&lt;button&gt;Submit&lt;/button&gt;"));
+        let exported = export_presentation_to_markdown(&p).unwrap();
+        assert!(exported.contains(&bad.replace("~~~", "```")), "{exported}");
     }
 
     #[test]
