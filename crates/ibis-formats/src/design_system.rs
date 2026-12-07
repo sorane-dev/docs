@@ -185,31 +185,39 @@ pub struct SlideSizeToken {
 /// Optional classification label template & badge style defaults in `tokens.yaml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ClassificationLabelTokens {
+    /// Optional classification profile name (`nco-gov`, `corporate`, `tlp`, or custom).
+    #[serde(default)]
+    pub profile: Option<String>,
     /// Visual placement mode (`auto`, `badge`, `header`, `footer`, `header_and_footer`, `metadata_only`, `none`).
     #[serde(default)]
     pub placement: Option<String>,
     /// Whether to display the classification badge on cover/title slides (default `true`).
     #[serde(default)]
     pub show_on_cover: Option<bool>,
-    /// Optional header template string supporting `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
+    /// Optional header template string supporting `{sensitivity}`, `{tags}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
     #[serde(default)]
     pub header_template: Option<String>,
-    /// Optional footer template string supporting `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
+    /// Optional footer template string supporting `{sensitivity}`, `{tags}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
     #[serde(default)]
     pub footer_template: Option<String>,
     /// Optional per-level badge background hex color overrides (`restricted`, `confidential`, `internal`, `public`).
     #[serde(default)]
     pub badge_colors: BTreeMap<String, String>,
+    /// Optional organization-specific classification/restriction tag definitions.
+    #[serde(default)]
+    pub tags: Vec<crate::classification_taxonomy::TagDefinition>,
 }
 
 /// Resolved classification label theme style derived from [`ClassificationLabelTokens`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClassificationThemeStyle {
+    pub profile: Option<String>,
     pub placement: Option<crate::sensitivity::LabelPlacement>,
     pub show_on_cover: Option<bool>,
     pub header_template: Option<String>,
     pub footer_template: Option<String>,
     pub badge_bg_overrides: BTreeMap<crate::sensitivity::SensitivityLevel, Rgb>,
+    pub custom_tags: Vec<crate::classification_taxonomy::TagDefinition>,
 }
 
 /// Full `tokens.yaml` payload.
@@ -696,6 +704,7 @@ impl DesignTokens {
         }
         if let Some(cl) = &self.classification {
             out.push_str("classification:\n");
+            push_opt_str(&mut out, "  ", "profile", &cl.profile);
             push_opt_str(&mut out, "  ", "placement", &cl.placement);
             if let Some(show) = cl.show_on_cover {
                 out.push_str(&format!("  show_on_cover: {show}\n"));
@@ -706,6 +715,42 @@ impl DesignTokens {
                 out.push_str("  badge_colors:\n");
                 for (level, hex) in &cl.badge_colors {
                     out.push_str(&format!("    {level}: {}\n", yaml_str(hex)));
+                }
+            }
+            if !cl.tags.is_empty() {
+                out.push_str("  tags:\n");
+                for tag in &cl.tags {
+                    out.push_str(&format!("    - id: {}\n", yaml_str(&tag.id)));
+                    out.push_str(&format!("      label: {}\n", yaml_str(&tag.label)));
+                    if !tag.aliases.is_empty() {
+                        out.push_str("      aliases:\n");
+                        for a in &tag.aliases {
+                            out.push_str(&format!("        - {}\n", yaml_str(a)));
+                        }
+                    }
+                    out.push_str(&format!("      category: {}\n", tag.category.as_str()));
+                    if let Some(lvl) = tag.sensitivity_level {
+                        out.push_str(&format!("      sensitivity_level: {}\n", lvl.as_str()));
+                    }
+                    push_opt_str(&mut out, "      ", "badge_bg", &tag.badge_bg);
+                    push_opt_str(&mut out, "      ", "badge_text", &tag.badge_text);
+                    push_opt_str(&mut out, "      ", "filename_prefix", &tag.filename_prefix);
+                    if tag.policy != crate::classification_taxonomy::TagPolicy::default() {
+                        out.push_str("      policy:\n");
+                        if tag.policy.block_external_ai {
+                            out.push_str("        block_external_ai: true\n");
+                        }
+                        if tag.policy.require_encryption {
+                            out.push_str("        require_encryption: true\n");
+                        }
+                        if tag.policy.recommend_signature {
+                            out.push_str("        recommend_signature: true\n");
+                        }
+                        if tag.policy.strip_on_publish {
+                            out.push_str("        strip_on_publish: true\n");
+                        }
+                    }
+                    push_opt_str(&mut out, "      ", "description", &tag.description);
                 }
             }
         }
@@ -900,12 +945,32 @@ impl DesignTokens {
                     })?;
                     badge_bg_overrides.insert(level, rgb);
                 }
+                for tag in &cl.tags {
+                    if let Some(bg) = tag.badge_bg.as_deref()
+                        && parse_hex_color(bg).is_none()
+                    {
+                        return Err(Error::new(format!(
+                            "tokens.yaml の色 'classification.tags[{}].badge_bg' が不正です: '{bg}'",
+                            tag.id
+                        )));
+                    }
+                    if let Some(fg) = tag.badge_text.as_deref()
+                        && parse_hex_color(fg).is_none()
+                    {
+                        return Err(Error::new(format!(
+                            "tokens.yaml の色 'classification.tags[{}].badge_text' が不正です: '{fg}'",
+                            tag.id
+                        )));
+                    }
+                }
                 Some(ClassificationThemeStyle {
+                    profile: cl.profile.clone().filter(|s| !s.trim().is_empty()),
                     placement,
                     show_on_cover: cl.show_on_cover,
                     header_template: cl.header_template.clone().filter(|s| !s.trim().is_empty()),
                     footer_template: cl.footer_template.clone().filter(|s| !s.trim().is_empty()),
                     badge_bg_overrides,
+                    custom_tags: cl.tags.clone(),
                 })
             }
             None => None,
