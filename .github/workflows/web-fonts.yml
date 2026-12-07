@@ -27,6 +27,8 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - name: Prepare and reopen court evidence packages
+        run: python3 -m unittest scripts.tests.test_court_evidence_xlsx -v
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-09-17
