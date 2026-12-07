@@ -48,7 +48,12 @@ mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
 mod dynamic_slides;
+mod spec_blocks;
 mod tech_slides;
+pub use spec_blocks::{
+    SpecDiagnostic, SpecDiagnosticsReport, diagnose_markdown_specification,
+    inline_external_spec_sources,
+};
 pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub mod roundtrip;
 
@@ -6026,6 +6031,13 @@ fn build_fenced_block(
         "d2" => build_d2_block(content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
         kind if design_spec::is_spec(kind) => build_design_spec_block(fence_info, content, ctx),
+        kind if spec_blocks::is_docx_spec_table_block(kind) => {
+            if let Some(tbl) = spec_blocks::render_docx_spec_table(kind, content) {
+                build_table_block(tbl.headers, tbl.alignments, tbl.rows, ctx, 0)
+            } else {
+                build_styled_code_block(content, fence_info, ctx)
+            }
+        }
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
@@ -18065,6 +18077,132 @@ edges:
                 idx + 1
             );
         }
+    }
+
+    #[test]
+    fn markdown_spec_blocks_docx_and_diagnostics_end_to_end() {
+        let md = r#"# オンライン申請システム 画面・運用設計書
+
+## 要件一覧
+| ID | 内容 |
+| --- | --- |
+| REQ-001 | 申請者名の入力と検証 |
+| REQ-002 | 受付完了画面への遷移 |
+| REQ-003 | 監査ログの永続化 |
+
+## 改版履歴
+```rev-history
+revisions:
+  - { version: "1.0", date: "2026-12-07", author: "DX推進課", summary: "初版作成", approver: "課長" }
+approvals:
+  prepared: "山田"
+  reviewed: "佐藤"
+  approved: "鈴木"
+```
+
+## 画面モック & 画面項目定義
+```browser html annotate=true width=480 height=180
+<form style="padding:12px;font-family:sans-serif">
+  <label>申請者名 <input data-spec-id="F-01" type="text" /></label>
+  <button data-spec-id="B-01" type="submit">申請を送信</button>
+  <button data-spec-id="B-99" type="button">下書き</button>
+</form>
+```
+
+```ui-spec
+screen_id: SCR-001
+title: オンライン申請入力
+route: /apply/new
+roles: [citizen, clerk]
+items:
+  - { id: F-01, label: 申請者名, type: text, required: true, max_length: 60, bind: "submitApplication.applicantName", req: REQ-001 }
+  - { id: B-01, label: 申請を送信, type: button, action: "POST /applications", next: SCR-002, req: REQ-002 }
+  - { id: F-99, label: 孤立項目, type: text, req: REQ-999 }
+```
+
+## RACI / SLO / STRIDE / ADR（DOCX ネイティブ表）
+```raci
+roles: [DX課, 原課, 運用]
+tasks:
+  - name: 要件承認
+    assignments: { DX課: A, 原課: R, 運用: C }
+```
+
+```slo
+service: 申請API
+window: 30d
+objectives:
+  - { name: 可用性, indicator: "2xx/5xx ratio", target: "99.9%", budget: "43m/month" }
+```
+
+```stride
+component: 申請API
+threats:
+  - { category: Tampering, threat: 申請内容改ざん, severity: High, mitigation: COSE署名付与, status: Mitigated }
+```
+
+```adr
+id: ADR-001
+title: 純RustによるOOXML直接生成
+status: ACCEPTED
+context: 外部バイナリ依存を排除したい
+decision: ibis-formatsで直接生成する
+```
+"#;
+
+        // 1. Open as DOCX and verify every structured block became a native Block::Table (and browser html rendered PNG with annotate=true)
+        let opened = open_markdown(md.as_bytes().to_vec()).expect("open spec markdown as docx");
+        let flow = opened.presentation.flow.as_deref().expect("flow");
+        let table_count = flow
+            .body
+            .iter()
+            .filter(|b| matches!(b, Block::Table(_)))
+            .count();
+        assert!(
+            table_count >= 7,
+            "expected >=7 native DOCX tables (req + rev-history + ui-spec + raci + slo + stride + adr), got {table_count}"
+        );
+        let saved_docx = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save spec docx");
+        assert!(saved_docx.len() > 8_000, "saved spec docx unexpectedly small");
+
+        // 2. Run spec_diagnose and verify all 4 cross-check rules fire accurately
+        let report = diagnose_markdown_specification(md, None, None);
+        assert_eq!(report.browser_spec_ids, vec!["B-01", "B-99", "F-01"]);
+        assert_eq!(report.ui_spec_ids, vec!["B-01", "F-01", "F-99"]);
+        assert!(
+            report.diagnostics.iter().any(|d| d.kind == "undocumented_ui_control" && d.message.contains("B-99")),
+            "expected undocumented_ui_control for B-99: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.diagnostics.iter().any(|d| d.kind == "orphan_ui_spec_item" && d.message.contains("F-99")),
+            "expected orphan_ui_spec_item for F-99: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.diagnostics.iter().any(|d| d.kind == "untraced_requirement" && d.message.contains("REQ-003")),
+            "expected untraced_requirement for REQ-003: {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report.diagnostics.iter().any(|d| d.kind == "undefined_requirement" && d.message.contains("REQ-999")),
+            "expected undefined_requirement for REQ-999: {:?}",
+            report.diagnostics
+        );
+
+        // 3. In-memory src= external spec inlining for WASM / GitHub Vault
+        let mut vault = std::collections::BTreeMap::new();
+        vault.insert(
+            "api/openapi.yaml".to_owned(),
+            "openapi: 3.0.3\ninfo:\n  title: Demo\n  version: 1.0.0\npaths: {}\n".to_owned(),
+        );
+        let split_md = "# API\n\n```openapi src=api/openapi.yaml\n```\n";
+        let inlined = inline_external_spec_sources(split_md, &vault).expect("inline src=");
+        assert!(inlined.contains("openapi: 3.0.3"), "inlined content missing: {inlined}");
+        assert!(!inlined.contains("src=api/openapi.yaml"), "src= token should be stripped");
     }
 
     #[test]

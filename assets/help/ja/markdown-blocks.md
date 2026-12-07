@@ -29,7 +29,7 @@ profile: sorane-okf/0.1
 | --- | --- |
 | 流れ・メッセージ順序・状態・ER | `mermaid`。UML、依存関係図、階層図で既存の原稿があれば `plantuml`、`dot`、`d2` |
 | データの傾向や内訳 | `chart`、または Mermaid の `pie`／`xychart`。Office 側で編集できるグラフは図種と変換経路で決まる |
-| 画面案や操作途中の状態 | `browser html`。HTML と CSS を同じブロックに書く |
+| 画面案や操作途中の状態 | `browser html`（`annotate=true` を付けると `data-spec-id="..."` 要素に番号ピンを自動重畳）。HTML と CSS を同じブロックに書く |
 | 作成済みの図や補足資料 | Markdown の画像・リンク、`svg` フェンス |
 
 [Mermaid 図表ガイド](mermaid-diagrams.md) と [Mermaid の図種別デモ](https://github.com/sorane-dev/docs/blob/sorane/docs/mermaid-demo-ja.md) を参照してください。
@@ -38,6 +38,10 @@ profile: sorane-okf/0.1
 
 | 表現したいこと | フェンスと選択例 |
 | --- | --- |
+| 画面項目定義・イベント・遷移 | `ui-spec`（`screen-spec`）。`browser html annotate=true` の `data-spec-id` と自動突合可能 |
+| 改版履歴・承認欄 | `rev-history`（`revision-history`）。版数・日付・作成者・変更内容・承認枠をネイティブ表出力 |
+| 責任分担・SLO・脅威モデル | `raci`、`slo`（`sla`）、`stride`（`threat-model`） |
+| 技術設計カード（DOCX/PPTX 共通） | `adr`、`roadmap`、`incident`、`api`、`arch`、`tree`（DOCX 出力時はネイティブ仕様表として組版） |
 | 業務フローと担当・分岐 | `bpmn-yaml` で業務フローを書く。既存の BPMN 2.0 XML には `bpmn` |
 | HTTP API の入出力 | `openapi operation=submitApplication` で操作一件を表示 |
 | データの構造と必須条件 | `json-schema` でプロパティや制約を表示 |
