@@ -259,12 +259,25 @@ impl BaseEditor {
             } else {
                 crate::i18n::text(message_key)
             };
-            if let Some(detail) = self
-                .sensitivity_label
-                .as_ref()
-                .and_then(|l| l.format_scope_purpose_line())
-            {
-                format!("{detail} — {base_msg}").into()
+            let mut prefix_parts = Vec::new();
+            if let Some(label) = self.sensitivity_label.as_ref() {
+                if let Some(detail) = label.format_scope_purpose_line() {
+                    prefix_parts.push(detail);
+                }
+                let policy = label.effective_policy.clone().unwrap_or_else(|| {
+                    label.evaluate_policy(
+                        &ibis_formats::sensitivity::ClassificationTaxonomy::builtin_default(),
+                    )
+                });
+                if policy.require_encryption {
+                    prefix_parts.push("暗号化必須".to_string());
+                }
+                if policy.recommend_signature {
+                    prefix_parts.push("電子署名推奨".to_string());
+                }
+            }
+            if !prefix_parts.is_empty() {
+                format!("{} — {base_msg}", prefix_parts.join(" ｜ ")).into()
             } else {
                 base_msg
             }

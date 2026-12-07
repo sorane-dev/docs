@@ -279,6 +279,81 @@ fn set_pdf_password(service: &mut Service, args: &Value) -> Result<Value, ToolEr
     Ok(out)
 }
 
+fn get_classification_profiles(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    use ibis_formats::classification_taxonomy::{
+        ClassificationTaxonomy, PROJECT_TAXONOMY_CANDIDATES, builtin_profile, builtin_profiles,
+    };
+
+    let opt_str = |key: &str| -> Option<String> {
+        args.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+
+    let profile_filter = opt_str("profile");
+    let resolved_dir: Option<std::path::PathBuf> = if let Some(dir_arg) = opt_str("dir") {
+        Some(paths::resolve_output_dir(&service.allow_dirs, &dir_arg)?)
+    } else if let Some(path_arg) = opt_str("path") {
+        let p = paths::resolve(
+            &service.allow_dirs,
+            &path_arg,
+            &["docx", "xlsx", "pptx", "pdf", "md", "markdown", "yaml", "yml"],
+            true,
+        )?;
+        p.parent().map(|parent| parent.to_path_buf())
+    } else {
+        service.allow_dirs.first().cloned()
+    };
+
+    let mut discovered_file: Option<String> = None;
+    let mut custom_taxonomy: Option<ClassificationTaxonomy> = None;
+    if let Some(ref start) = resolved_dir {
+        let mut cursor = Some(start.as_path());
+        'search: for _ in 0..6 {
+            let Some(dir) = cursor else { break };
+            for rel in PROJECT_TAXONOMY_CANDIDATES {
+                let candidate = dir.join(rel);
+                if candidate.is_file() {
+                    let raw = fs::read_to_string(&candidate)
+                        .map_err(|e| ToolError::invalid(format!("{}: {e}", candidate.display())))?;
+                    let parsed = ClassificationTaxonomy::from_yaml(&raw)
+                        .map_err(|e| ToolError::invalid(format!("{}: {e}", candidate.display())))?;
+                    discovered_file = Some(candidate.display().to_string());
+                    custom_taxonomy = Some(parsed);
+                    break 'search;
+                }
+            }
+            cursor = dir.parent();
+        }
+    }
+
+    let builtins: Vec<ClassificationTaxonomy> = if let Some(ref name) = profile_filter {
+        if let Some(p) = builtin_profile(name) {
+            vec![p]
+        } else {
+            Vec::new()
+        }
+    } else {
+        builtin_profiles()
+    };
+
+    let effective_taxonomy = ClassificationTaxonomy::resolve_for_dir(
+        resolved_dir.as_deref(),
+        profile_filter.as_deref(),
+    );
+
+    Ok(json!({
+        "search_candidates": PROJECT_TAXONOMY_CANDIDATES,
+        "searched_dir": resolved_dir.as_ref().map(|p| p.display().to_string()),
+        "discovered_taxonomy_file": discovered_file,
+        "custom_taxonomy": custom_taxonomy,
+        "builtin_profiles": builtins,
+        "effective_taxonomy": effective_taxonomy,
+    }))
+}
+
 fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let path = paths::resolve(
         &service.allow_dirs,
@@ -296,18 +371,31 @@ fn get_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
     let is_ooxml_encrypted = ibis_formats::is_encrypted(&bytes);
     let is_encrypted = is_pdf_encrypted || is_ooxml_encrypted;
 
-    let label = if is_encrypted {
+    let mut label = if is_encrypted {
         None
     } else {
         ibis_formats::sensitivity::inspect_bytes_sensitivity(&bytes, file_name)
     };
+    if let Some(ref mut lbl) = label {
+        let taxonomy = ibis_formats::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            path.parent(),
+            lbl.profile.as_deref(),
+        );
+        lbl.resolve_with_taxonomy(&taxonomy);
+    }
     let dlp_verdict = ibis_formats::sensitivity::evaluate_ai_dlp(is_encrypted, label.as_ref(), false);
     let classification_banner = label.as_ref().map(|l| l.format_banner_text());
+    let effective_policy = label.as_ref().and_then(|l| l.effective_policy.clone());
+    let suggested_filename = label
+        .as_ref()
+        .and_then(|l| file_name.and_then(|n| l.suggested_filename(n)));
     Ok(json!({
         "path": path.display().to_string(),
         "is_encrypted": is_encrypted,
         "sensitivity_label": label,
         "classification_banner": classification_banner,
+        "effective_policy": effective_policy,
+        "suggested_filename": suggested_filename,
         "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
         "ai_dlp_verdict": dlp_verdict,
     }))
@@ -351,24 +439,71 @@ fn set_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
         None => None,
     };
 
-    let display_name = match (opt_str("sensitivity"), explicit_level) {
-        (Some(name), _) => name,
-        (None, Some(lvl)) => lvl.default_display_name().to_string(),
-        (None, None) => {
-            return Err(ToolError::invalid(
-                "provide at least 'sensitivity' (e.g. '社外秘' or 'Confidential') or 'level'",
-            ));
-        }
+    let profile = opt_str("profile");
+    let tags: Vec<String> = args
+        .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let taxonomy = if let Some(tax_arg) = opt_str("taxonomy_path") {
+        let tax_path = paths::resolve(&service.allow_dirs, &tax_arg, &["yaml", "yml"], true)?;
+        let raw = fs::read_to_string(&tax_path)
+            .map_err(|e| ToolError::invalid(format!("{}: {e}", tax_path.display())))?;
+        ibis_formats::sensitivity::ClassificationTaxonomy::from_yaml(&raw)
+            .map_err(ToolError::invalid)?
+    } else {
+        ibis_formats::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            path.parent(),
+            profile.as_deref(),
+        )
     };
 
-    let mut label = ibis_formats::sensitivity::SensitivityLabel::from_name(&display_name);
-    if let Some(lvl) = explicit_level {
-        label.level = lvl;
-    }
+    let mut label = if !tags.is_empty() {
+        let mut lbl = ibis_formats::sensitivity::SensitivityLabel::from_tags(
+            tags,
+            profile.as_deref(),
+            Some(&taxonomy),
+        );
+        if let Some(name) = opt_str("sensitivity") {
+            lbl.display_name = name;
+        }
+        if let Some(lvl) = explicit_level {
+            lbl.level = lvl;
+        }
+        lbl
+    } else {
+        let display_name = match (opt_str("sensitivity"), explicit_level) {
+            (Some(name), _) => name,
+            (None, Some(lvl)) => lvl.default_display_name().to_string(),
+            (None, None) => {
+                return Err(ToolError::invalid(
+                    "provide at least 'tags' (e.g. ['機密性2', '複製禁止']), 'sensitivity' (e.g. '社外秘'), or 'level'",
+                ));
+            }
+        };
+        let mut lbl = ibis_formats::sensitivity::SensitivityLabel::from_name(&display_name);
+        if let Some(ref prof) = profile {
+            lbl.profile = Some(prof.clone());
+        }
+        lbl.resolve_with_taxonomy(&taxonomy);
+        if let Some(lvl) = explicit_level {
+            lbl.level = lvl;
+        }
+        lbl
+    };
     label.distribution_scope = opt_str("distribution_scope");
     label.distribution_purpose = opt_str("distribution_purpose");
     label.handling_notice = opt_str("handling_notice");
     label.owner = opt_str("owner");
+    label.contact = opt_str("contact");
     label.valid_until = opt_str("valid_until");
 
     let placement = match opt_str("placement") {
@@ -406,6 +541,8 @@ fn set_sensitivity_label(service: &mut Service, args: &Value) -> Result<Value, T
         "written": out_path.display().to_string(),
         "bytes": out_bytes.len(),
         "classification_banner": report.label.format_banner_text(),
+        "suggested_filename": report.suggested_filename,
+        "effective_policy": report.effective_policy,
         "ai_dlp_blocked_by_default": dlp_verdict.is_blocked(),
         "report": report,
     }))
@@ -516,8 +653,25 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: get_password_strength,
         },
         Tool {
+            name: "app_get_classification_profiles",
+            description: "List built-in tag-driven classification profiles (nco-gov, corporate, tlp) and discover any workspace/project custom taxonomy (.sorane/classification-tags.yaml) with tag definitions, colors, filename prefixes, and security policies.",
+            access: Access::Read,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("dir", string("Optional directory inside an allowed folder to search upward for .sorane/classification-tags.yaml.")),
+                        ("path", string("Optional document path inside an allowed folder (its parent directory is searched).")),
+                        ("profile", string("Optional built-in profile filter: nco-gov, corporate, tlp, or default.")),
+                    ],
+                    &[],
+                )
+            },
+            run: get_classification_profiles,
+        },
+        Tool {
             name: "app_get_sensitivity_label",
-            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), custom sensitivity labels, distribution scope/purpose, handling notice, encryption status, and default AI DLP guard verdict.",
+            description: "Inspect a document (.docx, .xlsx, .pptx, .pdf, .md) for Microsoft Purview (MSIP_Label_*), tag-driven classification profiles/tags, distribution scope/purpose, handling notice, owner/contact, effective tag policies, suggested filename prefix, encryption status, and default AI DLP guard verdict.",
             access: Access::Read,
             returns_content: false,
             schema: &|| {
@@ -530,7 +684,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_set_sensitivity_label",
-            description: "Idempotently embed sensitivity classification, distribution scope, distribution purpose, and handling notice as structured metadata and visual template labels (header/footer/badge) into a new copy of a .docx, .pptx, .xlsx, .pdf, or .md file. The destination must not exist.",
+            description: "Idempotently embed tag-driven classification profiles/tags, sensitivity label, distribution scope/purpose, handling notice, and owner/contact as structured metadata and visual template labels (header/footer/badge) into a new copy of a .docx, .pptx, .xlsx, .pdf, or .md file. Returns resolved policy flags and suggested filename prefix. The destination must not exist.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -538,17 +692,28 @@ pub(crate) fn tools() -> Vec<Tool> {
                     &[
                         ("path", string("Source unencrypted .docx, .pptx, .xlsx, .pdf, or .md path.")),
                         ("output_path", string("New destination path (same extension). The file must not exist.")),
-                        ("sensitivity", string("Human-readable classification name (e.g. '社外秘', '極秘', 'Confidential', 'TLP:AMBER'). Optional if level is supplied.")),
+                        ("profile", string("Optional classification profile name (e.g. 'nco-gov', 'corporate', 'tlp', or custom profile from .sorane/classification-tags.yaml).")),
+                        (
+                            "tags",
+                            json!({
+                                "type": "array",
+                                "description": "Optional structured classification & handling restriction tags (e.g. ['機密性2', '完全性2', '複製禁止', '暗号化必須'] or ['TLP:AMBER', '外部AI入力禁止']). Can be provided without 'sensitivity' or 'level'.",
+                                "items": { "type": "string" }
+                            }),
+                        ),
+                        ("taxonomy_path", string("Optional path to a custom classification taxonomy YAML file inside an allowed folder.")),
+                        ("sensitivity", string("Human-readable classification name (e.g. '社外秘', '極秘', '機密性2', 'TLP:AMBER'). Optional if tags or level is supplied.")),
                         ("level", string("Optional explicit classification level override: public, internal, confidential, or restricted.")),
-                        ("distribution_scope", string("Optional allowed distribution scope / audience (e.g. '経営会議メンバー限定', 'Acme Corp 担当者限り').")),
+                        ("distribution_scope", string("Optional allowed distribution scope / audience (e.g. '経営会議メンバー限定', '情報システム課限り').")),
                         ("distribution_purpose", string("Optional distribution / usage purpose (e.g. '第3四半期予算審議用', '見積審査用').")),
                         ("handling_notice", string("Optional handling instruction (e.g. '無断転載・再配布・外部AI入力禁止').")),
-                        ("owner", string("Optional managing department or document owner.")),
+                        ("owner", string("Optional managing department, affiliation, or document owner.")),
+                        ("contact", string("Optional contact information (e.g. '内線 1234', 'sec@example.go.jp').")),
                         ("valid_until", string("Optional validity / retention date (e.g. '2027-03-31').")),
                         ("placement", string("Visual label placement: auto (default), badge, header, footer, header_and_footer, metadata_only, or none.")),
                         ("show_on_cover", boolean("Display the classification badge on PPTX cover/first slide (default true).")),
-                        ("header_template", string("Optional custom header template supporting {sensitivity}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {classification_banner}.")),
-                        ("footer_template", string("Optional custom footer template supporting {sensitivity}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {classification_banner}.")),
+                        ("header_template", string("Optional custom header template supporting {sensitivity}, {tags}, {restriction_tags}, {profile}, {filename_prefix}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {owner}, {contact}, {classification_banner}.")),
+                        ("footer_template", string("Optional custom footer template supporting {sensitivity}, {tags}, {restriction_tags}, {profile}, {filename_prefix}, {distribution_scope}, {distribution_purpose}, {handling_notice}, {owner}, {contact}, {classification_banner}.")),
                     ],
                     &["path", "output_path"],
                 )
@@ -607,7 +772,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "app_export_distribution_package",
-            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, .json): inspect risks, sanitize, optionally embed per-recipient classification/scope/purpose labels, stamp forensic watermarks, encrypt each copy (age public key or unique >=128-bit password), write a password-free audit manifest, and return separated out-of-band secrets.",
+            description: "Prepare controlled per-recipient distribution copies (.pdf, .docx, .xlsx, .pptx, .md, .txt, .csv, .json): inspect risks, sanitize, optionally embed per-recipient tag-driven classification/scope/purpose labels, stamp forensic watermarks, encrypt each copy (age public key or unique >=128-bit password), write a password-free audit manifest with policy warnings, and return separated out-of-band secrets.",
             access: Access::File,
             returns_content: false,
             schema: &|| {
@@ -638,10 +803,19 @@ pub(crate) fn tools() -> Vec<Tool> {
                         ("strip_image_provenance", boolean("Losslessly strip C2PA/EXIF/XMP provenance from embedded JPEG/PNG images during OOXML sanitization (default false, preserving Content Credentials).")),
                         ("watermark", boolean("Stamp per-recipient forensic watermark on PDF/DOCX (default true).")),
                         ("watermark_prefix", string("Watermark prefix (default 'CONFIDENTIAL').")),
+                        ("classification_profile", string("Optional classification profile name (e.g. 'nco-gov', 'corporate', 'tlp').")),
+                        (
+                            "classification_tags",
+                            json!({
+                                "type": "array",
+                                "description": "Optional structured classification & restriction tags stamped into every copy (e.g. ['機密性2', '完全性2', '複製禁止']).",
+                                "items": { "type": "string" }
+                            }),
+                        ),
                         ("sensitivity", string("Optional sensitivity classification name stamped into every copy (e.g. '社外秘').")),
                         ("distribution_purpose", string("Optional distribution purpose recorded in manifest and embedded in copies (e.g. '見積審査用').")),
                         ("handling_notice", string("Optional handling instruction embedded in copies (e.g. '再配布・外部AI入力禁止').")),
-                        ("embed_classification_label", boolean("Embed per-recipient classification metadata + visual labels in each copy (auto-enabled when sensitivity, distribution_purpose, handling_notice, or distribution_scope is set).")),
+                        ("embed_classification_label", boolean("Embed per-recipient classification metadata + visual labels in each copy (auto-enabled when classification_tags, sensitivity, distribution_purpose, handling_notice, or distribution_scope is set).")),
                         ("encrypt", boolean("Encrypt each copy with a unique CSPRNG password or recipient age public keys (default true).")),
                         ("preset", string("Password preset: compact96, standard128 (default), or high256.")),
                         ("allow_print", boolean("Allow printing for encrypted PDF copies (default true).")),
@@ -1369,5 +1543,103 @@ mod tests {
         assert_eq!(got_pdf["sensitivity_label"]["display_name"], "社外秘");
         assert_eq!(got_pdf["sensitivity_label"]["distribution_scope"], "Acme Corp 担当者限り");
         assert_eq!(got_pdf["sensitivity_label"]["distribution_purpose"], "見積審査用");
+    }
+
+    #[test]
+    fn classification_profiles_and_nco_tags_workflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let sorane_dir = dir.path().join(".sorane");
+        fs::create_dir_all(&sorane_dir).unwrap();
+        fs::write(
+            sorane_dir.join("classification-tags.yaml"),
+            r##"
+schema: sorane.classification.taxonomy.v1
+profile: ministry-custom
+title: Ministry Custom Tags
+extends:
+  - nco-gov
+tags:
+  - id: ministry.cabinet
+    label: 閣議案件
+    aliases: ["CABINET-ONLY"]
+    category: confidentiality
+    sensitivity_level: restricted
+    badge_bg: "#7F1D1D"
+    filename_prefix: "【閣議】"
+    policy:
+      block_external_ai: true
+      require_encryption: true
+      recommend_signature: true
+"##,
+        )
+        .unwrap();
+
+        let mut svc = Service::new(&[dir.path().to_path_buf()], false, Limits::default());
+
+        // 1. List profiles and auto-discover workspace .sorane/classification-tags.yaml
+        let profiles = svc
+            .call(
+                "app_get_classification_profiles",
+                &json!({ "dir": dir.path().to_string_lossy() }),
+            )
+            .unwrap();
+        let builtins = profiles["builtin_profiles"].as_array().unwrap();
+        assert_eq!(builtins.len(), 3);
+        assert_eq!(profiles["custom_taxonomy"]["profile"], "ministry-custom");
+        assert!(profiles["discovered_taxonomy_file"]
+            .as_str()
+            .unwrap()
+            .ends_with(".sorane/classification-tags.yaml"));
+
+        // 2. Apply NCO tags without explicit sensitivity or level
+        let src = dir.path().join("整備計画.docx");
+        let dst = dir.path().join("整備計画-labeled.docx");
+        fs::write(&src, ibis_formats::blank_file(ibis_formats::Kind::Document).unwrap()).unwrap();
+        let res = svc
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": dst.to_string_lossy(),
+                    "profile": "nco-gov",
+                    "tags": ["機密性2", "完全性2", "複製禁止", "暗号化必須"],
+                    "distribution_scope": "情報システム課限り",
+                    "owner": "情報システム課",
+                    "contact": "内線 1234",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["suggested_filename"], "【機２】整備計画.docx");
+        assert_eq!(res["effective_policy"]["block_external_ai"], true);
+        assert_eq!(res["effective_policy"]["require_encryption"], true);
+        assert_eq!(res["effective_policy"]["recommend_signature"], true);
+        assert_eq!(res["ai_dlp_blocked_by_default"], true);
+
+        let got = svc
+            .call("app_get_sensitivity_label", &json!({ "path": dst.to_string_lossy() }))
+            .unwrap();
+        assert_eq!(got["sensitivity_label"]["profile"], "nco-gov");
+        assert_eq!(got["sensitivity_label"]["display_name"], "機密性2");
+        assert_eq!(got["sensitivity_label"]["contact"], "内線 1234");
+        assert_eq!(got["effective_policy"]["recommend_signature"], true);
+        assert_eq!(got["suggested_filename"], "【機２】整備計画-labeled.docx");
+
+        // 3. Apply custom workspace tag discovered from .sorane/classification-tags.yaml
+        let dst_custom = dir.path().join("cabinet.docx");
+        let res_custom = svc
+            .call(
+                "app_set_sensitivity_label",
+                &json!({
+                    "path": src.to_string_lossy(),
+                    "output_path": dst_custom.to_string_lossy(),
+                    "tags": ["CABINET-ONLY"],
+                }),
+            )
+            .unwrap();
+        assert_eq!(res_custom["report"]["label"]["display_name"], "閣議案件");
+        assert_eq!(res_custom["report"]["label"]["level"], "restricted");
+        assert_eq!(res_custom["suggested_filename"], "【閣議】整備計画.docx");
+        assert_eq!(res_custom["effective_policy"]["require_encryption"], true);
+        assert_eq!(res_custom["effective_policy"]["recommend_signature"], true);
     }
 }

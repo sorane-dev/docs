@@ -21,8 +21,8 @@ use ibis_formats::base_view::{
     FileMetaSidecar, OntologyActionKind, OntologyActionSpec, PropertyCrosswalk,
     PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord, audit_vault_data_health,
     build_extraction_schema_bundle, build_vault_lineage, collect_observed_property_keys,
-    default_sidecar_path, evaluate_base_view, export_base_view_xlsx, export_ontology_jsonld,
-    extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
+    default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
+    export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
     extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
     impact_analysis_for, is_sidecar_meta_path, match_actions_for_entity, normalize_key,
     parse_base_view_markdown, parse_extraction_proposals, parse_file_meta_sidecar,
@@ -32,6 +32,8 @@ use ibis_formats::base_view::{
     render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables};
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, integer, object, string};
@@ -107,6 +109,15 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: true,
             schema: &schema_prepare_extraction,
             run: prepare_extraction_schema,
+        },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        Tool {
+            name: "app_query_vault_sql",
+            description: "Run a read-only SQLite/Turso SELECT query across materialized Vault ontology tables (`vault_objects`, `vault_props`, `vault_entities`) and optional external CSV datasets under --allow-dir.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_query_vault_sql,
+            run: query_vault_sql,
         },
         Tool {
             name: "app_apply_vault_crosswalk_alias",
@@ -1537,7 +1548,130 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
     }
 }
 
-#[cfg(test)]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn schema_query_vault_sql() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "sql",
+                string("Single read-only SELECT or WITH ... SELECT query over `vault_objects`, `vault_props`, `vault_entities`, and any registered CSV `datasets`."),
+            ),
+            (
+                "datasets",
+                json!({
+                    "type": "array",
+                    "description": "Optional external CSV datasets under --allow-dir to JOIN with Vault ontology tables (max 6).",
+                    "items": {
+                        "type": "object",
+                        "required": ["source", "alias"],
+                        "properties": {
+                            "source": { "type": "string", "description": "Absolute path to a .csv file under --allow-dir." },
+                            "alias": { "type": "string", "description": "SQL table alias (ASCII letters/digits/underscores)." }
+                        }
+                    }
+                }),
+            ),
+            (
+                "limit",
+                integer("Maximum rows to return (default 100, max 1000)."),
+            ),
+        ],
+        &["vault_dir", "sql"],
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_root = resolve_vault_dir(svc, args)?;
+    let sql = args.str_arg("sql")?;
+    ibis_doc_model::query::validate_sqlite_select(sql)
+        .map_err(|err| ToolError::new("invalid_sql", err))?;
+    let max_rows = args.opt_usize("limit")?.unwrap_or(100).clamp(1, 1000);
+
+    let scanned = scan_vault_folder(&vault_root);
+    let clusters = resolve_vault_entities(
+        &scanned.objects,
+        scanned.crosswalk.as_ref(),
+        DEFAULT_ENTITY_KEYS,
+    );
+    let mut tables =
+        vault_ontology_to_qtables(&scanned.objects, scanned.crosswalk.as_ref(), &clusters);
+
+    let mut registered_tables = vec![
+        "vault_objects".to_owned(),
+        "vault_props".to_owned(),
+        "vault_entities".to_owned(),
+    ];
+
+    if let Some(ds_arr) = args.get("datasets").and_then(Value::as_array) {
+        if ds_arr.len() > 6 {
+            return Err(ToolError::invalid("At most 6 external CSV datasets may be attached"));
+        }
+        for entry in ds_arr {
+            let Some(obj) = entry.as_object() else {
+                return Err(ToolError::invalid("Each dataset entry must be an object"));
+            };
+            let source_raw = obj
+                .get("source")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid("dataset.source is required"))?;
+            let alias = obj
+                .get("alias")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && !s.starts_with(|c: char| c.is_ascii_digit())
+                })
+                .ok_or_else(|| {
+                    ToolError::invalid("dataset.alias must be a valid SQL identifier")
+                })?;
+            if registered_tables.iter().any(|t| t.eq_ignore_ascii_case(alias)) {
+                return Err(ToolError::invalid(format!(
+                    "Duplicate or reserved table alias: {alias}"
+                )));
+            }
+            let csv_path = paths::resolve(&svc.allow_dirs, source_raw, &["csv"], true)?;
+            let meta = std::fs::metadata(&csv_path)
+                .map_err(|err| ToolError::new("io_error", format!("stat csv failed: {err}")))?;
+            if meta.len() > 8 * 1024 * 1024 {
+                return Err(ToolError::invalid("External CSV dataset exceeds 8 MiB limit"));
+            }
+            let csv_text = std::fs::read_to_string(&csv_path)
+                .map_err(|err| ToolError::new("io_error", format!("read csv failed: {err}")))?;
+            let qtable = csv_text_to_qtable(&csv_text, 20_000)
+                .map_err(|err| ToolError::new("parse_error", err.to_string()))?;
+            tables.push((alias.to_owned(), qtable));
+            registered_tables.push(alias.to_owned());
+        }
+    }
+
+    let result = ibis_doc_model::query::sqlite_query_datasets(
+        &tables,
+        sql,
+        &[],
+        max_rows,
+        512 * 1024,
+    )
+    .map_err(|err| ToolError::new("query_error", err))?;
+
+    Ok(json!({
+        "vault_dir": paths::shown(&vault_root),
+        "tables": registered_tables,
+        "columns": result.columns,
+        "row_count": result.rows.len(),
+        "truncated": result.truncated,
+        "rows": result.rows,
+    }))
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::service::Limits;
@@ -1857,5 +1991,29 @@ mod tests {
             "forms/employment.binding.json"
         );
         assert!(prefill_out.is_file());
+
+        // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
+        let sales_csv = root.join("data/sales.csv");
+        std::fs::write(&sales_csv, "organization,revenue\n株式会社ソラネ,500000\n").unwrap();
+        let sql_res = query_vault_sql(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "sql": "SELECT e.canonical_label, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue \
+                        FROM vault_entities e \
+                        JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
+                        JOIN sales s ON s.organization = e.canonical_label \
+                        GROUP BY e.canonical_label",
+                "datasets": [{
+                    "source": sales_csv.to_str().unwrap(),
+                    "alias": "sales"
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(sql_res["row_count"], 1);
+        assert_eq!(sql_res["rows"][0][0], "株式会社ソラネ");
+        assert_eq!(sql_res["rows"][0][1].as_f64().unwrap(), 42_000.0);
+        assert_eq!(sql_res["rows"][0][2].as_f64().unwrap(), 500_000.0);
     }
 }
