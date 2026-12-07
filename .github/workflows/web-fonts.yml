@@ -204,6 +204,12 @@ jobs:
           path: ci-wasm/
           if-no-files-found: error
           retention-days: 14
+      - name: Exercise the Spot roster with a local Worker in Chrome
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          export IBIS_CHROME_PATH="$(command -v google-chrome)"
+          npm run test:spot-roster-browser
       - name: Exercise HTML downloads and MDBX in Chrome
         run: |
           export IBIS_CHROME_PATH="$(command -v google-chrome)"
