@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ibis_doc_model::{Block, FlowDocument, FlowParagraph, FlowRunKind, Link, Numbering};
 
@@ -320,17 +321,27 @@ fn draw_paragraph(p: &PlanPara, id: &str, base_px: f32, border: Hsla, open_docum
     let body: AnyElement = if links.is_empty() {
         styled.into_any_element()
     } else {
-        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
-        let urls: Vec<String> = links.into_iter().map(|(_, u)| u).collect();
+        let layout = styled.layout().clone();
+        let whole_link = links.len() == 1 && links[0].0 == (0..p.text.len());
         let open_document = open_document.cloned();
-        InteractiveText::new(SharedString::from(format!("{id}-text")), styled)
-            .on_click(ranges, move |at, window, cx| {
-                if let Some(url) = urls.get(at) {
-                    if is_external_url(url) {
-                        crate::links::open_external_url(url, cx);
-                    } else if let Some(open) = &open_document {
-                        open(url, window, cx);
-                    }
+        // A touch tap sends the press and release in one frame. The container's
+        // click handler tracks both events, and the text layout locates the link.
+        div().id(SharedString::from(format!("{id}-text")))
+            .when(whole_link, |text| text.cursor_pointer())
+            .child(styled)
+            .on_click(move |event, window, cx| {
+                let down = match event {
+                    ClickEvent::Mouse(mouse) => mouse.down.position,
+                    _ => event.position(),
+                };
+                let (Ok(start), Ok(end)) = (layout.index_for_position(down), layout.index_for_position(event.position())) else { return };
+                let Some((_, url)) = links.iter().find(|(range, _)| range.contains(&start) && range.contains(&end)) else { return };
+                window.prevent_default();
+                cx.stop_propagation();
+                if is_external_url(url) {
+                    crate::links::open_external_url(url, cx);
+                } else if let Some(open) = &open_document {
+                    open(url, window, cx);
                 }
             })
             .into_any_element()
