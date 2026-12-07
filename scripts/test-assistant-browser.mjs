@@ -18,15 +18,20 @@ const interruptedText = '応答が途中で終了しました。もう一度お�
 const sse = (delta, finishReason, done = true) =>
   `data: ${JSON.stringify({ choices: [{ delta, finish_reason: finishReason }] })}\n\n${done ? 'data: [DONE]\n\n' : ''}`;
 
-async function assertBubbleCopies(page, text, xPositions, yPositions) {
-  const ys = Array.isArray(yPositions) ? yPositions : [yPositions];
+async function assertBubbleCopies(page, text, yPositions) {
+  // The launcher and the document workspace give the chat slightly different
+  // horizontal origins. Try the center of both copy buttons first.
+  const xPositions = [860, 880, 850, 870, 890, 840, 900];
+  await page.bringToFront();
   await page.evaluate(() => navigator.clipboard.writeText('clipboard before clicking copy'));
-  // Canvas controls have no DOM locator. Button width and position depend
-  // on the font and Markdown layout that rendered the bubble.
-  for (const y of ys) {
+  for (const y of yPositions) {
     for (const x of xPositions) {
-      await page.mouse.click(x, y);
-      if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text)) return;
+      await page.mouse.click(x, y, { delay: 80 });
+      // Clipboard writes are asynchronous, including after the click is delivered.
+      for (let check = 0; check < 3; check++) {
+        if (await page.evaluate(async expected => await navigator.clipboard.readText() === expected, text)) return;
+        await page.waitForTimeout(50);
+      }
     }
   }
   assert.fail(`Copy button did not yield: ${text}`);
@@ -154,15 +159,13 @@ try {
       );
       const fetchStarted = interrupted ? null : page.waitForRequest(request => request.url().endsWith(sample));
       await page.keyboard.press('Enter');
-      await first;
+      const firstResponse = await first;
 
-      const fullWidthCopyXs = [
-        890, 865, 915, 840, 940, 815, 790, 765, 740, 715, 690, 665, 640, 615, 590, 565, 540, 515, 490, 465,
-      ];
       if (interrupted) {
         // This is the only left-side message. A terminal failure must show a copyable error.
+        await firstResponse.finished();
         await page.waitForTimeout(500);
-        await assertBubbleCopies(page, interruptedText, fullWidthCopyXs, [378, 390, 366, 402, 354, 414]);
+        await assertBubbleCopies(page, interruptedText, [378, 390, 366, 402, 354, 414]);
         assert.equal(fetches, 0, 'an incomplete tool call must never open a document');
         assert.equal(requests, 1);
       } else {
@@ -183,7 +186,7 @@ try {
           // Return to the launcher's chat tab after the JTD opens in its own tab.
           await page.mouse.click(155, 16);
           await page.waitForTimeout(700);
-          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', fullWidthCopyXs, [483, 495, 471, 507, 459, 519, 447]);
+          await assertBubbleCopies(page, '一太郎のサンプルを開きました。', [483, 495, 471, 507, 459, 519, 447]);
         }
 
       }
