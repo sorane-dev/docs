@@ -2644,3 +2644,45 @@ shell.infobar.sensitivity.block-ai	Block AI again
 shell.ai.dlp.blocked-password	Data leak prevention (DLP): Password-protected documents are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-label	Data leak prevention (DLP): Documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
 shell.ai.dlp.blocked-both	Data leak prevention (DLP): Password-protected documents labeled "{label}" are blocked from external AI by default. Explicitly allow this session in the info bar to proceed.
+file.classification	Classification & Handling Label…
+shell.status.classification.unset	Classification: Unset
+shell.status.classification.tooltip-unset	Click to set sensitivity classification and handling tags
+shell.classification.title	Classification & Handling Label
+shell.classification.profile	Profile
+shell.classification.profile-project	Project ({name})
+shell.classification.profile-nco	NCO Gov
+shell.classification.profile-corporate	Corporate
+shell.classification.profile-tlp	TLP 2.0
+shell.classification.workspace-dict	Workspace taxonomy: {path}
+shell.classification.confidentiality	Confidentiality (single select)
+shell.classification.other-tags	Integrity, Availability & Restrictions (multi select)
+shell.classification.custom-tags	Additional tags (comma-separated)
+shell.classification.scope	Distribution scope
+shell.classification.purpose	Distribution purpose
+shell.classification.notice	Handling notice
+shell.classification.owner	Owner / Department
+shell.classification.contact	Contact
+shell.classification.valid-until	Valid until
+shell.classification.placement	Visual label placement
+shell.classification.placement.auto	Auto
+shell.classification.placement.badge	Badge
+shell.classification.placement.header	Header
+shell.classification.placement.footer	Footer
+shell.classification.placement.both	Header & Footer
+shell.classification.placement.meta	Metadata only
+shell.classification.show-on-cover	Show on cover slide
+shell.classification.preview	Preview & Effective Policy
+shell.classification.preview-empty	Select tags or distribution details to preview
+shell.classification.policy.ai-block	AI DLP Blocked
+shell.classification.policy.encrypt	Encryption Required
+shell.classification.policy.sign	Signature Recommended
+shell.classification.policy.strip	Strip Before Publish
+shell.classification.rename-prefix	Rename to suggested filename ({name})
+shell.classification.apply	Apply
+shell.classification.export-pdf	Save Labeled PDF…
+shell.classification.clear	Clear Label
+shell.classification.applied	Applied classification label "{label}"
+shell.classification.applied-renamed	Applied classification label "{label}" and renamed file to "{name}"
+shell.classification.cleared	Cleared classification label
+shell.classification.pdf-saved	Saved labeled PDF: {name}
+shell.classification.error-empty	Select at least one tag or enter a distribution scope or purpose.

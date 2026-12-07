@@ -1028,11 +1028,14 @@ fn read_file_data(
     let preview_import = PreviewImport::detect(extension, &data);
     if crate::fixed_layout::is_fixed_layout(extension, &data) {
         let opened = crate::fixed_layout::open_fixed_layout(data.into(), password)?;
-        let sensitivity_label = opened
-            .presentation
-            .pdf_bytes
-            .as_deref()
-            .and_then(|pdf| ibis_formats::sensitivity::inspect_pdf_sensitivity(pdf).ok().flatten());
+        let sensitivity_label = resolve_loaded_sensitivity(
+            opened
+                .presentation
+                .pdf_bytes
+                .as_deref()
+                .and_then(|pdf| ibis_formats::sensitivity::inspect_pdf_sensitivity(pdf).ok().flatten()),
+            path,
+        );
         return Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: None, standard_encryption: false, editable_import: None, import_warning: opened.import_warning, csv_stream: None, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes: None, bom_source: None, exr_exposure: None, image_provenance: None, sensitivity_label });
     }
     let extension = path.extension().and_then(|e| e.to_str());
@@ -1062,7 +1065,10 @@ fn read_file_data(
         used = Some(password.to_string());
     }
     let file_name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
-    let sensitivity_label = ibis_formats::sensitivity::inspect_bytes_sensitivity(&data, Some(&file_name));
+    let sensitivity_label = resolve_loaded_sensitivity(
+        ibis_formats::sensitivity::inspect_bytes_sensitivity(&data, Some(&file_name)),
+        path,
+    );
     let open_t0 = crate::clock::Instant::now();
     // An old binary file (.xls, .ppt, .doc): read by its content, not by its extension.
     let is_legacy_binary = ibis_formats::is_legacy_binary(&data) || was_word_97;
@@ -1145,6 +1151,22 @@ fn read_file_data(
     Ok(Loaded { presentation: opened.presentation, source: std::sync::Arc::new(opened.source), password: used, csv_stream, standard_encryption, editable_import: opened_import, import_warning: opened.import_warning, jtd_original: None, jtd_gallery: false, jtd_omissions: None, structured_preview: false, xml_document_preview: false, card_evidence: None, structured_bytes, bom_source, exr_exposure: None, image_provenance: None, sensitivity_label })
 }
 
+/// Resolve a document's detected sensitivity label against any workspace/project
+/// `.sorane/classification-tags.yaml` taxonomy discovered upward from `path`.
+#[cfg(not(target_family = "wasm"))]
+fn resolve_loaded_sensitivity(
+    label: Option<ibis_formats::sensitivity::SensitivityLabel>,
+    path: &std::path::Path,
+) -> Option<ibis_formats::sensitivity::SensitivityLabel> {
+    let mut lbl = label?;
+    let taxonomy = ibis_formats::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+        path.parent(),
+        lbl.profile.as_deref(),
+    );
+    lbl.resolve_with_taxonomy(&taxonomy);
+    Some(lbl)
+}
+
 /// Tell every format that the file at `path` could not be parsed (in the order of their registration, as they were told
 /// before the shell was a crate of its own: the workbook's, then the document's).
 #[cfg(not(target_family = "wasm"))]
@@ -1159,6 +1181,60 @@ fn note_open_failed(path: &std::path::Path) {
 #[cfg(not(target_family = "wasm"))]
 pub fn register_query_workbook_loader() {
     ibis_doc_model::query::set_workbook_loader(|path| read_file(std::path::Path::new(path)).map(|loaded| loaded.presentation));
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod classification_taxonomy_tests {
+    #[test]
+    fn read_file_resolves_workspace_classification_taxonomy_for_custom_tags() {
+        let dir = tempfile::tempdir().unwrap();
+        let sorane_dir = dir.path().join(".sorane");
+        std::fs::create_dir_all(&sorane_dir).unwrap();
+        std::fs::write(
+            sorane_dir.join("classification-tags.yaml"),
+            r##"
+schema: sorane.classification.taxonomy.v1
+profile: custom-org
+extends:
+  - nco-gov
+tags:
+  - id: custom.board_only
+    label: 役員会限定
+    aliases: ["EXEC-ONLY"]
+    category: confidentiality
+    sensitivity_level: restricted
+    badge_bg: "#7F1D1D"
+    filename_prefix: "【役員】"
+    policy:
+      block_external_ai: true
+      require_encryption: true
+      recommend_signature: true
+"##,
+        )
+        .unwrap();
+
+        let sub = dir.path().join("notes");
+        std::fs::create_dir_all(&sub).unwrap();
+        let md_path = sub.join("memo.md");
+        std::fs::write(
+            &md_path,
+            "---\nclassification_tags: [EXEC-ONLY]\n---\n\n# Board Memo\n",
+        )
+        .unwrap();
+
+        let loaded = super::read_file(&md_path).expect("read markdown");
+        let lbl = loaded.sensitivity_label.expect("resolved sensitivity label");
+        assert_eq!(lbl.level, ibis_formats::sensitivity::SensitivityLevel::Restricted);
+        assert!(lbl.requires_dlp_guard());
+        let pol = lbl.effective_policy.as_ref().expect("effective policy");
+        assert!(pol.block_external_ai);
+        assert!(pol.require_encryption);
+        assert!(pol.recommend_signature);
+        assert_eq!(
+            lbl.suggested_filename("memo.md").as_deref(),
+            Some("【役員】memo.md")
+        );
+    }
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

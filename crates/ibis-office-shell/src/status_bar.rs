@@ -162,6 +162,7 @@ impl BaseEditor {
                         }
                     }))
                     .children(right_texts)
+                    .children(self.render_classification_badge(cx))
                     .children(self.render_image_alpha(cx))
                     .children(self.render_image_provenance(cx))
                     .children(self.render_exr_exposure(cx))
@@ -174,6 +175,65 @@ impl BaseEditor {
                     .child(self.render_zoom(narrow_touch, cx)),
             )
             .children(tab_scrollbar)
+    }
+
+    fn render_classification_badge(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.has_document {
+            return None;
+        }
+        if let Some(label) = self.sensitivity_label.as_ref() {
+            let colors = label.badge_colors();
+            let secondary_count = label.secondary_tags().len();
+            let caption = if secondary_count > 0 {
+                format!("{} +{secondary_count}", label.format_badge_text())
+            } else {
+                label.format_badge_text()
+            };
+            let mut tooltip_parts = vec![label.format_banner_text()];
+            if let Some(policy) = label.effective_policy.as_ref() {
+                if policy.require_encryption {
+                    tooltip_parts.push(crate::i18n::text("shell.classification.policy.encrypt").to_string());
+                }
+                if policy.recommend_signature {
+                    tooltip_parts.push(crate::i18n::text("shell.classification.policy.sign").to_string());
+                }
+                if policy.strip_on_publish {
+                    tooltip_parts.push(crate::i18n::text("shell.classification.policy.strip").to_string());
+                }
+            }
+            let tooltip_text: SharedString = tooltip_parts.join(" ｜ ").into();
+            return Some(
+                div()
+                    .id("status-classification-badge")
+                    .px(px(8.))
+                    .py(px(1.))
+                    .rounded(px(9.))
+                    .bg(crate::palette::rgb(colors.bg.0))
+                    .text_color(crate::palette::rgb(colors.text.0))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip_text.clone()).build(window, cx)
+                    })
+                    .child(caption)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_classification_dialog(window, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        Some(
+            Button::new("status-classification-unset")
+                .ghost()
+                .xsmall()
+                .label(crate::i18n::text("shell.status.classification.unset"))
+                .tooltip(crate::i18n::text("shell.status.classification.tooltip-unset"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_classification_dialog(window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     #[cfg(not(target_family = "wasm"))]

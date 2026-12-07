@@ -2642,3 +2642,45 @@ shell.infobar.sensitivity.block-ai	AI 送信を再び遮断
 shell.ai.dlp.blocked-password	情報漏洩防止（DLP）: パスワード保護された文書は既定で外部 AI に送信されません。送信するには上部の情報バーまたは明示的な許可で解除してください。
 shell.ai.dlp.blocked-label	情報漏洩防止（DLP）: 機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
 shell.ai.dlp.blocked-both	情報漏洩防止（DLP）: パスワード保護かつ機密区分「{label}」の文書は既定で外部 AI に送信されません。送信するには上部の情報バーで一時許可してください。
+file.classification	分類・取扱ラベル…
+shell.status.classification.unset	分類: 未設定
+shell.status.classification.tooltip-unset	クリックして機密性・取扱制限ラベルを設定
+shell.classification.title	分類・取扱ラベル
+shell.classification.profile	プロファイル
+shell.classification.profile-project	プロジェクト定義 ({name})
+shell.classification.profile-nco	NCO 統一基準
+shell.classification.profile-corporate	一般企業
+shell.classification.profile-tlp	TLP 2.0
+shell.classification.workspace-dict	ワークスペース辞書: {path}
+shell.classification.confidentiality	機密区分（単一選択）
+shell.classification.other-tags	完全性・可用性・取扱制限（複数選択）
+shell.classification.custom-tags	追加タグ（カンマ区切り）
+shell.classification.scope	配布範囲
+shell.classification.purpose	配布目的
+shell.classification.notice	取扱注意
+shell.classification.owner	管理部門・担当課
+shell.classification.contact	連絡先
+shell.classification.valid-until	有効期限
+shell.classification.placement	視覚ラベルの配置
+shell.classification.placement.auto	自動
+shell.classification.placement.badge	バッジ
+shell.classification.placement.header	ヘッダー
+shell.classification.placement.footer	フッター
+shell.classification.placement.both	上下両方
+shell.classification.placement.meta	メタデータのみ
+shell.classification.show-on-cover	表紙スライドにも表示
+shell.classification.preview	プレビュー & 有効ポリシー
+shell.classification.preview-empty	タグまたは配布情報を選択するとここに表示されます
+shell.classification.policy.ai-block	外部AI遮断
+shell.classification.policy.encrypt	暗号化必須
+shell.classification.policy.sign	電子署名推奨
+shell.classification.policy.strip	公表前除去推奨
+shell.classification.rename-prefix	推奨ファイル名へ変更 ({name})
+shell.classification.apply	適用
+shell.classification.export-pdf	ラベル付き PDF を保存…
+shell.classification.clear	ラベルを解除
+shell.classification.applied	分類ラベル「{label}」を適用しました
+shell.classification.applied-renamed	分類ラベル「{label}」を適用し、ファイル名を「{name}」へ変更しました
+shell.classification.cleared	分類ラベルを解除しました
+shell.classification.pdf-saved	ラベル付き PDF を保存しました: {name}
+shell.classification.error-empty	少なくとも 1 つのタグまたは配布範囲・目的を入力してください。

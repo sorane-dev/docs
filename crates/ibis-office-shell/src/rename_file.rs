@@ -393,7 +393,7 @@ impl BaseEditor {
     /// The file at `old` is now at `new` (same folder): the path saving writes to, the name and title, the recent files, the watching for
     /// other apps' changes. The windows that show the same workbook or document (a second window) follow too.
     #[cfg(not(target_family = "wasm"))]
-    fn adopt_renamed_path(&mut self, old: &Path, new: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_renamed_path(&mut self, old: &Path, new: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // The list keeps the path as `add` stored it (the absolute one).
         crate::recent_files::remove(old);
         if let Ok(absolute) = crate::plain_path::canonical(old) {

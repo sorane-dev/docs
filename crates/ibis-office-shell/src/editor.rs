@@ -5968,7 +5968,7 @@ impl BaseEditor {
             let password_dialog_open = self.password_dialog.is_some();
             #[cfg(target_family = "wasm")]
             let password_dialog_open = false;
-            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || ocr_setup_open || card_scan_open {
+            if self.settings.is_some() || password_dialog_open || self.font_setup_is_open() || self.classification_dialog_is_open() || ocr_setup_open || card_scan_open {
                 let _ = self.render_sidebar(window, cx);
             }
             // Windows and Linux: the start window's menus below the title row (macOS has them in the system's menu bar).
