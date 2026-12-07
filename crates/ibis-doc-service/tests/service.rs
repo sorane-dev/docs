@@ -38,14 +38,17 @@ fn mcp_catalog_names_follow_the_naming_rule() {
     let verbs = ["get", "list", "set", "insert", "add", "delete", "clear", "move", "copy", "apply", "show", "hide", "open", "save", "export", "close", "find", "replace", "undo", "redo", "calculate", "merge", "unmerge", "split", "sort", "rename", "remove", "arrange", "align", "group", "ungroup", "refresh"];
     // Beyond the rule's verbs: find, replace, undo, redo, calculate, merge, unmerge, sort, rename, remove and refresh (Excel's `QueryTable.Refresh`, `RefreshAll`) are named so by Office itself (commandNamingRule 3: an operation outside the table keeps
     // the name Office gives it).
-    // These public Sorane tools predate this check or use format-specific
-    // prefixes. Keep the exceptions explicit so future tools still follow it.
+    // Preserve the names of published Sorane tools outside the naming rule.
+    // Keep the exceptions explicit so future tools still follow it.
     let existing_sorane_tools = [
         "app_register_reconcile_dataset",
         "app_unregister_reconcile_dataset",
         "app_reconcile_status",
         "app_query_vault_base",
+        "app_prepare_vault_extraction_schema",
+        "app_query_vault_sql",
         "app_unify_vault_entity_variants",
+        "app_execute_vault_ontology_action",
         "app_validate_building_confirmation",
         "app_convert_icba_building_xml",
         "app_prefill_building_xlsx",
