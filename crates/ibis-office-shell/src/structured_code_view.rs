@@ -235,8 +235,11 @@ impl StructuredCodeView {
             && let Some(path) = card.path.clone()
         {
             if let Some(digest) = card.evidence.passkey_digest {
+                let button = Button::new("card-present");
+                #[cfg(feature = "scenarios")]
+                let button = crate::scenario::button_probe::observe(button, "card-present".into());
                 actions = actions.child(
-                    Button::new("card-present")
+                    button
                         .xsmall()
                         .primary()
                         .label(text("card-presentation.action"))

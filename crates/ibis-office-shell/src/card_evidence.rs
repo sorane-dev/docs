@@ -28,6 +28,9 @@ use crate::jpki_card::CardTransport;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod passkey;
 
+#[cfg(any(test, all(target_os = "macos", feature = "scenarios")))]
+pub(crate) mod fixture;
+
 pub(crate) const PASSKEY_EVIDENCE_HEADER: &[u8; 8] = b"SORID\x02\0\0";
 const EVIDENCE_HEADER: &[u8; 8] = b"SORID\x01\0\0";
 pub const MAX_EVIDENCE_BYTES: usize = 4 * 1024 * 1024;
@@ -1013,82 +1016,12 @@ pub fn read_card_to_sd_jwt_native(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::fixture::{MyNumberFixture, NUMBER};
     use sorane_vc::sd_jwt::{base64url_decode, sha256, verify_es256};
     use sorane_vc::sd_jwt_import::{CborValue, decode_cbor, encode_cbor, parse_sd_jwt};
 
     const PASSPHRASE: &str = "synthetic card fixture passphrase";
-    const NUMBER: &str = "000000000000";
     const PURPOSE: &str = "synthetic statutory purpose fixture";
-
-    #[derive(Default)]
-    struct MyNumberFixture {
-        pin_verified: bool,
-        number_reads: usize,
-        surface_pin_reference: u8,
-        surface_verified: bool,
-    }
-
-    impl CardTransport for MyNumberFixture {
-        fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
-            let mut result = match apdu {
-                [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_CARD_AP => vec![],
-                [0, 0xa4, 4, 0x0c, 10, aid @ ..] if aid == crate::jpki_card::AID_SURFACE_AP => {
-                    vec![]
-                }
-                [0, 0xa4, 2, 0x0c, 2, 0, 0x11] => vec![],
-                [0, 0xa4, 2, 0x0c, 2, 0, reference @ (0x12 | 0x13)] => {
-                    self.surface_pin_reference = *reference;
-                    vec![]
-                }
-                [0, 0x20, 0, 0x80, 14, code @ ..]
-                    if self.surface_pin_reference == 0x12 && code == b"90010120350001" =>
-                {
-                    self.surface_verified = true;
-                    vec![]
-                }
-                [0, 0x20, 0, 0x80, 12, code @ ..]
-                    if self.surface_pin_reference == 0x13 && code == NUMBER.as_bytes() =>
-                {
-                    self.surface_verified = true;
-                    vec![]
-                }
-                [0, 0xa4, 2, 0x0c, 2, 0, 2] if self.surface_verified => vec![],
-                [0, 0xb0, 0, 0, 16] if self.surface_verified => {
-                    vec![
-                        0xff, 0x20, 11, 0xdf, 0x27, 4, 0xff, 0xd8, 0xff, 0xd9, 0xdf, 0x2a, 1, b'Z',
-                    ]
-                }
-                [0, 0x20, 0, 0x80, 4, b'1', b'2', b'3', b'4'] => {
-                    self.pin_verified = true;
-                    vec![]
-                }
-                [0, 0xb0, 0x81, 0, 0] if self.pin_verified => {
-                    self.number_reads += 1;
-                    [
-                        vec![0xff, 0x10, 15, 0xdf, 0x11, 12],
-                        NUMBER.as_bytes().to_vec(),
-                    ]
-                    .concat()
-                }
-                [0, 0xb0, 0x82, 0, 0] if self.pin_verified => {
-                    let mut fields = Vec::new();
-                    for (tag, value) in [
-                        (0x22, "試験 太郎"),
-                        (0x23, "架空住所"),
-                        (0x24, "19900101"),
-                        (0x25, "1"),
-                    ] {
-                        fields.extend([0xdf, tag, value.len() as u8]);
-                        fields.extend_from_slice(value.as_bytes());
-                    }
-                    [vec![0xff, 0x20, fields.len() as u8], fields].concat()
-                }
-                _ => return Err("Unexpected command in synthetic My Number APDU transcript".into()),
-            };
-            result.extend([0x90, 0]);
-            Ok(result)
-        }
-    }
 
     fn token(result: Result<String, String>) -> String {
         let value: BTreeMap<String, Vec<String>> = serde_json::from_str(&result.unwrap()).unwrap();

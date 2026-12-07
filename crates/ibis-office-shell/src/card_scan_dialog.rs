@@ -55,7 +55,33 @@ impl Card {
     }
 }
 
-type CardSession = Arc<Mutex<Option<PcscCardTransport>>>;
+enum ConnectedTransport {
+    Pcsc(PcscCardTransport),
+    #[cfg(feature = "scenarios")]
+    Fixture(crate::card_evidence::fixture::MyNumberFixture),
+}
+
+impl ConnectedTransport {
+    fn is_present(&self) -> bool {
+        match self {
+            Self::Pcsc(card) => card.is_present(),
+            #[cfg(feature = "scenarios")]
+            Self::Fixture(_) => true,
+        }
+    }
+}
+
+impl CardTransport for ConnectedTransport {
+    fn transmit(&mut self, apdu: &[u8]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Pcsc(card) => card.transmit(apdu),
+            #[cfg(feature = "scenarios")]
+            Self::Fixture(card) => card.transmit(apdu),
+        }
+    }
+}
+
+type CardSession = Arc<Mutex<Option<ConnectedTransport>>>;
 
 enum ReaderState {
     Checking,
@@ -116,7 +142,7 @@ impl CardMonitor {
         self.cards.retain(|card| {
             readers.contains(&card.reader_name)
                 && card.session.lock().is_ok_and(|session| {
-                    session.as_ref().is_some_and(PcscCardTransport::is_present)
+                    session.as_ref().is_some_and(ConnectedTransport::is_present)
                 })
         });
         if readers.is_empty() {
@@ -143,7 +169,7 @@ impl CardMonitor {
                 Ok(kind) => self.cards.push(ConnectedCard {
                     reader_name,
                     kind,
-                    session: Arc::new(Mutex::new(Some(transport))),
+                    session: Arc::new(Mutex::new(Some(ConnectedTransport::Pcsc(transport)))),
                 }),
                 Err(error) => last_error = Some(error),
             }
@@ -273,6 +299,17 @@ impl BaseEditor {
             error: None,
         });
         self.sidebar_open = true;
+        #[cfg(feature = "scenarios")]
+        if let Some(fixture) = crate::scenario::native_card_evidence::reader() {
+            let mut reader = ConnectedTransport::Fixture(fixture);
+            let kind = Card::detect(&mut reader).expect("probe the synthetic card");
+            self.card_scan.as_mut().unwrap().reader_state = kind.map_or(
+                ReaderState::Unsupported,
+                |card| ReaderState::Ready(card, Arc::new(Mutex::new(Some(reader)))),
+            );
+            cx.notify();
+            return;
+        }
         self.monitor_card_readers(window, cx);
     }
 
@@ -744,7 +781,7 @@ impl BaseEditor {
                                 .lock()
                                 .ok()
                                 .and_then(|mut session| session.take())
-                                .filter(PcscCardTransport::is_present)
+                                .filter(ConnectedTransport::is_present)
                                 .ok_or_else(|| text("card-scan.card-removed").to_string())?;
                             let hw_signer = HardwareDeviceKey::default_device_key();
                             let holder_pub = hw_signer.public_key()?;
@@ -774,7 +811,7 @@ impl BaseEditor {
                                 .lock()
                                 .ok()
                                 .and_then(|mut session| session.take())
-                                .filter(PcscCardTransport::is_present)
+                                .filter(ConnectedTransport::is_present)
                                 .ok_or_else(|| text("card-scan.card-removed").to_string())?;
                             let (bytes, preview) = card_evidence::capture_with_passkey(
                                 &mut reader,

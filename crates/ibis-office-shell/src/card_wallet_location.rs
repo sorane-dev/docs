@@ -27,7 +27,7 @@ pub(crate) fn reset_folder() {
 
 pub(crate) struct SelectedFolder {
     path: PathBuf,
-    grant: std::ptr::NonNull<c_void>,
+    grant: Option<std::ptr::NonNull<c_void>>,
 }
 
 impl SelectedFolder {
@@ -39,7 +39,9 @@ impl SelectedFolder {
 impl Drop for SelectedFolder {
     fn drop(&mut self) {
         // The picker returned an owned NSURL. Release its sandbox access and ownership together.
-        unsafe { docs_card_release_folder(self.grant.as_ptr()) };
+        if let Some(grant) = self.grant {
+            unsafe { docs_card_release_folder(grant.as_ptr()) };
+        }
     }
 }
 
@@ -71,7 +73,7 @@ unsafe extern "C" fn completed(
         let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
         Ok(Some(SelectedFolder {
             path: PathBuf::from(OsStr::from_bytes(bytes)),
-            grant,
+            grant: Some(grant),
         }))
     } else {
         Ok(None)
@@ -83,6 +85,11 @@ unsafe extern "C" fn completed(
 /// remembered path only sets its starting location.
 pub(crate) fn pick_folder(initial: Option<&Path>, label: &str) -> oneshot::Receiver<Selection> {
     let (sender, receiver) = oneshot::channel();
+    #[cfg(feature = "scenarios")]
+    if let Some(folder) = crate::scenario::native_card_evidence::take_wallet_folder() {
+        let _ = sender.send(Ok(folder.map(|path| SelectedFolder { path, grant: None })));
+        return receiver;
+    }
     let initial = initial.and_then(|path| CString::new(path.as_os_str().as_bytes()).ok());
     let Ok(label) = CString::new(label) else {
         let _ = sender.send(Err("Invalid folder picker label".into()));
