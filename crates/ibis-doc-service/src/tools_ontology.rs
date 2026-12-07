@@ -21,7 +21,7 @@ use ibis_formats::base_view::{
     FileMetaSidecar, OntologyActionKind, OntologyActionSpec, PropertyCrosswalk,
     PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord, audit_vault_data_health,
     build_extraction_schema_bundle, build_vault_lineage, collect_observed_property_keys,
-    csv_text_to_qtable, default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
+    default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
     export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
     extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
     impact_analysis_for, is_sidecar_meta_path, match_actions_for_entity, normalize_key,
@@ -31,8 +31,9 @@ use ibis_formats::base_view::{
     render_base_marp_deck, render_file_meta_sidecar, render_lineage_mermaid,
     render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
-    vault_ontology_to_qtables,
 };
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables};
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, integer, object, string};
@@ -109,6 +110,7 @@ pub(crate) fn tools() -> Vec<Tool> {
             schema: &schema_prepare_extraction,
             run: prepare_extraction_schema,
         },
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         Tool {
             name: "app_query_vault_sql",
             description: "Run a read-only SQLite/Turso SELECT query across materialized Vault ontology tables (`vault_objects`, `vault_props`, `vault_entities`) and optional external CSV datasets under --allow-dir.",
@@ -1546,6 +1548,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn schema_query_vault_sql() -> Value {
     object(
         &[
@@ -1581,6 +1584,7 @@ fn schema_query_vault_sql() -> Value {
     )
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
     let vault_root = resolve_vault_dir(svc, args)?;
     let sql = args.str_arg("sql")?;
@@ -1667,7 +1671,7 @@ fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> 
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::service::Limits;
