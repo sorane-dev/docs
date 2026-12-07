@@ -71,6 +71,16 @@ jobs:
       - run: cargo test --locked -p ibis-formats --lib geopackage
       - run: cargo test --locked -p ibis-doc-service --test service mcp_catalog_names_follow_the_naming_rule -- --exact
       - run: cargo test --locked -p ibis-formats --lib csv::original_encoding_tests
+      - name: Test refactored Sorane format and service modules
+        run: |
+          cargo test --locked -p ibis-formats --lib -- binary_inspect:: form_assist:: cad::tests
+          cargo test --locked -p ibis-doc-service --lib -- tools_sqlite::
+      - name: Verify Cargo feature boundaries (--no-default-features)
+        run: |
+          cargo check --locked -p ibis-doc-model --no-default-features
+          cargo check --locked -p ibis-formats --no-default-features
+      - run: npm run check:quality
+      - run: npm run test:www
       - run: npm run test:web:coverage
       - run: npm run check:worker
       - run: npx wrangler deploy --dry-run

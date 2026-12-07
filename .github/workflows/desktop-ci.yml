@@ -217,6 +217,9 @@ jobs:
       - name: Test image provenance in the native editor
         if: matrix.platform == 'macos-arm64'
         run: cargo run --locked -p ibis-image-provenance-check
+      - name: Test sorane-workspace unit tests
+        if: matrix.platform == 'macos-arm64'
+        run: cargo test --locked -p sorane-workspace --lib
       - name: Apply build-numbered release version
         if: needs.validate-source.outputs.publish_release == 'true'
         shell: bash
