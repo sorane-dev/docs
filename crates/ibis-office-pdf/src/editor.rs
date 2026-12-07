@@ -776,7 +776,7 @@ impl FormatEditor for PdfDocument {
         let geometry_handles = editor.format_state::<State>().and_then(|s| s.geometry_edit.as_ref())
             .map(|mode| (mode.targets_page, mode.targets.clone(), mode.drag.as_ref().map(|drag| geometry_drag::ghost(drag, &mode.targets)), mode.hover));
 
-        div()
+        let pages = div()
             .relative()
             .flex_1()
             .min_w_0()
@@ -898,8 +898,20 @@ impl FormatEditor for PdfDocument {
             .scrollbar(&editor.workspace_scroll, ScrollbarAxis::Both)
             .children(find_bar)
             .children(page_bar)
-            .children(label_bar)
-            .into_any_element()
+            .children(label_bar);
+        if let Some(bar) = editor.render_infobar(cx) {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(bar)
+                .child(pages)
+                .into_any_element()
+        } else {
+            pages.into_any_element()
+        }
     }
 }
 

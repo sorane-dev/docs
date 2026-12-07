@@ -65,6 +65,8 @@ mod access_key_scenarios;
 mod issue235_pdf;
 #[path = "tests/shell/issue235_viewer.rs"]
 mod issue235_viewer;
+#[path = "tests/shell/pki_file_preview.rs"]
+mod pki_file_preview;
 #[path = "tests/shell/issue292_drawing_window.rs"]
 mod issue292_drawing_window;
 #[path = "tests/shell/issue245_caret.rs"]
@@ -404,6 +406,7 @@ pub(crate) fn all() -> Vec<(&'static str, fn())> {
     all.extend(access_key_scenarios::all());
     all.extend(issue235_pdf::all());
     all.extend(issue235_viewer::all());
+    all.extend(pki_file_preview::all());
     all.extend(issue292_drawing_window::all());
     all.extend(issue245_caret::all());
     all.extend(k0074_overlap_submenu::all());
