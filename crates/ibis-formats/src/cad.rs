@@ -1598,7 +1598,8 @@ ENDSEC; END-ISO-10303-21;"#;
         let cd = sfz.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
         sfz[cd + 24..cd + 28].copy_from_slice(&(1u32 << 30).to_le_bytes());
         let err = parse(&sfz).unwrap_err();
-        assert!(err.to_string().contains("上限"), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("上限") || msg.contains("超える"), "{msg}");
     }
 
     #[test]

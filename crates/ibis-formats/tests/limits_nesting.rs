@@ -143,13 +143,7 @@ fn xml_preview_nested() {
         let _ = ibis_formats::xml_preview::read(xml.as_bytes());
     });
 }
-#[test]
-fn law_xml_nested() {
-    let xml = format!("<Law>{}</Law>", nest("<Paragraph>", "</Paragraph>", "<Sentence>x</Sentence>"));
-    in_a_thread("law xml", move || {
-        let _ = ibis_formats::lawtext::parse_law_xml(&xml);
-    });
-}
+// Note: law_xml_nested moved to crates/ibis-lawtext/src/tests.rs after ibis-lawtext extraction.
 
 /// A worksheet with a drawing whose shape groups nest `DEPTH` deep.
 fn xlsx_with_drawing(drawing: String) -> Vec<u8> {

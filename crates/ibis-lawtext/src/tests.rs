@@ -318,3 +318,25 @@ use super::syntax::parse_suppl_header;
         let reparsed = parse_lawtext(&lawtext).expect("parse generated lawtext");
         assert_eq!(reparsed.law_num, doc.law_num);
     }
+
+    #[test]
+    fn law_xml_nested() {
+        const DEPTH: usize = 20_000;
+        let xml = format!(
+            "<Law>{}<Sentence>x</Sentence>{}</Law>",
+            "<Paragraph>".repeat(DEPTH),
+            "</Paragraph>".repeat(DEPTH),
+        );
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let _ = parse_law_xml(&xml);
+                let _ = send.send(());
+            })
+            .unwrap();
+        assert!(
+            receive.recv_timeout(std::time::Duration::from_secs(60)).is_ok(),
+            "law xml: not done in 60 s"
+        );
+    }

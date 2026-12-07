@@ -1403,12 +1403,13 @@ if (!('gpu' in navigator)) {
     let file: PickedFile | null = null;
     let embed = embedOptions();
     if (hostLoader) {
-      [, hostSession] = await Promise.all([wasmReady, hostLoader.session]);
-      const locale = hostSession.options.locale;
+      const [, session] = await Promise.all([wasmReady, hostLoader.session]);
+      hostSession = session;
+      const locale = session.options.locale;
       if (locale === 'ja' || locale === 'en') {
         ja = locale === 'ja';
       }
-      embed = hostEmbedOptions(hostSession);
+      embed = hostEmbedOptions(session);
     } else {
       [, file] = await Promise.all([wasmReady, initialFile()]);
     }
