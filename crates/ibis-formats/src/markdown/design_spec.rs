@@ -10,13 +10,25 @@ use serde_json::{Map, Value};
 use crate::format_util::{SvgCanvas, escape_xml};
 use crate::structured_preview::{PreviewBlock, TableCellValue, ValueKind, notebook_schema};
 
+mod rules;
+mod traceability;
+
 pub(super) const MARKER: &str = "__design_spec__";
 const MAX_SOURCE: usize = 1024 * 1024;
 const MAX_LINES: usize = 52;
 
 pub(super) fn is_spec(info: &str) -> bool {
     info.split_ascii_whitespace().next().is_some_and(|word| {
-        word.eq_ignore_ascii_case("openapi") || word.eq_ignore_ascii_case("json-schema")
+        [
+            "openapi",
+            "json-schema",
+            "gherkin",
+            "dmn",
+            "decision-table",
+            "traceability",
+        ]
+        .iter()
+        .any(|kind| word.eq_ignore_ascii_case(kind))
     })
 }
 
@@ -31,16 +43,22 @@ pub(super) fn render(
     base_dir: Option<&Path>,
 ) -> Result<(String, u32, u32), String> {
     let mut options = info.split_ascii_whitespace();
-    let openapi = options
-        .next()
-        .is_some_and(|word| word.eq_ignore_ascii_case("openapi"));
+    let kind = options.next().unwrap_or_default().to_ascii_lowercase();
+    let selection_key = match kind.as_str() {
+        "openapi" => Some("operation"),
+        "gherkin" => Some("tag"),
+        "dmn" => Some("decision"),
+        _ => None,
+    };
     let mut file = None;
-    let mut operation = None;
+    let mut selection = None;
     for option in options {
         match option.split_once('=') {
             Some(("src", value)) if !value.is_empty() && file.is_none() => file = Some(value),
-            Some(("operation", value)) if openapi && !value.is_empty() && operation.is_none() => {
-                operation = Some(value);
+            Some((key, value))
+                if Some(key) == selection_key && !value.is_empty() && selection.is_none() =>
+            {
+                selection = Some(value);
             }
             _ => return Err(format!("Unknown or duplicate option: {option}")),
         }
@@ -54,20 +72,42 @@ pub(super) fn render(
         Some(file) => documents.path(None, file)?,
         None => PathBuf::new(),
     };
+    if matches!(
+        kind.as_str(),
+        "gherkin" | "dmn" | "decision-table" | "traceability"
+    ) {
+        let loaded;
+        let source = if file.is_some() {
+            loaded = read_text(&name)?;
+            loaded.as_str()
+        } else {
+            source
+        };
+        if source.len() > MAX_SOURCE {
+            return Err("The specification exceeds 1 MiB".into());
+        }
+        let source = source.trim_start_matches('\u{feff}');
+        let (title, blocks) = if kind == "traceability" {
+            traceability::view(&documents, &name, source)?
+        } else {
+            rules::view(&kind, source, selection)?
+        };
+        return Ok(draw(&title, &blocks));
+    }
     let root = if file.is_some() {
         documents.read(&name)?.clone()
     } else {
         parse(source)?
     };
     let map = root.as_object().ok_or("Expected a YAML or JSON object")?;
-    let (title, blocks) = if openapi {
+    let (title, blocks) = if kind == "openapi" {
         let version = root
             .get("openapi")
             .and_then(Value::as_str)
             .filter(|version| version.starts_with("3."))
             .ok_or("Expected an OpenAPI 3 document")?;
         let title = format!("OpenAPI {version}  {}", string(&root["info"]["title"]));
-        if let Some(id) = operation {
+        if let Some(id) = selection {
             let view = operation_view(&mut documents, &name, &root, id)?;
             (title, view)
         } else {
@@ -93,6 +133,26 @@ fn parse(source: &str) -> Result<Value, String> {
     };
     serde_saphyr::from_str_with_options(source.trim_start_matches('\u{feff}'), options)
         .map_err(|err| format!("Invalid YAML or JSON: {err}"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn read_text(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut source = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
+        .map_err(|_| {
+            format!(
+                "Could not read {}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })?;
+    Ok(source)
+}
+
+#[cfg(target_family = "wasm")]
+fn read_text(_path: &Path) -> Result<String, String> {
+    Err("Use an inline specification in this environment".into())
 }
 
 struct Documents<'a> {
@@ -144,24 +204,12 @@ impl<'a> Documents<'a> {
     #[cfg(not(target_family = "wasm"))]
     fn read(&mut self, path: &Path) -> Result<&Value, String> {
         use std::collections::hash_map::Entry;
-        use std::io::Read as _;
         if self.files.len() >= 8 && !self.files.contains_key(path) {
             return Err("The preview can load at most eight specification files".into());
         }
         Ok(match self.files.entry(path.to_owned()) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let mut source = String::new();
-                std::fs::File::open(path)
-                    .and_then(|file| file.take(MAX_SOURCE as u64 + 1).read_to_string(&mut source))
-                    .map_err(|_| {
-                        format!(
-                            "Could not read {}",
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        )
-                    })?;
-                entry.insert(parse(&source)?)
-            }
+            Entry::Vacant(entry) => entry.insert(parse(&read_text(path)?)?),
         })
     }
 
@@ -436,8 +484,13 @@ pub(super) fn diagnostic(error: &str) -> (String, u32, u32) {
 
 fn draw(title: &str, blocks: &[PreviewBlock]) -> (String, u32, u32) {
     const WIDTH: u32 = 940;
-    let mut lines = Vec::new();
-    for block in blocks {
+    const FONT: f32 = 19.0;
+    const LINE: u32 = 25;
+    const MAX_Y: u32 = 66 + LINE * MAX_LINES as u32;
+    let mut body = String::new();
+    let mut y = 66;
+    let mut truncated = false;
+    'blocks: for block in blocks {
         let PreviewBlock::Table {
             title,
             headers,
@@ -448,48 +501,99 @@ fn draw(title: &str, blocks: &[PreviewBlock]) -> (String, u32, u32) {
             continue;
         };
         if let Some(title) = title {
-            lines.push((title.clone(), true));
-        }
-        for row in rows {
-            let fields = row
-                .iter()
-                .enumerate()
-                .filter(|(_, cell)| !cell.text.is_empty())
-                .map(|(column, cell)| {
-                    let label = if headers.len() > 2 && column != 0 {
-                        headers.get(column).map(String::as_str).unwrap_or_default()
-                    } else {
-                        ""
-                    };
-                    if label.is_empty() {
-                        cell.text.clone()
-                    } else {
-                        format!("{label}  {}", cell.text)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("  ·  ");
-            if !fields.is_empty() {
-                lines.extend(
-                    fields
-                        .lines()
-                        .flat_map(|s| crate::mermaid::wrap_piece(s, (WIDTH - 54) as f32, 19.0))
-                        .map(|line| (line, false)),
-                );
-            }
-            if lines.len() > MAX_LINES {
+            if y + 34 > MAX_Y {
+                truncated = true;
                 break;
             }
+            let heading = crate::mermaid::wrap_piece(title, 888.0, FONT);
+            let _ = write!(
+                body,
+                r##"<rect x="0" y="{y}" width="940" height="29" fill="#dceaf3"/>"##
+            );
+            text(
+                &mut body,
+                24,
+                y + 21,
+                heading.first().map_or("", String::as_str),
+                true,
+            );
+            y += 34;
         }
-        if lines.len() > MAX_LINES {
+        let columns = headers
+            .len()
+            .max(rows.iter().map(Vec::len).max().unwrap_or_default());
+        if columns == 0 {
+            continue;
+        }
+        if columns > 12 {
+            truncated = true;
             break;
         }
+        let widths = if columns == 2 {
+            vec![232, 660]
+        } else {
+            vec![892 / columns as u32; columns]
+        };
+        let rows = rows.iter().map(|row| {
+            row.iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<Vec<_>>()
+        });
+        let headers = headers.iter().map(String::as_str).collect::<Vec<_>>();
+        for (index, row) in std::iter::once(headers).chain(rows).enumerate() {
+            let columns = row
+                .into_iter()
+                .zip(&widths)
+                .map(|(cell, width)| {
+                    cell.lines()
+                        .flat_map(|line| {
+                            crate::mermaid::wrap_piece(line, width.saturating_sub(14) as f32, FONT)
+                        })
+                        .take(MAX_LINES + 1)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>();
+            let height = columns
+                .iter()
+                .map(Vec::len)
+                .max()
+                .unwrap_or_default()
+                .max(1) as u32
+                * LINE
+                + 5;
+            if y + height > MAX_Y {
+                truncated = true;
+                break 'blocks;
+            }
+            if index == 0 || index % 2 == 0 {
+                let fill = if index == 0 { "#eaf0f5" } else { "#eef4f8" };
+                let _ = write!(
+                    body,
+                    r#"<rect x="16" y="{y}" width="908" height="{height}" fill="{fill}"/>"#
+                );
+            }
+            let mut x = 24;
+            for (lines, width) in columns.into_iter().zip(&widths) {
+                for (line, content) in lines.iter().enumerate() {
+                    text(
+                        &mut body,
+                        x,
+                        y + 22 + line as u32 * LINE,
+                        content,
+                        index == 0,
+                    );
+                }
+                x += width;
+            }
+            y += height;
+        }
+        y += 7;
     }
-    if lines.len() > MAX_LINES {
-        lines.truncate(MAX_LINES);
-        lines.push(("More entries in the source".into(), false));
+    if truncated {
+        text(&mut body, 24, y + 22, "More entries in the source", false);
+        y += 29;
     }
-    let height = 66 + 28 * lines.len() as u32 + 18;
+    let height = y + 12;
     let title = crate::mermaid::wrap_piece(title.trim(), 890.0, 24.0);
     let title = title.first().map_or("", String::as_str);
     let mut svg = SvgCanvas::new(f64::from(WIDTH), f64::from(height), "#f8fafc");
@@ -498,21 +602,15 @@ fn draw(title: &str, blocks: &[PreviewBlock]) -> (String, u32, u32) {
         r##"<rect width="940" height="58" fill="#12344d"/><text x="24" y="37" fill="white" font-family="sans-serif" font-weight="bold" font-size="24">{}</text>"##,
         escape_xml(title)
     );
-    for (index, (line, heading)) in lines.into_iter().enumerate() {
-        let y = 84 + 28 * index;
-        if heading {
-            let _ = write!(
-                svg.body_mut(),
-                r##"<rect x="0" y="{}" width="940" height="26" fill="#e0edf5"/>"##,
-                y - 19
-            );
-        }
-        let weight = if heading { "bold" } else { "normal" };
-        let _ = write!(
-            svg.body_mut(),
-            r##"<text x="24" y="{y}" fill="#172d42" font-family="sans-serif" font-weight="{weight}" font-size="19">{}</text>"##,
-            escape_xml(&line)
-        );
-    }
+    svg.push_raw(&body);
     (svg.finish(), WIDTH, height)
+}
+
+fn text(out: &mut String, x: u32, y: u32, label: &str, bold: bool) {
+    let weight = if bold { "bold" } else { "normal" };
+    let _ = write!(
+        out,
+        r##"<text x="{x}" y="{y}" fill="#172d42" font-family="sans-serif" font-weight="{weight}" font-size="19">{}</text>"##,
+        escape_xml(label)
+    );
 }
