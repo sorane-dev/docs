@@ -107,6 +107,10 @@ pub struct SoraneWorkspace {
 
     // Vault state (reuses `ibis_office_shell::folder_context::Folder`)
     pub(crate) vault: Option<Arc<Folder>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    vault_watch_task: Option<Task<()>>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    last_vault_fingerprint: Option<u64>,
     pub(crate) git_snapshot: Option<GitSnapshot>,
     pub(crate) vault_filter: Entity<InputState>,
     _vault_filter_sub: Subscription,
@@ -231,6 +235,10 @@ impl SoraneWorkspace {
             split_drag: None,
             split_container_width: Rc::new(Cell::new(0.0)),
             vault: None,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            vault_watch_task: None,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            last_vault_fingerprint: None,
             git_snapshot: None,
             vault_filter,
             _vault_filter_sub: vault_filter_sub,
@@ -1147,6 +1155,8 @@ impl SoraneWorkspace {
                 self.vault = Some(Arc::new(folder));
                 self.sync_vault_to_all_editors(window, cx);
                 self.refresh_git_snapshot(window, cx);
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                self.start_vault_watcher(root, window, cx);
             }
         }
 
@@ -1651,6 +1661,8 @@ impl SoraneWorkspace {
                     }
                     ws.sync_vault_to_all_editors(window, cx);
                     ws.refresh_git_snapshot(window, cx);
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                    ws.start_vault_watcher(new_root.clone(), window, cx);
                     let index_path = new_root.join("index.md");
                     if index_path.is_file()
                         && ws
@@ -1742,10 +1754,32 @@ impl SoraneWorkspace {
         cx.spawn_in(window, async move |this, cx| {
             let scanned = cx
                 .background_executor()
-                .spawn(async move { Folder::scan_dir(&root) })
+                .spawn(async move {
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                    let fp = compute_vault_fingerprint(&root);
+                    let res = Folder::scan_dir(&root);
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                    {
+                        (res, fp)
+                    }
+                    #[cfg(not(any(
+                        target_os = "linux",
+                        target_os = "macos",
+                        target_os = "windows"
+                    )))]
+                    {
+                        res
+                    }
+                })
                 .await;
             let _ = this.update_in(cx, |ws, window, cx| {
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                let (scanned, fp) = scanned;
                 if let Ok(folder) = scanned {
+                    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+                    {
+                        ws.last_vault_fingerprint = Some(fp);
+                    }
                     ws.vault = Some(Arc::new(folder));
                     if ws.left_panel == LeftPanelKind::Search {
                         let q = ws.cached_search_query.clone();
@@ -1758,6 +1792,59 @@ impl SoraneWorkspace {
             });
         })
         .detach();
+    }
+
+    /// Watch the active Vault root in the background (3-second metadata fingerprint poll) so
+    /// external edits from MCP, Git, OneDrive/Google Drive, or other apps automatically update
+    /// Live Base, Data Health, and Right Dock entity context without manual refresh.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    fn start_vault_watcher(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let initial_fp = compute_vault_fingerprint(&root);
+        self.last_vault_fingerprint = Some(initial_fp);
+        self.vault_watch_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut last_fp = initial_fp;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+                let probe_root = root.clone();
+                let next_fp = cx
+                    .background_executor()
+                    .spawn(async move { compute_vault_fingerprint(&probe_root) })
+                    .await;
+                if next_fp == last_fp {
+                    continue;
+                }
+                let scan_root = root.clone();
+                let scanned = cx
+                    .background_executor()
+                    .spawn(async move { Folder::scan_dir(&scan_root) })
+                    .await;
+                let Ok(folder) = scanned else {
+                    continue;
+                };
+                last_fp = next_fp;
+                let keep_going = this.update_in(cx, |ws, window, cx| {
+                    // Stop if the user switched to a different Vault in the meantime.
+                    if ws.vault.as_ref().map(|v| v.root()) != Some(root.as_path()) {
+                        return false;
+                    }
+                    ws.last_vault_fingerprint = Some(next_fp);
+                    ws.vault = Some(Arc::new(folder));
+                    if ws.left_panel == LeftPanelKind::Search {
+                        let q = ws.cached_search_query.clone();
+                        ws.refresh_content_search(&q);
+                    }
+                    ws.sync_vault_to_all_editors(window, cx);
+                    ws.refresh_git_snapshot(window, cx);
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     fn refresh_content_search(&mut self, query: &str) {
@@ -3042,4 +3129,123 @@ mod launch_restore_tests {
         assert!(!should_restore_session_on_launch(false, 1, &flag));
         assert!(!should_restore_session_on_launch(true, 2, &flag));
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn vault_fingerprint_detects_edits_and_ignores_sqlite_cache() {
+        let dir = std::env::temp_dir().join(format!(
+            "sorane-vault-fp-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".sorane")).unwrap();
+        std::fs::write(dir.join("note.md"), "# Hello\n").unwrap();
+
+        let fp0 = super::compute_vault_fingerprint(&dir);
+        assert_eq!(fp0, super::compute_vault_fingerprint(&dir));
+
+        // Writing SQLite cache files under .sorane must NOT change the fingerprint.
+        std::fs::write(dir.join(".sorane/vault.db"), b"sqlite-bytes").unwrap();
+        std::fs::write(dir.join(".sorane/vault.db-wal"), b"wal-bytes").unwrap();
+        assert_eq!(fp0, super::compute_vault_fingerprint(&dir));
+
+        // Adding a custom taxonomy YAML or editing a Vault file MUST change the fingerprint.
+        std::fs::write(
+            dir.join(".sorane/classification-tags.yaml"),
+            "schema: sorane.classification.taxonomy.v1\nprofile: test\ntags: []\n",
+        )
+        .unwrap();
+        let fp1 = super::compute_vault_fingerprint(&dir);
+        assert_ne!(fp0, fp1);
+
+        std::fs::write(dir.join("note.md"), "# Hello Updated\nMore text\n").unwrap();
+        let fp2 = super::compute_vault_fingerprint(&dir);
+        assert_ne!(fp1, fp2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn compute_vault_fingerprint(root: &Path) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    const MAX_DEPTH: usize = 8;
+    const MAX_ENTRIES: usize = 4096;
+
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        out: &mut Vec<(String, u64, u128)>,
+    ) {
+        if depth > MAX_DEPTH || out.len() >= MAX_ENTRIES {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= MAX_ENTRIES {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if matches!(
+                name_str.as_ref(),
+                ".git" | "node_modules" | "target" | ".DS_Store" | "Thumbs.db"
+            ) {
+                continue;
+            }
+            // Ignore internal SQLite/Turso cache files so indexing never triggers a refresh loop.
+            if name_str.ends_with(".db")
+                || name_str.ends_with(".db-wal")
+                || name_str.ends_with(".db-shm")
+                || name_str.ends_with(".sqlite")
+                || name_str.ends_with(".sqlite-wal")
+                || name_str.ends_with(".sqlite-shm")
+            {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                walk(root, &path, depth + 1, out);
+            } else if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let mtime_nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    out.push((rel, meta.len(), mtime_nanos));
+                }
+            }
+        }
+    }
+
+    let mut items = Vec::new();
+    walk(root, root, 0, &mut items);
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = DefaultHasher::new();
+    items.len().hash(&mut hasher);
+    for (rel, len, mtime) in items {
+        rel.hash(&mut hasher);
+        len.hash(&mut hasher);
+        mtime.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
