@@ -1413,5 +1413,31 @@ mod tests {
         assert!(deck.contains("header:"));
         assert!(deck.contains("機密区分自動伝播"));
     }
+
+    #[test]
+    fn indexes_bundled_research_sample_vault_in_memory_for_web_demo() {
+        let sample_files = bundled_research_sample_vault_files();
+        let byte_pairs: Vec<(&str, &[u8])> = sample_files
+            .iter()
+            .map(|(p, s)| (*p, s.as_bytes()))
+            .collect();
+        let indexed = index_in_memory_vault_files(&byte_pairs);
+        assert_eq!(indexed.views.len(), 1);
+        assert_eq!(indexed.views[0].path, "research.base.md");
+        assert!(indexed.crosswalk.is_some());
+        assert_eq!(indexed.actions.len(), 1);
+        assert!(indexed.objects.iter().any(|o| o.path == "benchmarks.csv" && o.sidecar_path.is_some()));
+
+        let clusters = resolve_vault_entities(
+            &indexed.objects,
+            indexed.crosswalk.as_ref(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        assert!(
+            clusters
+                .iter()
+                .any(|c| c.canonical_label == "株式会社ソラネ" && c.has_variants)
+        );
+    }
 }
 

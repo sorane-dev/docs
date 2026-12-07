@@ -1704,6 +1704,37 @@ impl SoraneWorkspace {
         }
     }
 
+    /// Open the bundled synthetic Research Vault for immediate zero-config Live Base exploration.
+    pub(crate) fn open_sample_vault_demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let folder = Arc::new(Folder::open_bundled_sample_vault());
+            self.vault = Some(folder);
+            self.base_view.open = true;
+            self.base_view.selected_view_path = Some("research.base.md".to_owned());
+            self.base_view.status_message =
+                Some("サンプル Research Vault を読み込みました（Web メモリ実行）".to_owned());
+            cx.notify();
+            let _ = window;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let sample_dir = std::env::temp_dir().join("sorane-sample-research-vault");
+            for (rel, text) in ibis_formats::base_view::bundled_research_sample_vault_files() {
+                let target = sample_dir.join(rel);
+                if let Some(parent) = target.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if !target.exists() {
+                    let _ = std::fs::write(&target, text.as_bytes());
+                }
+            }
+            self.base_view.open = true;
+            self.base_view.selected_view_path = Some("research.base.md".to_owned());
+            self.open_vault_path(sample_dir, window, cx);
+        }
+    }
+
     pub(crate) fn refresh_vault_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
             return;

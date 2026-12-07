@@ -708,3 +708,208 @@ pub fn extract_csv_lightweight_meta(bytes: &[u8]) -> BTreeMap<String, PropertyVa
     out
 }
 
+/// In-memory indexed Vault ontology produced by [`index_in_memory_vault_files`]
+/// (100% pure Rust / WASM-compatible for browser & zero-install sample Vaults).
+#[derive(Clone, Debug, Default)]
+pub struct InMemoryVaultOntology {
+    pub objects: Vec<VaultObjectRecord>,
+    pub views: Vec<BaseViewSpec>,
+    pub crosswalk: Option<PropertyCrosswalk>,
+    pub actions: Vec<OntologyActionSpec>,
+}
+
+/// Index a collection of `(relative_path, bytes)` files purely in memory into
+/// [`VaultObjectRecord`]s, [`BaseViewSpec`]s, merged [`PropertyCrosswalk`], and
+/// [`OntologyActionSpec`]s.
+pub fn index_in_memory_vault_files(files: &[(&str, &[u8])]) -> InMemoryVaultOntology {
+    struct RawEntry {
+        relative: String,
+        kind: BaseObjectKind,
+        doc_type: Option<String>,
+        title: Option<String>,
+        tags: Vec<String>,
+        props: BTreeMap<String, PropertyValue>,
+        size_bytes: u64,
+    }
+
+    let mut raw_items = Vec::new();
+    let mut sidecars: BTreeMap<String, FileMetaSidecar> = BTreeMap::new();
+    let mut views: Vec<BaseViewSpec> = Vec::new();
+    let mut merged_cw: Option<PropertyCrosswalk> = None;
+    let mut actions: Vec<OntologyActionSpec> = Vec::new();
+
+    for &(raw_rel, bytes) in files {
+        let relative = raw_rel.replace('\\', "/").trim_start_matches('/').to_owned();
+        if relative.is_empty() {
+            continue;
+        }
+        let kind = BaseObjectKind::from_path(&relative);
+        let ext = relative
+            .rsplit('/')
+            .next()
+            .and_then(|n| n.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()))
+            .unwrap_or_default();
+        let size_bytes = bytes.len() as u64;
+        let mut doc_type = None;
+        let mut title = None;
+        let mut tags = Vec::new();
+        let mut props = BTreeMap::new();
+
+        if matches!(ext.as_str(), "md" | "markdown") {
+            if let Ok(content) = std::str::from_utf8(bytes) {
+                let (dt, t, tg, pm) = extract_markdown_frontmatter_props(content);
+                doc_type = dt;
+                title = t;
+                tags = tg;
+                props = pm;
+
+                if let Ok(Some(sc)) = parse_file_meta_sidecar(&relative, content) {
+                    sidecars.insert(sc.target_path.clone(), sc);
+                }
+                if let Ok(Some(bv)) = parse_base_view_markdown(&relative, content) {
+                    views.push(bv);
+                }
+                if let Ok(Some(cw)) = parse_property_crosswalk(&relative, content) {
+                    match &mut merged_cw {
+                        Some(existing) => existing.merge(&cw),
+                        None => merged_cw = Some(cw),
+                    }
+                }
+                if let Ok(Some(act)) = parse_ontology_action_markdown(&relative, content) {
+                    actions.push(act);
+                }
+            }
+        } else if ext == "base" {
+            if let Ok(content) = std::str::from_utf8(bytes) {
+                if let Ok(bv) = parse_obsidian_base_yaml(&relative, content) {
+                    title = Some(bv.title.clone());
+                    doc_type = Some("base-view".to_owned());
+                    views.push(bv);
+                }
+            }
+        } else {
+            match kind {
+                BaseObjectKind::Pdf => {
+                    props = extract_pdf_lightweight_meta(bytes);
+                    if let Some(PropertyValue::Text(t)) = props.get("title") {
+                        title = Some(t.clone());
+                    }
+                }
+                BaseObjectKind::Xlsx | BaseObjectKind::Docx | BaseObjectKind::Pptx
+                    if matches!(ext.as_str(), "xlsx" | "xlsm" | "docx" | "pptx") =>
+                {
+                    props = extract_ooxml_lightweight_meta(bytes, kind);
+                    if let Some(PropertyValue::Text(t)) = props.get("title") {
+                        title = Some(t.clone());
+                    }
+                }
+                BaseObjectKind::Csv => {
+                    props = extract_csv_lightweight_meta(bytes);
+                }
+                _ => {}
+            }
+        }
+
+        raw_items.push(RawEntry {
+            relative,
+            kind,
+            doc_type,
+            title,
+            tags,
+            props,
+            size_bytes,
+        });
+    }
+
+    views.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.path.cmp(&b.path)));
+    actions.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+
+    let mut objects = Vec::with_capacity(raw_items.len());
+    for item in raw_items {
+        let fallback_title = item
+            .relative
+            .rsplit('/')
+            .next()
+            .unwrap_or(&item.relative)
+            .to_owned();
+        let mut tags_set: std::collections::BTreeSet<String> = item.tags.into_iter().collect();
+        let mut rec = VaultObjectRecord {
+            path: item.relative.clone(),
+            title: item.title.unwrap_or(fallback_title),
+            kind: item.kind,
+            doc_type: item.doc_type,
+            sidecar_path: None,
+            size_bytes: item.size_bytes,
+            modified_epoch: 0,
+            tags: Vec::new(),
+            properties: BTreeMap::new(),
+        };
+        let layer = if item.kind == BaseObjectKind::Markdown {
+            PropertySourceLayer::Frontmatter
+        } else {
+            PropertySourceLayer::DocumentMeta
+        };
+        for (k, v) in item.props {
+            rec.insert_property(k, v, layer);
+        }
+        if let Some(sc) = sidecars.get(&item.relative) {
+            rec.sidecar_path = Some(sc.sidecar_path.clone());
+            if let Some(t) = &sc.title {
+                rec.title = t.clone();
+            }
+            for t in &sc.tags {
+                tags_set.insert(t.clone());
+            }
+            for (k, v) in &sc.properties {
+                rec.insert_property(k.clone(), v.clone(), PropertySourceLayer::Sidecar);
+            }
+        }
+        rec.tags = tags_set.into_iter().collect();
+        objects.push(rec);
+    }
+
+    InMemoryVaultOntology {
+        objects,
+        views,
+        crosswalk: merged_cw,
+        actions,
+    }
+}
+
+/// Bundled synthetic Research Vault files (`docs/samples/research-vault/`) for zero-install
+/// Web / Desktop try-it-now Live Base View demos.
+pub fn bundled_research_sample_vault_files() -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "research.base.md",
+            include_str!("../../../../docs/samples/research-vault/research.base.md"),
+        ),
+        (
+            "ontology-crosswalk.md",
+            include_str!("../../../../docs/samples/research-vault/ontology-crosswalk.md"),
+        ),
+        (
+            "notes/ontology-survey.md",
+            include_str!("../../../../docs/samples/research-vault/notes/ontology-survey.md"),
+        ),
+        (
+            "notes/enterprise-adoption.md",
+            include_str!("../../../../docs/samples/research-vault/notes/enterprise-adoption.md"),
+        ),
+        (
+            "benchmarks.csv",
+            include_str!("../../../../docs/samples/research-vault/benchmarks.csv"),
+        ),
+        (
+            "benchmarks.csv.meta.md",
+            include_str!("../../../../docs/samples/research-vault/benchmarks.csv.meta.md"),
+        ),
+        (
+            "actions/generate-briefing-deck.md",
+            include_str!(
+                "../../../../docs/samples/research-vault/actions/generate-briefing-deck.md"
+            ),
+        ),
+    ]
+}
+
