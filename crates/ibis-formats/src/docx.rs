@@ -2303,6 +2303,12 @@ impl<'p, 'd, 'i> Reader<'p, 'd, 'i> {
                         out.push(make(shape));
                     }
                 }
+                "object" => {
+                    if let Some(picture) = self.ole_object_preview(node, rels) {
+                        read.in_run(r, node, 1);
+                        out.push(make(picture));
+                    }
+                }
                 "AlternateContent" => {
                     if let Some(drawing) = child(node, "Choice").and_then(|c| child(c, "drawing")) {
                         let drawings = self.drawings(drawing, rels);
@@ -3002,6 +3008,49 @@ fn parse_floating_anchor(holder: Node) -> Option<ibis_doc_model::FloatingAnchor>
         let size = EmuSize::new(length("width")?, length("height")?);
         let (media, _) = self.media(rels, rattr(data, "id")?)?;
         Some(FlowRunKind::Picture { media, size, look: ibis_doc_model::PictureLook::default() })
+    }
+
+    /// Preview picture of an embedded OLE object (`w:object`, e.g. MathType `Equation.DSMT4`,
+    /// Equation 3.0 `Equation.3`, embedded spreadsheets, etc.): draws its `v:imagedata` preview
+    /// inline using the VML `style` width/height or `w:dxaOrig`/`w:dyaOrig` fallback while the
+    /// raw `w:object` XML and OLE embedding stay untouched on save.
+    fn ole_object_preview(&mut self, object: Node, rels: &Rels) -> Option<FlowRunKind> {
+        let data = object
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "imagedata")?;
+        let rid = rattr(data, "id").or_else(|| attr(data, "relid"))?;
+        let (media, _) = self.media(rels, rid)?;
+
+        let shape_style = data
+            .ancestors()
+            .skip(1)
+            .find(|n| {
+                n.is_element()
+                    && matches!(n.tag_name().name(), "shape" | "rect" | "oval" | "roundrect")
+            })
+            .and_then(|s| s.attribute("style"))
+            .map(vml_style);
+        let style_len = |key: &str| {
+            shape_style
+                .as_ref()
+                .and_then(|s| s.get(key))
+                .and_then(|v| vml_length(v))
+                .filter(|v| *v > 0)
+        };
+        let orig_emu = |key: &str| {
+            wattr(object, key)
+                .or_else(|| attr(object, key))
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .filter(|v| *v > 0)
+                .map(|dxa| dxa * EMU_PER_TWIP)
+        };
+        let width = style_len("width").or_else(|| orig_emu("dxaOrig"))?;
+        let height = style_len("height").or_else(|| orig_emu("dyaOrig"))?;
+        Some(FlowRunKind::Picture {
+            media,
+            size: EmuSize::new(width, height),
+            look: ibis_doc_model::PictureLook::default(),
+        })
     }
 
     fn vml_shape(&mut self, pict: Node) -> Option<FlowRunKind> {
@@ -5820,5 +5869,128 @@ mod vml_tests {
         let style = vml_style("width:54pt;height:30pt;rotation:30");
         assert_eq!(style.get("rotation").map(String::as_str), Some("30"));
         assert_eq!(style.get("width").and_then(|w| vml_length(w)), Some(54 * 12_700));
+    }
+
+    #[test]
+    fn docx_ole_object_renders_preview_and_preserves_embedding_on_save() {
+        // Minimal valid 1x1 PNG
+        let png: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x60, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x05, 0x00, 0x01, 0xA5, 0xF6,
+            0x45, 0x40, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let ole_bytes = b"SYNTHETIC-MATHTYPE-OLE-STREAM-V1".to_vec();
+
+        let doc_xml = r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:v="urn:schemas-microsoft-com:vml"
+            xmlns:o="urn:schemas-microsoft-com:office:office">
+  <w:body>
+    <w:p>
+      <w:r><w:t xml:space="preserve">Inline: </w:t></w:r>
+      <w:r>
+        <w:object w:dxaOrig="960" w:dyaOrig="360">
+          <v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75"/>
+          <v:shape id="_x0000_i1025" type="#_x0000_t75" style="width:48pt;height:18pt" o:ole="">
+            <v:imagedata r:id="rId1" o:title=""/>
+          </v:shape>
+          <o:OLEObject Type="Embed" ProgID="Equation.DSMT4" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1" r:id="rId2"/>
+        </w:object>
+      </w:r>
+      <w:r><w:t>.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r>
+        <w:object w:dxaOrig="1440" w:dyaOrig="480">
+          <v:shape id="_x0000_i1026" type="#_x0000_t75" o:ole="">
+            <v:imagedata r:id="rId1" o:title=""/>
+          </v:shape>
+          <o:OLEObject Type="Embed" ProgID="Equation.3" ShapeID="_x0000_i1026" DrawAspect="Content" ObjectID="_2" r:id="rId2"/>
+        </w:object>
+      </w:r>
+    </w:p>
+  </w:body>
+</w:document>"##;
+
+        let rels_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+</Relationships>"#;
+
+        let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>"#;
+
+        let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+
+        let mut z = ibis_ooxml::zip::Writer::new();
+        for (name, bytes) in [
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("word/document.xml", doc_xml.as_bytes()),
+            ("word/_rels/document.xml.rels", rels_xml.as_bytes()),
+            ("word/media/image1.png", png.as_slice()),
+            ("word/embeddings/oleObject1.bin", ole_bytes.as_slice()),
+        ] {
+            z.add(name, ibis_ooxml::zip::EntryMeta::default(), bytes).unwrap();
+        }
+        let docx_bytes = z.finish().unwrap();
+
+        let mut opened = crate::open(docx_bytes).expect("open synthetic docx");
+        let flow = std::sync::Arc::make_mut(opened.presentation.flow.as_mut().expect("flow"));
+        let pictures: Vec<EmuSize> = flow
+            .body
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| match r.kind {
+                FlowRunKind::Picture { size, .. } => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pictures,
+            vec![
+                EmuSize::new(48 * 12_700, 18 * 12_700),
+                EmuSize::new(1440 * EMU_PER_TWIP, 480 * EMU_PER_TWIP),
+            ],
+            "both VML style and dxaOrig/dyaOrig fallback should produce inline preview pictures"
+        );
+
+        // Edit neighboring text in the first paragraph and verify w:object + OLE binary survive intact
+        if let Block::Paragraph(p) = &mut flow.body[0] {
+            if let FlowRunKind::Text(t) = &mut p.runs[0].kind {
+                *t = "Edited: ".to_owned();
+            }
+        }
+        let saved = opened
+            .source
+            .save(&opened.presentation, crate::SaveOptions::default())
+            .expect("save edited docx");
+        let saved_pkg = ibis_ooxml::Package::open(saved).expect("reopen saved zip");
+        let saved_xml = String::from_utf8(saved_pkg.read("word/document.xml").expect("saved document.xml")).expect("utf8");
+        assert!(saved_xml.contains("Edited: "), "text edit should be saved");
+        assert!(saved_xml.contains("Equation.DSMT4"), "w:object ProgID must be preserved on save");
+        assert!(saved_xml.contains("Equation.3"), "second w:object ProgID must be preserved on save");
+        assert_eq!(
+            saved_pkg.read("word/embeddings/oleObject1.bin").expect("ole part"),
+            ole_bytes,
+            "OLE embedding bytes must remain untouched"
+        );
     }
 }
