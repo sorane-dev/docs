@@ -332,6 +332,10 @@ impl VaultObjectRecord {
                 }
                 return None;
             }
+            "classification" | "sensitivity" => {
+                let policy = self.effective_classification();
+                return policy.primary_badge_label.map(PropertyValue::Text);
+            }
             _ => {}
         }
 
@@ -355,6 +359,49 @@ impl VaultObjectRecord {
         }
         None
     }
+
+    /// Resolve this object's effective tag-driven classification policy (merging `tags` and any
+    /// explicit `classification`/`sensitivity` property) against the built-in classification taxonomy.
+    pub fn effective_classification(&self) -> crate::classification_taxonomy::EffectivePolicySummary {
+        let mut raw_tags = self.tags.clone();
+        for key in ["classification", "sensitivity", "tlp"] {
+            if let Some(prop) = self.properties.get(key) {
+                let txt = prop.value.display_text();
+                for part in txt.split([',', '、']) {
+                    let t = part.trim();
+                    if !t.is_empty() {
+                        raw_tags.push(t.to_owned());
+                    }
+                }
+            }
+        }
+        crate::classification_taxonomy::ClassificationTaxonomy::builtin_default()
+            .resolve_tags(&raw_tags)
+    }
+}
+
+/// Compute the high-water-mark classification policy across a slice of Vault objects
+/// (so reports, Marp decks, and bundles inherit the strictest sensitivity level & safeguards).
+pub fn aggregate_vault_classification(
+    objects: &[&VaultObjectRecord],
+) -> crate::classification_taxonomy::EffectivePolicySummary {
+    let mut combined_tags: Vec<String> = Vec::new();
+    for obj in objects {
+        combined_tags.extend(obj.tags.iter().cloned());
+        for key in ["classification", "sensitivity", "tlp"] {
+            if let Some(prop) = obj.properties.get(key) {
+                let txt = prop.value.display_text();
+                for part in txt.split([',', '、']) {
+                    let t = part.trim();
+                    if !t.is_empty() {
+                        combined_tags.push(t.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    crate::classification_taxonomy::ClassificationTaxonomy::builtin_default()
+        .resolve_tags(&combined_tags)
 }
 
 /// Filter operator for [`BaseFilter`].
@@ -1312,6 +1359,59 @@ mod tests {
         );
         assert_eq!(extracted.data["organization"], "株式会社ソラネ");
         assert_eq!(extracted.data["amount"], 120_000);
+    }
+
+    #[test]
+    fn enforces_classification_governance_across_health_ai_extraction_and_deliverables() {
+        let mut objects = sample_research_objects();
+        // Object 0: sensitive amount WITHOUT classification tag -> flagged by Data Health
+        objects[0].insert_property(
+            "amount",
+            PropertyValue::Number(500_000.0),
+            PropertySourceLayer::Sidecar,
+        );
+        // Object 1: classified as 機密性3 (block_external_ai = true)
+        objects[1].tags.push("機密性3".into());
+
+        // Built-in classification column resolves badge label
+        let badge = objects[1]
+            .resolve_value("classification", None)
+            .expect("classification badge should resolve");
+        assert!(badge.display_text().contains("機密性3"));
+
+        // Data Health flags Object 0 as UnclassifiedSensitive
+        let health = audit_vault_data_health(&objects, None, 1_765_000_000, 90);
+        assert_eq!(health.unclassified_sensitive_count, 1);
+        assert!(
+            health
+                .issues
+                .iter()
+                .any(|i| i.kind == DataHealthIssueKind::UnclassifiedSensitive
+                    && i.path.as_deref() == Some("refs/ontology_2026.pdf"))
+        );
+
+        // AI extraction automatically excludes block_external_ai documents (Object 1)
+        let spec = BaseViewSpec::default_all();
+        let bundle = build_extraction_schema_bundle(
+            &objects,
+            &spec,
+            None,
+            Some(&["organization".into()]),
+            10,
+        );
+        assert_eq!(bundle.skipped_external_ai_blocked, 1);
+        assert!(bundle.candidates.iter().all(|c| c.path != objects[1].path));
+
+        // High-water-mark classification propagates into Markdown reports & Marp decks
+        let eval = evaluate_base_view(&objects, &spec, None, "");
+        let report = render_base_markdown_report(&eval, &objects, None, None, None);
+        assert!(report.contains("classification:"));
+        assert!(report.contains("機密区分自動伝播"));
+        assert!(report.contains("外部 AI 送信禁止"));
+
+        let deck = render_base_marp_deck(&eval, &objects, None, None, None);
+        assert!(deck.contains("header:"));
+        assert!(deck.contains("機密区分自動伝播"));
     }
 }
 

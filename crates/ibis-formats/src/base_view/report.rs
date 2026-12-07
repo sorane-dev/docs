@@ -16,8 +16,31 @@ fn md_escape_cell(raw: &str) -> String {
     raw.replace('|', "\\|").replace(['\r', '\n'], " ")
 }
 
+fn format_classification_banner(policy: &crate::classification_taxonomy::EffectivePolicySummary) -> Option<String> {
+    let badge = policy.primary_badge_label.as_deref()?;
+    let mut flags = Vec::new();
+    if policy.block_external_ai {
+        flags.push("外部 AI 送信禁止");
+    }
+    if policy.require_encryption {
+        flags.push("配布時暗号化必須");
+    }
+    if policy.recommend_signature {
+        flags.push("電子署名推奨");
+    }
+    if flags.is_empty() {
+        Some(format!("> [!IMPORTANT]\n> 機密区分自動伝播: **{badge}**\n\n"))
+    } else {
+        Some(format!(
+            "> [!CAUTION]\n> 機密区分自動伝播: **{badge}**（{}）\n\n",
+            flags.join(" / ")
+        ))
+    }
+}
+
 /// Generate a portable Markdown summary & comparison report from an evaluated [`BaseViewResult`],
 /// optionally scoped to a [`GoldenEntityRecord`] and grouped by `group_by`.
+/// Automatically propagates the highest classification watermark from contributing source files.
 pub fn render_base_markdown_report(
     result: &BaseViewResult,
     objects: &[VaultObjectRecord],
@@ -25,6 +48,13 @@ pub fn render_base_markdown_report(
     golden: Option<&GoldenEntityRecord>,
     group_by: Option<&str>,
 ) -> String {
+    let included_paths: BTreeSet<&str> = result.rows.iter().map(|r| r.path.as_str()).collect();
+    let included_objs: Vec<&VaultObjectRecord> = objects
+        .iter()
+        .filter(|o| included_paths.contains(o.path.as_str()))
+        .collect();
+    let policy = aggregate_vault_classification(&included_objs);
+
     let report_title = if let Some(g) = golden {
         format!("{} — {} レポート", result.title, g.canonical_label)
     } else {
@@ -36,8 +66,15 @@ pub fn render_base_markdown_report(
     if let Some(g) = golden {
         out.push_str(&format!("entity: {}\n", yaml_quote(&g.canonical_label)));
     }
+    if let Some(badge) = &policy.primary_badge_label {
+        out.push_str(&format!("classification: {}\n", yaml_quote(badge)));
+        out.push_str(&format!("tags: [{}]\n", yaml_quote(badge)));
+    }
     out.push_str("---\n\n");
     out.push_str(&format!("# {report_title}\n\n"));
+    if let Some(banner) = format_classification_banner(&policy) {
+        out.push_str(&banner);
+    }
     out.push_str(&format!(
         "- 対象件数: **{} 件**（Vault 全体 {} 件）\n",
         result.rows.len(),
@@ -158,6 +195,7 @@ pub fn render_base_markdown_report(
 
 /// Generate a ready-to-present Marp Markdown slide deck (`marp: true`) from an evaluated
 /// [`BaseViewResult`], chunking comparison tables cleanly so slides never overflow.
+/// Automatically propagates the highest classification watermark from contributing source files.
 pub fn render_base_marp_deck(
     result: &BaseViewResult,
     objects: &[VaultObjectRecord],
@@ -165,6 +203,13 @@ pub fn render_base_marp_deck(
     golden: Option<&GoldenEntityRecord>,
     group_by: Option<&str>,
 ) -> String {
+    let included_paths: BTreeSet<&str> = result.rows.iter().map(|r| r.path.as_str()).collect();
+    let included_objs: Vec<&VaultObjectRecord> = objects
+        .iter()
+        .filter(|o| included_paths.contains(o.path.as_str()))
+        .collect();
+    let policy = aggregate_vault_classification(&included_objs);
+
     let deck_title = if let Some(g) = golden {
         format!("{} — {}", result.title, g.canonical_label)
     } else {
@@ -173,10 +218,17 @@ pub fn render_base_marp_deck(
     let mut out = String::new();
     out.push_str("---\nmarp: true\npaginate: true\n");
     out.push_str(&format!("title: {}\n", yaml_quote(&deck_title)));
+    if let Some(badge) = &policy.primary_badge_label {
+        out.push_str(&format!("classification: {}\n", yaml_quote(badge)));
+        out.push_str(&format!("header: {}\n", yaml_quote(badge)));
+    }
     out.push_str("---\n\n");
 
     // Slide 1: Cover
     out.push_str(&format!("# {deck_title}\n\n"));
+    if let Some(banner) = format_classification_banner(&policy) {
+        out.push_str(&banner);
+    }
     out.push_str(&format!(
         "対象ドキュメント **{} 件**（Vault 全体 {} 件）の自動集計ブリーフィング\n\n",
         result.rows.len(),
@@ -293,6 +345,7 @@ pub fn vault_ontology_to_qtables(
     let mut prop_rows = Vec::new();
 
     for obj in objects {
+        let policy = obj.effective_classification();
         obj_rows.push(vec![
             CellValue::Text(obj.path.clone()),
             CellValue::Text(obj.title.clone()),
@@ -309,6 +362,11 @@ pub fn vault_ontology_to_qtables(
             } else {
                 CellValue::Text(obj.tags.join(", "))
             },
+            policy
+                .primary_badge_label
+                .map(CellValue::Text)
+                .unwrap_or(CellValue::Empty),
+            CellValue::Bool(policy.block_external_ai),
         ]);
 
         let mut seen_keys: BTreeSet<String> = BTreeSet::new();
@@ -361,6 +419,8 @@ pub fn vault_ontology_to_qtables(
             "size_bytes".into(),
             "updated_at".into(),
             "tags".into(),
+            "classification".into(),
+            "block_external_ai".into(),
         ],
         obj_rows,
     );

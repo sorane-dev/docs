@@ -579,12 +579,15 @@ pub struct ExtractionCandidateDoc {
 pub struct ExtractionSchemaBundle {
     pub fields: Vec<ExtractionFieldSpec>,
     pub candidates: Vec<ExtractionCandidateDoc>,
+    #[serde(default)]
+    pub skipped_external_ai_blocked: usize,
     pub prompt_template: String,
     pub json_schema: Value,
 }
 
 /// Build an [`ExtractionSchemaBundle`] from a [`BaseViewSpec`] (or explicit field overrides)
 /// and optional [`PropertyCrosswalk`], selecting documents missing target properties.
+/// Documents tagged with `block_external_ai` classification policies are automatically excluded.
 pub fn build_extraction_schema_bundle(
     objects: &[VaultObjectRecord],
     view_spec: &BaseViewSpec,
@@ -612,6 +615,8 @@ pub fn build_extraction_schema_bundle(
         "has_sidecar",
         "pages_or_rows",
         "scale",
+        "classification",
+        "sensitivity",
     ];
 
     let mut field_keys: Vec<String> = Vec::new();
@@ -662,11 +667,16 @@ pub fn build_extraction_schema_bundle(
         .collect();
 
     let mut candidates: Vec<ExtractionCandidateDoc> = Vec::new();
+    let mut skipped_external_ai_blocked = 0usize;
     for obj in objects {
         if matches!(
             obj.doc_type.as_deref(),
             Some("base-view" | "ontology-crosswalk" | "ontology-action" | "file-meta")
         ) {
+            continue;
+        }
+        if obj.effective_classification().block_external_ai {
+            skipped_external_ai_blocked += 1;
             continue;
         }
         let mut missing = Vec::new();
@@ -774,6 +784,7 @@ pub fn build_extraction_schema_bundle(
     ExtractionSchemaBundle {
         fields,
         candidates,
+        skipped_external_ai_blocked,
         prompt_template,
         json_schema,
     }

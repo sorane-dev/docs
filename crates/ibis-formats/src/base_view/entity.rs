@@ -421,6 +421,7 @@ pub enum DataHealthIssueKind {
     EntityVariant,
     StaleDocument,
     OrphanSidecar,
+    UnclassifiedSensitive,
 }
 
 /// One actionable finding from [`audit_vault_data_health`].
@@ -450,6 +451,8 @@ pub struct DataHealthReport {
     pub variant_count: usize,
     pub stale_count: usize,
     pub orphan_sidecar_count: usize,
+    #[serde(default)]
+    pub unclassified_sensitive_count: usize,
     pub issues: Vec<DataHealthIssue>,
 }
 
@@ -569,6 +572,45 @@ pub fn audit_vault_data_health(
         }
     }
 
+    let mut unclassified_sensitive_count = 0usize;
+    const SENSITIVE_PROP_KEYS: &[&str] = &[
+        "amount",
+        "budget",
+        "invoice",
+        "contract",
+        "salary",
+        "personal_id",
+        "my_number",
+    ];
+    for obj in objects {
+        if is_sidecar_meta_path(&obj.path)
+            || matches!(
+                obj.doc_type.as_deref(),
+                Some("base-view" | "ontology-crosswalk" | "ontology-action" | "file-meta")
+            )
+        {
+            continue;
+        }
+        let has_sensitive_signal = obj.kind == BaseObjectKind::Credential
+            || SENSITIVE_PROP_KEYS
+                .iter()
+                .any(|k| obj.resolve_value(k, crosswalk).is_some());
+        if has_sensitive_signal && obj.effective_classification().highest_level.is_none() {
+            unclassified_sensitive_count += 1;
+            issues.push(DataHealthIssue {
+                kind: DataHealthIssueKind::UnclassifiedSensitive,
+                severity: DataHealthSeverity::Warning,
+                path: Some(obj.path.clone()),
+                summary: format!("機密区分未設定: {}（金額・契約・資格情報を含む）", obj.title),
+                suggestion: "タグまたはサイドカーに機密区分（例: 社外秘 / 機密性2 / TLP:AMBER）を付与してください".to_owned(),
+                alias_key: None,
+                canonical_key: None,
+                entity_canonical_id: None,
+                entity_canonical_label: None,
+            });
+        }
+    }
+
     issues.sort_by(|a, b| a.severity.cmp(&b.severity).then_with(|| a.summary.cmp(&b.summary)));
     DataHealthReport {
         total_objects: non_sidecar_paths.len(),
@@ -577,6 +619,7 @@ pub fn audit_vault_data_health(
         variant_count,
         stale_count,
         orphan_sidecar_count,
+        unclassified_sensitive_count,
         issues,
     }
 }
