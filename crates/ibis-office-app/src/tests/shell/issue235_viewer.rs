@@ -102,7 +102,14 @@ fn report_in_both(file: &str, ja: &[&str], en: &[&str], no_ja_in_en: bool) {
 
 fn signed_pdf() {
     let file = write("signed.pdf", &signed_pdf_bytes());
-    report_in_both(&file, &["電子署名の確認", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached", "署名値（証明書による署名）"], &["Check Digital Signatures", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached", "were not checked"], true);
+    report_in_both(
+        &file,
+        &["電子署名の確認", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached",
+            "バイト範囲が署名の Contents だけを除外していません", "証明書の信頼と失効"],
+        &["Check Digital Signatures", "Signature1", "ibisOffice Test Signer", "Approval", "adbe.pkcs7.detached",
+            "the byte range does not exclude exactly the signature Contents", "Certificate trust and revocation"],
+        true,
+    );
 }
 
 fn signed_ofd() {
