@@ -34,7 +34,9 @@ async function assertBubbleCopies(page, text, xPositions, yPositions) {
 
 const browser = await chromium.launch({
   ...(process.env.IBIS_CHROME_PATH ? { executablePath: process.env.IBIS_CHROME_PATH } : { channel: 'chrome' }),
-  args: ['--enable-unsafe-webgpu', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
+  // The chat checks exercise clipboard and messaging through the canvas.
+  // Use the same software WebGL backend as the HTML and touch checks.
+  args: ['--disable-webgpu', '--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--disable-gpu-sandbox'],
 });
 
 try {

@@ -143,8 +143,6 @@ pub(crate) fn render_chat_message_body(
             .into_any_element()
     } else {
         div()
-            .w_full()
-            .min_w_0()
             .text_size(px(base_px))
             .text_color(fg)
             .whitespace_normal()
