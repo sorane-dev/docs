@@ -2267,14 +2267,17 @@ fn is_document_frontmatter_key(key: &str) -> bool {
         "margins.top" | "margins.bottom" | "margins.left" | "margins.right" |
         "page.columns" | "page.column_separator" | "page.direction" | "page.line_numbers" |
         "sensitivity" | "confidentiality" | "classification" | "security_classification" |
-        "securityclassification" | "sensitivity_level" | "distribution_scope" | "scope" |
-        "audience" | "distribution_purpose" | "purpose" | "handling_notice" | "handling" |
-        "classification_owner" | "label_owner" | "valid_until" | "label_placement" |
+        "securityclassification" | "sensitivity_level" | "classification_profile" |
+        "classification_tags" | "handling_tags" | "restriction_tags" | "distribution_scope" |
+        "scope" | "audience" | "distribution_purpose" | "purpose" | "handling_notice" |
+        "handling" | "classification_owner" | "label_owner" | "owner" |
+        "classification_contact" | "contact" | "valid_until" | "label_placement" |
         "classification_placement" | "label_on_cover" | "classification_on_cover" |
         "show_label_on_cover" |
-        "機密区分" | "秘密度" | "機密レベル" | "分類" | "配布範囲" | "配布先" | "共有範囲" |
-        "配布目的" | "利用目的" | "目的" | "取扱注意" | "取扱条件" | "注意事項" |
-        "管理部門" | "文書管理部門" | "有効期限" | "保管期限"
+        "機密区分" | "秘密度" | "機密レベル" | "分類" | "格付" | "取扱制限" |
+        "配布範囲" | "配布先" | "共有範囲" | "配布目的" | "利用目的" | "目的" |
+        "取扱注意" | "取扱条件" | "注意事項" | "管理部門" | "文書管理部門" |
+        "担当課" | "所管課" | "所属" | "連絡先" | "問合せ先" | "有効期限" | "保管期限"
     )
 }
 
@@ -2581,9 +2584,14 @@ fn apply_frontmatter(fm: &str, doc: &mut FlowDocument, ctx: &mut ParseContext<'_
         }
     }
 
-    // Classification & handling metadata (sensitivity, distribution_scope, distribution_purpose, handling_notice)
-    let fm_class = crate::sensitivity::parse_frontmatter_classification(fm);
-    if let Some(ref label) = fm_class.label {
+    // Classification & handling metadata (sensitivity, classification_profile, classification_tags, distribution_scope, etc.)
+    let mut fm_class = crate::sensitivity::parse_frontmatter_classification(fm);
+    if let Some(ref mut label) = fm_class.label {
+        let taxonomy = crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(
+            ctx.base_dir,
+            label.profile.as_deref(),
+        );
+        label.resolve_with_taxonomy(&taxonomy);
         label.apply_to_doc_properties(&mut doc.properties);
     }
     let expand_classification = |raw: &str| -> String {
@@ -2688,7 +2696,7 @@ fn build_classification_docx_paragraph(
         .paragraph_style_named(style_name)
         .map(str::to_string)
         .or_else(|| ctx.styles.default_paragraph.clone());
-    let badge_color = label.level.badge_colors().bg;
+    let badge_color = label.badge_colors().bg;
     let mut badge_run = FlowRun::new(
         FlowRunKind::Text(format!("[{}]", label.format_badge_text())),
         FlowRunStyle::default(),
@@ -9278,10 +9286,26 @@ fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<SourceDiagnos
         lines.push(format!("company: {}", quote_yaml_if_needed(company)));
     }
     if let Some(label) = crate::sensitivity::SensitivityLabel::from_doc_properties(props) {
+        if let Some(profile) = label.profile.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "classification_profile: {}",
+                quote_yaml_if_needed(profile)
+            ));
+        }
         lines.push(format!(
             "sensitivity: {}",
             quote_yaml_if_needed(&label.display_name)
         ));
+        let clean_tags: Vec<String> = label
+            .tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .map(quote_yaml_if_needed)
+            .collect();
+        if !clean_tags.is_empty() {
+            lines.push(format!("classification_tags: [{}]", clean_tags.join(", ")));
+        }
         if let Some(scope) = label.distribution_scope.as_deref().filter(|s| !s.is_empty()) {
             lines.push(format!(
                 "distribution_scope: {}",
@@ -9304,6 +9328,12 @@ fn serialize_frontmatter(doc: &FlowDocument, diagnostics: &mut Vec<SourceDiagnos
             lines.push(format!(
                 "classification_owner: {}",
                 quote_yaml_if_needed(owner)
+            ));
+        }
+        if let Some(contact) = label.contact.as_deref().filter(|s| !s.is_empty()) {
+            lines.push(format!(
+                "classification_contact: {}",
+                quote_yaml_if_needed(contact)
             ));
         }
         if let Some(until) = label.valid_until.as_deref().filter(|s| !s.is_empty()) {
@@ -11055,11 +11085,23 @@ pub fn open_markdown_presentation_with_design_system_dirs(
         Chart(&'a Chart),
     }
 
-    let fm_class = frontmatter
+    let mut fm_class = frontmatter
         .map(crate::sensitivity::parse_frontmatter_classification)
         .unwrap_or_default();
     let ds_class = ds_theme.as_ref().and_then(|t| t.classification.as_ref());
-    if let Some(ref label) = fm_class.label {
+    if let Some(ref mut label) = fm_class.label {
+        let profile_hint = label
+            .profile
+            .as_deref()
+            .or_else(|| ds_class.and_then(|c| c.profile.as_deref()));
+        let mut taxonomy =
+            crate::sensitivity::ClassificationTaxonomy::resolve_for_dir(base_dir, profile_hint);
+        if let Some(c) = ds_class
+            && !c.custom_tags.is_empty()
+        {
+            taxonomy.merge_tag_defs(&c.custom_tags);
+        }
+        label.resolve_with_taxonomy(&taxonomy);
         label.apply_to_doc_properties(&mut opened.presentation.properties);
     }
     let effective_placement = fm_class
@@ -11310,7 +11352,7 @@ pub fn open_markdown_presentation_with_design_system_dirs(
                         .unwrap_or_else(|| label.format_banner_text());
                     if !hdr_text.trim().is_empty() {
                         let hdr_id = fresh_shape_id();
-                        let color = bg_override.unwrap_or_else(|| label.level.badge_colors().bg);
+                        let color = bg_override.unwrap_or_else(|| label.badge_colors().bg);
                         opened.presentation.slides[idx].shapes.push(
                             slide_layout::classification_banner_shape(
                                 &hdr_text,
@@ -11658,10 +11700,26 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
         out.push_str(&format!("size: {preset}\n"));
     }
     if let Some(label) = crate::sensitivity::SensitivityLabel::from_doc_properties(&p.properties) {
+        if let Some(profile) = label.profile.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "classification_profile: {}\n",
+                quote_yaml_if_needed(profile)
+            ));
+        }
         out.push_str(&format!(
             "sensitivity: {}\n",
             quote_yaml_if_needed(&label.display_name)
         ));
+        let clean_tags: Vec<String> = label
+            .tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .map(quote_yaml_if_needed)
+            .collect();
+        if !clean_tags.is_empty() {
+            out.push_str(&format!("classification_tags: [{}]\n", clean_tags.join(", ")));
+        }
         if let Some(scope) = label.distribution_scope.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!(
                 "distribution_scope: {}\n",
@@ -11684,6 +11742,12 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
             out.push_str(&format!(
                 "classification_owner: {}\n",
                 quote_yaml_if_needed(owner)
+            ));
+        }
+        if let Some(contact) = label.contact.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!(
+                "classification_contact: {}\n",
+                quote_yaml_if_needed(contact)
             ));
         }
         if let Some(until) = label.valid_until.as_deref().filter(|s| !s.is_empty()) {
@@ -17359,5 +17423,86 @@ distribution_purpose: 第3四半期予算審議
         assert!(exported_deck_md.contains("sensitivity: 社外秘"));
         assert!(exported_deck_md.contains("distribution_scope: 経営会議メンバー限定"));
         assert!(exported_deck_md.contains("distribution_purpose: 第3四半期予算審議"));
+    }
+
+    #[test]
+    fn markdown_classification_embeds_nco_tags_and_roundtrips() {
+        let md_deck = "\
+---
+marp: true
+classification_profile: nco-gov
+classification_tags:
+  - 機密性2
+  - 完全性2
+  - 複製禁止
+distribution_scope: 情報システム課限り
+owner: 情報システム課
+contact: 内線 1234
+---
+
+# システム整備計画
+
+概要スライド
+";
+        let opened_deck = open_markdown_presentation(md_deck.as_bytes().to_vec()).unwrap();
+        let saved_pptx = opened_deck
+            .source
+            .save(&opened_deck.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let inspected = crate::sensitivity::inspect_ooxml_sensitivity(&saved_pptx)
+            .unwrap()
+            .expect("nco pptx metadata");
+        assert_eq!(inspected.profile.as_deref(), Some("nco-gov"));
+        assert_eq!(inspected.display_name, "機密性2");
+        assert_eq!(inspected.level, crate::sensitivity::SensitivityLevel::Confidential);
+        assert_eq!(inspected.tags, vec!["機密性2", "完全性2", "複製禁止"]);
+        assert_eq!(inspected.contact.as_deref(), Some("内線 1234"));
+        let pol = inspected.effective_policy.as_ref().expect("policy");
+        assert!(pol.block_external_ai);
+        assert!(pol.require_encryption);
+        assert!(pol.recommend_signature);
+
+        let slide = &opened_deck.presentation.slides[0];
+        let footer_id = slide
+            .shape_names
+            .iter()
+            .find(|(_, name)| name.as_str() == slide_layout::CLASSIFICATION_FOOTER_SHAPE_NAME)
+            .map(|(id, _)| *id)
+            .expect("footer shape");
+        let footer_text: String = slide
+            .shapes
+            .iter()
+            .find(|s| s.id == footer_id)
+            .and_then(|s| s.text_body())
+            .map(|tb| {
+                tb.paragraphs
+                    .iter()
+                    .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(footer_text.contains("[完全性2] [複製禁止]"), "footer={footer_text}");
+        assert!(footer_text.contains("情報システム課"), "footer={footer_text}");
+
+        let exported_md = export_presentation_markdown(&opened_deck.presentation);
+        assert!(exported_md.contains("classification_profile: nco-gov"), "md={exported_md}");
+        assert!(
+            exported_md.contains("classification_tags: [機密性2, 完全性2, 複製禁止]"),
+            "md={exported_md}"
+        );
+        assert!(exported_md.contains("classification_contact: 内線 1234"), "md={exported_md}");
+
+        // DOCX path with NCO tags
+        let opened_doc = open_markdown(md_deck.as_bytes().to_vec()).unwrap();
+        let saved_docx = opened_doc
+            .source
+            .save(&opened_doc.presentation, crate::SaveOptions::default())
+            .unwrap();
+        let doc_md = export_docx_to_markdown(&saved_docx).unwrap();
+        assert!(doc_md.contains("classification_profile: nco-gov"), "doc_md={doc_md}");
+        assert!(
+            doc_md.contains("classification_tags: [機密性2, 完全性2, 複製禁止]"),
+            "doc_md={doc_md}"
+        );
     }
 }

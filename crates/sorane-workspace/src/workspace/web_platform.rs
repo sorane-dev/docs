@@ -518,6 +518,15 @@ impl Folder {
         Err("WASM Vault では属性書き戻しは未対応です".to_owned())
     }
 
+    pub fn set_object_properties(
+        &self,
+        _target_relative: &str,
+        _updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
+        _tags_override: Option<&[String]>,
+    ) -> Result<PathBuf, String> {
+        Err("この環境の Vault では属性書き戻しは未対応です".to_owned())
+    }
+
     pub fn save_crosswalk_alias(
         &self,
         _canonical_key: &str,
