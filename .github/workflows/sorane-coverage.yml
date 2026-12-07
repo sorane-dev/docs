@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Sorane Rust coverage
+on:
+  push:
+    branches: [sorane]
+  pull_request:
+    branches: [sorane]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-10-28
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target/sorane-coverage"
+          key: llvm-coverage
+      - run: cargo install --locked --version 0.8.7 cargo-llvm-cov
+      - name: Run Sorane crate and PKI integration tests
+        run: bash scripts/test-sorane-coverage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sorane-rust-coverage-${{ github.event.pull_request.head.sha || github.sha }}
+          path: target/sorane-coverage.json
+          if-no-files-found: error

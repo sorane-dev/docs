@@ -62,6 +62,27 @@ scripts/build-web.sh --release
 python3 scripts/check-web-assets.py
 ```
 
+### Sorane 独自クレートの回帰テスト
+
+Sorane Rust coverage は、VC、PKI、カード読取、フォーマット共通処理、GitHub 連携の
+5 クレートと、PKI プレビュー・PDF 署名検査の統合テストを実行する。
+行カバレッジは各クレートの `src/` ごとに PR のジョブ概要に表示し、集計元の JSON は CI 成果物に保存する。
+デスクトップ CI はカード証跡と VC のトランスポートを、MCP compatibility は文書の分離署名・
+暗号化封筒と Binding IR のサービス経路を検証する。
+
+取得済みの submodule と Python 3.9 以降がある環境では、同じ Rust 計測を次の手順で再現できる。
+
+```sh
+rustup toolchain install nightly-2026-10-28 --profile minimal --component llvm-tools-preview
+cargo +nightly-2026-10-28 install --locked --version 0.8.7 cargo-llvm-cov
+RUSTUP_TOOLCHAIN=nightly-2026-10-28 bash scripts/test-sorane-coverage.sh
+```
+
+結果は `target/sorane-coverage.json` に保存する。実行環境のターゲット向けにコンパイルされた行を計測する。
+カードリーダー実機、OS の Passkey ダイアログ、ブラウザーでの操作は別途検証する。
+
+### Web の検証と配信
+
 Web フォントの静的チャンク配信（SIL OFL 1.1: `ACGJMincho`・`BIZUDGothic`・`BIZUDMincho`）は `npm run build:font-subsets`（または `IBIS_WEB_FONT_SUBSETS=1 scripts/build-web.sh --release`）で `tools/ibis-font-subsetter` から `www/fonts/` と `www/loader-manifest.json` を生成する（[Web 埋め込み](web-embedding-ja.md)）。
 `sorane-dev/docs` の `sorane` への push は、Web CI のテストと BOM の検証がすべて成功すると、
 テスト済みの Web 資産を同じコミットの `wrangler.jsonc` で配信する。
