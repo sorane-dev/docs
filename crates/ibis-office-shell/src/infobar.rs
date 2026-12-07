@@ -253,11 +253,20 @@ impl BaseEditor {
         } else if kind == InfoBarKind::CmykProfileMissing {
             crate::i18n::format(message_key, &[("name", &self.presentation().cmyk.profile.clone().unwrap_or_default())]).into()
         } else if kind == InfoBarKind::SensitivityGuard {
-            if self.ai_dlp_override {
+            let base_msg = if self.ai_dlp_override {
                 button_key = "shell.infobar.sensitivity.block-ai";
                 crate::i18n::text("shell.infobar.sensitivity.message-allowed")
             } else {
                 crate::i18n::text(message_key)
+            };
+            if let Some(detail) = self
+                .sensitivity_label
+                .as_ref()
+                .and_then(|l| l.format_scope_purpose_line())
+            {
+                format!("{detail} — {base_msg}").into()
+            } else {
+                base_msg
             }
         } else {
             crate::i18n::text(message_key)

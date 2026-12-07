@@ -7,11 +7,25 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
+default = ["data-sources"]
+data-sources = [
+    "dep:apache-avro",
+    "dep:arrow-array",
+    "dep:arrow-buffer",
+    "dep:arrow-ipc",
+    "dep:arrow-schema",
+    "dep:parquet",
+    "dep:zstd",
+    "dep:jetdb",
+    "dep:ese-core",
+    "dep:outlook-pst-ost",
+    "dep:turso_core",
+    "dep:turso_parser",
+    "dep:branches",
+]
 report-profiling = []
 
 [dependencies]
-p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
-zeroize = "1"
 ibis-calc.workspace = true
 ibis-m-lang.workspace = true
 ruzstd = "0.9"
@@ -26,22 +40,22 @@ unicode-normalization = "0.1.26"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 encoding_rs = "0.8"
-apache-avro = { version = "0.22", default-features = false, features = ["snappy"] }
-arrow-array = "60"
-arrow-buffer = "60"
-arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd"] }
-arrow-schema = "60"
-parquet = { version = "60.1", default-features = false, features = ["snap", "flate2-zlib-rs", "lz4", "brotli", "zstd"] }
+apache-avro = { version = "0.22", default-features = false, features = ["snappy"], optional = true }
+arrow-array = { version = "60", optional = true }
+arrow-buffer = { version = "60", optional = true }
+arrow-ipc = { version = "60", default-features = false, features = ["lz4", "zstd"], optional = true }
+arrow-schema = { version = "60", optional = true }
+parquet = { version = "60.1", default-features = false, features = ["snap", "flate2-zlib-rs", "lz4", "brotli", "zstd"], optional = true }
 # Select the Rust backend for the zstd dependency used by Parquet and Arrow IPC.
-zstd = { version = "0.14", default-features = false, features = ["rust-backend"] }
-jetdb = "0.4"
-ese-core = "0.2"
-outlook-pst-ost = "1.3"
-turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"] }
-turso_parser = "0.8.3"
+zstd = { version = "0.14", default-features = false, features = ["rust-backend"], optional = true }
+jetdb = { version = "0.4", optional = true }
+ese-core = { version = "0.2", optional = true }
+outlook-pst-ost = { version = "1.3", optional = true }
+turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"], optional = true }
+turso_parser = { version = "0.8.3", optional = true }
 # Turso uses branches without std by default; its no-std abort intrinsic is
 # unavailable on the nightly used by the compatibility jobs.
-branches = { version = "0.4.6", features = ["std"] }
+branches = { version = "0.4.6", features = ["std"], optional = true }
 
 tempfile = "3"
 
@@ -58,8 +72,8 @@ ruzstd = "0.9"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # The SQL query of the browser version: a database in memory (GitHub issue #263).
-turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"] }
-turso_parser = "0.8"
+turso_core = { version = "0.8.3", default-features = false, features = ["fs", "json", "uuid", "pure-rust-crypto"], optional = true }
+turso_parser = { version = "0.8", optional = true }
 
 [target.'cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))'.dependencies]
 # The variant-cluster dictionary (`variant_clusters.rs`) is stored compressed (zstd): the browser, iOS and Android read it with this pure-Rust

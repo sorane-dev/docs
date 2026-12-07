@@ -144,9 +144,10 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 | --- | --- | --- |
 | `app_get_password_strength` | Read | 候補パスワードの強度・エントロピー診断、または CSPRNG パスワード生成 |
 | `app_set_pdf_password` | File | PDF の ISO 32000-2 R=6 (AES-256) 新規暗号化（パスワード省略時は自動生成） |
-| `app_get_sensitivity_label` | Read | 文書の機密ラベル・暗号化状態・AI DLP 既定判定の取得 |
+| `app_get_sensitivity_label` | Read | 文書の機密ラベル・配布範囲/目的・取扱注意・暗号化状態・AI DLP 既定判定の取得 |
+| `app_set_sensitivity_label` | File | 既存文書（`.docx`/`.pptx`/`.xlsx`/`.pdf`/`.md`）への機密ラベル・配布範囲/目的・取扱注意メタデータおよび視覚ラベルの冪等埋め込み |
 | `app_apply_pdf_watermark` | File | PDF 全ページへの半透明斜めフォレンジック透かし押印 |
-| `app_export_distribution_package` | File | 検査→サニタイズ→宛先別透かし→宛先別暗号化（PDF/OOXML/`age`公開鍵/OpenPGP v6）→マニフェスト・シークレット分離出力 |
+| `app_export_distribution_package` | File | 検査→サニタイズ→宛先別分類ラベル・透かし→宛先別暗号化（PDF/OOXML/`age`公開鍵/OpenPGP v6）→マニフェスト・シークレット分離出力 |
 | `app_export_key_handoff` | File | 配布ファイルに対する `sorane.docs.key_handoff.v1` エンベロープおよび `soraneSend` 送信 JSON 生成（事前復号検証付き） |
 | `app_get_key_handoff_verification` | Read | 受信したエンベロープ／`soraneSend` 送信 JSON と手元ファイルの SHA-256・DID・有効期限・SAS・実復号の検証 |
 | `app_get_document_provenance` | Read | OOXML/PDF 内埋め込み画像および単体画像のオフライン C2PA 来歴・AI 生成ヒント一括検査 |
@@ -155,3 +156,19 @@ Markdown・CSV・JSON のように形式固有の署名・暗号化構造を持�
 | `app_export_encrypted_envelope` | File | 任意ファイルの `age-encryption.org/v1`（`age1...`/`ssh-ed25519`）または OpenPGP v6 AES-256-GCM 暗号化 |
 | `app_get_encrypted_envelope` | Read | `.age` / `.gpg` / `.pgp` / `.asc` 暗号化エンベロープの復号なしヘッダ検査 |
 | `app_export_decrypted_envelope` | File | `.age` / OpenPGP v6 AES-256-GCM エンベロープの復号エクスポート |
+
+---
+
+## 9. 機密性・配布範囲・目的メタデータとスライド／文書テンプレート自動ラベル埋め込み
+
+1. **統一メタデータスキーマ (`crates/ibis-formats/src/sensitivity.rs`)**:
+   - `SensitivityLabel` に `distribution_scope`（配布範囲）、`distribution_purpose`（配布目的）、`handling_notice`（取扱注意）、`owner`（管理部門）、`valid_until`（有効期限）を追加し、TLP（`TLP:RED` / `TLP:AMBER` / `TLP:GREEN` / `TLP:CLEAR`）も自動分類する。
+   - OOXML（`docProps/custom.xml`: `Sensitivity`, `Sorane_SensitivityLevel`, `Sorane_DistributionScope`, `Sorane_DistributionPurpose`, `Sorane_HandlingNotice`, `Sorane_Owner`, `Sorane_ValidUntil`）、PDF（`/Info` 辞書 UTF-16BE）、Markdown（YAML frontmatter、日本語エイリアス含む）で一貫して読み書きする。
+   - `SanitizeOptions::preserve_sensitivity_metadata`（既定 `true`）により、`doc_sanitize` 時に作成者・不要カスタムプロパティを除去しつつ機密性・配布範囲メタデータおよび Microsoft Purview `MSIP_Label_*` を温存する。
+2. **Markdown テンプレート自動埋め込み & DesignSystem 連携 (`crates/ibis-formats/src/markdown.rs`, `markdown/slide_layout.rs`, `design_system.rs`)**:
+   - Markdown → PPTX: frontmatter から `docProps/custom.xml` へ自動保存し、全スライド右上にレベル別色分けピル型バッジ（`sorane:classification-badge`、表紙スライドにも既定表示）と下部フッター帯（`sorane:classification-footer`）を自動配置する。`DesignSystems/<name>/tokens.yaml` の `classification` セクションで配置・書式テンプレート・色オーバーライドをプロジェクト共有できる。
+   - Markdown → DOCX: frontmatter から `doc.properties.custom` へ自動保存し、`header` / `footer` のテンプレート変数（`{sensitivity}`, `{sensitivity_level}`, `{distribution_scope}`, `{distribution_purpose}`, `{handling_notice}`, `{owner}`, `{valid_until}`, `{classification_banner}`）を展開する。明示的なヘッダー未指定時は分類バナーを自動挿入し、DOCX ↔ Markdown 往復変換でも欠落しない。
+3. **既存ファイルへの冪等適用 & UI / 配布連携 (`crates/ibis-formats/src/classification_stamp.rs`, `distribution.rs`, `ibis-office-shell/src/infobar.rs`)**:
+   - `apply_classification_label` / `app_set_sensitivity_label` により、既存の `.docx` / `.pptx` / `.xlsx` / `.pdf` / `.md` へメタデータと視覚ラベルを冪等に埋め込む（再適用時は既存ラベルを二重化せず差し替え）。
+   - `prepare_distribution_packages` では宛先別の `distribution_scope` とバッチ共通の `distribution_purpose` / `handling_notice` を各配布コピーへ自動焼付け可能。デスクトップの機密保護 InfoBar にも配布範囲・目的を併記する。
+

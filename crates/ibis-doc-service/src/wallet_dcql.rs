@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ibis_doc_model::sd_jwt_import::ParsedClaim;
+use sorane_vc::sd_jwt_import::ParsedClaim;
 use serde_json::Value;
 
 use crate::ToolError;
@@ -160,7 +160,7 @@ pub(crate) fn is_official_mobile_mynumber_query(credential: &Value) -> bool {
             .get("meta")
             .and_then(|m| m.get("doctype_value"))
             .and_then(Value::as_str)
-            == Some(ibis_doc_model::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE)
+            == Some(sorane_vc::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE)
 }
 
 pub(crate) fn evaluate_credential_sets(

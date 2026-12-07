@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+//! Web/non-desktop Vault fallback helpers for `SoraneWorkspace`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui_kit::{Context, Window};
+use ibis_office_shell::editor::BaseEditor;
+
+#[derive(Clone, Debug)]
+pub struct ContentSearchHit {
+    pub path: String,
+    pub line: usize,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct BacklinkHit {
+    pub path: String,
+    pub line: usize,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GitChange {
+    pub path: String,
+    pub status: String,
+    pub staged: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct GitCommit {
+    pub short_id: String,
+    pub title: String,
+    pub date: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct GitSnapshot {
+    pub branch: String,
+    pub head_short: String,
+    pub changes: Vec<GitChange>,
+    pub commits: Vec<GitCommit>,
+}
+
+pub fn inspect_git_snapshot(_root: &Path, _limit: usize) -> Option<GitSnapshot> {
+    None
+}
+
+pub fn same_workspace_file(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+#[derive(Clone, Debug)]
+pub struct Folder {
+    root: PathBuf,
+    display_name: String,
+    files: Vec<String>,
+    contents: std::collections::BTreeMap<String, String>,
+    tags_by_file: std::collections::BTreeMap<String, Vec<String>>,
+    outgoing_by_file: std::collections::BTreeMap<String, Vec<String>>,
+    backlinks_by_file: std::collections::BTreeMap<String, Vec<BacklinkHit>>,
+    all_tags_cache: Vec<(String, usize)>,
+    profiles: Vec<ibis_formats::form_assist::VaultProfile>,
+    credentials: Vec<ibis_formats::form_assist::VaultCredentialSummary>,
+    form_mappings: Vec<ibis_formats::form_assist::FormMapping>,
+    presentation_requests: Vec<ibis_formats::form_assist::PresentationRequestNote>,
+    binding_specs: Vec<ibis_formats::binding_ir::BindingSpec>,
+    extracted_sources: Vec<ibis_formats::binding_ir::VaultExtractedSource>,
+}
+
+fn extract_tags(content: &str) -> Vec<String> {
+    let mut tags = std::collections::BTreeSet::new();
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') && trimmed.chars().nth(1).is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'#' {
+                let prev_ok = i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(';
+                if prev_ok {
+                    let rest = &line[i + 1..];
+                    let tag: String = rest
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '/')
+                        .collect();
+                    if !tag.is_empty() && !tag.chars().all(|c| c.is_ascii_digit()) {
+                        tags.insert(tag);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    tags.into_iter().collect()
+}
+
+fn resolve_target(target_raw: &str, files: &[String]) -> Option<String> {
+    let base = target_raw
+        .split('#')
+        .next()
+        .unwrap_or(target_raw)
+        .split('|')
+        .next()
+        .unwrap_or(target_raw)
+        .trim()
+        .trim_start_matches("./")
+        .trim_start_matches('/');
+    if base.is_empty() {
+        return None;
+    }
+    let lower = base.to_ascii_lowercase();
+    let with_md = if lower.ends_with(".md") || lower.ends_with(".lawtext") {
+        lower.clone()
+    } else {
+        format!("{lower}.md")
+    };
+    if let Some(exact) = files.iter().find(|f| {
+        let fl = f.to_ascii_lowercase();
+        fl == lower || fl == with_md
+    }) {
+        return Some(exact.clone());
+    }
+    files
+        .iter()
+        .find(|f| {
+            let name = Path::new(f)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let stem = Path::new(f)
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            name == lower || name == with_md || stem == lower
+        })
+        .cloned()
+}
+
+fn extract_links(content: &str, files: &[String]) -> Vec<(String, usize, String)> {
+    let mut out = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let excerpt = line.trim().chars().take(120).collect::<String>();
+        let mut rest = line;
+        while let Some(start) = rest.find("[[") {
+            let after = &rest[start + 2..];
+            if let Some(end) = after.find("]]") {
+                let raw = &after[..end];
+                if let Some(resolved) = resolve_target(raw, files) {
+                    out.push((resolved, line_no, excerpt.clone()));
+                }
+                rest = &after[end + 2..];
+            } else {
+                break;
+            }
+        }
+        let mut mrest = line;
+        while let Some(mid) = mrest.find("](") {
+            let after = &mrest[mid + 2..];
+            if let Some(end) = after.find(')') {
+                let raw = after[..end].trim();
+                if !raw.starts_with("http://") && !raw.starts_with("https://") && !raw.starts_with('#')
+                    && let Some(resolved) = resolve_target(raw, files)
+                {
+                    out.push((resolved, line_no, excerpt.clone()));
+                }
+                mrest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+impl Folder {
+    pub fn scan_dir(root: &Path) -> Result<Self, String> {
+        Ok(Self {
+            display_name: root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("soraneDocs")
+                .to_string(),
+            root: root.to_path_buf(),
+            files: Vec::new(),
+            contents: std::collections::BTreeMap::new(),
+            tags_by_file: std::collections::BTreeMap::new(),
+            outgoing_by_file: std::collections::BTreeMap::new(),
+            backlinks_by_file: std::collections::BTreeMap::new(),
+            all_tags_cache: Vec::new(),
+            profiles: Vec::new(),
+            credentials: Vec::new(),
+            form_mappings: Vec::new(),
+            presentation_requests: Vec::new(),
+            binding_specs: Vec::new(),
+            extracted_sources: Vec::new(),
+        })
+    }
+
+    pub fn from_web_files(
+        root: PathBuf,
+        display_name: String,
+        mut files: Vec<String>,
+        contents: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        files.sort();
+        files.dedup();
+        let mut folder = Self {
+            root,
+            display_name,
+            files,
+            contents,
+            tags_by_file: std::collections::BTreeMap::new(),
+            outgoing_by_file: std::collections::BTreeMap::new(),
+            backlinks_by_file: std::collections::BTreeMap::new(),
+            all_tags_cache: Vec::new(),
+            profiles: Vec::new(),
+            credentials: Vec::new(),
+            form_mappings: Vec::new(),
+            presentation_requests: Vec::new(),
+            binding_specs: Vec::new(),
+            extracted_sources: Vec::new(),
+        };
+        folder.rebuild_index();
+        folder
+    }
+
+    pub fn with_hydrated_file(&self, rel_path: String, content: String) -> Self {
+        let mut files = self.files.clone();
+        if !files.contains(&rel_path) {
+            files.push(rel_path.clone());
+        }
+        let mut contents = self.contents.clone();
+        contents.insert(rel_path, content);
+        Self::from_web_files(
+            self.root.clone(),
+            self.display_name.clone(),
+            files,
+            contents,
+        )
+    }
+
+    pub fn content_for(&self, rel: &str) -> Option<&str> {
+        self.contents.get(rel).map(String::as_str)
+    }
+
+    pub fn cached_contents(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.contents
+    }
+
+    fn rebuild_index(&mut self) {
+        let mut tag_counts = std::collections::BTreeMap::<String, usize>::new();
+        self.tags_by_file.clear();
+        self.outgoing_by_file.clear();
+        self.backlinks_by_file.clear();
+        self.profiles.clear();
+        self.credentials.clear();
+        self.form_mappings.clear();
+        self.presentation_requests.clear();
+        self.binding_specs.clear();
+        self.extracted_sources.clear();
+
+        let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
+        for (rel, content) in &self.contents {
+            if ibis_formats::binding_ir::is_vault_binding_spec_path(rel)
+                && let Some(spec) =
+                    ibis_formats::binding_ir::load_vault_binding_spec(rel, content.as_bytes())
+            {
+                spec_pairs.push((rel.clone(), spec));
+            }
+        }
+        if !spec_pairs.is_empty() {
+            for (rel, content) in &self.contents {
+                let ext = Path::new(rel)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if ext == "xml"
+                    && let Some(src) = ibis_formats::binding_ir::extract_vault_source_bytes(
+                        rel,
+                        &ext,
+                        content.as_bytes(),
+                        &spec_pairs,
+                    )
+                {
+                    self.extracted_sources.push(src);
+                }
+            }
+        }
+        self.binding_specs = spec_pairs.into_iter().map(|(_, s)| s).collect();
+
+        for (rel, content) in &self.contents {
+            let ext = Path::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+
+            if matches!(ext.as_str(), "sd-jwt" | "mdoc") {
+                if let Some(summary) = ibis_formats::form_assist::parse_credential_bytes(
+                    rel,
+                    &ext,
+                    content.as_bytes(),
+                ) {
+                    self.credentials.push(summary);
+                }
+                continue;
+            }
+
+            if matches!(ext.as_str(), "md" | "markdown") {
+                if let Some(profile) =
+                    ibis_formats::form_assist::parse_profile_markdown(rel, content)
+                {
+                    self.profiles.push(profile);
+                }
+                if let Some(mapping) =
+                    ibis_formats::form_assist::parse_form_mapping_markdown(rel, content)
+                {
+                    self.form_mappings.push(mapping);
+                }
+                if let Some(req) =
+                    ibis_formats::form_assist::parse_presentation_request_markdown(rel, content)
+                {
+                    self.presentation_requests.push(req);
+                }
+            }
+
+            let tags = extract_tags(content);
+            for t in &tags {
+                *tag_counts.entry(t.clone()).or_default() += 1;
+            }
+            self.tags_by_file.insert(rel.clone(), tags);
+
+            let links = extract_links(content, &self.files);
+            let mut outgoing = Vec::new();
+            for (target, line, excerpt) in links {
+                if target != *rel && !outgoing.contains(&target) {
+                    outgoing.push(target.clone());
+                }
+                self.backlinks_by_file.entry(target).or_default().push(BacklinkHit {
+                    path: rel.clone(),
+                    line,
+                    excerpt,
+                });
+            }
+            self.outgoing_by_file.insert(rel.clone(), outgoing);
+        }
+
+        let mut all_tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
+        all_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        self.all_tags_cache = all_tags;
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn display_name(&self) -> String {
+        self.display_name.clone()
+    }
+
+    pub fn files(&self) -> &[String] {
+        &self.files
+    }
+
+    pub fn has_git(&self) -> bool {
+        false
+    }
+
+    pub fn relative_path_for(&self, path: &Path) -> Option<String> {
+        if let Ok(stripped) = path.strip_prefix(&self.root) {
+            let rel = stripped.to_string_lossy().replace('\\', "/");
+            if !rel.is_empty() {
+                return Some(rel);
+            }
+        }
+        let s = path.to_string_lossy().replace('\\', "/");
+        if self.files.iter().any(|f| f == &s) {
+            return Some(s);
+        }
+        None
+    }
+
+    pub fn matches_query(&self, rel: &str, query: &str) -> bool {
+        rel.to_lowercase().contains(query)
+    }
+
+    pub fn resolve_file_path(&self, relative: &str) -> Result<PathBuf, String> {
+        let trimmed = relative.trim().trim_start_matches('/');
+        if trimmed.is_empty()
+            || Path::new(trimmed)
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(format!("invalid relative path: {relative}"));
+        }
+        Ok(self.root.join(trimmed))
+    }
+
+    pub fn search_content(&self, query: &str, limit: usize) -> Vec<ContentSearchHit> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let mut hits = Vec::new();
+        for (rel, content) in &self.contents {
+            for (idx, line) in content.lines().enumerate() {
+                if line.to_lowercase().contains(&needle) {
+                    hits.push(ContentSearchHit {
+                        path: rel.clone(),
+                        line: idx + 1,
+                        excerpt: line.trim().chars().take(120).collect(),
+                    });
+                    if hits.len() >= limit {
+                        return hits;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    pub fn files_with_tag(&self, tag: &str) -> Vec<String> {
+        self.tags_by_file
+            .iter()
+            .filter(|(_, tags)| tags.iter().any(|t| t == tag))
+            .map(|(rel, _)| rel.clone())
+            .collect()
+    }
+
+    pub fn tags_for(&self, rel: &str) -> Vec<String> {
+        self.tags_by_file.get(rel).cloned().unwrap_or_default()
+    }
+
+    pub fn all_tags(&self) -> Vec<(String, usize)> {
+        self.all_tags_cache.clone()
+    }
+
+    pub fn backlinks_for(&self, rel: &str) -> Vec<BacklinkHit> {
+        self.backlinks_by_file.get(rel).cloned().unwrap_or_default()
+    }
+
+    pub fn outgoing_links_for(&self, rel: &str) -> Vec<String> {
+        self.outgoing_by_file.get(rel).cloned().unwrap_or_default()
+    }
+
+    pub fn vault_profiles(&self) -> &[ibis_formats::form_assist::VaultProfile] {
+        &self.profiles
+    }
+
+    pub fn vault_credentials(&self) -> &[ibis_formats::form_assist::VaultCredentialSummary] {
+        &self.credentials
+    }
+
+    pub fn vault_form_mappings(&self) -> &[ibis_formats::form_assist::FormMapping] {
+        &self.form_mappings
+    }
+
+    pub fn vault_presentation_requests(
+        &self,
+    ) -> &[ibis_formats::form_assist::PresentationRequestNote] {
+        &self.presentation_requests
+    }
+
+    pub fn vault_binding_specs(&self) -> &[ibis_formats::binding_ir::BindingSpec] {
+        &self.binding_specs
+    }
+
+    pub fn vault_extracted_sources(
+        &self,
+    ) -> &[ibis_formats::binding_ir::VaultExtractedSource] {
+        &self.extracted_sources
+    }
+
+    pub fn base_objects(&self) -> &[ibis_formats::base_view::VaultObjectRecord] {
+        &[]
+    }
+
+    pub fn base_views(&self) -> &[ibis_formats::base_view::BaseViewSpec] {
+        &[]
+    }
+
+    pub fn merged_crosswalk(&self) -> Option<&ibis_formats::base_view::PropertyCrosswalk> {
+        None
+    }
+
+    pub fn save_sidecar_meta(
+        &self,
+        _target_relative: &str,
+        _status: Option<&str>,
+        _topic: Option<&str>,
+        _tags: &[String],
+        _title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault ではサイドカー書き戻しは未対応です".to_owned())
+    }
+
+    pub fn vault_db_path(&self) -> Option<PathBuf> {
+        None
+    }
+
+    pub fn save_object_meta(
+        &self,
+        _target_relative: &str,
+        _status: Option<&str>,
+        _topic: Option<&str>,
+        _tags: &[String],
+        _title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault では属性書き戻しは未対応です".to_owned())
+    }
+
+    pub fn save_crosswalk_alias(
+        &self,
+        _canonical_key: &str,
+        _alias_key: &str,
+        _label: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault では語彙マッピング保存は未対応です".to_owned())
+    }
+
+    pub fn save_base_view(
+        &self,
+        _file_name: &str,
+        _spec: &ibis_formats::base_view::BaseViewSpec,
+    ) -> Result<PathBuf, String> {
+        Err("WASM Vault ではビュー保存は未対応です".to_owned())
+    }
+
+    pub fn related_objects_for(
+        &self,
+        _relative: &str,
+        _limit: usize,
+    ) -> Vec<ibis_formats::base_view::RelatedObjectHit> {
+        Vec::new()
+    }
+
+    pub fn unify_entity_variants(
+        &self,
+        _canonical_id: &str,
+        _canonical_label: &str,
+    ) -> Result<usize, String> {
+        Err("WASM Vault では表記ゆれ一括統一は未対応です".to_owned())
+    }
+
+    pub fn matching_binding_specs_for_sheet(
+        &self,
+        presentation: &ibis_doc_model::Presentation,
+        slide: ibis_doc_model::SlideId,
+        file_sha256: Option<&str>,
+    ) -> Vec<ibis_formats::binding_ir::BindingSpec> {
+        let mut scored: Vec<(u32, ibis_formats::binding_ir::BindingSpec)> = self
+            .binding_specs
+            .iter()
+            .filter_map(|s| {
+                ibis_formats::binding_ir::score_binding_spec_for_sheet(
+                    s,
+                    presentation,
+                    slide,
+                    file_sha256,
+                )
+                .map(|score| (score, s.clone()))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        scored.into_iter().map(|(_, s)| s).collect()
+    }
+
+    pub fn matching_form_mappings_for_sheet(
+        &self,
+        presentation: &ibis_doc_model::Presentation,
+        slide: ibis_doc_model::SlideId,
+        file_sha256: Option<&str>,
+    ) -> Vec<ibis_formats::form_assist::FormMapping> {
+        let mut scored: Vec<(u32, ibis_formats::form_assist::FormMapping)> = self
+            .form_mappings
+            .iter()
+            .filter_map(|m| {
+                ibis_formats::form_assist::score_form_mapping_match(
+                    m,
+                    presentation,
+                    slide,
+                    file_sha256,
+                )
+                .map(|score| (score, m.clone()))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.cmp(&b.1.path)));
+        scored.into_iter().map(|(_, m)| m).collect()
+    }
+}
+
+pub trait SlideEditorWebExt {
+    fn has_git_workspace(&self) -> bool;
+    fn attach_vault_folder(
+        &mut self,
+        _folder: Option<Arc<Folder>>,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    );
+    #[cfg(target_family = "wasm")]
+    fn open_path(
+        &mut self,
+        _path: PathBuf,
+        _line: Option<usize>,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    );
+    fn open_git_workspace_for_root(
+        &mut self,
+        _root: PathBuf,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    );
+    #[cfg(target_family = "wasm")]
+    fn shows_path(&self, _path: &Path) -> bool;
+}
+
+impl SlideEditorWebExt for BaseEditor {
+    fn has_git_workspace(&self) -> bool {
+        false
+    }
+
+    fn attach_vault_folder(
+        &mut self,
+        _folder: Option<Arc<Folder>>,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    ) {
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn open_path(
+        &mut self,
+        _path: PathBuf,
+        _line: Option<usize>,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    ) {
+    }
+
+    fn open_git_workspace_for_root(
+        &mut self,
+        _root: PathBuf,
+        _window: &mut Window,
+        _cx: &mut Context<BaseEditor>,
+    ) {
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn shows_path(&self, _path: &Path) -> bool {
+        false
+    }
+}

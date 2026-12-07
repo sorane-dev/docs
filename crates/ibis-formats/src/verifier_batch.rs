@@ -11,9 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ibis_doc_model::sd_jwt::{Es256KeyPair, base64url_decode, verify_es256};
-use ibis_doc_model::sd_jwt_binding::ClaimValue;
-use ibis_doc_model::sd_jwt_import::{
+use sorane_vc::sd_jwt::{Es256KeyPair, base64url_decode, verify_es256};
+use sorane_vc::sd_jwt_binding::ClaimValue;
+use sorane_vc::sd_jwt_import::{
     ParsedCredentialFormat, parse_sd_jwt, parse_single_mdoc_bytes, parse_single_mdoc_text,
 };
 use serde::{Deserialize, Serialize};
@@ -716,8 +716,8 @@ pub fn render_batch_verify_json(report: &BatchVerifyReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ibis_doc_model::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
-    use ibis_doc_model::sd_jwt_binding::{
+    use sorane_vc::sd_jwt::{Es256KeyPair, SdJwtOptions, issue_sd_jwt};
+    use sorane_vc::sd_jwt_binding::{
         BindingSource, BoundClaim, ClaimValue, SheetClaimBindings,
     };
     use ibis_doc_model::SlideId;

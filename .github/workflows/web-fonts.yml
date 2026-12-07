@@ -47,7 +47,12 @@ jobs:
       - run: 'cargo test --locked -p ibis-formats --lib pki::'
       - name: Reopen Spot roster exports and paste template
         run: cargo test --locked -p ibis-formats --test spot_roster -- --include-ignored
-      - run: cargo test --locked -p ibis-formats --lib markdown::tests
+      # The Markdown round-trip tests (save to OOXML and read back) need about 2 MiB of stack in a debug build,
+      # which is the default test-thread size, so they abort with a stack overflow on the pinned toolchain.
+      - name: Markdown round-trip tests
+        env:
+          RUST_MIN_STACK: '16777216'
+        run: cargo test --locked -p ibis-formats --lib markdown::tests
       - run: cargo test --locked -p ibis-formats --lib -- xml::tests structured_preview::xml_view::tests
       - run: cargo test --locked -p ibis-formats --lib hdf5
       - run: cargo test --locked -p ibis-formats --lib landxml

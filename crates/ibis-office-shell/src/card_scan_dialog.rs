@@ -20,7 +20,7 @@ use crate::editor::BaseEditor;
 use crate::i18n::text;
 use crate::jpki_card::pcsc_native::PcscCardTransport;
 use crate::jpki_card::{AID_CARD_AP, CardTransport, MyNumberPortrait, select_df_response};
-use ibis_doc_model::sd_jwt_mdoc::DeviceKeySigner as _;
+use sorane_vc::sd_jwt_mdoc::DeviceKeySigner as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Card {

@@ -10,6 +10,7 @@ use gpui_kit::component::Root;
 use gpui_kit::*;
 use ibis_office_shell::window_editors::{WindowSetup, WorkspaceWindowFactory};
 
+pub mod base_view;
 pub mod binary_panel;
 pub mod compare;
 pub mod form_assist;
@@ -34,6 +35,7 @@ pub mod actions {
         [
             QuickSwitcher,
             CommandPalette,
+            ToggleBaseView,
             ToggleSplitPane,
             ToggleLeftSidebar,
             ToggleRightSidebar,
@@ -168,6 +170,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new(&m("\\"), actions::ToggleSplitPane, ctx),
         KeyBinding::new(&m("b"), actions::ToggleLeftSidebar, ctx),
         KeyBinding::new(&m("shift-b"), actions::ToggleRightSidebar, ctx),
+        KeyBinding::new(&m("shift-d"), actions::ToggleBaseView, ctx),
         KeyBinding::new(&m("shift-u"), actions::ToggleOutline, ctx),
         KeyBinding::new(&m("shift-l"), actions::OpenAiAssistant, ctx),
         KeyBinding::new(&m("shift-t"), actions::ReopenClosedTab, ctx),

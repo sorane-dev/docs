@@ -776,6 +776,302 @@ impl Folder {
         self.markdown_index.extracted_sources()
     }
 
+    pub fn base_objects(&self) -> &[ibis_formats::base_view::VaultObjectRecord] {
+        self.markdown_index.base_objects()
+    }
+
+    pub fn base_views(&self) -> &[ibis_formats::base_view::BaseViewSpec] {
+        self.markdown_index.base_views()
+    }
+
+    pub fn merged_crosswalk(&self) -> Option<&ibis_formats::base_view::PropertyCrosswalk> {
+        self.markdown_index.merged_crosswalk()
+    }
+
+    /// Create or update a non-destructive sidecar metadata note (`*.meta.md`) for `target_relative`,
+    /// preserving any existing Markdown body and keeping the target binary untouched.
+    pub fn save_sidecar_meta(
+        &self,
+        target_relative: &str,
+        status: Option<&str>,
+        topic: Option<&str>,
+        tags: &[String],
+        title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        use ibis_formats::base_view::{
+            FileMetaSidecar, PropertyValue, default_sidecar_path, parse_file_meta_sidecar,
+            render_file_meta_sidecar,
+        };
+        let existing_sidecar_rel = self
+            .base_objects()
+            .iter()
+            .find(|obj| obj.path == target_relative)
+            .and_then(|obj| obj.sidecar_path.clone());
+        let sidecar_rel =
+            existing_sidecar_rel.unwrap_or_else(|| default_sidecar_path(target_relative));
+        let full_path = self.root.join(&sidecar_rel);
+        let existing_text = std::fs::read_to_string(&full_path).ok();
+        let mut sidecar = existing_text
+            .as_deref()
+            .and_then(|txt| parse_file_meta_sidecar(&sidecar_rel, txt).ok().flatten())
+            .unwrap_or_else(|| FileMetaSidecar {
+                sidecar_path: sidecar_rel.clone(),
+                target_path: target_relative.to_owned(),
+                target_sha256: None,
+                title: None,
+                tags: Vec::new(),
+                properties: std::collections::BTreeMap::new(),
+            });
+
+        if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+            sidecar.title = Some(t.to_owned());
+        }
+        match status.map(str::trim) {
+            Some(s) if !s.is_empty() => {
+                sidecar
+                    .properties
+                    .insert("status".into(), PropertyValue::Text(s.to_owned()));
+            }
+            Some(_) => {
+                sidecar.properties.remove("status");
+            }
+            None => {}
+        }
+        match topic.map(str::trim) {
+            Some(t) if !t.is_empty() => {
+                sidecar
+                    .properties
+                    .insert("topic".into(), PropertyValue::Text(t.to_owned()));
+            }
+            Some(_) => {
+                sidecar.properties.remove("topic");
+            }
+            None => {}
+        }
+        sidecar.tags = tags
+            .iter()
+            .map(|t| t.trim().trim_start_matches('#').to_owned())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+        std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+        Ok(full_path)
+    }
+
+    /// Return the path to this Vault's persistent Turso `.sqlite` cache (containing
+    /// `vault_base_summary` and `vault_object_props` tables for SQL JOIN queries).
+    pub fn vault_db_path(&self) -> Option<PathBuf> {
+        vault_db::db_path(&self.root)
+    }
+
+    /// Save metadata for `target_relative`:
+    /// - Markdown notes (non-sidecar): surgically updates YAML frontmatter while preserving body.
+    /// - Binary / non-Markdown files: writes to a non-destructive `.meta.md` sidecar note.
+    pub fn save_object_meta(
+        &self,
+        target_relative: &str,
+        status: Option<&str>,
+        topic: Option<&str>,
+        tags: &[String],
+        title: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        use ibis_formats::base_view::{
+            BaseObjectKind, PropertyValue, is_sidecar_meta_path, update_markdown_frontmatter_props,
+        };
+        let kind = BaseObjectKind::from_path(target_relative);
+        if kind == BaseObjectKind::Markdown && !is_sidecar_meta_path(target_relative) {
+            let full_path = self.resolve(target_relative)?;
+            let existing = std::fs::read_to_string(&full_path).map_err(|err| err.to_string())?;
+            let mut updates = std::collections::BTreeMap::new();
+            if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
+                updates.insert("title".to_owned(), Some(PropertyValue::Text(t.to_owned())));
+            }
+            if let Some(s) = status.map(str::trim) {
+                updates.insert(
+                    "status".to_owned(),
+                    (!s.is_empty()).then(|| PropertyValue::Text(s.to_owned())),
+                );
+            }
+            if let Some(tp) = topic.map(str::trim) {
+                updates.insert(
+                    "topic".to_owned(),
+                    (!tp.is_empty()).then(|| PropertyValue::Text(tp.to_owned())),
+                );
+            }
+            let updated = update_markdown_frontmatter_props(&existing, &updates, Some(tags));
+            std::fs::write(&full_path, updated.as_bytes()).map_err(|err| err.to_string())?;
+            Ok(full_path)
+        } else {
+            self.save_sidecar_meta(target_relative, status, topic, tags, title)
+        }
+    }
+
+    /// Add or update a dynamic Crosswalk alias mapping in the Vault's `type: ontology-crosswalk` note.
+    pub fn save_crosswalk_alias(
+        &self,
+        canonical_key: &str,
+        alias_key: &str,
+        label: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        use ibis_formats::base_view::{
+            CrosswalkPropertyDef, PropertyCrosswalk, normalize_key, parse_property_crosswalk,
+            render_property_crosswalk,
+        };
+        let canonical = normalize_key(canonical_key);
+        let alias = normalize_key(alias_key);
+        if canonical.is_empty() || alias.is_empty() || canonical == alias {
+            return Err("統合元と統合先のキーを正しく指定してください".to_owned());
+        }
+        let target_rel = self
+            .merged_crosswalk()
+            .map(|cw| cw.path.clone())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "ontology-crosswalk.md".to_owned());
+        let full_path = self.root.join(&target_rel);
+        let mut cw = std::fs::read_to_string(&full_path)
+            .ok()
+            .and_then(|txt| parse_property_crosswalk(&target_rel, &txt).ok().flatten())
+            .unwrap_or_else(|| PropertyCrosswalk {
+                path: target_rel.clone(),
+                title: "Vault 共通語彙 (Crosswalk)".to_owned(),
+                properties: std::collections::BTreeMap::new(),
+            });
+        let entry = cw
+            .properties
+            .entry(canonical.clone())
+            .or_insert_with(|| CrosswalkPropertyDef {
+                label: label.map(str::to_owned),
+                value_type: None,
+                aliases: Vec::new(),
+                options: Vec::new(),
+            });
+        if entry.label.is_none() {
+            entry.label = label.map(str::to_owned);
+        }
+        if !entry.aliases.contains(&alias) {
+            entry.aliases.push(alias);
+        }
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let rendered = render_property_crosswalk(&cw);
+        std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+        Ok(full_path)
+    }
+
+    /// Save a [`BaseViewSpec`] as an OKF `*.base.md` file inside the Vault.
+    pub fn save_base_view(
+        &self,
+        file_name: &str,
+        spec: &ibis_formats::base_view::BaseViewSpec,
+    ) -> Result<PathBuf, String> {
+        let clean = file_name.trim().trim_start_matches('/');
+        if clean.is_empty() || clean.contains("..") {
+            return Err("無効なビューファイル名です".to_owned());
+        }
+        let rel = if clean.ends_with(".base.md") {
+            clean.to_owned()
+        } else {
+            format!("{clean}.base.md")
+        };
+        let full_path = self.root.join(&rel);
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let rendered = ibis_formats::base_view::render_base_view_markdown(spec);
+        std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+        Ok(full_path)
+    }
+
+    /// Find Vault objects contextually related to `relative` across all supported file kinds.
+    pub fn related_objects_for(
+        &self,
+        relative: &str,
+        limit: usize,
+    ) -> Vec<ibis_formats::base_view::RelatedObjectHit> {
+        let Some(target) = self.base_objects().iter().find(|o| o.path == relative) else {
+            return Vec::new();
+        };
+        ibis_formats::base_view::find_related_objects(
+            target,
+            self.base_objects(),
+            self.merged_crosswalk(),
+            limit,
+        )
+    }
+
+    /// Deterministically unify all surface-form variants in the entity cluster identified by
+    /// `canonical_id` to `canonical_label`. Markdown notes are updated surgically in frontmatter;
+    /// non-Markdown files are updated via non-destructive `.meta.md` sidecars.
+    pub fn unify_entity_variants(
+        &self,
+        canonical_id: &str,
+        canonical_label: &str,
+    ) -> Result<usize, String> {
+        use ibis_formats::base_view::{
+            DEFAULT_ENTITY_KEYS, FileMetaSidecar, PropertyValue, parse_file_meta_sidecar,
+            plan_entity_unification, render_file_meta_sidecar, resolve_vault_entities,
+            update_markdown_frontmatter_props,
+        };
+        let clusters = resolve_vault_entities(
+            self.base_objects(),
+            self.merged_crosswalk(),
+            DEFAULT_ENTITY_KEYS,
+        );
+        let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
+            return Ok(0);
+        };
+        let plan = plan_entity_unification(cluster, canonical_label, self.base_objects());
+        let mut applied = 0usize;
+        for change in &plan.changes {
+            let full_path = self.root.join(&change.target_write_path);
+            if !change.is_sidecar {
+                let existing =
+                    std::fs::read_to_string(&full_path).map_err(|err| err.to_string())?;
+                let mut updates = std::collections::BTreeMap::new();
+                updates.insert(
+                    change.property_key.clone(),
+                    Some(PropertyValue::Text(change.new_value.clone())),
+                );
+                let updated = update_markdown_frontmatter_props(&existing, &updates, None);
+                std::fs::write(&full_path, updated.as_bytes()).map_err(|err| err.to_string())?;
+                applied += 1;
+            } else {
+                let existing_text = std::fs::read_to_string(&full_path).ok();
+                let mut sidecar = existing_text
+                    .as_deref()
+                    .and_then(|txt| {
+                        parse_file_meta_sidecar(&change.target_write_path, txt)
+                            .ok()
+                            .flatten()
+                    })
+                    .unwrap_or_else(|| FileMetaSidecar {
+                        sidecar_path: change.target_write_path.clone(),
+                        target_path: change.path.clone(),
+                        target_sha256: None,
+                        title: None,
+                        tags: Vec::new(),
+                        properties: std::collections::BTreeMap::new(),
+                    });
+                sidecar.properties.insert(
+                    change.property_key.clone(),
+                    PropertyValue::Text(change.new_value.clone()),
+                );
+                if let Some(parent) = full_path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+                }
+                let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+                std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+                applied += 1;
+            }
+        }
+        Ok(applied)
+    }
+
     pub fn matching_binding_specs_for_sheet(
         &self,
         presentation: &ibis_doc_model::Presentation,
@@ -1960,4 +2256,129 @@ example: "[ignored](/資料/共通要件.md)"
         );
         assert_eq!(second.vault_credentials(), first.vault_credentials());
     }
+
+    #[test]
+    fn vault_db_v4_indexes_research_base_objects_sidecars_and_crosswalk() {
+        let fixture = Fixture::new();
+        for dir in ["refs", "notes", "data"] {
+            std::fs::create_dir_all(fixture.0.join(dir)).unwrap();
+        }
+        fixture.write(
+            "notes/comparison.md",
+            "---\ntype: research-note\ntitle: 比較メモ\nstatus: 引用済\ntopic: Dynamic Ontology\ntags: [research]\n---\n\n本文です。\n",
+        );
+        fixture.write(
+            "data/benchmark.csv",
+            "id,name,score\n1,Alpha,95\n2,Beta,88\n",
+        );
+        fixture.write(
+            "research.base.md",
+            "---\ntype: base-view\ntitle: 調査一覧\nsource:\n  folders: [notes, data]\ncolumns:\n  - key: title\n  - key: status\n  - key: topic\n  - key: pages_or_rows\n---\n",
+        );
+        fixture.write(
+            "vocab.md",
+            "---\ntype: ontology-crosswalk\ntitle: 調査語彙\nproperties:\n  topic:\n    label: トピック\n    aliases: [category, 分類]\n---\n",
+        );
+
+        let first = Folder::scan(&fixture.0).unwrap();
+        assert_eq!(first.base_views().len(), 1);
+        assert_eq!(first.base_views()[0].title, "調査一覧");
+        assert!(first.merged_crosswalk().is_some());
+
+        // Save a non-destructive sidecar for data/benchmark.csv
+        let sidecar_path = first
+            .save_sidecar_meta(
+                "data/benchmark.csv",
+                Some("精読中"),
+                Some("Benchmark"),
+                &["dataset".into()],
+                None,
+            )
+            .unwrap();
+        assert!(sidecar_path.is_file());
+        // Original CSV remains untouched
+        let csv_after = std::fs::read_to_string(fixture.0.join("data/benchmark.csv")).unwrap();
+        assert!(csv_after.starts_with("id,name,score"));
+
+        // Rescan merges sidecar into data/benchmark.csv and uses Turso v4 cache
+        let second = Folder::scan(&fixture.0).unwrap();
+        let csv_obj = second
+            .base_objects()
+            .iter()
+            .find(|o| o.path == "data/benchmark.csv")
+            .expect("csv object");
+        assert_eq!(
+            csv_obj.sidecar_path.as_deref(),
+            Some("data/benchmark.csv.meta.md")
+        );
+        assert_eq!(
+            csv_obj
+                .resolve_value("status", second.merged_crosswalk())
+                .map(|v| v.display_text())
+                .as_deref(),
+            Some("精読中")
+        );
+        assert_eq!(
+            csv_obj
+                .resolve_value("pages_or_rows", second.merged_crosswalk())
+                .map(|v| v.display_text())
+                .as_deref(),
+            Some("2 rows")
+        );
+        assert!(csv_obj.tags.iter().any(|t| t == "dataset"));
+
+        // Phase 1B: surgical Markdown Frontmatter update preserves body verbatim
+        second
+            .save_object_meta(
+                "notes/comparison.md",
+                Some("精読中"),
+                Some("Benchmark"),
+                &["research".into(), "dataset".into()],
+                None,
+            )
+            .unwrap();
+        let md_after = std::fs::read_to_string(fixture.0.join("notes/comparison.md")).unwrap();
+        assert!(md_after.contains("本文です。"));
+        assert!(md_after.contains("status: \"精読中\""));
+
+        // Phase 1B: save dynamic Crosswalk alias and Base View spec
+        let cw_path = second
+            .save_crosswalk_alias("topic", "subject", Some("トピック"))
+            .unwrap();
+        assert!(cw_path.is_file());
+        let saved_view_path = second
+            .save_base_view(
+                "my-research",
+                &ibis_formats::base_view::BaseViewSpec::default_all(),
+            )
+            .unwrap();
+        assert!(saved_view_path.is_file());
+
+        // Phase 1C: rescan -> related objects & Turso SQL tables (`vault_base_summary`)
+        let third = Folder::scan(&fixture.0).unwrap();
+        assert_eq!(third.base_views().len(), 2);
+        assert_eq!(
+            third.merged_crosswalk().unwrap().canonical_key_for("subject"),
+            "topic"
+        );
+        let related = third.related_objects_for("data/benchmark.csv", 5);
+        assert!(
+            related.iter().any(|hit| hit.path == "notes/comparison.md"),
+            "CSV should be related to comparison.md via shared topic & tag"
+        );
+        let db_path = third.vault_db_path().expect("vault db path");
+        assert!(db_path.is_file());
+        // Query vault_base_summary directly via Turso SQL
+        let io = std::sync::Arc::new(turso_core::PlatformIO::new().unwrap());
+        let opts = turso_core::OpenOptions::new(std::sync::Arc::new(turso_core::SqliteDialect))
+            .flags(turso_core::OpenFlags::ReadOnly);
+        let db = turso_core::Database::open(io, db_path.to_str().unwrap(), opts).unwrap();
+        let conn = db.connect().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT path, kind, status, topic FROM vault_base_summary WHERE topic = 'Benchmark'")
+            .unwrap();
+        let rows = stmt.run_collect_rows().unwrap();
+        assert_eq!(rows.len(), 2);
+    }
 }
+

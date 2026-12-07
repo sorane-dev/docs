@@ -3,9 +3,6 @@
 /www/samples/mermaid/
 /www/assets
 /www/*.js
-!/www/sorane-start.js
-!/www/sorane-github-vault.js
-!/www/sorane-webcrypto-vc.js
 !/www/sw.template.js
 /www/spot/*.js
 !/www/spot/sw.js

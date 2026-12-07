@@ -1363,6 +1363,18 @@ function hostEmbedOptions(session: HostSession): ReturnType<typeof embedOptions>
 const languageTables = new TableLoader({ fetch: (input, init) => fetch(input, init), warn: (message) => console.warn(message) }, new URL('./', import.meta.url));
 void languageTables.load(languageCode(navigator.languages?.length ? navigator.languages : [navigator.language]));
 
+const SLIDE_THEME_PRESETS: ReadonlyArray<{ id: string; labelJa: string; labelEn: string }> = [
+  { id: 'dads', labelJa: 'デジタル庁 (DADS)', labelEn: 'Digital Agency (DADS)' },
+  { id: 'gov-uk', labelJa: 'GOV.UK', labelEn: 'GOV.UK' },
+  { id: 'uswds', labelJa: 'USWDS', labelEn: 'USWDS' },
+  { id: 'carbon', labelJa: 'IBM Carbon', labelEn: 'IBM Carbon' },
+  { id: 'material', labelJa: 'Material 3', labelEn: 'Material 3' },
+  { id: 'nord', labelJa: 'Nord (Dark)', labelEn: 'Nord (Dark)' },
+  { id: 'academic', labelJa: 'Academic (明朝)', labelEn: 'Academic (Serif)' },
+  { id: 'modern', labelJa: 'Modern', labelEn: 'Modern' },
+  { id: 'dark', labelJa: 'Dark', labelEn: 'Dark' },
+];
+
 if (!('gpu' in navigator)) {
   const message = ja
     ? 'このブラウザは WebGPU に対応していません。最新の Chrome、Edge、Safari をお使いください。'
@@ -1569,18 +1581,6 @@ if (!('gpu' in navigator)) {
     hostLoader?.fail(message);
   }
 }
-
-const SLIDE_THEME_PRESETS: ReadonlyArray<{ id: string; labelJa: string; labelEn: string }> = [
-  { id: 'dads', labelJa: 'デジタル庁 (DADS)', labelEn: 'Digital Agency (DADS)' },
-  { id: 'gov-uk', labelJa: 'GOV.UK', labelEn: 'GOV.UK' },
-  { id: 'uswds', labelJa: 'USWDS', labelEn: 'USWDS' },
-  { id: 'carbon', labelJa: 'IBM Carbon', labelEn: 'IBM Carbon' },
-  { id: 'material', labelJa: 'Material 3', labelEn: 'Material 3' },
-  { id: 'nord', labelJa: 'Nord (Dark)', labelEn: 'Nord (Dark)' },
-  { id: 'academic', labelJa: 'Academic (明朝)', labelEn: 'Academic (Serif)' },
-  { id: 'modern', labelJa: 'Modern', labelEn: 'Modern' },
-  { id: 'dark', labelJa: 'Dark', labelEn: 'Dark' },
-];
 
 function extractMarpFrontmatterTheme(source: string): { isMarp: boolean; theme: string } {
   const fm = source.match(/^---\r?\n([\s\S]*?)\r?\n---/);

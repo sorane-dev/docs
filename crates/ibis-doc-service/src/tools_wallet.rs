@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ibis_doc_model::sd_jwt::{base64url_decode, verify_es256};
-use ibis_doc_model::sd_jwt_import::{parse_sd_jwt, parse_single_mdoc_text};
-use ibis_doc_model::sd_jwt_mdoc::verify_mdoc_device_signature;
+use sorane_vc::sd_jwt::{base64url_decode, verify_es256};
+use sorane_vc::sd_jwt_import::{parse_sd_jwt, parse_single_mdoc_text};
+use sorane_vc::sd_jwt_mdoc::verify_mdoc_device_signature;
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, object, string};
@@ -521,15 +521,15 @@ pub fn run_cli(args: &Value) -> Result<Value, ToolError> {
 mod tests {
     use super::*;
     use ibis_doc_model::SlideId;
-    use ibis_doc_model::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE;
-    use ibis_doc_model::sd_jwt::{
+    use sorane_vc::civ_dc::MYNUMBER_OFFICIAL_MDOC_DOCTYPE;
+    use sorane_vc::sd_jwt::{
         Es256KeyPair, Oid4vpRequest, SdJwtOptions, base64url_encode, issue_sd_jwt,
         present_existing_sd_jwt,
     };
-    use ibis_doc_model::sd_jwt_binding::{
+    use sorane_vc::sd_jwt_binding::{
         BindingSource, BoundClaim, ClaimValue, SheetClaimBindings,
     };
-    use ibis_doc_model::sd_jwt_mdoc::{
+    use sorane_vc::sd_jwt_mdoc::{
         MdocOptions, P256PublicKey, issue_holder_bound_mdoc_with_public_key,
         present_holder_bound_mdoc_with_signer,
     };

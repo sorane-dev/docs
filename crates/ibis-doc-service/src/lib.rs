@@ -33,6 +33,7 @@ mod tools_pivot;
 mod tools_wallet;
 mod tools_building;
 mod tools_binding;
+mod tools_ontology;
 mod tools_prefill;
 mod tools_pdf;
 mod tools_sanitize;

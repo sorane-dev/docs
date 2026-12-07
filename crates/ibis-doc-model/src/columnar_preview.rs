@@ -34,7 +34,7 @@ pub struct ColumnarPreviewData {
     pub truncated: bool,
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewData, String> {
     use parquet::file::reader::{FileReader, SerializedFileReader};
     use std::io::{Seek, SeekFrom, Write};
@@ -105,12 +105,12 @@ pub fn inspect_parquet(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewD
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 pub fn inspect_parquet(_bytes: &[u8], _max_rows: usize) -> Result<ColumnarPreviewData, String> {
     Err("Parquet preview is not supported on this target".into())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn format_parquet_field(field: &parquet::record::Field) -> ColumnarCell {
     use parquet::record::Field as PqField;
     match field {
@@ -197,7 +197,7 @@ fn format_parquet_field(field: &parquet::record::Field) -> ColumnarCell {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub fn inspect_arrow_ipc(bytes: &[u8], max_rows: usize) -> Result<ColumnarPreviewData, String> {
     use arrow_ipc::reader::{FileReader, StreamReader};
     use std::io::Cursor;
@@ -266,12 +266,12 @@ pub fn inspect_arrow_ipc(bytes: &[u8], max_rows: usize) -> Result<ColumnarPrevie
     })
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+#[cfg(not(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux"))))]
 pub fn inspect_arrow_ipc(_bytes: &[u8], _max_rows: usize) -> Result<ColumnarPreviewData, String> {
     Err("Arrow IPC preview is not supported on this target".into())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+#[cfg(all(feature = "data-sources", any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 fn format_arrow_cell(array: &dyn arrow_array::Array, row: usize) -> ColumnarCell {
     use arrow_array::cast::AsArray;
     use arrow_array::types::*;

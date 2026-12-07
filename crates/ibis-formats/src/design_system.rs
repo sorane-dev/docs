@@ -182,6 +182,36 @@ pub struct SlideSizeToken {
     pub height: Option<String>,
 }
 
+/// Optional classification label template & badge style defaults in `tokens.yaml`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ClassificationLabelTokens {
+    /// Visual placement mode (`auto`, `badge`, `header`, `footer`, `header_and_footer`, `metadata_only`, `none`).
+    #[serde(default)]
+    pub placement: Option<String>,
+    /// Whether to display the classification badge on cover/title slides (default `true`).
+    #[serde(default)]
+    pub show_on_cover: Option<bool>,
+    /// Optional header template string supporting `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
+    #[serde(default)]
+    pub header_template: Option<String>,
+    /// Optional footer template string supporting `{sensitivity}`, `{distribution_scope}`, `{distribution_purpose}`, etc.
+    #[serde(default)]
+    pub footer_template: Option<String>,
+    /// Optional per-level badge background hex color overrides (`restricted`, `confidential`, `internal`, `public`).
+    #[serde(default)]
+    pub badge_colors: BTreeMap<String, String>,
+}
+
+/// Resolved classification label theme style derived from [`ClassificationLabelTokens`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassificationThemeStyle {
+    pub placement: Option<crate::sensitivity::LabelPlacement>,
+    pub show_on_cover: Option<bool>,
+    pub header_template: Option<String>,
+    pub footer_template: Option<String>,
+    pub badge_bg_overrides: BTreeMap<crate::sensitivity::SensitivityLevel, Rgb>,
+}
+
 /// Full `tokens.yaml` payload.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct DesignTokens {
@@ -197,6 +227,8 @@ pub struct DesignTokens {
     pub spacing: SpacingTokens,
     #[serde(default)]
     pub slide_size: Option<SlideSizeToken>,
+    #[serde(default)]
+    pub classification: Option<ClassificationLabelTokens>,
 }
 
 /// Slide layout declaration entry (`layouts.yaml`, format definition and loading only in this increment).
@@ -285,6 +317,7 @@ pub struct DesignSystemTheme {
     pub heading_before: Option<Emu>,
     pub heading_after: Option<Emu>,
     pub slide_size: Option<EmuSize>,
+    pub classification: Option<ClassificationThemeStyle>,
 }
 
 // ============================================================================
@@ -661,6 +694,21 @@ impl DesignTokens {
             push_opt_str(&mut out, "  ", "width", &sz.width);
             push_opt_str(&mut out, "  ", "height", &sz.height);
         }
+        if let Some(cl) = &self.classification {
+            out.push_str("classification:\n");
+            push_opt_str(&mut out, "  ", "placement", &cl.placement);
+            if let Some(show) = cl.show_on_cover {
+                out.push_str(&format!("  show_on_cover: {show}\n"));
+            }
+            push_opt_str(&mut out, "  ", "header_template", &cl.header_template);
+            push_opt_str(&mut out, "  ", "footer_template", &cl.footer_template);
+            if !cl.badge_colors.is_empty() {
+                out.push_str("  badge_colors:\n");
+                for (level, hex) in &cl.badge_colors {
+                    out.push_str(&format!("    {level}: {}\n", yaml_str(hex)));
+                }
+            }
+        }
         out
     }
 
@@ -830,6 +878,39 @@ impl DesignTokens {
             None => None,
         };
 
+        let classification = match &self.classification {
+            Some(cl) => {
+                let placement = match cl.placement.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(raw) => Some(crate::sensitivity::LabelPlacement::parse(raw).ok_or_else(|| {
+                        Error::new(format!("tokens.yaml の classification.placement が不正です: '{raw}'"))
+                    })?),
+                    None => None,
+                };
+                let mut badge_bg_overrides = BTreeMap::new();
+                for (k, raw_hex) in &cl.badge_colors {
+                    let level = crate::sensitivity::SensitivityLevel::parse_exact(k).ok_or_else(|| {
+                        Error::new(format!(
+                            "tokens.yaml の classification.badge_colors キーが不正です: '{k}'"
+                        ))
+                    })?;
+                    let rgb = parse_hex_color(raw_hex).ok_or_else(|| {
+                        Error::new(format!(
+                            "tokens.yaml の色 'classification.badge_colors.{k}' が不正です: '{raw_hex}'"
+                        ))
+                    })?;
+                    badge_bg_overrides.insert(level, rgb);
+                }
+                Some(ClassificationThemeStyle {
+                    placement,
+                    show_on_cover: cl.show_on_cover,
+                    header_template: cl.header_template.clone().filter(|s| !s.trim().is_empty()),
+                    footer_template: cl.footer_template.clone().filter(|s| !s.trim().is_empty()),
+                    badge_bg_overrides,
+                })
+            }
+            None => None,
+        };
+
         Ok(DesignSystemTheme {
             theme_colors,
             theme_fonts,
@@ -859,6 +940,7 @@ impl DesignTokens {
             heading_before,
             heading_after,
             slide_size,
+            classification,
         })
     }
 }
@@ -1325,6 +1407,7 @@ pub fn import_dads_css(css: &str) -> Result<DesignTokens, Error> {
             scale,
         },
         slide_size: None,
+        classification: None,
     })
 }
 
