@@ -2490,55 +2490,69 @@ impl SoraneWorkspace {
     }
 
     pub(crate) fn run_vault_sql_query(&mut self, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault.clone() else {
-            return;
-        };
-        let sql = self.base_view.sql_input.read(cx).value().to_string();
-        if let Err(err) = ibis_doc_model::query::validate_sqlite_select(&sql) {
-            self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
-                error: Some(err),
-                ..Default::default()
-            });
-            cx.notify();
-            return;
-        }
-        let objects = vault.base_objects();
-        let crosswalk = vault.merged_crosswalk();
-        let clusters = ibis_formats::base_view::resolve_vault_entities(
-            objects,
-            crosswalk,
-            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
-        );
-        let tables =
-            ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, &clusters);
-        match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024) {
-            Ok(res) => {
-                let rows = res
-                    .rows
-                    .into_iter()
-                    .map(|r| {
-                        r.into_iter()
-                            .map(|v| match v {
-                                serde_json::Value::Null => String::new(),
-                                serde_json::Value::String(s) => s,
-                                other => other.to_string(),
-                            })
-                            .collect()
-                    })
-                    .collect();
-                self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
-                    columns: res.columns,
-                    rows,
-                    truncated: res.truncated,
-                    error: None,
-                });
-            }
-            Err(err) => {
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            let Some(vault) = self.vault.clone() else {
+                return;
+            };
+            let sql = self.base_view.sql_input.read(cx).value().to_string();
+            if let Err(err) = ibis_doc_model::query::validate_sqlite_select(&sql) {
                 self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
                     error: Some(err),
                     ..Default::default()
                 });
+                cx.notify();
+                return;
             }
+            let objects = vault.base_objects();
+            let crosswalk = vault.merged_crosswalk();
+            let clusters = ibis_formats::base_view::resolve_vault_entities(
+                objects,
+                crosswalk,
+                ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+            );
+            let tables =
+                ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, &clusters);
+            match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024)
+            {
+                Ok(res) => {
+                    let rows = res
+                        .rows
+                        .into_iter()
+                        .map(|r| {
+                            r.into_iter()
+                                .map(|v| match v {
+                                    serde_json::Value::Null => String::new(),
+                                    serde_json::Value::String(s) => s,
+                                    other => other.to_string(),
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                        columns: res.columns,
+                        rows,
+                        truncated: res.truncated,
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                        error: Some(err),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                error: Some(
+                    "Vault SQL クエリはデスクトップ版（macOS / Windows / Linux）で利用できます"
+                        .to_owned(),
+                ),
+                ..Default::default()
+            });
         }
         cx.notify();
     }
