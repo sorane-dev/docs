@@ -21,6 +21,7 @@ You can always open the latest help from the **Help** menu, and you can also kee
 
 ### 2. Markdown & Structured Syntax
 - [[help/markdown-basics|Markdown Basics & Extensions]] — Headings, formatting, tables, task lists, callouts, footnotes, and math
+- [[help/markdown-blocks|Markdown Block Guide]] — Choose notation for prose, diagrams, software specifications, and slides
 - [[help/marp-slides|Marp Slide Syntax]] — Creating presentations with `marp: true`
 - [[help/workbook-markdown|Workbook Markdown Syntax]] — Building multi-sheet spreadsheets with formulas using `type: workbook`
 - [[help/mermaid-diagrams|Mermaid Diagrams Guide]] — Examples of flowcharts, sequence diagrams, pie charts, XY charts, and more
