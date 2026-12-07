@@ -83,6 +83,25 @@ fn mx() -> &'static crate::math_font::MathMetrics {
     crate::math_font::metrics()
 }
 
+#[cfg(target_family = "wasm")]
+pub fn web_font_loaded() -> bool {
+    crate::math_font::web_font_loaded()
+}
+
+#[cfg(target_family = "wasm")]
+pub fn register_web_font(cx: &App, bytes: Vec<u8>) -> bool {
+    crate::math_font::register_web_font(cx, bytes)
+}
+
+/// The font used to measure and paint math. The document's font is kept in its model.
+pub fn display_font(font: Font) -> Font {
+    #[cfg(target_family = "wasm")]
+    if web_font_loaded() {
+        return Font { family: crate::math_font::WEB_FAMILY.into(), ..font };
+    }
+    font
+}
+
 thread_local! {
     /// Whether the formula being laid out is in script size (a superscript, a subscript, a limit): operators have no space
     /// round them there.
@@ -685,6 +704,7 @@ fn brackets(inner: MathBox, open: &str, close: &str, size: f32, m: Measure) -> M
 
 /// Draws `boxed` with its baseline at `origin` (the left end).
 pub fn paint(boxed: &MathBox, origin: Point<Pixels>, color: Hsla, font: &Font, window: &mut Window, cx: &mut App) {
+    let font = display_font(font.clone());
     for piece in &boxed.pieces {
         match piece {
             Piece::Text { x, y, text, size, italic, color: own } => {
@@ -722,6 +742,7 @@ pub fn paint(boxed: &MathBox, origin: Point<Pixels>, color: Hsla, font: &Font, w
 
 /// A measure that uses a text system with `font`.
 pub(crate) fn text_measure<'a>(font: Font, text_system: &'a gpui_kit::WindowTextSystem) -> impl FnMut(&str, f32, bool) -> (f32, f32, f32) + 'a {
+    let font = display_font(font);
     move |text, size, italic| {
         let mut f = font.clone();
         if italic {
@@ -735,6 +756,7 @@ pub(crate) fn text_measure<'a>(font: Font, text_system: &'a gpui_kit::WindowText
 
 /// A measure that uses the window's text system with `font`.
 pub fn window_measure<'a>(font: Font, window: &'a mut Window) -> impl FnMut(&str, f32, bool) -> (f32, f32, f32) + 'a {
+    let font = display_font(font);
     move |text, size, italic| {
         let mut f = font.clone();
         if italic {

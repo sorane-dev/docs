@@ -1865,6 +1865,10 @@ impl BaseEditor {
         remap_document_media(&mut new_doc, &media_remap);
 
         let applied = self.run_flow(vec![FlowCommand::ReplaceDocument(Box::new(new_doc))], cx);
+        #[cfg(target_family = "wasm")]
+        if applied {
+            self.request_web_math_font(cx);
+        }
         // Preserve the approved source verbatim when saving a metadata-only edit.
         if applied && retain_exact_source
             && let Some(flow) = self.presentation().flow.clone()

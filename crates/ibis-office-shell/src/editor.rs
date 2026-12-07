@@ -1672,6 +1672,14 @@ impl BaseEditor {
         }).detach();
     }
 
+    /// Load the bundled math font after an edit introduces the first equation.
+    #[cfg(target_family = "wasm")]
+    pub fn request_web_math_font(&self, cx: &mut App) {
+        if crate::web::math_font::needed(self.presentation()) {
+            crate::web::math_font::request(cx);
+        }
+    }
+
     /// Replace the open presentation, dropping undo history and selection.
     pub fn load(&mut self, mut presentation: Presentation, name: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.restore_access_notice = None;
@@ -1820,6 +1828,7 @@ impl BaseEditor {
         // The browser version: the blocks of the fonts the document names that the page has (GitHub issue #157, stage 2).
         #[cfg(target_family = "wasm")]
         {
+            self.request_web_math_font(cx);
             crate::web::request_subset_blocks_for(self.used_fonts(), self.used_text(), cx);
             crate::web::request_subset_blocks_for_svg(self.presentation(), cx);
         }
@@ -2224,6 +2233,9 @@ impl BaseEditor {
                 Ok(None) if initial && !production_image && !crate::embed::show_download()
                     && (crate::embed::is_view_only() || !extension.is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"))) => {
                     let result = ibis_formats::read(&data).map_err(|e| e.to_string());
+                    if result.as_ref().is_ok_and(crate::web::math_font::needed) {
+                        crate::web::math_font::load(cx).await;
+                    }
                     return this.update_in(cx, |this, window, cx| {
                         if this.closed != closed || this.web.open_generation != generation { return Err(cancelled()); }
                         match result {
@@ -2263,6 +2275,9 @@ impl BaseEditor {
                     }
                 }
             };
+            if result.as_ref().is_ok_and(|(opened, _)| crate::web::math_font::needed(&opened.presentation)) {
+                crate::web::math_font::load(cx).await;
+            }
             this.update_in(cx, |this, window, cx| match result {
                 // Closed (ファイル > 閉じる) while it was read.
                 _ if this.closed != closed || this.web.open_generation != generation => Err(cancelled()),

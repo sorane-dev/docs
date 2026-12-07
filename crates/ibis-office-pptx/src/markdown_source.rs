@@ -577,6 +577,8 @@ impl BaseEditor {
         }
         self.set_selection(Vec::new());
         self.register_missing_media_images();
+        #[cfg(target_family = "wasm")]
+        self.request_web_math_font(cx);
         cx.notify();
         true
     }
