@@ -16,7 +16,7 @@
 
 ### 1.2 配置ドメインの整理（`spot.sorane.dev` 独立構成）
 - **`spot.sorane.dev`（3 階層・専用 Worker）**:
-  - Cloudflare の標準 Universal SSL（`*.sorane.dev`）でカバーされ、避難所向け超軽量 PWA として **Service Worker スコープ・IndexedDB オリジン・キャッシュ容量（数十 KB）を本体 WASM アプリ（`docs.sorane.dev` / `ibis.sorane.dev`）から完全分離** する。
+  - Cloudflare の標準 Universal SSL（`*.sorane.dev`）でカバーされ、避難所向け超軽量 PWA として **Service Worker スコープ・IndexedDB オリジン・キャッシュ容量（数十 KB）を本体 WASM アプリ（`docs.sorane.dev`）から完全分離** する。
   - 将来の汎用フォーム（`form.sorane.dev` 等）とは別用途・別ライフサイクルとして切り出しつつ、クライアントコードは相対パス基調でオリジン非依存に保つ。
   - リポジトリ内では `wrangler.spot.jsonc` と `worker/spot-entry.ts`（静的アセット `./www/spot`）で本体側 `wrangler.jsonc` を汚さず単独デプロイ・ローカル検証できる構成とする。
 

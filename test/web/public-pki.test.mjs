@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dispatchPublicPki } from '../../worker/public-pki.js';
 
-const path = 'https://ibis.sorane.dev/api/public-pki/eu-lotl/eu-lotl.xml';
+const path = 'https://docs.sorane.dev/api/public-pki/eu-lotl/eu-lotl.xml';
 
 test('only registered public PKI files are fetched, without passing user credentials', async () => {
   const request = new Request(path, { headers: { Cookie: 'session=example', Authorization: 'Bearer example' } });
@@ -19,11 +19,11 @@ test('only registered public PKI files are fetched, without passing user credent
   const unexpected = () => { throw new Error('unexpected egress'); };
   assert.equal((await dispatchPublicPki(new Request(path + '?url=https://example.org'), unexpected)).status, 404);
   assert.equal((await dispatchPublicPki(new Request(path, { method: 'POST' }), unexpected)).status, 405);
-  assert.equal((await dispatchPublicPki(new Request('https://ibis.sorane.dev/api/public-pki/adobe-aatl/tl12.acrobatsecuritysettings'), unexpected)).status, 404);
+  assert.equal((await dispatchPublicPki(new Request('https://docs.sorane.dev/api/public-pki/adobe-aatl/tl12.acrobatsecuritysettings'), unexpected)).status, 404);
 });
 
 test('public PKI rejects upstream redirects and oversized streaming bodies', async () => {
-  const request = new Request('https://ibis.sorane.dev/api/public-pki/gpki-bridge/BCAself.der');
+  const request = new Request('https://docs.sorane.dev/api/public-pki/gpki-bridge/BCAself.der');
   const redirected = await dispatchPublicPki(request, async () => Response.redirect('https://example.org/'));
   assert.equal(redirected.status, 502);
   const oversized = await dispatchPublicPki(request, async () => new Response(new ReadableStream({

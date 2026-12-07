@@ -16,7 +16,7 @@
    - まずは **「VC が世の中に少ない今日から、Vault に置いた自分のプロフィールノート（YAML Frontmatter）や手元の受領 VC を使って、任意の Excel 申請書・帳票を爆速で埋められる」** 体験（フォームモード v1）を最優先で立ち上げる。
    - その入力体験の自然な延長線上に、VC 由来の「検証済み出典バッジ」と「ワンクリック提出（OID4VP / 互換出力）」を載せる。
 2. **デスクトップ版優先（macOS / Windows / Linux + `SoraneWorkspace`）**
-   - Web 版（`ibis.sorane.dev` / GitHub Vault バックエンド）は、秘密鍵の保管境界・CORS・クロスデバイス提示など検証すべき不確実性が多いため、まず **デスクトップ版（ローカル Vault + OS キーチェーン + 直接 HTTP `direct_post`）** で完成させる。
+   - Web 版（`docs.sorane.dev` / GitHub Vault バックエンド）は、秘密鍵の保管境界・CORS・クロスデバイス提示など検証すべき不確実性が多いため、まず **デスクトップ版（ローカル Vault + OS キーチェーン + 直接 HTTP `direct_post`）** で完成させる。
    - Web 版への展開は Phase 4 で設計検証の上で取り組む。
 3. **フォーク保守性と upstream 境界の維持**
    - [デスクトップ Workspace UI 設計書](desktop-workspace-ui.md) の原則を踏襲し、表計算フォームの汎用改善（結合セルへの安全なプレフィル、入力支援 UI、純粋な互換改善）は `ibis-doc-model` / `ibis-doc-service` / `ibis-office-xlsx` に整理し、Vault 統合・右ドック・OKF 連携は `crates/sorane-workspace` と `folder_context` 側へ分離する。
@@ -479,7 +479,7 @@ CREATE INDEX IF NOT EXISTS idx_form_def_sha ON form_definitions(template_sha256)
 > **ゴール**: デスクトップ版で確立したモデルを Web・モバイル・実務制度へ広げる。
 
 - **検討・実装項目**:
-  - **Web 版（`ibis.sorane.dev`）の成立性検証**:
+  - **Web 版（`docs.sorane.dev`）の成立性検証**:
     - GitHub Vault（`worker/github-vault.ts`）は公開/非公開リポジトリ上にプロファイル・フォーム定義・レシートを置く用途には適するが、秘密鍵と高機密 VC はブラウザ内 WebCrypto（非抽出鍵）＋ローカル IndexedDB へ分離するハイブリッド構成を検証。
     - W3C Digital Credentials API（`navigator.credentials.get()`）および Cloudflare Worker によるクロスデバイス OID4VP セッション中継の検証。
   - **モバイル版（`apps/android`, `apps/ios`）連携**: スマホ Wallet（マイナンバーカード / EUDI Wallet 等）からの QR 提示を PC 版 soraneDocs のフォーム入力へ直接流し込む体験。

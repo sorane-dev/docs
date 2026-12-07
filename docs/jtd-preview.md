@@ -1,6 +1,6 @@
 # Experimental JTD preview
 
-This fork's published editor is available at <https://ibis.sorane.dev>.
+This fork's published editor is available at <https://docs.sorane.dev>.
 `wrangler.jsonc` attaches that Custom Domain to the existing
 `ibis-office-jtd-layout-20261111` Worker. Its `workers.dev` URL remains
 available for previously shared links. Deploy this branch with the

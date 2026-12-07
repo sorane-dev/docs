@@ -58,7 +58,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 1. Login redirects to accounts.google.com with PKCE + drive.file + gemini + hd
   const loginRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/auth/login?include_gemini=1&hd=city.example.lg.jp'),
+    new Request('https://docs.sorane.dev/api/google/auth/login?include_gemini=1&hd=city.example.lg.jp'),
     env,
   );
   assert.equal(loginRes.status, 302);
@@ -124,7 +124,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 2. Callback verifies state + ID Token and sets encrypted HttpOnly session cookie
   const cbRes = await dispatchGoogleVault(
-    new Request(`https://ibis.sorane.dev/api/google/auth/callback?code=auth-code-1&state=${encodeURIComponent(stateParam)}`, {
+    new Request(`https://docs.sorane.dev/api/google/auth/callback?code=auth-code-1&state=${encodeURIComponent(stateParam)}`, {
       headers: { cookie: stateCookie },
     }),
     env,
@@ -136,7 +136,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 3. Session info never exposes accessToken or idToken
   const sessRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/auth/session', {
+    new Request('https://docs.sorane.dev/api/google/auth/session', {
       headers: { cookie: sessionCookie },
     }),
     env,
@@ -151,7 +151,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 4. Initialize soraneDocs folder on Google Drive
   const initRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/drive/vault/init', {
+    new Request('https://docs.sorane.dev/api/google/drive/vault/init', {
       method: 'POST',
       headers: { cookie: sessionCookie, 'content-type': 'application/json' },
       body: JSON.stringify({ folder_name: 'soraneDocs' }),
@@ -166,7 +166,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 5. Upload, list, and read file in Google Drive soraneDocs vault
   const putRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/drive/file?name=roster.md&mime_type=text%2Fmarkdown', {
+    new Request('https://docs.sorane.dev/api/google/drive/file?name=roster.md&mime_type=text%2Fmarkdown', {
       method: 'PUT',
       headers: { cookie: sessionCookie },
       body: '# 避難者名簿',
@@ -177,7 +177,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   assert.equal(putRes.status, 201);
 
   const listRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/drive/files', {
+    new Request('https://docs.sorane.dev/api/google/drive/files', {
       headers: { cookie: sessionCookie },
     }),
     env,
@@ -189,7 +189,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   assert.equal(listJson.files[0].name, 'roster.md');
 
   const getRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/drive/file?id=file-1', {
+    new Request('https://docs.sorane.dev/api/google/drive/file?id=file-1', {
       headers: { cookie: sessionCookie },
     }),
     env,
@@ -200,7 +200,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
 
   // 6. Gemini API proxy uses session Bearer token and rejects invalid model path
   const geminiRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/generate', {
+    new Request('https://docs.sorane.dev/api/google/gemini/generate', {
       method: 'POST',
       headers: { cookie: sessionCookie, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -216,7 +216,7 @@ test('Google Vault OAuth + PKCE + OIDC + Drive soraneDocs Vault + Gemini proxy f
   assert.equal(geminiJson.candidates[0].content.parts[0].text, '要約完了');
 
   const badModelRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/generate', {
+    new Request('https://docs.sorane.dev/api/google/gemini/generate', {
       method: 'POST',
       headers: { cookie: sessionCookie, 'content-type': 'application/json' },
       body: JSON.stringify({ model: '../evil', request: {} }),
@@ -358,7 +358,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
 
   // Unauthenticated request returns google_login_required
   const unauthModels = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/models'),
+    new Request('https://docs.sorane.dev/api/google/gemini/models'),
     env,
   );
   assert.equal(unauthModels.status, 401);
@@ -382,7 +382,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
 
   const loginAndGetCookie = async (includeGemini) => {
     const loginRes = await dispatchGoogleVault(
-      new Request(`https://ibis.sorane.dev/api/google/auth/login${includeGemini ? '?include_gemini=1' : ''}`),
+      new Request(`https://docs.sorane.dev/api/google/auth/login${includeGemini ? '?include_gemini=1' : ''}`),
       env,
     );
     const loc = new URL(loginRes.headers.get('location'));
@@ -399,7 +399,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
       exp: nowSec + 3600,
     });
     const cbRes = await dispatchGoogleVault(
-      new Request(`https://ibis.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
+      new Request(`https://docs.sorane.dev/api/google/auth/callback?code=c1&state=${encodeURIComponent(loc.searchParams.get('state'))}`, {
         headers: { cookie: stateCookie },
       }),
       env,
@@ -557,12 +557,12 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   // Logged in WITHOUT Gemini scope -> 403 gemini_scope_required
   const noGeminiCookie = await loginAndGetCookie(false);
   const noScopeSess = await (await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/auth/session', { headers: { cookie: noGeminiCookie } }),
+    new Request('https://docs.sorane.dev/api/google/auth/session', { headers: { cookie: noGeminiCookie } }),
     env,
   )).json();
   assert.equal(noScopeSess.include_gemini, false);
   const noScopeModels = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: noGeminiCookie } }),
+    new Request('https://docs.sorane.dev/api/google/gemini/models', { headers: { cookie: noGeminiCookie } }),
     env,
   );
   assert.equal(noScopeModels.status, 403);
@@ -604,7 +604,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   };
 
   const modelsRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
+    new Request('https://docs.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
     env,
     { fetchImpl: mockFetch },
   );
@@ -620,7 +620,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   );
 
   const fallbackRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
+    new Request('https://docs.sorane.dev/api/google/gemini/models', { headers: { cookie: geminiCookie } }),
     env,
     { fetchImpl: async () => new Response(null, { status: 503 }) },
   );
@@ -629,7 +629,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
   assert.deepEqual(fallback.models.map(({ key }) => key), [fallback.default_model]);
 
   const streamRes = await dispatchGoogleVault(
-    new Request('https://ibis.sorane.dev/api/google/gemini/stream', {
+    new Request('https://docs.sorane.dev/api/google/gemini/stream', {
       method: 'POST',
       headers: { cookie: geminiCookie, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -651,7 +651,7 @@ test('Google Vault Gemini models & SSE stream proxy translate OpenAI messages an
 
   // Client wrapper streamGeminiChat + getGeminiModels
   const client = createGoogleVaultClient(async (input, init) => {
-    const req = new Request(`https://ibis.sorane.dev${input}`, {
+    const req = new Request(`https://docs.sorane.dev${input}`, {
       method: init?.method ?? 'GET',
       headers: { ...(init?.headers ?? {}), cookie: geminiCookie },
       body: init?.body,

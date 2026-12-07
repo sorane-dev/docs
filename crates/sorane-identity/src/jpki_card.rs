@@ -1144,7 +1144,7 @@ mod tests {
         let passkey_jwk = Es256KeyPair::from_secret_bytes([9u8; 32]).unwrap().to_public_jwk();
         let payload = HolderPasskeyBindingPayload::new(
             &holder.to_public_jwk(),
-            "ibis.sorane.dev",
+            "docs.sorane.dev",
             "passkey-cred-1",
             passkey_jwk,
             1_700_000_000,

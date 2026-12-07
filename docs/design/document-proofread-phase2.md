@@ -4,7 +4,7 @@
 
 ## 1. 背景と目的
 
-既存のスペルチェック（`crates/ibis-office-shell/src/spelling.rs`）は macOS の `NSSpellChecker` に依存しており、Wasm（`ibis.sorane.dev`）・Linux・Windows では動作しない。
+既存のスペルチェック（`crates/ibis-office-shell/src/spelling.rs`）は macOS の `NSSpellChecker` に依存しており、Wasm（`docs.sorane.dev`）・Linux・Windows では動作しない。
 Phase 1（[data-cleansing-phase1.md](data-cleansing-phase1.md)）で構築した Wasm・オフライン完結の正規化基盤を拡張し、Word・Markdown・スライド等の文書向けに **「決定論的・高速・誤検知の少ない日本語ルールベース校正＆表記ゆれチェック」** を提供する。
 
 将来的には Phase 3 として、デスクトップ版の AI アシスタント（`ai_tools.rs`）による文脈依存のリライト提案とも同じ `ProofreadFinding` 形式で統合する。

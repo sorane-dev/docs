@@ -96,7 +96,7 @@ Web は、公開したビルドの CI ZIP と両 BOM を入力とし、実際に
 
 ```sh
 python3 scripts/verify-build-boms.py wasm downloaded-web "$source_sha" \
-  --public-web-base https://ibis.sorane.dev
+  --public-web-base https://docs.sorane.dev
 ```
 
 2026-11-24 に [上流 v0.8.9](https://github.com/ibisjp/ibis-office/releases/tag/v0.8.9)
@@ -132,7 +132,7 @@ source_sha=$(jq -r .source_sha "$evidence/build-info.json")
 python3 scripts/verify-build-boms.py wasm "$evidence" "$source_sha" \
   --public-web-base https://docs.sorane.dev
 python3 scripts/verify-build-boms.py wasm "$evidence" "$source_sha" \
-  --public-web-base https://ibis.sorane.dev
+  --public-web-base https://docs.sorane.dev
 ```
 
 ## 暗号危殆化（PQC 移行）レビュー台帳・実物突合・横断検索

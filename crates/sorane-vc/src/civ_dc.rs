@@ -1633,7 +1633,7 @@ mod tests {
 
         let binding_payload = HolderPasskeyBindingPayload::new(
             &holder.to_public_jwk(),
-            "ibis.sorane.dev",
+            "docs.sorane.dev",
             "cred-id-123",
             passkey_jwk,
             1_700_000_000,
@@ -1670,7 +1670,7 @@ mod tests {
             &claims,
             &issuer,
             holder.to_public_jwk(),
-            "https://ibis.sorane.dev",
+            "https://docs.sorane.dev",
             None,
             1_700_000_000,
             1_700_086_400,

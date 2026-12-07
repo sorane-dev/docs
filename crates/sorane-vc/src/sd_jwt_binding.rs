@@ -1896,7 +1896,7 @@ pub fn build_sd_jwt_template_commands(
             }));
 
             put_text(&mut cells, 2, 0, "発行者 (iss)", None);
-            put_text(&mut cells, 2, 1, "https://ibis.sorane.dev", None);
+            put_text(&mut cells, 2, 1, "https://docs.sorane.dev", None);
             put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
             name_cmds.push(Command::Sheet(SheetCommand::SetName {
                 name: "claim.iss".into(),
@@ -1936,7 +1936,7 @@ pub fn build_sd_jwt_template_commands(
             }));
 
             put_text(&mut cells, 2, 0, "発行者 (iss)", None);
-            put_text(&mut cells, 2, 1, "https://ibis.sorane.dev", None);
+            put_text(&mut cells, 2, 1, "https://docs.sorane.dev", None);
             put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
             name_cmds.push(Command::Sheet(SheetCommand::SetName {
                 name: "claim.iss".into(),
@@ -1975,7 +1975,7 @@ pub fn build_sd_jwt_template_commands(
             }));
 
             put_text(&mut cells, 2, 0, "発行者 (iss)", None);
-            put_text(&mut cells, 2, 1, "https://ibis.sorane.dev", None);
+            put_text(&mut cells, 2, 1, "https://docs.sorane.dev", None);
             put_text(&mut cells, 2, 2, "常時 (claim.iss)", None);
             name_cmds.push(Command::Sheet(SheetCommand::SetName {
                 name: "claim.iss".into(),

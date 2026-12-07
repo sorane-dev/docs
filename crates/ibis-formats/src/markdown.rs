@@ -16754,7 +16754,7 @@ theme: dads
 ```
 
 ```qr
-https://ibis.sorane.dev
+https://docs.sorane.dev
 soraneDocs
 ```
 
@@ -16987,13 +16987,13 @@ MCP 自己検証ループ: 60%
 # Web リンクカード & ブラウザモック
 
 ```link
-url: https://ibis.sorane.dev
+url: https://docs.sorane.dev
 title: soraneDocs
 description: Markdown からネイティブ編集可能 PPTX を生成
 ```
 
 ```browser
-https://ibis.sorane.dev
+https://docs.sorane.dev
 # soraneDocs Live Split
 - Markdown 編集と即時プレビュー
 - ワンクリックでテーマ切替

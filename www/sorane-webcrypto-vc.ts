@@ -563,7 +563,7 @@ export async function decryptCrossDevicePayload(
  */
 export function buildCrossDeviceQrUri(
   session: Pick<CrossDeviceVcSession, "sessionId" | "nonce" | "publicJwk">,
-  origin = "https://ibis.sorane.dev",
+  origin = "https://docs.sorane.dev",
   relayInfo: CrossDeviceRelayInfo | null = null
 ): string {
   const base = origin.replace(/\/+$/g, "");
@@ -655,7 +655,7 @@ export async function openCrossDeviceVcModal({
 
   const session = await createCrossDeviceVcSession();
   const origin =
-    typeof window !== "undefined" && window.location ? window.location.origin : "https://ibis.sorane.dev";
+    typeof window !== "undefined" && window.location ? window.location.origin : "https://docs.sorane.dev";
   const effectiveRelayBase = (relayBase || origin).replace(/\/+$/g, "");
 
   let signingKey: Parameters<typeof import("./spot/relay-auth.js").signSpotRequest>[0] | null = null;

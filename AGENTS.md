@@ -19,7 +19,7 @@
   Check author metadata when cherry-picking older commits.
 - Keep local JTD/PDF samples and generated screenshots out of Git and public
   assets. Use the existing synthetic fixtures for distributable regressions.
-- The deployed fork is <https://ibis.sorane.dev>. Preserve its Custom Domain
+- The deployed fork is <https://docs.sorane.dev>. Preserve its Custom Domain
   and the Worker target in `wrangler.jsonc` when deploying.
 
 ## Document delivery ownership

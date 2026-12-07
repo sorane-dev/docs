@@ -258,7 +258,7 @@ $$
 画面上部の **[Split]** で左ペインを編集すると右ペインが即座に更新されます。先頭の `theme: dads` を `carbon`・`nord`・`gov-uk`・`academic` に変えてお試しください。
 
 ```link
-url: https://ibis.sorane.dev
+url: https://docs.sorane.dev
 title: soraneDocs (Powered by ibisOffice)
 description: ブラウザ完結・WASM で動作する次世代ドキュメント＆スライド環境
 ```

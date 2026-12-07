@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn encodes_url_qr_with_valid_finder_patterns_and_svg() {
-        let mat = encode_qr_matrix(b"https://ibis.sorane.dev").expect("qr matrix");
+        let mat = encode_qr_matrix(b"https://docs.sorane.dev").expect("qr matrix");
         let n = mat.len();
         assert!(n >= 25, "expected version >= 2 for 23-byte URL, got {n}");
         // Top-left 7x7 finder border & 3x3 center must be dark
@@ -738,24 +738,24 @@ mod tests {
         // Dark module at (size - 8, 8)
         assert!(mat[n - 8][8]);
 
-        let (svg, w, h) = render_qr_svg("https://ibis.sorane.dev\nsoraneDocs").expect("qr svg");
+        let (svg, w, h) = render_qr_svg("https://docs.sorane.dev\nsoraneDocs").expect("qr svg");
         let text = String::from_utf8(svg).expect("utf8 svg");
         assert!(text.contains("<svg"));
         assert!(text.contains("soraneDocs"));
         assert!(h > w);
 
         let (link_svg, lw, lh) = render_link_card_svg(
-            "url: https://ibis.sorane.dev\ntitle: soraneDocs\ndescription: Markdown to native PPTX",
+            "url: https://docs.sorane.dev\ntitle: soraneDocs\ndescription: Markdown to native PPTX",
         )
         .expect("link card svg");
         let link_text = String::from_utf8(link_svg).expect("utf8");
         assert!(link_text.contains("soraneDocs") && lw > lh);
 
         let (br_svg, bw, bh) = render_browser_mock_svg(
-            "https://ibis.sorane.dev\n# soraneDocs Live\n- Split preview\n- Native PPTX export",
+            "https://docs.sorane.dev\n# soraneDocs Live\n- Split preview\n- Native PPTX export",
         )
         .expect("browser mock svg");
         let br_text = String::from_utf8(br_svg).expect("utf8");
-        assert!(br_text.contains("ibis.sorane.dev") && bw > bh);
+        assert!(br_text.contains("docs.sorane.dev") && bw > bh);
     }
 }

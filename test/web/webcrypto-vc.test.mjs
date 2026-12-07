@@ -141,7 +141,7 @@ test("isDigitalCredentialsSupported returns false in Node without DigitalCredent
 
 test("buildCrossDeviceQrUri encodes vc_session, nonce, and epk public JWK", async () => {
   const session = await createCrossDeviceVcSession();
-  const uri = buildCrossDeviceQrUri(session, "https://ibis.sorane.dev/");
+  const uri = buildCrossDeviceQrUri(session, "https://docs.sorane.dev/");
   const parsed = new URL(uri);
   assert.equal(parsed.pathname, "/spot/");
   assert.equal(parsed.searchParams.get("vc_session"), session.sessionId);
@@ -157,7 +157,7 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
   const passkey = await generateNonExtractableEs256Key("passkey-sim-test");
   const res = await buildHolderPasskeyBindingPayload({
     holderPublicJwk: holder.publicJwk,
-    passkeyRpId: "ibis.sorane.dev",
+    passkeyRpId: "docs.sorane.dev",
     passkeyCredentialId: "cred-abc-123",
     passkeyPublicJwk: passkey.publicJwk,
     issuedAt: 1700000000,
@@ -166,7 +166,7 @@ test("buildHolderPasskeyBindingPayload produces canonical JSON and 51-byte SHA-2
   const expectedTp = await computeP256JwkThumbprintFull(holder.publicJwk);
   assert.equal(res.payload.purpose, "jpki-holder-passkey-binding");
   assert.equal(res.payload.holder_jwk_thumbprint, expectedTp);
-  assert.equal(res.payload.passkey.rp_id, "ibis.sorane.dev");
+  assert.equal(res.payload.passkey.rp_id, "docs.sorane.dev");
   assert.equal(res.payload.passkey.credential_id, "cred-abc-123");
   const diBytes = Buffer.from(res.digestInfoBase64Url, "base64url");
   assert.equal(diBytes.length, 51);

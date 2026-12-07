@@ -556,7 +556,7 @@ pub fn core_identity_prompt() -> &'static str {
         "   - **Legislative Drafting, Analytics & Quality**: e-Gov Law API search/fetch, Lawtext 5-set (要綱・法律案・理由・新旧対照表・参照条文) & aratame verification, SQLite/Turso & Power Query M analytics, Digital Agency machine-readability check (機械可読性チェック), pre-submission risk inspection/sanitization, and 2-file comparison.\n",
         "   - **AI, ACP & MCP**: Built-in Assistant, external ACP agents (OpenCode, Claude Code, Gemini CLI, Codex), and MCP server (CLI file service & live GUI bridge).\n",
         "3. **Tool & Resource Routing:**\n",
-        "   - When the user asks for a **sample** (e.g. 「一太郎のサンプルを見たい」), check the Sample Catalog below and use the exact catalog location with `open_document` (Web URL in `url`, built-in path in `path`). If opening fails, consult `list_vault_and_samples` to resolve the correct location or explain how to open it from the Start screen. If a sample is only on the Web gallery (`https://docs.sorane.dev` / `https://ibis.sorane.dev`) while on Desktop, state that clearly and also tell the user they can open any local `.jtd` file directly via File → Open or drag-and-drop without installing Ichitaro.\n",
+        "   - When the user asks for a **sample** (e.g. 「一太郎のサンプルを見たい」), check the Sample Catalog below and use the exact catalog location with `open_document` (Web URL in `url`, built-in path in `path`). If opening fails, consult `list_vault_and_samples` to resolve the correct location or explain how to open it from the Start screen. If a sample is only on the Web gallery (`https://docs.sorane.dev`) while on Desktop, state that clearly and also tell the user they can open any local `.jtd` file directly via File → Open or drag-and-drop without installing Ichitaro.\n",
         "   - When the user asks **how to use soraneDocs, supported formats, Markdown/Marp/Workbook syntax, electronic filing, or MCP/ACP**, consult `search_sorane_help` / `read_sorane_help` (or `list_sorane_skills`) instead of guessing.\n",
         "   - When the user asks to **start electronic filing / form filling**, use `start_electronic_filing` when available and guide them using `help/electronic-filing.md`.\n",
         "   - When the user asks to create a new Markdown note, use `create_note` directly without asking for a filename.\n",
@@ -649,7 +649,7 @@ pub fn build_system_prompt(ctx: &HarnessContext) -> String {
             let availability = if sample.openable_here {
                 "openable here"
             } else {
-                "Web gallery at https://docs.sorane.dev / https://ibis.sorane.dev (on Desktop, open any local file directly via File → Open or drag-and-drop)"
+                "Web gallery at https://docs.sorane.dev (on Desktop, open any local file directly via File → Open or drag-and-drop)"
             };
             out.push_str(&format!(
                 "- [{}] {} (`{}` | `{}`) — {} [{}]\n",
@@ -733,7 +733,7 @@ mod tests {
             "samples/mynumber-law-2023-comparison.jtd",
             "mynumber-law-2023-comparison.jtd",
             "https://docs.sorane.dev/samples/mynumber-law-2023-comparison.jtd",
-            "https://ibis.sorane.dev/samples/mynumber-law-2023-comparison.jtd",
+            "https://docs.sorane.dev/samples/mynumber-law-2023-comparison.jtd",
             "一太郎",
         ] {
             assert_eq!(find_web_gallery_sample(&samples, query).unwrap().location, path);

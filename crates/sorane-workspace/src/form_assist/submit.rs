@@ -563,7 +563,7 @@ impl SoraneWorkspace {
         #[cfg(not(target_family = "wasm"))]
         {
             let origin = std::env::var("SORANE_SPOT_ORIGIN")
-                .unwrap_or_else(|_| "https://ibis.sorane.dev".to_string());
+                .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
             let relay_base = std::env::var("SORANE_DELIVERY_URL")
                 .unwrap_or_else(|_| "https://docs.sorane.dev".to_string());
             let mut session =

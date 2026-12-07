@@ -1318,7 +1318,7 @@ mod tests {
         use ring::rand::{SecureRandom as _, SystemRandom};
 
         let mut session =
-            DesktopCrossDeviceVcSession::new("https://ibis.sorane.dev", "https://docs.sorane.dev")
+            DesktopCrossDeviceVcSession::new("https://docs.sorane.dev", "https://docs.sorane.dev")
                 .expect("create session");
         assert!(session.tenant_id.starts_with("k1."));
         assert!(session.qr_uri.contains("vc_session="));

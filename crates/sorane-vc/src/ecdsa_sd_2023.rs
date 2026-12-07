@@ -415,10 +415,10 @@ mod tests {
         let (cred, base_proof) = issue_civ_ecdsa_sd_2023(
             &claims,
             &issuer,
-            "did:web:ibis.sorane.dev",
+            "did:web:docs.sorane.dev",
             "MyNumberCardCredential",
             "2026-11-30T00:00:00Z",
-            "did:web:ibis.sorane.dev#key-1",
+            "did:web:docs.sorane.dev#key-1",
         )
         .unwrap();
 

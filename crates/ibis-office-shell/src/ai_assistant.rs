@@ -1982,7 +1982,7 @@ impl BaseEditor {
                             "title": entry.title,
                             "name": entry.name,
                             "subtitle": entry.subtitle,
-                            "url": format!("https://ibis.sorane.dev{}", entry.location),
+                            "url": format!("https://docs.sorane.dev{}", entry.location),
                             "badge": entry.badge,
                             "openable_here": false,
                         })

@@ -10,11 +10,11 @@
 
 Phase 0〜3 でデスクトップ版（`SoraneWorkspace` + ローカル Vault + OS キーチェーン / `0600` 鍵保管 + `curl` `direct_post`）における **フォーム入力支援（XLSX / DOCX / Markdown / PDF）→ 選択的開示提出 → 提出レシート → 一括検証 BI** の一連の体験が完成した。
 
-Phase 4 では、このモデルを **`ibis.sorane.dev`（Web / PWA 版）**、**モバイル端末（Android / スマホ Wallet）**、および **標準業務・制度様式レシピ** へ安全に拡張する。
+Phase 4 では、このモデルを **`docs.sorane.dev`（Web / PWA 版）**、**モバイル端末（Android / スマホ Wallet）**、および **標準業務・制度様式レシピ** へ安全に拡張する。
 
 ---
 
-## 2. Web 版（`ibis.sorane.dev` × GitHub Vault）の成立性と境界設計
+## 2. Web 版（`docs.sorane.dev` × GitHub Vault）の成立性と境界設計
 
 ### 2.1 現状の土台
 
