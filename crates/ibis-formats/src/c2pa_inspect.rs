@@ -11,6 +11,7 @@ use ibis_ooxml::package::Package;
 use ibis_pdf::{CosObj, ObjectId, PdfContainer};
 use serde::{Deserialize, Serialize};
 
+#[cfg(all(not(target_family = "wasm"), feature = "c2pa-provenance"))]
 const MAX_ITEMS: usize = 8;
 const MAX_DOCUMENT_IMAGES: usize = 128;
 const MAX_SINGLE_IMAGE_BYTES: usize = 32 * 1024 * 1024;

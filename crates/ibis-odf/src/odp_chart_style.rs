@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 
-use roxmltree::{Document, Node};
+use roxmltree::Node;
 use crate::odp_text::esc;
 
 const CHART: &str = "urn:oasis:names:tc:opendocument:xmlns:chart:1.0";
