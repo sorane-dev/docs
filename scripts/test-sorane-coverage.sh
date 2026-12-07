@@ -16,7 +16,7 @@ for package in "${packages[@]}"; do
     package_args+=(-p "$package")
 done
 
-cargo llvm-cov clean --profraw-only --locked
+cargo llvm-cov clean --workspace --locked
 cargo llvm-cov --locked --no-report "${package_args[@]}"
 cargo llvm-cov --locked --no-report \
     -p ibis-formats --test pki \
