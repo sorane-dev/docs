@@ -2686,3 +2686,34 @@ shell.classification.applied-renamed	Applied classification label "{label}" and 
 shell.classification.cleared	Cleared classification label
 shell.classification.pdf-saved	Saved labeled PDF: {name}
 shell.classification.error-empty	Select at least one tag or enter a distribution scope or purpose.
+file.pdf-redact	FOI PDF Redaction…
+shell.pdf-redact.title	FOI PDF Redaction
+shell.pdf-redact.intro	Irreversibly removes text glyphs, annotations, Form XObject text, and image pixels under selected regions, verifies zero residual leaks, and exports a redacted copy (the original PDF is untouched).
+shell.pdf-redact.pdf-only	PDF redaction is available when a PDF document is open.
+shell.pdf-redact.presets	PII & Identifier Presets (click to toggle)
+shell.pdf-redact.preset.my-number	My Number
+shell.pdf-redact.preset.phone	Phone
+shell.pdf-redact.preset.email	Email
+shell.pdf-redact.preset.postal	Postal Code
+shell.pdf-redact.preset.bank	Bank Account
+shell.pdf-redact.preset.corp	Corporate No.
+shell.pdf-redact.preset.name	Name Field
+shell.pdf-redact.preset.address	Address Field
+shell.pdf-redact.category.query	Keyword
+shell.pdf-redact.queries	Additional keywords to redact (comma or newline separated)
+shell.pdf-redact.queries-placeholder	e.g. Taro Yamada, Planning Div, Contract-12345
+shell.pdf-redact.rescan	Rescan
+shell.pdf-redact.candidates-summary	Candidates: {selected} / {total} selected
+shell.pdf-redact.candidates-empty	No matching candidates found. Toggle presets or enter keywords and click Rescan.
+shell.pdf-redact.select-all	Select All
+shell.pdf-redact.select-none	Clear All
+shell.pdf-redact.reason-label	Override non-disclosure reason (leave blank to use suggested reason per item)
+shell.pdf-redact.reason-placeholder	e.g. Art.5(1), 5条1号, Redacted
+shell.pdf-redact.opt-stamp-reasons	Stamp white non-disclosure reason code inside each black box
+shell.pdf-redact.opt-forms	Recursively redact text inside Form XObjects
+shell.pdf-redact.opt-images	Destructively black out pixels in overlapping embedded images
+shell.pdf-redact.opt-strip-label	Strip classification label & banners before disclosure
+shell.pdf-redact.opt-audit	Write privacy-safe audit certificate JSON (*.audit.json)
+shell.pdf-redact.export	Redact & Save…
+shell.pdf-redact.error-empty	Select at least one candidate to redact.
+shell.pdf-redact.saved	Saved redacted PDF: {name} ({count} boxes, zero-leak verified)

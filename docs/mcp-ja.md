@@ -199,7 +199,8 @@ LIMIT 20
 - `pdf_merge`: 複数の PDF ファイルを指定順に結合して 1 つの PDF に書き出します。
 - `pdf_transform_pages`: 1 始まりのページ指定で抽出・並び替え・削除（未指定ページのオブジェクトを完全除去）・90 度単位の回転を行います。
 - `pdf_split`: 1 始まりのページ番号グループごとに複数の PDF ファイルへ分割します。
-- `pdf_redact`: 指定矩形（`boxes`）または検索文字列（`queries`）に該当するテキスト描画命令と注釈をコンテンツストリームから削除し、黒塗り矩形を描画したうえで完全再書き出し（`strip_metadata` 既定有効）を行います。
+- `app_list_pdf_redaction_candidates`: PDF 内の個人情報プリセット（`all_pii`、`my_number`、`phone`、`email`、`postal_code`、`bank_account`、`corporate_number`、`jp_name_field`、`jp_address_field`）や指定語句をスキャンし、ページ・座標矩形・推奨不開示理由（`5条1号` 等）付きで墨塗り候補を一覧化します。
+- `pdf_redact`: 情報公開用の不可逆 PDF 墨塗り。指定矩形（`boxes`）・語句（`queries`）・個人情報プリセット（`presets`）に該当する文字をグリフ単位で除去し、Form XObject の再帰墨塗り・埋め込み画像のピクセル黒塗り・交差注釈とメタデータ除去・完全再書き出しを行います。漏洩ゼロ自動検証（`verify` 既定有効）、黒塗り内への白字不開示理由印字（`reason_label` / `stamp_reason_labels`）、プライバシー安全な監査証明書 JSON 出力（`audit_path`）に対応します。
 
 ### 提出前リスク検査とサニタイズ（`doc_*`）
 

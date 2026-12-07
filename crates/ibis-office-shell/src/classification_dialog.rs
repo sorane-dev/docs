@@ -315,7 +315,7 @@ impl BaseEditor {
             .set(MEMORY_KEY, None::<Shared>);
     }
 
-    fn current_file_name_str(&self) -> Option<String> {
+    pub(crate) fn current_file_name_str(&self) -> Option<String> {
         #[cfg(not(target_family = "wasm"))]
         if let Some(name) = self
             .path

@@ -2684,3 +2684,34 @@ shell.classification.applied-renamed	分類ラベル「{label}」を適用し、
 shell.classification.cleared	分類ラベルを解除しました
 shell.classification.pdf-saved	ラベル付き PDF を保存しました: {name}
 shell.classification.error-empty	少なくとも 1 つのタグまたは配布範囲・目的を入力してください。
+file.pdf-redact	情報公開用の墨塗り（PDF）…
+shell.pdf-redact.title	情報公開用の PDF 墨塗り
+shell.pdf-redact.intro	選択した箇所の文字データ・注釈・Form XObject・画像ピクセルを不可逆に除去して黒塗りし、漏洩ゼロ検証を行った開示用コピーを保存します（元の PDF は変更されません）。
+shell.pdf-redact.pdf-only	墨塗り機能は PDF ファイルを開いているときに利用できます。
+shell.pdf-redact.presets	個人情報・識別子プリセット（クリックで切替）
+shell.pdf-redact.preset.my-number	マイナンバー
+shell.pdf-redact.preset.phone	電話番号
+shell.pdf-redact.preset.email	メールアドレス
+shell.pdf-redact.preset.postal	郵便番号
+shell.pdf-redact.preset.bank	口座番号
+shell.pdf-redact.preset.corp	法人番号
+shell.pdf-redact.preset.name	氏名欄
+shell.pdf-redact.preset.address	住所欄
+shell.pdf-redact.category.query	指定語句
+shell.pdf-redact.queries	追加の墨塗り語句（カンマ・読点・改行区切り）
+shell.pdf-redact.queries-placeholder	例: 山田太郎, 企画課, 契約番号12345
+shell.pdf-redact.rescan	再スキャン
+shell.pdf-redact.candidates-summary	検出候補: {selected} / {total} 件を選択中
+shell.pdf-redact.candidates-empty	該当する候補はありません。プリセットまたは追加語句を指定して再スキャンしてください。
+shell.pdf-redact.select-all	全選択
+shell.pdf-redact.select-none	全解除
+shell.pdf-redact.reason-label	不開示理由の共通上書き（空欄なら候補ごとの推奨理由を使用）
+shell.pdf-redact.reason-placeholder	例: 5条1号, 5条2号イ, 非開示
+shell.pdf-redact.opt-stamp-reasons	黒塗り内に不開示理由（例: 5条1号）を白字で印字する
+shell.pdf-redact.opt-forms	Form XObject 内の文字も再帰的に墨塗りする
+shell.pdf-redact.opt-images	埋め込み画像の該当領域を黒ピクセルで塗りつぶす
+shell.pdf-redact.opt-strip-label	公表前に機密区分ラベル・バナーを除去する
+shell.pdf-redact.opt-audit	監査証明書 JSON（*.audit.json、元の機微語句を含まない）を同時出力する
+shell.pdf-redact.export	墨塗りして保存…
+shell.pdf-redact.error-empty	墨塗りする候補を少なくとも 1 件選択してください。
+shell.pdf-redact.saved	墨塗り済み PDF を保存しました: {name}（{count} 箇所、漏洩ゼロ検証済み）

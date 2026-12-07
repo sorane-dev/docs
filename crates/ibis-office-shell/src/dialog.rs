@@ -485,6 +485,8 @@ impl BaseEditor {
             "font_setup_dialog" => { self.font_setup_discard(); return; }
             "classification_dialog" => { self.classification_dialog_discard(); return; }
             #[cfg(not(target_family = "wasm"))]
+            "pdf_redaction_dialog" => { self.pdf_redaction_dialog_discard(); return; }
+            #[cfg(not(target_family = "wasm"))]
             "ocr_setup_dialog" => { self.ocr_setup_discard(); return; }
             #[cfg(not(target_family = "wasm"))]
             "asr_setup_dialog" => { self.asr_setup_discard(); return; }
