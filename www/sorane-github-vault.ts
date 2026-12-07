@@ -1,15 +1,80 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // GitHub App login + Private repository creation/selection and start-view integration for soraneDocs Web.
 
+import type { RecentOpenInput } from './recent-files.js';
+
+export interface GitHubVaultConfig {
+  owner: string;
+  repo: string;
+  branch?: string;
+  rootPath?: string;
+}
+
+export interface GitHubSession {
+  configured: boolean;
+  loggedIn: boolean;
+  login: string | null;
+  vault: GitHubVaultConfig | null;
+  installUrl: string | null;
+}
+
+interface RepoStartItem {
+  title: string;
+  subtitle: string;
+  name: string;
+  url: string;
+  badge: string;
+}
+
+interface OpenedRepoFile {
+  path: string;
+  name?: string;
+  etag?: string;
+}
+
+interface GitHubRepoSummary {
+  owner: string;
+  repo: string;
+  fullName: string;
+  defaultBranch: string;
+  private: boolean;
+}
+
+declare global {
+  interface Window {
+    soraneRecordRecent?: (input: RecentOpenInput) => Promise<void>;
+    soraneSaveToGitHub?: (name: string, bytes: Uint8Array) => Promise<{ handled: boolean; name: string | null }>;
+    soraneSuggestNoteFileName?: (rawName: string, bytes: Uint8Array) => string;
+    ibisOfficeAiModels?: (copilotToken?: string) => Promise<string>;
+    ibisOfficeAiStream?: (body: string, csrf: string, onLine: (line: string) => void, copilotToken?: string) => Promise<void>;
+    ibisOfficeAiDirectModels?: (provider: string, baseUrl: string, apiKey: string) => Promise<string>;
+    ibisOfficeAiDirectStream?: (
+      provider: string,
+      baseUrl: string,
+      apiKey: string,
+      bodyJson: string,
+      onLine: (line: string) => void,
+    ) => Promise<void>;
+  }
+}
+
+type WindowWithOptions = Window & {
+  ibisOfficeOptions?: {
+    startView?: Record<string, unknown>;
+    defaultOpen?: string;
+    [key: string]: unknown;
+  };
+};
+
 const params = new URLSearchParams(location.search);
 if (!params.has('host')) {
-  let session = { configured: false, loggedIn: false, login: null, vault: null, installUrl: null };
+  let session: GitHubSession = { configured: false, loggedIn: false, login: null, vault: null, installUrl: null };
   let showingRepo = true;
-  let repoItems = [];
-  let openedRepoFile = null; // { path, name, etag }
+  let repoItems: RepoStartItem[] = [];
+  let openedRepoFile: OpenedRepoFile | null = null; // { path, name, etag }
 
-  function badgeFor(name) {
-    const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE';
+  function badgeFor(name: string): string {
+    const ext = name.includes('.') ? (name.split('.').pop() ?? 'FILE').toUpperCase() : 'FILE';
     if (ext === 'MARKDOWN') return 'MD';
     return ext.slice(0, 6);
   }
@@ -17,10 +82,12 @@ if (!params.has('host')) {
   function applyStartViewConfig() {
     const base = window.soraneStartBase;
     if (!base) return;
+    const w = window as WindowWithOptions;
     const googleState = window.soraneGoogleState;
-    const currentListTitle = window.ibisOfficeOptions?.startView?.listTitle ?? '';
+    const rawListTitle = w.ibisOfficeOptions?.startView?.listTitle;
+    const currentListTitle = typeof rawListTitle === 'string' ? rawListTitle : '';
     const googleListActive = Boolean(!session.loggedIn && googleState?.authenticated && currentListTitle.startsWith('Google Drive:'));
-    let selectAction;
+    let selectAction: { label: string; action: string };
     if (!session.loggedIn) {
       selectAction = googleState?.authenticated
         ? { label: `Google: ${googleState.email} ▾`, action: 'google-vault' }
@@ -31,19 +98,21 @@ if (!params.has('host')) {
       selectAction = { label: `GitHub: ${session.vault.owner}/${session.vault.repo} ▾`, action: 'github-vault' };
     }
 
-    const useRepoList = Boolean(session.loggedIn && session.vault && showingRepo);
+    const vault = session.vault;
+    const useRepoList = Boolean(session.loggedIn && vault && showingRepo);
+    const currentItems = w.ibisOfficeOptions?.startView?.items;
     const nextConfig = {
       ...base,
       selectAction,
-      listTitle: useRepoList
-        ? `GitHub: ${session.vault.owner}/${session.vault.repo} (${session.vault.branch})`
+      listTitle: useRepoList && vault
+        ? `GitHub: ${vault.owner}/${vault.repo} (${vault.branch})`
         : (googleListActive ? currentListTitle : base.listTitle),
       items: useRepoList
         ? repoItems
-        : (googleListActive ? (window.ibisOfficeOptions?.startView?.items || base.items) : base.items),
+        : (googleListActive ? (Array.isArray(currentItems) ? currentItems : base.items) : base.items),
     };
-    window.ibisOfficeOptions = {
-      ...(window.ibisOfficeOptions || {}),
+    w.ibisOfficeOptions = {
+      ...(w.ibisOfficeOptions || {}),
       startView: nextConfig,
     };
     if (typeof window.ibisOfficeSetStartView === 'function') {
@@ -64,7 +133,7 @@ if (!params.has('host')) {
         applyStartViewConfig();
         return;
       }
-      const data = await res.json();
+      const data = (await res.json()) as { files?: Array<{ name: string; path: string }> };
       repoItems = (data.files || []).map((f) => ({
         title: f.name,
         subtitle: f.path,
@@ -80,7 +149,7 @@ if (!params.has('host')) {
       const label = `${session.vault.owner}/${session.vault.repo}`;
       const relPaths = repoItems.map((f) => f.subtitle);
       window.ibisOfficeSetWebVaultTree?.(label, relPaths);
-      const isFormAssistDir = (p) => /^(profiles|forms|requests|credentials)\//i.test(p);
+      const isFormAssistDir = (p: string) => /^(profiles|forms|requests|credentials)\//i.test(p);
       const textItems = repoItems
         .filter((f) => /\.(md|markdown|lawtext|txt|sd-jwt|mdoc)$/i.test(f.name))
         .sort((a, b) => Number(isFormAssistDir(b.subtitle)) - Number(isFormAssistDir(a.subtitle)))
@@ -105,7 +174,7 @@ if (!params.has('host')) {
     try {
       const res = await fetch('/api/github/session', { credentials: 'same-origin' });
       if (res.ok) {
-        session = await res.json();
+        session = (await res.json()) as GitHubSession;
       }
     } catch {
       /* Keep unauthenticated fallback when API is unavailable. */
@@ -118,11 +187,11 @@ if (!params.has('host')) {
       const clean = new URL(location.href);
       clean.searchParams.delete('github');
       history.replaceState(null, '', clean.toString());
-      if (!session.vault) openRepoModal();
+      if (!session.vault) void openRepoModal();
     }
   }
 
-  function createModalShell(titleText) {
+  function createModalShell(titleText: string): { overlay: HTMLDivElement; dialog: HTMLDivElement } {
     const existing = document.getElementById('sorane-gh-modal');
     if (existing) existing.remove();
     const overlay = document.createElement('div');
@@ -254,10 +323,14 @@ if (!params.has('host')) {
       <input name="rootPath" placeholder="サブフォルダ (任意: docs)" style="padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:inherit" />
       <button type="submit" style="grid-column:1/-1;padding:8px 14px;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;color:#0f172a;font-weight:700;cursor:pointer">指定したリポジトリを設定</button>
     `;
+    const manualRepoInput = manualForm.elements.namedItem('repo') as HTMLInputElement;
+    const manualBranchInput = manualForm.elements.namedItem('branch') as HTMLInputElement;
+    const manualRootPathInput = manualForm.elements.namedItem('rootPath') as HTMLInputElement;
+    const createNameInput = createBox.elements.namedItem('name') as HTMLInputElement;
     if (session.vault) {
-      manualForm.elements.repo.value = `${session.vault.owner}/${session.vault.repo}`;
-      manualForm.elements.branch.value = session.vault.branch || '';
-      manualForm.elements.rootPath.value = session.vault.rootPath || '';
+      manualRepoInput.value = `${session.vault.owner}/${session.vault.repo}`;
+      manualBranchInput.value = session.vault.branch || '';
+      manualRootPathInput.value = session.vault.rootPath || '';
     }
     dialog.append(manualForm);
 
@@ -276,6 +349,7 @@ if (!params.has('host')) {
       leftActions.append(addRepo);
     }
     if (session.vault) {
+      const currentVault = session.vault;
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.textContent = showingRepo ? 'サンプル一覧を表示' : 'リポジトリのファイルを表示';
@@ -293,7 +367,7 @@ if (!params.has('host')) {
       syncHelpBtn.style.cssText = 'border:1px solid #bfdbfe;background:#eff6ff;color:#1d4ed8;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit;font-weight:600';
       syncHelpBtn.onclick = async () => {
         const confirmed = window.confirm(
-          `接続中のリポジトリ (${session.vault.owner}/${session.vault.repo}) の help/ フォルダへ最新ヘルプを転記・更新します。\nhelp/ 内の既存ファイルは上書きされますが、他のフォルダやメモは変更されません。続行しますか？`,
+          `接続中のリポジトリ (${currentVault.owner}/${currentVault.repo}) の help/ フォルダへ最新ヘルプを転記・更新します。\nhelp/ 内の既存ファイルは上書きされますが、他のフォルダやメモは変更されません。続行しますか？`,
         );
         if (!confirmed) return;
         syncHelpBtn.disabled = true;
@@ -305,7 +379,7 @@ if (!params.has('host')) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ lang: navigator.language || 'ja' }),
           });
-          const data = await res.json().catch(() => ({}));
+          const data = (await res.json().catch(() => ({}))) as { error?: string; count?: number; locale?: string };
           if (!res.ok) {
             showStatus(data.error || `ヘルプの転記に失敗しました (HTTP ${res.status})`, true);
             return;
@@ -336,7 +410,7 @@ if (!params.has('host')) {
     footer.append(leftActions, logoutBtn);
     dialog.append(footer);
 
-    function showStatus(msg, isError = false, linkUrl = null, linkLabel = null) {
+    function showStatus(msg: string, isError = false, linkUrl: string | null = null, linkLabel: string | null = null) {
       status.innerHTML = '';
       status.style.color = isError ? '#b91c1c' : '#475569';
       status.append(document.createTextNode(msg));
@@ -352,7 +426,7 @@ if (!params.has('host')) {
       }
     }
 
-    async function selectRepo(owner, repo, branch, rootPath) {
+    async function selectRepo(owner: string, repo: string, branch: string, rootPath: string) {
       showStatus(`${owner}/${repo} を設定しています…`);
       const res = await fetch('/api/github/vault', {
         method: 'POST',
@@ -360,12 +434,12 @@ if (!params.has('host')) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ owner, repo, branch, rootPath }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as { error?: string; vault?: GitHubVaultConfig };
       if (!res.ok) {
         showStatus(data.error || `設定に失敗しました (HTTP ${res.status})`, true);
         return;
       }
-      session.vault = data.vault;
+      session.vault = data.vault ?? null;
       showingRepo = true;
       await refreshRepoTree();
       overlay.remove();
@@ -373,7 +447,7 @@ if (!params.has('host')) {
 
     createBox.onsubmit = async (e) => {
       e.preventDefault();
-      const repoName = createBox.elements.name.value.trim() || 'soraneDocs';
+      const repoName = createNameInput.value.trim() || 'soraneDocs';
       showStatus(`Private リポジトリ ${session.login}/${repoName} を作成しています…`);
       const res = await fetch('/api/github/repos/create', {
         method: 'POST',
@@ -381,7 +455,17 @@ if (!params.has('host')) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: repoName, lang: navigator.language || 'ja' }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        reauthRequired?: boolean;
+        initFailed?: boolean;
+        installSettingsUrl?: string;
+        installUrl?: string;
+        repoUrl?: string;
+        fallbackCreateUrl?: string;
+        diagnostics?: { installation?: unknown };
+        vault?: GitHubVaultConfig;
+      };
       if (!res.ok) {
         if (res.status === 401 || data.reauthRequired) {
           showStatus(
@@ -413,7 +497,7 @@ if (!params.has('host')) {
         );
         return;
       }
-      session.vault = data.vault;
+      session.vault = data.vault ?? null;
       showingRepo = true;
       await refreshRepoTree();
       overlay.remove();
@@ -421,17 +505,17 @@ if (!params.has('host')) {
 
     manualForm.onsubmit = (e) => {
       e.preventDefault();
-      const raw = manualForm.elements.repo.value.trim();
+      const raw = manualRepoInput.value.trim();
       const parts = raw.split('/');
       if (parts.length !== 2 || !parts[0] || !parts[1]) {
         showStatus('owner/repo 形式で入力してください。', true);
         return;
       }
-      void selectRepo(parts[0], parts[1], manualForm.elements.branch.value.trim(), manualForm.elements.rootPath.value.trim());
+      void selectRepo(parts[0], parts[1], manualBranchInput.value.trim(), manualRootPathInput.value.trim());
     };
 
-    let allRepos = [];
-    function renderRepos(filterText) {
+    let allRepos: GitHubRepoSummary[] = [];
+    function renderRepos(filterText: string) {
       repoList.innerHTML = '';
       const q = filterText.trim().toLowerCase();
       const filtered = allRepos.filter((r) => !q || r.fullName.toLowerCase().includes(q));
@@ -456,7 +540,7 @@ if (!params.has('host')) {
         right.textContent = `${r.defaultBranch}${r.private ? ' · Private' : ' · Public'}`;
         row.append(left, right);
         row.onclick = () => {
-          void selectRepo(r.owner, r.repo, r.defaultBranch, manualForm.elements.rootPath.value.trim());
+          void selectRepo(r.owner, r.repo, r.defaultBranch, manualRootPathInput.value.trim());
         };
         repoList.append(row);
       }
@@ -466,7 +550,14 @@ if (!params.has('host')) {
 
     let needsInstallRefresh = false;
 
-    function updateInstallBanner(installed, canCreateRepo, installHref, repoSelection, installSettingsUrl, hasSoraneDocsRepo) {
+    function updateInstallBanner(
+      installed: boolean | undefined,
+      canCreateRepo: boolean | undefined,
+      installHref: string | undefined,
+      repoSelection: string | undefined,
+      installSettingsUrl: string | undefined,
+      hasSoraneDocsRepo: boolean,
+    ) {
       const href = installHref || session.installUrl;
       if (installed === false && href) {
         needsInstallRefresh = true;
@@ -597,18 +688,18 @@ if (!params.has('host')) {
     applyStartViewConfig();
   });
 
-  window.addEventListener('sorane:start-action', (event) => {
-    if (event.detail?.action === 'github-vault') {
+  window.addEventListener('sorane:start-action', (event: Event) => {
+    if ((event as CustomEvent<{ action?: string }>).detail?.action === 'github-vault') {
       void openRepoModal();
     }
   });
 
-  window.addEventListener('sorane:github-file-opened', (event) => {
-    openedRepoFile = event.detail || null;
+  window.addEventListener('sorane:github-file-opened', (event: Event) => {
+    openedRepoFile = (event as CustomEvent<OpenedRepoFile | null>).detail || null;
     if (openedRepoFile && session.loggedIn && session.vault && typeof window.soraneRecordRecent === 'function') {
       void window.soraneRecordRecent({
         source: 'github',
-        name: openedRepoFile.name || (openedRepoFile.path || '').split('/').pop(),
+        name: openedRepoFile.name || (openedRepoFile.path || '').split('/').pop() || 'untitled',
         github: {
           owner: session.vault.owner,
           repo: session.vault.repo,
@@ -619,7 +710,7 @@ if (!params.has('host')) {
     }
   });
 
-  async function saveToGitHub(name, bytes) {
+  async function saveToGitHub(name: string, bytes: Uint8Array): Promise<{ handled: boolean; name: string | null }> {
     if (!session.loggedIn || !session.vault) {
       return { handled: false, name: null };
     }
@@ -646,15 +737,15 @@ if (!params.has('host')) {
     if (!message || !message.trim()) {
       return { handled: Boolean(existingPath), name: null };
     }
-    const headers = { 'X-Commit-Message': message.trim() };
+    const headers: Record<string, string> = { 'X-Commit-Message': message.trim() };
     if (openedRepoFile?.etag) headers['If-Match'] = openedRepoFile.etag;
     const res = await fetch(`/api/github/file?path=${encodeURIComponent(targetPath)}`, {
       method: 'PUT',
       credentials: 'same-origin',
       headers,
-      body: bytes,
+      body: bytes as unknown as BodyInit,
     });
-    const data = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as { sha?: string; error?: string };
     if (res.ok && data.sha) {
       const savedName = targetPath.split('/').pop() || targetPath;
       openedRepoFile = { path: targetPath, name: savedName, etag: `"${data.sha}"` };
@@ -669,10 +760,11 @@ if (!params.has('host')) {
   window.soraneSaveToGitHub = saveToGitHub;
 
   // Keep supporting ibisoffice:download if dispatched by embed/export callers.
-  window.addEventListener('ibisoffice:download', (event) => {
-    const bytes = event.detail?.bytes;
+  window.addEventListener('ibisoffice:download', (event: Event) => {
+    const detail = (event as CustomEvent<{ bytes?: unknown; name?: string }>).detail;
+    const bytes = detail?.bytes;
     if (!(bytes instanceof Uint8Array)) return;
-    const rawName = event.detail?.name || 'Untitled.md';
+    const rawName = detail?.name || 'Untitled.md';
     const suggestedName = typeof window.soraneSuggestNoteFileName === 'function'
       ? window.soraneSuggestNoteFileName(rawName, bytes)
       : rawName;
@@ -683,14 +775,14 @@ if (!params.has('host')) {
     }).catch(() => {});
   });
 
-  let activeAiAbortController = null;
+  let activeAiAbortController: AbortController | null = null;
 
-  function normalizeBaseUrl(raw, fallback) {
+  function normalizeBaseUrl(raw: string | undefined, fallback: string): string {
     const trimmed = (raw || '').trim().replace(/\/+$/, '');
     return trimmed || fallback;
   }
 
-  function isLikelyNonChatModel(id) {
+  function isLikelyNonChatModel(id: string): boolean {
     const lower = id.toLowerCase();
     return (
       lower.includes('embedding') ||
@@ -705,7 +797,7 @@ if (!params.has('host')) {
     );
   }
 
-  function isFastModel(id) {
+  function isFastModel(id: string): boolean {
     const lower = id.toLowerCase();
     return (
       lower.includes('mini') ||
@@ -717,7 +809,7 @@ if (!params.has('host')) {
     );
   }
 
-  async function readSseLines(body, onLine) {
+  async function readSseLines(body: ReadableStream<Uint8Array>, onLine: (line: string) => void): Promise<void> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -725,7 +817,7 @@ if (!params.has('host')) {
       const { done, value } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      let nl;
+      let nl: number;
       while ((nl = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, nl).replace(/\r$/, '');
         buffer = buffer.slice(nl + 1);
@@ -746,13 +838,13 @@ if (!params.has('host')) {
     }
   };
 
-  window.ibisOfficeAiModels = async (copilotToken) => {
-    const headers = {};
+  window.ibisOfficeAiModels = async (copilotToken?: string) => {
+    const headers: Record<string, string> = {};
     const token = typeof copilotToken === 'string' ? copilotToken.trim() : '';
     if (token) {
       headers['X-Sorane-Copilot-Token'] = token;
     }
-    let res;
+    let res: Response;
     try {
       res = await fetch('/api/ai/models', { credentials: 'same-origin', headers });
     } catch {
@@ -762,19 +854,19 @@ if (!params.has('host')) {
       throw new Error('login_required');
     }
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
       const code = data.error || 'ai_failed';
       throw new Error(data.detail ? `${code}: ${data.detail}` : code);
     }
     return await res.text();
   };
 
-  window.ibisOfficeAiStream = async (body, csrf, onLine, copilotToken) => {
-    window.ibisOfficeAiAbort();
+  window.ibisOfficeAiStream = async (body: string, csrf: string, onLine: (line: string) => void, copilotToken?: string) => {
+    window.ibisOfficeAiAbort?.();
     const controller = new AbortController();
     activeAiAbortController = controller;
     try {
-      const headers = {
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Sorane-CSRF': csrf || '',
       };
@@ -782,7 +874,7 @@ if (!params.has('host')) {
       if (token) {
         headers['X-Sorane-Copilot-Token'] = token;
       }
-      let res;
+      let res: Response;
       try {
         res = await fetch('/api/ai/chat', {
           method: 'POST',
@@ -791,12 +883,12 @@ if (!params.has('host')) {
           body,
           signal: controller.signal,
         });
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') throw err;
         throw new Error('network_error');
       }
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
+        const data = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
         const code = data.error || (res.status === 401 ? 'login_required' : 'ai_failed');
         throw new Error(data.detail ? `${code}: ${data.detail}` : code);
       }
@@ -804,8 +896,8 @@ if (!params.has('host')) {
         throw new Error('ai_failed');
       }
       await readSseLines(res.body, onLine);
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('aborted');
       }
       throw err;
@@ -816,7 +908,7 @@ if (!params.has('host')) {
     }
   };
 
-  window.ibisOfficeAiDirectModels = async (provider, baseUrl, apiKey) => {
+  window.ibisOfficeAiDirectModels = async (provider: string, baseUrl: string, apiKey: string) => {
     const kind = (provider || 'openai').trim().toLowerCase();
     const key = (apiKey || '').trim();
     const defaultBase =
@@ -827,7 +919,7 @@ if (!params.has('host')) {
           : 'https://api.openai.com/v1';
     const base = normalizeBaseUrl(baseUrl, defaultBase).replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
     const url = `${base}/models`;
-    const headers = { Accept: 'application/json' };
+    const headers: Record<string, string> = { Accept: 'application/json' };
     if (kind === 'anthropic') {
       if (key) headers['x-api-key'] = key;
       headers['anthropic-version'] = '2023-06-01';
@@ -836,27 +928,30 @@ if (!params.has('host')) {
       headers.Authorization = `Bearer ${key}`;
     }
 
-    let res;
+    let res: Response;
     try {
       res = await fetch(url, { method: 'GET', headers });
     } catch {
       throw new Error('network_error');
     }
     if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
+      const data = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
       const msg = data?.error?.message || data?.message || `HTTP ${res.status}`;
       throw new Error(res.status === 401 ? 'invalid_api_key' : msg);
     }
-    const payload = await res.json().catch(() => ({}));
+    const payload = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string; name?: string; display_name?: string }>;
+      models?: Array<{ id?: string; name?: string; display_name?: string }>;
+    };
     const rawList = Array.isArray(payload?.data)
       ? payload.data
       : Array.isArray(payload?.models)
         ? payload.models
         : Array.isArray(payload)
-          ? payload
+          ? (payload as Array<{ id?: string; name?: string; display_name?: string }>)
           : [];
-    const seen = new Set();
-    const models = [];
+    const seen = new Set<string>();
+    const models: Array<{ key: string; label: string; maxInputChars: number; fast: boolean }> = [];
     for (const item of rawList) {
       const rawId = typeof item?.id === 'string' ? item.id : typeof item?.name === 'string' ? item.name : '';
       const id = rawId.trim().replace(/^models\//, '');
@@ -883,14 +978,29 @@ if (!params.has('host')) {
     });
   };
 
-  window.ibisOfficeAiDirectStream = async (provider, baseUrl, apiKey, bodyJson, onLine) => {
-    window.ibisOfficeAiAbort();
+  window.ibisOfficeAiDirectStream = async (
+    provider: string,
+    baseUrl: string,
+    apiKey: string,
+    bodyJson: string,
+    onLine: (line: string) => void,
+  ) => {
+    window.ibisOfficeAiAbort?.();
     const controller = new AbortController();
     activeAiAbortController = controller;
     try {
       const kind = (provider || 'openai').trim().toLowerCase();
       const key = (apiKey || '').trim();
-      const parsed = JSON.parse(bodyJson);
+      const parsed = JSON.parse(bodyJson) as {
+        model?: string;
+        messages?: Array<{
+          role: string;
+          content?: string;
+          tool_call_id?: string;
+          tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
+        }>;
+        tools?: Array<{ function?: { name?: string; description?: string; parameters?: unknown } }>;
+      };
       const defaultBase =
         kind === 'anthropic'
           ? 'https://api.anthropic.com/v1'
@@ -899,9 +1009,9 @@ if (!params.has('host')) {
             : 'https://api.openai.com/v1';
       const base = normalizeBaseUrl(baseUrl, defaultBase);
 
-      let url;
-      let headers;
-      let payload;
+      let url: string;
+      let headers: Record<string, string>;
+      let payload: string;
       if (kind === 'anthropic') {
         url = base.endsWith('/messages') ? base : `${base}/messages`;
         headers = {
@@ -911,13 +1021,13 @@ if (!params.has('host')) {
           'anthropic-dangerous-direct-browser-access': 'true',
           ...(key ? { 'x-api-key': key } : {}),
         };
-        const systemParts = [];
-        const turns = [];
+        const systemParts: string[] = [];
+        const turns: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
         for (const msg of parsed.messages || []) {
           if (msg.role === 'system' && msg.content) {
             systemParts.push(msg.content);
           } else if (msg.role === 'assistant') {
-            const blocks = [];
+            const blocks: Array<Record<string, unknown>> = [];
             if (msg.content) {
               blocks.push({ type: 'text', text: msg.content });
             }
@@ -925,12 +1035,12 @@ if (!params.has('host')) {
               for (const tc of msg.tool_calls) {
                 const fn = tc?.function;
                 if (!fn?.name) continue;
-                let inputObj = {};
+                let inputObj: Record<string, unknown> = {};
                 if (typeof fn.arguments === 'string' && fn.arguments.trim()) {
                   try {
-                    const parsedArgs = JSON.parse(fn.arguments);
+                    const parsedArgs = JSON.parse(fn.arguments) as unknown;
                     if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
-                      inputObj = parsedArgs;
+                      inputObj = parsedArgs as Record<string, unknown>;
                     }
                   } catch {
                     // Keep empty object on malformed arguments
@@ -948,7 +1058,7 @@ if (!params.has('host')) {
               turns.push({ role: 'assistant', content: blocks });
             }
           } else if (msg.role === 'tool') {
-            const toolBlock = {
+            const toolBlock: Record<string, unknown> = {
               type: 'tool_result',
               tool_use_id: msg.tool_call_id || '',
               content: typeof msg.content === 'string' ? msg.content : '',
@@ -966,7 +1076,9 @@ if (!params.has('host')) {
         const anthropicTools = Array.isArray(parsed.tools)
           ? parsed.tools
               .map((tool) => tool?.function)
-              .filter((fn) => fn && typeof fn.name === 'string' && fn.name.trim())
+              .filter((fn): fn is { name: string; description?: string; parameters?: unknown } =>
+                Boolean(fn && typeof fn.name === 'string' && fn.name.trim()),
+              )
               .map((fn) => ({
                 name: fn.name.trim(),
                 description: typeof fn.description === 'string' ? fn.description : '',
@@ -991,7 +1103,7 @@ if (!params.has('host')) {
           Accept: 'text/event-stream',
           ...(key ? { Authorization: `Bearer ${key}` } : {}),
         };
-        const directPayload = {
+        const directPayload: Record<string, unknown> = {
           model: parsed.model,
           messages: parsed.messages,
           stream: true,
@@ -1002,7 +1114,7 @@ if (!params.has('host')) {
         payload = JSON.stringify(directPayload);
       }
 
-      let res;
+      let res: Response;
       try {
         res = await fetch(url, {
           method: 'POST',
@@ -1010,12 +1122,12 @@ if (!params.has('host')) {
           body: payload,
           signal: controller.signal,
         });
-      } catch (err) {
-        if (err && err.name === 'AbortError') throw err;
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === 'AbortError') throw err;
         throw new Error('network_error');
       }
       if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
+        const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string }; message?: string };
         const detail = errData?.error?.message || errData?.message || '';
         if (res.status === 401) throw new Error('invalid_api_key');
         if (res.status === 429) throw new Error('rate_limited');
@@ -1025,16 +1137,22 @@ if (!params.has('host')) {
         throw new Error('ai_failed');
       }
       if (kind === 'anthropic') {
-        const blockToToolIdx = new Map();
+        const blockToToolIdx = new Map<number, number>();
         let nextToolIdx = 0;
         await readSseLines(res.body, (line) => {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) return;
           const data = trimmed.slice(5).trim();
           if (!data) return;
-          let ev;
+          let ev: {
+            type?: string;
+            index?: number;
+            content_block?: { type?: string; id?: string; name?: string };
+            delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string };
+            error?: { message?: string };
+          };
           try {
-            ev = JSON.parse(data);
+            ev = JSON.parse(data) as typeof ev;
           } catch {
             return;
           }
@@ -1098,8 +1216,8 @@ if (!params.has('host')) {
       } else {
         await readSseLines(res.body, onLine);
       }
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('aborted');
       }
       throw err;

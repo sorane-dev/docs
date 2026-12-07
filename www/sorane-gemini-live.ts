@@ -3,8 +3,62 @@
 
 export const DEFAULT_GEMINI_LIVE_MODEL = 'gemini-2.5-flash-native-audio-preview-12-2025';
 
-export function selectPreferredLiveModel(liveModels, defaultLiveModel) {
-  const list = Array.isArray(liveModels) ? liveModels.filter((m) => m && typeof m.key === 'string' && m.key) : [];
+export interface LiveModelOption {
+  key: string;
+  label?: string;
+}
+
+export interface LiveModelCatalog {
+  live_models?: LiveModelOption[];
+  default_live_model?: string;
+}
+
+export interface LiveOpenedFile {
+  id: string;
+  name: string;
+}
+
+export interface LiveEditRecord {
+  before: string;
+  after: string;
+  summary: string;
+  undoDepth: number;
+}
+
+export interface LiveToolCall {
+  id?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+}
+
+export interface LiveToolResult {
+  ok?: boolean;
+  error?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+export interface LiveDocumentControllerOptions {
+  getOpenedFile?: () => LiveOpenedFile | null;
+  readFileText: (fileId: string) => Promise<string>;
+  saveFileText: (params: { id?: string; name?: string; content: string }) => Promise<unknown>;
+  onHydrate?: (name: string, content: string) => void;
+  onEditRecorded?: (record: LiveEditRecord) => void;
+}
+
+export interface OpenGeminiLiveModalOptions extends Omit<LiveDocumentControllerOptions, 'onEditRecorded'> {
+  getLiveModels?: () => Promise<LiveModelCatalog>;
+}
+
+declare global {
+  interface Window {
+    ibisOfficeLiveToolCall?: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+    webkitAudioContext?: typeof AudioContext;
+  }
+}
+
+export function selectPreferredLiveModel(liveModels?: LiveModelOption[] | null, defaultLiveModel?: string): string {
+  const list = Array.isArray(liveModels) ? liveModels.filter((m): m is LiveModelOption => Boolean(m && typeof m.key === 'string' && m.key)) : [];
   if (typeof defaultLiveModel === 'string' && list.some((m) => m.key === defaultLiveModel)) {
     return defaultLiveModel;
   }
@@ -17,7 +71,7 @@ export function selectPreferredLiveModel(liveModels, defaultLiveModel) {
   );
 }
 
-export function bytesToBase64(bytes) {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
@@ -26,7 +80,7 @@ export function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-export function base64ToBytes(base64) {
+export function base64ToBytes(base64: string): Uint8Array {
   const binary = atob(base64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -35,7 +89,7 @@ export function base64ToBytes(base64) {
   return bytes;
 }
 
-export function downsampleFloat32ToPcm16Base64(float32, inputSampleRate, targetSampleRate = 16000) {
+export function downsampleFloat32ToPcm16Base64(float32: Float32Array, inputSampleRate: number, targetSampleRate = 16000): string {
   const ratio = inputSampleRate / targetSampleRate;
   const outLength = Math.max(1, Math.floor(float32.length / ratio));
   const pcm16 = new Int16Array(outLength);
@@ -55,7 +109,7 @@ export function downsampleFloat32ToPcm16Base64(float32, inputSampleRate, targetS
   return bytesToBase64(new Uint8Array(pcm16.buffer));
 }
 
-export function pcm16Base64ToFloat32(base64) {
+export function pcm16Base64ToFloat32(base64: string): Float32Array {
   const bytes = base64ToBytes(base64);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const samples = Math.floor(bytes.byteLength / 2);
@@ -136,6 +190,10 @@ export function buildLiveSetupMessage({
   model = DEFAULT_GEMINI_LIVE_MODEL,
   systemInstruction,
   tools = getLiveDocumentToolDeclarations(),
+}: {
+  model?: string;
+  systemInstruction?: string;
+  tools?: ReturnType<typeof getLiveDocumentToolDeclarations>;
 } = {}) {
   const normalizedModel = model.startsWith('models/') ? model : `models/${model}`;
   return {
@@ -171,7 +229,7 @@ export function buildLiveSetupMessage({
   };
 }
 
-export function buildLiveAudioChunkMessage(pcm16Base64, sampleRate = 16000) {
+export function buildLiveAudioChunkMessage(pcm16Base64: string, sampleRate = 16000) {
   return {
     realtimeInput: {
       mediaChunks: [
@@ -184,7 +242,7 @@ export function buildLiveAudioChunkMessage(pcm16Base64, sampleRate = 16000) {
   };
 }
 
-export function buildLiveTextTurnMessage(text, turnComplete = true) {
+export function buildLiveTextTurnMessage(text: string, turnComplete = true) {
   return {
     clientContent: {
       turns: [{ role: 'user', parts: [{ text }] }],
@@ -193,7 +251,7 @@ export function buildLiveTextTurnMessage(text, turnComplete = true) {
   };
 }
 
-export function buildLiveToolResponseMessage(functionResponses) {
+export function buildLiveToolResponseMessage(functionResponses: Array<{ id?: string; name?: string; response: LiveToolResult }>) {
   return {
     toolResponse: {
       functionResponses,
@@ -201,7 +259,7 @@ export function buildLiveToolResponseMessage(functionResponses) {
   };
 }
 
-function formatNumberedLines(content, startLine = 1, lineCount = 200) {
+function formatNumberedLines(content: string, startLine = 1, lineCount = 200) {
   const lines = content.split('\n');
   const start = Math.max(1, Math.floor(startLine));
   const count = Math.max(1, Math.min(400, Math.floor(lineCount)));
@@ -215,7 +273,7 @@ function formatNumberedLines(content, startLine = 1, lineCount = 200) {
   };
 }
 
-function findUniqueMatch(content, expected) {
+function findUniqueMatch(content: string, expected: string): { error: 'expected_not_unique' | 'expected_not_found' } | { error?: undefined; index: number; length: number } {
   const firstIdx = content.indexOf(expected);
   if (firstIdx !== -1) {
     if (content.indexOf(expected, firstIdx + 1) !== -1) {
@@ -236,7 +294,7 @@ function findUniqueMatch(content, expected) {
   return { error: 'expected_not_found' };
 }
 
-function findUniqueTrailingAnchor(text) {
+function findUniqueTrailingAnchor(text: string): string {
   if (!text) return '';
   for (let len = Math.min(text.length, 64); len <= text.length; len = Math.min(text.length, len * 2)) {
     const suffix = text.slice(text.length - len);
@@ -255,12 +313,12 @@ export function createLiveDocumentController({
   saveFileText,
   onHydrate,
   onEditRecorded,
-}) {
+}: LiveDocumentControllerOptions) {
   let cachedFileId = '';
-  let cachedText = null;
-  const undoStack = [];
+  let cachedText: string | null = null;
+  const undoStack: Array<{ before: string; after: string; summary: string }> = [];
 
-  const recordEdit = (before, after, summary) => {
+  const recordEdit = (before: string, after: string, summary: string) => {
     undoStack.push({ before, after, summary });
     if (undoStack.length > 20) undoStack.shift();
     onEditRecorded?.({ before, after, summary, undoDepth: undoStack.length });
@@ -269,7 +327,7 @@ export function createLiveDocumentController({
   const readWasmOrDrive = async () => {
     if (typeof window !== 'undefined' && typeof window.ibisOfficeLiveToolCall === 'function') {
       try {
-        const delegated = await window.ibisOfficeLiveToolCall('read_active_document', {});
+        const delegated = (await window.ibisOfficeLiveToolCall('read_active_document', {})) as LiveToolResult | null | undefined;
         if (delegated && typeof delegated === 'object' && delegated.ok && typeof delegated.content === 'string') {
           return { source: 'wasm_editor', name: getOpenedFile?.()?.name || 'Active Document', content: delegated.content };
         }
@@ -289,12 +347,17 @@ export function createLiveDocumentController({
     return { source: 'google_drive', fileId: active.id, name: active.name, content: cachedText };
   };
 
-  const applyReplace = async (expected, replacement, beforeContent, summary) => {
+  const applyReplace = async (
+    expected: string,
+    replacement: string,
+    beforeContent: string,
+    summary: string,
+  ): Promise<LiveToolResult> => {
     if (typeof window !== 'undefined' && typeof window.ibisOfficeLiveToolCall === 'function') {
       try {
-        const delegated = await window.ibisOfficeLiveToolCall('replace_document_text', { expected, replacement });
-        if (delegated !== undefined) {
-          if (delegated && delegated.ok) {
+        const delegated = (await window.ibisOfficeLiveToolCall('replace_document_text', { expected, replacement })) as LiveToolResult | null | undefined;
+        if (delegated !== undefined && delegated !== null) {
+          if (delegated.ok) {
             const afterContent = expected === ''
               ? replacement
               : beforeContent.replace(expected, replacement);
@@ -320,11 +383,14 @@ export function createLiveDocumentController({
       updated = replacement;
     } else {
       const match = findUniqueMatch(beforeContent, expected);
-      if (match.error === 'expected_not_found') {
+      if ('error' in match && match.error === 'expected_not_found') {
         return { error: 'expected_not_found', message: '指定された expected が文書内に見つかりません。read_active_document で最新内容を確認してください。' };
       }
-      if (match.error === 'expected_not_unique') {
+      if ('error' in match && match.error === 'expected_not_unique') {
         return { error: 'expected_not_unique', message: 'expected が複数箇所に一致しました。前後の文脈をもう少し長く指定してください。' };
+      }
+      if ('error' in match) {
+        return { error: match.error };
       }
       updated = beforeContent.slice(0, match.index) + replacement + beforeContent.slice(match.index + match.length);
     }
@@ -357,10 +423,10 @@ export function createLiveDocumentController({
       if (typeof window !== 'undefined' && typeof window.ibisOfficeLiveToolCall === 'function') {
         const anchor = findUniqueTrailingAnchor(doc.content);
         if (doc.content.length <= 32_768) {
-          const delegated = await window.ibisOfficeLiveToolCall('replace_document_text', {
+          const delegated = (await window.ibisOfficeLiveToolCall('replace_document_text', {
             expected: doc.content,
             replacement: last.before,
-          });
+          })) as LiveToolResult | null | undefined;
           if (delegated && delegated.ok) {
             onEditRecorded?.({ before: doc.content, after: last.before, summary: '元に戻しました', undoDepth: undoStack.length });
             return { ok: true, reverted: last.summary, undoDepth: undoStack.length };
@@ -390,7 +456,7 @@ export function createLiveDocumentController({
         truncated: doc.content.length > 4000,
       };
     },
-    async executeToolCall(call) {
+    async executeToolCall(call: LiveToolCall): Promise<LiveToolResult> {
       const name = call?.name || '';
       const args = (call?.args && typeof call.args === 'object') ? call.args : {};
 
@@ -442,7 +508,7 @@ export function createLiveDocumentController({
   };
 }
 
-let closeLivePanel;
+let closeLivePanel: (() => void) | undefined;
 
 export function openGeminiLiveModal({
   getOpenedFile,
@@ -450,7 +516,7 @@ export function openGeminiLiveModal({
   readFileText,
   saveFileText,
   onHydrate,
-}) {
+}: OpenGeminiLiveModalOptions): void {
   closeLivePanel?.();
 
   // Floating bottom-right panel so the user can watch the editor update live while talking.
@@ -494,7 +560,7 @@ export function openGeminiLiveModal({
   modelInput.setAttribute('aria-label', 'カスタム Live モデル名');
   modelInput.style.cssText = 'display:none;width:100%;padding:6px 8px;border:1px solid #cbd5e1;border-radius:8px;font:11px monospace';
 
-  const setModelOptions = (models, preferredKey) => {
+  const setModelOptions = (models: LiveModelOption[], preferredKey?: string) => {
     modelSelect.textContent = '';
     const list = Array.isArray(models) && models.length > 0
       ? models
@@ -585,7 +651,7 @@ export function openGeminiLiveModal({
 
   document.body.append(panel);
 
-  const appendLog = (kind, text) => {
+  const appendLog = (kind: 'tool' | 'user' | 'system' | 'ai', text: string) => {
     const row = document.createElement('div');
     row.style.cssText = kind === 'tool'
       ? 'color:#93c5fd;font-family:monospace;font-size:11px'
@@ -619,14 +685,14 @@ export function openGeminiLiveModal({
   }
 
   let session = 0;
-  let ws = null;
-  let audioCtx = null;
-  let micStream = null;
-  let micSource = null;
-  let micProcessor = null;
+  let ws: WebSocket | null = null;
+  let audioCtx: AudioContext | null = null;
+  let micStream: MediaStream | null = null;
+  let micSource: MediaStreamAudioSourceNode | null = null;
+  let micProcessor: ScriptProcessorNode | null = null;
   let muted = false;
   let nextPlayTime = 0;
-  let activeSources = [];
+  let activeSources: AudioBufferSourceNode[] = [];
 
   const docController = createLiveDocumentController({
     getOpenedFile,
@@ -667,12 +733,12 @@ export function openGeminiLiveModal({
     }
   };
 
-  const playPcm24k = (base64) => {
+  const playPcm24k = (base64: string) => {
     if (!audioCtx) return;
     const float32 = pcm16Base64ToFloat32(base64);
     if (float32.length === 0) return;
     const buffer = audioCtx.createBuffer(1, float32.length, 24000);
-    buffer.copyToChannel(float32, 0);
+    buffer.copyToChannel(float32 as Float32Array<ArrayBuffer>, 0);
     const source = audioCtx.createBufferSource();
     source.buffer = buffer;
     source.connect(audioCtx.destination);
@@ -774,15 +840,16 @@ export function openGeminiLiveModal({
       }
       micStream = stream;
       const wsProto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${wsProto}//${location.host}/api/google/gemini/live`);
+      const socket = new WebSocket(`${wsProto}//${location.host}/api/google/gemini/live`);
+      ws = socket;
 
-      ws.onopen = () => {
+      socket.onopen = () => {
         if (!isCurrent()) return;
         statusLine.textContent = '状態: Live API セッション初期化中…';
-        ws.send(JSON.stringify(buildLiveSetupMessage({ model: getSelectedModel() })));
+        socket.send(JSON.stringify(buildLiveSetupMessage({ model: getSelectedModel() })));
       };
 
-      ws.onmessage = async (event) => {
+      socket.onmessage = async (event) => {
         let rawText = '';
         if (typeof event.data === 'string') {
           rawText = event.data;
@@ -807,7 +874,7 @@ export function openGeminiLiveModal({
 
           const initialCtx = await docController.readInitialContext().catch(() => null);
           if (!isCurrent()) return;
-          if (initialCtx && ws.readyState === WebSocket.OPEN) {
+          if (initialCtx && socket.readyState === WebSocket.OPEN) {
             const ctxSummary = [
               `現在開いている文書: ${initialCtx.name} (${initialCtx.source}, ${initialCtx.length}文字)`,
               initialCtx.truncated ? '以下は冒頭4000文字のプレビューです:' : '現在の内容:',
@@ -815,24 +882,24 @@ export function openGeminiLiveModal({
               initialCtx.preview,
               '```',
             ].join('\n');
-            ws.send(JSON.stringify(buildLiveTextTurnMessage(ctxSummary, false)));
+            socket.send(JSON.stringify(buildLiveTextTurnMessage(ctxSummary, false)));
             appendLog('system', `文書コンテキストを共有しました (${initialCtx.name})`);
           }
 
-          micSource = audioCtx.createMediaStreamSource(micStream);
-          micProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
+          micSource = context.createMediaStreamSource(stream);
+          micProcessor = context.createScriptProcessor(4096, 1, 1);
           micProcessor.onaudioprocess = (audioEvent) => {
-            if (!isCurrent() || ws.readyState !== WebSocket.OPEN || muted) return;
+            if (!isCurrent() || socket.readyState !== WebSocket.OPEN || muted) return;
             const input = audioEvent.inputBuffer.getChannelData(0);
             let sumSq = 0;
             for (let i = 0; i < input.length; i += 4) sumSq += input[i] * input[i];
             const rms = Math.sqrt(sumSq / Math.max(1, input.length / 4));
             levelBar.style.width = `${Math.min(100, Math.round(rms * 400))}%`;
-            const pcmBase64 = downsampleFloat32ToPcm16Base64(input, audioCtx.sampleRate, 16000);
-            ws.send(JSON.stringify(buildLiveAudioChunkMessage(pcmBase64, 16000)));
+            const pcmBase64 = downsampleFloat32ToPcm16Base64(input, context.sampleRate, 16000);
+            socket.send(JSON.stringify(buildLiveAudioChunkMessage(pcmBase64, 16000)));
           };
           micSource.connect(micProcessor);
-          micProcessor.connect(audioCtx.destination);
+          micProcessor.connect(context.destination);
           return;
         }
 

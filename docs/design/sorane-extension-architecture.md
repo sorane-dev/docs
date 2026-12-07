@@ -54,7 +54,7 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
   - **`crates/ibis-formats/src/binary_inspect/`**: 2,441 行の単一ファイルを `mod.rs`（フォーマット判別）, `container.rs`（ZIP/CFB コンテナ・OLE プロパティ）, `analysis.rs`（Hex/統計/検索/差分/Markdown 要約）, `schema.rs`（スキーマオーバーレイ・構造レコード）, `rescue.rs`（修復・文字コード変換）の 5 モジュールへ分割。
   - **`crates/ibis-doc-service/src/tools_sqlite/`**: 3,630 行の単一ファイルを `mod.rs`（ツール定義・エントリポイント）, `legacy_db.rs`（Jet/ESE/PST/DBF/XML/固定長/BSON/Tensor 変換）, `query.rs`（SQLite クエリ・Dataset ローダ）, `reports.rs`（クエリレポート・リフレッシュ）へ分割。
   - **`crates/ibis-doc-service/src/tools_security/`**: 2,033 行の単一ファイルを `mod.rs`（パスワード強度・PDF 保護・機密ラベル・透かし・ツール定義）, `distribution.rs`（配布パッケージ・鍵ハンドオフ）, `envelope.rs`（来歴・分離署名・age/OpenPGP 暗号化エンベロープ）へ分割。
+  - **Web 独自スクリプトの strict TypeScript 化 (`www/sorane-*.ts`)**: `www/sorane-{start,github-vault,google-vault,webcrypto-vc,gemini-live}.js`（計 5 ファイル・約 3,800 行の生 JS）をすべて `.ts` へ移行し、TypeScript 7.0 (`--strict`) で型付け・`www/tsconfig.json` および `npm run build:test:web` / `npm run test:web` パイプラインへ統合（生成 `.js` は `.gitignore` で除外）。
 - **今後の段階的整理対象**:
-  1. **Web 側の型安全性強化**: `www/sorane-{github-vault,google-vault,webcrypto-vc,gemini-live}.js`（計 3,573 行の生 JS）を `tsc` ビルドパイプラインへ統合し TypeScript 化する。
-  2. **追加ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、および `base_view.rs` のサブモジュール分割（並行開発が落ち着いたタイミングで実施）。
+  1. **追加ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、および `base_view.rs` のサブモジュール分割（並行開発が落ち着いたタイミングで実施）。
 

@@ -3,64 +3,151 @@
 
 import { openGeminiLiveModal } from './sorane-gemini-live.js';
 
-export function createGoogleVaultClient(fetchImpl = fetch) {
-  const fetchJson = async (url, init = {}) => {
+export interface GoogleSession {
+  authenticated: boolean;
+  configured: boolean;
+  include_gemini: boolean;
+  email: string | null;
+  display_name?: string | null;
+  org_domain: string | null;
+  vault_folder_id: string | null;
+}
+
+export interface GoogleDriveFile {
+  id: string;
+  name: string;
+  mimeType?: string;
+  modifiedTime?: string;
+}
+
+export interface OpenedGoogleFile {
+  id: string;
+  name: string;
+}
+
+export interface GoogleLoginOptions {
+  includeGemini?: boolean;
+  hostedDomain?: string;
+  redirect?: string;
+}
+
+export interface SaveGoogleFileParams {
+  id?: string;
+  name?: string;
+  content: BodyInit;
+  mimeType?: string;
+  folderId?: string | null;
+}
+
+export interface GoogleHttpError extends Error {
+  status?: number;
+  detail?: unknown;
+}
+
+interface StartViewConfig {
+  selectAction?: { label: string; action: string };
+  listTitle?: string;
+  items?: Array<{
+    title: string;
+    subtitle: string;
+    name: string;
+    url: string;
+    badge: string;
+  }>;
+  [key: string]: unknown;
+}
+
+declare global {
+  interface Window {
+    soraneStartBase?: StartViewConfig;
+    ibisOfficeSetStartView?: (config: Record<string, unknown>) => void;
+    ibisOfficeSetWebVaultTree?: (label: string, relPaths: string[]) => void;
+    ibisOfficeHydrateWebVaultFile?: (name: string, content: string) => void;
+    ibisOfficeAiAbort?: () => void;
+    ibisOfficeGoogleAiAbort?: () => void;
+    ibisOfficeGoogleAiModels?: () => Promise<string>;
+    ibisOfficeGoogleAiStream?: (body: string, onLine: (line: string) => void) => Promise<void>;
+    soraneGoogleVault?: ReturnType<typeof createGoogleVaultClient>;
+    soraneGoogleState?: GoogleSession;
+    soraneOpenGoogleModal?: () => Promise<void>;
+    soraneOpenGeminiLiveModal?: () => void;
+    soraneOpenGitHubModal?: () => void;
+    soraneSaveToGoogleDrive?: (
+      name: string,
+      bytes: Uint8Array,
+    ) => Promise<{ handled: boolean; name: string | null }>;
+    soraneSilentVaultSave?: (name: string, bytes: Uint8Array) => void;
+  }
+}
+
+type WindowWithOptions = Window & {
+  ibisOfficeOptions?: {
+    startView?: Record<string, unknown>;
+    defaultOpen?: string;
+    [key: string]: unknown;
+  };
+};
+
+export function createGoogleVaultClient(fetchImpl: typeof fetch = fetch) {
+  const fetchJson = async <T = Record<string, unknown>>(url: string, init: RequestInit = {}): Promise<T> => {
     const res = await fetchImpl(url, { credentials: 'same-origin', ...init });
-    const data = await res.json().catch(() => ({}));
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
-      const err = new Error(data.error || `HTTP ${res.status}`);
+      const err: GoogleHttpError = new Error(
+        typeof data.error === 'string' && data.error ? data.error : `HTTP ${res.status}`,
+      );
       err.status = res.status;
       if (data.detail) err.detail = data.detail;
       throw err;
     }
-    return data;
+    return data as T;
   };
 
   return {
-    getSession() {
-      return fetchJson('/api/google/auth/session');
+    getSession(): Promise<GoogleSession> {
+      return fetchJson<GoogleSession>('/api/google/auth/session');
     },
-    buildLoginUrl(options = {}) {
+    buildLoginUrl(options: GoogleLoginOptions = {}): string {
       const url = new URL('/api/google/auth/login', typeof location !== 'undefined' ? location.origin : 'https://docs.sorane.dev');
       if (options.includeGemini) url.searchParams.set('include_gemini', '1');
       if (options.hostedDomain) url.searchParams.set('hd', options.hostedDomain);
       if (options.redirect) url.searchParams.set('redirect', options.redirect);
       return url.pathname + url.search;
     },
-    logout() {
+    logout(): Promise<Record<string, unknown>> {
       return fetchJson('/api/google/auth/logout', { method: 'POST' });
     },
-    initVault(folderName = 'soraneDocs') {
-      return fetchJson('/api/google/drive/vault/init', {
+    initVault(folderName = 'soraneDocs'): Promise<{ folder_id: string }> {
+      return fetchJson<{ folder_id: string }>('/api/google/drive/vault/init', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ folder_name: folderName }),
       });
     },
-    listFiles(folderId) {
+    listFiles(folderId?: string | null): Promise<{ files?: GoogleDriveFile[] }> {
       const q = folderId ? `?folder_id=${encodeURIComponent(folderId)}` : '';
-      return fetchJson(`/api/google/drive/files${q}`);
+      return fetchJson<{ files?: GoogleDriveFile[] }>(`/api/google/drive/files${q}`);
     },
-    async readFileText(fileId) {
+    async readFileText(fileId: string): Promise<string> {
       const res = await fetchImpl(`/api/google/drive/file?id=${encodeURIComponent(fileId)}`, {
         credentials: 'same-origin',
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.text();
     },
-    async saveFile({ id, name, content, mimeType = 'text/markdown', folderId }) {
+    async saveFile({ id, name, content, mimeType = 'text/markdown', folderId }: SaveGoogleFileParams): Promise<{ id?: string; name?: string }> {
       const params = new URLSearchParams();
       if (id) params.set('id', id);
       if (name) params.set('name', name);
       if (mimeType) params.set('mime_type', mimeType);
       if (folderId) params.set('folder_id', folderId);
-      return fetchJson(`/api/google/drive/file?${params.toString()}`, {
+      return fetchJson<{ id?: string; name?: string }>(`/api/google/drive/file?${params.toString()}`, {
         method: 'PUT',
         headers: { 'content-type': mimeType },
         body: content,
       });
     },
-    generateWithGemini(promptOrRequest, model = 'gemini-2.5-flash') {
+    generateWithGemini(promptOrRequest: string | Record<string, unknown>, model = 'gemini-2.5-flash'): Promise<Record<string, unknown>> {
       const requestBody = typeof promptOrRequest === 'string'
         ? { contents: [{ parts: [{ text: promptOrRequest }] }] }
         : promptOrRequest;
@@ -70,16 +157,16 @@ export function createGoogleVaultClient(fetchImpl = fetch) {
         body: JSON.stringify({ model, request: requestBody }),
       });
     },
-    async getGeminiModels() {
+    async getGeminiModels(): Promise<string> {
       const res = await fetchImpl('/api/google/gemini/models', { credentials: 'same-origin' });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        const code = data.error || (res.status === 401 ? 'google_login_required' : 'ai_failed');
-        throw new Error(data.detail ? `${code}: ${data.detail}` : code);
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        const code = (typeof data.error === 'string' && data.error) || (res.status === 401 ? 'google_login_required' : 'ai_failed');
+        throw new Error(data.detail ? `${code}: ${String(data.detail)}` : code);
       }
       return res.text();
     },
-    async streamGeminiChat(bodyJson, onLine, signal) {
+    async streamGeminiChat(bodyJson: string, onLine: (line: string) => void, signal?: AbortSignal): Promise<void> {
       const res = await fetchImpl('/api/google/gemini/stream', {
         method: 'POST',
         credentials: 'same-origin',
@@ -88,9 +175,9 @@ export function createGoogleVaultClient(fetchImpl = fetch) {
         signal,
       });
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        const code = data.error || (res.status === 401 ? 'google_login_required' : 'ai_failed');
-        throw new Error(data.detail ? `${code}: ${data.detail}` : code);
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        const code = (typeof data.error === 'string' && data.error) || (res.status === 401 ? 'google_login_required' : 'ai_failed');
+        throw new Error(data.detail ? `${code}: ${String(data.detail)}` : code);
       }
       if (!res.body) throw new Error('ai_failed');
       const reader = res.body.getReader();
@@ -115,12 +202,12 @@ export function createGoogleVaultClient(fetchImpl = fetch) {
   };
 }
 
-function badgeFor(name) {
-  const ext = name.includes('.') ? name.split('.').pop().toUpperCase() : 'FILE';
+function badgeFor(name: string): string {
+  const ext = name.includes('.') ? (name.split('.').pop() ?? 'FILE').toUpperCase() : 'FILE';
   return ext === 'MARKDOWN' ? 'MD' : ext.slice(0, 6);
 }
 
-function mimeForName(name) {
+function mimeForName(name: string): string {
   const lower = String(name || '').toLowerCase();
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) return 'text/markdown';
   if (lower.endsWith('.json')) return 'application/json';
@@ -129,7 +216,7 @@ function mimeForName(name) {
   return 'application/octet-stream';
 }
 
-function createGoogleModalShell(titleText) {
+function createGoogleModalShell(titleText: string): { overlay: HTMLDivElement; dialog: HTMLDivElement } {
   const existing = document.getElementById('sorane-google-modal');
   if (existing) existing.remove();
   const overlay = document.createElement('div');
@@ -158,7 +245,7 @@ function createGoogleModalShell(titleText) {
   return { overlay, dialog };
 }
 
-async function initBrowserGoogleVault() {
+async function initBrowserGoogleVault(): Promise<void> {
   if (typeof window === 'undefined' || typeof location === 'undefined') return;
   const params = new URLSearchParams(location.search);
   if (params.has('host')) return;
@@ -166,11 +253,11 @@ async function initBrowserGoogleVault() {
   const client = createGoogleVaultClient(window.fetch.bind(window));
   window.soraneGoogleVault = client;
 
-  let session = { authenticated: false, configured: false, include_gemini: false, email: null, org_domain: null, vault_folder_id: null };
+  let session: GoogleSession = { authenticated: false, configured: false, include_gemini: false, email: null, org_domain: null, vault_folder_id: null };
   let showingDrive = true;
-  let driveFiles = [];
-  let openedGoogleFile = null;
-  let activeGoogleAiAbort = null;
+  let driveFiles: GoogleDriveFile[] = [];
+  let openedGoogleFile: OpenedGoogleFile | null = null;
+  let activeGoogleAiAbort: AbortController | null = null;
 
   const publishSessionState = () => {
     window.soraneGoogleState = session;
@@ -180,11 +267,17 @@ async function initBrowserGoogleVault() {
   const applyGoogleStartView = () => {
     const base = window.soraneStartBase;
     if (!base) return;
-    const currentListTitle = window.ibisOfficeOptions?.startView?.listTitle ?? '';
+    const w = window as WindowWithOptions;
+    const rawListTitle = w.ibisOfficeOptions?.startView?.listTitle;
+    const currentListTitle = typeof rawListTitle === 'string' ? rawListTitle : '';
     if (currentListTitle.startsWith('GitHub:')) return;
 
-    const currentAction = window.ibisOfficeOptions?.startView?.selectAction;
-    let selectAction = currentAction;
+    const rawAction = w.ibisOfficeOptions?.startView?.selectAction;
+    const currentAction =
+      rawAction && typeof rawAction === 'object' && 'label' in rawAction && 'action' in rawAction
+        ? (rawAction as { label: string; action: string })
+        : undefined;
+    let selectAction: { label: string; action: string } | undefined = currentAction;
     if (session.authenticated) {
       selectAction = { label: `Google: ${session.email} ▾`, action: 'google-vault' };
     } else if (currentAction?.action === 'google-vault') {
@@ -194,7 +287,7 @@ async function initBrowserGoogleVault() {
     const useDrive = Boolean(session.authenticated && session.vault_folder_id && showingDrive);
     const label = session.authenticated
       ? `Google Drive: soraneDocs (${session.org_domain || session.email})`
-      : base.listTitle;
+      : (base.listTitle ?? '');
     const items = useDrive
       ? driveFiles.map((f) => ({
           title: f.name,
@@ -205,14 +298,14 @@ async function initBrowserGoogleVault() {
         }))
       : base.items;
 
-    const nextConfig = {
+    const nextConfig: StartViewConfig = {
       ...base,
       ...(selectAction ? { selectAction } : {}),
       listTitle: useDrive ? label : base.listTitle,
-      items: useDrive && items.length > 0 ? items : base.items,
+      items: useDrive && items && items.length > 0 ? items : base.items,
     };
-    window.ibisOfficeOptions = {
-      ...(window.ibisOfficeOptions || {}),
+    w.ibisOfficeOptions = {
+      ...(w.ibisOfficeOptions || {}),
       startView: nextConfig,
     };
     window.ibisOfficeSetStartView?.(nextConfig);
@@ -278,8 +371,8 @@ async function initBrowserGoogleVault() {
     activeGoogleAiAbort = controller;
     try {
       await client.streamGeminiChat(body, onLine, controller.signal);
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         throw new Error('aborted');
       }
       throw err;
@@ -359,7 +452,7 @@ async function initBrowserGoogleVault() {
         ghBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit;font-size:12px';
         ghBtn.onclick = () => {
           document.getElementById('sorane-google-modal')?.remove();
-          window.soraneOpenGitHubModal();
+          window.soraneOpenGitHubModal?.();
         };
         ghRow.append(ghBtn);
         dialog.append(ghRow);
@@ -433,7 +526,7 @@ async function initBrowserGoogleVault() {
       ghBtn.style.cssText = 'border:1px solid #cbd5e1;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit';
       ghBtn.onclick = () => {
         overlay.remove();
-        window.soraneOpenGitHubModal();
+        window.soraneOpenGitHubModal?.();
       };
       actions.append(ghBtn);
     }
@@ -460,25 +553,25 @@ async function initBrowserGoogleVault() {
     openGeminiLiveModal({
       getOpenedFile: () => openedGoogleFile,
       getLiveModels: async () => JSON.parse(await client.getGeminiModels()),
-      readFileText: (fileId) => client.readFileText(fileId),
-      saveFileText: async ({ id, name, content }) => {
+      readFileText: (fileId: string) => client.readFileText(fileId),
+      saveFileText: async ({ id, name, content }: { id?: string; name?: string; content: string }) => {
         const bytes = new TextEncoder().encode(content);
         return client.saveFile({
           id,
           name,
           content: bytes,
-          mimeType: mimeForName(name),
+          mimeType: mimeForName(name || ''),
           folderId: session.vault_folder_id,
         });
       },
-      onHydrate: (name, content) => {
+      onHydrate: (name: string, content: string) => {
         window.ibisOfficeHydrateWebVaultFile?.(name, content);
       },
     });
   };
 
-  window.addEventListener('sorane:start-action', (event) => {
-    const action = event.detail?.action;
+  window.addEventListener('sorane:start-action', (event: Event) => {
+    const action = (event as CustomEvent<{ action?: string }>).detail?.action;
     if (action === 'google-vault') {
       void openGoogleModal();
     } else if (action === 'google-login-gemini') {
@@ -495,18 +588,22 @@ async function initBrowserGoogleVault() {
     }
   });
 
-  window.addEventListener('sorane:google-file-opened', (event) => {
-    openedGoogleFile = event.detail || null;
+  window.addEventListener('sorane:google-file-opened', (event: Event) => {
+    openedGoogleFile = (event as CustomEvent<OpenedGoogleFile | null>).detail || null;
   });
 
-  async function saveToGoogleDrive(name, bytes, options = {}) {
+  async function saveToGoogleDrive(
+    name: string,
+    bytes: Uint8Array,
+    options: { silent?: boolean } = {},
+  ): Promise<{ handled: boolean; name: string | null }> {
     if (!session.authenticated || !session.vault_folder_id) {
       return { handled: false, name: null };
     }
     if (!(bytes instanceof Uint8Array)) {
       return { handled: false, name: null };
     }
-    let fileId = options.silent ? '' : (openedGoogleFile?.id || '');
+    const fileId = options.silent ? '' : (openedGoogleFile?.id || '');
     let targetName = (options.silent ? name : (openedGoogleFile?.name || name)) || 'Untitled.md';
     if (!fileId && !options.silent) {
       const chosen = window.prompt(
@@ -521,7 +618,7 @@ async function initBrowserGoogleVault() {
     const saved = await client.saveFile({
       id: fileId || undefined,
       name: targetName,
-      content: bytes,
+      content: bytes as unknown as BodyInit,
       mimeType: mimeForName(targetName),
       folderId: session.vault_folder_id,
     });

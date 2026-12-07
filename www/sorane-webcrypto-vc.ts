@@ -8,13 +8,79 @@
  * Only public JWK + RFC 7638 thumbprint + 64-byte IEEE P1363 signatures are exposed.
  */
 
+export interface EcPublicJwk {
+  kty: string;
+  crv: string;
+  x?: string;
+  y?: string;
+  alg?: string;
+}
+
+export interface StoredKeyRecord {
+  role: string;
+  privateKey: CryptoKey;
+  publicKey: CryptoKey;
+  publicJwk: EcPublicJwk;
+  thumbprint: string;
+  createdAt: string;
+}
+
+export interface KeyInfo {
+  role: string;
+  publicJwk: EcPublicJwk;
+  thumbprint: string;
+  extractable: boolean;
+  backend: string;
+}
+
+export interface CrossDeviceVcSession {
+  sessionId: string;
+  nonce: string;
+  privateKey: CryptoKey;
+  publicJwk: EcPublicJwk;
+}
+
+export interface CrossDeviceEnvelope {
+  v?: number;
+  alg: string;
+  epk: EcPublicJwk;
+  iv: string;
+  ct: string;
+}
+
+export interface CrossDeviceRelayInfo {
+  tenantId?: string;
+  relayBase?: string;
+}
+
+export interface DigitalCredentialLike extends Credential {
+  protocol?: string;
+  data?: unknown;
+}
+
+declare global {
+  interface Window {
+    ibisOfficeHydrateWebVaultFile?: (name: string, content: string) => void;
+    soraneDelivery?: {
+      openReconcileDeliveryModal?: (opts: Record<string, unknown>) => void;
+    };
+    soraneVcKeystore?: Record<string, unknown>;
+    ibisOfficeWebCryptoHolderInfo?: () => Promise<string>;
+    ibisOfficeWebCryptoSignHolder?: (signingInput: string | Uint8Array) => Promise<string>;
+    ibisOfficeOid4vpDirectPost?: (responseUri: string, formBody: string, allowRelay?: boolean) => Promise<string>;
+    ibisOfficeRequestDigitalCredential?: (requestJson: string | Record<string, unknown>, protocol?: string) => Promise<string>;
+    ibisOfficeOpenCrossDeviceVcModal?: () => Promise<string>;
+    ibisOfficeCreatePasskeyBinding?: (optionsJson?: string) => Promise<string>;
+  }
+}
+
 const DB_NAME = "sorane-vc-keys";
 const DB_VERSION = 1;
 const STORE_NAME = "keypairs";
 
-const memoryStore = new Map();
+const memoryStore = new Map<string, StoredKeyRecord>();
 
-function getCrypto() {
+function getCrypto(): Crypto {
   const cryptoObj = globalThis.crypto;
   if (!cryptoObj || !cryptoObj.subtle) {
     throw new Error("WebCrypto SubtleCrypto is not available in this environment.");
@@ -22,7 +88,7 @@ function getCrypto() {
   return cryptoObj;
 }
 
-function bytesToBase64Url(bytes) {
+function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
@@ -30,11 +96,11 @@ function bytesToBase64Url(bytes) {
   const b64 =
     typeof btoa === "function"
       ? btoa(binary)
-      : Buffer.from(bytes).toString("base64");
+      : (globalThis as unknown as { Buffer: { from(b: Uint8Array): { toString(enc: string): string } } }).Buffer.from(bytes).toString("base64");
   return b64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
 }
 
-function base64UrlToBytes(b64url) {
+function base64UrlToBytes(b64url: string): Uint8Array<ArrayBuffer> {
   const padded = b64url.replace(/-/g, "+").replace(/_/g, "/") +
     "=".repeat((4 - (b64url.length % 4)) % 4);
   if (typeof atob === "function") {
@@ -45,14 +111,15 @@ function base64UrlToBytes(b64url) {
     }
     return out;
   }
-  return new Uint8Array(Buffer.from(padded, "base64"));
+  const buf = (globalThis as unknown as { Buffer: { from(s: string, enc: string): Uint8Array } }).Buffer.from(padded, "base64");
+  return new Uint8Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)) as Uint8Array<ArrayBuffer>;
 }
 
 /**
  * RFC 7638 JWK thumbprint for EC P-256 public JWK, truncated to 12 chars
- * to match `Es256KeyPair::thumbprint_short` in `ibis-doc-model`.
+ * to match `Es256KeyPair::thumbprint_short` in `sorane-vc`.
  */
-export async function computeJwkThumbprintShort(publicJwk) {
+export async function computeJwkThumbprintShort(publicJwk: EcPublicJwk): Promise<string> {
   const cryptoObj = getCrypto();
   if (!publicJwk || publicJwk.kty !== "EC" || publicJwk.crv !== "P-256") {
     throw new Error("Expected an EC P-256 public JWK.");
@@ -70,11 +137,11 @@ export async function computeJwkThumbprintShort(publicJwk) {
   return bytesToBase64Url(new Uint8Array(digest)).slice(0, 12);
 }
 
-function openKeyDb() {
+function openKeyDb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === "undefined") {
     return Promise.resolve(null);
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<IDBDatabase | null>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -87,18 +154,18 @@ function openKeyDb() {
   });
 }
 
-async function idbGet(role) {
+async function idbGet(role: string): Promise<StoredKeyRecord | null> {
   const db = await openKeyDb();
   if (!db) {
     return memoryStore.get(role) || null;
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<StoredKeyRecord | null>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readonly");
     const store = tx.objectStore(STORE_NAME);
     const req = store.get(role);
     req.onsuccess = () => {
       db.close();
-      resolve(req.result || null);
+      resolve((req.result as StoredKeyRecord | undefined) || null);
     };
     req.onerror = () => {
       db.close();
@@ -107,13 +174,13 @@ async function idbGet(role) {
   });
 }
 
-async function idbPut(record) {
+async function idbPut(record: StoredKeyRecord): Promise<void> {
   const db = await openKeyDb();
   if (!db) {
     memoryStore.set(record.role, record);
     return;
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const req = store.put(record);
@@ -128,13 +195,13 @@ async function idbPut(record) {
   });
 }
 
-async function idbDelete(role) {
+async function idbDelete(role: string): Promise<void> {
   const db = await openKeyDb();
   if (!db) {
     memoryStore.delete(role);
     return;
   }
-  return new Promise((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const store = tx.objectStore(STORE_NAME);
     const req = store.delete(role);
@@ -149,7 +216,7 @@ async function idbDelete(role) {
   });
 }
 
-export async function generateNonExtractableEs256Key(role = "holder") {
+export async function generateNonExtractableEs256Key(role = "holder"): Promise<KeyInfo> {
   const cryptoObj = getCrypto();
   const keyPair = await cryptoObj.subtle.generateKey(
     { name: "ECDSA", namedCurve: "P-256" },
@@ -157,7 +224,7 @@ export async function generateNonExtractableEs256Key(role = "holder") {
     ["sign", "verify"]
   );
   const publicJwk = await cryptoObj.subtle.exportKey("jwk", keyPair.publicKey);
-  const cleanPublicJwk = {
+  const cleanPublicJwk: EcPublicJwk = {
     kty: "EC",
     crv: "P-256",
     x: publicJwk.x,
@@ -165,7 +232,7 @@ export async function generateNonExtractableEs256Key(role = "holder") {
     alg: "ES256",
   };
   const thumbprint = await computeJwkThumbprintShort(cleanPublicJwk);
-  const record = {
+  const record: StoredKeyRecord = {
     role,
     privateKey: keyPair.privateKey,
     publicKey: keyPair.publicKey,
@@ -183,7 +250,7 @@ export async function generateNonExtractableEs256Key(role = "holder") {
   };
 }
 
-export async function getOrCreateKeyInfo(role = "holder") {
+export async function getOrCreateKeyInfo(role = "holder"): Promise<KeyInfo> {
   const existing = await idbGet(role);
   if (existing && existing.privateKey && existing.publicJwk) {
     return {
@@ -197,7 +264,7 @@ export async function getOrCreateKeyInfo(role = "holder") {
   return generateNonExtractableEs256Key(role);
 }
 
-export async function getKeyInfo(role = "holder") {
+export async function getKeyInfo(role = "holder"): Promise<KeyInfo | null> {
   const existing = await idbGet(role);
   if (!existing || !existing.publicJwk) {
     return null;
@@ -211,7 +278,7 @@ export async function getKeyInfo(role = "holder") {
   };
 }
 
-export async function clearKey(role = "holder") {
+export async function clearKey(role = "holder"): Promise<void> {
   await idbDelete(role);
 }
 
@@ -219,12 +286,15 @@ export async function clearKey(role = "holder") {
  * Signs `signingInput` (UTF-8 string or Uint8Array) with the stored non-extractable
  * P-256 private key and returns raw 64-byte IEEE P1363 `r || s` signature.
  */
-export async function signEs256(role, signingInput) {
+export async function signEs256(role: string, signingInput: string | Uint8Array): Promise<Uint8Array<ArrayBuffer>> {
   const cryptoObj = getCrypto();
   let existing = await idbGet(role);
   if (!existing || !existing.privateKey) {
     await generateNonExtractableEs256Key(role);
     existing = await idbGet(role);
+  }
+  if (!existing?.privateKey) {
+    throw new Error("Failed to initialize ES256 private key.");
   }
   const data =
     typeof signingInput === "string"
@@ -233,7 +303,7 @@ export async function signEs256(role, signingInput) {
   const sigBuf = await cryptoObj.subtle.sign(
     { name: "ECDSA", hash: { name: "SHA-256" } },
     existing.privateKey,
-    data
+    data as BufferSource
   );
   const sigBytes = new Uint8Array(sigBuf);
   if (sigBytes.length !== 64) {
@@ -242,7 +312,11 @@ export async function signEs256(role, signingInput) {
   return sigBytes;
 }
 
-export async function verifyEs256(publicJwk, signingInput, sigBytes) {
+export async function verifyEs256(
+  publicJwk: EcPublicJwk,
+  signingInput: string | Uint8Array,
+  sigBytes: Uint8Array
+): Promise<boolean> {
   const cryptoObj = getCrypto();
   const key = await cryptoObj.subtle.importKey(
     "jwk",
@@ -258,12 +332,12 @@ export async function verifyEs256(publicJwk, signingInput, sigBytes) {
   return cryptoObj.subtle.verify(
     { name: "ECDSA", hash: { name: "SHA-256" } },
     key,
-    sigBytes,
-    data
+    sigBytes as BufferSource,
+    data as BufferSource
   );
 }
 
-export function generateRandomNonceBase64Url(byteLength = 12) {
+export function generateRandomNonceBase64Url(byteLength = 12): string {
   const cryptoObj = getCrypto();
   const bytes = new Uint8Array(byteLength);
   cryptoObj.getRandomValues(bytes);
@@ -276,10 +350,10 @@ export function generateRandomNonceBase64Url(byteLength = 12) {
  * and `allowRelay === true`, relays through `/api/vc/direct-post`.
  */
 export async function submitOid4vpDirectPost(
-  responseUri,
-  formBody,
-  { allowRelay = false, relayEndpoint = "/api/vc/direct-post" } = {}
-) {
+  responseUri: string,
+  formBody: string,
+  { allowRelay = false, relayEndpoint = "/api/vc/direct-post" }: { allowRelay?: boolean; relayEndpoint?: string } = {}
+): Promise<Record<string, unknown>> {
   if (typeof globalThis.fetch !== "function") {
     throw new Error("fetch is not available in this environment.");
   }
@@ -292,10 +366,10 @@ export async function submitOid4vpDirectPost(
       body: formBody,
     });
     const text = await directRes.text();
-    let redirectUri = null;
+    let redirectUri: string | null = null;
     if (text.trim().startsWith("{")) {
       try {
-        const parsed = JSON.parse(text);
+        const parsed = JSON.parse(text) as { redirect_uri?: unknown };
         if (typeof parsed.redirect_uri === "string") {
           redirectUri = parsed.redirect_uri;
         }
@@ -324,9 +398,11 @@ export async function submitOid4vpDirectPost(
         form_body: formBody,
       }),
     });
-    const relayJson = await relayRes.json();
+    const relayJson = (await relayRes.json()) as Record<string, unknown>;
     if (!relayRes.ok) {
-      throw new Error(relayJson?.error || `OID4VP relay failed (${relayRes.status})`);
+      throw new Error(
+        (typeof relayJson?.error === "string" && relayJson.error) || `OID4VP relay failed (${relayRes.status})`
+      );
     }
     return relayJson;
   }
@@ -335,16 +411,19 @@ export async function submitOid4vpDirectPost(
 /**
  * Phase 4C: W3C Digital Credentials API detection and request helper.
  */
-export function isDigitalCredentialsSupported() {
+export function isDigitalCredentialsSupported(): boolean {
   return (
     typeof globalThis.navigator !== "undefined" &&
     Boolean(globalThis.navigator.credentials) &&
     typeof globalThis.navigator.credentials.get === "function" &&
-    typeof globalThis.DigitalCredential !== "undefined"
+    typeof (globalThis as unknown as { DigitalCredential?: unknown }).DigitalCredential !== "undefined"
   );
 }
 
-export async function requestDigitalCredential(requestObj, protocol = "openid4vp") {
+export async function requestDigitalCredential(
+  requestObj: unknown,
+  protocol = "openid4vp"
+): Promise<DigitalCredentialLike> {
   if (
     typeof globalThis.navigator === "undefined" ||
     !globalThis.navigator.credentials ||
@@ -352,7 +431,7 @@ export async function requestDigitalCredential(requestObj, protocol = "openid4vp
   ) {
     throw new Error("W3C Digital Credentials API is not supported in this browser.");
   }
-  const cred = await globalThis.navigator.credentials.get({
+  const cred = (await globalThis.navigator.credentials.get({
     digital: {
       providers: [
         {
@@ -361,7 +440,7 @@ export async function requestDigitalCredential(requestObj, protocol = "openid4vp
         },
       ],
     },
-  });
+  } as CredentialRequestOptions)) as DigitalCredentialLike | null;
   if (!cred) {
     throw new Error("DigitalCredential request returned null.");
   }
@@ -373,7 +452,7 @@ export async function requestDigitalCredential(requestObj, protocol = "openid4vp
  * Used when a PC/Web form displays a QR code for a smartphone Wallet/PWA to return
  * an encrypted `.sd-jwt` or `.mdoc` payload over `spot-relay`.
  */
-export async function createCrossDeviceVcSession() {
+export async function createCrossDeviceVcSession(): Promise<CrossDeviceVcSession> {
   const cryptoObj = getCrypto();
   const keyPair = await cryptoObj.subtle.generateKey(
     { name: "ECDH", namedCurve: "P-256" },
@@ -394,7 +473,10 @@ export async function createCrossDeviceVcSession() {
   };
 }
 
-export async function encryptCrossDevicePayload(recipientPublicJwk, plaintext) {
+export async function encryptCrossDevicePayload(
+  recipientPublicJwk: EcPublicJwk,
+  plaintext: string | Uint8Array
+): Promise<CrossDeviceEnvelope> {
   const cryptoObj = getCrypto();
   const ephemeral = await cryptoObj.subtle.generateKey(
     { name: "ECDH", namedCurve: "P-256" },
@@ -428,7 +510,7 @@ export async function encryptCrossDevicePayload(recipientPublicJwk, plaintext) {
   const ctBuf = await cryptoObj.subtle.encrypt(
     { name: "AES-GCM", iv },
     aesKey,
-    ptBytes
+    ptBytes as BufferSource
   );
   return {
     v: 1,
@@ -439,7 +521,10 @@ export async function encryptCrossDevicePayload(recipientPublicJwk, plaintext) {
   };
 }
 
-export async function decryptCrossDevicePayload(recipientPrivateKey, envelope) {
+export async function decryptCrossDevicePayload(
+  recipientPrivateKey: CryptoKey,
+  envelope: CrossDeviceEnvelope
+): Promise<string> {
   const cryptoObj = getCrypto();
   if (!envelope || envelope.alg !== "ECDH-ES+A256GCM" || !envelope.epk) {
     throw new Error("Unsupported cross-device VC envelope format.");
@@ -476,7 +561,11 @@ export async function decryptCrossDevicePayload(recipientPrivateKey, envelope) {
  * ECDH P-256 public JWK (`epk`) and one-time `nonce`, plus optional `tenant_id`
  * and `relay` for `spot-relay` cross-device polling.
  */
-export function buildCrossDeviceQrUri(session, origin = "https://ibis.sorane.dev", relayInfo = null) {
+export function buildCrossDeviceQrUri(
+  session: Pick<CrossDeviceVcSession, "sessionId" | "nonce" | "publicJwk">,
+  origin = "https://ibis.sorane.dev",
+  relayInfo: CrossDeviceRelayInfo | null = null
+): string {
   const base = origin.replace(/\/+$/g, "");
   const epkParam = encodeURIComponent(JSON.stringify(session.publicJwk));
   let uri = `${base}/spot/?vc_session=${encodeURIComponent(session.sessionId)}&nonce=${encodeURIComponent(session.nonce)}&epk=${epkParam}`;
@@ -500,7 +589,14 @@ export async function pollCrossDeviceRelayOnce({
   session,
   since = 0,
   fetchImpl = globalThis.fetch,
-}) {
+}: {
+  relayBase: string;
+  tenantId: string;
+  signingKey: Parameters<typeof import("./spot/relay-auth.js").signSpotRequest>[0];
+  session: CrossDeviceVcSession;
+  since?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{ found: true; credentialText: string; nextSince: number } | { found: false; nextSince: number }> {
   if (typeof fetchImpl !== "function") {
     throw new Error("fetch is not available.");
   }
@@ -512,7 +608,7 @@ export async function pollCrossDeviceRelayOnce({
   if (!res.ok) {
     throw new Error(`Spot relay inbox returned HTTP ${res.status}`);
   }
-  const data = await res.json();
+  const data = (await res.json()) as { items?: Array<{ received_at?: unknown; envelope?: unknown }> };
   const items = Array.isArray(data?.items) ? data.items : [];
   let nextSince = since;
   for (const item of items) {
@@ -524,8 +620,8 @@ export async function pollCrossDeviceRelayOnce({
     const jsonText = rawEnv.startsWith("spot1:") ? rawEnv.slice("spot1:".length).trim() : rawEnv;
     if (!jsonText.startsWith("{")) continue;
     try {
-      const parsed = JSON.parse(jsonText);
-      const envelope = parsed?.payload && parsed.payload.alg === "ECDH-ES+A256GCM" ? parsed.payload : parsed;
+      const parsed = JSON.parse(jsonText) as { payload?: CrossDeviceEnvelope } & Partial<CrossDeviceEnvelope>;
+      const envelope = (parsed?.payload && parsed.payload.alg === "ECDH-ES+A256GCM" ? parsed.payload : parsed) as CrossDeviceEnvelope;
       if (envelope?.alg === "ECDH-ES+A256GCM") {
         const credentialText = await decryptCrossDevicePayload(session.privateKey, envelope);
         return { found: true, credentialText, nextSince };
@@ -546,7 +642,11 @@ export async function openCrossDeviceVcModal({
   onImportCredential,
   relayBase,
   pollIntervalMs = 2000,
-} = {}) {
+}: {
+  onImportCredential?: (relPath: string, credentialText: string) => Promise<void> | void;
+  relayBase?: string;
+  pollIntervalMs?: number;
+} = {}): Promise<{ sessionId: string; tenantId: string; qrUri: string }> {
   if (typeof document === "undefined") {
     throw new Error("DOM document is not available.");
   }
@@ -558,7 +658,7 @@ export async function openCrossDeviceVcModal({
     typeof window !== "undefined" && window.location ? window.location.origin : "https://ibis.sorane.dev";
   const effectiveRelayBase = (relayBase || origin).replace(/\/+$/g, "");
 
-  let signingKey = null;
+  let signingKey: Parameters<typeof import("./spot/relay-auth.js").signSpotRequest>[0] | null = null;
   let tenantId = "";
   try {
     const { generateSpotSigningKey, spotTenantIdForKey } = await import("./spot/relay-auth.js");
@@ -622,11 +722,11 @@ export async function openCrossDeviceVcModal({
   overlay.appendChild(card);
   document.body.appendChild(overlay);
 
-  const qrBoxEl = card.querySelector("[data-qr-box]");
-  const statusEl = card.querySelector("[data-status]");
-  const payloadEl = card.querySelector("[data-payload]");
-  const bindAliasEl = card.querySelector("[data-bind-alias]");
-  const togglePollBtn = card.querySelector("[data-toggle-poll]");
+  const qrBoxEl = card.querySelector<HTMLDivElement>("[data-qr-box]")!;
+  const statusEl = card.querySelector<HTMLDivElement>("[data-status]")!;
+  const payloadEl = card.querySelector<HTMLTextAreaElement>("[data-payload]")!;
+  const bindAliasEl = card.querySelector<HTMLInputElement>("[data-bind-alias]");
+  const togglePollBtn = card.querySelector<HTMLButtonElement>("[data-toggle-poll]")!;
 
   import("./spot/qr.js")
     .then(({ renderQrSvg }) => {
@@ -644,7 +744,7 @@ export async function openCrossDeviceVcModal({
 
   let closed = false;
   let polling = Boolean(signingKey && tenantId);
-  let pollTimer = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let since = 0;
 
   const stopPolling = () => {
@@ -665,7 +765,7 @@ export async function openCrossDeviceVcModal({
   };
   card.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", closeAll));
 
-  const importCredentialText = async (credentialText) => {
+  const importCredentialText = async (credentialText: string) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const relPath = `credentials/mobile-${stamp}.sd-jwt`;
     if (typeof onImportCredential === "function") {
@@ -733,11 +833,11 @@ export async function openCrossDeviceVcModal({
     } else if (signingKey && tenantId) {
       polling = true;
       togglePollBtn.textContent = "ポーリング停止";
-      runPoll();
+      void runPoll();
     }
   });
 
-  const dcBtn = card.querySelector("[data-dcapi]");
+  const dcBtn = card.querySelector<HTMLButtonElement>("[data-dcapi]")!;
   if (!isDigitalCredentialsSupported()) {
     dcBtn.disabled = true;
     dcBtn.title = "このブラウザは W3C Digital Credentials API に未対応です";
@@ -757,7 +857,7 @@ export async function openCrossDeviceVcModal({
     });
   }
 
-  card.querySelector("[data-copy-uri]").addEventListener("click", async () => {
+  card.querySelector<HTMLButtonElement>("[data-copy-uri]")?.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(qrUri);
       statusEl.style.color = "#0f766e";
@@ -768,7 +868,7 @@ export async function openCrossDeviceVcModal({
     }
   });
 
-  card.querySelector("[data-import]").addEventListener("click", async () => {
+  card.querySelector<HTMLButtonElement>("[data-import]")?.addEventListener("click", async () => {
     try {
       const rawInput = payloadEl.value.trim();
       if (!rawInput) {
@@ -776,7 +876,7 @@ export async function openCrossDeviceVcModal({
       }
       let credentialText = rawInput;
       if (rawInput.startsWith("{")) {
-        const envelope = JSON.parse(rawInput);
+        const envelope = JSON.parse(rawInput) as CrossDeviceEnvelope;
         credentialText = await decryptCrossDevicePayload(session.privateKey, envelope);
       }
       await importCredentialText(credentialText);
@@ -795,7 +895,7 @@ const SHA256_DIGEST_INFO_PREFIX = new Uint8Array([
   0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
 ]);
 
-export async function computeP256JwkThumbprintFull(publicJwk) {
+export async function computeP256JwkThumbprintFull(publicJwk: EcPublicJwk): Promise<string> {
   const cryptoObj = getCrypto();
   if (!publicJwk || publicJwk.kty !== "EC" || publicJwk.crv !== "P-256") {
     throw new Error("Expected an EC P-256 public JWK.");
@@ -820,6 +920,13 @@ export async function buildHolderPasskeyBindingPayload({
   passkeyPublicJwk,
   issuedAt = Math.floor(Date.now() / 1000),
   nonce = generateRandomNonceBase64Url(16),
+}: {
+  holderPublicJwk: EcPublicJwk;
+  passkeyRpId: string;
+  passkeyCredentialId: string;
+  passkeyPublicJwk: EcPublicJwk;
+  issuedAt?: number;
+  nonce?: string;
 }) {
   const holderJwkThumbprint = await computeP256JwkThumbprintFull(holderPublicJwk);
   const canonicalPayload = {
@@ -857,6 +964,11 @@ export async function createPasskeyForHolderBinding({
   rpName = "ibisOffice",
   userName = "mynumber-holder",
   userDisplayName = "My Number Card Holder",
+}: {
+  rpId?: string;
+  rpName?: string;
+  userName?: string;
+  userDisplayName?: string;
 } = {}) {
   if (
     typeof globalThis.navigator === "undefined" ||
@@ -868,7 +980,7 @@ export async function createPasskeyForHolderBinding({
   const cryptoObj = getCrypto();
   const challenge = cryptoObj.getRandomValues(new Uint8Array(32));
   const userId = cryptoObj.getRandomValues(new Uint8Array(16));
-  const cred = await globalThis.navigator.credentials.create({
+  const cred = (await globalThis.navigator.credentials.create({
     publicKey: {
       challenge,
       rp: { id: rpId, name: rpName },
@@ -880,11 +992,15 @@ export async function createPasskeyForHolderBinding({
       },
       timeout: 60000,
     },
-  });
-  if (!cred || !cred.response || typeof cred.response.getPublicKey !== "function") {
+  })) as PublicKeyCredential | null;
+  const response = cred?.response as (AuthenticatorAttestationResponse & { getPublicKey?: () => ArrayBuffer | null }) | undefined;
+  if (!cred || !response || typeof response.getPublicKey !== "function") {
     throw new Error("Passkey credential did not return a SPKI public key.");
   }
-  const spki = cred.response.getPublicKey();
+  const spki = response.getPublicKey();
+  if (!spki) {
+    throw new Error("Passkey credential returned an empty SPKI public key.");
+  }
   const imported = await cryptoObj.subtle.importKey(
     "spki",
     spki,
@@ -893,9 +1009,9 @@ export async function createPasskeyForHolderBinding({
     ["verify"]
   );
   const exported = await cryptoObj.subtle.exportKey("jwk", imported);
-  const passkeyPublicJwk = {
-    crv: exported.crv,
-    kty: exported.kty,
+  const passkeyPublicJwk: EcPublicJwk = {
+    crv: exported.crv ?? "P-256",
+    kty: exported.kty ?? "EC",
     x: exported.x,
     y: exported.y,
   };
@@ -919,6 +1035,9 @@ export async function createPasskeyForHolderBinding({
 export async function assertPasskeyPossession({
   rpId = typeof window !== "undefined" ? window.location.hostname : "localhost",
   credentialIdB64u,
+}: {
+  rpId?: string;
+  credentialIdB64u?: string;
 } = {}) {
   if (
     typeof globalThis.navigator === "undefined" ||
@@ -928,10 +1047,10 @@ export async function assertPasskeyPossession({
     throw new Error("WebAuthn Passkey assertion is not supported in this environment.");
   }
   const challenge = getCrypto().getRandomValues(new Uint8Array(32));
-  const allowCredentials = credentialIdB64u
+  const allowCredentials: PublicKeyCredentialDescriptor[] | undefined = credentialIdB64u
     ? [{ type: "public-key", id: base64UrlToBytes(credentialIdB64u) }]
     : undefined;
-  const assertion = await globalThis.navigator.credentials.get({
+  const assertion = (await globalThis.navigator.credentials.get({
     publicKey: {
       challenge,
       rpId,
@@ -939,15 +1058,16 @@ export async function assertPasskeyPossession({
       userVerification: "required",
       timeout: 60000,
     },
-  });
+  })) as PublicKeyCredential | null;
   if (!assertion) {
     throw new Error("Passkey assertion returned null.");
   }
+  const assertionResponse = assertion.response as AuthenticatorAssertionResponse;
   return {
     credentialId: bytesToBase64Url(new Uint8Array(assertion.rawId)),
-    authenticatorData: bytesToBase64Url(new Uint8Array(assertion.response.authenticatorData)),
-    clientDataJSON: bytesToBase64Url(new Uint8Array(assertion.response.clientDataJSON)),
-    signature: bytesToBase64Url(new Uint8Array(assertion.response.signature)),
+    authenticatorData: bytesToBase64Url(new Uint8Array(assertionResponse.authenticatorData)),
+    clientDataJSON: bytesToBase64Url(new Uint8Array(assertionResponse.clientDataJSON)),
+    signature: bytesToBase64Url(new Uint8Array(assertionResponse.signature)),
   };
 }
 
@@ -982,17 +1102,17 @@ if (typeof window !== "undefined") {
     return JSON.stringify(info);
   };
 
-  window.ibisOfficeWebCryptoSignHolder = async (signingInput) => {
+  window.ibisOfficeWebCryptoSignHolder = async (signingInput: string | Uint8Array) => {
     const sig = await signEs256("holder", signingInput);
     return bytesToBase64Url(sig);
   };
 
-  window.ibisOfficeOid4vpDirectPost = async (responseUri, formBody, allowRelay = true) => {
+  window.ibisOfficeOid4vpDirectPost = async (responseUri: string, formBody: string, allowRelay = true) => {
     const outcome = await submitOid4vpDirectPost(responseUri, formBody, { allowRelay });
     return JSON.stringify(outcome);
   };
 
-  window.ibisOfficeRequestDigitalCredential = async (requestJson, protocol = "openid4vp") => {
+  window.ibisOfficeRequestDigitalCredential = async (requestJson: string | Record<string, unknown>, protocol = "openid4vp") => {
     const parsed = typeof requestJson === "string" ? JSON.parse(requestJson) : requestJson;
     const cred = await requestDigitalCredential(parsed, protocol);
     return JSON.stringify({ protocol: cred.protocol || protocol, data: cred.data ?? cred });
@@ -1003,7 +1123,7 @@ if (typeof window !== "undefined") {
     return JSON.stringify(res);
   };
 
-  window.ibisOfficeCreatePasskeyBinding = async (optionsJson) => {
+  window.ibisOfficeCreatePasskeyBinding = async (optionsJson?: string) => {
     const opts = optionsJson ? JSON.parse(optionsJson) : {};
     const res = await createPasskeyForHolderBinding(opts);
     return JSON.stringify(res);

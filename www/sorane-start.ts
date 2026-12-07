@@ -143,10 +143,18 @@
     },
   };
 
-  window.soraneStartBase = startView;
-  window.ibisOfficeOptions = {
-    ...(window.ibisOfficeOptions || {}),
+  const w = window as Window & {
+    soraneStartBase?: typeof startView;
+    ibisOfficeOptions?: {
+      startView?: typeof startView;
+      defaultOpen?: string;
+      [key: string]: unknown;
+    };
+  };
+  w.soraneStartBase = startView;
+  w.ibisOfficeOptions = {
+    ...(w.ibisOfficeOptions || {}),
     startView,
-    defaultOpen: window.ibisOfficeOptions?.defaultOpen ?? '/samples/slide-auto-layout-walkthrough.md',
+    defaultOpen: w.ibisOfficeOptions?.defaultOpen ?? '/samples/slide-auto-layout-walkthrough.md',
   };
 })();
