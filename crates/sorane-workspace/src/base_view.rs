@@ -19,11 +19,23 @@ use ibis_formats::base_view::{
 
 use crate::workspace::SoraneWorkspace;
 
+/// Evaluated SQL preview table rendered inside the Live Base SQL panel.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Debug, Default)]
+pub struct VaultSqlPreview {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
+    pub error: Option<String>,
+}
+
 /// Interactive state for the Live Base View panel inside [`SoraneWorkspace`].
 pub struct BaseViewUiState {
     pub open: bool,
     pub full_width: bool,
     pub show_health_panel: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub show_sql_panel: bool,
     pub selected_view_path: Option<String>,
     pub layout: BaseViewLayout,
     pub group_by: Option<String>,
@@ -31,6 +43,10 @@ pub struct BaseViewUiState {
     pub sort_key: String,
     pub sort_dir: SortDirection,
     pub search_input: Entity<InputState>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub sql_input: Entity<InputState>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub sql_result: Option<VaultSqlPreview>,
     pub selected_row_path: Option<String>,
     pub sidecar_status_input: Entity<InputState>,
     pub sidecar_topic_input: Entity<InputState>,
@@ -44,6 +60,17 @@ impl BaseViewUiState {
     pub fn new(window: &mut Window, cx: &mut Context<SoraneWorkspace>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("タイトル・タグ・プロパティ・パスで絞込…")
+        });
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let sql_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx)
+                .placeholder("SELECT * FROM vault_objects / vault_props / vault_entities …");
+            st.set_value(
+                "SELECT e.canonical_label, COUNT(DISTINCT e.path) AS docs, SUM(p.value_num) AS total_amount FROM vault_entities e LEFT JOIN vault_props p ON p.path = e.path AND p.key = 'amount' GROUP BY e.canonical_label ORDER BY docs DESC",
+                window,
+                cx,
+            );
+            st
         });
         let sidecar_status_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("例: 精読中 / 引用済 / 未読"));
@@ -59,6 +86,8 @@ impl BaseViewUiState {
             open: false,
             full_width: false,
             show_health_panel: false,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            show_sql_panel: false,
             selected_view_path: None,
             layout: BaseViewLayout::Table,
             group_by: None,
@@ -66,6 +95,10 @@ impl BaseViewUiState {
             sort_key: "updated_at".to_owned(),
             sort_dir: SortDirection::Desc,
             search_input,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            sql_input,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            sql_result: None,
             selected_row_path: None,
             sidecar_status_input,
             sidecar_topic_input,
@@ -316,6 +349,38 @@ pub fn render_live_base_view(
         )
         .child(
             div()
+                .id("base-export-report-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child("レポート")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.export_active_base_markdown_report(window, cx);
+                })),
+        )
+        .child(
+            div()
+                .id("base-export-marp-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(theme.secondary)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.foreground)
+                .child("スライド")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.export_active_base_marp_deck(window, cx);
+                })),
+        )
+        .child(
+            div()
                 .id("base-export-xlsx-btn")
                 .px_2()
                 .py(px(3.))
@@ -325,7 +390,7 @@ pub fn render_live_base_view(
                 .cursor_pointer()
                 .text_xs()
                 .text_color(theme.foreground)
-                .child("XLSX 出力")
+                .child("XLSX")
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.export_active_base_to_xlsx(window, cx);
                 })),
@@ -345,7 +410,34 @@ pub fn render_live_base_view(
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.export_active_ontology_jsonld(window, cx);
                 })),
-        )
+        );
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let action_group = action_group.child(
+        div()
+            .id("base-sql-toggle-btn")
+            .px_2()
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(if ws.base_view.show_sql_panel {
+                theme.accent
+            } else {
+                theme.secondary
+            })
+            .hover(|h| h.bg(theme.list_hover))
+            .cursor_pointer()
+            .text_xs()
+            .text_color(if ws.base_view.show_sql_panel {
+                theme.accent_foreground
+            } else {
+                theme.foreground
+            })
+            .child("SQL")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.base_view.show_sql_panel = !this.base_view.show_sql_panel;
+                cx.notify();
+            })),
+    );
+    let action_group = action_group
         .child(
             div()
                 .id("base-toggle-width-btn")
@@ -687,6 +779,172 @@ pub fn render_live_base_view(
             }
         }
         filter_bar = filter_bar.child(health_box);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    if ws.base_view.show_sql_panel {
+        let presets: &[(&str, &str)] = &[
+            (
+                "エンティティ集計",
+                "SELECT e.canonical_label, COUNT(DISTINCT e.path) AS docs, SUM(p.value_num) AS total_amount FROM vault_entities e LEFT JOIN vault_props p ON p.path = e.path AND p.key = 'amount' GROUP BY e.canonical_label ORDER BY docs DESC",
+            ),
+            (
+                "種別サマリ",
+                "SELECT kind, COUNT(*) AS files, SUM(size_bytes) AS total_bytes FROM vault_objects GROUP BY kind ORDER BY files DESC",
+            ),
+            (
+                "数値プロパティ上位",
+                "SELECT o.title, p.key, p.value_num FROM vault_props p JOIN vault_objects o ON o.path = p.path WHERE p.value_num IS NOT NULL ORDER BY p.value_num DESC LIMIT 20",
+            ),
+        ];
+        let mut preset_row = h_flex().gap_1().flex_wrap().items_center().child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child("Vault SQL (vault_objects / vault_props / vault_entities):"),
+        );
+        for (p_idx, (label, sql_str)) in presets.iter().enumerate() {
+            let query_text = (*sql_str).to_owned();
+            preset_row = preset_row.child(
+                div()
+                    .id(ElementId::Name(format!("base-sql-preset-{p_idx}").into()))
+                    .px_1p5()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .hover(|h| h.bg(theme.list_hover))
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .text_color(theme.foreground)
+                    .child(*label)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let q = query_text.clone();
+                        this.base_view.sql_input.update(cx, |st, cx| {
+                            st.set_value(q, window, cx);
+                        });
+                        this.run_vault_sql_query(cx);
+                    })),
+            );
+        }
+
+        let mut sql_box = v_flex()
+            .w_full()
+            .p_2()
+            .gap_1p5()
+            .rounded(px(6.))
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(theme.border)
+            .child(preset_row)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .child(Input::new(&ws.base_view.sql_input).small()),
+                    )
+                    .child(
+                        div()
+                            .id("base-sql-run-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .text_color(theme.accent_foreground)
+                            .cursor_pointer()
+                            .child("実行")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_vault_sql_query(cx);
+                            })),
+                    ),
+            );
+
+        if let Some(res) = &ws.base_view.sql_result {
+            if let Some(err) = &res.error {
+                sql_box = sql_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.danger)
+                        .child(format!("SQL エラー: {err}")),
+                );
+            } else if res.rows.is_empty() {
+                sql_box = sql_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("0 件（条件に一致する行がありません）"),
+                );
+            } else {
+                let mut hdr = h_flex()
+                    .w_full()
+                    .gap_2()
+                    .px_1p5()
+                    .py_1()
+                    .bg(theme.background)
+                    .border_b_1()
+                    .border_color(theme.border);
+                for col in &res.columns {
+                    hdr = hdr.child(
+                        div()
+                            .flex_1()
+                            .min_w(px(64.))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(col.clone()),
+                    );
+                }
+                let mut rows_box = v_flex()
+                    .id("base-sql-rows-scroll")
+                    .w_full()
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .child(hdr);
+                for row in res.rows.iter().take(30) {
+                    let mut tr = h_flex()
+                        .w_full()
+                        .gap_2()
+                        .px_1p5()
+                        .py(px(3.))
+                        .border_b_1()
+                        .border_color(theme.border);
+                    for val in row {
+                        tr = tr.child(
+                            div()
+                                .flex_1()
+                                .min_w(px(64.))
+                                .text_size(px(10.5))
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(val.clone()),
+                        );
+                    }
+                    rows_box = rows_box.child(tr);
+                }
+                sql_box = sql_box.child(rows_box).child(
+                    div()
+                        .text_size(px(10.))
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{} 件表示{}",
+                            res.rows.len(),
+                            if res.truncated { "（上限到達）" } else { "" }
+                        )),
+                );
+            }
+        }
+        filter_bar = filter_bar.child(sql_box);
     }
 
     let active_group_key = ws.base_view.group_by.clone().or_else(|| {

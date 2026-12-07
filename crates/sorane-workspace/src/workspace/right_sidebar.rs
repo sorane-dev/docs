@@ -297,6 +297,138 @@ impl SoraneWorkspace {
                             );
                         }
                     }
+
+                    // Golden Entity Record & 1-click Ontology Actions for the active document
+                    let all_clusters = ibis_formats::base_view::resolve_vault_entities(
+                        vault.base_objects(),
+                        vault.merged_crosswalk(),
+                        ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+                    );
+                    let active_clusters: Vec<_> = all_clusters
+                        .iter()
+                        .filter(|c| c.mentions.iter().any(|m| m.path == rel))
+                        .take(3)
+                        .collect();
+                    if !active_clusters.is_empty() {
+                        content = content.child(
+                            div()
+                                .px_1()
+                                .pt_2()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child(format!("エンティティ & アクション ({})", active_clusters.len())),
+                        );
+                        for (c_idx, cluster) in active_clusters.into_iter().enumerate() {
+                            let golden = ibis_formats::base_view::synthesize_entity_record(
+                                cluster,
+                                vault.base_objects(),
+                                vault.merged_crosswalk(),
+                            );
+                            let mut card = v_flex()
+                                .w_full()
+                                .p_2()
+                                .gap_1()
+                                .rounded(px(5.))
+                                .bg(theme.title_bar)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(golden.canonical_label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{} 件", golden.mention_count)),
+                                        ),
+                                );
+                            for attr in golden.attributes.iter().take(4) {
+                                card = card.child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.muted_foreground)
+                                                .child(
+                                                    ibis_formats::base_view::default_column_label(
+                                                        &attr.key,
+                                                    )
+                                                    .to_owned(),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(theme.foreground)
+                                                .truncate()
+                                                .child(attr.value.clone()),
+                                        ),
+                                );
+                            }
+                            if !golden.conflicts.is_empty() {
+                                card = card.child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.danger)
+                                        .child(format!(
+                                            "⚠ 属性衝突 {} 件（要確認）",
+                                            golden.conflicts.len()
+                                        )),
+                                );
+                            }
+                            let action_buttons: &[(ibis_formats::base_view::OntologyActionKind, &str)] =
+                                &[
+                                    (ibis_formats::base_view::OntologyActionKind::GenerateMarpDeck, "スライド"),
+                                    (ibis_formats::base_view::OntologyActionKind::GenerateMarkdownReport, "レポート"),
+                                    (ibis_formats::base_view::OntologyActionKind::ExportBaseXlsx, "XLSX"),
+                                    (ibis_formats::base_view::OntologyActionKind::BindingPrefill, "申請JSON"),
+                                ];
+                            let mut btn_row = h_flex().gap_1().flex_wrap().pt_1();
+                            for (a_idx, (kind, label)) in action_buttons.iter().enumerate() {
+                                let cid = golden.canonical_id.clone();
+                                let ak = *kind;
+                                btn_row = btn_row.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "ws-entity-act-{c_idx}-{a_idx}"
+                                        )))
+                                        .px_1p5()
+                                        .py(px(2.))
+                                        .rounded(px(4.))
+                                        .bg(theme.secondary)
+                                        .hover(|h| {
+                                            h.bg(theme.accent)
+                                                .text_color(theme.accent_foreground)
+                                        })
+                                        .cursor_pointer()
+                                        .text_size(px(10.))
+                                        .text_color(theme.foreground)
+                                        .child(*label)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.execute_entity_ontology_action(
+                                                &cid, ak, window, cx,
+                                            );
+                                        })),
+                                );
+                            }
+                            card = card.child(btn_row);
+                            content = content.child(card);
+                        }
+                    }
                 }
                 (None, _) => {
                     content = content.child(

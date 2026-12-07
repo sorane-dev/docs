@@ -3490,6 +3490,270 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn export_active_base_markdown_report(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_active_base_deliverable(false, window, cx);
+    }
+
+    pub(crate) fn export_active_base_marp_deck(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.export_active_base_deliverable(true, window, cx);
+    }
+
+    fn export_active_base_deliverable(
+        &mut self,
+        as_marp_deck: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let search_text = self.base_view.search_input.read(cx).value().to_string();
+        let objects = vault.base_objects();
+        let views = vault.base_views();
+        let crosswalk = vault.merged_crosswalk();
+        let result = crate::base_view::evaluate_workspace_base(
+            &self.base_view,
+            objects,
+            views,
+            crosswalk,
+            &search_text,
+        );
+        let group_by = self.base_view.group_by.as_deref();
+        let rendered = if as_marp_deck {
+            ibis_formats::base_view::render_base_marp_deck(
+                &result,
+                objects,
+                crosswalk,
+                None,
+                group_by,
+            )
+        } else {
+            ibis_formats::base_view::render_base_markdown_report(
+                &result,
+                objects,
+                crosswalk,
+                None,
+                group_by,
+            )
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let file_name = if as_marp_deck {
+                format!("briefing-deck-{ts}.md")
+            } else {
+                format!("summary-report-{ts}.md")
+            };
+            let out_path = vault.root().join(&file_name);
+            match std::fs::write(&out_path, rendered.as_bytes()) {
+                Ok(()) => {
+                    self.refresh_vault_folder(window, cx);
+                    self.base_view.full_width = false;
+                    self.open_path_in_active_pane(out_path, window, cx);
+                    let label = if as_marp_deck { "Marp スライド" } else { "Markdown レポート" };
+                    self.base_view.status_message = Some(format!(
+                        "{label}を生成しました: {file_name} ({} 件)",
+                        result.rows.len()
+                    ));
+                }
+                Err(err) => {
+                    self.base_view.status_message = Some(format!("ファイル保存に失敗: {err}"));
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (rendered, window);
+            self.base_view.status_message =
+                Some("WASM 環境でのローカルファイル書き出しは今後対応予定です".to_owned());
+        }
+        cx.notify();
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    pub(crate) fn run_vault_sql_query(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let sql = self.base_view.sql_input.read(cx).value().to_string();
+        if let Err(err) = ibis_doc_model::query::validate_sqlite_select(&sql) {
+            self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                error: Some(err),
+                ..Default::default()
+            });
+            cx.notify();
+            return;
+        }
+        let objects = vault.base_objects();
+        let crosswalk = vault.merged_crosswalk();
+        let clusters = ibis_formats::base_view::resolve_vault_entities(
+            objects,
+            crosswalk,
+            ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
+        );
+        let tables =
+            ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, &clusters);
+        match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024) {
+            Ok(res) => {
+                let rows = res
+                    .rows
+                    .into_iter()
+                    .map(|r| {
+                        r.into_iter()
+                            .map(|v| match v {
+                                serde_json::Value::Null => String::new(),
+                                serde_json::Value::String(s) => s,
+                                other => other.to_string(),
+                            })
+                            .collect()
+                    })
+                    .collect();
+                self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                    columns: res.columns,
+                    rows,
+                    truncated: res.truncated,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                self.base_view.sql_result = Some(crate::base_view::VaultSqlPreview {
+                    error: Some(err),
+                    ..Default::default()
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn execute_entity_ontology_action(
+        &mut self,
+        canonical_id: &str,
+        action_kind: ibis_formats::base_view::OntologyActionKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use ibis_formats::base_view::{
+            DEFAULT_ENTITY_KEYS, OntologyActionKind, evaluate_base_view, export_base_view_xlsx,
+            golden_record_to_prefill_payload, render_base_markdown_report, render_base_marp_deck,
+            resolve_vault_entities, synthesize_entity_record, synthesize_instant_base,
+        };
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let objects = vault.base_objects();
+        let crosswalk = vault.merged_crosswalk();
+        let clusters = resolve_vault_entities(objects, crosswalk, DEFAULT_ENTITY_KEYS);
+        let Some(cluster) = clusters.iter().find(|c| c.canonical_id == canonical_id) else {
+            self.base_view.status_message = Some("対象エンティティが見つかりません".to_owned());
+            cx.notify();
+            return;
+        };
+        let golden = synthesize_entity_record(cluster, objects, crosswalk);
+        let mentioned: std::collections::BTreeSet<&str> =
+            cluster.mentions.iter().map(|m| m.path.as_str()).collect();
+        let scoped: Vec<_> = objects
+            .iter()
+            .filter(|o| mentioned.contains(o.path.as_str()))
+            .cloned()
+            .collect();
+        let spec = synthesize_instant_base(&scoped, crosswalk);
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let res: Result<(String, Vec<u8>, &'static str), String> = match action_kind {
+                OntologyActionKind::GenerateMarpDeck => {
+                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    let md = render_base_marp_deck(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                    );
+                    Ok((format!("entity-deck-{ts}.md"), md.into_bytes(), "Marp スライド"))
+                }
+                OntologyActionKind::GenerateMarkdownReport => {
+                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    let md = render_base_markdown_report(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                    );
+                    Ok((
+                        format!("entity-report-{ts}.md"),
+                        md.into_bytes(),
+                        "Markdown レポート",
+                    ))
+                }
+                OntologyActionKind::ExportBaseXlsx => {
+                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    export_base_view_xlsx(&eval, &golden.canonical_label)
+                        .map(|bytes| (format!("entity-table-{ts}.xlsx"), bytes, "比較表 XLSX"))
+                        .map_err(|e| e.to_string())
+                }
+                OntologyActionKind::BindingPrefill => {
+                    let payload = golden_record_to_prefill_payload(&golden);
+                    serde_json::to_string_pretty(&payload)
+                        .map(|s| {
+                            (
+                                format!("entity-prefill-{ts}.json"),
+                                s.into_bytes(),
+                                "Binding IR 申請 JSON",
+                            )
+                        })
+                        .map_err(|e| e.to_string())
+                }
+                _ => Err("未対応のアクション種別です".to_owned()),
+            };
+            match res {
+                Ok((file_name, bytes, kind_label)) => {
+                    let out_path = vault.root().join(&file_name);
+                    match std::fs::write(&out_path, &bytes) {
+                        Ok(()) => {
+                            self.refresh_vault_folder(window, cx);
+                            self.open_path_in_active_pane(out_path, window, cx);
+                            self.base_view.status_message = Some(format!(
+                                "「{}」の{kind_label}を生成しました: {file_name}",
+                                golden.canonical_label
+                            ));
+                        }
+                        Err(err) => {
+                            self.base_view.status_message =
+                                Some(format!("ファイル保存に失敗: {err}"));
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.base_view.status_message = Some(format!("アクション実行に失敗: {err}"));
+                }
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (golden, spec, action_kind, window);
+            self.base_view.status_message =
+                Some("WASM 環境でのローカルファイル生成は今後対応予定です".to_owned());
+        }
+        cx.notify();
+    }
+
     fn is_chat_launch_mode(&self, cx: &App) -> bool {
         self.panes.len() == 1
             && self.panes[0].tabs.len() == 1
