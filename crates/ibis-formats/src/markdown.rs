@@ -5962,7 +5962,9 @@ fn build_fenced_block(
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
-        "openapi" | "json-schema" => build_design_spec_block(fence_info, content, ctx),
+        "openapi" | "json-schema" | "gherkin" | "dmn" | "decision-table" | "traceability" => {
+            build_design_spec_block(fence_info, content, ctx)
+        }
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {

@@ -701,6 +701,54 @@ properties:
 
 DOCX・PPTX にはプレビューとフェンス原稿を保存します。Markdown に書き戻すと、インラインの仕様や `src=` の指定が復元されます。参照先が解決できないときは、元の指定を保持してエラーを表示します。
 
+## 受入シナリオと決定表
+
+`gherkin` フェンスで、Feature、Rule、Background、Scenario、Examples を表示します。`tag=` を付けると指定したタグを持つシナリオを表示します。Feature や Rule から継承したタグでも選択できます。
+
+```gherkin tag=REQ_014
+# language: ja
+機能: 申請の受付
+
+  @REQ_014
+  シナリオ: 初めての提出
+    前提 申請 ID が未登録
+    もし 申請を提出する
+    ならば 受付番号が付く
+```
+
+`decision-table` フェンスでは入力、出力、規則を YAML で記述できます。`hit_policy` は複数の規則が一致した場合の扱いです。各規則の `when` と `then` の要素数は、入力列と出力列の数に合わせます。
+
+```decision-table
+title: 受付の可否
+hit_policy: FIRST
+inputs: [本人確認, 添付書類]
+outputs: [結果]
+rules:
+  - when: ["true", "true"]
+    then: [受付]
+  - when: ["-", "-"]
+    then: [差し戻し]
+```
+
+既存の DMN XML は `dmn` フェンスで表示できます。`decision=` に決定の ID を指定すると、該当する決定表を表示します。条件式と規則はプレビューに文字列として表示されます。
+
+デスクトップでは、本文を空にして `gherkin src=acceptance.feature tag=REQ_014` や `dmn src=acceptance.dmn decision=receipt` と指定できます。DOCX・PPTX 経由の Markdown 書き出しでは、原稿と指定を復元します。
+
+### 要件と設計判断と受入シナリオの対応
+
+`traceability` フェンスで、要件ごとに ADR と受入シナリオを一覧できます。ADR の見出しに `{#ADR_014}` のような明示 ID、Gherkin のシナリオに `@REQ_014` のようなタグを付けます。
+
+```traceability
+title: 申請受付の追跡
+requirements:
+  - id: REQ_014
+    title: 申請に受付番号を付ける
+    decisions: ["adr/intake.md#ADR_014"]
+    tests: ["acceptance.feature#REQ_014"]
+```
+
+デスクトップで原稿のフォルダーを開くと、参照ファイルと ID・タグの有無を確認します。テスト参照のない要件も一覧で確認できます。Web では登録した参照を表示し、ローカルファイルの確認状態を「未確認」と表示します。
+
 ## Mermaid
 
 `mermaid` フェンス内の flowchart、sequence、ER、state、Gantt、ZenUML などは SVG として表示されます。`pie` と `xychart` は通常、編集可能な Office グラフになります。取り込み経路によっては SVG になります。グラフを編集すると、再書き出し時には編集結果を表す `chart` ブロックになる場合があります。[Mermaid の対応範囲](mermaid-compatibility.md)
