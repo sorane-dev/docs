@@ -34,6 +34,7 @@ pub struct BaseViewUiState {
     pub open: bool,
     pub full_width: bool,
     pub show_health_panel: bool,
+    pub show_ai_extract_panel: bool,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub show_sql_panel: bool,
     pub selected_view_path: Option<String>,
@@ -43,6 +44,9 @@ pub struct BaseViewUiState {
     pub sort_key: String,
     pub sort_dir: SortDirection,
     pub search_input: Entity<InputState>,
+    pub ai_extract_json_input: Entity<InputState>,
+    pub ai_extract_plan: Option<ibis_formats::base_view::ExtractionDiffPlan>,
+    pub ai_extract_error: Option<String>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub sql_input: Entity<InputState>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -61,6 +65,10 @@ impl BaseViewUiState {
     pub fn new(window: &mut Window, cx: &mut Context<SoraneWorkspace>) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("タイトル・タグ・プロパティ・パスで絞込…")
+        });
+        let ai_extract_json_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("AI の抽出提案 JSON（```json ... ``` も可）を貼り付けてプレビュー…")
         });
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let sql_input = cx.new(|cx| {
@@ -87,6 +95,7 @@ impl BaseViewUiState {
             open: false,
             full_width: false,
             show_health_panel: false,
+            show_ai_extract_panel: false,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             show_sql_panel: false,
             selected_view_path: None,
@@ -96,6 +105,9 @@ impl BaseViewUiState {
             sort_key: "updated_at".to_owned(),
             sort_dir: SortDirection::Desc,
             search_input,
+            ai_extract_json_input,
+            ai_extract_plan: None,
+            ai_extract_error: None,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             sql_input,
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -392,6 +404,31 @@ pub fn render_live_base_view(
                 .child(health_label)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.base_view.show_health_panel = !this.base_view.show_health_panel;
+                    cx.notify();
+                })),
+        )
+        .child(
+            div()
+                .id("base-ai-extract-toggle-btn")
+                .px_2()
+                .py(px(3.))
+                .rounded(px(4.))
+                .bg(if ws.base_view.show_ai_extract_panel {
+                    theme.accent
+                } else {
+                    theme.secondary
+                })
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if ws.base_view.show_ai_extract_panel {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child("✨ AI整理")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.show_ai_extract_panel = !this.base_view.show_ai_extract_panel;
                     cx.notify();
                 })),
         )
@@ -867,6 +904,210 @@ pub fn render_live_base_view(
             }
         }
         filter_bar = filter_bar.child(health_box);
+    }
+
+    if ws.base_view.show_ai_extract_panel {
+        let effective_spec = ws.base_view.effective_spec(views, objects, crosswalk);
+        let bundle = ibis_formats::base_view::build_extraction_schema_bundle_with_taxonomy(
+            objects,
+            &effective_spec,
+            crosswalk,
+            None,
+            20,
+            Some(vault.classification_taxonomy()),
+        );
+        let summary_text = if bundle.skipped_external_ai_blocked > 0 {
+            format!(
+                "✨ AI サイドカー整理 — 候補: {} 件 / 外部AI禁止で自動除外: {} 件 / 対象属性: {} 種",
+                bundle.candidates.len(),
+                bundle.skipped_external_ai_blocked,
+                bundle.fields.len()
+            )
+        } else {
+            format!(
+                "✨ AI サイドカー整理 — 候補: {} 件 / 対象属性: {} 種",
+                bundle.candidates.len(),
+                bundle.fields.len()
+            )
+        };
+        let mut ai_box = v_flex()
+            .w_full()
+            .p_2()
+            .gap_1p5()
+            .rounded(px(6.))
+            .bg(theme.title_bar)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(summary_text),
+                    )
+                    .child(
+                        div()
+                            .id("base-ai-copy-prompt-btn")
+                            .px_2()
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .hover(|h| h.bg(theme.list_hover))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child("抽出プロンプトをコピー")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.copy_vault_ai_extraction_prompt(cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .child(Input::new(&ws.base_view.ai_extract_json_input).small()),
+                    )
+                    .child(
+                        div()
+                            .id("base-ai-preview-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .text_color(theme.accent_foreground)
+                            .cursor_pointer()
+                            .child("差分プレビュー")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.preview_vault_ai_extraction(cx);
+                            })),
+                    ),
+            );
+
+        if let Some(err) = &ws.base_view.ai_extract_error {
+            ai_box = ai_box.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .child(format!("解析エラー: {err}")),
+            );
+        }
+
+        if let Some(plan) = &ws.base_view.ai_extract_plan {
+            let mut plan_hdr = h_flex()
+                .w_full()
+                .justify_between()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child(format!(
+                            "差分プレビュー: 対象 {} ファイル / 変更 {} 項目（上書き {} 件）",
+                            plan.actionable_docs, plan.total_field_changes, plan.overwrite_count
+                        )),
+                );
+            let mut btns = h_flex().gap_1().items_center();
+            if plan.actionable_docs > 0 {
+                btns = btns.child(
+                    div()
+                        .id("base-ai-apply-btn")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(theme.accent)
+                        .text_xs()
+                        .text_color(theme.accent_foreground)
+                        .cursor_pointer()
+                        .child(format!("承認して一括適用 ({}件)", plan.actionable_docs))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.apply_vault_ai_extraction_plan(window, cx);
+                        })),
+                );
+            }
+            btns = btns.child(
+                div()
+                    .id("base-ai-discard-btn")
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .hover(|h| h.bg(theme.list_hover))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .child("破棄")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.base_view.ai_extract_plan = None;
+                        this.base_view.ai_extract_error = None;
+                        cx.notify();
+                    })),
+            );
+            plan_hdr = plan_hdr.child(btns);
+            ai_box = ai_box.child(plan_hdr);
+
+            let mut diff_list = v_flex()
+                .id("base-ai-diff-scroll")
+                .w_full()
+                .max_h(px(150.))
+                .overflow_y_scroll()
+                .gap_1();
+            for doc in plan.docs.iter().take(20) {
+                let changes: String = doc
+                    .diffs
+                    .iter()
+                    .map(|d| {
+                        let before = d
+                            .before
+                            .as_ref()
+                            .map(|v| v.display_text())
+                            .unwrap_or_else(|| "(空)".to_owned());
+                        format!("{}: {} → {}", d.key, before, d.after.display_text())
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let target_badge = if doc.is_sidecar { "sidecar" } else { "frontmatter" };
+                diff_list = diff_list.child(
+                    v_flex()
+                        .w_full()
+                        .px_1p5()
+                        .py_1()
+                        .rounded(px(4.))
+                        .bg(theme.background)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .truncate()
+                                .child(format!("{} [{}]", doc.path, target_badge)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(changes),
+                        ),
+                );
+            }
+            ai_box = ai_box.child(diff_list);
+        }
+
+        filter_bar = filter_bar.child(ai_box);
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

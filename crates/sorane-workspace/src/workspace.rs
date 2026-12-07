@@ -3151,6 +3151,135 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn copy_vault_ai_extraction_prompt(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let objects = vault.base_objects();
+        let views = vault.base_views();
+        let crosswalk = vault.merged_crosswalk();
+        let spec = self.base_view.effective_spec(views, objects, crosswalk);
+        let bundle = ibis_formats::base_view::build_extraction_schema_bundle_with_taxonomy(
+            objects,
+            &spec,
+            crosswalk,
+            None,
+            20,
+            Some(vault.classification_taxonomy()),
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(bundle.prompt_template.clone()));
+        self.base_view.status_message = Some(format!(
+            "AI 抽出プロンプトをクリップボードにコピーしました（候補 {} 件 / 外部AI禁止除外 {} 件）",
+            bundle.candidates.len(),
+            bundle.skipped_external_ai_blocked
+        ));
+        cx.notify();
+    }
+
+    pub(crate) fn preview_vault_ai_extraction(&mut self, cx: &mut Context<Self>) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let raw = self.base_view.ai_extract_json_input.read(cx).value().to_string();
+        if raw.trim().is_empty() {
+            self.base_view.ai_extract_error =
+                Some("AI からの抽出提案 JSON を貼り付けてください".to_owned());
+            self.base_view.ai_extract_plan = None;
+            cx.notify();
+            return;
+        }
+        match ibis_formats::base_view::parse_extraction_proposals(&raw) {
+            Ok(proposals) => {
+                let plan = ibis_formats::base_view::plan_extraction_diffs(
+                    vault.base_objects(),
+                    &proposals,
+                    vault.merged_crosswalk(),
+                    false,
+                );
+                self.base_view.ai_extract_error = None;
+                self.base_view.status_message = Some(format!(
+                    "差分プレビュー生成完了: {} ファイル / {} 項目",
+                    plan.actionable_docs, plan.total_field_changes
+                ));
+                self.base_view.ai_extract_plan = Some(plan);
+            }
+            Err(err) => {
+                self.base_view.ai_extract_error = Some(err.to_string());
+                self.base_view.ai_extract_plan = None;
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_vault_ai_extraction_plan(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[allow(unused_mut)]
+        let Some(mut vault) = self.vault.clone() else {
+            return;
+        };
+        let Some(plan) = self.base_view.ai_extract_plan.clone() else {
+            return;
+        };
+        if plan.docs.is_empty() {
+            return;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let res = vault
+            .apply_extraction_diff_plan(&plan)
+            .map(|written| {
+                self.refresh_vault_folder(window, cx);
+                written.len()
+            });
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let res: Result<usize, String> = {
+            let _ = window;
+            let mut count = 0usize;
+            let mut err_out = None;
+            for doc in &plan.docs {
+                let mut updates = std::collections::BTreeMap::new();
+                for diff in &doc.diffs {
+                    updates.insert(diff.key.clone(), Some(diff.after.clone()));
+                }
+                match vault.with_updated_object_properties(
+                    &doc.path,
+                    &updates,
+                    doc.tags_after.as_deref(),
+                ) {
+                    Ok(updated) => {
+                        vault = Arc::new(updated);
+                        count += 1;
+                    }
+                    Err(e) => {
+                        err_out = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = err_out {
+                Err(e)
+            } else {
+                self.vault = Some(vault);
+                Ok(count)
+            }
+        };
+        match res {
+            Ok(written_count) => {
+                self.base_view.ai_extract_plan = None;
+                self.base_view.ai_extract_error = None;
+                self.base_view.status_message = Some(format!(
+                    "AI 抽出提案を承認・適用しました（{written_count} ファイル更新）"
+                ));
+            }
+            Err(err) => {
+                self.base_view.ai_extract_error = Some(format!("適用に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
     fn is_chat_launch_mode(&self, cx: &App) -> bool {
         self.panes.len() == 1
             && self.panes[0].tabs.len() == 1
