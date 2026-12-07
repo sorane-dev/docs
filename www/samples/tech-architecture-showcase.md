@@ -44,11 +44,11 @@ zones:
       - { id: s3, label: Artifact Store, sub: AWS S3, icon: aws:s3 }
       - { id: bq, label: Telemetry DW, sub: BigQuery, icon: gcp:bigquery }
 edges:
-  - web -> worker: HTTPS
+  - web <-> worker: HTTPS
   - worker -> fn: gRPC
-  - worker -> k8s: Queue
+  - worker --> k8s: Queue
   - fn -> s3: PutObject
-  - k8s -> bq: Stream
+  - k8s --> bq: Stream
 ```
 
 :::notes
