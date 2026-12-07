@@ -4,6 +4,8 @@
 
 use std::collections::BTreeSet;
 use ibis_doc_model::CellValue;
+use serde_json::Map;
+use crate::SaveOptions;
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -493,5 +495,169 @@ fn parse_rfc4180_csv(input: &str, max_records: usize) -> Vec<Vec<String>> {
         records.push(row);
     }
     records
+}
+
+// ---------------------------------------------------------------------------
+// Binding IR Real Template Rendering from Golden Entity Record (Phase 5B)
+// ---------------------------------------------------------------------------
+
+/// Convert a [`GoldenEntityRecord`] into a [`crate::binding_ir::DocumentPayload`] ready for
+/// Binding IR planning and application against XLSX / DOCX / PDF AcroForm templates.
+pub fn golden_record_to_document_payload(
+    spec_id: &str,
+    golden: &GoldenEntityRecord,
+) -> crate::binding_ir::DocumentPayload {
+    let mut data = Value::Object(Map::new());
+    let mut provenance = BTreeMap::new();
+    for attr in &golden.attributes {
+        let val = match parse_inline_property_value(&attr.key, &attr.value) {
+            Some(PropertyValue::Number(n)) if n.fract().abs() < 1e-9 && n.abs() < 1e15 => {
+                Value::Number(serde_json::Number::from(n as i64))
+            }
+            Some(pv) => pv.to_json(),
+            None => Value::String(attr.value.clone()),
+        };
+        crate::binding_ir::json_set_path(&mut data, &attr.key, val);
+        provenance.insert(
+            attr.key.clone(),
+            crate::binding_ir::Provenance {
+                source_id: format!("vault:{}", attr.source_path),
+                source_sha256: String::new(),
+                anchor: attr.key.clone(),
+                trust: crate::binding_ir::TrustLevel::VaultProfile,
+            },
+        );
+    }
+    if crate::binding_ir::json_get_path(&data, &golden.property_key).is_none() {
+        crate::binding_ir::json_set_path(
+            &mut data,
+            &golden.property_key,
+            Value::String(golden.canonical_label.clone()),
+        );
+    }
+    crate::binding_ir::DocumentPayload {
+        spec_id: spec_id.to_owned(),
+        data,
+        provenance,
+        diagnostics: Vec::new(),
+    }
+}
+
+/// Output of applying a [`GoldenEntityRecord`] to an XLSX / DOCX / PDF Binding IR template.
+#[derive(Clone, Debug)]
+pub struct BindingTemplateFillResult {
+    pub output_bytes: Vec<u8>,
+    pub applied_fields: usize,
+    pub planned_fields: usize,
+    pub format: &'static str,
+}
+
+/// Apply a [`GoldenEntityRecord`] directly onto a real XLSX, DOCX, or PDF AcroForm template
+/// using a [`crate::binding_ir::BindingSpec`], returning style-preserving output bytes.
+pub fn apply_golden_record_to_template_bytes(
+    template_path: &str,
+    template_bytes: &[u8],
+    spec: &crate::binding_ir::BindingSpec,
+    golden: &GoldenEntityRecord,
+    allow_overwrite: bool,
+) -> Result<BindingTemplateFillResult, Error> {
+    let payload = golden_record_to_document_payload(&spec.id, golden);
+    let ext = template_path
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    match ext.as_str() {
+        "pdf" => {
+            let plan = crate::binding_ir::pdf::plan_apply_pdf(template_bytes, spec, &payload)
+                .map_err(Error::new)?;
+            let planned_fields = plan.fields.len();
+            let (out_bytes, applied_fields) = crate::binding_ir::pdf::apply_pdf_plan(
+                template_bytes.to_vec(),
+                spec,
+                &plan,
+                None,
+                allow_overwrite,
+            )
+            .map_err(Error::new)?;
+            Ok(BindingTemplateFillResult {
+                output_bytes: out_bytes,
+                applied_fields,
+                planned_fields,
+                format: "pdf",
+            })
+        }
+        "docx" => {
+            let opened = crate::open(template_bytes.to_vec())?;
+            let pres = &opened.presentation;
+            let flow = pres
+                .flow
+                .as_deref()
+                .ok_or_else(|| Error::new("DOCX テンプレートに本文フローがありません"))?;
+            let plan = crate::binding_ir::docx::plan_apply_flow(flow, spec, &payload);
+            let planned_fields = plan.fields.len();
+            let (commands, applied_fields) = crate::binding_ir::docx::build_flow_apply_commands(
+                flow,
+                spec,
+                &plan,
+                None,
+                allow_overwrite,
+            )
+            .map_err(Error::new)?;
+            let mut doc = ibis_doc_model::Document::new(opened.presentation.clone());
+            if !commands.is_empty() {
+                doc.execute(commands)
+                    .map_err(|e| Error::new(format!("DOCX 差し込み適用に失敗: {e:?}")))?;
+            }
+            let out_bytes = opened.source.save(doc.presentation(), SaveOptions::default())?;
+            Ok(BindingTemplateFillResult {
+                output_bytes: out_bytes,
+                applied_fields,
+                planned_fields,
+                format: "docx",
+            })
+        }
+        "xlsx" | "xlsm" => {
+            let opened = crate::open(template_bytes.to_vec())?;
+            let pres = &opened.presentation;
+            let slide_id = spec
+                .matcher
+                .sheet
+                .as_deref()
+                .and_then(|name| {
+                    pres.slides
+                        .iter()
+                        .find(|s| s.name.as_deref() == Some(name))
+                        .map(|s| s.id)
+                })
+                .or_else(|| pres.slides.first().map(|s| s.id))
+                .ok_or_else(|| Error::new("XLSX テンプレートにシートがありません"))?;
+            let plan = crate::binding_ir::xlsx::plan_apply_sheet(pres, slide_id, spec, &payload);
+            let planned_fields = plan.fields.len();
+            let (cmd, applied_fields) = crate::binding_ir::xlsx::build_sheet_apply_command(
+                pres,
+                slide_id,
+                spec,
+                &plan,
+                None,
+                allow_overwrite,
+            )
+            .map_err(Error::new)?;
+            let mut doc = ibis_doc_model::Document::new(opened.presentation.clone());
+            doc.execute(vec![cmd])
+                .map_err(|e| Error::new(format!("XLSX 差し込み適用に失敗: {e:?}")))?;
+            let out_bytes = opened.source.save(doc.presentation(), SaveOptions::default())?;
+            Ok(BindingTemplateFillResult {
+                output_bytes: out_bytes,
+                applied_fields,
+                planned_fields,
+                format: "xlsx",
+            })
+        }
+        _ => Err(Error::new(format!(
+            "未対応のテンプレート拡張子です（xlsx / docx / pdf を指定してください）: {template_path}"
+        ))),
+    }
 }
 

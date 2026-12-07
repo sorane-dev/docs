@@ -1226,5 +1226,92 @@ mod tests {
         assert_eq!(res.rows[0][1].as_f64().unwrap(), 200_000.0);
         assert_eq!(res.rows[0][2].as_f64().unwrap(), 195_000.0);
     }
+
+    #[test]
+    fn applies_golden_record_directly_to_xlsx_binding_ir_template() {
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "organization",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[0].insert_property(
+            "amount",
+            PropertyValue::Number(120_000.0),
+            PropertySourceLayer::Sidecar,
+        );
+        let clusters = resolve_vault_entities(&objects, None, &["organization"]);
+        let golden = synthesize_entity_record(&clusters[0], &objects, None);
+
+        let book = crate::workbook_assembly::assemble(|template| {
+            Ok(vec![(
+                "申請書".to_owned(),
+                crate::workbook_assembly::table_sheet(
+                    template,
+                    vec![
+                        vec![CellValue::Text("会社名".into()), CellValue::Empty],
+                        vec![CellValue::Text("金額".into()), CellValue::Empty],
+                    ],
+                )?,
+            )])
+        })
+        .unwrap();
+        let tpl_bytes = book
+            .source
+            .save(&book.presentation, crate::SaveOptions::default())
+            .unwrap();
+
+        let spec = crate::binding_ir::BindingSpec {
+            id: "demo-application-xlsx".into(),
+            version: "1.0".into(),
+            title: "デモ申請書".into(),
+            format: crate::binding_ir::DocumentFormat::Xlsx,
+            capability: crate::binding_ir::Capability::ReadWrite,
+            matcher: crate::binding_ir::DocumentMatcher {
+                sheet: Some("申請書".into()),
+                ..Default::default()
+            },
+            boundaries: Default::default(),
+            nodes: vec![
+                crate::binding_ir::BindingNode::Field(crate::binding_ir::FieldBinding {
+                    path: "organization".into(),
+                    label: "会社名".into(),
+                    anchors: vec![crate::binding_ir::Anchor::XlsxCell("B1".into())],
+                    codec: crate::binding_ir::Codec::Text {
+                        preserve_leading_zeros: false,
+                    },
+                    owner: None,
+                    constraints: Default::default(),
+                    unsupported_anchors: Vec::new(),
+                }),
+                crate::binding_ir::BindingNode::Field(crate::binding_ir::FieldBinding {
+                    path: "amount".into(),
+                    label: "金額".into(),
+                    anchors: vec![crate::binding_ir::Anchor::XlsxCell("B2".into())],
+                    codec: crate::binding_ir::Codec::Integer,
+                    owner: None,
+                    constraints: Default::default(),
+                    unsupported_anchors: Vec::new(),
+                }),
+            ],
+        };
+
+        let filled =
+            apply_golden_record_to_template_bytes("forms/app.xlsx", &tpl_bytes, &spec, &golden, true)
+                .unwrap();
+        assert_eq!(filled.format, "xlsx");
+        assert_eq!(filled.applied_fields, 2);
+
+        let reopened = crate::read_xlsx(&filled.output_bytes).unwrap();
+        let extracted = crate::binding_ir::xlsx::extract_sheet(
+            &reopened,
+            reopened.slides[0].id,
+            "filled.xlsx",
+            "",
+            &spec,
+        );
+        assert_eq!(extracted.data["organization"], "株式会社ソラネ");
+        assert_eq!(extracted.data["amount"], 120_000);
+    }
 }
 
