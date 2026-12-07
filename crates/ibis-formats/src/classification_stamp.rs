@@ -139,54 +139,174 @@ fn apply_to_pdf(
     let label = &opts.label;
     let placement = opts.placement;
 
-    let mut header_text = None;
-    let mut footer_text = None;
-    if placement.renders_visual() {
-        let want_header = matches!(
+    let info_entries = label.to_info_entries();
+    let remove_info_keys: Vec<String> = ALL_SORANE_PROPERTY_NAMES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+
+    let want_header = placement.renders_visual()
+        && matches!(
             placement,
             LabelPlacement::Auto
                 | LabelPlacement::Badge
                 | LabelPlacement::Header
                 | LabelPlacement::HeaderAndFooter
         );
-        let want_footer = matches!(
+    let want_footer = placement.renders_visual()
+        && matches!(
             placement,
             LabelPlacement::Auto | LabelPlacement::Footer | LabelPlacement::HeaderAndFooter
         );
-        if want_header {
-            let text = opts
-                .header_template
-                .as_deref()
-                .map(|t| label.expand_template(t))
-                .unwrap_or_else(|| {
-                    if placement == LabelPlacement::Badge {
-                        format!("[{}]", label.level.ascii_tag())
-                    } else {
-                        label.format_ascii_banner_text()
-                    }
-                });
-            // If a custom template expanded to non-ASCII-only text, fall back to ASCII tag so
-            // Type1 Helvetica never drops the badge completely.
-            let has_ascii_alnum = text.chars().any(|c| c.is_ascii_alphanumeric());
-            header_text = Some(if has_ascii_alnum {
-                text
-            } else {
-                format!("[{}]", label.level.ascii_tag())
-            });
+
+    // 1. Build full Unicode header & footer strings for embedded-font vector rendering.
+    let footer_unicode: Option<String> = if want_footer {
+        if let Some(tpl) = opts.footer_template.as_deref() {
+            let expanded = label.expand_template(tpl);
+            (!expanded.trim().is_empty()).then_some(expanded)
+        } else if placement == LabelPlacement::Footer {
+            Some(label.format_banner_text())
+        } else {
+            label.format_scope_purpose_line()
         }
-        if want_footer {
-            let candidate = opts
-                .footer_template
-                .as_deref()
-                .map(|t| label.expand_template(t))
-                .unwrap_or_else(|| label.format_ascii_banner_text());
-            if placement != LabelPlacement::Auto || label.format_scope_purpose_line().is_some() {
-                let has_ascii_alnum = candidate.chars().any(|c| c.is_ascii_alphanumeric());
-                if has_ascii_alnum {
-                    footer_text = Some(candidate);
-                } else if placement != LabelPlacement::Auto {
-                    footer_text = Some(format!("[{}]", label.level.ascii_tag()));
+    } else {
+        None
+    };
+
+    let header_unicode: Option<String> = if want_header {
+        if let Some(tpl) = opts.header_template.as_deref() {
+            let expanded = label.expand_template(tpl);
+            (!expanded.trim().is_empty()).then_some(expanded)
+        } else if placement == LabelPlacement::Badge || footer_unicode.is_some() {
+            Some(format!("[{}]", label.format_badge_text()))
+        } else {
+            Some(label.format_banner_text())
+        }
+    } else {
+        None
+    };
+
+    let needs_unicode_font = header_unicode.as_deref().is_some_and(|s| !s.is_ascii())
+        || footer_unicode.as_deref().is_some_and(|s| !s.is_ascii());
+
+    if needs_unicode_font {
+        let mut container =
+            ibis_pdf::PdfContainer::from_bytes(bytes.to_vec()).map_err(|e| e.to_string())?;
+        let pages = ibis_pdf::scene::collect_pages(&mut container).map_err(|e| e.to_string())?;
+        if !pages.is_empty() {
+            let mut unique_sizes: Vec<(f32, f32)> = Vec::new();
+            let mut size_map: std::collections::HashMap<(i32, i32), usize> =
+                std::collections::HashMap::new();
+            let mut page_overlay_indices: Vec<usize> = Vec::with_capacity(pages.len());
+
+            for p in &pages {
+                let raw_w = (p.crop_box.x1 - p.crop_box.x0).max(100.0);
+                let raw_h = (p.crop_box.y1 - p.crop_box.y0).max(100.0);
+                let (vis_w, vis_h) = if p.rotate % 180 == 90 {
+                    (raw_h, raw_w)
+                } else {
+                    (raw_w, raw_h)
+                };
+                let key = ((vis_w * 10.0).round() as i32, (vis_h * 10.0).round() as i32);
+                let idx = *size_map.entry(key).or_insert_with(|| {
+                    let i = unique_sizes.len();
+                    unique_sizes.push((vis_w, vis_h));
+                    i
+                });
+                page_overlay_indices.push(idx);
+            }
+
+            let colors = label.badge_colors();
+            let rgb_bytes = |c: Rgb| [((c.0 >> 16) & 0xFF) as u8, ((c.0 >> 8) & 0xFF) as u8, (c.0 & 0xFF) as u8];
+            let overlay_spec = crate::pdf_banner_render::OverlayBannerSpec {
+                header_text: header_unicode.as_deref(),
+                footer_text: footer_unicode.as_deref(),
+                badge_bg: rgb_bytes(colors.bg),
+                badge_fg: rgb_bytes(colors.text),
+                font_size_pt: 8.5,
+            };
+
+            if let Some(overlay) = crate::pdf_banner_render::render_classification_overlay_pdf(
+                &unique_sizes,
+                &overlay_spec,
+            )? {
+                let (out, rep) = ibis_pdf::page_ops::apply_classification_overlay_pdf(
+                    bytes,
+                    &overlay.pdf_bytes,
+                    &page_overlay_indices,
+                    &info_entries,
+                    &remove_info_keys,
+                    header_unicode,
+                    footer_unicode,
+                )
+                .map_err(|e| e.to_string())?;
+
+                let mut visual_locations = Vec::new();
+                if rep.header_rendered.is_some() {
+                    visual_locations.push("pdf_header".to_string());
                 }
+                if rep.footer_rendered.is_some() {
+                    visual_locations.push("pdf_footer".to_string());
+                }
+
+                return Ok((
+                    out,
+                    ApplyLabelReport {
+                        format: "pdf".to_string(),
+                        label: label.clone(),
+                        placement,
+                        metadata_written: true,
+                        visual_label_applied: !visual_locations.is_empty(),
+                        visual_locations,
+                        replaced_existing: rep.replaced_existing,
+                        suggested_filename: None,
+                        effective_policy: EffectivePolicySummary::default(),
+                        note: Some(format!(
+                            "Rendered PDF classification banner with embedded subset Unicode font '{}'.",
+                            overlay.font_family
+                        )),
+                    },
+                ));
+            }
+        }
+    }
+
+    // 2. Pure-ASCII fast path or fallback when no embeddable Unicode font is available.
+    let mut header_text = None;
+    let mut footer_text = None;
+    if want_header {
+        let text = opts
+            .header_template
+            .as_deref()
+            .map(|t| label.expand_template(t))
+            .unwrap_or_else(|| {
+                if placement == LabelPlacement::Badge {
+                    format!("[{}]", label.level.ascii_tag())
+                } else {
+                    label.format_ascii_banner_text()
+                }
+            });
+        // If a custom template expanded to non-ASCII-only text, fall back to ASCII tag so
+        // Type1 Helvetica never drops the badge completely.
+        let has_ascii_alnum = text.chars().any(|c| c.is_ascii_alphanumeric());
+        header_text = Some(if has_ascii_alnum {
+            text
+        } else {
+            format!("[{}]", label.level.ascii_tag())
+        });
+    }
+    if want_footer {
+        let candidate = opts
+            .footer_template
+            .as_deref()
+            .map(|t| label.expand_template(t))
+            .unwrap_or_else(|| label.format_ascii_banner_text());
+        if placement != LabelPlacement::Auto || label.format_scope_purpose_line().is_some() {
+            let has_ascii_alnum = candidate.chars().any(|c| c.is_ascii_alphanumeric());
+            if has_ascii_alnum {
+                footer_text = Some(candidate);
+            } else if placement != LabelPlacement::Auto {
+                footer_text = Some(format!("[{}]", label.level.ascii_tag()));
             }
         }
     }
@@ -196,11 +316,8 @@ fn apply_to_pdf(
         footer_text,
         rgb: label.pdf_rgb(),
         font_size_pt: 8.5,
-        info_entries: label.to_info_entries(),
-        remove_info_keys: ALL_SORANE_PROPERTY_NAMES
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
+        info_entries,
+        remove_info_keys,
     };
     let (out, rep) = ibis_pdf::page_ops::apply_classification_banner(bytes, &pdf_opts)
         .map_err(|e| e.to_string())?;
@@ -1246,6 +1363,149 @@ mod tests {
         let md_text = String::from_utf8(public_md).unwrap();
         assert!(!md_text.contains("---"), "empty frontmatter should be removed: {md_text}");
         assert!(md_text.contains("# Public Notice"));
+    }
+
+    #[cfg(all(not(target_family = "wasm"), feature = "form-pdf"))]
+    #[test]
+    fn pdf_japanese_classification_banner_embeds_subset_font_replaces_and_strips() {
+        // Minimal 2-page PDF (page 1 portrait, page 2 landscape) to exercise mixed sizes.
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.7\n");
+        let objs: Vec<&[u8]> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 5 0 R >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 5 0 R >>",
+            b"<< /Length 22 >>\nstream\n0 0 0 rg 10 10 5 5 re f\nendstream",
+        ];
+        let mut offsets = Vec::new();
+        for (i, body) in objs.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+            pdf.extend_from_slice(body);
+            pdf.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for off in offsets {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(
+            format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1)
+                .as_bytes(),
+        );
+
+        let mut label = SensitivityLabel::from_tags(
+            vec!["機密性2".to_string(), "完全性2".to_string(), "複製禁止".to_string()],
+            Some("nco-gov"),
+            None,
+        );
+        label.distribution_scope = Some("情報システム課限り".to_string());
+        label.distribution_purpose = Some("予算審議用".to_string());
+
+        let (stamped, rep) = apply_classification_label(
+            &pdf,
+            Some("計画.pdf"),
+            &ApplyLabelOptions::new(label),
+        )
+        .unwrap();
+        assert_eq!(rep.format, "pdf");
+        assert!(rep.visual_label_applied);
+        assert!(rep.visual_locations.contains(&"pdf_header".to_string()));
+        assert!(rep.visual_locations.contains(&"pdf_footer".to_string()));
+        assert_eq!(rep.suggested_filename.as_deref(), Some("【機２】計画.pdf"));
+
+        // Verify metadata round-trip.
+        let det = inspect_bytes_sensitivity(&stamped, Some("計画.pdf")).unwrap();
+        assert_eq!(det.display_name, "機密性2");
+        assert_eq!(det.distribution_scope.as_deref(), Some("情報システム課限り"));
+        assert_eq!(det.distribution_purpose.as_deref(), Some("予算審議用"));
+
+        // When an embeddable CJK font is available on the host, verify Form XObject + Type0 + ToUnicode CMap.
+        if rep
+            .note
+            .as_deref()
+            .is_some_and(|n| n.contains("embedded subset Unicode font"))
+        {
+            let mut c = ibis_pdf::PdfContainer::from_bytes(stamped.clone()).unwrap();
+            let pages = ibis_pdf::scene::collect_pages(&mut c).unwrap();
+            assert_eq!(pages.len(), 2);
+
+            let mut found_tounicode_kanji = false;
+            for p in &pages {
+                let pobj = c.resolve(p.object_id).unwrap();
+                let res = c.deref(pobj.as_dict().unwrap().get(b"Resources").unwrap()).unwrap();
+                let xobjs = c.deref(res.as_dict().unwrap().get(b"XObject").unwrap()).unwrap();
+                let xo_ref = xobjs
+                    .as_dict()
+                    .unwrap()
+                    .get(b"XO_SoraneCL")
+                    .expect("XO_SoraneCL Form XObject attached to page");
+                let xo = c.deref(xo_ref).unwrap();
+                let ibis_pdf::CosObj::Stream { dict: xdict, .. } = xo else {
+                    panic!("XO_SoraneCL must be a Form XObject stream");
+                };
+                let xres = c.deref(xdict.get(b"Resources").unwrap()).unwrap();
+                let xfonts = c.deref(xres.as_dict().unwrap().get(b"Font").unwrap()).unwrap();
+                for (_, fref) in xfonts.as_dict().unwrap().entries() {
+                    let fobj = c.deref(fref).unwrap();
+                    let fdict = fobj.as_dict().unwrap();
+                    assert_eq!(fdict.get_name(b"Subtype"), Some(b"Type0".as_slice()));
+                    if let Some(tu_ref) = fdict.get(b"ToUnicode")
+                        && let Ok(ibis_pdf::CosObj::Stream { dict: tdict, data: tdata }) =
+                            c.deref(tu_ref)
+                        && let Ok(cmap_bytes) = c.decode_stream(&tdict, &tdata)
+                    {
+                        let cmap = String::from_utf8_lossy(&cmap_bytes).to_ascii_uppercase();
+                        // U+6A5F = 機, U+60C5 = 情
+                        if cmap.contains("6A5F") && cmap.contains("60C5") {
+                            found_tounicode_kanji = true;
+                        }
+                    }
+                }
+            }
+            assert!(
+                found_tounicode_kanji,
+                "embedded Type0 font ToUnicode CMap should map Japanese banner glyphs (機/情)"
+            );
+        }
+
+        // Re-applying with NCO 機密性1 replaces idempotently.
+        let c1 = SensitivityLabel::from_tags(vec!["機密性1".to_string()], Some("nco-gov"), None);
+        let (relabeled, rep2) = apply_classification_label(
+            &stamped,
+            Some("【機１】計画.pdf"),
+            &ApplyLabelOptions::new(c1),
+        )
+        .unwrap();
+        assert!(rep2.replaced_existing);
+
+        // Public-release cleanup removes both banner stream and /XO_SoraneCL XObject + font.
+        let (public_pdf, rep_strip) = remove_classification_label(
+            &relabeled,
+            Some("【機１】計画.pdf"),
+            &RemoveLabelOptions::default(),
+        )
+        .unwrap();
+        assert!(rep_strip.classification_removed);
+        assert_eq!(rep_strip.suggested_public_filename.as_deref(), Some("計画.pdf"));
+        assert!(inspect_bytes_sensitivity(&public_pdf, Some("計画.pdf")).is_none());
+
+        let mut c = ibis_pdf::PdfContainer::from_bytes(public_pdf).unwrap();
+        let pages = ibis_pdf::scene::collect_pages(&mut c).unwrap();
+        for p in &pages {
+            let pobj = c.resolve(p.object_id).unwrap();
+            if let Some(res_obj) = pobj.as_dict().unwrap().get(b"Resources")
+                && let Ok(res) = c.deref(res_obj)
+                && let Some(xobj) = res.as_dict().unwrap().get(b"XObject")
+                && let Ok(xobjs) = c.deref(xobj)
+            {
+                assert!(
+                    xobjs.as_dict().unwrap().get(b"XO_SoraneCL").is_none(),
+                    "XO_SoraneCL must be purged after public-release cleanup"
+                );
+            }
+        }
     }
 }
 

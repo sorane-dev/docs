@@ -107,6 +107,7 @@ pub mod sanitization_text;
 pub mod sensitivity;
 pub mod classification_taxonomy;
 pub mod classification_stamp;
+mod pdf_banner_render;
 pub mod distribution;
 pub mod key_handoff;
 pub mod c2pa_inspect;

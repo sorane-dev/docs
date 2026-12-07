@@ -1,0 +1,409 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) masanork
+// Additional terms under AGPL-3.0 section 7(b): see NOTICE.
+//! Vector Unicode/Japanese PDF classification banner overlay renderer.
+//!
+//! Renders top-right rounded-pill classification badges and bottom-centered
+//! distribution/handling footers onto transparent PDF pages using `krilla` with
+//! automatically subsetted embedded Type0/CID fonts and `/ToUnicode` CMaps.
+//! The resulting overlay PDF is imported as reusable Form XObjects by
+//! [`ibis_pdf::page_ops::apply_classification_overlay_pdf`].
+
+/// Rendered overlay PDF ready to be stamped onto target pages.
+#[derive(Clone, Debug)]
+pub(crate) struct RenderedOverlayPdf {
+    pub pdf_bytes: Vec<u8>,
+    pub font_family: String,
+}
+
+/// Visual styling and text parameters for [`render_classification_overlay_pdf`].
+#[derive(Clone, Debug)]
+pub(crate) struct OverlayBannerSpec<'a> {
+    pub header_text: Option<&'a str>,
+    pub footer_text: Option<&'a str>,
+    pub badge_bg: [u8; 3],
+    pub badge_fg: [u8; 3],
+    pub font_size_pt: f32,
+}
+
+#[cfg(all(not(target_family = "wasm"), feature = "form-pdf"))]
+mod imp {
+    use std::sync::{Arc, OnceLock};
+
+    use fontdb::{Database, Family, Query, Weight};
+    use krilla::Document;
+    use krilla::color::rgb;
+    use krilla::geom::{Path, PathBuilder, Point};
+    use krilla::page::PageSettings;
+    use krilla::paint::{Fill, Stroke};
+    use krilla::text::{Font, TextDirection};
+
+    use super::{OverlayBannerSpec, RenderedOverlayPdf};
+
+    struct CachedFont {
+        family: String,
+        bytes: Arc<Vec<u8>>,
+        index: u32,
+    }
+
+    const PREFERRED_CJK_SANS: &[&str] = &[
+        "BIZ UDPGothic",
+        "Hiragino Sans",
+        "Hiragino Kaku Gothic ProN",
+        "Yu Gothic",
+        "YuGothic",
+        "Meiryo",
+        "Noto Sans CJK JP",
+        "Noto Sans JP",
+        "IPAexGothic",
+        "IPAPGothic",
+        "IPAGothic",
+        "TakaoPGothic",
+        "WenQuanYi Zen Hei",
+    ];
+
+    fn load_candidate_fonts() -> &'static [CachedFont] {
+        static CACHE: OnceLock<Vec<CachedFont>> = OnceLock::new();
+        CACHE.get_or_init(|| {
+            let mut db = Database::new();
+            db.load_system_fonts();
+            #[cfg(target_os = "android")]
+            db.load_fonts_dir("/system/fonts");
+
+            let mut out = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+
+            let mut try_query = |family: Family<'_>, weight: Weight| -> Option<CachedFont> {
+                let id = db.query(&Query {
+                    families: &[family],
+                    weight,
+                    ..Default::default()
+                })?;
+                if !seen.insert(id) {
+                    return None;
+                }
+                let info = db.face(id)?;
+                let family_name = info
+                    .families
+                    .first()
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_else(|| "UnicodeSans".to_string());
+                db.with_face_data(id, |data, index| {
+                    let face = rustybuzz::Face::from_slice(data, index)?;
+                    if !face.is_outline_embedding_allowed()
+                        || !face.is_subsetting_allowed()
+                        || face.permissions()
+                            == Some(rustybuzz::ttf_parser::Permissions::Restricted)
+                    {
+                        return None;
+                    }
+                    let bytes = Arc::new(data.to_vec());
+                    // Verify krilla accepts this font face/index before caching.
+                    Font::new(bytes.clone().into(), index)?;
+                    Some(CachedFont {
+                        family: family_name,
+                        bytes,
+                        index,
+                    })
+                })?
+            };
+
+            for name in PREFERRED_CJK_SANS {
+                if let Some(cf) = try_query(Family::Name(name), Weight::BOLD) {
+                    out.push(cf);
+                }
+                if let Some(cf) = try_query(Family::Name(name), Weight::NORMAL) {
+                    out.push(cf);
+                }
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+            if out.is_empty() {
+                if let Some(cf) = try_query(Family::SansSerif, Weight::BOLD) {
+                    out.push(cf);
+                }
+                if let Some(cf) = try_query(Family::SansSerif, Weight::NORMAL) {
+                    out.push(cf);
+                }
+            }
+            out
+        })
+    }
+
+    fn face_covers_text(face: &rustybuzz::Face<'_>, text: &str) -> bool {
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        buf.guess_segment_properties();
+        let shaped = rustybuzz::shape(face, &[], buf);
+        !shaped
+            .glyph_infos()
+            .iter()
+            .any(|g| g.glyph_id == 0)
+    }
+
+    fn pick_font_for_text(combined_text: &str) -> Option<&'static CachedFont> {
+        let non_ws: String = combined_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        for cand in load_candidate_fonts() {
+            let Some(face) = rustybuzz::Face::from_slice(&cand.bytes, cand.index) else {
+                continue;
+            };
+            if non_ws.is_empty() || face_covers_text(&face, &non_ws) {
+                return Some(cand);
+            }
+        }
+        None
+    }
+
+    fn measure_text_width(face: &rustybuzz::Face<'_>, text: &str, font_size: f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(text);
+        buf.guess_segment_properties();
+        let shaped = rustybuzz::shape(face, &[], buf);
+        let units: f32 = shaped
+            .glyph_positions()
+            .iter()
+            .map(|p| p.x_advance as f32)
+            .sum();
+        units * (font_size / face.units_per_em().max(1) as f32)
+    }
+
+    /// Shrink font size down to `min_size` to fit `max_width`; if still wider,
+    /// truncate with `…` (when supported by the font) or `...`.
+    fn fit_single_line(
+        face: &rustybuzz::Face<'_>,
+        text: &str,
+        base_size: f32,
+        min_size: f32,
+        max_width: f32,
+    ) -> (String, f32, f32) {
+        let w0 = measure_text_width(face, text, base_size);
+        if w0 <= max_width || max_width <= 20.0 {
+            return (text.to_string(), base_size, w0);
+        }
+        let scaled = (base_size * (max_width / w0)).max(min_size);
+        let w1 = measure_text_width(face, text, scaled);
+        if w1 <= max_width {
+            return (text.to_string(), scaled, w1);
+        }
+        let ellipsis = if face_covers_text(face, "…") {
+            "…"
+        } else {
+            "..."
+        };
+        let chars: Vec<char> = text.chars().collect();
+        let mut lo = 0usize;
+        let mut hi = chars.len();
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let mut candidate: String = chars[..mid].iter().collect();
+            candidate.push_str(ellipsis);
+            if measure_text_width(face, &candidate, min_size) <= max_width {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        let mut final_str: String = chars[..lo].iter().collect();
+        final_str.push_str(ellipsis);
+        let final_w = measure_text_width(face, &final_str, min_size);
+        (final_str, min_size, final_w)
+    }
+
+    fn rounded_rect_path(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<Path> {
+        let r = radius.min(w * 0.5).min(h * 0.5).max(0.0);
+        let k = r * 0.552_284_75;
+        let x0 = x;
+        let y0 = y;
+        let x1 = x + w;
+        let y1 = y + h;
+
+        let mut pb = PathBuilder::new();
+        pb.move_to(x0 + r, y0);
+        pb.line_to(x1 - r, y0);
+        pb.cubic_to(x1 - r + k, y0, x1, y0 + r - k, x1, y0 + r);
+        pb.line_to(x1, y1 - r);
+        pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+        pb.line_to(x0 + r, y1);
+        pb.cubic_to(x0 + r - k, y1, x0, y1 - r + k, x0, y1 - r);
+        pb.line_to(x0, y0 + r);
+        pb.cubic_to(x0, y0 + r - k, x0 + r - k, y0, x0 + r, y0);
+        pb.close();
+        pb.finish()
+    }
+
+    /// Pick a readable footer text color: use `badge_bg` unless it is too bright
+    /// (e.g. yellow TLP:AMBER), in which case darken to legible slate.
+    fn readable_footer_rgb(bg: [u8; 3]) -> [u8; 3] {
+        let luma = 0.299 * bg[0] as f32 + 0.587 * bg[1] as f32 + 0.114 * bg[2] as f32;
+        if luma > 165.0 {
+            [0x37, 0x41, 0x51]
+        } else {
+            bg
+        }
+    }
+
+    pub(crate) fn render_classification_overlay_pdf(
+        page_sizes: &[(f32, f32)],
+        spec: &OverlayBannerSpec<'_>,
+    ) -> Result<Option<RenderedOverlayPdf>, String> {
+        if page_sizes.is_empty() {
+            return Ok(None);
+        }
+        let header = spec.header_text.map(str::trim).filter(|s| !s.is_empty());
+        let footer = spec.footer_text.map(str::trim).filter(|s| !s.is_empty());
+        if header.is_none() && footer.is_none() {
+            return Ok(None);
+        }
+
+        let mut combined = String::new();
+        if let Some(h) = header {
+            combined.push_str(h);
+        }
+        if let Some(f) = footer {
+            combined.push_str(f);
+        }
+
+        let Some(cached) = pick_font_for_text(&combined) else {
+            return Ok(None);
+        };
+        let face = rustybuzz::Face::from_slice(&cached.bytes, cached.index)
+            .ok_or_else(|| "failed to parse cached banner font".to_string())?;
+        let font = Font::new(cached.bytes.clone().into(), cached.index)
+            .ok_or_else(|| "failed to construct krilla font".to_string())?;
+
+        let base_size = spec.font_size_pt.clamp(6.5, 16.0);
+        let footer_base_size = (base_size - 0.5).clamp(6.0, 13.0);
+        let upem = face.units_per_em().max(1) as f32;
+        let asc_ratio = (face.ascender() as f32 / upem).clamp(0.6, 1.1);
+        let desc_ratio = ((-face.descender()) as f32 / upem).clamp(0.1, 0.4);
+
+        let mut doc = Document::new();
+        for &(raw_w, raw_h) in page_sizes {
+            let page_w = raw_w.max(100.0);
+            let page_h = raw_h.max(100.0);
+            let settings = PageSettings::from_wh(page_w, page_h)
+                .ok_or_else(|| "invalid PDF page size for classification overlay".to_string())?;
+            let mut page = doc.start_page_with(settings);
+            let mut surface = page.surface();
+
+            if let Some(hdr) = header {
+                let pad_x = 8.0_f32;
+                let pad_y = 3.0_f32;
+                let max_text_w = (page_w - 28.0 - pad_x * 2.0).max(40.0);
+                let (fitted, size, text_w) =
+                    fit_single_line(&face, hdr, base_size, 6.0, max_text_w);
+                let text_h = size * (asc_ratio + desc_ratio);
+                let pill_w = text_w + pad_x * 2.0;
+                let pill_h = (text_h + pad_y * 2.0).max(size + 6.0);
+                let pill_x = (page_w - pill_w - 14.0).max(14.0);
+                let pill_y = 8.0_f32;
+
+                if let Some(path) =
+                    rounded_rect_path(pill_x, pill_y, pill_w, pill_h, pill_h * 0.32)
+                {
+                    surface.set_fill(Some(Fill {
+                        paint: rgb::Color::new(
+                            spec.badge_bg[0],
+                            spec.badge_bg[1],
+                            spec.badge_bg[2],
+                        )
+                        .into(),
+                        ..Default::default()
+                    }));
+                    surface.set_stroke(None);
+                    surface.draw_path(&path);
+                }
+
+                let baseline_y = pill_y + (pill_h - text_h) * 0.5 + size * asc_ratio;
+                surface.set_fill(Some(Fill {
+                    paint: rgb::Color::new(
+                        spec.badge_fg[0],
+                        spec.badge_fg[1],
+                        spec.badge_fg[2],
+                    )
+                    .into(),
+                    ..Default::default()
+                }));
+                surface.set_stroke(None);
+                surface.draw_text(
+                    Point::from_xy(pill_x + pad_x, baseline_y),
+                    font.clone(),
+                    size,
+                    &fitted,
+                    false,
+                    TextDirection::Auto,
+                );
+            }
+
+            if let Some(ftr) = footer {
+                let max_text_w = (page_w - 28.0).max(40.0);
+                let (fitted, size, text_w) =
+                    fit_single_line(&face, ftr, footer_base_size, 5.5, max_text_w);
+                let baseline_y = (page_h - 10.0).max(20.0);
+                let rule_y = baseline_y - size * asc_ratio - 3.5;
+
+                // Subtle divider rule above footer text.
+                let mut rule_pb = PathBuilder::new();
+                rule_pb.move_to(14.0, rule_y);
+                rule_pb.line_to((page_w - 14.0).max(15.0), rule_y);
+                if let Some(rule_path) = rule_pb.finish() {
+                    surface.set_fill(None);
+                    surface.set_stroke(Some(Stroke {
+                        paint: rgb::Color::new(0xD1, 0xD5, 0xDB).into(),
+                        width: 0.4,
+                        ..Default::default()
+                    }));
+                    surface.draw_path(&rule_path);
+                }
+
+                let frgb = readable_footer_rgb(spec.badge_bg);
+                let tx = ((page_w - text_w) * 0.5).max(14.0);
+                surface.set_fill(Some(Fill {
+                    paint: rgb::Color::new(frgb[0], frgb[1], frgb[2]).into(),
+                    ..Default::default()
+                }));
+                surface.set_stroke(None);
+                surface.draw_text(
+                    Point::from_xy(tx, baseline_y),
+                    font.clone(),
+                    size,
+                    &fitted,
+                    false,
+                    TextDirection::Auto,
+                );
+            }
+
+            surface.finish();
+            page.finish();
+        }
+
+        let pdf_bytes = doc
+            .finish()
+            .map_err(|e| format!("failed to build Unicode PDF classification overlay: {e:?}"))?;
+        Ok(Some(RenderedOverlayPdf {
+            pdf_bytes,
+            font_family: cached.family.clone(),
+        }))
+    }
+}
+
+#[cfg(not(all(not(target_family = "wasm"), feature = "form-pdf")))]
+mod imp {
+    use super::{OverlayBannerSpec, RenderedOverlayPdf};
+
+    pub(crate) fn render_classification_overlay_pdf(
+        _page_sizes: &[(f32, f32)],
+        _spec: &OverlayBannerSpec<'_>,
+    ) -> Result<Option<RenderedOverlayPdf>, String> {
+        Ok(None)
+    }
+}
+
+pub(crate) use imp::render_classification_overlay_pdf;
