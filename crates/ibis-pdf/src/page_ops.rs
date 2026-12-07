@@ -35,6 +35,12 @@ pub struct RedactionOptions {
     pub strip_metadata: bool,
     /// Paint solid black rectangles over the redacted areas.
     pub draw_black_box: bool,
+    /// Recursively rewrite intersecting Form XObjects instead of refusing (default `false`;
+    /// enable for FOI redaction on documents containing Form XObjects).
+    pub redact_form_xobjects: bool,
+    /// Destructively black out intersecting pixels of Image XObjects (default `false`;
+    /// enable for FOI redaction on scanned PDFs).
+    pub redact_images: bool,
 }
 
 impl Default for RedactionOptions {
@@ -42,6 +48,22 @@ impl Default for RedactionOptions {
         Self {
             strip_metadata: true,
             draw_black_box: true,
+            redact_form_xobjects: false,
+            redact_images: false,
+        }
+    }
+}
+
+impl RedactionOptions {
+    /// Preset for Freedom of Information (情報公開) redaction: strips metadata, draws
+    /// opaque black boxes, recursively redacts Form XObjects, and destructively blacks
+    /// out intersecting Image XObject pixels.
+    pub fn foi_default() -> Self {
+        Self {
+            strip_metadata: true,
+            draw_black_box: true,
+            redact_form_xobjects: true,
+            redact_images: true,
         }
     }
 }
@@ -51,7 +73,10 @@ impl Default for RedactionOptions {
 pub struct RedactionReport {
     pub redacted_pages: usize,
     pub removed_text_ops: usize,
+    pub removed_glyphs: usize,
     pub removed_annots: usize,
+    pub redacted_form_xobjects: usize,
+    pub redacted_images: usize,
     pub boxes_applied: usize,
 }
 
@@ -101,27 +126,27 @@ pub struct WatermarkReport {
 
 /// Simple clean PDF builder that only emits reachable objects, guaranteeing
 /// deleted pages and unreferenced streams are completely purged.
-struct PdfBuilder {
+pub(crate) struct PdfBuilder {
     objects: BTreeMap<ObjectId, CosObj>,
     next_num: u32,
 }
 
 impl PdfBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             objects: BTreeMap::new(),
             next_num: 1,
         }
     }
 
-    fn alloc(&mut self, obj: CosObj) -> ObjectId {
+    pub(crate) fn alloc(&mut self, obj: CosObj) -> ObjectId {
         let id = ObjectId::new(self.next_num, 0);
         self.next_num += 1;
         self.objects.insert(id, obj);
         id
     }
 
-    fn set(&mut self, id: ObjectId, obj: CosObj) {
+    pub(crate) fn set(&mut self, id: ObjectId, obj: CosObj) {
         self.objects.insert(id, obj);
     }
 
@@ -199,7 +224,7 @@ impl PdfBuilder {
         }
     }
 
-    fn finish(&self, root_id: ObjectId, info_id: Option<ObjectId>) -> Vec<u8> {
+    pub(crate) fn finish(&self, root_id: ObjectId, info_id: Option<ObjectId>) -> Vec<u8> {
         use std::io::Write as _;
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
@@ -239,7 +264,7 @@ impl PdfBuilder {
 }
 
 /// Resolve inherited `/Resources` (if missing directly on the page dict) by walking `/Parent`.
-fn resolve_inherited_resources(src: &mut PdfContainer, page_id: ObjectId) -> Result<Option<CosObj>> {
+pub(crate) fn resolve_inherited_resources(src: &mut PdfContainer, page_id: ObjectId) -> Result<Option<CosObj>> {
     let mut current = Some(page_id);
     let mut depth = 0;
     while let Some(id) = current {
@@ -440,114 +465,15 @@ pub fn split_pdf(
     Ok(outputs)
 }
 
-/// Redact rectangular regions on specified 1-based pages, removing underlying
-/// text operators and annotations that intersect the regions, painting black
-/// boxes, and performing a full rewrite to purge prior revisions.
+///// Redact rectangular regions on specified 1-based pages, removing underlying
+/// text operators (at glyph granularity) and annotations that intersect the regions,
+/// painting black boxes, and performing a full rewrite to purge prior revisions.
 pub fn redact_boxes(
     bytes: &[u8],
     boxes: &[RedactionBox],
     opts: RedactionOptions,
 ) -> Result<(Vec<u8>, RedactionReport)> {
-    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
-    let pages = collect_pages(&mut container)?;
-    let page_count = pages.len();
-
-    let mut by_page: BTreeMap<usize, Vec<PdfRect>> = BTreeMap::new();
-    for b in boxes {
-        if b.page_1based == 0 || b.page_1based > page_count {
-            return Err(Error::new(format!(
-                "redaction page {} out of range (document has {page_count} pages)",
-                b.page_1based
-            )));
-        }
-        let norm = PdfRect {
-            x0: b.rect.x0.min(b.rect.x1),
-            y0: b.rect.y0.min(b.rect.y1),
-            x1: b.rect.x0.max(b.rect.x1),
-            y1: b.rect.y0.max(b.rect.y1),
-        };
-        by_page.entry(b.page_1based - 1).or_default().push(norm);
-    }
-
-    let mut report = RedactionReport::default();
-
-    for (&page_idx, rects) in &by_page {
-        let page_id = pages[page_idx].object_id;
-        let page_obj = container.resolve(page_id)?;
-        let mut page_dict = page_obj
-            .as_dict()
-            .cloned()
-            .ok_or_else(|| Error::new("page is not a dictionary"))?;
-
-        // 1. Decode and redact /Contents
-        let raw_content = read_page_contents(&mut container, &page_dict)?;
-        let xobjects = page_xobject_areas(&mut container, page_id)?;
-        let (redacted_stream, removed_ops, unremovable) =
-            redact_content_stream(&raw_content, rects, opts.draw_black_box, &xobjects);
-        // Images and form XObjects are drawn as a whole, and their content is not rewritten here: a black box over them would leave the
-        // pixels or the text in the file. Refuse rather than return a PDF that only looks redacted.
-        if let Some(what) = unremovable.first() {
-            return Err(Error::new(format!(
-                "redaction on page {} overlaps {what}, whose content cannot be removed; the PDF was not redacted",
-                page_idx + 1
-            )));
-        }
-        report.removed_text_ops += removed_ops;
-
-        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&redacted_stream, 6);
-        let mut stream_dict = CosDict::new();
-        stream_dict.set(b"Length".to_vec(), CosObj::Int(compressed.len() as i64));
-        stream_dict.set(b"Filter".to_vec(), CosObj::Name(b"FlateDecode".to_vec()));
-        let new_stream_id = container.alloc_object(CosObj::Stream {
-            dict: stream_dict,
-            data: StreamData::Owned {
-                bytes: compressed,
-                encoded: true,
-            },
-        });
-        page_dict.set(b"Contents".to_vec(), CosObj::Ref(new_stream_id));
-
-        // 2. Remove intersecting /Annots
-        if let Some(annots_obj) = page_dict.get(b"Annots").cloned() {
-            let resolved_annots = container.deref(&annots_obj)?;
-            if let CosObj::Array(arr) = resolved_annots {
-                let mut kept = Vec::with_capacity(arr.len());
-                for item in arr {
-                    let annot_obj = container.deref(&item)?;
-                    let intersects = annot_obj
-                        .as_dict()
-                        .and_then(|d| d.get_array(b"Rect"))
-                        .and_then(parse_pdf_rect)
-                        .is_some_and(|r| rects.iter().any(|rb| rects_intersect(r, *rb)));
-                    if intersects {
-                        report.removed_annots += 1;
-                    } else {
-                        kept.push(item);
-                    }
-                }
-                if kept.is_empty() {
-                    page_dict.remove(b"Annots");
-                } else {
-                    page_dict.set(b"Annots".to_vec(), CosObj::Array(kept));
-                }
-            }
-        }
-
-        container.set_object(page_id, CosObj::Dict(page_dict));
-        report.redacted_pages += 1;
-        report.boxes_applied += rects.len();
-    }
-
-    // Full rewrite via transform_pages to purge old content streams and optionally metadata.
-    let specs: Vec<PageTransformSpec> = (1..=page_count)
-        .map(|p| PageTransformSpec {
-            page_1based: p,
-            rotate_delta_deg: 0,
-        })
-        .collect();
-    let intermediate = container.save(crate::container::SaveMode::FullRewrite)?;
-    let out = transform_pages(&intermediate, &specs, opts.strip_metadata)?;
-    Ok((out, report))
+    crate::redaction::redact_boxes_with_decoder(bytes, boxes, opts, None)
 }
 
 /// Find occurrences of `queries` in the PDF text (using `interpret_page_scene`)
@@ -559,90 +485,17 @@ pub fn redact_text_queries(
     queries: &[&str],
     opts: RedactionOptions,
 ) -> Result<(Vec<u8>, RedactionReport)> {
-    use crate::interpret::interpret_page_scene;
-
-    let mut container = PdfContainer::from_bytes(bytes.to_vec())?;
-    let pages = collect_pages(&mut container)?;
-    let mut boxes = Vec::new();
-
-    for page_info in &pages {
-        let page_1 = page_info.index + 1;
-        if let Some(filter) = pages_filter
-            && !filter.contains(&page_1)
-        {
-            continue;
-        }
-        let scene = interpret_page_scene(&mut container, page_info.index)?;
-        let page_text: String = scene.text_index.chars.iter().map(|c| c.ch).collect();
-        let char_offsets = char_byte_offsets(&page_text);
-        for &query in queries {
-            if query.is_empty() {
-                continue;
-            }
-            let mut search_from = 0;
-            while let Some(rel) = page_text[search_from..].find(query) {
-                let start_byte = search_from + rel;
-                let end_byte = start_byte + query.len();
-                let start_char = char_offsets.partition_point(|&b| b < start_byte);
-                let end_char = char_offsets.partition_point(|&b| b < end_byte);
-
-                let mut union: Option<PdfRect> = None;
-                for c in scene.text_index.chars.get(start_char..end_char).unwrap_or_default() {
-                    if c.rect_pt.width() <= 0.0 && c.rect_pt.height() <= 0.0 {
-                        continue;
-                    }
-                    union = Some(match union {
-                        None => c.rect_pt,
-                        Some(u) => PdfRect {
-                            x0: u.x0.min(c.rect_pt.x0),
-                            y0: u.y0.min(c.rect_pt.y0),
-                            x1: u.x1.max(c.rect_pt.x1),
-                            y1: u.y1.max(c.rect_pt.y1),
-                        },
-                    });
-                }
-                if let Some(r) = union {
-                    // Convert from top-down PageScene coords (if y0 < y1, PageScene uses PDF or top-down?)
-                    // Note: scene.chars rect_pt is in PDF user-space or top-down depending on interpreter;
-                    // let's check both or convert via page_info.crop_box!
-                    let pdf_rect = scene_rect_to_pdf_rect(r, page_info);
-                    boxes.push(RedactionBox {
-                        page_1based: page_1,
-                        rect: PdfRect {
-                            x0: pdf_rect.x0 - 1.0,
-                            y0: pdf_rect.y0 - 1.0,
-                            x1: pdf_rect.x1 + 1.0,
-                            y1: pdf_rect.y1 + 1.0,
-                        },
-                    });
-                }
-                search_from = end_byte;
-            }
-        }
-    }
-
-    redact_boxes(bytes, &boxes, opts)
+    let (out, report, _) = crate::redaction::redact_text_queries_with_decoder(
+        bytes,
+        pages_filter,
+        queries,
+        opts,
+        None,
+    )?;
+    Ok((out, report))
 }
 
-#[cfg(feature = "interpret")]
-fn char_byte_offsets(s: &str) -> Vec<usize> {
-    s.char_indices().map(|(i, _)| i).collect()
-}
-
-#[cfg(feature = "interpret")]
-fn scene_rect_to_pdf_rect(r: PdfRect, page_info: &PageInfo) -> PdfRect {
-    // PageScene uses top-left origin relative to crop_box (y increases downward):
-    // pdf_y = crop_box.y1 - scene_y, pdf_x = crop_box.x0 + scene_x.
-    let cb = page_info.crop_box;
-    PdfRect {
-        x0: cb.x0 + r.x0,
-        y0: cb.y1 - r.y1,
-        x1: cb.x0 + r.x1,
-        y1: cb.y1 - r.y0,
-    }
-}
-
-fn read_page_contents(container: &mut PdfContainer, page_dict: &CosDict) -> Result<Vec<u8>> {
+pub(crate) fn read_page_contents(container: &mut PdfContainer, page_dict: &CosDict) -> Result<Vec<u8>> {
     let Some(contents_obj) = page_dict.get(b"Contents").cloned() else {
         return Ok(Vec::new());
     };
@@ -667,7 +520,7 @@ fn read_page_contents(container: &mut PdfContainer, page_dict: &CosDict) -> Resu
     }
 }
 
-fn parse_pdf_rect(arr: &[CosObj]) -> Option<PdfRect> {
+pub(crate) fn parse_pdf_rect(arr: &[CosObj]) -> Option<PdfRect> {
     if arr.len() < 4 {
         return None;
     }
@@ -683,19 +536,19 @@ fn parse_pdf_rect(arr: &[CosObj]) -> Option<PdfRect> {
     })
 }
 
-fn rects_intersect(a: PdfRect, b: PdfRect) -> bool {
+pub(crate) fn rects_intersect(a: PdfRect, b: PdfRect) -> bool {
     a.x0 <= b.x1 && a.x1 >= b.x0 && a.y0 <= b.y1 && a.y1 >= b.y0
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Matrix([f32; 6]);
+pub(crate) struct Matrix(pub(crate) [f32; 6]);
 
 impl Matrix {
-    fn identity() -> Self {
+    pub(crate) fn identity() -> Self {
         Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
     }
 
-    fn mul(self, rhs: Self) -> Self {
+    pub(crate) fn mul(self, rhs: Self) -> Self {
         let [a1, b1, c1, d1, e1, f1] = self.0;
         let [a2, b2, c2, d2, e2, f2] = rhs.0;
         Self([
@@ -708,37 +561,35 @@ impl Matrix {
         ])
     }
 
-    fn transform_point(self, x: f32, y: f32) -> (f32, f32) {
+    pub(crate) fn inverse(self) -> Option<Self> {
+        let [a, b, c, d, e, f] = self.0;
+        let det = a * d - b * c;
+        if det.abs() < 1e-9 || !det.is_finite() {
+            return None;
+        }
+        let inv = 1.0 / det;
+        Some(Self([
+            d * inv,
+            -b * inv,
+            -c * inv,
+            a * inv,
+            (c * f - d * e) * inv,
+            (b * e - a * f) * inv,
+        ]))
+    }
+
+    pub(crate) fn transform_point(self, x: f32, y: f32) -> (f32, f32) {
         let [a, b, c, d, e, f] = self.0;
         (a * x + c * y + e, b * x + d * y + f)
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct GState {
-    ctm: Matrix,
-    font_size: f32,
-    leading: f32,
-    h_scale: f32,
+pub(crate) struct ContentOp {
+    pub(crate) operands: Vec<CosObj>,
+    pub(crate) op: Vec<u8>,
 }
 
-impl Default for GState {
-    fn default() -> Self {
-        Self {
-            ctm: Matrix::identity(),
-            font_size: 12.0,
-            leading: 0.0,
-            h_scale: 100.0,
-        }
-    }
-}
-
-struct ContentOp {
-    operands: Vec<CosObj>,
-    op: Vec<u8>,
-}
-
-fn parse_content_ops(stream: &[u8]) -> Vec<ContentOp> {
+pub(crate) fn parse_content_ops(stream: &[u8]) -> Vec<ContentOp> {
     let mut ops = Vec::new();
     let mut operands = Vec::new();
     let mut lexer = Lexer::new(stream, 0);
@@ -780,95 +631,8 @@ fn parse_content_ops(stream: &[u8]) -> Vec<ContentOp> {
     ops
 }
 
-fn estimate_str_advance(s: &CosString, font_size: f32, h_scale: f32) -> f32 {
-    let bytes = s.as_bytes();
-    // Conservative glyph count: UTF-16BE / CID 2-byte vs 1-byte
-    let glyph_count = if bytes.len() >= 2 && bytes.iter().filter(|&&b| b == 0).count() > bytes.len() / 4 {
-        (bytes.len() / 2).max(1)
-    } else {
-        bytes.len().max(1)
-    };
-    glyph_count as f32 * font_size * 0.65 * (h_scale / 100.0)
-}
-
-fn text_bbox(ctm: Matrix, tm: Matrix, font_size: f32, width: f32) -> PdfRect {
-    let m = tm.mul(ctm);
-    let corners = [
-        m.transform_point(0.0, -0.3 * font_size),
-        m.transform_point(width.max(font_size * 0.5), -0.3 * font_size),
-        m.transform_point(0.0, 1.0 * font_size),
-        m.transform_point(width.max(font_size * 0.5), 1.0 * font_size),
-    ];
-    let mut x0 = f32::INFINITY;
-    let mut y0 = f32::INFINITY;
-    let mut x1 = f32::NEG_INFINITY;
-    let mut y1 = f32::NEG_INFINITY;
-    for (x, y) in corners {
-        x0 = x0.min(x);
-        y0 = y0.min(y);
-        x1 = x1.max(x);
-        y1 = y1.max(y);
-    }
-    PdfRect { x0, y0, x1, y1 }
-}
-
-/// Where a named XObject of a page is drawn, in its own space (before the CTM of its `Do`).
-#[derive(Clone, Copy, Debug)]
-enum XObjectArea {
-    /// An image fills the unit square.
-    Image,
-    /// A form is clipped to its `/BBox`, mapped by its `/Matrix`.
-    Form { bbox: PdfRect, matrix: Matrix },
-}
-
-/// The image and form XObjects in the (inherited) `/Resources` of a page, by name.
-fn page_xobject_areas(container: &mut PdfContainer, page_id: ObjectId) -> Result<HashMap<Vec<u8>, XObjectArea>> {
-    let mut areas = HashMap::new();
-    let Some(resources) = resolve_inherited_resources(container, page_id)? else {
-        return Ok(areas);
-    };
-    let resources = container.deref(&resources)?;
-    let Some(xobject) = resources.as_dict().and_then(|d| d.get(b"XObject")).cloned() else {
-        return Ok(areas);
-    };
-    let xobject = container.deref(&xobject)?;
-    let Some(entries) = xobject.as_dict() else {
-        return Ok(areas);
-    };
-    for (name, value) in entries.entries() {
-        let dict = match container.deref(value)? {
-            CosObj::Stream { dict, .. } => dict,
-            CosObj::Dict(dict) => dict,
-            _ => continue,
-        };
-        let area = match dict.get_name(b"Subtype") {
-            Some(b"Image") => XObjectArea::Image,
-            Some(b"Form") => {
-                let bbox = dict.get_array(b"BBox").and_then(parse_pdf_rect).unwrap_or(PdfRect {
-                    x0: f32::NEG_INFINITY,
-                    y0: f32::NEG_INFINITY,
-                    x1: f32::INFINITY,
-                    y1: f32::INFINITY,
-                });
-                let matrix = dict
-                    .get_array(b"Matrix")
-                    .filter(|m| m.len() >= 6)
-                    .and_then(|m| {
-                        let v: Option<Vec<f32>> = m[..6].iter().map(|o| o.as_f64().map(|f| f as f32)).collect();
-                        v.map(|v| Matrix([v[0], v[1], v[2], v[3], v[4], v[5]]))
-                    })
-                    .unwrap_or_else(Matrix::identity);
-                XObjectArea::Form { bbox, matrix }
-            }
-            _ => continue,
-        };
-        areas.insert(name.clone(), area);
-    }
-    Ok(areas)
-}
-
 /// The bounding box, in user space, of `rect` mapped by `m`.
-fn transformed_bbox(m: Matrix, rect: PdfRect) -> PdfRect {
+pub(crate) fn transformed_bbox(m: Matrix, rect: PdfRect) -> PdfRect {
     if !rect.x0.is_finite() || !rect.y0.is_finite() || !rect.x1.is_finite() || !rect.y1.is_finite() {
         return rect;
     }
@@ -886,218 +650,6 @@ fn transformed_bbox(m: Matrix, rect: PdfRect) -> PdfRect {
         out.y1 = out.y1.max(y);
     }
     out
-}
-
-const UNIT_SQUARE: PdfRect = PdfRect { x0: 0.0, y0: 0.0, x1: 1.0, y1: 1.0 };
-
-/// The content stream with the text that intersects `rects` taken out, the number of text operators removed, and what intersects `rects` but
-/// cannot be taken out (images and form XObjects, inline images).
-fn redact_content_stream(
-    stream: &[u8],
-    rects: &[PdfRect],
-    draw_black_box: bool,
-    xobjects: &HashMap<Vec<u8>, XObjectArea>,
-) -> (Vec<u8>, usize, Vec<String>) {
-    let ops = parse_content_ops(stream);
-    let mut unremovable = Vec::new();
-    let mut out = Vec::with_capacity(stream.len() + rects.len() * 64);
-    let mut stack: Vec<GState> = Vec::new();
-    let mut gs = GState::default();
-    let mut tm = Matrix::identity();
-    let mut tlm = Matrix::identity();
-    let mut removed_ops = 0usize;
-
-    for item in ops {
-        let op = item.op.as_slice();
-        if op == b"BI_RAW" {
-            if rects.iter().any(|r| rects_intersect(transformed_bbox(gs.ctm, UNIT_SQUARE), *r)) {
-                unremovable.push("an inline image".to_string());
-            }
-            out.extend_from_slice(b"BI");
-            if let Some(CosObj::Str(CosString::Literal(raw))) = item.operands.first() {
-                out.extend_from_slice(raw);
-            }
-            out.push(b'\n');
-            continue;
-        }
-
-        match op {
-            b"q" => stack.push(gs),
-            b"Q" => {
-                if let Some(prev) = stack.pop() {
-                    gs = prev;
-                }
-            }
-            b"cm" if item.operands.len() >= 6 => {
-                if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (
-                    item.operands[0].as_f64(),
-                    item.operands[1].as_f64(),
-                    item.operands[2].as_f64(),
-                    item.operands[3].as_f64(),
-                    item.operands[4].as_f64(),
-                    item.operands[5].as_f64(),
-                ) {
-                    let m = Matrix([a as f32, b as f32, c as f32, d as f32, e as f32, f as f32]);
-                    gs.ctm = m.mul(gs.ctm);
-                }
-            }
-            b"BT" => {
-                tm = Matrix::identity();
-                tlm = Matrix::identity();
-            }
-            b"Tm" if item.operands.len() >= 6 => {
-                if let (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) = (
-                    item.operands[0].as_f64(),
-                    item.operands[1].as_f64(),
-                    item.operands[2].as_f64(),
-                    item.operands[3].as_f64(),
-                    item.operands[4].as_f64(),
-                    item.operands[5].as_f64(),
-                ) {
-                    tm = Matrix([a as f32, b as f32, c as f32, d as f32, e as f32, f as f32]);
-                    tlm = tm;
-                }
-            }
-            b"Td" if item.operands.len() >= 2 => {
-                if let (Some(tx), Some(ty)) = (item.operands[0].as_f64(), item.operands[1].as_f64()) {
-                    let m = Matrix([1.0, 0.0, 0.0, 1.0, tx as f32, ty as f32]);
-                    tlm = m.mul(tlm);
-                    tm = tlm;
-                }
-            }
-            b"TD" if item.operands.len() >= 2 => {
-                if let (Some(tx), Some(ty)) = (item.operands[0].as_f64(), item.operands[1].as_f64()) {
-                    gs.leading = -(ty as f32);
-                    let m = Matrix([1.0, 0.0, 0.0, 1.0, tx as f32, ty as f32]);
-                    tlm = m.mul(tlm);
-                    tm = tlm;
-                }
-            }
-            b"T*" => {
-                let m = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading]);
-                tlm = m.mul(tlm);
-                tm = tlm;
-            }
-            b"Tf" if item.operands.len() >= 2 => {
-                if let Some(sz) = item.operands[1].as_f64() {
-                    gs.font_size = (sz as f32).abs().max(1.0);
-                }
-            }
-            b"TL" if !item.operands.is_empty() => {
-                if let Some(l) = item.operands[0].as_f64() {
-                    gs.leading = l as f32;
-                }
-            }
-            b"Tz" if !item.operands.is_empty() => {
-                if let Some(z) = item.operands[0].as_f64() {
-                    gs.h_scale = z as f32;
-                }
-            }
-            b"Tj" | b"'" | b"\"" => {
-                if op == b"'" || op == b"\"" {
-                    let m = Matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading]);
-                    tlm = m.mul(tlm);
-                    tm = tlm;
-                }
-                let str_op = item.operands.last().and_then(|o| match o {
-                    CosObj::Str(s) => Some(s),
-                    _ => None,
-                });
-                let width = str_op.map_or(gs.font_size, |s| {
-                    estimate_str_advance(s, gs.font_size, gs.h_scale)
-                });
-                let bbox = text_bbox(gs.ctm, tm, gs.font_size, width);
-                let hit = rects.iter().any(|r| rects_intersect(bbox, *r));
-                // Advance tm
-                tm = Matrix([1.0, 0.0, 0.0, 1.0, width, 0.0]).mul(tm);
-                if hit {
-                    removed_ops += 1;
-                    // If `'` or `"`, preserve the line advance via T*
-                    if op == b"'" || op == b"\"" {
-                        out.extend_from_slice(b"T*\n");
-                    }
-                    continue;
-                }
-            }
-            b"TJ" => {
-                if let Some(CosObj::Array(arr)) = item.operands.first() {
-                    let mut kept_arr = Vec::with_capacity(arr.len());
-                    let mut local_tm = tm;
-                    let mut removed_any = false;
-                    for elem in arr {
-                        match elem {
-                            CosObj::Str(s) => {
-                                let w = estimate_str_advance(s, gs.font_size, gs.h_scale);
-                                let bbox = text_bbox(gs.ctm, local_tm, gs.font_size, w);
-                                local_tm = Matrix([1.0, 0.0, 0.0, 1.0, w, 0.0]).mul(local_tm);
-                                if rects.iter().any(|r| rects_intersect(bbox, *r)) {
-                                    removed_any = true;
-                                    // Replace with equivalent kerning space so following glyphs stay aligned
-                                    let kern = -(w / gs.font_size * 1000.0) as i64;
-                                    kept_arr.push(CosObj::Int(kern));
-                                } else {
-                                    kept_arr.push(elem.clone());
-                                }
-                            }
-                            other => {
-                                if let Some(n) = other.as_f64() {
-                                    let dx = -(n as f32 / 1000.0) * gs.font_size * (gs.h_scale / 100.0);
-                                    local_tm = Matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0]).mul(local_tm);
-                                }
-                                kept_arr.push(other.clone());
-                            }
-                        }
-                    }
-                    tm = local_tm;
-                    if removed_any {
-                        removed_ops += 1;
-                        let has_str = kept_arr.iter().any(|o| matches!(o, CosObj::Str(_)));
-                        if has_str {
-                            write_cos(&CosObj::Array(kept_arr), &[], &mut out);
-                            out.extend_from_slice(b" TJ\n");
-                        }
-                        continue;
-                    }
-                }
-            }
-            b"Do" => {
-                let name = item.operands.last().and_then(|o| match o {
-                    CosObj::Name(n) => Some(n.as_slice()),
-                    _ => None,
-                });
-                if let Some(name) = name
-                    && let Some(area) = xobjects.get(name)
-                {
-                    let (bbox, kind) = match *area {
-                        XObjectArea::Image => (transformed_bbox(gs.ctm, UNIT_SQUARE), "image"),
-                        XObjectArea::Form { bbox, matrix } => (transformed_bbox(matrix.mul(gs.ctm), bbox), "form XObject"),
-                    };
-                    if rects.iter().any(|r| rects_intersect(bbox, *r)) {
-                        unremovable.push(format!("the {kind} /{}", String::from_utf8_lossy(name)));
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        for operand in &item.operands {
-            write_cos(operand, &[], &mut out);
-            out.push(b' ');
-        }
-        out.extend_from_slice(&item.op);
-        out.push(b'\n');
-    }
-
-    if draw_black_box {
-        use std::io::Write as _;
-        for r in rects {
-            let w = (r.x1 - r.x0).max(0.5);
-            let h = (r.y1 - r.y0).max(0.5);
-            let _ = writeln!(out, "q 0 0 0 rg {:.3} {:.3} {:.3} {:.3} re f Q", r.x0, r.y0, w, h);
-        }
-    }
-
-    (out, removed_ops, unremovable)
 }
 
 #[cfg(test)]
@@ -2032,7 +1584,7 @@ pub fn apply_classification_banner(
     ))
 }
 
-fn import_cos_object(
+pub(crate) fn import_cos_object(
     source: &mut PdfContainer,
     target: &mut PdfContainer,
     imported: &mut HashMap<ObjectId, ObjectId>,
