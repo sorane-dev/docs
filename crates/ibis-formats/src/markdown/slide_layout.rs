@@ -4512,8 +4512,11 @@ fn layout_vertical_stack(
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(1) as i64;
                         (count * 900_000).clamp(1_200_000, area.height)
                     }
-                    "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" => {
-                        area.height.clamp(2_400_000, 4_800_000)
+                    "arch" | "c4" | "adr" | "bitfield" | "packet" | "api" | "http" | "agenda"
+                    | "incident" | "postmortem" => area.height.clamp(2_400_000, 4_800_000),
+                    "tree" | "filetree" => {
+                        let lines = code.lines().count().max(1) as i64;
+                        (lines * 230_000 + 680_000).clamp(1_000_000, 4_200_000)
                     }
                     "bench" => {
                         let count = code.lines().filter(|l| !l.trim().is_empty()).count().max(2) as i64;
@@ -4638,6 +4641,64 @@ fn layout_vertical_stack(
                     }
                     "api" | "http" => {
                         if let Some(shapes) = super::tech_slides::build_api_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "agenda" => {
+                        if let Some(shapes) = super::tech_slides::build_agenda_shapes(
+                            frame,
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "tree" | "filetree" => {
+                        if let Some(shapes) = super::tech_slides::build_tree_shapes(
+                            frame,
+                            language.as_deref(),
+                            &code,
+                            palette,
+                            fresh_shape_id,
+                        ) {
+                            presentation.slides[idx].shapes.extend(shapes);
+                        } else {
+                            let shapes = super::tech_slides::build_enhanced_code_shapes(
+                                frame,
+                                language.as_deref(),
+                                &code,
+                                palette,
+                                fresh_shape_id,
+                            );
+                            presentation.slides[idx].shapes.extend(shapes);
+                        }
+                    }
+                    "incident" | "postmortem" => {
+                        if let Some(shapes) = super::tech_slides::build_incident_shapes(
                             frame,
                             &code,
                             palette,

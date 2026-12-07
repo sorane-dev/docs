@@ -11000,9 +11000,12 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     base_dir: Option<&std::path::Path>,
     system_design_systems_dir: Option<&std::path::Path>,
 ) -> Result<Opened, Error> {
-    let raw_text = String::from_utf8(data)
+    let raw_text_buf = String::from_utf8(data)
         .map_err(|_| Error::new("Markdown ファイルが有効な UTF-8 ではありません"))?;
-    let raw_text = raw_text.trim_start_matches('\u{feff}');
+    let raw_trimmed = raw_text_buf.trim_start_matches('\u{feff}');
+    let initial_fm = roundtrip::frontmatter(raw_trimmed.trim_start()).map(|(m, _)| m);
+    let expanded_buf = tech_slides::expand_frontmatter_vars(initial_fm, raw_trimmed);
+    let raw_text = expanded_buf.as_deref().unwrap_or(raw_trimmed);
     let (frontmatter, body) = roundtrip::frontmatter(raw_text.trim_start())
         .map_or((None, raw_text), |(metadata, body)| (Some(metadata), body));
     let mut builtin_ds_name: Option<String> = None;
@@ -11020,7 +11023,8 @@ pub fn open_markdown_presentation_with_design_system_dirs(
     let is_marp = frontmatter.is_some_and(marp::enabled);
     let heading_dividers = frontmatter.filter(|_| is_marp)
         .map_or_else(Vec::new, |metadata| marp::heading_dividers(metadata, body));
-    let slide_chunks = split_markdown_slides(raw_text, is_marp, &heading_dividers);
+    let mut slide_chunks = split_markdown_slides(raw_text, is_marp, &heading_dividers);
+    tech_slides::expand_agenda_directives(&mut slide_chunks);
     let blank = crate::blank::blank_file(crate::Kind::Presentation)?;
     let mut opened = crate::save::open(blank)?;
     if let Some(theme) = &ds_theme {
@@ -17350,6 +17354,122 @@ edges:
             .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
             .collect();
         assert!(geom.is_empty(), "TB arch slide had geometric issues: {geom:?}");
+    }
+
+    #[test]
+    fn slide_auto_layout_vars_agenda_tree_and_incident() {
+        let md = r#"---
+marp: true
+theme: carbon
+footer: "{{vars.project}} {{vars.version}} — Engineering Review"
+vars:
+  project: soraneDocs
+  version: "v0.9"
+  latency: "18 ms"
+---
+
+# {{vars.project}} {{vars.version}} Release Review
+
+Cold-start PPTX generation in {{latency}} (unknown {{keep.me}} stays literal).
+
+---
+
+# Agenda
+
+<!-- _agenda: 2 -->
+
+---
+
+# Workspace Layout
+
+```tree title="crates/ workspace"
+crates/
+  ├── ibis-formats/      # Pure-Rust OOXML, Markdown, Mermaid, PlantUML
+  │   └── src/markdown/  # Auto-layout engine & tech slide renderers
+  ├── ibis-doc-model/    # Core IR (Presentation, Slide, Shape, Table)
+  └── sorane-pki/        # X.509, CMS, OpenPGP, age-v1 envelopes
+```
+
+---
+
+# Incident Postmortem
+
+```incident
+id: INC-2026-042
+title: Edge Worker Cache Stampede on PDF Burst
+severity: SEV-2
+metrics:
+  - { label: MTTD, value: "4 min" }
+  - { label: MTTR, value: "23 min" }
+  - { label: Impact, value: "1.8% req" }
+timeline:
+  - { time: "14:02 UTC", tag: DETECT, text: P99 latency alert fired (>3s) on ap-northeast edge }
+  - { time: "14:09 UTC", tag: MITIGATE, text: Enabled stale-while-revalidate and request coalescing }
+  - { time: "14:25 UTC", tag: RESOLVE, text: Error rate returned to 0.00%; cache hit ratio 98.4% }
+action: Add singleflight cache lock and automated burst load test in CI.
+```
+"#;
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert vars/agenda/tree/incident deck");
+        let deck = crate::read(&pptx).expect("read pptx");
+        assert_eq!(deck.slides.len(), 4);
+
+        let slide_text = |idx: usize| -> String {
+            deck.slides[idx]
+                .shapes
+                .iter()
+                .filter_map(|s| s.text_body())
+                .map(|b| b.text())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+
+        // Slide 1: YAML vars expanded, unknown placeholder preserved
+        let s1 = slide_text(0);
+        assert!(s1.contains("soraneDocs v0.9") && s1.contains("18 ms") && s1.contains("{{keep.me}}"), "s1={s1}");
+
+        // Slide 2: Auto-generated agenda with numbered pills & active highlight on #2
+        let s2 = slide_text(1);
+        assert!(
+            s2.contains("01")
+                && s2.contains("02")
+                && s2.contains("Workspace Layout")
+                && s2.contains("▶ Incident Postmortem")
+                && s2.contains("soraneDocs v0.9"),
+            "s2={s2}"
+        );
+
+        // Slide 3: Repository tree with header & right-aligned comments
+        let s3 = slide_text(2);
+        assert!(
+            s3.contains("crates/ workspace")
+                && s3.contains("[TREE]")
+                && s3.contains("ibis-formats/")
+                && s3.contains("# Pure-Rust OOXML"),
+            "s3={s3}"
+        );
+
+        // Slide 4: Incident postmortem with SEV-2, MTTD/MTTR, timeline tags, preventive action
+        let s4 = slide_text(3);
+        assert!(
+            s4.contains("SEV-2")
+                && s4.contains("INC-2026-042")
+                && s4.contains("MTTD")
+                && s4.contains("23 min")
+                && s4.contains("[DETECT]")
+                && s4.contains("[RESOLVE]")
+                && s4.contains("Preventive Action:"),
+            "s4={s4}"
+        );
+
+        // Zero geometric layout issues across all 4 slides
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
     }
 
     #[test]

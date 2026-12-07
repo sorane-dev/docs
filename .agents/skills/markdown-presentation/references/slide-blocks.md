@@ -33,8 +33,11 @@ Wide diagrams (`flowchart LR`, `sequenceDiagram`, PlantUML, Graphviz DOT, D2) au
 - ```` ```bitfield ```` / ```` ```packet ```` — YAML-declarative **binary protocol / packet header** diagram (`bits: 32`, `fields: [{ name, bits, color, note }]`) rendered as proportional native shapes with bit ruler
 - ```` ```api ```` / ```` ```http ```` — YAML-declarative **API endpoint contract** card (`method`, `path`, `status`, `summary`, `request`, `response`) with color-coded method badge and side-by-side JSON panels
 - ```` ```adr ```` — YAML-declarative **Architecture Decision Record** card (`id`, `title`, `status: ACCEPTED|PROPOSED|DEPRECATED`, `context`, `decision`, `options: [{ name, chosen, pros, cons }]`, `consequences`)
+- ```` ```incident ```` / ```` ```postmortem ```` — YAML-declarative **incident postmortem** card (`id`, `title`, `severity`, `metrics: [{ label, value }]`, `timeline: [{ time, tag, text }]`, `action`)
+- ```` ```tree ```` / ```` ```filetree ```` — **repository / crate directory tree** (`title="..."`, indented or box-drawn paths with right-aligned `# comment` descriptions)
 - ```` ```bench ```` — YAML or `Label: 420ms` **benchmark comparison** with proportional horizontal bars and automatic speedup badge (`23.3x faster`)
 - ```` ```terminal ```` / ```` ```console ```` — macOS-style dark terminal session window (`title="..."`, green `$ ` prompts, PASS/FAIL coloring)
+- `<!-- _agenda -->` / `<!-- _agenda: 2 -->` (or ```` ```agenda ````) — auto-generates a numbered agenda from section headings with optional active-section highlight; YAML frontmatter `vars:` expands `{{vars.key}}` / `{{key}}` consistently across headers, footers, and slide bodies
 - ```` ```chat ```` — native editable left/right speech bubbles with circular speaker avatar badges (`< Name: msg` / `> Name: msg`)
 - ```` ```progress ```` — native editable horizontal progress bars with percentage labels (`Label: 85%`)
 - ```` ```csv ```` / ```` ```tsv ```` — directly rendered as a proportional smart table, or combined with `<!-- _chart: ... -->` for an editable native chart

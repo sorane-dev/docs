@@ -2496,3 +2496,893 @@ pub(super) fn build_api_shapes(
 
     Some(shapes)
 }
+
+// ---------------------------------------------------------------------------
+// 8. Frontmatter YAML Variables (`vars:` + `{{vars.key}}` / `{{key}}`)
+// ---------------------------------------------------------------------------
+
+/// Parses an optional `vars:` mapping from YAML frontmatter and expands
+/// `{{vars.key}}` / `{{key}}` placeholders across the Markdown document.
+/// Unknown placeholders are preserved verbatim so template code samples never break.
+pub(super) fn expand_frontmatter_vars(frontmatter: Option<&str>, raw_text: &str) -> Option<String> {
+    let fm = frontmatter?;
+    if !fm.contains("vars:") {
+        return None;
+    }
+    let vars = parse_frontmatter_vars_map(fm);
+    if vars.is_empty() {
+        return None;
+    }
+    let mut out = raw_text.to_owned();
+    // Replace longer keys first to avoid partial shadowing if any
+    let mut pairs: Vec<(&String, &String)> = vars.iter().collect();
+    pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    for (k, v) in pairs {
+        let p1 = format!("{{{{vars.{k}}}}}");
+        let p2 = format!("{{{{ vars.{k} }}}}");
+        let p3 = format!("{{{{{k}}}}}");
+        let p4 = format!("{{{{ {k} }}}}");
+        if out.contains(&p1) {
+            out = out.replace(&p1, v);
+        }
+        if out.contains(&p2) {
+            out = out.replace(&p2, v);
+        }
+        if out.contains(&p3) {
+            out = out.replace(&p3, v);
+        }
+        if out.contains(&p4) {
+            out = out.replace(&p4, v);
+        }
+    }
+    (out != raw_text).then_some(out)
+}
+
+fn parse_frontmatter_vars_map(fm: &str) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(val) = serde_saphyr::from_str::<serde_json::Value>(fm) else {
+        return map;
+    };
+    let Some(obj) = val.get("vars").and_then(|v| v.as_object()) else {
+        return map;
+    };
+    fn flatten(prefix: &str, v: &serde_json::Value, out: &mut BTreeMap<String, String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                for (k, child) in m {
+                    let key = if prefix.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{prefix}.{k}")
+                    };
+                    flatten(&key, child, out);
+                }
+            }
+            serde_json::Value::String(s) => {
+                if !prefix.is_empty() {
+                    out.insert(prefix.to_owned(), s.clone());
+                }
+            }
+            serde_json::Value::Number(n) => {
+                if !prefix.is_empty() {
+                    out.insert(prefix.to_owned(), n.to_string());
+                }
+            }
+            serde_json::Value::Bool(b) => {
+                if !prefix.is_empty() {
+                    out.insert(prefix.to_owned(), b.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    for (k, v) in obj {
+        flatten(k, v, &mut map);
+    }
+    map
+}
+
+// ---------------------------------------------------------------------------
+// 9. Automatic Agenda (`<!-- _agenda -->`) + Native Agenda Renderer (` ```agenda `)
+// ---------------------------------------------------------------------------
+
+fn first_h1_in_chunk(chunk: &str) -> Option<String> {
+    let mut in_fence = false;
+    for line in chunk.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("# ") {
+            let title = rest.trim();
+            if !title.is_empty() {
+                return Some(title.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn find_agenda_directive(chunk: &str) -> Option<(String, Option<usize>)> {
+    let mut in_fence = false;
+    for line in chunk.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if let Some(inner) = t.strip_prefix("<!--").and_then(|s| s.strip_suffix("-->")) {
+            let inner = inner.trim();
+            if inner == "_agenda" || inner == "agenda" {
+                return Some((line.to_owned(), None));
+            }
+            if let Some(val) = inner
+                .strip_prefix("_agenda:")
+                .or_else(|| inner.strip_prefix("agenda:"))
+            {
+                let v = val.trim().trim_matches(['"', '\'']);
+                let active = v.parse::<usize>().ok().filter(|n| *n > 0);
+                return Some((line.to_owned(), active));
+            }
+        }
+    }
+    None
+}
+
+/// Expands `<!-- _agenda -->` / `<!-- _agenda: N -->` directives across slide chunks
+/// into native ` ```agenda ` YAML blocks populated from the deck's section headings.
+pub(super) fn expand_agenda_directives(chunks: &mut [String]) {
+    if !chunks.iter().any(|c| find_agenda_directive(c).is_some()) {
+        return;
+    }
+
+    // Prefer explicit `_layout: section` slides if present; otherwise collect all non-cover, non-agenda H1 slides.
+    let explicit_sections: Vec<(usize, String)> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.contains("_layout: section") || c.contains("layout: section"))
+        .filter_map(|(i, c)| first_h1_in_chunk(c).map(|t| (i, t)))
+        .collect();
+
+    let entries: Vec<(usize, String)> = if explicit_sections.len() >= 2 {
+        explicit_sections
+    } else {
+        chunks
+            .iter()
+            .enumerate()
+            .skip(1) // skip cover slide
+            .filter(|(_, c)| find_agenda_directive(c).is_none())
+            .filter_map(|(i, c)| first_h1_in_chunk(c).map(|t| (i, t)))
+            .take(8)
+            .collect()
+    };
+
+    if entries.is_empty() {
+        return;
+    }
+
+    for chunk in chunks.iter_mut() {
+        let Some((directive_line, active_opt)) = find_agenda_directive(chunk) else {
+            continue;
+        };
+        let mut yaml = String::from("```agenda\n");
+        if let Some(active) = active_opt {
+            yaml.push_str(&format!("active: {active}\n"));
+        }
+        yaml.push_str("items:\n");
+        for (_, title) in &entries {
+            let escaped = title.replace('"', "\\\"");
+            yaml.push_str(&format!("  - \"{escaped}\"\n"));
+        }
+        yaml.push_str("```");
+        *chunk = chunk.replacen(&directive_line, &yaml, 1);
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct AgendaSpec {
+    #[serde(default)]
+    active: Option<usize>,
+    #[serde(default)]
+    items: Vec<AgendaItemInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum AgendaItemInput {
+    Detailed {
+        title: String,
+        #[serde(default)]
+        sub: Option<String>,
+    },
+    Plain(String),
+}
+
+/// Renders a native numbered agenda list (` ```agenda ` or expanded `<!-- _agenda -->`)
+/// with numbered pill badges and optional active-section highlighting.
+pub(super) fn build_agenda_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: AgendaSpec = serde_saphyr::from_str(yaml).ok()?;
+    if spec.items.is_empty() {
+        return None;
+    }
+
+    let n = spec.items.len();
+    let gap: Emu = if n > 1 { 95_000 } else { 0 };
+    let row_h = ((frame.height - gap * (n as i64 - 1)) / n as i64).clamp(380_000, 740_000);
+    let used_h = row_h * n as i64 + gap * (n as i64 - 1);
+    let start_y = frame.y + ((frame.height - used_h) / 2).max(0);
+    let badge_w: Emu = 620_000;
+    let card_x = frame.x + badge_w + 120_000;
+    let card_w = (frame.width - badge_w - 120_000).max(800_000);
+
+    let mut shapes = Vec::new();
+    for (i, item) in spec.items.into_iter().enumerate() {
+        let num = i + 1;
+        let is_active = spec.active == Some(num);
+        let ry = start_y + (i as i64) * (row_h + gap);
+        let (title, sub) = match item {
+            AgendaItemInput::Detailed { title, sub } => (title, sub),
+            AgendaItemInput::Plain(t) => (t, None),
+        };
+
+        // Numbered pill badge (`01`, `02`, ...)
+        let badge_bg = if is_active || spec.active.is_none() {
+            palette.primary
+        } else {
+            palette.surface_subtle
+        };
+        let badge_fg = if is_active || spec.active.is_none() {
+            Rgb::from_rgb(255, 255, 255)
+        } else {
+            palette.muted
+        };
+        let mut pill = AutoShape::new(
+            Geometry::RoundRect { radius: 45_000 },
+            Fill::Solid(Color::opaque(badge_bg)),
+            if is_active || spec.active.is_none() {
+                None
+            } else {
+                Some(solid_stroke(palette.card_border, 9_525))
+            },
+        );
+        pill.text = Some(make_text_body(
+            vec![Paragraph {
+                align: Some(TextAlign::Center),
+                runs: vec![Run {
+                    text: format!("{num:02}"),
+                    style: RunStyle {
+                        font_size: Some(1300),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(badge_fg),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        ));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, ry, badge_w, row_h),
+            ShapeKind::Auto(pill),
+        ));
+
+        // Item card
+        let mut title_runs = Vec::new();
+        if is_active {
+            title_runs.push(Run {
+                text: "▶ ".to_string(),
+                style: RunStyle {
+                    font_size: Some(1350),
+                    bold: Some(true),
+                    color: Some(palette.primary),
+                    ..RunStyle::default()
+                },
+            });
+        }
+        title_runs.push(Run {
+            text: title,
+            style: RunStyle {
+                font_size: Some(1400),
+                bold: Some(is_active || spec.active.is_none()),
+                color: Some(if is_active || spec.active.is_none() {
+                    palette.text
+                } else {
+                    palette.muted
+                }),
+                ..RunStyle::default()
+            },
+        });
+        let mut paras = vec![Paragraph {
+            runs: title_runs,
+            space_after: if sub.is_some() { 40 } else { 0 },
+            ..Paragraph::default()
+        }];
+        if let Some(sub_txt) = sub {
+            paras.push(Paragraph {
+                runs: vec![Run {
+                    text: sub_txt,
+                    style: RunStyle {
+                        font_size: Some(1050),
+                        color: Some(palette.muted),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            });
+        }
+        let insets = Insets {
+            left: 150_000,
+            right: 140_000,
+            top: 40_000,
+            bottom: 40_000,
+        };
+        autofit_paragraphs(&mut paras, card_w, row_h, insets, 950);
+
+        let card_bg = if is_active {
+            tint_rgb(palette.primary, palette.is_dark)
+        } else {
+            palette.surface_subtle
+        };
+        let border = if is_active {
+            solid_stroke(palette.primary, 19_050)
+        } else {
+            solid_stroke(palette.card_border, 9_525)
+        };
+        let mut card = AutoShape::new(
+            Geometry::RoundRect { radius: 8_000 },
+            Fill::Solid(Color::opaque(card_bg)),
+            Some(border),
+        );
+        card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(card_x, ry, card_w, row_h),
+            ShapeKind::Auto(card),
+        ));
+    }
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 10. Native Repository / Crate Tree (` ```tree ` / ` ```filetree `)
+// ---------------------------------------------------------------------------
+
+/// Renders an indented or box-drawn repository / crate tree (` ```tree `) with
+/// optional `# comment` descriptions aligned in a clean second column.
+pub(super) fn build_tree_shapes(
+    frame: EmuRect,
+    info: Option<&str>,
+    raw: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let entries: Vec<(String, String)> = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|line| {
+            if let Some(pos) = line.find(" # ") {
+                (line[..pos].trim_end().to_owned(), line[pos + 3..].trim().to_owned())
+            } else if let Some(pos) = line.find("  #") {
+                (
+                    line[..pos].trim_end().to_owned(),
+                    line[pos + 3..].trim().to_owned(),
+                )
+            } else {
+                (line.trim_end().to_owned(), String::new())
+            }
+        })
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+
+    let meta = parse_code_fence_meta(info);
+    let title = meta.title.unwrap_or_else(|| "Repository Structure".to_string());
+    let header_h: Emu = (frame.height / 7).clamp(320_000, 420_000);
+    let mut shapes = Vec::new();
+
+    // Decorative backdrop (text: None)
+    let mut backdrop = AutoShape::new(
+        Geometry::RoundRect { radius: 8_000 },
+        Fill::Solid(Color::opaque(palette.code_bg)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    backdrop.shadow = Some(subtle_card_shadow(palette.is_dark));
+    shapes.push(Shape::new(fresh_shape_id(), frame, ShapeKind::Auto(backdrop)));
+
+    // Header bar
+    let header_bg = if palette.is_dark {
+        Rgb::from_rgb(30, 41, 59)
+    } else {
+        Rgb::from_rgb(226, 232, 240)
+    };
+    let mut header_bar = AutoShape::new(
+        Geometry::Rect,
+        Fill::Solid(Color::opaque(header_bg)),
+        Some(solid_stroke(palette.card_border, 9_525)),
+    );
+    header_bar.text = Some(make_text_body(
+        vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: title,
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: "   [TREE]".to_string(),
+                    style: RunStyle {
+                        font_size: Some(1000),
+                        bold: Some(true),
+                        font: Some("Consolas".to_string()),
+                        color: Some(palette.primary),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets {
+            left: 160_000,
+            right: 160_000,
+            top: 30_000,
+            bottom: 30_000,
+        },
+    ));
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(frame.x, frame.y, frame.width, header_h),
+        ShapeKind::Auto(header_bar),
+    ));
+
+    let max_lhs = entries
+        .iter()
+        .map(|(l, _)| l.chars().count())
+        .max()
+        .unwrap_or(16)
+        .min(34);
+    let line_count = entries.len();
+    let base_hp = if line_count > 12 {
+        1050
+    } else if line_count > 8 {
+        1200
+    } else {
+        1300
+    };
+
+    let mut paragraphs = Vec::new();
+    for (lhs, comment) in entries {
+        let is_dir = lhs.trim_end().ends_with('/');
+        let mut runs = Vec::new();
+        // Split leading indent / box-drawing characters from the entry name
+        let name_start = lhs
+            .char_indices()
+            .find(|&(_, c)| !matches!(c, ' ' | '\t' | '│' | '├' | '└' | '─' | '|' | '+' | '-'))
+            .map(|(idx, _)| idx)
+            .unwrap_or(lhs.len());
+        let (prefix, name) = lhs.split_at(name_start);
+        if !prefix.is_empty() {
+            runs.push(Run {
+                text: prefix.to_owned(),
+                style: RunStyle {
+                    font_size: Some(base_hp),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            });
+        }
+        runs.push(Run {
+            text: name.to_owned(),
+            style: RunStyle {
+                font_size: Some(base_hp),
+                bold: Some(is_dir),
+                font: Some("Consolas".to_string()),
+                color: Some(if is_dir {
+                    palette.primary
+                } else {
+                    palette.code_text
+                }),
+                ..RunStyle::default()
+            },
+        });
+        if !comment.is_empty() {
+            let pad = max_lhs.saturating_sub(lhs.chars().count()) + 3;
+            runs.push(Run {
+                text: format!("{}# {comment}", " ".repeat(pad)),
+                style: RunStyle {
+                    font_size: Some(base_hp.saturating_sub(50).max(950)),
+                    font: Some("Consolas".to_string()),
+                    color: Some(palette.muted),
+                    ..RunStyle::default()
+                },
+            });
+        }
+        paragraphs.push(Paragraph {
+            runs,
+            space_after: 75,
+            ..Paragraph::default()
+        });
+    }
+
+    let body_frame = EmuRect::new(
+        frame.x,
+        frame.y + header_h,
+        frame.width,
+        (frame.height - header_h).max(240_000),
+    );
+    let insets = Insets {
+        left: 160_000,
+        right: 160_000,
+        top: 100_000,
+        bottom: 100_000,
+    };
+    autofit_paragraphs(&mut paragraphs, body_frame.width, body_frame.height, insets, 900);
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        body_frame,
+        ShapeKind::TextBox(make_text_body(paragraphs, VerticalAnchor::Top, insets)),
+    ));
+
+    Some(shapes)
+}
+
+// ---------------------------------------------------------------------------
+// 11. Native Incident Postmortem (` ```incident ` / ` ```postmortem `)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Deserialize)]
+struct IncidentSpec {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    severity: Option<String>,
+    #[serde(default)]
+    metrics: Vec<IncidentMetric>,
+    #[serde(default)]
+    timeline: Vec<IncidentEvent>,
+    #[serde(default)]
+    action: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct IncidentMetric {
+    label: String,
+    value: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct IncidentEvent {
+    time: String,
+    #[serde(default)]
+    tag: Option<String>,
+    text: String,
+}
+
+/// Renders an Incident Postmortem card (` ```incident ` / ` ```postmortem `) with
+/// severity badge, MTTD/MTTR KPI chips, color-coded event timeline, and preventive action strip.
+pub(super) fn build_incident_shapes(
+    frame: EmuRect,
+    yaml: &str,
+    palette: &SlidePalette,
+    fresh_shape_id: &mut impl FnMut() -> ShapeId,
+) -> Option<Vec<Shape>> {
+    let spec: IncidentSpec = serde_saphyr::from_str(yaml).ok()?;
+    if spec.timeline.is_empty() && spec.metrics.is_empty() && spec.title.is_none() {
+        return None;
+    }
+
+    let sev = spec
+        .severity
+        .as_deref()
+        .unwrap_or("SEV-2")
+        .trim()
+        .to_ascii_uppercase();
+    let sev_rgb = if sev.contains('1') || sev.contains("CRIT") {
+        Rgb::from_rgb(220, 38, 38)
+    } else if sev.contains('2') || sev.contains("HIGH") {
+        Rgb::from_rgb(217, 119, 6)
+    } else {
+        Rgb::from_rgb(37, 99, 235)
+    };
+
+    let mut shapes = Vec::new();
+    let gap: Emu = 100_000;
+    let mut y = frame.y;
+
+    // 1. Header row: Severity badge + Incident ID/Title
+    let header_h: Emu = 380_000;
+    let badge_w: Emu = 1_150_000;
+    let mut badge = AutoShape::new(
+        Geometry::RoundRect { radius: 45_000 },
+        Fill::Solid(Color::opaque(sev_rgb)),
+        None,
+    );
+    badge.text = Some(make_text_body(
+        vec![Paragraph {
+            align: Some(TextAlign::Center),
+            runs: vec![Run {
+                text: sev,
+                style: RunStyle {
+                    font_size: Some(1150),
+                    bold: Some(true),
+                    font: Some("Consolas".to_string()),
+                    color: Some(Rgb::from_rgb(255, 255, 255)),
+                    ..RunStyle::default()
+                },
+            }],
+            ..Paragraph::default()
+        }],
+        VerticalAnchor::Middle,
+        Insets::default(),
+    ));
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(frame.x, y, badge_w, header_h),
+        ShapeKind::Auto(badge),
+    ));
+
+    let heading = match (&spec.id, &spec.title) {
+        (Some(id), Some(t)) => format!("{id}: {t}"),
+        (Some(id), None) => id.clone(),
+        (None, Some(t)) => t.clone(),
+        (None, None) => "Incident Postmortem".to_string(),
+    };
+    shapes.push(Shape::new(
+        fresh_shape_id(),
+        EmuRect::new(
+            frame.x + badge_w + 130_000,
+            y,
+            (frame.width - badge_w - 130_000).max(500_000),
+            header_h,
+        ),
+        ShapeKind::TextBox(make_text_body(
+            vec![Paragraph {
+                runs: vec![Run {
+                    text: heading,
+                    style: RunStyle {
+                        font_size: Some(1450),
+                        bold: Some(true),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                }],
+                ..Paragraph::default()
+            }],
+            VerticalAnchor::Middle,
+            Insets::default(),
+        )),
+    ));
+    y += header_h + gap;
+
+    // 2. Metrics KPI strip (MTTD / MTTR / Impact)
+    if !spec.metrics.is_empty() {
+        let mh: Emu = 620_000;
+        let m_count = spec.metrics.len();
+        let m_gap: Emu = 120_000;
+        let mw = ((frame.width - m_gap * (m_count as i64 - 1)) / m_count as i64).max(700_000);
+        for (i, metric) in spec.metrics.into_iter().enumerate() {
+            let mx = frame.x + (i as i64) * (mw + m_gap);
+            let mut m_card = AutoShape::new(
+                Geometry::RoundRect { radius: 8_000 },
+                Fill::Solid(Color::opaque(palette.surface_subtle)),
+                Some(solid_stroke(palette.card_border, 9_525)),
+            );
+            m_card.text = Some(make_text_body(
+                vec![
+                    Paragraph {
+                        align: Some(TextAlign::Center),
+                        runs: vec![Run {
+                            text: metric.value,
+                            style: RunStyle {
+                                font_size: Some(1800),
+                                bold: Some(true),
+                                color: Some(if i == 0 { sev_rgb } else { palette.primary }),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        space_after: 30,
+                        ..Paragraph::default()
+                    },
+                    Paragraph {
+                        align: Some(TextAlign::Center),
+                        runs: vec![Run {
+                            text: metric.label,
+                            style: RunStyle {
+                                font_size: Some(1000),
+                                bold: Some(true),
+                                color: Some(palette.muted),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    },
+                ],
+                VerticalAnchor::Middle,
+                Insets {
+                    left: 60_000,
+                    right: 60_000,
+                    top: 40_000,
+                    bottom: 40_000,
+                },
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(mx, y, mw, mh),
+                ShapeKind::Auto(m_card),
+            ));
+        }
+        y += mh + gap;
+    }
+
+    // 3. Event timeline rows
+    let has_action = spec.action.is_some();
+    let action_h: Emu = if has_action { 460_000 } else { 0 };
+    if !spec.timeline.is_empty() {
+        let tl_avail = (frame.y + frame.height - y - action_h - if has_action { gap } else { 0 })
+            .max(500_000);
+        let n = spec.timeline.len();
+        let row_gap: Emu = if n > 1 { 85_000 } else { 0 };
+        let row_h = ((tl_avail - row_gap * (n as i64 - 1)) / n as i64).clamp(340_000, 620_000);
+        let time_w: Emu = 1_350_000;
+        let desc_x = frame.x + time_w + 110_000;
+        let desc_w = (frame.width - time_w - 110_000).max(700_000);
+
+        for (i, ev) in spec.timeline.into_iter().enumerate() {
+            let ry = y + (i as i64) * (row_h + row_gap);
+            let tag_upper = ev.tag.as_deref().unwrap_or("EVENT").trim().to_ascii_uppercase();
+            let tag_rgb = match tag_upper.as_str() {
+                "DETECT" | "ALERT" => Rgb::from_rgb(217, 119, 6),
+                "ROOT CAUSE" | "OUTAGE" => Rgb::from_rgb(220, 38, 38),
+                "MITIGATE" | "ACTION" => Rgb::from_rgb(37, 99, 235),
+                "RESOLVE" | "RECOVER" => Rgb::from_rgb(5, 150, 105),
+                _ => palette.primary,
+            };
+
+            // Timestamp pill
+            let mut t_pill = AutoShape::new(
+                Geometry::RoundRect { radius: 45_000 },
+                Fill::Solid(Color::opaque(tint_rgb(tag_rgb, palette.is_dark))),
+                Some(solid_stroke(tag_rgb, 12_700)),
+            );
+            t_pill.text = Some(make_text_body(
+                vec![Paragraph {
+                    align: Some(TextAlign::Center),
+                    runs: vec![Run {
+                        text: ev.time,
+                        style: RunStyle {
+                            font_size: Some(1050),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(tag_rgb),
+                            ..RunStyle::default()
+                        },
+                    }],
+                    ..Paragraph::default()
+                }],
+                VerticalAnchor::Middle,
+                Insets::default(),
+            ));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(frame.x, ry, time_w, row_h),
+                ShapeKind::Auto(t_pill),
+            ));
+
+            // Event description card
+            let mut paras = vec![Paragraph {
+                runs: vec![
+                    Run {
+                        text: format!("[{tag_upper}] "),
+                        style: RunStyle {
+                            font_size: Some(1100),
+                            bold: Some(true),
+                            font: Some("Consolas".to_string()),
+                            color: Some(tag_rgb),
+                            ..RunStyle::default()
+                        },
+                    },
+                    Run {
+                        text: ev.text,
+                        style: RunStyle {
+                            font_size: Some(1150),
+                            color: Some(palette.text),
+                            ..RunStyle::default()
+                        },
+                    },
+                ],
+                ..Paragraph::default()
+            }];
+            let insets = Insets {
+                left: 130_000,
+                right: 120_000,
+                top: 35_000,
+                bottom: 35_000,
+            };
+            autofit_paragraphs(&mut paras, desc_w, row_h, insets, 900);
+            let mut ev_card = AutoShape::new(
+                Geometry::RoundRect { radius: 6_000 },
+                Fill::Solid(Color::opaque(palette.surface_subtle)),
+                Some(solid_stroke(palette.card_border, 9_525)),
+            );
+            ev_card.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+            shapes.push(Shape::new(
+                fresh_shape_id(),
+                EmuRect::new(desc_x, ry, desc_w, row_h),
+                ShapeKind::Auto(ev_card),
+            ));
+        }
+        y += row_h * n as i64 + row_gap * (n as i64 - 1) + gap;
+    }
+
+    // 4. Preventive action strip
+    if let Some(action_txt) = spec.action {
+        let rem_h = (frame.y + frame.height - y).max(340_000);
+        let mut paras = vec![Paragraph {
+            runs: vec![
+                Run {
+                    text: "Preventive Action: ".to_string(),
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        bold: Some(true),
+                        color: Some(Rgb::from_rgb(5, 150, 105)),
+                        ..RunStyle::default()
+                    },
+                },
+                Run {
+                    text: action_txt,
+                    style: RunStyle {
+                        font_size: Some(1150),
+                        color: Some(palette.text),
+                        ..RunStyle::default()
+                    },
+                },
+            ],
+            ..Paragraph::default()
+        }];
+        let insets = Insets {
+            left: 150_000,
+            right: 140_000,
+            top: 50_000,
+            bottom: 50_000,
+        };
+        autofit_paragraphs(&mut paras, frame.width, rem_h, insets, 900);
+        let mut strip = AutoShape::new(
+            Geometry::RoundRect { radius: 6_000 },
+            Fill::Solid(Color::opaque(tint_rgb(Rgb::from_rgb(5, 150, 105), palette.is_dark))),
+            Some(solid_stroke(Rgb::from_rgb(5, 150, 105), 12_700)),
+        );
+        strip.text = Some(make_text_body(paras, VerticalAnchor::Middle, insets));
+        shapes.push(Shape::new(
+            fresh_shape_id(),
+            EmuRect::new(frame.x, y, frame.width, rem_h),
+            ShapeKind::Auto(strip),
+        ));
+    }
+
+    Some(shapes)
+}
