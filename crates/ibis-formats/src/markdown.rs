@@ -33,6 +33,7 @@
 
 mod browser_html;
 mod diagrams;
+mod design_spec;
 mod marp;
 mod metafile_preview;
 
@@ -5961,6 +5962,7 @@ fn build_fenced_block(
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
         "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
+        "openapi" | "json-schema" => build_design_spec_block(fence_info, content, ctx),
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
@@ -5989,6 +5991,16 @@ fn build_bpmn_block(language: &str, fence_info: &str, content: &str, ctx: &mut P
         Err(_) if language == "bpmn-yaml" => build_literal_diagram_code_block(language, content, ctx),
         Err(_) => build_styled_code_block(content, fence_info, ctx),
     }
+}
+
+#[inline(never)]
+fn build_design_spec_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    let (svg, width, height) = match design_spec::render(fence_info, content, ctx.base_dir) {
+        Ok(spec) => spec,
+        Err(error) => design_spec::diagnostic(&error),
+    };
+    let source = format!("{}\n{content}", fence_info.trim());
+    build_diagram_svg_paragraph(svg.into_bytes(), width, height, design_spec::MARKER, &source, ctx)
 }
 
 #[inline(never)]
@@ -9718,8 +9730,10 @@ fn serialize_paragraph(
                     write_named_fence(fence, &look.alt_text.description, out);
                     return;
                 }
-                if let Some((info, html)) = browser_html::source_parts(&look.alt_text) {
-                    write_named_fence(info, html, out);
+                if let Some((info, source)) = browser_html::source_parts(&look.alt_text)
+                    .or_else(|| design_spec::source_parts(&look.alt_text))
+                {
+                    write_named_fence(info, source, out);
                     return;
                 }
             }
@@ -11702,8 +11716,10 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         write_mermaid_fence(&alt.description, &mut out);
                     } else if let Some(fence) = crate::bpmn::source_fence(&alt.title) {
                         write_named_fence(fence, &alt.description, &mut out);
-                    } else if let Some((info, html)) = browser_html::source_parts(alt) {
-                        write_named_fence(info, html, &mut out);
+                    } else if let Some((info, source)) = browser_html::source_parts(alt)
+                        .or_else(|| design_spec::source_parts(alt))
+                    {
+                        write_named_fence(info, source, &mut out);
                     } else if alt.title == "__plantuml__" || alt.title.starts_with("__plantuml__:") {
                         let fence = alt
                             .title
