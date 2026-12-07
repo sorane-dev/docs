@@ -5710,7 +5710,7 @@ fn build_mermaid_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Bloc
             {
                 Ok(build_mermaid_svg_paragraph(bytes, width_px, height_px, content, ctx))
             } else {
-                Ok(build_mermaid_code_block(content, ctx))
+                Ok(build_literal_diagram_code_block("mermaid", content, ctx))
             }
         }
         Some(crate::mermaid::MermaidOutput::Svg {
@@ -5724,15 +5724,15 @@ fn build_mermaid_block(content: &str, ctx: &mut ParseContext<'_>) -> Result<Bloc
             content,
             ctx,
         )),
-        None => Ok(build_mermaid_code_block(content, ctx)),
+        None => Ok(build_literal_diagram_code_block("mermaid", content, ctx)),
     }
 }
 
 // Keep the delimiters in editable text so both Office formats can store the
 // language and the source together, including edits made to the code.
-fn build_mermaid_code_block(content: &str, ctx: &mut ParseContext<'_>) -> Block {
+fn build_literal_diagram_code_block(language: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
     let mut fenced = String::new();
-    write_mermaid_fence(content, &mut fenced);
+    write_named_fence(language, content, &mut fenced);
     build_code_block(fenced.trim_end_matches('\n'), ctx)
 }
 
@@ -5786,10 +5786,10 @@ fn is_fenced_line<'a>(line: &'a str, fence: &mut Option<&'a str>) -> bool {
     }
 }
 
-fn is_literal_mermaid_fence(text: &str) -> bool {
+fn is_literal_diagram_fence(text: &str) -> bool {
     let Some((first, remaining)) = text.split_once('\n') else { return false };
     let Some((marker, info)) = opening_fence(first) else { return false };
-    if info != "mermaid" { return false; }
+    if !matches!(info, "mermaid" | "bpmn-yaml") { return false; }
     let mut lines = remaining.lines();
     let Some(last) = lines.next_back() else { return false };
     closes_fence(last, marker) && !lines.any(|line| closes_fence(line.trim(), marker))
@@ -5960,7 +5960,7 @@ fn build_fenced_block(
         "browser" | "window" => build_browser_block(fence_info, content, ctx),
         "dot" | "graphviz" => build_dot_block(content, ctx),
         "d2" => build_d2_block(content, ctx),
-        "bpmn" => build_bpmn_block(fence_info, content, ctx),
+        "bpmn" | "bpmn-yaml" => build_bpmn_block(first, fence_info, content, ctx),
         "csv" | "tsv" => {
             let delim = if first == "tsv" { '\t' } else { ',' };
             if let Some(tbl) = build_csv_table_block(content, delim, ctx, 0) {
@@ -5975,11 +5975,18 @@ fn build_fenced_block(
 }
 
 #[inline(never)]
-fn build_bpmn_block(fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
-    match crate::bpmn::render(content.as_bytes()) {
+fn build_bpmn_block(language: &str, fence_info: &str, content: &str, ctx: &mut ParseContext<'_>) -> Block {
+    use crate::bpmn;
+    let (result, marker) = if language == "bpmn-yaml" {
+        (bpmn::yaml_to_xml(content).and_then(|xml| bpmn::render(xml.as_bytes())), bpmn::YAML_MARKER)
+    } else {
+        (bpmn::render(content.as_bytes()), bpmn::XML_MARKER)
+    };
+    match result {
         Ok((svg, width, height)) => {
-            build_diagram_svg_paragraph(svg.into_bytes(), width, height, "__bpmn__", content, ctx)
+            build_diagram_svg_paragraph(svg.into_bytes(), width, height, marker, content, ctx)
         }
+        Err(_) if language == "bpmn-yaml" => build_literal_diagram_code_block(language, content, ctx),
         Err(_) => build_styled_code_block(content, fence_info, ctx),
     }
 }
@@ -9693,10 +9700,6 @@ fn serialize_paragraph(
                 write_mermaid_fence(&look.alt_text.description, out);
                 return;
             }
-            FlowRunKind::Picture { look, .. } if look.alt_text.title == "__bpmn__" => {
-                write_named_fence("bpmn", &look.alt_text.description, out);
-                return;
-            }
             FlowRunKind::Picture { look, .. }
                 if look.alt_text.title == "__plantuml__"
                     || look.alt_text.title.starts_with("__plantuml__:") =>
@@ -9711,6 +9714,10 @@ fn serialize_paragraph(
                 return;
             }
             FlowRunKind::Picture { look, .. } => {
+                if let Some(fence) = crate::bpmn::source_fence(&look.alt_text.title) {
+                    write_named_fence(fence, &look.alt_text.description, out);
+                    return;
+                }
                 if let Some((info, html)) = browser_html::source_parts(&look.alt_text) {
                     write_named_fence(info, html, out);
                     return;
@@ -9780,7 +9787,7 @@ fn serialize_paragraph(
                 out.push('\n');
             }
             out.push('\n');
-        } else if is_literal_mermaid_fence(&code) {
+        } else if is_literal_diagram_fence(&code) {
             out.push_str(&code);
             out.push_str("\n\n");
         } else {
@@ -11672,7 +11679,7 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         && let Some((first, remaining)) = paragraphs.split_first()
                     {
                         let first_line: String = first.runs.iter().map(|run| run.text.as_str()).collect();
-                        if !first_line.trim().is_empty() && !is_literal_mermaid_fence(&first_line) {
+                        if !first_line.trim().is_empty() && !is_literal_diagram_fence(&first_line) {
                             out.push_str("# ");
                             out.push_str(first_line.trim());
                             out.push_str("\n\n");
@@ -11693,8 +11700,8 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
                         .unwrap_or(&pic.alt_text);
                     if alt.title == "__mermaid__" {
                         write_mermaid_fence(&alt.description, &mut out);
-                    } else if alt.title == "__bpmn__" {
-                        write_named_fence("bpmn", &alt.description, &mut out);
+                    } else if let Some(fence) = crate::bpmn::source_fence(&alt.title) {
+                        write_named_fence(fence, &alt.description, &mut out);
                     } else if let Some((info, html)) = browser_html::source_parts(alt) {
                         write_named_fence(info, html, &mut out);
                     } else if alt.title == "__plantuml__" || alt.title.starts_with("__plantuml__:") {
@@ -11740,7 +11747,7 @@ pub fn export_presentation_markdown(p: &Presentation) -> String {
 
 fn serialize_slide_paragraph(para: &ibis_doc_model::Paragraph, out: &mut String) {
     let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-    if is_literal_mermaid_fence(&text) {
+    if is_literal_diagram_fence(&text) {
         out.push_str(&text);
         out.push_str("\n\n");
         return;
@@ -11882,7 +11889,7 @@ fn flow_paragraph_to_slide_paragraph(
             _ => {}
         }
     }
-    if is_literal_mermaid_fence(&code) {
+    if is_literal_diagram_fence(&code) {
         return Some(ibis_doc_model::Paragraph {
             runs: vec![ibis_doc_model::Run { text: code, style: Default::default() }],
             ..Default::default()

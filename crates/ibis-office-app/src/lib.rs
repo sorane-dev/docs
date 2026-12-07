@@ -1320,7 +1320,7 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
         std::fs::write(&out_path, text.as_bytes()).map_err(|e| format!("{}: {e}", out_path.display()))?;
         return Ok(());
     }
-    if matches!(format, "md" | "markdown" | "svg" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
+    if matches!(format, "md" | "markdown" | "svg" | "bpmn" | "docx" | "pptx" | "xlsx" | "csv" | "tsv" | "unpack" | "lawxml" | "lawtext" | "ai-json") {
         let path = args
             .path
             .as_deref()
@@ -1332,6 +1332,15 @@ fn run_export(args: &Args, format: &str) -> Result<(), String> {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "document".into());
         let raw_data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if format == "bpmn" {
+            let markdown = std::str::from_utf8(&raw_data)
+                .map_err(|_| format!("{}: BPMN export requires UTF-8 Markdown", path.display()))?;
+            let xml = ibis_formats::bpmn::yaml_markdown_to_xml(markdown)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+            let output = out_dir.join(format!("{stem}.bpmn"));
+            std::fs::write(&output, xml).map_err(|e| format!("{}: {e}", output.display()))?;
+            return Ok(());
+        }
         if matches!(format, "docx" | "md" | "markdown")
             && (path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("epub"))
                 || ibis_formats::epub::is_epub(&raw_data))

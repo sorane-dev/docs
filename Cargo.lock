@@ -1432,6 +1432,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bnum"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f781dba93de3a5ef6dc5b17c9958b208f6f3f021623b360fb605ea51ce443f10"
+
+[[package]]
 name = "bon"
 version = "3.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1476,6 +1482,74 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "bpmnkit-bpmn"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d7af5c940167f2c08c14dbd70de8ec6f9851659258664bbff695b7ead28e2c3"
+dependencies = [
+ "bpmnkit-feel",
+ "bpmnkit-spec",
+ "bpmnkit-xml",
+ "indexmap 2.14.2",
+ "serde",
+]
+
+[[package]]
+name = "bpmnkit-dmn"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6fb80063640da664da23e19d61a881cd13513b347a70835cbfcebe0742585f60"
+dependencies = [
+ "bpmnkit-feel",
+ "bpmnkit-xml",
+ "indexmap 2.14.2",
+ "serde",
+]
+
+[[package]]
+name = "bpmnkit-feel"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "541da918a20653a921c102b7c18f8020954d71ce0c7c049bc69ff158b796c5d2"
+dependencies = [
+ "bpmnkit-spec",
+ "chrono",
+ "chrono-tz",
+ "fastnum",
+ "indexmap 2.14.2",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
+name = "bpmnkit-layout"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00b4ef0daaff2c602f6dd8014cd7d5da16afa2587f5d5c710a681b6c3ec3c78f"
+dependencies = [
+ "bpmnkit-bpmn",
+ "bpmnkit-dmn",
+ "indexmap 2.14.2",
+]
+
+[[package]]
+name = "bpmnkit-spec"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f77a54ca4b553ac8dd0113ebfc4b348d797ccc8a1cac05dddbabe9ff79f5c833"
+
+[[package]]
+name = "bpmnkit-xml"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bae05d66e300ccd0e0b367577e301681e5f25864bd91815c159e4714ccdfce1"
+dependencies = [
+ "indexmap 2.14.2",
+ "quick-xml 0.41.0",
+ "serde",
 ]
 
 [[package]]
@@ -2794,6 +2868,16 @@ dependencies = [
  "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "chrono-tz"
+version = "0.10.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6139a8597ed92cf816dfb33f5dd6cf0bb93a6adc938f11039f371bc5bcd26c3"
+dependencies = [
+ "chrono",
+ "phf 0.12.1",
 ]
 
 [[package]]
@@ -6120,6 +6204,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastnum"
+version = "0.7.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "020d1b59a944bc239d79903fbac2eda2365138b44890c27979562f6592059dcd"
+dependencies = [
+ "bnum",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9425,6 +9518,8 @@ version = "0.8.0"
 dependencies = [
  "ag-psd",
  "base64 0.22.1",
+ "bpmnkit-bpmn",
+ "bpmnkit-layout",
  "c2pa",
  "chrono",
  "core-foundation 0.10.1",
@@ -13701,6 +13796,15 @@ dependencies = [
 
 [[package]]
 name = "phf"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "913273894cec178f401a31ec4b656318d95473527be05c0752cc41cdc32be8b7"
+dependencies = [
+ "phf_shared 0.12.1",
+]
+
+[[package]]
+name = "phf"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1562dc717473dbaa4c1f85a36410e03c047b2e7df7f45ee938fbef64ae7fadf"
@@ -13798,6 +13902,15 @@ name = "phf_shared"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67eabc2ef2a60eb7faa00097bd1ffdb5bd28e62bf39990626a582201b7a754e5"
+dependencies = [
+ "siphasher",
+]
+
+[[package]]
+name = "phf_shared"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06005508882fb681fd97892ecff4b7fd0fee13ef1aa569f8695dae7ab9099981"
 dependencies = [
  "siphasher",
 ]
