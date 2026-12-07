@@ -1414,6 +1414,10 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                 )
             })?;
             let mut payload = golden_record_to_prefill_payload(golden);
+            let spec_rel = action_spec
+                .as_ref()
+                .and_then(|s| s.binding_spec_path.clone());
+            let tpl_rel = action_spec.as_ref().and_then(|s| s.template_path.clone());
             if let Some(spec) = &action_spec {
                 if let Some(obj) = payload.as_object_mut() {
                     obj.insert("action_id".into(), Value::String(spec.id.clone()));
@@ -1425,6 +1429,75 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                     }
                 }
             }
+
+            let wants_template_file = output_path_opt.is_some_and(|p| {
+                let lower = p.to_ascii_lowercase();
+                lower.ends_with(".xlsx")
+                    || lower.ends_with(".xlsm")
+                    || lower.ends_with(".docx")
+                    || lower.ends_with(".pdf")
+            });
+            let template_ready = spec_rel.is_some() && tpl_rel.is_some();
+
+            if template_ready && (wants_template_file || dry_run) {
+                let bs_rel = spec_rel.as_deref().unwrap_or("");
+                let tp_rel = tpl_rel.as_deref().unwrap_or("");
+                let bs_full = vault_root.join(bs_rel);
+                let tp_full = vault_root.join(tp_rel);
+                if bs_full.is_file() && tp_full.is_file() {
+                    let bs_bytes = std::fs::read(&bs_full).map_err(|err| {
+                        ToolError::new("io_error", format!("failed to read binding spec: {err}"))
+                    })?;
+                    let spec = ibis_formats::binding_ir::vault::load_vault_binding_spec(
+                        bs_rel, &bs_bytes,
+                    )
+                    .ok_or_else(|| {
+                        ToolError::new("parse_error", format!("invalid binding spec: {bs_rel}"))
+                    })?;
+                    let tpl_bytes = std::fs::read(&tp_full).map_err(|err| {
+                        ToolError::new("io_error", format!("failed to read template: {err}"))
+                    })?;
+                    let filled = ibis_formats::base_view::apply_golden_record_to_template_bytes(
+                        tp_rel, &tpl_bytes, &spec, golden, true,
+                    )
+                    .map_err(|err| ToolError::new("binding_apply_error", err.to_string()))?;
+
+                    if dry_run {
+                        return Ok(json!({
+                            "action_id": action_id,
+                            "action_title": action_title,
+                            "action_kind": "binding_prefill",
+                            "dry_run": true,
+                            "template_format": filled.format,
+                            "applied_fields": filled.applied_fields,
+                            "planned_fields": filled.planned_fields,
+                            "prefill_payload": payload,
+                        }));
+                    }
+                    let out_path = resolve_new_output(&["xlsx", "xlsm", "docx", "pdf"])?;
+                    if let Some(parent) = out_path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|err| {
+                            ToolError::new("io_error", format!("failed to create dir: {err}"))
+                        })?;
+                    }
+                    std::fs::write(&out_path, &filled.output_bytes).map_err(|err| {
+                        ToolError::new("io_error", format!("failed to write form file: {err}"))
+                    })?;
+                    return Ok(json!({
+                        "action_id": action_id,
+                        "action_title": action_title,
+                        "action_kind": "binding_prefill",
+                        "dry_run": false,
+                        "template_format": filled.format,
+                        "applied_fields": filled.applied_fields,
+                        "planned_fields": filled.planned_fields,
+                        "output_path": paths::shown(&out_path),
+                        "bytes": filled.output_bytes.len(),
+                        "prefill_payload": payload,
+                    }));
+                }
+            }
+
             if dry_run {
                 return Ok(json!({
                     "action_id": action_id,
@@ -1992,28 +2065,31 @@ mod tests {
         );
         assert!(prefill_out.is_file());
 
-        // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
-        let sales_csv = root.join("data/sales.csv");
-        std::fs::write(&sales_csv, "organization,revenue\n株式会社ソラネ,500000\n").unwrap();
-        let sql_res = query_vault_sql(
-            &mut svc,
-            &json!({
-                "vault_dir": dir_str,
-                "sql": "SELECT e.canonical_label, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue \
-                        FROM vault_entities e \
-                        JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
-                        JOIN sales s ON s.organization = e.canonical_label \
-                        GROUP BY e.canonical_label",
-                "datasets": [{
-                    "source": sales_csv.to_str().unwrap(),
-                    "alias": "sales"
-                }]
-            }),
-        )
-        .unwrap();
-        assert_eq!(sql_res["row_count"], 1);
-        assert_eq!(sql_res["rows"][0][0], "株式会社ソラネ");
-        assert_eq!(sql_res["rows"][0][1].as_f64().unwrap(), 42_000.0);
-        assert_eq!(sql_res["rows"][0][2].as_f64().unwrap(), 500_000.0);
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+        {
+            // 14. Query Vault ontology tables JOINed with an external CSV dataset via Turso SQL
+            let sales_csv = root.join("data/sales.csv");
+            std::fs::write(&sales_csv, "organization,revenue\n株式会社ソラネ,500000\n").unwrap();
+            let sql_res = query_vault_sql(
+                &mut svc,
+                &json!({
+                    "vault_dir": dir_str,
+                    "sql": "SELECT e.canonical_label, SUM(p.value_num) AS sidecar_amount, MAX(s.revenue) AS revenue \
+                            FROM vault_entities e \
+                            JOIN vault_props p ON p.path = e.path AND p.key = 'amount' \
+                            JOIN sales s ON s.organization = e.canonical_label \
+                            GROUP BY e.canonical_label",
+                    "datasets": [{
+                        "source": sales_csv.to_str().unwrap(),
+                        "alias": "sales"
+                    }]
+                }),
+            )
+            .unwrap();
+            assert_eq!(sql_res["row_count"], 1);
+            assert_eq!(sql_res["rows"][0][0], "株式会社ソラネ");
+            assert_eq!(sql_res["rows"][0][1].as_f64().unwrap(), 42_000.0);
+            assert_eq!(sql_res["rows"][0][2].as_f64().unwrap(), 500_000.0);
+        }
     }
 }

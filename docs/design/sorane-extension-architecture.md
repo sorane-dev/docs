@@ -48,13 +48,14 @@ soraneDocs（`sorane-dev/docs`）は upstream `ibisjp/ibis-office` のフォー�
   - **`crates/sorane-vc`**: SD-JWT VC / ISO mDoc (CBOR) / ECDSA-SD-2023 / OID4VP 1.0 / 本人確認クレーム（マイナンバー・免許証・パスポート）およびシートクレームバインディング（約 10,000 行）を `ibis-doc-model` から独立クレートへ切り出し、`ibis-doc-model` から `p256` と `zeroize` の依存を撤去。
   - **`crates/sorane-identity`**: JPKI（マイナンバーカード）・JPDL（運転免許証）・ICAO 9303 ePassport（BAC/PACE/Passive Auth）・CSCA Master List 検証（約 4,500 行＋CSCA データ＋テストフィクスチャ）を `ibis-office-shell` から独立クレートへ切り出し、`ibis-office-shell` から `aes`, `cmac`, `crypto-bigint`, `subtle`, `rsa`, `p256`, `p384` の 7 暗号依存を撤去。
   - **`crates/sorane-pki`**: X.509 / CMS / CAdES / OCSP / TSA / CRL / EU LOTL / detached OpenPGP・SSHSIG / `age` / OpenPGP 対称暗号（約 8,500 行）を独立クレートへ切り出し、`ibis-formats` から `cms`, `x509-cert`, `x509-ocsp`, `ring` の直接依存を削除。`ibis-formats::pki` は薄い `structured_preview` アダプタ兼再エクスポート層として維持。
-  - **`crates/sorane-workspace/src/workspace/`**: `web_platform.rs`, `compare_panel.rs`, `left_sidebar.rs`, `right_sidebar.rs` をサブモジュールとして分離し、`workspace.rs` を約 7,720 行 → 約 3,450 行へ削減。
+  - **`crates/sorane-workspace/src/workspace/`**: `web_platform.rs`, `compare_panel.rs`, `left_sidebar.rs`, `right_sidebar.rs`, `github_sync.rs`, `chrome.rs` をサブモジュールとして分離し、`workspace.rs` を約 7,720 行 → 約 2,760 行へ削減。
+  - **`crates/ibis-formats/src/base_view/`**: 4,929 行の単一ファイルを `mod.rs`（型定義・テスト）, `parse.rs`（パーサ・メタデータ抽出）, `eval.rs`（評価・XLSX 出力・Crosswalk）, `entity.rs`（エンティティ解決・データヘルス・リネージ）, `ontology.rs`（オントロジーアクション・JSON-LD・AI 抽出）, `report.rs`（Markdown/Marp/QTable 出力）の 6 モジュールへ分割。
   - **`crates/sorane-workspace/src/form_assist/`**: 4,219 行の単一ファイルを `mod.rs`, `actions.rs`, `submit.rs`, `render.rs`, `render_fill.rs`, `render_submit.rs`, `render_verify.rs` の 7 モジュールへ分割。
   - **`crates/ibis-formats/src/form_assist/`**: 3,850 行の単一ファイルを `profile.rs`, `date.rs`, `mapping.rs`, `sheet_eval.rs`, `receipt.rs`, `flow_eval.rs`, `pdf_eval.rs` に責務分割（公開 API は `form_assist/mod.rs` から互換再エクスポート）。
   - **`crates/ibis-formats/src/binary_inspect/`**: 2,441 行の単一ファイルを `mod.rs`（フォーマット判別）, `container.rs`（ZIP/CFB コンテナ・OLE プロパティ）, `analysis.rs`（Hex/統計/検索/差分/Markdown 要約）, `schema.rs`（スキーマオーバーレイ・構造レコード）, `rescue.rs`（修復・文字コード変換）の 5 モジュールへ分割。
   - **`crates/ibis-doc-service/src/tools_sqlite/`**: 3,630 行の単一ファイルを `mod.rs`（ツール定義・エントリポイント）, `legacy_db.rs`（Jet/ESE/PST/DBF/XML/固定長/BSON/Tensor 変換）, `query.rs`（SQLite クエリ・Dataset ローダ）, `reports.rs`（クエリレポート・リフレッシュ）へ分割。
   - **`crates/ibis-doc-service/src/tools_security/`**: 2,033 行の単一ファイルを `mod.rs`（パスワード強度・PDF 保護・機密ラベル・透かし・ツール定義）, `distribution.rs`（配布パッケージ・鍵ハンドオフ）, `envelope.rs`（来歴・分離署名・age/OpenPGP 暗号化エンベロープ）へ分割。
   - **Web 独自スクリプトの strict TypeScript 化 (`www/sorane-*.ts`)**: `www/sorane-{start,github-vault,google-vault,webcrypto-vc,gemini-live}.js`（計 5 ファイル・約 3,800 行の生 JS）をすべて `.ts` へ移行し、TypeScript 7.0 (`--strict`) で型付け・`www/tsconfig.json` および `npm run build:test:web` / `npm run test:web` パイプラインへ統合（生成 `.js` は `.gitignore` で除外）。
-- **今後の段階的整理対象**:
-  1. **追加ドメインクレート／モジュール整理**: `sorane-geo`（GIS/CAD/BIM/点群）・`sorane-forms` の独立化、および `base_view.rs` のサブモジュール分割（並行開発が落ち着いたタイミングで実施）。
+- **今後の段階的整理方針**:
+  - GIS/CAD/点群（`gis.rs`, `cad.rs`, `point_cloud.rs`, `geopackage.rs`, `landxml.rs`）および `form_assist/` は `ibis-formats::Opened` / `Error` と密接に連携するため、当面は `ibis-formats` の Cargo feature flags（`geopackage-sqlite`, `point-cloud`, `form-pdf`）と `--no-default-features` CI チェックで軽量ビルド境界を維持する。
 

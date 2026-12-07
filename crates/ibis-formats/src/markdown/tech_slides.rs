@@ -618,6 +618,8 @@ struct ArchSpec {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    direction: Option<String>,
+    #[serde(default)]
     zones: Vec<ArchZoneSpec>,
     #[serde(default)]
     nodes: Vec<ArchNodeSpec>,
@@ -683,6 +685,10 @@ enum ArchEdgeInput {
         to: String,
         #[serde(default)]
         label: Option<String>,
+        #[serde(default)]
+        style: Option<String>,
+        #[serde(default)]
+        bidirectional: bool,
     },
     Mapping(BTreeMap<String, String>),
     Compact(String),
@@ -693,19 +699,47 @@ struct ArchEdge {
     from: String,
     to: String,
     label: Option<String>,
+    dashed: bool,
+    bidirectional: bool,
 }
 
 fn push_edge_chain(chain: &str, label: Option<String>, out: &mut Vec<ArchEdge>) {
-    let parts: Vec<&str> = chain
-        .split("->")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    for pair in parts.windows(2) {
+    // Support `<-->` (bidirectional dashed), `<->` (bidirectional solid),
+    // `-->` (dashed), and `->` (solid), including chained segments.
+    let mut rest = chain.trim();
+    let mut nodes: Vec<String> = Vec::new();
+    let mut ops: Vec<(bool, bool)> = Vec::new(); // (dashed, bidirectional)
+
+    while !rest.is_empty() {
+        let next_op = ["<-->", "<->", "-->", "->"]
+            .iter()
+            .filter_map(|op| rest.find(op).map(|pos| (pos, *op)))
+            .min_by_key(|(pos, op)| (*pos, std::cmp::Reverse(op.len())));
+        if let Some((pos, op)) = next_op {
+            let left = rest[..pos].trim();
+            if !left.is_empty() {
+                nodes.push(left.to_owned());
+            }
+            let dashed = op == "-->" || op == "<-->";
+            let bidirectional = op == "<->" || op == "<-->";
+            ops.push((dashed, bidirectional));
+            rest = rest[pos + op.len()..].trim();
+        } else {
+            if !rest.is_empty() {
+                nodes.push(rest.to_owned());
+            }
+            break;
+        }
+    }
+
+    for (idx, pair) in nodes.windows(2).enumerate() {
+        let (dashed, bidirectional) = ops.get(idx).copied().unwrap_or((false, false));
         out.push(ArchEdge {
-            from: pair[0].to_owned(),
-            to: pair[1].to_owned(),
+            from: pair[0].clone(),
+            to: pair[1].clone(),
             label: label.clone(),
+            dashed,
+            bidirectional,
         });
     }
 }
@@ -714,10 +748,20 @@ fn parse_arch_edges(inputs: Vec<ArchEdgeInput>) -> Vec<ArchEdge> {
     let mut out = Vec::new();
     for item in inputs {
         match item {
-            ArchEdgeInput::Detailed { from, to, label } => out.push(ArchEdge {
+            ArchEdgeInput::Detailed {
+                from,
+                to,
+                label,
+                style,
+                bidirectional,
+            } => out.push(ArchEdge {
                 from: from.trim().to_owned(),
                 to: to.trim().to_owned(),
                 label: label.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+                dashed: style
+                    .as_deref()
+                    .is_some_and(|s| s.trim().eq_ignore_ascii_case("dashed")),
+                bidirectional,
             }),
             ArchEdgeInput::Mapping(map) => {
                 for (chain, label) in map {
@@ -838,23 +882,48 @@ pub(super) fn build_arch_shapes(
         (frame.height - title_h).max(800_000),
     );
 
+    let is_tb = spec
+        .direction
+        .as_deref()
+        .is_some_and(|d| matches!(d.trim().to_ascii_lowercase().as_str(), "tb" | "td" | "down" | "vertical"));
+
     let zone_count = spec.zones.len();
-    let gutter_w: Emu = if zone_count > 1 {
+    let zone_header_h: Emu = 300_000;
+    let zone_pad: Emu = 100_000;
+
+    let gutter_w: Emu = if !is_tb && zone_count > 1 {
         (canvas.width / (zone_count as i64 * 4)).clamp(560_000, 900_000)
     } else {
         0
     };
-    let total_gutters = gutter_w * (zone_count as i64 - 1);
-    let zone_w = ((canvas.width - total_gutters) / zone_count as i64).max(900_000);
-    let zone_header_h: Emu = 320_000;
-    let zone_pad: Emu = 110_000;
+    let gutter_h: Emu = if is_tb && zone_count > 1 {
+        (canvas.height / (zone_count as i64 * 4)).clamp(360_000, 560_000)
+    } else {
+        0
+    };
+    let zone_w = if is_tb {
+        canvas.width
+    } else {
+        ((canvas.width - gutter_w * (zone_count.saturating_sub(1) as i64)) / zone_count as i64)
+            .max(900_000)
+    };
+    let zone_h = if is_tb {
+        ((canvas.height - gutter_h * (zone_count.saturating_sub(1) as i64)) / zone_count as i64)
+            .max(760_000)
+    } else {
+        canvas.height
+    };
 
-    // Map node id -> (zone_index, rect) for inter-zone edge routing
+    // Map node id -> (zone_index, rect) for inter-zone and same-zone edge routing
     let mut node_rects: BTreeMap<String, (usize, EmuRect)> = BTreeMap::new();
 
     for (z_idx, zone) in spec.zones.into_iter().enumerate() {
-        let zx = canvas.x + (z_idx as i64) * (zone_w + gutter_w);
-        let z_rect = EmuRect::new(zx, canvas.y, zone_w, canvas.height);
+        let (zx, zy) = if is_tb {
+            (canvas.x, canvas.y + (z_idx as i64) * (zone_h + gutter_h))
+        } else {
+            (canvas.x + (z_idx as i64) * (zone_w + gutter_w), canvas.y)
+        };
+        let z_rect = EmuRect::new(zx, zy, zone_w, zone_h);
         let accent = zone_accent_color(zone.color.as_deref(), z_idx, palette);
 
         // Dashed zone backdrop (decorative: text = None so 0 overlap warnings)
@@ -875,9 +944,9 @@ pub(super) fn build_arch_shapes(
         // Zone header label (strictly in reserved top band above nodes)
         let header_frame = EmuRect::new(
             zx + 90_000,
-            canvas.y + 40_000,
+            zy + 30_000,
             zone_w - 180_000,
-            zone_header_h - 40_000,
+            zone_header_h - 30_000,
         );
         let header_body = make_text_body(
             vec![Paragraph {
@@ -901,25 +970,41 @@ pub(super) fn build_arch_shapes(
             ShapeKind::TextBox(header_body),
         ));
 
-        // Layout nodes vertically inside the zone body
         let n_count = zone.nodes.len();
         if n_count == 0 {
             continue;
         }
-        let body_y = canvas.y + zone_header_h + 40_000;
-        let body_h = (canvas.height - zone_header_h - 140_000).max(400_000);
-        let node_gap: Emu = if n_count > 1 { 110_000 } else { 0 };
-        let node_h = ((body_h - node_gap * (n_count as i64 - 1)) / n_count as i64)
-            .clamp(380_000, 1_150_000);
-        let used_h = node_h * n_count as i64 + node_gap * (n_count as i64 - 1);
-        let start_y = body_y + ((body_h - used_h) / 2).max(0);
-        let node_w = (zone_w - zone_pad * 2).max(600_000);
-        let node_x = zx + zone_pad;
+        let body_y = zy + zone_header_h + 30_000;
+        let body_h = (zone_h - zone_header_h - 110_000).max(340_000);
+
+        let (node_w, node_h, node_gap, start_x, start_y) = if is_tb {
+            let gap: Emu = if n_count > 1 { 180_000 } else { 0 };
+            let avail_w = (zone_w - zone_pad * 2).max(600_000);
+            let nw = ((avail_w - gap * (n_count as i64 - 1)) / n_count as i64)
+                .clamp(600_000, 2_800_000);
+            let nh = body_h.clamp(340_000, 880_000);
+            let used_w = nw * n_count as i64 + gap * (n_count as i64 - 1);
+            let sx = zx + zone_pad + ((avail_w - used_w) / 2).max(0);
+            let sy = body_y + ((body_h - nh) / 2).max(0);
+            (nw, nh, gap, sx, sy)
+        } else {
+            let gap: Emu = if n_count > 1 { 160_000 } else { 0 };
+            let nh = ((body_h - gap * (n_count as i64 - 1)) / n_count as i64)
+                .clamp(380_000, 1_150_000);
+            let used_h = nh * n_count as i64 + gap * (n_count as i64 - 1);
+            let sy = body_y + ((body_h - used_h) / 2).max(0);
+            let nw = (zone_w - zone_pad * 2).max(600_000);
+            (nw, nh, gap, zx + zone_pad, sy)
+        };
 
         for (n_idx, node_spec) in zone.nodes.into_iter().enumerate() {
             let (id, label, sub, icon) = node_spec.into_parts();
-            let ny = start_y + (n_idx as i64) * (node_h + node_gap);
-            let n_rect = EmuRect::new(node_x, ny, node_w, node_h);
+            let (nx, ny) = if is_tb {
+                (start_x + (n_idx as i64) * (node_w + node_gap), start_y)
+            } else {
+                (start_x, start_y + (n_idx as i64) * (node_h + node_gap))
+            };
+            let n_rect = EmuRect::new(nx, ny, node_w, node_h);
             node_rects.insert(id, (z_idx, n_rect));
 
             let icon_ref = icon.as_deref().map(CspIconRef::parse);
@@ -938,7 +1023,6 @@ pub(super) fn build_arch_shapes(
             };
 
             if let Some(svg_bytes) = resolved_svg {
-                // Decorative card backdrop (text: None so 0 overlap warnings)
                 let mut card = AutoShape::new(
                     Geometry::RoundRect { radius: 8_000 },
                     Fill::Solid(Color::opaque(card_bg)),
@@ -947,7 +1031,6 @@ pub(super) fn build_arch_shapes(
                 card.shadow = Some(subtle_card_shadow(palette.is_dark));
                 shapes.push(Shape::new(fresh_shape_id(), n_rect, ShapeKind::Auto(card)));
 
-                // Left square CSP SVG icon slot
                 let icon_pad: Emu = 90_000;
                 let icon_side = (n_rect.height - icon_pad * 2).clamp(240_000, 440_000);
                 let icon_rect = EmuRect::new(
@@ -988,10 +1071,14 @@ pub(super) fn build_arch_shapes(
                     }),
                 ));
 
-                // Right text box cleanly separated from the icon slot
                 let text_x = icon_rect.x + icon_rect.width + 70_000;
                 let text_w = (n_rect.x + n_rect.width - text_x - 80_000).max(300_000);
-                let text_rect = EmuRect::new(text_x, n_rect.y + 30_000, text_w, (n_rect.height - 60_000).max(240_000));
+                let text_rect = EmuRect::new(
+                    text_x,
+                    n_rect.y + 30_000,
+                    text_w,
+                    (n_rect.height - 60_000).max(240_000),
+                );
                 let mut paras = vec![Paragraph {
                     runs: vec![Run {
                         text: label,
@@ -1031,7 +1118,6 @@ pub(super) fn build_arch_shapes(
                     ShapeKind::TextBox(make_text_body(paras, VerticalAnchor::Middle, insets)),
                 ));
             } else {
-                // Built-in CSP badge tag in first run (zero shape overlap!)
                 let mut paras = vec![Paragraph {
                     runs: vec![
                         Run {
@@ -1090,76 +1176,194 @@ pub(super) fn build_arch_shapes(
         }
     }
 
-    // Draw inter-zone arrows + protocol labels inside the reserved gutters (0 overlaps!)
-    let mut gutter_edges: BTreeMap<usize, Vec<(Emu, Option<String>)>> = BTreeMap::new();
+    let make_arrow_stroke = |dashed: bool, bidirectional: bool| {
+        let mut s = solid_stroke(palette.primary, 19_050);
+        s.tail = LineEnd::Triangle(EndSize { width: 1, length: 1 });
+        if bidirectional {
+            s.head = LineEnd::Triangle(EndSize { width: 1, length: 1 });
+        }
+        if dashed {
+            s.dashed = true;
+            s.dash = LineDash::Dash;
+        }
+        s
+    };
+
+    // Draw inter-zone arrows + protocol labels inside reserved gutters, plus same-zone arrows!
+    let mut gutter_edges: BTreeMap<usize, Vec<(Emu, Option<String>, bool, bool)>> = BTreeMap::new();
     for edge in &edges {
-        if let (Some(&(z_from, r_from)), Some(&(z_to, r_to))) =
+        let (Some(&(z_from, r_from)), Some(&(z_to, r_to))) =
             (node_rects.get(&edge.from), node_rects.get(&edge.to))
-            && z_from != z_to
-        {
+        else {
+            continue;
+        };
+        if z_from != z_to {
             let g_idx = z_from.min(z_to);
-            let mid_y = (r_from.y + r_from.height / 2 + r_to.y + r_to.height / 2) / 2;
-            gutter_edges
-                .entry(g_idx)
-                .or_default()
-                .push((mid_y, edge.label.clone()));
+            let mid = if is_tb {
+                (r_from.x + r_from.width / 2 + r_to.x + r_to.width / 2) / 2
+            } else {
+                (r_from.y + r_from.height / 2 + r_to.y + r_to.height / 2) / 2
+            };
+            gutter_edges.entry(g_idx).or_default().push((
+                mid,
+                edge.label.clone(),
+                edge.dashed,
+                edge.bidirectional,
+            ));
+        } else {
+            // Same-zone connector in the gap between nodes (zero overlap!)
+            let arrow_stroke = make_arrow_stroke(edge.dashed, edge.bidirectional);
+            if is_tb {
+                let (left_r, right_r) = if r_from.x <= r_to.x {
+                    (r_from, r_to)
+                } else {
+                    (r_to, r_from)
+                };
+                let gap_start = left_r.x + left_r.width;
+                let gap_len = right_r.x - gap_start;
+                if gap_len > 40_000 {
+                    let cy = left_r.y + left_r.height / 2;
+                    shapes.push(Shape::new(
+                        fresh_shape_id(),
+                        EmuRect::new(gap_start + 15_000, cy, (gap_len - 30_000).max(20_000), 0),
+                        ShapeKind::Line(arrow_stroke),
+                    ));
+                }
+            } else {
+                let (top_r, bot_r) = if r_from.y <= r_to.y {
+                    (r_from, r_to)
+                } else {
+                    (r_to, r_from)
+                };
+                let gap_start = top_r.y + top_r.height;
+                let gap_len = bot_r.y - gap_start;
+                if gap_len > 40_000 {
+                    let cx = top_r.x + top_r.width / 2;
+                    shapes.push(Shape::new(
+                        fresh_shape_id(),
+                        EmuRect::new(cx, gap_start + 15_000, 0, (gap_len - 30_000).max(20_000)),
+                        ShapeKind::Line(arrow_stroke),
+                    ));
+                }
+            }
         }
     }
 
     for (g_idx, items) in gutter_edges {
-        let gx = canvas.x + (g_idx as i64) * (zone_w + gutter_w) + zone_w;
         let count = items.len();
-        for (i, (raw_y, label)) in items.into_iter().enumerate() {
-            let y = if count == 1 {
-                raw_y
-            } else {
-                canvas.y
-                    + zone_header_h
-                    + ((canvas.height - zone_header_h) * (i as i64 + 1)) / (count as i64 + 1)
-            };
-            let arrow_x = gx + 35_000;
-            let arrow_w = (gutter_w - 70_000).max(120_000);
-            let mut arrow_stroke = solid_stroke(palette.primary, 19_050);
-            arrow_stroke.tail = LineEnd::Triangle(EndSize { width: 1, length: 1 });
-            shapes.push(Shape::new(
-                fresh_shape_id(),
-                EmuRect::new(arrow_x, y, arrow_w, 0),
-                ShapeKind::Line(arrow_stroke),
-            ));
-
-            if let Some(proto) = label {
-                let pill_h: Emu = 280_000;
-                let pill_frame = EmuRect::new(
-                    gx + 10_000,
-                    y - pill_h - 20_000,
-                    (gutter_w - 20_000).max(200_000),
-                    pill_h,
-                );
-                let mut pill_paras = vec![Paragraph {
-                    align: Some(TextAlign::Center),
-                    runs: vec![Run {
-                        text: proto,
-                        style: RunStyle {
-                            font_size: Some(850),
-                            bold: Some(true),
-                            font: Some("Consolas".to_string()),
-                            color: Some(palette.primary),
-                            ..RunStyle::default()
-                        },
-                    }],
-                    ..Paragraph::default()
-                }];
-                autofit_paragraphs(&mut pill_paras, pill_frame.width, pill_frame.height, Insets::default(), 700);
-                let pill_body = make_text_body(
-                    pill_paras,
-                    VerticalAnchor::Middle,
-                    Insets::default(),
-                );
+        for (i, (raw_pos, label, dashed, bidirectional)) in items.into_iter().enumerate() {
+            let arrow_stroke = make_arrow_stroke(dashed, bidirectional);
+            if is_tb {
+                let gy = canvas.y + (g_idx as i64) * (zone_h + gutter_h) + zone_h;
+                let x = if count == 1 {
+                    raw_pos
+                } else {
+                    canvas.x + (canvas.width * (i as i64 + 1)) / (count as i64 + 1)
+                };
+                let arrow_y = gy + 30_000;
+                let arrow_h = (gutter_h - 60_000).max(120_000);
                 shapes.push(Shape::new(
                     fresh_shape_id(),
-                    pill_frame,
-                    ShapeKind::TextBox(pill_body),
+                    EmuRect::new(x, arrow_y, 0, arrow_h),
+                    ShapeKind::Line(arrow_stroke),
                 ));
+
+                if let Some(proto) = label {
+                    let pill_w: Emu = 1_100_000;
+                    let pill_h: Emu = (gutter_h - 40_000).clamp(220_000, 300_000);
+                    let pill_x = (x + 40_000).min(canvas.x + canvas.width - pill_w);
+                    let pill_frame = EmuRect::new(
+                        pill_x,
+                        gy + (gutter_h - pill_h) / 2,
+                        pill_w,
+                        pill_h,
+                    );
+                    let mut pill_paras = vec![Paragraph {
+                        runs: vec![Run {
+                            text: proto,
+                            style: RunStyle {
+                                font_size: Some(850),
+                                bold: Some(true),
+                                font: Some("Consolas".to_string()),
+                                color: Some(palette.primary),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    }];
+                    autofit_paragraphs(
+                        &mut pill_paras,
+                        pill_frame.width,
+                        pill_frame.height,
+                        Insets::default(),
+                        700,
+                    );
+                    shapes.push(Shape::new(
+                        fresh_shape_id(),
+                        pill_frame,
+                        ShapeKind::TextBox(make_text_body(
+                            pill_paras,
+                            VerticalAnchor::Middle,
+                            Insets::default(),
+                        )),
+                    ));
+                }
+            } else {
+                let gx = canvas.x + (g_idx as i64) * (zone_w + gutter_w) + zone_w;
+                let y = if count == 1 {
+                    raw_pos
+                } else {
+                    canvas.y
+                        + zone_header_h
+                        + ((canvas.height - zone_header_h) * (i as i64 + 1)) / (count as i64 + 1)
+                };
+                let arrow_x = gx + 35_000;
+                let arrow_w = (gutter_w - 70_000).max(120_000);
+                shapes.push(Shape::new(
+                    fresh_shape_id(),
+                    EmuRect::new(arrow_x, y, arrow_w, 0),
+                    ShapeKind::Line(arrow_stroke),
+                ));
+
+                if let Some(proto) = label {
+                    let pill_h: Emu = 280_000;
+                    let pill_frame = EmuRect::new(
+                        gx + 10_000,
+                        y - pill_h - 20_000,
+                        (gutter_w - 20_000).max(200_000),
+                        pill_h,
+                    );
+                    let mut pill_paras = vec![Paragraph {
+                        align: Some(TextAlign::Center),
+                        runs: vec![Run {
+                            text: proto,
+                            style: RunStyle {
+                                font_size: Some(850),
+                                bold: Some(true),
+                                font: Some("Consolas".to_string()),
+                                color: Some(palette.primary),
+                                ..RunStyle::default()
+                            },
+                        }],
+                        ..Paragraph::default()
+                    }];
+                    autofit_paragraphs(
+                        &mut pill_paras,
+                        pill_frame.width,
+                        pill_frame.height,
+                        Insets::default(),
+                        700,
+                    );
+                    shapes.push(Shape::new(
+                        fresh_shape_id(),
+                        pill_frame,
+                        ShapeKind::TextBox(make_text_body(
+                            pill_paras,
+                            VerticalAnchor::Middle,
+                            Insets::default(),
+                        )),
+                    ));
+                }
             }
         }
     }

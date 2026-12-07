@@ -190,19 +190,40 @@ pub fn render_live_base_view(
                     .child("Vault フォルダを開くと、PDF・Markdown・XLSX・CSV を 1 枚の表として横断管理できます。"),
             )
             .child(
-                div()
-                    .id("base-open-vault-btn")
-                    .px_3()
-                    .py_1()
-                    .rounded(px(6.))
-                    .bg(theme.accent)
-                    .text_xs()
-                    .text_color(theme.accent_foreground)
-                    .cursor_pointer()
-                    .child("フォルダを開く")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_vault_folder(window, cx);
-                    })),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .id("base-open-vault-btn")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(theme.accent)
+                            .text_xs()
+                            .text_color(theme.accent_foreground)
+                            .cursor_pointer()
+                            .child("フォルダを開く")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.pick_vault_folder(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("base-open-sample-vault-btn")
+                            .px_3()
+                            .py_1()
+                            .rounded(px(6.))
+                            .bg(theme.secondary)
+                            .hover(|h| h.bg(theme.list_hover))
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .cursor_pointer()
+                            .child("サンプル Vault を試す")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_sample_vault_demo(window, cx);
+                            })),
+                    ),
             )
             .into_any_element();
     };

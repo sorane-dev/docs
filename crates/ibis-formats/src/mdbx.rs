@@ -635,7 +635,7 @@ pub fn save_workbook_to_mdbx(
 mod tests {
     use super::*;
     use ibis_doc_model::ShapeKind;
-    use ibis_doc_model::query::{SqliteScalar, sqlite_execute};
+    use ibis_doc_model::query::sqlite_execute;
     use ibis_doc_model::sheet::{CellKind, CellValue, SheetCell};
 
     fn temp_file(stem: &str, ext: &str) -> PathBuf {

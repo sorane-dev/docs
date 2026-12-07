@@ -4,6 +4,7 @@
 //! Bounded LAS/LAZ point-cloud preview in the source coordinates.
 
 use std::fmt::Write;
+#[cfg(feature = "point-cloud")]
 use std::io::Cursor;
 
 #[cfg(feature = "point-cloud")]
@@ -15,6 +16,7 @@ use crate::gis::{GisDataset, GisFeature, GisGeometry, dataset_to_svg};
 const RECORD_LENGTHS: [u16; 11] = [20, 28, 26, 34, 57, 63, 30, 36, 38, 59, 67];
 const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
 const MAX_METADATA_RECORDS: u32 = 8_192;
+#[cfg(feature = "point-cloud")]
 const MAX_LAZ_CHUNKS: u32 = 100_000;
 const MAX_SCANNED: u64 = 2_000_000;
 const MAX_DRAWN: usize = 4_000;

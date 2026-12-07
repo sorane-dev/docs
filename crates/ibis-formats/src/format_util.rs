@@ -1,41 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Shared text, XML, and SVG-to-Presentation helpers for extended document formats.
 
-use std::collections::HashSet;
-
 use crate::{Error, Opened};
 
 pub(crate) use sorane_format_kit::{
     BBox2D, SvgCanvas, decode_text_auto, escape_md_cell, escape_xml, matches_xml_root,
 };
-
-pub(crate) fn extract_utf16le_strings(bytes: &[u8], min_chars: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    let mut cur = String::new();
-
-    for chunk in bytes.chunks_exact(2) {
-        let u = u16::from_le_bytes([chunk[0], chunk[1]]);
-        if let Some(ch) = char::from_u32(u as u32)
-            && !ch.is_control()
-            && ch != '\u{FFFD}'
-            && (ch.is_ascii_graphic() || ch == ' ' || !ch.is_ascii())
-        {
-            cur.push(ch);
-            continue;
-        }
-        let trimmed = cur.trim();
-        if trimmed.chars().count() >= min_chars && seen.insert(trimmed.to_string()) {
-            out.push(trimmed.to_string());
-        }
-        cur.clear();
-    }
-    let trimmed = cur.trim();
-    if trimmed.chars().count() >= min_chars && seen.insert(trimmed.to_string()) {
-        out.push(trimmed.to_string());
-    }
-    out
-}
 
 pub(crate) fn svg_to_presentation(svg: &str, notes: Option<String>) -> Result<Opened, Error> {
     let mut opened = crate::save::open(crate::blank::blank_file(crate::Kind::Presentation)?)?;

@@ -10,10 +10,13 @@ impl SoraneWorkspace {
         self.form_assist.credential_disclosures.clear();
         self.form_assist.credential_disclosure_items.clear();
 
-        #[cfg(not(target_family = "wasm"))]
         if let (Some(vault), Some(rel)) = (&self.vault, &rel_path) {
-            let full = vault.root().join(rel);
-            if let Ok(raw) = std::fs::read_to_string(&full)
+            #[cfg(not(target_family = "wasm"))]
+            let raw = std::fs::read_to_string(vault.root().join(rel)).ok();
+            #[cfg(target_family = "wasm")]
+            let raw = vault.content_for(rel).map(str::to_owned);
+
+            if let Some(raw) = raw
                 && let Ok(paths) = list_sd_jwt_disclosure_paths(&raw)
             {
                 for (path_str, val) in paths {

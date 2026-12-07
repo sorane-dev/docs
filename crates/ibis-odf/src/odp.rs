@@ -91,10 +91,6 @@ impl<'s, 'a, 'i> Cx<'s, 'a, 'i> {
         id
     }
 
-    pub(crate) fn is_slide_link(&self, id: &str) -> bool {
-        self.slide_links.contains(id)
-    }
-
     fn add_rel(&mut self, kind: &str, target: String, external: bool) -> String {
         let id = format!("rId{}", self.next_rel);
         self.next_rel += 1;

@@ -31,10 +31,11 @@ test('sorane-start.js configures the featured samples and all bundled files exis
   const startView = win.ibisOfficeOptions?.startView;
   assert.ok(startView, 'startView config should be installed');
   assert.equal(win.ibisOfficeOptions?.defaultOpen, '/samples/slide-auto-layout-walkthrough.md');
-  assert.equal(startView.items.length, 14);
+  assert.equal(startView.items.length, 15);
   assert.equal(startView.selectAction?.action, 'github-vault');
   for (const name of [
     'slide-auto-layout-walkthrough.md',
+    'tech-architecture-showcase.md',
     'spot-roster-template.sheet.md',
     'markdown-to-docx-proposal.md',
     'markdown-to-pptx-deck.md',

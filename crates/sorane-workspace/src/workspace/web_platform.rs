@@ -67,6 +67,9 @@ pub struct Folder {
     presentation_requests: Vec<ibis_formats::form_assist::PresentationRequestNote>,
     binding_specs: Vec<ibis_formats::binding_ir::BindingSpec>,
     extracted_sources: Vec<ibis_formats::binding_ir::VaultExtractedSource>,
+    base_objects: Vec<ibis_formats::base_view::VaultObjectRecord>,
+    base_views: Vec<ibis_formats::base_view::BaseViewSpec>,
+    merged_crosswalk: Option<ibis_formats::base_view::PropertyCrosswalk>,
 }
 
 fn extract_tags(content: &str) -> Vec<String> {
@@ -201,6 +204,9 @@ impl Folder {
             presentation_requests: Vec::new(),
             binding_specs: Vec::new(),
             extracted_sources: Vec::new(),
+            base_objects: Vec::new(),
+            base_views: Vec::new(),
+            merged_crosswalk: None,
         })
     }
 
@@ -227,9 +233,28 @@ impl Folder {
             presentation_requests: Vec::new(),
             binding_specs: Vec::new(),
             extracted_sources: Vec::new(),
+            base_objects: Vec::new(),
+            base_views: Vec::new(),
+            merged_crosswalk: None,
         };
         folder.rebuild_index();
         folder
+    }
+
+    /// Open the bundled synthetic Research Vault purely in memory for zero-install Web demos.
+    pub fn open_bundled_sample_vault() -> Self {
+        let mut files = Vec::new();
+        let mut contents = std::collections::BTreeMap::new();
+        for (rel, text) in ibis_formats::base_view::bundled_research_sample_vault_files() {
+            files.push(rel.to_owned());
+            contents.insert(rel.to_owned(), text.to_owned());
+        }
+        Self::from_web_files(
+            PathBuf::from("/sample-research-vault"),
+            "research-vault (サンプル)".to_owned(),
+            files,
+            contents,
+        )
     }
 
     pub fn with_hydrated_file(&self, rel_path: String, content: String) -> Self {
@@ -266,6 +291,16 @@ impl Folder {
         self.presentation_requests.clear();
         self.binding_specs.clear();
         self.extracted_sources.clear();
+
+        let file_pairs: Vec<(&str, &[u8])> = self
+            .contents
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_bytes()))
+            .collect();
+        let indexed = ibis_formats::base_view::index_in_memory_vault_files(&file_pairs);
+        self.base_objects = indexed.objects;
+        self.base_views = indexed.views;
+        self.merged_crosswalk = indexed.crosswalk;
 
         let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
         for (rel, content) in &self.contents {
@@ -481,15 +516,15 @@ impl Folder {
     }
 
     pub fn base_objects(&self) -> &[ibis_formats::base_view::VaultObjectRecord] {
-        &[]
+        &self.base_objects
     }
 
     pub fn base_views(&self) -> &[ibis_formats::base_view::BaseViewSpec] {
-        &[]
+        &self.base_views
     }
 
     pub fn merged_crosswalk(&self) -> Option<&ibis_formats::base_view::PropertyCrosswalk> {
-        None
+        self.merged_crosswalk.as_ref()
     }
 
     pub fn save_sidecar_meta(
@@ -546,10 +581,18 @@ impl Folder {
 
     pub fn related_objects_for(
         &self,
-        _relative: &str,
-        _limit: usize,
+        relative: &str,
+        limit: usize,
     ) -> Vec<ibis_formats::base_view::RelatedObjectHit> {
-        Vec::new()
+        let Some(target) = self.base_objects.iter().find(|o| o.path == relative) else {
+            return Vec::new();
+        };
+        ibis_formats::base_view::find_related_objects(
+            target,
+            &self.base_objects,
+            self.merged_crosswalk.as_ref(),
+            limit,
+        )
     }
 
     pub fn unify_entity_variants(

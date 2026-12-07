@@ -12,6 +12,13 @@
       badge: 'スライド',
     },
     {
+      title: '技術設計・アーキテクチャ資料ショーケース（YAML / C4 / ADR）',
+      subtitle: 'CSPアイコン対応のYAML構成図・ADR・ベンチマーク・ビットフィールド・API契約をネイティブ PPTX 化',
+      name: 'tech-architecture-showcase.md',
+      url: '/samples/tech-architecture-showcase.md',
+      badge: '技術設計',
+    },
+    {
       title: 'Spot 受付名簿テンプレート（JSON 展開・名寄せ）',
       subtitle: 'Sorane Spot の受付フォームから回収した JSON を SORANE.JSONTABLE・FIELDMATCH で一覧・集計',
       name: 'spot-roster-template.sheet.md',

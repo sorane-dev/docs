@@ -17291,6 +17291,68 @@ zones:
     }
 
     #[test]
+    fn slide_auto_layout_arch_tb_dashed_bidirectional_and_same_zone_edges() {
+        let md = "\
+---
+marp: true
+theme: carbon
+---
+
+# Top-to-Bottom Event Architecture
+
+```arch
+direction: tb
+zones:
+  - id: ingress
+    label: Ingress Layer
+    color: orange
+    nodes:
+      - { id: web, label: Web Client, icon: browser }
+      - { id: edge, label: Edge Worker, icon: cf:workers }
+  - id: core
+    label: Event Core
+    color: blue
+    nodes:
+      - { id: api, label: Core API, icon: aws:lambda }
+      - { id: mq, label: Event Bus, icon: queue }
+edges:
+  - web <-> edge: Same-zone sync
+  - edge <-> api: HTTPS
+  - edge --> mq: Async Event
+```
+";
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("convert tb arch");
+        let deck = crate::read(&pptx).expect("read tb arch pptx");
+        assert_eq!(deck.slides.len(), 1);
+        let slide = &deck.slides[0];
+
+        let lines: Vec<_> = slide
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.kind {
+                ShapeKind::Line(stroke) => Some((s.frame, stroke)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "expected 1 same-zone + 2 inter-zone arrows");
+        assert!(
+            lines.iter().any(|(_, st)| st.dashed),
+            "expected dashed async edge for `-->`"
+        );
+        assert!(
+            lines.iter().any(|(_, st)| !matches!(st.head, ibis_doc_model::LineEnd::None)),
+            "expected bidirectional head arrowhead for `<->`"
+        );
+
+        let diags = slide_layout::diagnose_slide_layout_with_size(slide, 0, deck.slide_size);
+        let geom: Vec<_> = diags
+            .iter()
+            .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+            .collect();
+        assert!(geom.is_empty(), "TB arch slide had geometric issues: {geom:?}");
+    }
+
+    #[test]
     fn markdown_classification_embeds_metadata_and_template_labels_in_docx_and_pptx() {
         // 1. Markdown -> DOCX auto classification header + custom.xml + roundtrip
         let md_doc = "\
