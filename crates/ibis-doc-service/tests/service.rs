@@ -254,3 +254,77 @@ fn mcp_export_runs_the_program_and_puts_the_files_where_asked() {
     // No work folder is left.
     assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with(&format!("ibisoffice-export-{}", &id[1..]))));
 }
+
+#[test]
+fn mcp_pptx_replace_markdown_slide_heals_overcrowded_slide() {
+    let dir = std::env::temp_dir().join(format!("sorane-surgical-slide-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let deck_path = dir.join("review.md");
+    std::fs::write(
+        &deck_path,
+        "\
+---
+marp: true
+theme: carbon
+---
+
+# Architecture Review
+
+Overview deck.
+
+---
+
+# Dense Rollout Checklist
+
+- Item 1: Enforce mutual TLS rotation across gateways.
+- Item 2: Run pure-Rust geometric diagnostics in CI.
+- Item 3: Store arch diagrams and ADRs in Markdown.
+- Item 4: Move talking points into :::notes blocks.
+- Item 5: Validate CSP icon pack paths and limits.
+- Item 6: Benchmark cold-start WASM latency in CI.
+- Item 7: Keep exported OOXML shapes editable.
+- Item 8: Verify Marp transitions and OMML math.
+- Item 9: Patch single slides surgically via MCP.
+- Item 10: Confirm zero geometric layout warnings.
+",
+    )
+    .unwrap();
+
+    let mut s = service(&dir);
+    let split = s
+        .call(
+            "pptx_replace_markdown_slide",
+            &json!({
+                "path": deck_path.to_string_lossy(),
+                "slide": 2,
+                "action": "auto_split",
+            }),
+        )
+        .unwrap();
+    assert_eq!(split["slideCount"], 3);
+    assert_eq!(split["affectedSlides"], json!([2, 3]));
+    assert_eq!(split["healthy"], true, "split result should be healthy: {split}");
+
+    let replaced = s
+        .call(
+            "pptx_replace_markdown_slide",
+            &json!({
+                "path": deck_path.to_string_lossy(),
+                "slide": 1,
+                "action": "replace",
+                "markdown": "# Updated Architecture Review\n\nClean cover.",
+            }),
+        )
+        .unwrap();
+    assert_eq!(replaced["slideCount"], 3);
+    assert_eq!(replaced["affectedSlides"], json!([1]));
+    assert_eq!(replaced["healthy"], true);
+    let saved = std::fs::read_to_string(&deck_path).unwrap();
+    assert!(saved.contains("# Updated Architecture Review"));
+    assert!(saved.contains("# Dense Rollout Checklist (1/2)"));
+    assert!(saved.contains("# Dense Rollout Checklist (2/2)"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

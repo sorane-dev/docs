@@ -20,7 +20,7 @@ pub(crate) fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "pptx_diagnose_layout",
-            description: "Inspect a presentation (or a single 1-based slide) for geometric and readability layout issues: out_of_bounds, shape_overlap, text_overflow, font_shrunk, dense_table, and high_text_density.",
+            description: "Inspect a presentation (or a single 1-based slide) for geometric and readability layout issues: out_of_bounds, shape_overlap, text_overflow, font_shrunk, dense_table, and high_text_density, plus actionable remediation suggestions.",
             access: Access::Read,
             returns_content: false,
             schema: &|| {
@@ -33,6 +33,24 @@ pub(crate) fn tools() -> Vec<Tool> {
                 )
             },
             run: diagnose_layout,
+        },
+        Tool {
+            name: "pptx_replace_markdown_slide",
+            description: "Surgically edit a single 1-based slide in a Markdown/Marp presentation file (replace, insert_after, delete, or auto_split an overcrowded slide into (1/2) and (2/2)) and immediately return layout diagnostics for the affected slide(s).",
+            access: Access::Edit,
+            returns_content: false,
+            schema: &|| {
+                object(
+                    &[
+                        ("path", string("Path to the Markdown/Marp presentation file (.md or .markdown).")),
+                        ("slide", integer("1-based slide number to edit.")),
+                        ("action", string("Operation: \"replace\" (default), \"insert_after\", \"delete\", or \"auto_split\".")),
+                        ("markdown", string("Replacement or inserted Markdown content (required for replace and insert_after).")),
+                    ],
+                    &["path", "slide"],
+                )
+            },
+            run: replace_markdown_slide,
         },
         Tool {
             name: "pptx_set_line",
@@ -1652,4 +1670,89 @@ fn diagnose_layout(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         return Err(ToolError::invalid("slide out of range"));
     }
     Ok(ibis_formats::markdown::diagnose_presentation_layout(pres, slide_filter))
+}
+
+fn replace_markdown_slide(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    only_known(args, &["path", "slide", "action", "markdown"])?;
+    let raw_path = args.str_arg("path")?;
+    let slide_num = args.usize_arg("slide")?;
+    if slide_num == 0 {
+        return Err(ToolError::invalid("slide is 1-based"));
+    }
+    let action_str = match args.get("action") {
+        None | Some(Value::Null) => "replace",
+        Some(_) => args.str_arg("action")?,
+    };
+    let md_arg = match args.get("markdown") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(args.str_arg("markdown")?),
+    };
+
+    let action = match action_str {
+        "replace" => ibis_formats::markdown::SlidePatchAction::Replace(
+            md_arg.ok_or_else(|| ToolError::invalid("markdown is required for action=\"replace\""))?,
+        ),
+        "insert_after" => ibis_formats::markdown::SlidePatchAction::InsertAfter(
+            md_arg.ok_or_else(|| ToolError::invalid("markdown is required for action=\"insert_after\""))?,
+        ),
+        "delete" => ibis_formats::markdown::SlidePatchAction::Delete,
+        "auto_split" => ibis_formats::markdown::SlidePatchAction::AutoSplit,
+        other => {
+            return Err(ToolError::invalid(format!(
+                "unknown action \"{other}\"; expected replace, insert_after, delete, or auto_split"
+            )));
+        }
+    };
+
+    let resolved = crate::paths::resolve(&service.allow_dirs, raw_path, &["md", "markdown"], true)?;
+    let source = std::fs::read_to_string(&resolved)
+        .map_err(|e| ToolError::invalid(format!("failed to read {}: {e}", crate::paths::shown(&resolved))))?;
+    let (updated, affected) = ibis_formats::markdown::patch_markdown_slide(&source, slide_num, action)
+        .map_err(|e| ToolError::invalid(e.to_string()))?;
+    std::fs::write(&resolved, updated.as_bytes())
+        .map_err(|e| ToolError::invalid(format!("failed to write {}: {e}", crate::paths::shown(&resolved))))?;
+
+    let opened = ibis_formats::markdown::open_markdown_presentation_with_base_dir(
+        updated.into_bytes(),
+        resolved.parent(),
+    )
+    .map_err(|e| ToolError::invalid(format!("failed to compile updated deck: {e}")))?;
+
+    let mut combined_diags = Vec::new();
+    let mut combined_suggestions = Vec::new();
+    if affected.is_empty() {
+        let report = ibis_formats::markdown::diagnose_presentation_layout(&opened.presentation, None);
+        if let Some(arr) = report["diagnostics"].as_array() {
+            combined_diags.extend(arr.iter().cloned());
+        }
+        if let Some(arr) = report["suggestions"].as_array() {
+            combined_suggestions.extend(arr.iter().cloned());
+        }
+    } else {
+        for &s_num in &affected {
+            if s_num > 0 && s_num <= opened.presentation.slides.len() {
+                let report = ibis_formats::markdown::diagnose_presentation_layout(
+                    &opened.presentation,
+                    Some(s_num - 1),
+                );
+                if let Some(arr) = report["diagnostics"].as_array() {
+                    combined_diags.extend(arr.iter().cloned());
+                }
+                if let Some(arr) = report["suggestions"].as_array() {
+                    combined_suggestions.extend(arr.iter().cloned());
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "path": crate::paths::shown(&resolved),
+        "action": action_str,
+        "affectedSlides": affected,
+        "slideCount": opened.presentation.slides.len(),
+        "issueCount": combined_diags.len(),
+        "healthy": combined_diags.is_empty(),
+        "diagnostics": combined_diags,
+        "suggestions": combined_suggestions,
+    }))
 }

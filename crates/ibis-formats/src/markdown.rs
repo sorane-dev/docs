@@ -48,6 +48,7 @@ mod qr;
 mod shape_text;
 pub(crate) mod slide_layout;
 mod tech_slides;
+pub use tech_slides::{SlidePatchAction, patch_markdown_slide};
 pub mod roundtrip;
 
 /// The HTML of a text as a reader sees it: whitespace does not matter outside `<pre>` (a soft line break is a space), and between tags.
@@ -8498,11 +8499,19 @@ pub fn diagnose_presentation_layout(
     use serde_json::json;
 
     let mut diagnostics = Vec::new();
+    let mut suggestions = Vec::new();
     for (idx, slide) in presentation.slides.iter().enumerate() {
         if slide_filter.is_some_and(|want| want != idx) {
             continue;
         }
-        for diag in slide_layout::diagnose_slide_layout_with_size(slide, idx, presentation.slide_size) {
+        let slide_diags =
+            slide_layout::diagnose_slide_layout_with_size(slide, idx, presentation.slide_size);
+        suggestions.extend(tech_slides::remediation_suggestions_for_slide(
+            slide,
+            idx,
+            &slide_diags,
+        ));
+        for diag in slide_diags {
             diagnostics.push(json!({
                 "code": diag.kind,
                 "slide": diag.slide_index + 1,
@@ -8517,6 +8526,7 @@ pub fn diagnose_presentation_layout(
         "issueCount": diagnostics.len(),
         "healthy": diagnostics.is_empty(),
         "diagnostics": diagnostics,
+        "suggestions": suggestions,
     })
 }
 
@@ -17470,6 +17480,84 @@ action: Add singleflight cache lock and automated burst load test in CI.
                 .collect();
             assert!(geom.is_empty(), "slide {} had geometric issues: {:?}", idx + 1, geom);
         }
+    }
+
+    #[test]
+    fn slide_auto_layout_surgical_patch_and_auto_split_remediation() {
+        let dense_deck = "\
+---
+marp: true
+theme: carbon
+---
+
+# Cover Title
+
+Short subtitle.
+
+---
+
+# Overcrowded Architecture Checklist
+
+- Bullet 1: Enforce mutual TLS rotation across regions.
+- Bullet 2: Apply strict CSP headers on WASM hosts.
+- Bullet 3: Keep deterministic pure-Rust rendering offline.
+- Bullet 4: Run geometric layout diagnostics in CI.
+- Bullet 5: Store arch diagrams and ADRs in Git.
+- Bullet 6: Move detailed talking points to :::notes.
+- Bullet 7: Benchmark cold-start WASM latency per PR.
+- Bullet 8: Load CSP SVG icon packs outside the repo.
+- Bullet 9: Keep every PPTX shape natively editable.
+- Bullet 10: Patch single slides surgically via MCP.
+
+:::notes
+Keep this note on the first half after auto-splitting.
+:::
+";
+        let opened_before = open_markdown_presentation_with_base_dir(dense_deck.as_bytes().to_vec(), None)
+            .expect("open dense deck");
+        let report_before = diagnose_presentation_layout(&opened_before.presentation, Some(1));
+        assert!(
+            !report_before["suggestions"].as_array().unwrap().is_empty(),
+            "expected actionable remediation suggestion on dense slide: {report_before}"
+        );
+
+        // Auto-split slide 2 into (1/2) and (2/2)
+        let (split_md, affected) =
+            patch_markdown_slide(dense_deck, 2, SlidePatchAction::AutoSplit).expect("auto_split");
+        assert_eq!(affected, vec![2, 3]);
+        assert!(split_md.contains("# Overcrowded Architecture Checklist (1/2)"));
+        assert!(split_md.contains("# Overcrowded Architecture Checklist (2/2)"));
+        assert!(split_md.contains("Keep this note on the first half"));
+
+        let opened_after = open_markdown_presentation_with_base_dir(split_md.as_bytes().to_vec(), None)
+            .expect("open split deck");
+        assert_eq!(opened_after.presentation.slides.len(), 3);
+        let report_after = diagnose_presentation_layout(&opened_after.presentation, None);
+        assert_eq!(report_after["issueCount"], 0, "split deck should be clean: {report_after}");
+        assert_eq!(report_after["healthy"], true);
+
+        // Surgical Replace, InsertAfter, Delete
+        let (replaced, aff_r) = patch_markdown_slide(
+            &split_md,
+            1,
+            SlidePatchAction::Replace("# Updated Cover\n\nNew subtitle."),
+        )
+        .expect("replace");
+        assert_eq!(aff_r, vec![1]);
+        assert!(replaced.contains("# Updated Cover") && !replaced.contains("# Cover Title"));
+
+        let (inserted, aff_i) = patch_markdown_slide(
+            &replaced,
+            1,
+            SlidePatchAction::InsertAfter("# Inserted Summary\n\n- Key point"),
+        )
+        .expect("insert_after");
+        assert_eq!(aff_i, vec![2]);
+        assert!(inserted.contains("# Inserted Summary"));
+
+        let (deleted, aff_d) = patch_markdown_slide(&inserted, 2, SlidePatchAction::Delete).expect("delete");
+        assert!(aff_d.is_empty());
+        assert!(!deleted.contains("# Inserted Summary"));
     }
 
     #[test]

@@ -3386,3 +3386,328 @@ pub(super) fn build_incident_shapes(
 
     Some(shapes)
 }
+
+// ---------------------------------------------------------------------------
+// 12. Surgical Single-Slide Markdown Patching & Auto-Split Self-Healing
+// ---------------------------------------------------------------------------
+
+/// Single-slide surgical edit operation for fast AI self-healing loops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlidePatchAction<'a> {
+    /// Replace slide `N`'s Markdown content with the given text.
+    Replace(&'a str),
+    /// Insert a new slide immediately after slide `N`.
+    InsertAfter(&'a str),
+    /// Remove slide `N` from the deck.
+    Delete,
+    /// Split an overcrowded slide `N` into two balanced continuation slides `(1/2)` and `(2/2)`.
+    AutoSplit,
+}
+
+/// Splits a Markdown slide deck into `(optional_frontmatter_with_delimiters, slide_bodies)`
+/// without splitting inside fenced code blocks.
+fn split_deck_preserving_frontmatter(source: &str) -> (Option<String>, Vec<String>) {
+    let normalized = source.replace("\r\n", "\n");
+    let mut lines = normalized.lines().peekable();
+    let mut frontmatter: Option<String> = None;
+
+    if lines.peek().is_some_and(|l| l.trim() == "---") {
+        let mut fm_lines = vec![lines.next().unwrap()];
+        let mut closed = false;
+        for line in lines.by_ref() {
+            fm_lines.push(line);
+            if line.trim() == "---" {
+                closed = true;
+                break;
+            }
+        }
+        if closed {
+            frontmatter = Some(fm_lines.join("\n"));
+        } else {
+            // Unclosed frontmatter: treat whole input as a single slide
+            return (None, vec![normalized]);
+        }
+    }
+
+    let mut slides: Vec<String> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut in_fence = false;
+    let mut fence_char = '`';
+
+    for line in lines {
+        let trimmed = line.trim();
+        if let Some(ch) = trimmed.chars().next()
+            && (ch == '`' || ch == '~')
+            && trimmed.chars().take_while(|&c| c == ch).count() >= 3
+        {
+            if !in_fence {
+                in_fence = true;
+                fence_char = ch;
+            } else if ch == fence_char && trimmed.chars().all(|c| c == ch) {
+                in_fence = false;
+            }
+            cur.push(line);
+            continue;
+        }
+        if !in_fence && trimmed == "---" {
+            slides.push(cur.join("\n").trim().to_owned());
+            cur.clear();
+        } else {
+            cur.push(line);
+        }
+    }
+    let tail = cur.join("\n").trim().to_owned();
+    if !tail.is_empty() || slides.is_empty() {
+        slides.push(tail);
+    }
+
+    (frontmatter, slides)
+}
+
+/// Reassembles `(optional_frontmatter, slide_bodies)` back into a clean Markdown deck.
+fn join_deck_with_frontmatter(frontmatter: Option<&str>, slides: &[String]) -> String {
+    let mut out = String::new();
+    if let Some(fm) = frontmatter {
+        out.push_str(fm.trim_end());
+        out.push_str("\n\n");
+    }
+    for (idx, slide) in slides.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("\n\n---\n\n");
+        }
+        out.push_str(slide.trim());
+    }
+    out.push('\n');
+    out
+}
+
+/// Splits a single overcrowded slide Markdown body into two balanced continuation slides.
+/// Prefers splitting at a `### ` subsection boundary, or at the midpoint of top-level
+/// lines/bullets outside fenced code blocks, preserving `:::notes` on slide 1.
+fn auto_split_single_slide(slide_md: &str) -> Result<(String, String), crate::Error> {
+    let mut title_line: Option<String> = None;
+    let mut directive_lines: Vec<String> = Vec::new();
+    let mut notes_lines: Vec<String> = Vec::new();
+    let mut body_units: Vec<String> = Vec::new();
+
+    let mut in_fence = false;
+    let mut fence_buf: Vec<String> = Vec::new();
+    let mut in_notes = false;
+
+    for line in slide_md.lines() {
+        let trimmed = line.trim();
+        if !in_fence {
+            if in_notes {
+                notes_lines.push(line.to_owned());
+                if trimmed == ":::" {
+                    in_notes = false;
+                }
+                continue;
+            }
+            if let Some(after) = trimmed.strip_prefix(":::")
+                && matches!(after.trim().to_ascii_lowercase().as_str(), "notes" | "note" | "speaker-notes")
+            {
+                in_notes = true;
+                notes_lines.push(line.to_owned());
+                continue;
+            }
+        }
+
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            if !in_fence {
+                in_fence = true;
+                fence_buf.clear();
+                fence_buf.push(line.to_owned());
+            } else {
+                fence_buf.push(line.to_owned());
+                body_units.push(fence_buf.join("\n"));
+                fence_buf.clear();
+                in_fence = false;
+            }
+            continue;
+        }
+        if in_fence {
+            fence_buf.push(line.to_owned());
+            continue;
+        }
+
+        if title_line.is_none() && trimmed.starts_with("# ") {
+            title_line = Some(trimmed.to_owned());
+            continue;
+        }
+        if trimmed.starts_with("<!--") && trimmed.ends_with("-->") {
+            directive_lines.push(line.to_owned());
+            continue;
+        }
+        if !trimmed.is_empty() {
+            body_units.push(line.to_owned());
+        }
+    }
+    if !fence_buf.is_empty() {
+        body_units.push(fence_buf.join("\n"));
+    }
+
+    if body_units.len() < 2 {
+        return Err(crate::Error::new(
+            "Slide does not have enough distinct items to auto-split.",
+        ));
+    }
+
+    // Prefer splitting at a `### ` subsection boundary near the midpoint.
+    let subheading_indices: Vec<usize> = body_units
+        .iter()
+        .enumerate()
+        .filter(|(i, u)| *i > 0 && u.trim_start().starts_with("### "))
+        .map(|(i, _)| i)
+        .collect();
+    let split_at = if !subheading_indices.is_empty() {
+        let mid = body_units.len() / 2;
+        subheading_indices
+            .into_iter()
+            .min_by_key(|&i| i.abs_diff(mid))
+            .unwrap_or(mid)
+    } else {
+        body_units.len() / 2
+    };
+
+    let (left_units, right_units) = body_units.split_at(split_at);
+
+    let build_half = |suffix: &str, units: &[String], include_notes: bool| -> String {
+        let mut out = Vec::new();
+        for d in &directive_lines {
+            out.push(d.clone());
+        }
+        if let Some(t) = &title_line {
+            let clean_t = t
+                .trim_end_matches(" (1/2)")
+                .trim_end_matches(" (2/2)")
+                .trim_end();
+            out.push(format!("{clean_t} {suffix}"));
+            out.push(String::new());
+        }
+        for u in units {
+            out.push(u.clone());
+        }
+        if include_notes && !notes_lines.is_empty() {
+            out.push(String::new());
+            out.extend(notes_lines.iter().cloned());
+        }
+        out.join("\n")
+    };
+
+    Ok((
+        build_half("(1/2)", left_units, true),
+        build_half("(2/2)", right_units, false),
+    ))
+}
+
+/// Applies a single-slide surgical edit to a Markdown slide deck without touching
+/// unrelated slides. Returns `(updated_markdown, affected_1based_slide_numbers)`.
+pub fn patch_markdown_slide(
+    source: &str,
+    slide_number: usize,
+    action: SlidePatchAction<'_>,
+) -> Result<(String, Vec<usize>), crate::Error> {
+    if slide_number == 0 {
+        return Err(crate::Error::new("slide number is 1-based"));
+    }
+    let (frontmatter, mut slides) = split_deck_preserving_frontmatter(source);
+    let idx = slide_number - 1;
+    if idx >= slides.len() {
+        return Err(crate::Error::new(format!(
+            "slide {slide_number} is out of range (deck has {} slides)",
+            slides.len()
+        )));
+    }
+
+    let affected = match action {
+        SlidePatchAction::Replace(new_md) => {
+            slides[idx] = new_md.trim().to_owned();
+            vec![slide_number]
+        }
+        SlidePatchAction::InsertAfter(new_md) => {
+            slides.insert(idx + 1, new_md.trim().to_owned());
+            vec![slide_number + 1]
+        }
+        SlidePatchAction::Delete => {
+            if slides.len() <= 1 {
+                return Err(crate::Error::new("cannot delete the only slide in a deck"));
+            }
+            slides.remove(idx);
+            vec![]
+        }
+        SlidePatchAction::AutoSplit => {
+            let (first, second) = auto_split_single_slide(&slides[idx])?;
+            slides[idx] = first;
+            slides.insert(idx + 1, second);
+            vec![slide_number, slide_number + 1]
+        }
+    };
+
+    Ok((
+        join_deck_with_frontmatter(frontmatter.as_deref(), &slides),
+        affected,
+    ))
+}
+
+/// Produces actionable remediation suggestions for a slide's layout diagnostics
+/// so AI assistants can self-heal in a single tool call.
+pub(super) fn remediation_suggestions_for_slide(
+    slide: &ibis_doc_model::Slide,
+    slide_idx: usize,
+    diags: &[super::slide_layout::SlideLayoutDiagnostic],
+) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    if diags.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let slide_num = slide_idx + 1;
+    let has_density_or_overflow = diags
+        .iter()
+        .any(|d| matches!(d.kind, "text_overflow" | "high_text_density" | "font_shrunk"));
+    if has_density_or_overflow {
+        let total_paras: usize = slide
+            .shapes
+            .iter()
+            .filter_map(|s| s.text_body())
+            .map(|b| b.paragraphs.len())
+            .sum();
+        if total_paras >= 5 {
+            out.push(json!({
+                "slide": slide_num,
+                "action": "auto_split",
+                "tool": "pptx_replace_markdown_slide",
+                "reason": format!("Slide {slide_num} has {total_paras} paragraphs causing overflow or shrinkage; call pptx_replace_markdown_slide with action=\"auto_split\" to divide it into (1/2) and (2/2)."),
+            }));
+        } else {
+            out.push(json!({
+                "slide": slide_num,
+                "action": "move_detail_to_notes",
+                "reason": format!("Move verbose prose on slide {slide_num} into a :::notes ... ::: speaker notes block and keep 3-5 concise bullets on the slide."),
+            }));
+        }
+    }
+
+    if diags.iter().any(|d| d.kind == "dense_table") {
+        out.push(json!({
+            "slide": slide_num,
+            "action": "convert_to_chart_or_split_table",
+            "reason": format!("Add `<!-- _chart: column -->` above the table on slide {slide_num} or split rows across two slides."),
+        }));
+    }
+
+    if diags
+        .iter()
+        .any(|d| matches!(d.kind, "shape_overlap" | "out_of_bounds"))
+    {
+        out.push(json!({
+            "slide": slide_num,
+            "action": "simplify_layout",
+            "reason": format!("Reduce concurrent visuals on slide {slide_num} or set an explicit `<!-- _layout: split | grid | cards -->` directive."),
+        }));
+    }
+
+    out
+}
