@@ -3200,6 +3200,73 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn set_base_object_property(
+        &mut self,
+        target_rel: &str,
+        key: &str,
+        raw_value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let key_trimmed = key.trim();
+        if key_trimmed.is_empty() {
+            self.base_view.status_message = Some("属性キーを入力してください".to_owned());
+            cx.notify();
+            return;
+        }
+        let parsed = ibis_formats::base_view::parse_inline_property_value(key_trimmed, raw_value);
+        let mut updates = std::collections::BTreeMap::new();
+        updates.insert(key_trimmed.to_owned(), parsed);
+        match vault.set_object_properties(target_rel, &updates, None) {
+            Ok(saved_path) => {
+                let name = saved_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("metadata.md")
+                    .to_owned();
+                self.refresh_vault_folder(window, cx);
+                self.base_view.status_message = Some(format!(
+                    "属性を更新しました: {key_trimmed} = {} ({name})",
+                    if raw_value.trim().is_empty() {
+                        "(削除)"
+                    } else {
+                        raw_value.trim()
+                    }
+                ));
+            }
+            Err(err) => {
+                self.base_view.status_message = Some(format!("属性更新に失敗: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_selected_base_custom_property(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target_rel) = self.base_view.selected_row_path.clone() else {
+            return;
+        };
+        let key = self
+            .base_view
+            .custom_prop_key_input
+            .read(cx)
+            .value()
+            .to_string();
+        let val = self
+            .base_view
+            .custom_prop_val_input
+            .read(cx)
+            .value()
+            .to_string();
+        self.set_base_object_property(&target_rel, &key, &val, window, cx);
+    }
+
     pub(crate) fn accept_crosswalk_suggestion(
         &mut self,
         canonical_key: &str,
@@ -3262,7 +3329,11 @@ impl SoraneWorkspace {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        let mut spec = self.base_view.effective_spec(vault.base_views());
+        let mut spec = self.base_view.effective_spec(
+            vault.base_views(),
+            vault.base_objects(),
+            vault.merged_crosswalk(),
+        );
         let file_name = if !spec.path.is_empty() && spec.path.ends_with(".base.md") {
             spec.path.clone()
         } else {
@@ -3270,10 +3341,14 @@ impl SoraneWorkspace {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            if spec.title == "Vault Base" {
+            if spec.title == "Vault Base" || spec.title == "Instant Base" {
                 spec.title = format!("カスタムビュー {ts}");
             }
-            format!("view-{ts}.base.md")
+            if vault.base_views().is_empty() {
+                "index.base.md".to_owned()
+            } else {
+                format!("view-{ts}.base.md")
+            }
         };
         match vault.save_base_view(&file_name, &spec) {
             Ok(saved_path) => {

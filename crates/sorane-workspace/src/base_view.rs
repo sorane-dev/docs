@@ -11,9 +11,10 @@
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, input::{Input, InputState}, v_flex};
 use gpui_kit::*;
 use ibis_formats::base_view::{
-    BaseObjectKind, BaseSortSpec, BaseViewResult, BaseViewSpec, DataHealthIssueKind,
-    PropertyCrosswalk, SortDirection, VaultObjectRecord, audit_vault_data_health,
-    default_column_label, evaluate_base_view, suggest_property_merges,
+    BaseObjectKind, BaseSortSpec, BaseViewLayout, BaseViewResult, BaseViewSpec,
+    DataHealthIssueKind, PropertyCrosswalk, SortDirection, VaultObjectRecord,
+    audit_vault_data_health, default_column_label, evaluate_base_view, group_base_rows,
+    suggest_board_group_key, suggest_property_merges, synthesize_instant_base,
 };
 
 use crate::workspace::SoraneWorkspace;
@@ -24,6 +25,8 @@ pub struct BaseViewUiState {
     pub full_width: bool,
     pub show_health_panel: bool,
     pub selected_view_path: Option<String>,
+    pub layout: BaseViewLayout,
+    pub group_by: Option<String>,
     pub kind_filter: Option<BaseObjectKind>,
     pub sort_key: String,
     pub sort_dir: SortDirection,
@@ -32,6 +35,8 @@ pub struct BaseViewUiState {
     pub sidecar_status_input: Entity<InputState>,
     pub sidecar_topic_input: Entity<InputState>,
     pub sidecar_tags_input: Entity<InputState>,
+    pub custom_prop_key_input: Entity<InputState>,
+    pub custom_prop_val_input: Entity<InputState>,
     pub status_message: Option<String>,
 }
 
@@ -46,11 +51,17 @@ impl BaseViewUiState {
             cx.new(|cx| InputState::new(window, cx).placeholder("例: Dynamic Ontology"));
         let sidecar_tags_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("例: research, reference"));
+        let custom_prop_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("任意キー (例: vendor, amount)"));
+        let custom_prop_val_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("値 (空欄で削除)"));
         Self {
             open: false,
             full_width: false,
             show_health_panel: false,
             selected_view_path: None,
+            layout: BaseViewLayout::Table,
+            group_by: None,
             kind_filter: None,
             sort_key: "updated_at".to_owned(),
             sort_dir: SortDirection::Desc,
@@ -59,6 +70,8 @@ impl BaseViewUiState {
             sidecar_status_input,
             sidecar_topic_input,
             sidecar_tags_input,
+            custom_prop_key_input,
+            custom_prop_val_input,
             status_message: None,
         }
     }
@@ -75,13 +88,22 @@ impl BaseViewUiState {
         }
     }
 
-    pub fn effective_spec(&self, views: &[BaseViewSpec]) -> BaseViewSpec {
+    pub fn effective_spec(
+        &self,
+        views: &[BaseViewSpec],
+        objects: &[VaultObjectRecord],
+        crosswalk: Option<&PropertyCrosswalk>,
+    ) -> BaseViewSpec {
         let mut spec = self
             .selected_view_path
             .as_deref()
             .and_then(|p| views.iter().find(|v| v.path == p))
             .cloned()
-            .unwrap_or_else(BaseViewSpec::default_all);
+            .unwrap_or_else(|| synthesize_instant_base(objects, crosswalk));
+        spec.layout = self.layout;
+        if let Some(gb) = &self.group_by {
+            spec.group_by = Some(gb.clone());
+        }
         if let Some(kind) = self.kind_filter {
             spec.source.kinds = vec![kind];
         }
@@ -101,7 +123,7 @@ pub fn evaluate_workspace_base(
     crosswalk: Option<&PropertyCrosswalk>,
     search_text: &str,
 ) -> BaseViewResult {
-    let spec = state.effective_spec(views);
+    let spec = state.effective_spec(views, objects, crosswalk);
     evaluate_base_view(objects, &spec, crosswalk, search_text)
 }
 
@@ -397,6 +419,86 @@ pub fn render_live_base_view(
         );
     }
 
+    let default_board_group = suggest_board_group_key(objects, crosswalk);
+    let layout_choices: &[(BaseViewLayout, &str)] = &[
+        (BaseViewLayout::Table, "表"),
+        (BaseViewLayout::Cards, "カード"),
+        (BaseViewLayout::Board, "ボード"),
+    ];
+    let mut layout_row = h_flex().gap_1().items_center().flex_wrap().child(
+        div()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child("表示:"),
+    );
+    for (idx, (lay, label)) in layout_choices.iter().enumerate() {
+        let active = ws.base_view.layout == *lay;
+        let target_layout = *lay;
+        let fallback_group = default_board_group.clone();
+        layout_row = layout_row.child(
+            div()
+                .id(ElementId::Name(format!("base-layout-btn-{idx}").into()))
+                .px_2()
+                .py(px(2.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_xs()
+                .bg(if active { theme.accent } else { theme.secondary })
+                .text_color(if active {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child(*label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.base_view.layout = target_layout;
+                    if target_layout == BaseViewLayout::Board && this.base_view.group_by.is_none()
+                    {
+                        this.base_view.group_by = Some(fallback_group.clone());
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+
+    layout_row = layout_row.child(
+        div()
+            .pl_2()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child("グループ:"),
+    );
+    let group_choices: &[(Option<&str>, &str)] = &[
+        (None, "なし"),
+        (Some("status"), "ステータス"),
+        (Some("topic"), "トピック"),
+        (Some("kind"), "種別"),
+    ];
+    for (idx, (gb_opt, label)) in group_choices.iter().enumerate() {
+        let active = ws.base_view.group_by.as_deref() == *gb_opt;
+        let gb_owned = gb_opt.map(str::to_owned);
+        layout_row = layout_row.child(
+            div()
+                .id(ElementId::Name(format!("base-group-chip-{idx}").into()))
+                .px_1p5()
+                .py(px(2.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .text_xs()
+                .bg(if active { theme.accent } else { theme.secondary })
+                .text_color(if active {
+                    theme.accent_foreground
+                } else {
+                    theme.foreground
+                })
+                .child(*label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.base_view.group_by = gb_owned.clone();
+                    cx.notify();
+                })),
+        );
+    }
+
     let suggestions = suggest_property_merges(objects, crosswalk);
     let mut filter_bar = v_flex()
         .w_full()
@@ -407,7 +509,8 @@ pub fn render_live_base_view(
         .border_color(theme.border)
         .bg(theme.background)
         .child(Input::new(&ws.base_view.search_input).small())
-        .child(chip_row);
+        .child(chip_row)
+        .child(layout_row);
 
     if !suggestions.is_empty() {
         let mut cw_row = h_flex().gap_1().flex_wrap().items_center().child(
@@ -586,123 +689,405 @@ pub fn render_live_base_view(
         filter_bar = filter_bar.child(health_box);
     }
 
-    // Table header row
-    let mut col_header = h_flex()
-        .w_full()
-        .px_2()
-        .py_1p5()
-        .gap_2()
-        .bg(theme.title_bar)
-        .border_b_1()
-        .border_color(theme.border);
-    for (idx, col) in result.columns.iter().enumerate() {
-        let key = col.key.clone();
-        let arrow = if ws.base_view.sort_key == col.key {
-            match ws.base_view.sort_dir {
-                SortDirection::Asc => " ▲",
-                SortDirection::Desc => " ▼",
+    let active_group_key = ws.base_view.group_by.clone().or_else(|| {
+        (ws.base_view.layout == BaseViewLayout::Board).then_some(default_board_group.clone())
+    });
+
+    // Main content area: Table (flat or grouped), Cards, or Board (Kanban)
+    let mut main_content = v_flex().flex_1().min_h_0().w_full();
+
+    if ws.base_view.layout == BaseViewLayout::Table {
+        // Table header row
+        let mut col_header = h_flex()
+            .w_full()
+            .px_2()
+            .py_1p5()
+            .gap_2()
+            .bg(theme.title_bar)
+            .border_b_1()
+            .border_color(theme.border);
+        for (idx, col) in result.columns.iter().enumerate() {
+            let key = col.key.clone();
+            let arrow = if ws.base_view.sort_key == col.key {
+                match ws.base_view.sort_dir {
+                    SortDirection::Asc => " ▲",
+                    SortDirection::Desc => " ▼",
+                }
+            } else {
+                ""
+            };
+            let mut cell = div()
+                .id(ElementId::Name(format!("base-col-hdr-{idx}").into()))
+                .cursor_pointer()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .hover(|h| h.text_color(theme.foreground))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(format!("{}{arrow}", col.display_label()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.base_view.toggle_sort(&key);
+                    cx.notify();
+                }));
+            cell = apply_column_width(cell, &col.key);
+            col_header = col_header.child(cell);
+        }
+        main_content = main_content.child(col_header);
+
+        let mut body = v_flex()
+            .id("base-view-table-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll();
+
+        if result.rows.is_empty() {
+            body = body.child(
+                div()
+                    .p_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("一致するファイルがありません。フィルタ条件を緩めてみてください。"),
+            );
+        } else if let Some(gb_key) = active_group_key.as_deref() {
+            let buckets = group_base_rows(&result, objects, crosswalk, gb_key);
+            let mut global_idx = 0usize;
+            for bucket in &buckets {
+                let subtotal_text = format_numeric_subtotals(&bucket.numeric_sums);
+                body = body.child(
+                    h_flex()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .bg(theme.title_bar)
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(format!("{} ({}件)", bucket.label, bucket.rows.len())),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(subtotal_text),
+                        ),
+                );
+                for row in bucket.rows.iter().take(200) {
+                    body = body.child(render_table_row(
+                        ws,
+                        &theme,
+                        &result.columns,
+                        row,
+                        global_idx,
+                        cx,
+                    ));
+                    global_idx += 1;
+                }
             }
         } else {
-            ""
-        };
-        let mut cell = div()
-            .id(ElementId::Name(format!("base-col-hdr-{idx}").into()))
-            .cursor_pointer()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme.muted_foreground)
-            .hover(|h| h.text_color(theme.foreground))
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(format!("{}{arrow}", col.display_label()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.base_view.toggle_sort(&key);
-                cx.notify();
-            }));
-        cell = apply_column_width(cell, &col.key);
-        col_header = col_header.child(cell);
-    }
-
-    // Table body rows
-    let mut body = v_flex()
-        .id("base-view-table-scroll")
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .overflow_y_scroll();
-
-    if result.rows.is_empty() {
-        body = body.child(
-            div()
-                .p_4()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("一致するファイルがありません。フィルタ条件を緩めてみてください。"),
-        );
-    } else {
-        for (row_idx, row) in result.rows.iter().take(400).enumerate() {
-            let selected = ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
-            let row_path = row.path.clone();
-            let mut tr = h_flex()
-                .id(ElementId::Name(format!("base-row-{row_idx}").into()))
-                .w_full()
-                .px_2()
-                .py_1p5()
-                .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(if selected {
-                    theme.list_active
-                } else {
-                    theme.background
-                })
-                .hover(|h| h.bg(theme.list_hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_base_row_and_open(&row_path, window, cx);
-                }));
-
-            for (col_idx, col) in result.columns.iter().enumerate() {
-                let text = row
-                    .cells
-                    .get(col_idx)
-                    .and_then(|opt| opt.as_ref())
-                    .map(|v| v.display_text())
-                    .unwrap_or_default();
-                let mut cell = div()
-                    .text_xs()
-                    .text_color(if col.key == "title" {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground
-                    })
-                    .overflow_hidden()
-                    .whitespace_nowrap();
-                cell = apply_column_width(cell, &col.key);
-                if col.key == "kind" {
-                    cell = cell.child(
-                        div()
-                            .px_1p5()
-                            .py(px(1.))
-                            .rounded(px(4.))
-                            .bg(theme.secondary)
-                            .text_xs()
-                            .text_color(theme.foreground)
-                            .child(text),
-                    );
-                } else if col.key == "title" && row.sidecar_path.is_some() {
-                    cell = cell.child(format!("{text} ✦"));
-                } else {
-                    cell = cell.child(text);
-                }
-                tr = tr.child(cell);
+            for (row_idx, row) in result.rows.iter().take(400).enumerate() {
+                body = body.child(render_table_row(
+                    ws,
+                    &theme,
+                    &result.columns,
+                    row,
+                    row_idx,
+                    cx,
+                ));
             }
-            body = body.child(tr);
         }
+        main_content = main_content.child(body);
+    } else if ws.base_view.layout == BaseViewLayout::Cards {
+        let mut cards_scroll = v_flex()
+            .id("base-view-cards-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p_3()
+            .overflow_y_scroll();
+        if result.rows.is_empty() {
+            cards_scroll = cards_scroll.child(
+                div()
+                    .p_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("一致するファイルがありません。フィルタ条件を緩めてみてください。"),
+            );
+        } else {
+            let mut grid = h_flex().w_full().gap_2().flex_wrap().items_start();
+            for (row_idx, row) in result.rows.iter().take(200).enumerate() {
+                let selected =
+                    ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
+                let row_path = row.path.clone();
+                let mut card = v_flex()
+                    .id(ElementId::Name(format!("base-card-{row_idx}").into()))
+                    .w(px(230.))
+                    .p_2p5()
+                    .gap_1()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if selected { theme.accent } else { theme.border })
+                    .bg(if selected {
+                        theme.list_active
+                    } else {
+                        theme.title_bar
+                    })
+                    .hover(|h| h.bg(theme.list_hover))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_base_row_and_open(&row_path, window, cx);
+                    }));
+                card = card.child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(theme.secondary)
+                                .text_size(px(10.))
+                                .text_color(theme.foreground)
+                                .child(row.kind.badge()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(theme.muted_foreground)
+                                .child(if row.sidecar_path.is_some() { "✦ sidecar" } else { "" }),
+                        ),
+                );
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(row.title.clone()),
+                );
+                for (cidx, col) in result.columns.iter().enumerate() {
+                    if matches!(col.key.as_str(), "title" | "kind" | "format") {
+                        continue;
+                    }
+                    let val = row
+                        .cells
+                        .get(cidx)
+                        .and_then(|o| o.as_ref())
+                        .map(|v| v.display_text())
+                        .unwrap_or_default();
+                    if val.is_empty() {
+                        continue;
+                    }
+                    card = card.child(
+                        h_flex()
+                            .w_full()
+                            .gap_1()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(col.display_label()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.foreground)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(val),
+                            ),
+                    );
+                }
+                grid = grid.child(card);
+            }
+            cards_scroll = cards_scroll.child(grid);
+        }
+        main_content = main_content.child(cards_scroll);
+    } else {
+        // Board (Kanban) view grouped by `active_group_key`
+        let gb_key = active_group_key
+            .as_deref()
+            .unwrap_or(default_board_group.as_str())
+            .to_owned();
+        let buckets = group_base_rows(&result, objects, crosswalk, &gb_key);
+        let writable_group = !matches!(gb_key.as_str(), "kind" | "format" | "folder" | "path");
+        let sibling_labels: Vec<String> = buckets
+            .iter()
+            .map(|b| b.label.clone())
+            .filter(|l| l != "(未設定)")
+            .collect();
+
+        let mut board_scroll = h_flex()
+            .id("base-view-board-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p_3()
+            .gap_2p5()
+            .items_start()
+            .overflow_x_scroll()
+            .overflow_y_scroll();
+
+        if buckets.is_empty() {
+            board_scroll = board_scroll.child(
+                div()
+                    .p_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("一致するファイルがありません。"),
+            );
+        } else {
+            for (b_idx, bucket) in buckets.iter().enumerate() {
+                let subtotal_text = format_numeric_subtotals(&bucket.numeric_sums);
+                let mut col_box = v_flex()
+                    .w(px(240.))
+                    .flex_none()
+                    .p_2()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .bg(theme.title_bar)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .pb_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(format!("{} ({})", bucket.label, bucket.rows.len())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(subtotal_text),
+                            ),
+                    );
+
+                for (r_idx, row) in bucket.rows.iter().take(100).enumerate() {
+                    let selected =
+                        ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
+                    let row_path = row.path.clone();
+                    let mut card = v_flex()
+                        .id(ElementId::Name(
+                            format!("base-board-card-{b_idx}-{r_idx}").into(),
+                        ))
+                        .w_full()
+                        .p_2()
+                        .gap_1()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if selected { theme.accent } else { theme.border })
+                        .bg(if selected {
+                            theme.list_active
+                        } else {
+                            theme.background
+                        })
+                        .hover(|h| h.bg(theme.list_hover))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_base_row_and_open(&row_path, window, cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .rounded(px(3.))
+                                        .bg(theme.secondary)
+                                        .text_size(px(10.))
+                                        .text_color(theme.foreground)
+                                        .child(row.kind.badge()),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(theme.muted_foreground)
+                                        .child(if row.sidecar_path.is_some() { "✦" } else { "" }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(row.title.clone()),
+                        );
+
+                    if writable_group && !sibling_labels.is_empty() {
+                        let mut move_row = h_flex().gap_1().flex_wrap().pt_1();
+                        for (m_idx, target_label) in sibling_labels
+                            .iter()
+                            .filter(|l| l.as_str() != bucket.label.as_str())
+                            .take(3)
+                            .enumerate()
+                        {
+                            let move_path = row.path.clone();
+                            let move_key = gb_key.clone();
+                            let move_val = target_label.clone();
+                            move_row = move_row.child(
+                                div()
+                                    .id(ElementId::Name(
+                                        format!("base-board-move-{b_idx}-{r_idx}-{m_idx}").into(),
+                                    ))
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .bg(theme.secondary)
+                                    .hover(|h| {
+                                        h.bg(theme.accent).text_color(theme.accent_foreground)
+                                    })
+                                    .text_size(px(10.))
+                                    .text_color(theme.muted_foreground)
+                                    .cursor_pointer()
+                                    .child(format!("→ {target_label}"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.set_base_object_property(
+                                            &move_path,
+                                            &move_key,
+                                            &move_val,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
+                            );
+                        }
+                        card = card.child(move_row);
+                    }
+                    col_box = col_box.child(card);
+                }
+                board_scroll = board_scroll.child(col_box);
+            }
+        }
+        main_content = main_content.child(board_scroll);
     }
 
-    // Sidecar metadata quick editor bar for selected row
+    // Sidecar metadata & arbitrary inline property editor bar for selected row
     let mut editor_bar = v_flex()
         .w_full()
         .px_3()
@@ -781,13 +1166,46 @@ pub fn render_live_base_view(
                                 this.save_selected_base_sidecar(window, cx);
                             })),
                     ),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .child(Input::new(&ws.base_view.custom_prop_key_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(120.))
+                            .child(Input::new(&ws.base_view.custom_prop_val_input).small()),
+                    )
+                    .child(
+                        div()
+                            .id("base-apply-custom-prop-btn")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .hover(|h| h.bg(theme.list_hover))
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .cursor_pointer()
+                            .child("属性反映")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_selected_base_custom_property(window, cx);
+                            })),
+                    ),
             );
     } else {
         editor_bar = editor_bar.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("行をクリックすると右ペインで開き、ここでステータス・トピック・タグを非破壊で記録できます。"),
+                .child("行をクリックすると右ペインで開き、ここでステータス・トピック・タグや任意プロパティを非破壊で記録できます。"),
         );
     }
 
@@ -810,10 +1228,91 @@ pub fn render_live_base_view(
         .border_color(theme.border)
         .child(header)
         .child(filter_bar)
-        .child(col_header)
-        .child(body)
+        .child(main_content)
         .child(editor_bar)
         .into_any_element()
+}
+
+fn render_table_row(
+    ws: &SoraneWorkspace,
+    theme: &gpui_kit::component::Theme,
+    columns: &[ibis_formats::base_view::BaseColumnSpec],
+    row: &ibis_formats::base_view::BaseViewRow,
+    row_idx: usize,
+    cx: &mut Context<SoraneWorkspace>,
+) -> AnyElement {
+    let selected = ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
+    let row_path = row.path.clone();
+    let mut tr = h_flex()
+        .id(ElementId::Name(format!("base-row-{row_idx}").into()))
+        .w_full()
+        .px_2()
+        .py_1p5()
+        .gap_2()
+        .items_center()
+        .cursor_pointer()
+        .border_b_1()
+        .border_color(theme.border)
+        .bg(if selected {
+            theme.list_active
+        } else {
+            theme.background
+        })
+        .hover(|h| h.bg(theme.list_hover))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.select_base_row_and_open(&row_path, window, cx);
+        }));
+
+    for (col_idx, col) in columns.iter().enumerate() {
+        let text = row
+            .cells
+            .get(col_idx)
+            .and_then(|opt| opt.as_ref())
+            .map(|v| v.display_text())
+            .unwrap_or_default();
+        let mut cell = div()
+            .text_xs()
+            .text_color(if col.key == "title" {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .overflow_hidden()
+            .whitespace_nowrap();
+        cell = apply_column_width(cell, &col.key);
+        if col.key == "kind" {
+            cell = cell.child(
+                div()
+                    .px_1p5()
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(text),
+            );
+        } else if col.key == "title" && row.sidecar_path.is_some() {
+            cell = cell.child(format!("{text} ✦"));
+        } else {
+            cell = cell.child(text);
+        }
+        tr = tr.child(cell);
+    }
+    tr.into_any_element()
+}
+
+fn format_numeric_subtotals(sums: &std::collections::BTreeMap<String, f64>) -> String {
+    sums.iter()
+        .take(2)
+        .map(|(k, v)| {
+            if v.fract().abs() < 1e-6 && v.abs() < 1e15 {
+                format!("{}: {}", default_column_label(k), *v as i64)
+            } else {
+                format!("{}: {:.2}", default_column_label(k), v)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
 }
 
 fn apply_column_width<E: Styled>(el: E, key: &str) -> E {

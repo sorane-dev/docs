@@ -416,11 +416,44 @@ pub struct BaseSourceSpec {
     pub include_sidecars: bool,
 }
 
+/// Visual layout mode for rendering a Live Base View.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BaseViewLayout {
+    #[default]
+    Table,
+    Cards,
+    Board,
+}
+
+impl BaseViewLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Table => "table",
+            Self::Cards => "cards",
+            Self::Board => "board",
+        }
+    }
+
+    pub fn parse_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "table" | "grid" | "list" => Some(Self::Table),
+            "cards" | "card" | "gallery" => Some(Self::Cards),
+            "board" | "kanban" => Some(Self::Board),
+            _ => None,
+        }
+    }
+}
+
 /// Declarative specification for a Live Base View (`*.base.md` or `.base`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaseViewSpec {
     pub path: String,
     pub title: String,
+    #[serde(default)]
+    pub layout: BaseViewLayout,
+    #[serde(default)]
+    pub group_by: Option<String>,
     #[serde(default)]
     pub source: BaseSourceSpec,
     #[serde(default)]
@@ -437,6 +470,8 @@ impl BaseViewSpec {
         Self {
             path: String::new(),
             title: "Vault Base".to_owned(),
+            layout: BaseViewLayout::Table,
+            group_by: None,
             source: BaseSourceSpec::default(),
             columns: vec![
                 BaseColumnSpec { key: "title".into(), label: Some("タイトル".into()) },
@@ -547,7 +582,7 @@ pub struct ColumnSummary {
 }
 
 /// One row of an evaluated Base View.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BaseViewRow {
     pub path: String,
     pub title: String,
@@ -727,9 +762,23 @@ pub fn parse_base_view_markdown(path: &str, text: &str) -> Result<Option<BaseVie
         }
     }
 
+    let layout = fm
+        .get("layout")
+        .or_else(|| fm.get("view"))
+        .and_then(Value::as_str)
+        .and_then(BaseViewLayout::parse_str)
+        .unwrap_or_default();
+    let group_by = fm
+        .get("group_by")
+        .and_then(Value::as_str)
+        .map(normalize_key)
+        .filter(|s| !s.is_empty());
+
     Ok(Some(BaseViewSpec {
         path: path.to_owned(),
         title,
+        layout,
+        group_by,
         source,
         columns,
         filters,
@@ -743,6 +792,8 @@ pub fn parse_obsidian_base_yaml(path: &str, text: &str) -> Result<BaseViewSpec, 
         serde_saphyr::from_str(text).map_err(|err| Error::new(err.to_string()))?;
 
     let mut title = file_stem_title(path);
+    let mut layout = BaseViewLayout::Table;
+    let mut group_by = None;
     let mut columns = Vec::new();
     let mut sort = Vec::new();
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
@@ -768,6 +819,24 @@ pub fn parse_obsidian_base_yaml(path: &str, text: &str) -> Result<BaseViewSpec, 
         if let Some(name) = first_view.get("name").and_then(Value::as_str) {
             if !name.trim().is_empty() {
                 title = name.trim().to_owned();
+            }
+        }
+        if let Some(view_type) = first_view.get("type").and_then(Value::as_str) {
+            if let Some(parsed) = BaseViewLayout::parse_str(view_type) {
+                layout = parsed;
+            }
+        }
+        if let Some(gb) = first_view
+            .get("groupBy")
+            .or_else(|| first_view.get("group_by"))
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.as_object().and_then(|o| o.get("property")).and_then(Value::as_str))
+            })
+        {
+            let norm = normalize_obsidian_key(gb);
+            if !norm.is_empty() {
+                group_by = Some(norm);
             }
         }
         if let Some(order) = first_view.get("order").and_then(Value::as_array) {
@@ -818,6 +887,8 @@ pub fn parse_obsidian_base_yaml(path: &str, text: &str) -> Result<BaseViewSpec, 
     Ok(BaseViewSpec {
         path: path.to_owned(),
         title,
+        layout,
+        group_by,
         source,
         columns,
         filters: Vec::new(),
@@ -829,6 +900,12 @@ pub fn parse_obsidian_base_yaml(path: &str, text: &str) -> Result<BaseViewSpec, 
 pub fn render_base_view_markdown(spec: &BaseViewSpec) -> String {
     let mut out = String::from("---\ntype: base-view\n");
     out.push_str(&format!("title: {}\n", yaml_quote(&spec.title)));
+    if spec.layout != BaseViewLayout::Table {
+        out.push_str(&format!("layout: {}\n", yaml_quote(spec.layout.as_str())));
+    }
+    if let Some(gb) = spec.group_by.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("group_by: {}\n", yaml_quote(gb)));
+    }
     if !spec.source.folders.is_empty()
         || !spec.source.kinds.is_empty()
         || !spec.source.doc_types.is_empty()
@@ -3034,6 +3111,293 @@ pub fn export_ontology_jsonld(
     })
 }
 
+/// Synthesize a Zero-Config Instant [`BaseViewSpec`] directly from the scanned
+/// [`VaultObjectRecord`]s so opening any heterogeneous folder immediately reveals
+/// its most relevant dynamic columns without writing a `*.base.md` file first.
+pub fn synthesize_instant_base(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> BaseViewSpec {
+    const NOISE_KEYS: &[&str] = &[
+        "title",
+        "kind",
+        "format",
+        "path",
+        "name",
+        "file",
+        "folder",
+        "type",
+        "doc_type",
+        "tags",
+        "size",
+        "size_bytes",
+        "updated_at",
+        "modified",
+        "mtime",
+        "sidecar",
+        "has_sidecar",
+        "pages_or_rows",
+        "scale",
+        "page_count",
+        "row_count_est",
+        "sheet_count",
+        "slide_count",
+        "paragraph_count",
+        "char_count",
+        "word_count",
+        "target",
+        "target_sha256",
+        "id",
+    ];
+    const PREFERRED_ORDER: &[&str] = &[
+        "status",
+        "topic",
+        "category",
+        "project",
+        "organization",
+        "vendor",
+        "client",
+        "amount",
+        "due_date",
+        "date",
+        "priority",
+        "owner",
+        "author",
+    ];
+
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for obj in objects {
+        let mut seen_in_obj: BTreeSet<String> = BTreeSet::new();
+        for (raw_key, prop) in &obj.properties {
+            let canonical = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_key))
+                .unwrap_or_else(|| normalize_key(raw_key));
+            if canonical.is_empty() || NOISE_KEYS.contains(&canonical.as_str()) {
+                continue;
+            }
+            if !prop.value.display_text().trim().is_empty() && seen_in_obj.insert(canonical.clone()) {
+                *counts.entry(canonical).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, usize)> = counts.into_iter().collect();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| {
+                let pa = PREFERRED_ORDER
+                    .iter()
+                    .position(|k| *k == a.0)
+                    .unwrap_or(usize::MAX);
+                let pb = PREFERRED_ORDER
+                    .iter()
+                    .position(|k| *k == b.0)
+                    .unwrap_or(usize::MAX);
+                pa.cmp(&pb)
+            })
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut columns = vec![
+        BaseColumnSpec {
+            key: "title".into(),
+            label: Some("タイトル".into()),
+        },
+        BaseColumnSpec {
+            key: "kind".into(),
+            label: Some("種別".into()),
+        },
+    ];
+
+    if ranked.is_empty() {
+        columns.push(BaseColumnSpec {
+            key: "status".into(),
+            label: Some("ステータス".into()),
+        });
+        columns.push(BaseColumnSpec {
+            key: "topic".into(),
+            label: Some("トピック".into()),
+        });
+    } else {
+        for (key, _) in ranked.iter().take(4) {
+            let label = crosswalk
+                .and_then(|cw| cw.properties.get(key))
+                .and_then(|def| def.label.clone())
+                .unwrap_or_else(|| default_column_label(key).to_owned());
+            columns.push(BaseColumnSpec {
+                key: key.clone(),
+                label: Some(label),
+            });
+        }
+    }
+
+    columns.push(BaseColumnSpec {
+        key: "pages_or_rows".into(),
+        label: Some("規模".into()),
+    });
+    columns.push(BaseColumnSpec {
+        key: "tags".into(),
+        label: Some("タグ".into()),
+    });
+    columns.push(BaseColumnSpec {
+        key: "updated_at".into(),
+        label: Some("更新日時".into()),
+    });
+
+    BaseViewSpec {
+        path: String::new(),
+        title: "Instant Base".to_owned(),
+        layout: BaseViewLayout::Table,
+        group_by: None,
+        source: BaseSourceSpec::default(),
+        columns,
+        filters: Vec::new(),
+        sort: vec![BaseSortSpec {
+            key: "updated_at".into(),
+            dir: SortDirection::Desc,
+        }],
+    }
+}
+
+/// Suggest a default `group_by` key for Board / Grouped mode based on actual Vault data.
+pub fn suggest_board_group_key(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+) -> String {
+    for cand in ["status", "category", "topic", "project", "priority"] {
+        if objects
+            .iter()
+            .any(|o| o.resolve_value(cand, crosswalk).is_some())
+        {
+            return cand.to_owned();
+        }
+    }
+    "kind".to_owned()
+}
+
+/// A single grouped bucket of [`BaseViewRow`]s with count and numeric column subtotals.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BaseGroupBucket {
+    pub key: String,
+    pub label: String,
+    pub rows: Vec<BaseViewRow>,
+    pub numeric_sums: BTreeMap<String, f64>,
+}
+
+/// Group evaluated [`BaseViewResult`] rows by `group_by` (resolving against `objects` and `crosswalk`),
+/// computing per-group counts and numeric subtotals for any numeric columns.
+pub fn group_base_rows(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    group_by: &str,
+) -> Vec<BaseGroupBucket> {
+    let norm_group = normalize_key(group_by);
+    if norm_group.is_empty() {
+        return Vec::new();
+    }
+    let obj_by_path: BTreeMap<&str, &VaultObjectRecord> =
+        objects.iter().map(|o| (o.path.as_str(), o)).collect();
+    let col_idx_opt = result
+        .columns
+        .iter()
+        .position(|c| normalize_key(&c.key) == norm_group);
+
+    let mut buckets: BTreeMap<String, Vec<BaseViewRow>> = BTreeMap::new();
+    for row in &result.rows {
+        let val_opt = col_idx_opt
+            .and_then(|idx| row.cells.get(idx).and_then(|c| c.as_ref()).cloned())
+            .or_else(|| {
+                obj_by_path
+                    .get(row.path.as_str())
+                    .and_then(|o| o.resolve_value(&norm_group, crosswalk))
+            });
+        let raw_label = val_opt
+            .map(|v| v.display_text())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "(未設定)".to_owned());
+        buckets.entry(raw_label).or_default().push(row.clone());
+    }
+
+    let mut out: Vec<BaseGroupBucket> = buckets
+        .into_iter()
+        .map(|(label, rows)| {
+            let mut numeric_sums: BTreeMap<String, f64> = BTreeMap::new();
+            for (cidx, col) in result.columns.iter().enumerate() {
+                let ck = normalize_key(&col.key);
+                if matches!(ck.as_str(), "size" | "size_bytes" | "updated_at" | "modified" | "mtime")
+                {
+                    continue;
+                }
+                let mut sum = 0.0_f64;
+                let mut count = 0usize;
+                for r in &rows {
+                    if let Some(Some(val)) = r.cells.get(cidx) {
+                        if let Some(n) = val.as_number() {
+                            sum += n;
+                            count += 1;
+                        }
+                    }
+                }
+                if count > 0 {
+                    numeric_sums.insert(col.key.clone(), sum);
+                }
+            }
+            BaseGroupBucket {
+                key: norm_group.clone(),
+                label,
+                rows,
+                numeric_sums,
+            }
+        })
+        .collect();
+
+    // Put "(未設定)" last so active statuses/categories appear first.
+    out.sort_by(|a, b| {
+        let a_unset = a.label == "(未設定)";
+        let b_unset = b.label == "(未設定)";
+        a_unset.cmp(&b_unset).then_with(|| a.label.cmp(&b.label))
+    });
+    out
+}
+
+/// Parse an inline user-entered string into a typed [`PropertyValue`] (or `None` to clear).
+pub fn parse_inline_property_value(key: &str, raw: &str) -> Option<PropertyValue> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let norm_key = normalize_key(key);
+    if norm_key == "tags" {
+        let list: Vec<String> = trimmed
+            .split([',', '、'])
+            .map(|s| s.trim().trim_start_matches('#').to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        return (!list.is_empty()).then_some(PropertyValue::List(list));
+    }
+    if trimmed.eq_ignore_ascii_case("true") {
+        return Some(PropertyValue::Bool(true));
+    }
+    if trimmed.eq_ignore_ascii_case("false") {
+        return Some(PropertyValue::Bool(false));
+    }
+    // Avoid turning dates (2026-12-06) or leading-zero codes (00123) into numbers.
+    let stripped = trimmed.replace(',', "");
+    let has_leading_zero_code = stripped.len() > 1
+        && stripped.starts_with('0')
+        && !stripped.starts_with("0.");
+    if !has_leading_zero_code {
+        if let Ok(n) = stripped.parse::<f64>() {
+            if n.is_finite() {
+                return Some(PropertyValue::Number(n));
+            }
+        }
+    }
+    Some(PropertyValue::Text(trimmed.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3401,6 +3765,69 @@ mod tests {
         let graph = jsonld["@graph"].as_array().unwrap();
         assert!(graph.iter().any(|n| n["@id"] == "vault:refs/ontology_2026.pdf"));
         assert!(graph.iter().any(|n| n["@type"] == "schema:Organization"));
+    }
+
+    #[test]
+    fn synthesizes_instant_base_groups_rows_and_roundtrips_layout() {
+        let mut objects = sample_research_objects();
+        objects[0].insert_property(
+            "amount",
+            PropertyValue::Number(120_000.0),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[0].insert_property(
+            "vendor",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Sidecar,
+        );
+        objects[1].insert_property(
+            "amount",
+            PropertyValue::Number(80_000.0),
+            PropertySourceLayer::Frontmatter,
+        );
+        objects[1].insert_property(
+            "vendor",
+            PropertyValue::Text("株式会社ソラネ".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let mut spec = synthesize_instant_base(&objects, None);
+        assert_eq!(spec.title, "Instant Base");
+        assert!(spec.columns.iter().any(|c| c.key == "amount"));
+        assert!(spec.columns.iter().any(|c| c.key == "vendor"));
+        assert_eq!(suggest_board_group_key(&objects, None), "status");
+
+        spec.layout = BaseViewLayout::Board;
+        spec.group_by = Some("status".into());
+        let rendered = render_base_view_markdown(&spec);
+        let reparsed = parse_base_view_markdown("instant.base.md", &rendered)
+            .unwrap()
+            .expect("should reparse");
+        assert_eq!(reparsed.layout, BaseViewLayout::Board);
+        assert_eq!(reparsed.group_by.as_deref(), Some("status"));
+
+        let eval = evaluate_base_view(&objects, &reparsed, None, "");
+        let buckets = group_base_rows(&eval, &objects, None, "status");
+        assert!(buckets.len() >= 2);
+        let total_amount: f64 = buckets
+            .iter()
+            .filter_map(|b| b.numeric_sums.get("amount"))
+            .sum();
+        assert!((total_amount - 200_000.0).abs() < 1e-6);
+
+        assert_eq!(
+            parse_inline_property_value("amount", "12,500"),
+            Some(PropertyValue::Number(12_500.0))
+        );
+        assert_eq!(
+            parse_inline_property_value("code", "00123"),
+            Some(PropertyValue::Text("00123".into()))
+        );
+        assert_eq!(
+            parse_inline_property_value("verified", "true"),
+            Some(PropertyValue::Bool(true))
+        );
+        assert_eq!(parse_inline_property_value("status", "   "), None);
     }
 }
 

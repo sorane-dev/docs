@@ -910,6 +910,102 @@ impl Folder {
         }
     }
 
+    /// Surgically update arbitrary dynamic properties on `target_relative`:
+    /// - Non-sidecar Markdown notes: updates YAML frontmatter in place while preserving body.
+    /// - Binary / non-Markdown files: creates or updates the `.meta.md` sidecar note.
+    pub fn set_object_properties(
+        &self,
+        target_relative: &str,
+        updates: &std::collections::BTreeMap<String, Option<ibis_formats::base_view::PropertyValue>>,
+        tags_override: Option<&[String]>,
+    ) -> Result<PathBuf, String> {
+        use ibis_formats::base_view::{
+            BaseObjectKind, FileMetaSidecar, PropertyValue, default_sidecar_path,
+            is_sidecar_meta_path, normalize_key, parse_file_meta_sidecar, render_file_meta_sidecar,
+            update_markdown_frontmatter_props,
+        };
+        let mut normalized_updates = std::collections::BTreeMap::new();
+        let mut extracted_tags: Option<Vec<String>> = tags_override.map(|t| t.to_vec());
+        for (raw_k, val) in updates {
+            let k = normalize_key(raw_k);
+            if k.is_empty() {
+                continue;
+            }
+            if k == "tags" {
+                extracted_tags = match val {
+                    Some(PropertyValue::List(items)) => Some(items.clone()),
+                    Some(PropertyValue::Text(s)) => Some(
+                        s.split([',', '、'])
+                            .map(|t| t.trim().trim_start_matches('#').to_owned())
+                            .filter(|t| !t.is_empty())
+                            .collect(),
+                    ),
+                    None => Some(Vec::new()),
+                    _ => extracted_tags,
+                };
+                continue;
+            }
+            normalized_updates.insert(k, val.clone());
+        }
+
+        let kind = BaseObjectKind::from_path(target_relative);
+        if kind == BaseObjectKind::Markdown && !is_sidecar_meta_path(target_relative) {
+            let full_path = self.resolve(target_relative)?;
+            let existing = std::fs::read_to_string(&full_path).map_err(|err| err.to_string())?;
+            let updated = update_markdown_frontmatter_props(
+                &existing,
+                &normalized_updates,
+                extracted_tags.as_deref(),
+            );
+            std::fs::write(&full_path, updated.as_bytes()).map_err(|err| err.to_string())?;
+            return Ok(full_path);
+        }
+
+        let existing_sidecar_rel = self
+            .base_objects()
+            .iter()
+            .find(|obj| obj.path == target_relative)
+            .and_then(|obj| obj.sidecar_path.clone());
+        let sidecar_rel =
+            existing_sidecar_rel.unwrap_or_else(|| default_sidecar_path(target_relative));
+        let full_path = self.root.join(&sidecar_rel);
+        let existing_text = std::fs::read_to_string(&full_path).ok();
+        let mut sidecar = existing_text
+            .as_deref()
+            .and_then(|txt| parse_file_meta_sidecar(&sidecar_rel, txt).ok().flatten())
+            .unwrap_or_else(|| FileMetaSidecar {
+                sidecar_path: sidecar_rel.clone(),
+                target_path: target_relative.to_owned(),
+                target_sha256: None,
+                title: None,
+                tags: Vec::new(),
+                properties: std::collections::BTreeMap::new(),
+            });
+
+        for (k, val_opt) in normalized_updates {
+            if k == "title" {
+                sidecar.title = val_opt.map(|v| v.display_text());
+            } else if let Some(v) = val_opt {
+                sidecar.properties.insert(k, v);
+            } else {
+                sidecar.properties.remove(&k);
+            }
+        }
+        if let Some(tags) = extracted_tags {
+            sidecar.tags = tags
+                .into_iter()
+                .map(|t| t.trim().trim_start_matches('#').to_owned())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
+        if let Some(parent) = full_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+        std::fs::write(&full_path, rendered.as_bytes()).map_err(|err| err.to_string())?;
+        Ok(full_path)
+    }
+
     /// Add or update a dynamic Crosswalk alias mapping in the Vault's `type: ontology-crosswalk` note.
     pub fn save_crosswalk_alias(
         &self,

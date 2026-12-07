@@ -1,0 +1,4 @@
+metric,baseline_ms,sorane_ms,notes
+folder_scan_100,420,85,Turso incremental cache
+base_eval_100,180,12,In-memory evaluator
+entity_resolve_100,260,18,JP corporate normalizer
