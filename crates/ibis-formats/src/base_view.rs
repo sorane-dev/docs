@@ -3398,6 +3398,475 @@ pub fn parse_inline_property_value(key: &str, raw: &str) -> Option<PropertyValue
     Some(PropertyValue::Text(trimmed.to_owned()))
 }
 
+// ---------------------------------------------------------------------------
+// AI-Assisted Sidecar Extraction & Diff-Review Approval (Step 2)
+// ---------------------------------------------------------------------------
+
+/// One target property field requested for AI-assisted structured extraction.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractionFieldSpec {
+    pub key: String,
+    pub label: String,
+    pub value_type: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+}
+
+/// Candidate Vault document that is missing one or more schema fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionCandidateDoc {
+    pub path: String,
+    pub title: String,
+    pub kind: BaseObjectKind,
+    pub has_sidecar: bool,
+    pub missing_fields: Vec<String>,
+    pub existing_properties: BTreeMap<String, Value>,
+}
+
+/// Complete schema + candidate bundle for an LLM / Assistant / Coding Agent to
+/// extract structured metadata into non-destructive `*.meta.md` sidecars or frontmatter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionSchemaBundle {
+    pub fields: Vec<ExtractionFieldSpec>,
+    pub candidates: Vec<ExtractionCandidateDoc>,
+    pub prompt_template: String,
+    pub json_schema: Value,
+}
+
+/// Build an [`ExtractionSchemaBundle`] from a [`BaseViewSpec`] (or explicit field overrides)
+/// and optional [`PropertyCrosswalk`], selecting documents missing target properties.
+pub fn build_extraction_schema_bundle(
+    objects: &[VaultObjectRecord],
+    view_spec: &BaseViewSpec,
+    crosswalk: Option<&PropertyCrosswalk>,
+    explicit_fields: Option<&[String]>,
+    max_candidates: usize,
+) -> ExtractionSchemaBundle {
+    const READONLY_BUILTIN: &[&str] = &[
+        "title",
+        "kind",
+        "format",
+        "path",
+        "name",
+        "file",
+        "folder",
+        "type",
+        "doc_type",
+        "tags",
+        "size",
+        "size_bytes",
+        "updated_at",
+        "modified",
+        "mtime",
+        "sidecar",
+        "has_sidecar",
+        "pages_or_rows",
+        "scale",
+    ];
+
+    let mut field_keys: Vec<String> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    if let Some(overrides) = explicit_fields {
+        for raw in overrides {
+            let k = crosswalk
+                .map(|cw| cw.canonical_key_for(raw))
+                .unwrap_or_else(|| normalize_key(raw));
+            if !k.is_empty() && !READONLY_BUILTIN.contains(&k.as_str()) && seen.insert(k.clone()) {
+                field_keys.push(k);
+            }
+        }
+    } else {
+        for col in &view_spec.columns {
+            let k = crosswalk
+                .map(|cw| cw.canonical_key_for(&col.key))
+                .unwrap_or_else(|| normalize_key(&col.key));
+            if !k.is_empty() && !READONLY_BUILTIN.contains(&k.as_str()) && seen.insert(k.clone()) {
+                field_keys.push(k);
+            }
+        }
+        if field_keys.is_empty() {
+            for fallback in ["status", "topic", "organization", "amount", "date"] {
+                field_keys.push(fallback.to_owned());
+            }
+        }
+    }
+
+    let fields: Vec<ExtractionFieldSpec> = field_keys
+        .iter()
+        .map(|k| {
+            let cw_def = crosswalk.and_then(|cw| cw.properties.get(k));
+            let label = cw_def
+                .and_then(|d| d.label.clone())
+                .unwrap_or_else(|| default_column_label(k).to_owned());
+            let value_type = cw_def
+                .and_then(|d| d.value_type.clone())
+                .unwrap_or_else(|| infer_field_value_type(k).to_owned());
+            let options = cw_def.map(|d| d.options.clone()).unwrap_or_default();
+            ExtractionFieldSpec {
+                key: k.clone(),
+                label,
+                value_type,
+                options,
+            }
+        })
+        .collect();
+
+    let mut candidates: Vec<ExtractionCandidateDoc> = Vec::new();
+    for obj in objects {
+        if matches!(
+            obj.doc_type.as_deref(),
+            Some("base-view" | "ontology-crosswalk" | "ontology-action" | "file-meta")
+        ) {
+            continue;
+        }
+        let mut missing = Vec::new();
+        let mut existing = BTreeMap::new();
+        for f in &fields {
+            match obj.resolve_value(&f.key, crosswalk) {
+                Some(v) if !v.display_text().trim().is_empty() => {
+                    existing.insert(f.key.clone(), v.to_json());
+                }
+                _ => missing.push(f.key.clone()),
+            }
+        }
+        if !missing.is_empty() {
+            candidates.push(ExtractionCandidateDoc {
+                path: obj.path.clone(),
+                title: obj.title.clone(),
+                kind: obj.kind,
+                has_sidecar: obj.sidecar_path.is_some(),
+                missing_fields: missing,
+                existing_properties: existing,
+            });
+        }
+    }
+
+    // Prioritize non-Markdown files without sidecars, then docs with more missing fields.
+    candidates.sort_by(|a, b| {
+        let a_prio = (a.kind != BaseObjectKind::Markdown && !a.has_sidecar) as u8;
+        let b_prio = (b.kind != BaseObjectKind::Markdown && !b.has_sidecar) as u8;
+        b_prio
+            .cmp(&a_prio)
+            .then_with(|| b.missing_fields.len().cmp(&a.missing_fields.len()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    candidates.truncate(max_candidates.max(1));
+
+    let mut prop_schema = Map::new();
+    for f in &fields {
+        let json_type = match f.value_type.as_str() {
+            "number" => "number",
+            "boolean" | "bool" => "boolean",
+            "list" | "array" => "array",
+            _ => "string",
+        };
+        let mut entry = Map::new();
+        entry.insert("type".into(), Value::String(json_type.into()));
+        entry.insert("description".into(), Value::String(f.label.clone()));
+        if !f.options.is_empty() {
+            entry.insert(
+                "enum".into(),
+                Value::Array(f.options.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        prop_schema.insert(f.key.clone(), Value::Object(entry));
+    }
+
+    let json_schema = serde_json::json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["path", "properties"],
+            "properties": {
+                "path": { "type": "string" },
+                "properties": {
+                    "type": "object",
+                    "properties": Value::Object(prop_schema)
+                },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "confidence": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                "rationale": { "type": "string" }
+            }
+        }
+    });
+
+    let field_bullets = fields
+        .iter()
+        .map(|f| {
+            if f.options.is_empty() {
+                format!("- `{}` ({}, type: {})", f.key, f.label, f.value_type)
+            } else {
+                format!(
+                    "- `{}` ({}, type: {}, options: [{}])",
+                    f.key,
+                    f.label,
+                    f.value_type,
+                    f.options.join(", ")
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let prompt_template = format!(
+        "次のドキュメント群から、以下のスキーマ項目を抽出し JSON 配列のみで返してください。\n\
+         推測できない項目は省略し、金額は数値・日付は YYYY-MM-DD 形式にしてください。\n\n\
+         ## 対象スキーマ\n{field_bullets}\n\n\
+         ## 出力形式\n\
+         ```json\n\
+         [{{\"path\": \"...\", \"properties\": {{\"status\": \"...\"}}, \"tags\": [\"...\"], \"confidence\": 0.9, \"rationale\": \"根拠\"}}]\n\
+         ```"
+    );
+
+    ExtractionSchemaBundle {
+        fields,
+        candidates,
+        prompt_template,
+        json_schema,
+    }
+}
+
+fn infer_field_value_type(key: &str) -> &'static str {
+    match key {
+        "amount" | "budget" | "price" | "total" | "total_amount" | "cost" | "score" => "number",
+        "verified" | "approved" | "archived" => "boolean",
+        "tags" => "list",
+        _ => "string",
+    }
+}
+
+/// One proposed metadata extraction for a single Vault document (from AI / Assistant / script).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionProposal {
+    pub path: String,
+    pub properties: BTreeMap<String, PropertyValue>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+}
+
+/// Parse LLM/Assistant output (raw JSON array, `{"proposals": [...]}` object, or fenced ```json``` block)
+/// into validated [`ExtractionProposal`] entries.
+pub fn parse_extraction_proposals(raw: &str) -> Result<Vec<ExtractionProposal>, Error> {
+    let trimmed = raw.trim();
+    let json_text = strip_markdown_json_fence(trimmed);
+    let parsed: Value = serde_json::from_str(json_text)
+        .map_err(|err| Error::new(format!("抽出提案 JSON の解析に失敗: {err}")))?;
+    let items = match parsed {
+        Value::Array(arr) => arr,
+        Value::Object(mut map) => match map.remove("proposals").or_else(|| map.remove("items")) {
+            Some(Value::Array(arr)) => arr,
+            _ => {
+                return Err(Error::new(
+                    "抽出提案 JSON は配列、または `proposals` 配列を含むオブジェクトにしてください",
+                ));
+            }
+        },
+        _ => {
+            return Err(Error::new(
+                "抽出提案 JSON は配列形式で指定してください",
+            ));
+        }
+    };
+
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(path) = obj
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let mut properties = BTreeMap::new();
+        if let Some(prop_map) = obj.get("properties").and_then(Value::as_object) {
+            for (raw_k, raw_v) in prop_map {
+                let k = normalize_key(raw_k);
+                if k.is_empty() {
+                    continue;
+                }
+                if let Some(pv) = PropertyValue::from_json(raw_v) {
+                    properties.insert(k, pv);
+                }
+            }
+        }
+        let tags = obj.get("tags").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().trim_start_matches('#').to_owned())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        });
+        let confidence = obj
+            .get("confidence")
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite());
+        let rationale = obj
+            .get("rationale")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if !properties.is_empty() || tags.as_ref().is_some_and(|t| !t.is_empty()) {
+            out.push(ExtractionProposal {
+                path: path.to_owned(),
+                properties,
+                tags,
+                confidence,
+                rationale,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn strip_markdown_json_fence(input: &str) -> &str {
+    if let Some(rest) = input.strip_prefix("```") {
+        let after_lang = rest
+            .split_once('\n')
+            .map(|(_, tail)| tail)
+            .unwrap_or(rest);
+        if let Some(body) = after_lang.rsplit_once("```").map(|(head, _)| head) {
+            return body.trim();
+        }
+    }
+    input
+}
+
+/// One field-level change in an [`ExtractionDocDiff`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionFieldDiff {
+    pub key: String,
+    pub before: Option<PropertyValue>,
+    pub after: PropertyValue,
+    pub will_overwrite: bool,
+}
+
+/// Reviewable per-document write plan produced by [`plan_extraction_diffs`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionDocDiff {
+    pub path: String,
+    pub target_write_path: String,
+    pub is_sidecar: bool,
+    pub diffs: Vec<ExtractionFieldDiff>,
+    #[serde(default)]
+    pub tags_after: Option<Vec<String>>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+}
+
+/// Full diff-review plan before writing AI-extracted properties into frontmatter / `*.meta.md`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtractionDiffPlan {
+    pub total_proposals: usize,
+    pub actionable_docs: usize,
+    pub total_field_changes: usize,
+    pub overwrite_count: usize,
+    pub docs: Vec<ExtractionDocDiff>,
+}
+
+/// Compute a reviewable field-level diff plan from AI [`ExtractionProposal`]s against the current
+/// [`VaultObjectRecord`]s. Existing non-empty properties are preserved unless `overwrite_existing` is true.
+pub fn plan_extraction_diffs(
+    objects: &[VaultObjectRecord],
+    proposals: &[ExtractionProposal],
+    crosswalk: Option<&PropertyCrosswalk>,
+    overwrite_existing: bool,
+) -> ExtractionDiffPlan {
+    let by_path: BTreeMap<&str, &VaultObjectRecord> =
+        objects.iter().map(|o| (o.path.as_str(), o)).collect();
+
+    let mut docs = Vec::new();
+    let mut total_field_changes = 0usize;
+    let mut overwrite_count = 0usize;
+
+    for prop in proposals {
+        let Some(obj) = by_path.get(prop.path.as_str()) else {
+            continue;
+        };
+        let mut diffs = Vec::new();
+        for (raw_k, after_val) in &prop.properties {
+            let key = crosswalk
+                .map(|cw| cw.canonical_key_for(raw_k))
+                .unwrap_or_else(|| normalize_key(raw_k));
+            if key.is_empty() {
+                continue;
+            }
+            let before = obj.resolve_value(&key, crosswalk);
+            if before.as_ref() == Some(after_val) {
+                continue;
+            }
+            let will_overwrite = before.is_some();
+            if will_overwrite && !overwrite_existing {
+                continue;
+            }
+            if will_overwrite {
+                overwrite_count += 1;
+            }
+            diffs.push(ExtractionFieldDiff {
+                key,
+                before,
+                after: after_val.clone(),
+                will_overwrite,
+            });
+        }
+
+        let tags_after = prop.tags.as_ref().and_then(|proposed| {
+            if proposed.is_empty() {
+                return None;
+            }
+            let mut merged: BTreeSet<String> = obj.tags.iter().cloned().collect();
+            let before_len = merged.len();
+            for t in proposed {
+                merged.insert(t.clone());
+            }
+            (merged.len() > before_len).then(|| merged.into_iter().collect::<Vec<_>>())
+        });
+
+        if diffs.is_empty() && tags_after.is_none() {
+            continue;
+        }
+        total_field_changes += diffs.len();
+        let is_md = obj.kind == BaseObjectKind::Markdown && !is_sidecar_meta_path(&obj.path);
+        let target_write_path = if is_md {
+            obj.path.clone()
+        } else {
+            obj.sidecar_path
+                .clone()
+                .unwrap_or_else(|| default_sidecar_path(&obj.path))
+        };
+        docs.push(ExtractionDocDiff {
+            path: obj.path.clone(),
+            target_write_path,
+            is_sidecar: !is_md,
+            diffs,
+            tags_after,
+            confidence: prop.confidence,
+            rationale: prop.rationale.clone(),
+        });
+    }
+
+    ExtractionDiffPlan {
+        total_proposals: proposals.len(),
+        actionable_docs: docs.len(),
+        total_field_changes,
+        overwrite_count,
+        docs,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3828,6 +4297,62 @@ mod tests {
             Some(PropertyValue::Bool(true))
         );
         assert_eq!(parse_inline_property_value("status", "   "), None);
+    }
+
+    #[test]
+    fn builds_extraction_schema_parses_fenced_proposals_and_plans_diffs() {
+        let mut objects = sample_research_objects();
+        let spec = BaseViewSpec::default_all();
+        let bundle = build_extraction_schema_bundle(
+            &objects,
+            &spec,
+            None,
+            Some(&["organization".into(), "amount".into(), "status".into()]),
+            10,
+        );
+        assert_eq!(bundle.fields.len(), 3);
+        assert_eq!(bundle.fields[1].value_type, "number");
+        assert!(!bundle.candidates.is_empty());
+        assert!(bundle.prompt_template.contains("organization"));
+
+        let llm_output = r#"```json
+[
+  {
+    "path": "refs/ontology_2026.pdf",
+    "properties": { "organization": "株式会社ソラネ", "amount": 150000, "status": "完了" },
+    "tags": ["verified"],
+    "confidence": 0.92,
+    "rationale": "表紙と見積表から抽出"
+  }
+]
+```"#;
+        let proposals = parse_extraction_proposals(llm_output).unwrap();
+        assert_eq!(proposals.len(), 1);
+
+        // Preserve existing `status` when overwrite_existing = false
+        let plan_safe = plan_extraction_diffs(&objects, &proposals, None, false);
+        assert_eq!(plan_safe.actionable_docs, 1);
+        assert_eq!(plan_safe.overwrite_count, 0);
+        assert!(plan_safe.docs[0].is_sidecar);
+        assert!(
+            plan_safe.docs[0]
+                .diffs
+                .iter()
+                .all(|d| d.key != "status")
+        );
+
+        // Allow overwriting existing `status` when overwrite_existing = true
+        let plan_overwrite = plan_extraction_diffs(&objects, &proposals, None, true);
+        assert_eq!(plan_overwrite.overwrite_count, 1);
+        assert!(
+            plan_overwrite.docs[0]
+                .diffs
+                .iter()
+                .any(|d| d.key == "status" && d.will_overwrite)
+        );
+        // Ensure sample_research_objects remains usable
+        objects.clear();
+        assert!(objects.is_empty());
     }
 }
 

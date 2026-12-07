@@ -1006,6 +1006,28 @@ impl Folder {
         Ok(full_path)
     }
 
+    /// Apply a reviewed [`ibis_formats::base_view::ExtractionDiffPlan`] by updating
+    /// Markdown frontmatter or `.meta.md` sidecar notes for each actionable document.
+    pub fn apply_extraction_diff_plan(
+        &self,
+        plan: &ibis_formats::base_view::ExtractionDiffPlan,
+    ) -> Result<Vec<PathBuf>, String> {
+        let mut written = Vec::with_capacity(plan.docs.len());
+        for doc in &plan.docs {
+            let mut updates = std::collections::BTreeMap::new();
+            for diff in &doc.diffs {
+                updates.insert(diff.key.clone(), Some(diff.after.clone()));
+            }
+            let saved = self.set_object_properties(
+                &doc.path,
+                &updates,
+                doc.tags_after.as_deref(),
+            )?;
+            written.push(saved);
+        }
+        Ok(written)
+    }
+
     /// Add or update a dynamic Crosswalk alias mapping in the Vault's `type: ontology-crosswalk` note.
     pub fn save_crosswalk_alias(
         &self,

@@ -19,15 +19,17 @@ use std::time::UNIX_EPOCH;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewSpec, CrosswalkPropertyDef, DEFAULT_ENTITY_KEYS,
     FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
-    SortDirection, VaultObjectRecord, audit_vault_data_health, build_vault_lineage,
-    collect_observed_property_keys, evaluate_base_view, export_base_view_xlsx,
-    export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
-    extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
-    impact_analysis_for, match_actions_for_entity, normalize_key, parse_base_view_markdown,
-    parse_file_meta_sidecar, parse_obsidian_base_yaml, parse_ontology_action_markdown,
-    parse_property_crosswalk, plan_entity_unification, render_file_meta_sidecar,
-    render_lineage_mermaid, render_property_crosswalk, resolve_vault_entities,
-    suggest_property_merges, synthesize_entity_record, update_markdown_frontmatter_props,
+    SortDirection, VaultObjectRecord, audit_vault_data_health, build_extraction_schema_bundle,
+    build_vault_lineage, collect_observed_property_keys, default_sidecar_path, evaluate_base_view,
+    export_base_view_xlsx, export_ontology_jsonld, extract_csv_lightweight_meta,
+    extract_markdown_frontmatter_props, extract_ooxml_lightweight_meta,
+    extract_pdf_lightweight_meta, golden_record_to_prefill_payload, impact_analysis_for,
+    is_sidecar_meta_path, match_actions_for_entity, normalize_key, parse_base_view_markdown,
+    parse_extraction_proposals, parse_file_meta_sidecar, parse_obsidian_base_yaml,
+    parse_ontology_action_markdown, parse_property_crosswalk, plan_entity_unification,
+    plan_extraction_diffs, render_file_meta_sidecar, render_lineage_mermaid,
+    render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
+    synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
 use serde_json::{Value, json};
 
@@ -98,6 +100,14 @@ pub(crate) fn tools() -> Vec<Tool> {
             run: export_vault_jsonld,
         },
         Tool {
+            name: "app_prepare_vault_extraction_schema",
+            description: "Inspect a Vault folder and build a schema-driven AI extraction bundle (target fields, candidate files missing properties, JSON Schema, and prompt template) for non-destructive frontmatter / *.meta.md sidecar enrichment.",
+            access: Access::Read,
+            returns_content: true,
+            schema: &schema_prepare_extraction,
+            run: prepare_extraction_schema,
+        },
+        Tool {
             name: "app_apply_vault_crosswalk_alias",
             description: "Persist an approved dynamic Crosswalk alias mapping (alias_key -> canonical_key) into the Vault's OKF `type: ontology-crosswalk` Markdown note under allowed directories.",
             access: Access::File,
@@ -112,6 +122,14 @@ pub(crate) fn tools() -> Vec<Tool> {
             returns_content: true,
             schema: &schema_unify_variants,
             run: unify_entity_variants,
+        },
+        Tool {
+            name: "app_apply_vault_sidecar_extraction",
+            description: "Preview (dry_run=true, default) or apply (dry_run=false) AI-proposed structured metadata extractions to Markdown frontmatter and non-destructive *.meta.md sidecar notes with field-level diff review.",
+            access: Access::File,
+            returns_content: true,
+            schema: &schema_apply_extraction,
+            run: apply_sidecar_extraction,
         },
         Tool {
             name: "app_export_vault_base_xlsx",
@@ -1058,6 +1076,198 @@ fn export_vault_base_xlsx(service: &mut Service, args: &Value) -> Result<Value, 
     }))
 }
 
+fn schema_prepare_extraction() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "view_path",
+                string("Optional Vault-relative path to a *.base.md or .base view to derive target schema fields from."),
+            ),
+            (
+                "fields",
+                json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional explicit property keys to extract (overrides view columns)."
+                }),
+            ),
+            (
+                "limit",
+                integer("Maximum candidate documents to return (default 20, max 100)."),
+            ),
+        ],
+        &["vault_dir"],
+    )
+}
+
+fn schema_apply_extraction() -> Value {
+    object(
+        &[
+            (
+                "vault_dir",
+                string("Absolute path to the Vault or working folder under --allow-dir."),
+            ),
+            (
+                "proposals_json",
+                string("JSON array (or fenced ```json``` block / {\"proposals\": [...]}) of extracted metadata proposals."),
+            ),
+            (
+                "overwrite_existing",
+                json!({
+                    "type": "boolean",
+                    "description": "Whether to overwrite already populated properties (default false — only fills missing properties)."
+                }),
+            ),
+            (
+                "dry_run",
+                json!({
+                    "type": "boolean",
+                    "description": "When true (default), only return the field-level diff review plan without writing any files."
+                }),
+            ),
+        ],
+        &["vault_dir", "proposals_json"],
+    )
+}
+
+fn prepare_extraction_schema(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_root = resolve_vault_dir(svc, args)?;
+    let scanned = scan_vault_folder(&vault_root);
+    let view_spec = if let Some(vp) = args.opt_str("view_path")? {
+        scanned
+            .views
+            .iter()
+            .find(|v| v.path == vp)
+            .cloned()
+            .ok_or_else(|| ToolError::new("not_found", format!("Base view not found: {vp}")))?
+    } else {
+        synthesize_instant_base(&scanned.objects, scanned.crosswalk.as_ref())
+    };
+    let explicit_fields: Option<Vec<String>> = args
+        .get("fields")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let limit = args.opt_usize("limit")?.unwrap_or(20).clamp(1, 100);
+    let bundle = build_extraction_schema_bundle(
+        &scanned.objects,
+        &view_spec,
+        scanned.crosswalk.as_ref(),
+        explicit_fields.as_deref(),
+        limit,
+    );
+    Ok(json!({
+        "vault_dir": paths::shown(&vault_root),
+        "view_title": view_spec.title,
+        "field_count": bundle.fields.len(),
+        "candidate_count": bundle.candidates.len(),
+        "bundle": bundle,
+    }))
+}
+
+fn apply_sidecar_extraction(svc: &mut Service, args: &Value) -> Result<Value, ToolError> {
+    let vault_root = resolve_vault_dir(svc, args)?;
+    let proposals_raw = args.str_arg("proposals_json")?;
+    let overwrite_existing = args.opt_bool("overwrite_existing")?.unwrap_or(false);
+    let dry_run = args.opt_bool("dry_run")?.unwrap_or(true);
+
+    let proposals = parse_extraction_proposals(proposals_raw)
+        .map_err(|err| ToolError::new("invalid_argument", err.to_string()))?;
+    let scanned = scan_vault_folder(&vault_root);
+    let plan = plan_extraction_diffs(
+        &scanned.objects,
+        &proposals,
+        scanned.crosswalk.as_ref(),
+        overwrite_existing,
+    );
+
+    if dry_run {
+        return Ok(json!({
+            "vault_dir": paths::shown(&vault_root),
+            "dry_run": true,
+            "applied_count": 0,
+            "plan": plan,
+        }));
+    }
+
+    let mut written_paths = Vec::with_capacity(plan.docs.len());
+    for doc in &plan.docs {
+        let mut updates: BTreeMap<String, Option<PropertyValue>> = BTreeMap::new();
+        for diff in &doc.diffs {
+            updates.insert(diff.key.clone(), Some(diff.after.clone()));
+        }
+        let target_full = vault_root.join(&doc.target_write_path);
+        if !doc.is_sidecar && !is_sidecar_meta_path(&doc.path) {
+            let existing = std::fs::read_to_string(&target_full)
+                .map_err(|err| ToolError::new("io_error", format!("failed to read note: {err}")))?;
+            let updated = update_markdown_frontmatter_props(
+                &existing,
+                &updates,
+                doc.tags_after.as_deref(),
+            );
+            std::fs::write(&target_full, updated.as_bytes()).map_err(|err| {
+                ToolError::new("io_error", format!("failed to write note: {err}"))
+            })?;
+        } else {
+            let sidecar_rel = if doc.target_write_path.is_empty() {
+                default_sidecar_path(&doc.path)
+            } else {
+                doc.target_write_path.clone()
+            };
+            let sidecar_full = vault_root.join(&sidecar_rel);
+            let existing_text = std::fs::read_to_string(&sidecar_full).ok();
+            let mut sidecar = existing_text
+                .as_deref()
+                .and_then(|txt| parse_file_meta_sidecar(&sidecar_rel, txt).ok().flatten())
+                .unwrap_or_else(|| FileMetaSidecar {
+                    sidecar_path: sidecar_rel.clone(),
+                    target_path: doc.path.clone(),
+                    target_sha256: None,
+                    title: None,
+                    tags: Vec::new(),
+                    properties: BTreeMap::new(),
+                });
+            for (k, val_opt) in &updates {
+                if let Some(v) = val_opt {
+                    sidecar.properties.insert(k.clone(), v.clone());
+                }
+            }
+            if let Some(tags) = &doc.tags_after {
+                sidecar.tags = tags.clone();
+            }
+            if let Some(parent) = sidecar_full.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    ToolError::new("io_error", format!("failed to create sidecar dir: {err}"))
+                })?;
+            }
+            let rendered = render_file_meta_sidecar(&sidecar, existing_text.as_deref());
+            std::fs::write(&sidecar_full, rendered.as_bytes()).map_err(|err| {
+                ToolError::new("io_error", format!("failed to write sidecar: {err}"))
+            })?;
+        }
+        written_paths.push(doc.target_write_path.clone());
+    }
+
+    Ok(json!({
+        "vault_dir": paths::shown(&vault_root),
+        "dry_run": false,
+        "applied_count": written_paths.len(),
+        "written_paths": written_paths,
+        "plan": plan,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1238,5 +1448,61 @@ mod tests {
             )
             .is_err()
         );
+
+        // 11. Prepare AI extraction schema bundle -> prioritizes data/sample.csv (no sidecar yet)
+        let prep = prepare_extraction_schema(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "fields": ["organization", "amount", "status"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(prep["field_count"], 3);
+        assert!(prep["candidate_count"].as_u64().unwrap() >= 1);
+        assert_eq!(
+            prep["bundle"]["candidates"][0]["path"],
+            "data/sample.csv"
+        );
+
+        // 12. Preview (dry_run=true) and apply (dry_run=false) AI-extracted sidecar metadata
+        let proposals = r#"```json
+[
+  {
+    "path": "data/sample.csv",
+    "properties": { "organization": "株式会社ソラネ", "amount": 42000, "status": "確認済" },
+    "tags": ["ai-extracted"],
+    "confidence": 0.95
+  }
+]
+```"#;
+        let dry_ext = apply_sidecar_extraction(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "proposals_json": proposals,
+                "dry_run": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(dry_ext["applied_count"], 0);
+        assert_eq!(dry_ext["plan"]["actionable_docs"], 1);
+        assert!(!root.join("data/sample.csv.meta.md").exists());
+
+        let exec_ext = apply_sidecar_extraction(
+            &mut svc,
+            &json!({
+                "vault_dir": dir_str,
+                "proposals_json": proposals,
+                "dry_run": false
+            }),
+        )
+        .unwrap();
+        assert_eq!(exec_ext["applied_count"], 1);
+        assert!(root.join("data/sample.csv.meta.md").is_file());
+        let sc_text = std::fs::read_to_string(root.join("data/sample.csv.meta.md")).unwrap();
+        assert!(sc_text.contains("株式会社ソラネ"));
+        assert!(sc_text.contains("42000"));
+        assert!(sc_text.contains("ai-extracted"));
     }
 }
