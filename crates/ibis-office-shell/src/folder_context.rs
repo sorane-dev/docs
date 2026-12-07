@@ -800,6 +800,12 @@ impl Folder {
         self.markdown_index.data_health()
     }
 
+    pub fn classification_taxonomy(
+        &self,
+    ) -> &ibis_formats::classification_taxonomy::ClassificationTaxonomy {
+        self.markdown_index.classification_taxonomy()
+    }
+
     /// Create or update a non-destructive sidecar metadata note (`*.meta.md`) for `target_relative`,
     /// preserving any existing Markdown body and keeping the target binary untouched.
     pub fn save_sidecar_meta(

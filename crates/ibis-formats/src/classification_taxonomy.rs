@@ -817,6 +817,29 @@ impl ClassificationTaxonomy {
             .unwrap_or_else(Self::builtin_default)
     }
 
+    /// Resolve the effective classification taxonomy from an in-memory Vault file list
+    /// (WASM / test friendly counterpart to [`Self::resolve_for_dir`]).
+    pub fn resolve_from_in_memory_files(files: &[(&str, &[u8])]) -> Self {
+        let mut base = Self::builtin_default();
+        for cand in PROJECT_TAXONOMY_CANDIDATES {
+            let norm_cand = cand.trim_start_matches("./");
+            if let Some((_, bytes)) = files
+                .iter()
+                .find(|(path, _)| path.trim_start_matches("./") == norm_cand)
+                && let Ok(text) = std::str::from_utf8(bytes)
+                && let Ok(custom) = Self::from_yaml(text)
+            {
+                if !custom.extends.is_empty() {
+                    return custom;
+                }
+                base.merge_from(&custom);
+                base.profile = custom.profile;
+                return base;
+            }
+        }
+        base
+    }
+
     /// Look up a single tag definition by id, canonical label, or alias.
     pub fn find_tag(&self, raw: &str) -> Option<&TagDefinition> {
         let norm = normalize_tag_token(raw);

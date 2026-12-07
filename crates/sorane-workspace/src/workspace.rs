@@ -2299,6 +2299,7 @@ impl SoraneWorkspace {
             vault.base_views(),
             vault.merged_crosswalk(),
             &search_text,
+            Some(vault.classification_taxonomy()),
         );
         let bytes = match ibis_formats::base_view::export_base_view_xlsx(&result, &result.title) {
             Ok(b) => b,
@@ -2429,23 +2430,27 @@ impl SoraneWorkspace {
             views,
             crosswalk,
             &search_text,
+            Some(vault.classification_taxonomy()),
         );
         let group_by = self.base_view.group_by.as_deref();
+        let taxonomy = Some(vault.classification_taxonomy());
         let rendered = if as_marp_deck {
-            ibis_formats::base_view::render_base_marp_deck(
+            ibis_formats::base_view::render_base_marp_deck_with_taxonomy(
                 &result,
                 objects,
                 crosswalk,
                 None,
                 group_by,
+                taxonomy,
             )
         } else {
-            ibis_formats::base_view::render_base_markdown_report(
+            ibis_formats::base_view::render_base_markdown_report_with_taxonomy(
                 &result,
                 objects,
                 crosswalk,
                 None,
                 group_by,
+                taxonomy,
             )
         };
         #[cfg(not(target_family = "wasm"))]
@@ -2504,8 +2509,12 @@ impl SoraneWorkspace {
             let objects = vault.base_objects();
             let crosswalk = vault.merged_crosswalk();
             let clusters = vault.entity_clusters();
-            let tables =
-                ibis_formats::base_view::vault_ontology_to_qtables(objects, crosswalk, clusters);
+            let tables = ibis_formats::base_view::vault_ontology_to_qtables_with_taxonomy(
+                objects,
+                crosswalk,
+                clusters,
+                Some(vault.classification_taxonomy()),
+            );
             match ibis_doc_model::query::sqlite_query_datasets(&tables, &sql, &[], 100, 256 * 1024)
             {
                 Ok(res) => {
@@ -2582,28 +2591,34 @@ impl SoraneWorkspace {
         #[cfg(not(target_family = "wasm"))]
         {
             use ibis_formats::base_view::{
-                OntologyActionKind, apply_golden_record_to_template_bytes, evaluate_base_view,
-                export_base_view_xlsx, golden_record_to_prefill_payload, match_actions_for_entity,
-                render_base_markdown_report, render_base_marp_deck, render_vault_tech_review_deck,
+                OntologyActionKind, apply_golden_record_to_template_bytes,
+                evaluate_base_view_with_taxonomy, export_base_view_xlsx,
+                golden_record_to_prefill_payload, match_actions_for_entity,
+                render_base_markdown_report_with_taxonomy, render_base_marp_deck_with_taxonomy,
+                render_vault_tech_review_deck,
             };
+            let taxonomy = Some(vault.classification_taxonomy());
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             let res: Result<(String, Vec<u8>, &'static str), String> = match action_kind {
                 OntologyActionKind::GenerateMarpDeck => {
-                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
-                    let md = render_base_marp_deck(
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    let md = render_base_marp_deck_with_taxonomy(
                         &eval,
                         &scoped,
                         crosswalk,
                         Some(&golden),
                         Some("status"),
+                        taxonomy,
                     );
                     Ok((format!("entity-deck-{ts}.md"), md.into_bytes(), "Marp スライド"))
                 }
                 OntologyActionKind::GenerateTechReviewDeck => {
-                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
                     let md = render_vault_tech_review_deck(
                         &eval,
                         &scoped,
@@ -2618,13 +2633,15 @@ impl SoraneWorkspace {
                     ))
                 }
                 OntologyActionKind::GenerateMarkdownReport => {
-                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
-                    let md = render_base_markdown_report(
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
+                    let md = render_base_markdown_report_with_taxonomy(
                         &eval,
                         &scoped,
                         crosswalk,
                         Some(&golden),
                         Some("status"),
+                        taxonomy,
                     );
                     Ok((
                         format!("entity-report-{ts}.md"),
@@ -2633,7 +2650,8 @@ impl SoraneWorkspace {
                     ))
                 }
                 OntologyActionKind::ExportBaseXlsx => {
-                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    let eval =
+                        evaluate_base_view_with_taxonomy(&scoped, &spec, crosswalk, "", taxonomy);
                     export_base_view_xlsx(&eval, &golden.canonical_label)
                         .map(|bytes| (format!("entity-table-{ts}.xlsx"), bytes, "比較表 XLSX"))
                         .map_err(|e| e.to_string())

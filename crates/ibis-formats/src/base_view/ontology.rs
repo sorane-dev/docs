@@ -599,6 +599,26 @@ pub fn build_extraction_schema_bundle(
     explicit_fields: Option<&[String]>,
     max_candidates: usize,
 ) -> ExtractionSchemaBundle {
+    build_extraction_schema_bundle_with_taxonomy(
+        objects,
+        view_spec,
+        crosswalk,
+        explicit_fields,
+        max_candidates,
+        None,
+    )
+}
+
+/// Build an [`ExtractionSchemaBundle`] using an optional workspace
+/// [`crate::classification_taxonomy::ClassificationTaxonomy`] for `block_external_ai` filtering.
+pub fn build_extraction_schema_bundle_with_taxonomy(
+    objects: &[VaultObjectRecord],
+    view_spec: &BaseViewSpec,
+    crosswalk: Option<&PropertyCrosswalk>,
+    explicit_fields: Option<&[String]>,
+    max_candidates: usize,
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> ExtractionSchemaBundle {
     const READONLY_BUILTIN: &[&str] = &[
         "title",
         "kind",
@@ -679,7 +699,11 @@ pub fn build_extraction_schema_bundle(
         ) {
             continue;
         }
-        if obj.effective_classification().block_external_ai {
+        let policy = match taxonomy {
+            Some(tax) => obj.effective_classification_with_taxonomy(tax),
+            None => obj.effective_classification(),
+        };
+        if policy.block_external_ai {
             skipped_external_ai_blocked += 1;
             continue;
         }

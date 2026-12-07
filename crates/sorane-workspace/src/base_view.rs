@@ -13,7 +13,7 @@ use gpui_kit::*;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewLayout, BaseViewResult, BaseViewSpec,
     DataHealthIssueKind, PropertyCrosswalk, SortDirection, VaultObjectRecord,
-    default_column_label, evaluate_base_view, group_base_rows,
+    default_column_label, evaluate_base_view_with_taxonomy, group_base_rows,
     suggest_board_group_key, suggest_property_merges, synthesize_instant_base,
 };
 
@@ -155,9 +155,10 @@ pub fn evaluate_workspace_base(
     views: &[BaseViewSpec],
     crosswalk: Option<&PropertyCrosswalk>,
     search_text: &str,
+    taxonomy: Option<&ibis_formats::classification_taxonomy::ClassificationTaxonomy>,
 ) -> BaseViewResult {
     let spec = state.effective_spec(views, objects, crosswalk);
-    evaluate_base_view(objects, &spec, crosswalk, search_text)
+    evaluate_base_view_with_taxonomy(objects, &spec, crosswalk, search_text, taxonomy)
 }
 
 /// Render the Live Base View pane.
@@ -232,7 +233,14 @@ pub fn render_live_base_view(
     let views = vault.base_views();
     let crosswalk = vault.merged_crosswalk();
     let search_text = ws.base_view.search_input.read(cx).value().to_string();
-    let result = evaluate_workspace_base(&ws.base_view, objects, views, crosswalk, &search_text);
+    let result = evaluate_workspace_base(
+        &ws.base_view,
+        objects,
+        views,
+        crosswalk,
+        &search_text,
+        Some(vault.classification_taxonomy()),
+    );
     let health = vault.data_health();
 
     // Header toolbar: title, view selector, health badge, save view, width toggle, XLSX export, close

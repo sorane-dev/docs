@@ -19,22 +19,24 @@ use std::time::UNIX_EPOCH;
 use ibis_formats::base_view::{
     BaseObjectKind, BaseSortSpec, BaseViewSpec, CrosswalkPropertyDef, DEFAULT_ENTITY_KEYS,
     FileMetaSidecar, OntologyActionKind, OntologyActionSpec, PropertyCrosswalk,
-    PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord, audit_vault_data_health,
-    build_extraction_schema_bundle, build_vault_lineage, collect_observed_property_keys,
-    default_sidecar_path, evaluate_base_view, export_base_view_xlsx,
-    export_ontology_jsonld, extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
+    PropertySourceLayer, PropertyValue, SortDirection, VaultObjectRecord,
+    audit_vault_data_health_with_taxonomy, build_extraction_schema_bundle_with_taxonomy,
+    build_vault_lineage, collect_observed_property_keys, default_sidecar_path,
+    evaluate_base_view_with_taxonomy, export_base_view_xlsx, export_ontology_jsonld,
+    extract_csv_lightweight_meta, extract_markdown_frontmatter_props,
     extract_ooxml_lightweight_meta, extract_pdf_lightweight_meta, golden_record_to_prefill_payload,
     impact_analysis_for, is_sidecar_meta_path, match_actions_for_entity, normalize_key,
     parse_base_view_markdown, parse_extraction_proposals, parse_file_meta_sidecar,
     parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
-    plan_entity_unification, plan_extraction_diffs, render_base_markdown_report,
-    render_base_marp_deck, render_file_meta_sidecar, render_lineage_mermaid,
-    render_vault_tech_review_deck,
-    render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
+    plan_entity_unification, plan_extraction_diffs, render_base_markdown_report_with_taxonomy,
+    render_base_marp_deck_with_taxonomy, render_file_meta_sidecar, render_lineage_mermaid,
+    render_property_crosswalk, render_vault_tech_review_deck, resolve_vault_entities,
+    suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables};
+use ibis_formats::base_view::{csv_text_to_qtable, vault_ontology_to_qtables_with_taxonomy};
+use ibis_formats::classification_taxonomy::ClassificationTaxonomy;
 use serde_json::{Value, json};
 
 use crate::catalog::{Access, Tool, integer, object, string};
@@ -398,6 +400,7 @@ struct ScannedVault {
     views: Vec<BaseViewSpec>,
     crosswalk: Option<PropertyCrosswalk>,
     actions: Vec<OntologyActionSpec>,
+    taxonomy: ClassificationTaxonomy,
     truncated: bool,
 }
 
@@ -580,11 +583,13 @@ fn scan_vault_folder(root: &Path) -> ScannedVault {
     }
 
     actions.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    let taxonomy = ClassificationTaxonomy::resolve_for_dir(Some(root), None);
     ScannedVault {
         objects,
         views,
         crosswalk: merged_cw,
         actions,
+        taxonomy,
         truncated,
     }
 }
@@ -713,7 +718,13 @@ fn query_base(service: &mut Service, args: &Value) -> Result<Value, ToolError> {
 
     let search = args.opt_str("search")?.unwrap_or("");
     let limit = args.opt_usize("limit")?.unwrap_or(100).clamp(1, 500);
-    let result = evaluate_base_view(&scanned.objects, &spec, scanned.crosswalk.as_ref(), search);
+    let result = evaluate_base_view_with_taxonomy(
+        &scanned.objects,
+        &spec,
+        scanned.crosswalk.as_ref(),
+        search,
+        Some(&scanned.taxonomy),
+    );
 
     let rows_json: Vec<Value> = result
         .rows
@@ -813,11 +824,12 @@ fn get_data_health(service: &mut Service, args: &Value) -> Result<Value, ToolErr
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let report = audit_vault_data_health(
+    let report = audit_vault_data_health_with_taxonomy(
         &scanned.objects,
         scanned.crosswalk.as_ref(),
         now_epoch,
         stale_days,
+        Some(&scanned.taxonomy),
     );
     Ok(json!({
         "vault_dir": paths::shown(&root),
@@ -1079,7 +1091,13 @@ fn export_vault_base_xlsx(service: &mut Service, args: &Value) -> Result<Value, 
         }
     }
     let search = args.opt_str("search")?.unwrap_or("");
-    let result = evaluate_base_view(&scanned.objects, &spec, scanned.crosswalk.as_ref(), search);
+    let result = evaluate_base_view_with_taxonomy(
+        &scanned.objects,
+        &spec,
+        scanned.crosswalk.as_ref(),
+        search,
+        Some(&scanned.taxonomy),
+    );
     let bytes = export_base_view_xlsx(&result, &result.title)
         .map_err(|err| ToolError::new("export_error", err.to_string()))?;
     if let Some(parent) = out_path.parent() {
@@ -1181,12 +1199,13 @@ fn prepare_extraction_schema(svc: &mut Service, args: &Value) -> Result<Value, T
         })
         .filter(|v| !v.is_empty());
     let limit = args.opt_usize("limit")?.unwrap_or(20).clamp(1, 100);
-    let bundle = build_extraction_schema_bundle(
+    let bundle = build_extraction_schema_bundle_with_taxonomy(
         &scanned.objects,
         &view_spec,
         scanned.crosswalk.as_ref(),
         explicit_fields.as_deref(),
         limit,
+        Some(&scanned.taxonomy),
     );
     Ok(json!({
         "vault_dir": paths::shown(&vault_root),
@@ -1532,7 +1551,13 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
         OntologyActionKind::GenerateMarkdownReport
         | OntologyActionKind::GenerateMarpDeck
         | OntologyActionKind::GenerateTechReviewDeck => {
-            let eval = evaluate_base_view(&scoped_objects, &view_spec, scanned.crosswalk.as_ref(), "");
+            let eval = evaluate_base_view_with_taxonomy(
+                &scoped_objects,
+                &view_spec,
+                scanned.crosswalk.as_ref(),
+                "",
+                Some(&scanned.taxonomy),
+            );
             let rendered = match action_kind {
                 OntologyActionKind::GenerateTechReviewDeck => render_vault_tech_review_deck(
                     &eval,
@@ -1541,19 +1566,21 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                     golden_opt.as_ref(),
                     effective_group_by.as_deref(),
                 ),
-                OntologyActionKind::GenerateMarpDeck => render_base_marp_deck(
+                OntologyActionKind::GenerateMarpDeck => render_base_marp_deck_with_taxonomy(
                     &eval,
                     &scoped_objects,
                     scanned.crosswalk.as_ref(),
                     golden_opt.as_ref(),
                     effective_group_by.as_deref(),
+                    Some(&scanned.taxonomy),
                 ),
-                _ => render_base_markdown_report(
+                _ => render_base_markdown_report_with_taxonomy(
                     &eval,
                     &scoped_objects,
                     scanned.crosswalk.as_ref(),
                     golden_opt.as_ref(),
                     effective_group_by.as_deref(),
+                    Some(&scanned.taxonomy),
                 ),
             };
             let kind_str = match action_kind {
@@ -1606,7 +1633,13 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
             }))
         }
         OntologyActionKind::ExportBaseXlsx => {
-            let eval = evaluate_base_view(&scoped_objects, &view_spec, scanned.crosswalk.as_ref(), "");
+            let eval = evaluate_base_view_with_taxonomy(
+                &scoped_objects,
+                &view_spec,
+                scanned.crosswalk.as_ref(),
+                "",
+                Some(&scanned.taxonomy),
+            );
             if dry_run {
                 return Ok(json!({
                     "action_id": action_id,
@@ -1696,7 +1729,12 @@ fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> 
         DEFAULT_ENTITY_KEYS,
     );
     let mut tables =
-        vault_ontology_to_qtables(&scanned.objects, scanned.crosswalk.as_ref(), &clusters);
+        vault_ontology_to_qtables_with_taxonomy(
+            &scanned.objects,
+            scanned.crosswalk.as_ref(),
+            &clusters,
+            Some(&scanned.taxonomy),
+        );
 
     let mut registered_tables = vec![
         "vault_objects".to_owned(),

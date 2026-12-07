@@ -48,12 +48,28 @@ pub fn render_base_markdown_report(
     golden: Option<&GoldenEntityRecord>,
     group_by: Option<&str>,
 ) -> String {
+    render_base_markdown_report_with_taxonomy(result, objects, crosswalk, golden, group_by, None)
+}
+
+/// Generate a portable Markdown summary & comparison report using an optional workspace
+/// [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn render_base_markdown_report_with_taxonomy(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> String {
     let included_paths: BTreeSet<&str> = result.rows.iter().map(|r| r.path.as_str()).collect();
     let included_objs: Vec<&VaultObjectRecord> = objects
         .iter()
         .filter(|o| included_paths.contains(o.path.as_str()))
         .collect();
-    let policy = aggregate_vault_classification(&included_objs);
+    let policy = match taxonomy {
+        Some(tax) => aggregate_vault_classification_with_taxonomy(&included_objs, tax),
+        None => aggregate_vault_classification(&included_objs),
+    };
 
     let report_title = if let Some(g) = golden {
         format!("{} — {} レポート", result.title, g.canonical_label)
@@ -203,12 +219,28 @@ pub fn render_base_marp_deck(
     golden: Option<&GoldenEntityRecord>,
     group_by: Option<&str>,
 ) -> String {
+    render_base_marp_deck_with_taxonomy(result, objects, crosswalk, golden, group_by, None)
+}
+
+/// Generate a ready-to-present Marp Markdown slide deck (`marp: true`) using an optional
+/// workspace [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn render_base_marp_deck_with_taxonomy(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> String {
     let included_paths: BTreeSet<&str> = result.rows.iter().map(|r| r.path.as_str()).collect();
     let included_objs: Vec<&VaultObjectRecord> = objects
         .iter()
         .filter(|o| included_paths.contains(o.path.as_str()))
         .collect();
-    let policy = aggregate_vault_classification(&included_objs);
+    let policy = match taxonomy {
+        Some(tax) => aggregate_vault_classification_with_taxonomy(&included_objs, tax),
+        None => aggregate_vault_classification(&included_objs),
+    };
 
     let deck_title = if let Some(g) = golden {
         format!("{} — {}", result.title, g.canonical_label)
@@ -622,13 +654,27 @@ pub fn vault_ontology_to_qtables(
     crosswalk: Option<&PropertyCrosswalk>,
     clusters: &[EntityCluster],
 ) -> Vec<(String, ibis_doc_model::query::QTable)> {
+    vault_ontology_to_qtables_with_taxonomy(objects, crosswalk, clusters, None)
+}
+
+/// Materialize the Vault's dynamic ontology into normalized [`ibis_doc_model::query::QTable`]s
+/// using an optional workspace [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn vault_ontology_to_qtables_with_taxonomy(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    clusters: &[EntityCluster],
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> Vec<(String, ibis_doc_model::query::QTable)> {
     use ibis_doc_model::query::QTable;
 
     let mut obj_rows = Vec::with_capacity(objects.len());
     let mut prop_rows = Vec::new();
 
     for obj in objects {
-        let policy = obj.effective_classification();
+        let policy = match taxonomy {
+            Some(tax) => obj.effective_classification_with_taxonomy(tax),
+            None => obj.effective_classification(),
+        };
         obj_rows.push(vec![
             CellValue::Text(obj.path.clone()),
             CellValue::Text(obj.title.clone()),

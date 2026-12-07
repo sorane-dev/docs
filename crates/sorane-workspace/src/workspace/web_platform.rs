@@ -73,6 +73,7 @@ pub struct Folder {
     ontology_actions: Vec<ibis_formats::base_view::OntologyActionSpec>,
     entity_clusters: Vec<ibis_formats::base_view::EntityCluster>,
     data_health: ibis_formats::base_view::DataHealthReport,
+    classification_taxonomy: ibis_formats::classification_taxonomy::ClassificationTaxonomy,
 }
 
 fn extract_tags(content: &str) -> Vec<String> {
@@ -213,6 +214,8 @@ impl Folder {
             ontology_actions: Vec::new(),
             entity_clusters: Vec::new(),
             data_health: ibis_formats::base_view::DataHealthReport::default(),
+            classification_taxonomy:
+                ibis_formats::classification_taxonomy::ClassificationTaxonomy::builtin_default(),
         })
     }
 
@@ -245,6 +248,8 @@ impl Folder {
             ontology_actions: Vec::new(),
             entity_clusters: Vec::new(),
             data_health: ibis_formats::base_view::DataHealthReport::default(),
+            classification_taxonomy:
+                ibis_formats::classification_taxonomy::ClassificationTaxonomy::builtin_default(),
         };
         folder.rebuild_index();
         folder
@@ -307,6 +312,10 @@ impl Folder {
             .map(|(k, v)| (k.as_str(), v.as_bytes()))
             .collect();
         let indexed = ibis_formats::base_view::index_in_memory_vault_files(&file_pairs);
+        self.classification_taxonomy =
+            ibis_formats::classification_taxonomy::ClassificationTaxonomy::resolve_from_in_memory_files(
+                &file_pairs,
+            );
         self.base_objects = indexed.objects;
         self.base_views = indexed.views;
         self.merged_crosswalk = indexed.crosswalk;
@@ -316,11 +325,12 @@ impl Folder {
             self.merged_crosswalk.as_ref(),
             ibis_formats::base_view::DEFAULT_ENTITY_KEYS,
         );
-        self.data_health = ibis_formats::base_view::audit_vault_data_health(
+        self.data_health = ibis_formats::base_view::audit_vault_data_health_with_taxonomy(
             &self.base_objects,
             self.merged_crosswalk.as_ref(),
             0,
             90,
+            Some(&self.classification_taxonomy),
         );
 
         let mut spec_pairs: Vec<(String, ibis_formats::binding_ir::BindingSpec)> = Vec::new();
@@ -558,6 +568,12 @@ impl Folder {
 
     pub fn data_health(&self) -> &ibis_formats::base_view::DataHealthReport {
         &self.data_health
+    }
+
+    pub fn classification_taxonomy(
+        &self,
+    ) -> &ibis_formats::classification_taxonomy::ClassificationTaxonomy {
+        &self.classification_taxonomy
     }
 
     pub fn save_sidecar_meta(

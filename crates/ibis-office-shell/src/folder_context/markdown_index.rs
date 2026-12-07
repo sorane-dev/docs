@@ -49,7 +49,7 @@ pub(super) struct RawLink {
 use ibis_formats::base_view::{
     BaseObjectKind, BaseViewSpec, DEFAULT_ENTITY_KEYS, DataHealthReport, EntityCluster,
     FileMetaSidecar, OntologyActionSpec, PropertyCrosswalk, PropertySourceLayer, PropertyValue,
-    VaultObjectRecord, audit_vault_data_health, extract_csv_lightweight_meta,
+    VaultObjectRecord, audit_vault_data_health_with_taxonomy, extract_csv_lightweight_meta,
     extract_markdown_frontmatter_props, extract_ooxml_lightweight_meta,
     extract_pdf_lightweight_meta, parse_base_view_markdown, parse_file_meta_sidecar,
     parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
@@ -59,6 +59,7 @@ use ibis_formats::binding_ir::{
     BindingSpec, VaultExtractedSource, extract_vault_source_bytes, is_vault_binding_spec_path,
     load_vault_binding_spec,
 };
+use ibis_formats::classification_taxonomy::ClassificationTaxonomy;
 use ibis_formats::form_assist::{
     FormMapping, PresentationRequestNote, VaultCredentialSummary, VaultProfile,
     parse_credential_bytes, parse_form_mapping_markdown, parse_presentation_request_markdown,
@@ -131,6 +132,7 @@ pub(super) struct MarkdownIndex {
     ontology_actions: Vec<OntologyActionSpec>,
     entity_clusters: Vec<EntityCluster>,
     data_health: DataHealthReport,
+    classification_taxonomy: ClassificationTaxonomy,
     pub(super) partial: bool,
     #[cfg(test)]
     pub(super) cache_hits: usize,
@@ -470,6 +472,8 @@ impl MarkdownIndex {
         ) {
             log::warn!("Failed to sync vault base SQL tables: {err}");
         }
+        let classification_taxonomy =
+            ClassificationTaxonomy::resolve_for_dir(Some(&folder.root), None);
         let entity_clusters = resolve_vault_entities(
             &base_objects,
             merged_crosswalk.as_ref(),
@@ -479,11 +483,12 @@ impl MarkdownIndex {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let data_health = audit_vault_data_health(
+        let data_health = audit_vault_data_health_with_taxonomy(
             &base_objects,
             merged_crosswalk.as_ref(),
             now_epoch,
             90,
+            Some(&classification_taxonomy),
         );
 
         Self {
@@ -503,6 +508,7 @@ impl MarkdownIndex {
             ontology_actions,
             entity_clusters,
             data_health,
+            classification_taxonomy,
             partial: incomplete
                 || markdown.next().is_some()
                 || folder.truncated
@@ -596,6 +602,10 @@ impl MarkdownIndex {
 
     pub(super) fn data_health(&self) -> &DataHealthReport {
         &self.data_health
+    }
+
+    pub(super) fn classification_taxonomy(&self) -> &ClassificationTaxonomy {
+        &self.classification_taxonomy
     }
 
     pub(super) fn search(

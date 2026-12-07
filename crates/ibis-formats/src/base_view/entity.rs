@@ -464,6 +464,18 @@ pub fn audit_vault_data_health(
     now_epoch: u64,
     stale_days: u64,
 ) -> DataHealthReport {
+    audit_vault_data_health_with_taxonomy(objects, crosswalk, now_epoch, stale_days, None)
+}
+
+/// Audit a Vault's data health using an optional workspace
+/// [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn audit_vault_data_health_with_taxonomy(
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    now_epoch: u64,
+    stale_days: u64,
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> DataHealthReport {
     let mut issues = Vec::new();
     let mut drift_count = 0usize;
     let mut variant_count = 0usize;
@@ -595,7 +607,11 @@ pub fn audit_vault_data_health(
             || SENSITIVE_PROP_KEYS
                 .iter()
                 .any(|k| obj.resolve_value(k, crosswalk).is_some());
-        if has_sensitive_signal && obj.effective_classification().highest_level.is_none() {
+        let policy = match taxonomy {
+            Some(tax) => obj.effective_classification_with_taxonomy(tax),
+            None => obj.effective_classification(),
+        };
+        if has_sensitive_signal && policy.highest_level.is_none() {
             unclassified_sensitive_count += 1;
             issues.push(DataHealthIssue {
                 kind: DataHealthIssueKind::UnclassifiedSensitive,

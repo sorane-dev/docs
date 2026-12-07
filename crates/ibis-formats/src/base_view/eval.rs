@@ -20,6 +20,18 @@ pub fn evaluate_base_view(
     crosswalk: Option<&PropertyCrosswalk>,
     search_text: &str,
 ) -> BaseViewResult {
+    evaluate_base_view_with_taxonomy(objects, spec, crosswalk, search_text, None)
+}
+
+/// Evaluate a [`BaseViewSpec`] against a list of [`VaultObjectRecord`]s using an optional
+/// workspace [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn evaluate_base_view_with_taxonomy(
+    objects: &[VaultObjectRecord],
+    spec: &BaseViewSpec,
+    crosswalk: Option<&PropertyCrosswalk>,
+    search_text: &str,
+    taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+) -> BaseViewResult {
     let needle = search_text.trim().to_lowercase();
     let mut matched: Vec<&VaultObjectRecord> = objects
         .iter()
@@ -49,7 +61,7 @@ pub fn evaluate_base_view(
                 return false;
             }
             for filter in &spec.filters {
-                let actual = obj.resolve_value(&filter.key, crosswalk);
+                let actual = obj.resolve_value_with_taxonomy(&filter.key, crosswalk, taxonomy);
                 if !matches_filter(actual.as_ref(), filter) {
                     return false;
                 }
@@ -65,8 +77,8 @@ pub fn evaluate_base_view(
     if !spec.sort.is_empty() {
         matched.sort_by(|a, b| {
             for s in &spec.sort {
-                let va = a.resolve_value(&s.key, crosswalk);
-                let vb = b.resolve_value(&s.key, crosswalk);
+                let va = a.resolve_value_with_taxonomy(&s.key, crosswalk, taxonomy);
+                let vb = b.resolve_value_with_taxonomy(&s.key, crosswalk, taxonomy);
                 let ord = match (va, vb) {
                     (Some(x), Some(y)) => x.cmp_natural(&y),
                     (Some(_), None) => Ordering::Less,
@@ -115,7 +127,7 @@ pub fn evaluate_base_view(
                 .iter()
                 .enumerate()
                 .map(|(idx, col)| {
-                    let val = obj.resolve_value(&col.key, crosswalk);
+                    let val = obj.resolve_value_with_taxonomy(&col.key, crosswalk, taxonomy);
                     if let Some(v) = &val {
                         summaries[idx].non_empty_count += 1;
                         if let Some(n) = v.as_number() {

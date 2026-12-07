@@ -290,6 +290,17 @@ impl VaultObjectRecord {
         key: &str,
         crosswalk: Option<&PropertyCrosswalk>,
     ) -> Option<PropertyValue> {
+        self.resolve_value_with_taxonomy(key, crosswalk, None)
+    }
+
+    /// Resolve a built-in or dynamic property key using an optional workspace
+    /// [`crate::classification_taxonomy::ClassificationTaxonomy`].
+    pub fn resolve_value_with_taxonomy(
+        &self,
+        key: &str,
+        crosswalk: Option<&PropertyCrosswalk>,
+        taxonomy: Option<&crate::classification_taxonomy::ClassificationTaxonomy>,
+    ) -> Option<PropertyValue> {
         let norm = normalize_key(key);
         match norm.as_str() {
             "path" => return Some(PropertyValue::Text(self.path.clone())),
@@ -333,7 +344,10 @@ impl VaultObjectRecord {
                 return None;
             }
             "classification" | "sensitivity" => {
-                let policy = self.effective_classification();
+                let policy = match taxonomy {
+                    Some(tax) => self.effective_classification_with_taxonomy(tax),
+                    None => self.effective_classification(),
+                };
                 return policy.primary_badge_label.map(PropertyValue::Text);
             }
             _ => {}
@@ -360,9 +374,7 @@ impl VaultObjectRecord {
         None
     }
 
-    /// Resolve this object's effective tag-driven classification policy (merging `tags` and any
-    /// explicit `classification`/`sensitivity` property) against the built-in classification taxonomy.
-    pub fn effective_classification(&self) -> crate::classification_taxonomy::EffectivePolicySummary {
+    fn collect_classification_tokens(&self) -> Vec<String> {
         let mut raw_tags = self.tags.clone();
         for key in ["classification", "sensitivity", "tlp"] {
             if let Some(prop) = self.properties.get(key) {
@@ -375,8 +387,24 @@ impl VaultObjectRecord {
                 }
             }
         }
-        crate::classification_taxonomy::ClassificationTaxonomy::builtin_default()
-            .resolve_tags(&raw_tags)
+        raw_tags
+    }
+
+    /// Resolve this object's effective tag-driven classification policy (merging `tags` and any
+    /// explicit `classification`/`sensitivity` property) against the built-in classification taxonomy.
+    pub fn effective_classification(&self) -> crate::classification_taxonomy::EffectivePolicySummary {
+        let taxonomy = crate::classification_taxonomy::ClassificationTaxonomy::builtin_default();
+        self.effective_classification_with_taxonomy(&taxonomy)
+    }
+
+    /// Resolve this object's effective tag-driven classification policy against a specific
+    /// workspace [`crate::classification_taxonomy::ClassificationTaxonomy`].
+    pub fn effective_classification_with_taxonomy(
+        &self,
+        taxonomy: &crate::classification_taxonomy::ClassificationTaxonomy,
+    ) -> crate::classification_taxonomy::EffectivePolicySummary {
+        let raw_tags = self.collect_classification_tokens();
+        taxonomy.resolve_tags(&raw_tags)
     }
 }
 
@@ -385,23 +413,21 @@ impl VaultObjectRecord {
 pub fn aggregate_vault_classification(
     objects: &[&VaultObjectRecord],
 ) -> crate::classification_taxonomy::EffectivePolicySummary {
+    let taxonomy = crate::classification_taxonomy::ClassificationTaxonomy::builtin_default();
+    aggregate_vault_classification_with_taxonomy(objects, &taxonomy)
+}
+
+/// Compute the high-water-mark classification policy across a slice of Vault objects
+/// using a specific workspace [`crate::classification_taxonomy::ClassificationTaxonomy`].
+pub fn aggregate_vault_classification_with_taxonomy(
+    objects: &[&VaultObjectRecord],
+    taxonomy: &crate::classification_taxonomy::ClassificationTaxonomy,
+) -> crate::classification_taxonomy::EffectivePolicySummary {
     let mut combined_tags: Vec<String> = Vec::new();
     for obj in objects {
-        combined_tags.extend(obj.tags.iter().cloned());
-        for key in ["classification", "sensitivity", "tlp"] {
-            if let Some(prop) = obj.properties.get(key) {
-                let txt = prop.value.display_text();
-                for part in txt.split([',', '、']) {
-                    let t = part.trim();
-                    if !t.is_empty() {
-                        combined_tags.push(t.to_owned());
-                    }
-                }
-            }
-        }
+        combined_tags.extend(obj.collect_classification_tokens());
     }
-    crate::classification_taxonomy::ClassificationTaxonomy::builtin_default()
-        .resolve_tags(&combined_tags)
+    taxonomy.resolve_tags(&combined_tags)
 }
 
 /// Filter operator for [`BaseFilter`].
@@ -1438,6 +1464,138 @@ mod tests {
                 .iter()
                 .any(|c| c.canonical_label == "株式会社ソラネ" && c.has_variants)
         );
+    }
+
+    #[test]
+    fn applies_custom_workspace_classification_taxonomy_across_ontology_pipeline() {
+        let custom_yaml = r##"
+schema: sorane.classification.taxonomy.v1
+profile: sorane-project
+extends:
+  - corporate
+tags:
+  - id: project.secret
+    label: プロジェクト秘
+    aliases: ["proj-secret"]
+    category: confidentiality
+    sensitivity_level: restricted
+    policy:
+      block_external_ai: true
+      require_encryption: true
+"##;
+        let files = vec![(".sorane/classification-tags.yaml", custom_yaml.as_bytes())];
+        let taxonomy =
+            crate::classification_taxonomy::ClassificationTaxonomy::resolve_from_in_memory_files(
+                &files,
+            );
+
+        let mut classified = VaultObjectRecord {
+            path: "deals/secret-proposal.md".to_owned(),
+            title: "次世代案件提案書".to_owned(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: Some("proposal".to_owned()),
+            sidecar_path: None,
+            size_bytes: 1200,
+            modified_epoch: 1_700_000_000,
+            tags: vec!["proj-secret".to_owned()],
+            properties: BTreeMap::new(),
+        };
+        classified.insert_property(
+            "amount".to_owned(),
+            PropertyValue::Number(500_000.0),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let public_doc = VaultObjectRecord {
+            path: "deals/public-memo.md".to_owned(),
+            title: "公開メモ".to_owned(),
+            kind: BaseObjectKind::Markdown,
+            doc_type: None,
+            sidecar_path: None,
+            size_bytes: 300,
+            modified_epoch: 1_700_000_000,
+            tags: Vec::new(),
+            properties: BTreeMap::new(),
+        };
+
+        let objects = vec![classified, public_doc];
+        let mut spec = synthesize_instant_base(&objects, None);
+        spec.columns.push(BaseColumnSpec {
+            key: "classification".to_owned(),
+            label: Some("機密区分".to_owned()),
+        });
+
+        // 1. Live Base view resolves custom alias to canonical label
+        let eval = evaluate_base_view_with_taxonomy(&objects, &spec, None, "", Some(&taxonomy));
+        let cls_idx = eval
+            .columns
+            .iter()
+            .position(|c| c.key == "classification")
+            .unwrap();
+        let secret_row = eval
+            .rows
+            .iter()
+            .find(|r| r.path == "deals/secret-proposal.md")
+            .unwrap();
+        assert_eq!(
+            secret_row.cells[cls_idx].as_ref().map(|v| v.display_text()),
+            Some("プロジェクト秘".to_owned())
+        );
+
+        // 2. Data Health recognizes custom classification so it is NOT flagged as unclassified
+        let health = audit_vault_data_health_with_taxonomy(&objects, None, 0, 90, Some(&taxonomy));
+        assert_eq!(health.unclassified_sensitive_count, 0);
+
+        // 3. AI extraction bundle blocks custom `block_external_ai: true` documents
+        let bundle = build_extraction_schema_bundle_with_taxonomy(
+            &objects,
+            &spec,
+            None,
+            Some(&["topic".to_owned()]),
+            10,
+            Some(&taxonomy),
+        );
+        assert_eq!(bundle.skipped_external_ai_blocked, 1);
+        assert!(
+            bundle
+                .candidates
+                .iter()
+                .all(|c| c.path != "deals/secret-proposal.md")
+        );
+
+        // 4. Reports & Marp decks propagate custom high-water-mark label
+        let report =
+            render_base_markdown_report_with_taxonomy(&eval, &objects, None, None, None, Some(&taxonomy));
+        assert!(report.contains("プロジェクト秘"));
+        assert!(report.contains("外部 AI 送信禁止"));
+
+        let deck =
+            render_base_marp_deck_with_taxonomy(&eval, &objects, None, None, None, Some(&taxonomy));
+        assert!(deck.contains("プロジェクト秘"));
+
+        // 5. SQL vault_objects materializes custom classification and block_external_ai
+        let tables = vault_ontology_to_qtables_with_taxonomy(&objects, None, &[], Some(&taxonomy));
+        let (_, obj_table) = tables.iter().find(|(n, _)| n == "vault_objects").unwrap();
+        let cls_col = obj_table
+            .columns
+            .iter()
+            .position(|h| h.name == "classification")
+            .unwrap();
+        let ai_col = obj_table
+            .columns
+            .iter()
+            .position(|h| h.name == "block_external_ai")
+            .unwrap();
+        let secret_sql_row = obj_table
+            .rows
+            .iter()
+            .find(|r| r[0] == ibis_doc_model::CellValue::Text("deals/secret-proposal.md".to_owned()))
+            .unwrap();
+        assert_eq!(
+            secret_sql_row[cls_col],
+            ibis_doc_model::CellValue::Text("プロジェクト秘".to_owned())
+        );
+        assert_eq!(secret_sql_row[ai_col], ibis_doc_model::CellValue::Bool(true));
     }
 }
 
