@@ -2783,6 +2783,138 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn step_base_row_selection(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let search_text = self.base_view.search_input.read(cx).value().to_string();
+        let result = crate::base_view::evaluate_workspace_base(
+            &self.base_view,
+            vault.base_objects(),
+            vault.base_views(),
+            vault.merged_crosswalk(),
+            &search_text,
+            Some(vault.classification_taxonomy()),
+        );
+        if result.rows.is_empty() {
+            return;
+        }
+        let len = result.rows.len() as isize;
+        let current_idx = self
+            .base_view
+            .selected_row_path
+            .as_deref()
+            .and_then(|sel| result.rows.iter().position(|r| r.path == sel))
+            .map(|i| i as isize);
+        let next_idx = match current_idx {
+            Some(i) => (i + delta).rem_euclid(len) as usize,
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    (len - 1) as usize
+                }
+            }
+        };
+        let next_path = result.rows[next_idx].path.clone();
+        self.select_base_row_and_open(&next_path, window, cx);
+    }
+
+    pub(crate) fn apply_bulk_status_to_selected(
+        &mut self,
+        status: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let targets: Vec<String> = self.base_view.bulk_selected_paths.iter().cloned().collect();
+        if targets.is_empty() {
+            return;
+        }
+        let mut updates = std::collections::BTreeMap::new();
+        updates.insert(
+            "status".to_owned(),
+            Some(ibis_formats::base_view::PropertyValue::Text(
+                status.to_owned(),
+            )),
+        );
+        let mut ok_count = 0usize;
+        let mut first_err: Option<String> = None;
+        for rel in &targets {
+            match vault.set_object_properties(rel, &updates, None) {
+                Ok(_) => ok_count += 1,
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if ok_count > 0 {
+            self.refresh_vault_folder(window, cx);
+            self.base_view.bulk_selected_paths.clear();
+            self.base_view.status_message = Some(format!(
+                "{ok_count} 件のステータスを「{status}」へ一括更新しました"
+            ));
+        } else if let Some(err) = first_err {
+            self.base_view.status_message = Some(format!("一括更新に失敗: {err}"));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn apply_bulk_tag_to_selected(
+        &mut self,
+        tag: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let targets: Vec<String> = self.base_view.bulk_selected_paths.iter().cloned().collect();
+        if targets.is_empty() {
+            return;
+        }
+        let updates = std::collections::BTreeMap::new();
+        let mut ok_count = 0usize;
+        let mut first_err: Option<String> = None;
+        for rel in &targets {
+            let mut tags = vault
+                .base_objects()
+                .iter()
+                .find(|obj| obj.path == *rel)
+                .map(|obj| obj.tags.clone())
+                .unwrap_or_default();
+            if !tags.iter().any(|existing| existing == tag) {
+                tags.push(tag.to_owned());
+            }
+            match vault.set_object_properties(rel, &updates, Some(&tags)) {
+                Ok(_) => ok_count += 1,
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+        }
+        if ok_count > 0 {
+            self.refresh_vault_folder(window, cx);
+            self.base_view.bulk_selected_paths.clear();
+            self.base_view.status_message =
+                Some(format!("{ok_count} 件に機密タグ #{tag} を一括付与しました"));
+        } else if let Some(err) = first_err {
+            self.base_view.status_message = Some(format!("一括タグ付与に失敗: {err}"));
+        }
+        cx.notify();
+    }
+
     fn is_chat_launch_mode(&self, cx: &App) -> bool {
         self.panes.len() == 1
             && self.panes[0].tabs.len() == 1

@@ -48,6 +48,7 @@ pub struct BaseViewUiState {
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub sql_result: Option<VaultSqlPreview>,
     pub selected_row_path: Option<String>,
+    pub bulk_selected_paths: std::collections::BTreeSet<String>,
     pub sidecar_status_input: Entity<InputState>,
     pub sidecar_topic_input: Entity<InputState>,
     pub sidecar_tags_input: Entity<InputState>,
@@ -100,6 +101,7 @@ impl BaseViewUiState {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             sql_result: None,
             selected_row_path: None,
+            bulk_selected_paths: std::collections::BTreeSet::new(),
             sidecar_status_input,
             sidecar_topic_input,
             sidecar_tags_input,
@@ -273,6 +275,43 @@ pub fn render_live_base_view(
                 .text_xs()
                 .text_color(theme.muted_foreground)
                 .child(format!("{} / {} 件", result.rows.len(), result.total_objects)),
+        )
+        .child(
+            h_flex()
+                .gap(px(2.))
+                .items_center()
+                .child(
+                    div()
+                        .id("base-step-prev-btn")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme.secondary)
+                        .hover(|h| h.bg(theme.list_hover))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child("↑")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.step_base_row_selection(-1, window, cx);
+                        })),
+                )
+                .child(
+                    div()
+                        .id("base-step-next-btn")
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme.secondary)
+                        .hover(|h| h.bg(theme.list_hover))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .child("↓")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.step_base_row_selection(1, window, cx);
+                        })),
+                ),
         );
 
     if !views.is_empty() {
@@ -845,6 +884,14 @@ pub fn render_live_base_view(
                 "数値プロパティ上位",
                 "SELECT o.title, p.key, p.value_num FROM vault_props p JOIN vault_objects o ON o.path = p.path WHERE p.value_num IS NOT NULL ORDER BY p.value_num DESC LIMIT 20",
             ),
+            (
+                "機密区分別",
+                "SELECT COALESCE(classification, '(未分類)') AS level, COUNT(*) AS files, SUM(CASE WHEN block_external_ai THEN 1 ELSE 0 END) AS ai_blocked FROM vault_objects GROUP BY level ORDER BY files DESC",
+            ),
+            (
+                "外部AI禁止一覧",
+                "SELECT title, kind, classification, path FROM vault_objects WHERE block_external_ai = 1 ORDER BY updated_at DESC",
+            ),
         ];
         let mut preset_row = h_flex().gap_1().flex_wrap().items_center().child(
             div()
@@ -1000,19 +1047,134 @@ pub fn render_live_base_view(
         (ws.base_view.layout == BaseViewLayout::Board).then_some(default_board_group.clone())
     });
 
+    // Bulk Triage Action Bar (visible when 1+ rows are checked)
+    if !ws.base_view.bulk_selected_paths.is_empty() {
+        let count = ws.base_view.bulk_selected_paths.len();
+        let mut bulk_bar = h_flex()
+            .w_full()
+            .px_3()
+            .py_1p5()
+            .gap_1p5()
+            .flex_wrap()
+            .items_center()
+            .bg(theme.list_active)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(format!("選択中 {count} 件:")),
+            );
+        for (idx, st) in ["進行中", "レビュー中", "完了"].iter().enumerate() {
+            let status_val = (*st).to_owned();
+            bulk_bar = bulk_bar.child(
+                div()
+                    .id(ElementId::Name(format!("base-bulk-status-{idx}").into()))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(format!("ステータス→{st}"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_bulk_status_to_selected(&status_val, window, cx);
+                    })),
+            );
+        }
+        for (idx, tag) in ["社外秘", "極秘"].iter().enumerate() {
+            let tag_val = (*tag).to_owned();
+            bulk_bar = bulk_bar.child(
+                div()
+                    .id(ElementId::Name(format!("base-bulk-tag-{idx}").into()))
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(theme.secondary)
+                    .hover(|h| h.bg(theme.accent).text_color(theme.accent_foreground))
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .child(format!("#{tag} 付与"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.apply_bulk_tag_to_selected(&tag_val, window, cx);
+                    })),
+            );
+        }
+        bulk_bar = bulk_bar.child(
+            div()
+                .id("base-bulk-clear-btn")
+                .px_2()
+                .py(px(2.))
+                .rounded(px(4.))
+                .bg(theme.background)
+                .hover(|h| h.bg(theme.list_hover))
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("選択解除")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.base_view.bulk_selected_paths.clear();
+                    cx.notify();
+                })),
+        );
+        filter_bar = filter_bar.child(bulk_bar);
+    }
+
     // Main content area: Table (flat or grouped), Cards, or Board (Kanban)
     let mut main_content = v_flex().flex_1().min_h_0().w_full();
 
     if ws.base_view.layout == BaseViewLayout::Table {
+        let visible_paths: Vec<String> = result
+            .rows
+            .iter()
+            .take(400)
+            .map(|r| r.path.clone())
+            .collect();
+        let all_visible_checked = !visible_paths.is_empty()
+            && visible_paths
+                .iter()
+                .all(|p| ws.base_view.bulk_selected_paths.contains(p));
         // Table header row
         let mut col_header = h_flex()
             .w_full()
             .px_2()
             .py_1p5()
             .gap_2()
+            .items_center()
             .bg(theme.title_bar)
             .border_b_1()
-            .border_color(theme.border);
+            .border_color(theme.border)
+            .child(
+                div()
+                    .id("base-col-select-all")
+                    .w(px(20.))
+                    .flex_none()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(if all_visible_checked {
+                        theme.accent
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(if all_visible_checked { "☑" } else { "☐" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if all_visible_checked {
+                            for p in &visible_paths {
+                                this.base_view.bulk_selected_paths.remove(p);
+                            }
+                        } else {
+                            for p in &visible_paths {
+                                this.base_view.bulk_selected_paths.insert(p.clone());
+                            }
+                        }
+                        cx.notify();
+                    })),
+            );
         for (idx, col) in result.columns.iter().enumerate() {
             let key = col.key.clone();
             let arrow = if ws.base_view.sort_key == col.key {
@@ -1549,7 +1711,9 @@ fn render_table_row(
     cx: &mut Context<SoraneWorkspace>,
 ) -> AnyElement {
     let selected = ws.base_view.selected_row_path.as_deref() == Some(row.path.as_str());
+    let checked = ws.base_view.bulk_selected_paths.contains(&row.path);
     let row_path = row.path.clone();
+    let check_path = row.path.clone();
     let mut tr = h_flex()
         .id(ElementId::Name(format!("base-row-{row_idx}").into()))
         .w_full()
@@ -1560,7 +1724,7 @@ fn render_table_row(
         .cursor_pointer()
         .border_b_1()
         .border_color(theme.border)
-        .bg(if selected {
+        .bg(if selected || checked {
             theme.list_active
         } else {
             theme.background
@@ -1568,7 +1732,32 @@ fn render_table_row(
         .hover(|h| h.bg(theme.list_hover))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.select_base_row_and_open(&row_path, window, cx);
-        }));
+        }))
+        .child(
+            div()
+                .id(ElementId::Name(format!("base-row-chk-{row_idx}").into()))
+                .w(px(20.))
+                .flex_none()
+                .cursor_pointer()
+                .text_xs()
+                .text_color(if checked {
+                    theme.accent
+                } else {
+                    theme.muted_foreground
+                })
+                .child(if checked { "☑" } else { "☐" })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.base_view.bulk_selected_paths.contains(&check_path) {
+                        this.base_view.bulk_selected_paths.remove(&check_path);
+                    } else {
+                        this.base_view
+                            .bulk_selected_paths
+                            .insert(check_path.clone());
+                    }
+                    cx.notify();
+                })),
+        );
 
     for (col_idx, col) in columns.iter().enumerate() {
         let text = row
