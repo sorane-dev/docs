@@ -10,6 +10,8 @@ use serde_json::{Map, Value};
 use crate::format_util::{SvgCanvas, escape_xml};
 use crate::structured_preview::{PreviewBlock, TableCellValue, ValueKind, notebook_schema};
 
+mod architecture;
+mod database;
 mod rules;
 mod traceability;
 
@@ -26,6 +28,10 @@ pub(super) fn is_spec(info: &str) -> bool {
             "dmn",
             "decision-table",
             "traceability",
+            "dbml",
+            "sql-ddl",
+            "structurizr",
+            "wavedrom",
         ]
         .iter()
         .any(|kind| word.eq_ignore_ascii_case(kind))
@@ -48,12 +54,18 @@ pub(super) fn render(
         "openapi" => Some("operation"),
         "gherkin" => Some("tag"),
         "dmn" => Some("decision"),
+        "dbml" | "sql-ddl" => Some("table"),
+        "structurizr" => Some("view"),
         _ => None,
     };
     let mut file = None;
     let mut selection = None;
+    let mut dialect = None;
     for option in options {
         match option.split_once('=') {
+            Some(("dialect", value)) if kind == "sql-ddl" && dialect.is_none() => {
+                dialect = Some(value);
+            }
             Some(("src", value)) if !value.is_empty() && file.is_none() => file = Some(value),
             Some((key, value))
                 if Some(key) == selection_key && !value.is_empty() && selection.is_none() =>
@@ -72,10 +84,7 @@ pub(super) fn render(
         Some(file) => documents.path(None, file)?,
         None => PathBuf::new(),
     };
-    if matches!(
-        kind.as_str(),
-        "gherkin" | "dmn" | "decision-table" | "traceability"
-    ) {
+    if !matches!(kind.as_str(), "openapi" | "json-schema") {
         let loaded;
         let source = if file.is_some() {
             loaded = read_text(&name)?;
@@ -87,10 +96,13 @@ pub(super) fn render(
             return Err("The specification exceeds 1 MiB".into());
         }
         let source = source.trim_start_matches('\u{feff}');
-        let (title, blocks) = if kind == "traceability" {
-            traceability::view(&documents, &name, source)?
-        } else {
-            rules::view(&kind, source, selection)?
+        let (title, blocks) = match kind.as_str() {
+            "traceability" => traceability::view(&documents, &name, source)?,
+            "dbml" => database::dbml(source, selection)?,
+            "sql-ddl" => database::sql(source, selection, dialect)?,
+            "structurizr" => return architecture::structurizr(source, selection),
+            "wavedrom" => return architecture::waveform(source),
+            _ => rules::view(&kind, source, selection)?,
         };
         return Ok(draw(&title, &blocks));
     }
@@ -99,8 +111,8 @@ pub(super) fn render(
     } else {
         parse(source)?
     };
-    let map = root.as_object().ok_or("Expected a YAML or JSON object")?;
     let (title, blocks) = if kind == "openapi" {
+        let map = root.as_object().ok_or("Expected a YAML or JSON object")?;
         let version = root
             .get("openapi")
             .and_then(Value::as_str)
@@ -115,9 +127,7 @@ pub(super) fn render(
             (title, blocks)
         }
     } else {
-        let (_, blocks) = notebook_schema::build_json_schema_preview(map, 0, 0);
-        let title = format!("JSON Schema  {}", string(&root["title"]));
-        (title, blocks)
+        json_schema_view(&mut documents, &name, &root)?
     };
     Ok(draw(&title, &blocks))
 }
@@ -401,6 +411,57 @@ fn content_rows(
     Ok(rows)
 }
 
+fn json_schema_view(
+    documents: &mut Documents<'_>,
+    path: &Path,
+    schema: &Value,
+) -> Result<(String, Vec<PreviewBlock>), String> {
+    if let Some(allowed) = schema.as_bool() {
+        let rule = if allowed {
+            "Accepts every value"
+        } else {
+            "Rejects every value"
+        };
+        return Ok((
+            "JSON Schema".into(),
+            vec![table(
+                "Boolean schema".into(),
+                &["Rule"],
+                vec![vec![rule.into()]],
+            )],
+        ));
+    }
+    let map = schema
+        .as_object()
+        .ok_or("Expected a JSON Schema object or boolean")?;
+    let (_, mut blocks) = notebook_schema::build_json_schema_preview(map, 0, 0);
+    let mut references = Vec::new();
+    let properties = schema["properties"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.iter().take(24));
+    for (field, input) in std::iter::once(("(root)", schema))
+        .chain(properties.map(|(name, schema)| (name.as_str(), schema)))
+    {
+        if let Some(reference) = input["$ref"].as_str() {
+            let resolved = schema_text(documents, path.to_owned(), schema, input)?;
+            references.push(vec![field.into(), reference.into(), resolved]);
+        }
+    }
+    if !references.is_empty() {
+        blocks.insert(
+            1,
+            table(
+                "Resolved references".into(),
+                &["Field", "Reference", "Target"],
+                references,
+            ),
+        );
+    }
+    let title = format!("JSON Schema  {}", string(&schema["title"]));
+    Ok((title, blocks))
+}
+
 fn schema_text(
     documents: &mut Documents<'_>,
     path: PathBuf,
@@ -408,6 +469,9 @@ fn schema_text(
     schema: &Value,
 ) -> Result<String, String> {
     let (_, schema) = documents.resolve(path, root, schema.clone())?;
+    if let Some(allowed) = schema.as_bool() {
+        return Ok(if allowed { "Any value" } else { "No value" }.into());
+    }
     let kind = schema
         .get("type")
         .map(|t| {

@@ -44,7 +44,11 @@ chrono = "0.4"
 bpmnkit-bpmn = "0.9.1"
 bpmnkit-dmn = "0.9.1"
 bpmnkit-layout = "0.9.1"
+dbml-rs = "1.0.1"
 gherkin = "0.16"
+json5 = "1.3"
+sqlparser = "0.64"
+wavedrom = { version = "0.1", default-features = false, features = ["serde"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 der = { version = "0.7", features = ["derive", "oid"] }
 ibis-calc.workspace = true
