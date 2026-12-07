@@ -97,6 +97,18 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
+    let classification_tags: Vec<String> = args
+        .get("classification_tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let opts = DistributionOptions {
         sanitize: args.get("sanitize").and_then(Value::as_bool).unwrap_or(true),
         ooxml_sanitize,
@@ -115,6 +127,8 @@ pub(super) fn export_distribution_package(service: &mut Service, args: &Value) -
             annotate: false,
         },
         timestamp_label,
+        classification_profile: opt_str("classification_profile"),
+        classification_tags,
         sensitivity: opt_str("sensitivity"),
         distribution_purpose: opt_str("distribution_purpose"),
         handling_notice: opt_str("handling_notice"),
