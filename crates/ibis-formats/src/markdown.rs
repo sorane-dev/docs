@@ -17561,6 +17561,88 @@ Keep this note on the first half after auto-splitting.
     }
 
     #[test]
+    fn slide_auto_layout_vault_tech_review_deck_end_to_end() {
+        use crate::base_view::{
+            BaseObjectKind, PropertySourceLayer, PropertyValue, VaultObjectRecord,
+            evaluate_base_view, render_vault_tech_review_deck, synthesize_instant_base,
+        };
+
+        let mut adr = VaultObjectRecord::new(
+            "docs/adr/015-pure-rust-ooxml.md",
+            BaseObjectKind::Markdown,
+        );
+        adr.title = "Pure-Rust OOXML Engine".into();
+        adr.tags = vec!["adr".into(), "architecture".into()];
+        adr.insert_property("doc_type", PropertyValue::Text("adr".into()), PropertySourceLayer::Frontmatter);
+        adr.insert_property("id", PropertyValue::Text("ADR-015".into()), PropertySourceLayer::Frontmatter);
+        adr.insert_property("status", PropertyValue::Text("ACCEPTED".into()), PropertySourceLayer::Frontmatter);
+        adr.insert_property("latency_ms", PropertyValue::Number(18.0), PropertySourceLayer::Frontmatter);
+        adr.insert_property(
+            "context",
+            PropertyValue::Text("Need zero-dependency slide generation in WASM.".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+        adr.insert_property(
+            "decision",
+            PropertyValue::Text("Adopt pure-Rust OOXML layout engine.".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let mut inc = VaultObjectRecord::new(
+            "docs/incidents/042-edge-cache.md",
+            BaseObjectKind::Markdown,
+        );
+        inc.title = "Edge Cache Stampede".into();
+        inc.tags = vec!["incident".into()];
+        inc.insert_property("doc_type", PropertyValue::Text("incident".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("id", PropertyValue::Text("INC-042".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("status", PropertyValue::Text("RESOLVED".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("severity", PropertyValue::Text("SEV-2".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("mttd", PropertyValue::Text("4 min".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("mttr", PropertyValue::Text("21 min".into()), PropertySourceLayer::Frontmatter);
+        inc.insert_property("latency_ms", PropertyValue::Number(420.0), PropertySourceLayer::Frontmatter);
+        inc.insert_property(
+            "action",
+            PropertyValue::Text("Add singleflight cache coalescing.".into()),
+            PropertySourceLayer::Frontmatter,
+        );
+
+        let objects = vec![inc, adr];
+        let mut spec = synthesize_instant_base(&objects, None);
+        spec.title = "Engineering Review Vault".into();
+        let eval = evaluate_base_view(&objects, &spec, None, "");
+        let md = render_vault_tech_review_deck(&eval, &objects, None, None, Some("status"));
+
+        let pptx = import_markdown_to_pptx_bytes(md.as_bytes()).expect("compile vault tech review deck");
+        let deck = crate::read(&pptx).expect("read vault tech review pptx");
+        assert!(deck.slides.len() >= 6, "expected >= 6 slides, got {}", deck.slides.len());
+
+        let all_text: String = deck
+            .slides
+            .iter()
+            .flat_map(|s| s.shapes.iter())
+            .filter_map(|sh| sh.text_body())
+            .map(|b| b.text())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(all_text.contains("Engineering Review Vault"), "all_text={all_text}");
+        assert!(all_text.contains("[TREE]") && all_text.contains("015-pure-rust-ooxml.md"), "missing tree: {all_text}");
+        assert!(all_text.contains("23.3x faster"), "missing auto bench speedup: {all_text}");
+        assert!(all_text.contains("ADR-015") && all_text.contains("ACCEPTED"), "missing ADR: {all_text}");
+        assert!(all_text.contains("INC-042") && all_text.contains("SEV-2") && all_text.contains("21 min"), "missing incident: {all_text}");
+        assert!(deck.slides[0].notes.contains("docs/adr/015-pure-rust-ooxml.md"));
+
+        for (idx, slide) in deck.slides.iter().enumerate() {
+            let diags = slide_layout::diagnose_slide_layout_with_size(slide, idx, deck.slide_size);
+            let geom: Vec<_> = diags
+                .iter()
+                .filter(|d| matches!(d.kind, "out_of_bounds" | "shape_overlap" | "text_overflow"))
+                .collect();
+            assert!(geom.is_empty(), "vault tech review slide {} had geometric issues: {:?}", idx + 1, geom);
+        }
+    }
+
+    #[test]
     fn markdown_classification_embeds_metadata_and_template_labels_in_docx_and_pptx() {
         // 1. Markdown -> DOCX auto classification header + custom.xml + roundtrip
         let md_doc = "\

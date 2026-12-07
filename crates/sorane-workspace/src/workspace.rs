@@ -2584,7 +2584,7 @@ impl SoraneWorkspace {
             use ibis_formats::base_view::{
                 OntologyActionKind, apply_golden_record_to_template_bytes, evaluate_base_view,
                 export_base_view_xlsx, golden_record_to_prefill_payload, match_actions_for_entity,
-                render_base_markdown_report, render_base_marp_deck,
+                render_base_markdown_report, render_base_marp_deck, render_vault_tech_review_deck,
             };
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2601,6 +2601,21 @@ impl SoraneWorkspace {
                         Some("status"),
                     );
                     Ok((format!("entity-deck-{ts}.md"), md.into_bytes(), "Marp スライド"))
+                }
+                OntologyActionKind::GenerateTechReviewDeck => {
+                    let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");
+                    let md = render_vault_tech_review_deck(
+                        &eval,
+                        &scoped,
+                        crosswalk,
+                        Some(&golden),
+                        Some("status"),
+                    );
+                    Ok((
+                        format!("tech-review-deck-{ts}.md"),
+                        md.into_bytes(),
+                        "技術レビュー スライド",
+                    ))
                 }
                 OntologyActionKind::GenerateMarkdownReport => {
                     let eval = evaluate_base_view(&scoped, &spec, crosswalk, "");

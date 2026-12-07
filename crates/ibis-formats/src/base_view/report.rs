@@ -325,6 +325,258 @@ pub fn render_base_marp_deck(
     out
 }
 
+/// Generate a rich technical design & architecture review Marp slide deck (`theme: carbon`)
+/// from an evaluated [`BaseViewResult`] and its backing [`VaultObjectRecord`]s.
+/// Automatically synthesizes:
+/// - Frontmatter `vars:` & classification watermarks
+/// - `<!-- _agenda -->` auto-generated numbered agenda
+/// - ` ```tree ` repository/Vault artifact overview
+/// - ` ```bench ` proportional benchmark comparison from numeric columns
+/// - ` ```adr ` decision cards from ADR-tagged/typed Vault notes
+/// - ` ```incident ` postmortem cards from incident-tagged/typed Vault notes
+/// - `:::notes` provenance speaker notes
+pub fn render_vault_tech_review_deck(
+    result: &BaseViewResult,
+    objects: &[VaultObjectRecord],
+    crosswalk: Option<&PropertyCrosswalk>,
+    golden: Option<&GoldenEntityRecord>,
+    group_by: Option<&str>,
+) -> String {
+    let included_paths: BTreeSet<&str> = result.rows.iter().map(|r| r.path.as_str()).collect();
+    let included_objs: Vec<&VaultObjectRecord> = objects
+        .iter()
+        .filter(|o| included_paths.contains(o.path.as_str()))
+        .collect();
+    let policy = aggregate_vault_classification(&included_objs);
+
+    let deck_title = if let Some(g) = golden {
+        format!("{} — {}", result.title, g.canonical_label)
+    } else {
+        result.title.clone()
+    };
+
+    let mut out = String::new();
+    out.push_str("---\nmarp: true\ntheme: carbon\npaginate: true\n");
+    out.push_str(&format!("title: {}\n", yaml_quote(&deck_title)));
+    if let Some(badge) = &policy.primary_badge_label {
+        out.push_str(&format!("classification: {}\n", yaml_quote(badge)));
+        out.push_str(&format!("header: {}\n", yaml_quote(badge)));
+    }
+    out.push_str("footer: \"{{vars.deck_title}} — Vault Tech Review ({{vars.doc_count}} docs)\"\n");
+    out.push_str("vars:\n");
+    out.push_str(&format!("  deck_title: {}\n", yaml_quote(&deck_title)));
+    out.push_str(&format!("  doc_count: \"{}\"\n", result.rows.len()));
+    out.push_str(&format!("  vault_total: \"{}\"\n", result.total_objects));
+    out.push_str("---\n\n");
+
+    // Slide 1: Cover + provenance speaker notes
+    out.push_str("# {{vars.deck_title}}\n\n");
+    if let Some(banner) = format_classification_banner(&policy) {
+        out.push_str(&banner);
+    }
+    out.push_str("Live Base / Vault オブジェクト **{{vars.doc_count}} 件**（全体 {{vars.vault_total}} 件）から自動生成した技術レビュー資料\n\n");
+    if !included_objs.is_empty() {
+        out.push_str(":::notes\nSource Vault files:\n");
+        for obj in included_objs.iter().take(12) {
+            out.push_str(&format!("- {}\n", obj.path));
+        }
+        out.push_str(":::\n\n");
+    }
+
+    // Slide 2: Auto-generated Agenda
+    out.push_str("---\n\n# アジェンダ\n\n<!-- _agenda -->\n\n");
+
+    // Slide 3: Vault Artifact Tree (```tree)
+    if !included_objs.is_empty() {
+        out.push_str("---\n\n# Vault 構成・対象アーティファクト\n\n");
+        out.push_str("```tree title=\"Vault Artifacts\"\n");
+        for obj in included_objs.iter().take(12) {
+            let status = obj
+                .resolve_value("status", crosswalk)
+                .map(|v| v.display_text())
+                .unwrap_or_default();
+            let note = if !status.is_empty() {
+                format!("{} [{}]", obj.title, status)
+            } else {
+                obj.title.clone()
+            };
+            out.push_str(&format!("{}  # {}\n", obj.path, note.replace('\n', " ")));
+        }
+        out.push_str("```\n\n");
+    }
+
+    // Slide 4: Auto-detected Benchmark Comparison (```bench) from first numeric column with >= 2 values
+    for (col_idx, col) in result.columns.iter().enumerate() {
+        let mut bench_items: Vec<(String, f64)> = Vec::new();
+        for row in &result.rows {
+            if let Some(Some(PropertyValue::Number(num))) = row.cells.get(col_idx) {
+                let num = *num;
+                let label = row
+                    .cells
+                    .first()
+                    .and_then(|c| c.as_ref())
+                    .map(|v| v.display_text())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| row.title.clone());
+                bench_items.push((label, num));
+            }
+        }
+        if bench_items.len() >= 2 {
+            let col_label = col.display_label();
+            let low_key = col.key.to_ascii_lowercase();
+            let unit = if low_key.contains("ms") || low_key.contains("latency") {
+                "ms"
+            } else if low_key.contains("mb") || low_key.contains("mem") || low_key.contains("size") {
+                "MB"
+            } else if low_key.contains("pct") || low_key.contains("rate") {
+                "%"
+            } else {
+                ""
+            };
+            let lower_is_better = low_key.contains("latency")
+                || low_key.contains("ms")
+                || low_key.contains("cost")
+                || low_key.contains("size")
+                || low_key.contains("error")
+                || low_key.contains("mttr");
+
+            out.push_str(&format!("---\n\n# ベンチマーク比較: {col_label}\n\n"));
+            out.push_str("```bench\n");
+            out.push_str(&format!("title: {}\n", yaml_quote(&col_label)));
+            if !unit.is_empty() {
+                out.push_str(&format!("unit: {unit}\n"));
+            }
+            out.push_str(&format!("lower_is_better: {lower_is_better}\n"));
+            out.push_str("items:\n");
+            for (idx, (lbl, num)) in bench_items.iter().take(6).enumerate() {
+                let base_flag = if idx == 0 { ", baseline: true" } else { "" };
+                out.push_str(&format!(
+                    "  - {{ label: {}, value: {num}{base_flag} }}\n",
+                    yaml_quote(lbl)
+                ));
+            }
+            out.push_str("```\n\n");
+            break;
+        }
+    }
+
+    // Slide 5+: Auto-detected ADR cards (```adr) from Vault notes
+    for obj in included_objs.iter().filter(|o| {
+        let p = o.path.to_ascii_lowercase();
+        let dt = o
+            .resolve_value("doc_type", crosswalk)
+            .or_else(|| o.resolve_value("type", crosswalk))
+            .map(|v| v.display_text().to_ascii_lowercase())
+            .unwrap_or_default();
+        dt == "adr"
+            || p.contains("adr")
+            || o.tags.iter().any(|t| t.eq_ignore_ascii_case("adr"))
+    }).take(2) {
+        let status = obj
+            .resolve_value("status", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| "PROPOSED".to_string());
+        let context = obj
+            .resolve_value("context", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| format!("Source: {}", obj.path));
+        let decision = obj
+            .resolve_value("decision", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| obj.title.clone());
+        let conseq = obj
+            .resolve_value("consequences", crosswalk)
+            .map(|v| v.display_text());
+        let adr_id = obj
+            .resolve_value("id", crosswalk)
+            .map(|v| v.display_text());
+
+        out.push_str(&format!("---\n\n# ADR: {}\n\n```adr\n", obj.title));
+        if let Some(id) = adr_id {
+            out.push_str(&format!("id: {}\n", yaml_quote(&id)));
+        }
+        out.push_str(&format!("title: {}\n", yaml_quote(&obj.title)));
+        out.push_str(&format!("status: {}\n", yaml_quote(&status)));
+        out.push_str(&format!("context: {}\n", yaml_quote(&context)));
+        out.push_str(&format!("decision: {}\n", yaml_quote(&decision)));
+        if let Some(c) = conseq {
+            out.push_str(&format!("consequences: {}\n", yaml_quote(&c)));
+        }
+        out.push_str("```\n\n");
+    }
+
+    // Slide 6+: Auto-detected Incident Postmortem cards (```incident) from Vault notes
+    for obj in included_objs.iter().filter(|o| {
+        let p = o.path.to_ascii_lowercase();
+        let dt = o
+            .resolve_value("doc_type", crosswalk)
+            .or_else(|| o.resolve_value("type", crosswalk))
+            .map(|v| v.display_text().to_ascii_lowercase())
+            .unwrap_or_default();
+        dt == "incident"
+            || dt == "postmortem"
+            || p.contains("incident")
+            || p.contains("postmortem")
+            || o.tags
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("incident") || t.eq_ignore_ascii_case("postmortem"))
+    }).take(2) {
+        let sev = obj
+            .resolve_value("severity", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| "SEV-2".to_string());
+        let mttd = obj
+            .resolve_value("mttd", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| "N/A".to_string());
+        let mttr = obj
+            .resolve_value("mttr", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| "N/A".to_string());
+        let action = obj
+            .resolve_value("action", crosswalk)
+            .map(|v| v.display_text())
+            .unwrap_or_else(|| format!("Follow-up tracked in {}", obj.path));
+        let inc_id = obj
+            .resolve_value("id", crosswalk)
+            .map(|v| v.display_text());
+
+        out.push_str(&format!("---\n\n# インシデント振り返り: {}\n\n```incident\n", obj.title));
+        if let Some(id) = inc_id {
+            out.push_str(&format!("id: {}\n", yaml_quote(&id)));
+        }
+        out.push_str(&format!("title: {}\n", yaml_quote(&obj.title)));
+        out.push_str(&format!("severity: {}\n", yaml_quote(&sev)));
+        out.push_str("metrics:\n");
+        out.push_str(&format!("  - {{ label: MTTD, value: {} }}\n", yaml_quote(&mttd)));
+        out.push_str(&format!("  - {{ label: MTTR, value: {} }}\n", yaml_quote(&mttr)));
+        out.push_str("timeline:\n");
+        out.push_str(&format!(
+            "  - {{ time: \"T+0\", tag: DETECT, text: {} }}\n",
+            yaml_quote(&obj.title)
+        ));
+        out.push_str(&format!("action: {}\n", yaml_quote(&action)));
+        out.push_str("```\n\n");
+    }
+
+    // Grouped chart slide if group_by is provided
+    if let Some(gb) = group_by.map(str::trim).filter(|s| !s.is_empty()) {
+        let buckets = group_base_rows(result, objects, crosswalk, gb);
+        if buckets.len() >= 2 {
+            let label = default_column_label(gb);
+            out.push_str(&format!(
+                "---\n\n# {label} 別分布\n\n<!-- _chart: column \"{label} 別件数\" -->\n\n| {label} | 件数 |\n| --- | ---: |\n"
+            ));
+            for b in buckets.iter().take(8) {
+                out.push_str(&format!("| {} | {} |\n", md_escape_cell(&b.label), b.rows.len()));
+            }
+            out.push('\n');
+        }
+    }
+
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Vault Ontology x SQL / BI Integration (Step 4)
 // ---------------------------------------------------------------------------

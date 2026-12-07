@@ -29,6 +29,7 @@ use ibis_formats::base_view::{
     parse_obsidian_base_yaml, parse_ontology_action_markdown, parse_property_crosswalk,
     plan_entity_unification, plan_extraction_diffs, render_base_markdown_report,
     render_base_marp_deck, render_file_meta_sidecar, render_lineage_mermaid,
+    render_vault_tech_review_deck,
     render_property_crosswalk, resolve_vault_entities, suggest_property_merges,
     synthesize_entity_record, synthesize_instant_base, update_markdown_frontmatter_props,
 };
@@ -1528,29 +1529,50 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                 "prefill_payload": payload,
             }))
         }
-        OntologyActionKind::GenerateMarkdownReport | OntologyActionKind::GenerateMarpDeck => {
+        OntologyActionKind::GenerateMarkdownReport
+        | OntologyActionKind::GenerateMarpDeck
+        | OntologyActionKind::GenerateTechReviewDeck => {
             let eval = evaluate_base_view(&scoped_objects, &view_spec, scanned.crosswalk.as_ref(), "");
-            let rendered = if action_kind == OntologyActionKind::GenerateMarpDeck {
-                render_base_marp_deck(
+            let rendered = match action_kind {
+                OntologyActionKind::GenerateTechReviewDeck => render_vault_tech_review_deck(
                     &eval,
                     &scoped_objects,
                     scanned.crosswalk.as_ref(),
                     golden_opt.as_ref(),
                     effective_group_by.as_deref(),
-                )
-            } else {
-                render_base_markdown_report(
+                ),
+                OntologyActionKind::GenerateMarpDeck => render_base_marp_deck(
                     &eval,
                     &scoped_objects,
                     scanned.crosswalk.as_ref(),
                     golden_opt.as_ref(),
                     effective_group_by.as_deref(),
-                )
+                ),
+                _ => render_base_markdown_report(
+                    &eval,
+                    &scoped_objects,
+                    scanned.crosswalk.as_ref(),
+                    golden_opt.as_ref(),
+                    effective_group_by.as_deref(),
+                ),
             };
-            let kind_str = if action_kind == OntologyActionKind::GenerateMarpDeck {
-                "generate_marp_deck"
+            let kind_str = match action_kind {
+                OntologyActionKind::GenerateTechReviewDeck => "generate_tech_review_deck",
+                OntologyActionKind::GenerateMarpDeck => "generate_marp_deck",
+                _ => "generate_markdown_report",
+            };
+            let layout_report = if matches!(
+                action_kind,
+                OntologyActionKind::GenerateMarpDeck | OntologyActionKind::GenerateTechReviewDeck
+            ) {
+                ibis_formats::markdown::open_markdown_presentation_with_base_dir(
+                    rendered.as_bytes().to_vec(),
+                    Some(&vault_dir),
+                )
+                .ok()
+                .map(|o| ibis_formats::markdown::diagnose_presentation_layout(&o.presentation, None))
             } else {
-                "generate_markdown_report"
+                None
             };
             if dry_run {
                 return Ok(json!({
@@ -1560,6 +1582,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                     "dry_run": true,
                     "row_count": eval.rows.len(),
                     "preview_markdown": rendered,
+                    "layout_report": layout_report,
                 }));
             }
             let out_path = resolve_new_output(&["md", "markdown"])?;
@@ -1578,6 +1601,7 @@ fn execute_ontology_action(svc: &mut Service, args: &Value) -> Result<Value, Too
                 "dry_run": false,
                 "output_path": paths::shown(&out_path),
                 "row_count": eval.rows.len(),
+                "layout_report": layout_report,
                 "bytes": rendered.len(),
             }))
         }

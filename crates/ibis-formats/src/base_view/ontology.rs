@@ -23,6 +23,7 @@ pub enum OntologyActionKind {
     SidecarTag,
     GenerateMarkdownReport,
     GenerateMarpDeck,
+    GenerateTechReviewDeck,
 }
 
 impl OntologyActionKind {
@@ -36,6 +37,9 @@ impl OntologyActionKind {
                 Some(Self::GenerateMarkdownReport)
             }
             "generate_marp_deck" | "marp_deck" | "slides" | "deck" => Some(Self::GenerateMarpDeck),
+            "generate_tech_review_deck" | "tech_review_deck" | "tech_review" | "arch_deck" => {
+                Some(Self::GenerateTechReviewDeck)
+            }
             _ => None,
         }
     }
