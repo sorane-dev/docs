@@ -2489,6 +2489,7 @@ impl SoraneWorkspace {
         cx.notify();
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub(crate) fn run_vault_sql_query(&mut self, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         {

@@ -20,6 +20,7 @@ use ibis_formats::base_view::{
 use crate::workspace::SoraneWorkspace;
 
 /// Evaluated SQL preview table rendered inside the Live Base SQL panel.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[derive(Clone, Debug, Default)]
 pub struct VaultSqlPreview {
     pub columns: Vec<String>,
@@ -33,6 +34,7 @@ pub struct BaseViewUiState {
     pub open: bool,
     pub full_width: bool,
     pub show_health_panel: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub show_sql_panel: bool,
     pub selected_view_path: Option<String>,
     pub layout: BaseViewLayout,
@@ -41,7 +43,9 @@ pub struct BaseViewUiState {
     pub sort_key: String,
     pub sort_dir: SortDirection,
     pub search_input: Entity<InputState>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub sql_input: Entity<InputState>,
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     pub sql_result: Option<VaultSqlPreview>,
     pub selected_row_path: Option<String>,
     pub sidecar_status_input: Entity<InputState>,
@@ -57,6 +61,7 @@ impl BaseViewUiState {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("タイトル・タグ・プロパティ・パスで絞込…")
         });
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let sql_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
                 .placeholder("SELECT * FROM vault_objects / vault_props / vault_entities …");
@@ -81,6 +86,7 @@ impl BaseViewUiState {
             open: false,
             full_width: false,
             show_health_panel: false,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             show_sql_panel: false,
             selected_view_path: None,
             layout: BaseViewLayout::Table,
@@ -89,7 +95,9 @@ impl BaseViewUiState {
             sort_key: "updated_at".to_owned(),
             sort_dir: SortDirection::Desc,
             search_input,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             sql_input,
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             sql_result: None,
             selected_row_path: None,
             sidecar_status_input,
@@ -423,32 +431,34 @@ pub fn render_live_base_view(
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.export_active_ontology_jsonld(window, cx);
                 })),
-        )
-        .child(
-            div()
-                .id("base-sql-toggle-btn")
-                .px_2()
-                .py(px(3.))
-                .rounded(px(4.))
-                .bg(if ws.base_view.show_sql_panel {
-                    theme.accent
-                } else {
-                    theme.secondary
-                })
-                .hover(|h| h.bg(theme.list_hover))
-                .cursor_pointer()
-                .text_xs()
-                .text_color(if ws.base_view.show_sql_panel {
-                    theme.accent_foreground
-                } else {
-                    theme.foreground
-                })
-                .child("SQL")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.base_view.show_sql_panel = !this.base_view.show_sql_panel;
-                    cx.notify();
-                })),
-        )
+        );
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    let action_group = action_group.child(
+        div()
+            .id("base-sql-toggle-btn")
+            .px_2()
+            .py(px(3.))
+            .rounded(px(4.))
+            .bg(if ws.base_view.show_sql_panel {
+                theme.accent
+            } else {
+                theme.secondary
+            })
+            .hover(|h| h.bg(theme.list_hover))
+            .cursor_pointer()
+            .text_xs()
+            .text_color(if ws.base_view.show_sql_panel {
+                theme.accent_foreground
+            } else {
+                theme.foreground
+            })
+            .child("SQL")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.base_view.show_sql_panel = !this.base_view.show_sql_panel;
+                cx.notify();
+            })),
+    );
+    let action_group = action_group
         .child(
             div()
                 .id("base-toggle-width-btn")
@@ -792,6 +802,7 @@ pub fn render_live_base_view(
         filter_bar = filter_bar.child(health_box);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     if ws.base_view.show_sql_panel {
         let presets: &[(&str, &str)] = &[
             (

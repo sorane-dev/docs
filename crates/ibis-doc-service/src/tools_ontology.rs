@@ -1744,7 +1744,7 @@ fn query_vault_sql(svc: &mut Service, args: &Value) -> Result<Value, ToolError> 
     }))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod tests {
     use super::*;
     use crate::service::Limits;
