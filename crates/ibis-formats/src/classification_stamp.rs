@@ -362,18 +362,111 @@ fn build_docx_label_paragraph(
     p
 }
 
-fn apply_to_docx(
-    opened: &mut crate::Opened,
+/// Idempotently apply a classification label (metadata + visual header/footer/badge)
+/// directly to an in-memory [`ibis_doc_model::Presentation`] (DOCX, XLSX, or PPTX).
+pub fn apply_classification_to_presentation(
+    pres: &mut ibis_doc_model::Presentation,
     opts: &ApplyLabelOptions,
-) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+) -> ApplyLabelReport {
+    let mut report = if pres.flow.is_some() {
+        apply_to_docx_presentation(pres, opts)
+    } else if pres.workbook.is_some() {
+        apply_to_xlsx_presentation(pres, opts)
+    } else {
+        apply_to_pptx_presentation(pres, opts)
+    };
+    report.effective_policy = resolve_report_policy(&opts.label);
+    report
+}
+
+/// Remove Sorane-managed classification metadata and visual badges/headers/footers
+/// from an in-memory [`ibis_doc_model::Presentation`] (DOCX, XLSX, or PPTX).
+/// Returns `true` if any property or visual label was removed.
+pub fn remove_classification_from_presentation(pres: &mut ibis_doc_model::Presentation) -> bool {
+    let mut removed = false;
+    if let Some(flow_arc) = pres.flow.as_mut() {
+        let flow = Arc::make_mut(flow_arc);
+        let prev_badge = SensitivityLabel::from_doc_properties(&flow.properties)
+            .map(|l| l.format_badge_text());
+        removed |= SensitivityLabel::remove_from_doc_properties(&mut flow.properties);
+        let before_h = flow.header.len();
+        flow.header
+            .retain(|b| !is_managed_docx_label_block(b, prev_badge.as_deref()));
+        let before_f = flow.footer.len();
+        flow.footer
+            .retain(|b| !is_managed_docx_label_block(b, prev_badge.as_deref()));
+        if flow.header.len() != before_h || flow.footer.len() != before_f {
+            removed = true;
+        }
+        return removed;
+    }
+
+    if let Some(wb_arc) = pres.workbook.as_mut() {
+        let wb = Arc::make_mut(wb_arc);
+        removed |= SensitivityLabel::remove_from_doc_properties(&mut wb.properties);
+        for slide in &mut pres.slides {
+            for shape in &mut slide.shapes {
+                if let ShapeKind::Sheet(sheet_arc) = &mut shape.kind {
+                    let sheet = Arc::make_mut(sheet_arc);
+                    if sheet
+                        .print
+                        .header_footer
+                        .odd_header
+                        .as_deref()
+                        .is_some_and(|s| s.contains(MANAGED_TEXT_MARKER))
+                    {
+                        sheet.print.header_footer.odd_header = None;
+                        removed = true;
+                    }
+                    if sheet
+                        .print
+                        .header_footer
+                        .odd_footer
+                        .as_deref()
+                        .is_some_and(|s| s.contains(MANAGED_TEXT_MARKER))
+                    {
+                        sheet.print.header_footer.odd_footer = None;
+                        removed = true;
+                    }
+                }
+            }
+        }
+        return removed;
+    }
+
+    removed |= SensitivityLabel::remove_from_doc_properties(&mut pres.properties);
+    for slide in &mut pres.slides {
+        let managed_ids: Vec<ShapeId> = slide
+            .shape_names
+            .iter()
+            .filter(|(_, name)| {
+                matches!(
+                    name.as_str(),
+                    CLASSIFICATION_BADGE_SHAPE_NAME
+                        | CLASSIFICATION_HEADER_SHAPE_NAME
+                        | CLASSIFICATION_FOOTER_SHAPE_NAME
+                )
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        if !managed_ids.is_empty() {
+            removed = true;
+            slide.shapes.retain(|s| !managed_ids.contains(&s.id));
+            for id in managed_ids {
+                slide.shape_names.remove(&id);
+            }
+        }
+    }
+    removed
+}
+
+fn apply_to_docx_presentation(
+    pres: &mut ibis_doc_model::Presentation,
+    opts: &ApplyLabelOptions,
+) -> ApplyLabelReport {
     let mut replaced_existing = false;
     let mut visual_locations = Vec::new();
-    {
-        let flow_arc = opened
-            .presentation
-            .flow
-            .as_mut()
-            .ok_or_else(|| "not a DOCX document".to_string())?;
+    if let Some(flow_arc) = pres.flow.as_mut() {
         let flow = Arc::make_mut(flow_arc);
         let previous = SensitivityLabel::from_doc_properties(&flow.properties);
         let prev_badge = previous.as_ref().map(|l| l.format_badge_text());
@@ -417,37 +510,43 @@ fn apply_to_docx(
         }
     }
 
+    ApplyLabelReport {
+        format: "docx".to_string(),
+        label: opts.label.clone(),
+        placement: opts.placement,
+        metadata_written: true,
+        visual_label_applied: !visual_locations.is_empty(),
+        visual_locations,
+        replaced_existing,
+        suggested_filename: None,
+        effective_policy: EffectivePolicySummary::default(),
+        note: None,
+    }
+}
+
+fn apply_to_docx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    if opened.presentation.flow.is_none() {
+        return Err("not a DOCX document".to_string());
+    }
+    let report = apply_to_docx_presentation(&mut opened.presentation, opts);
     let saved = opened
         .source
         .save(&opened.presentation, crate::SaveOptions::default())
         .map_err(|e| e.to_string())?;
-    Ok((
-        saved,
-        ApplyLabelReport {
-            format: "docx".to_string(),
-            label: opts.label.clone(),
-            placement: opts.placement,
-            metadata_written: true,
-            visual_label_applied: !visual_locations.is_empty(),
-            visual_locations,
-            replaced_existing,
-            suggested_filename: None,
-            effective_policy: EffectivePolicySummary::default(),
-            note: None,
-        },
-    ))
+    Ok((saved, report))
 }
 
-fn apply_to_pptx(
-    opened: &mut crate::Opened,
+fn apply_to_pptx_presentation(
+    pres: &mut ibis_doc_model::Presentation,
     opts: &ApplyLabelOptions,
-) -> Result<(Vec<u8>, ApplyLabelReport), String> {
-    opts.label
-        .apply_to_doc_properties(&mut opened.presentation.properties);
+) -> ApplyLabelReport {
+    opts.label.apply_to_doc_properties(&mut pres.properties);
 
-    let slide_size = opened.presentation.slide_size;
-    let font = opened
-        .presentation
+    let slide_size = pres.slide_size;
+    let font = pres
         .theme_fonts
         .as_ref()
         .and_then(|tf| tf.minor.east_asian.clone().or_else(|| tf.minor.latin.clone()));
@@ -456,7 +555,7 @@ fn apply_to_pptx(
     let mut added_header = false;
     let mut added_footer = false;
 
-    for (idx, slide) in opened.presentation.slides.iter_mut().enumerate() {
+    for (idx, slide) in pres.slides.iter_mut().enumerate() {
         let managed_ids: Vec<ShapeId> = slide
             .shape_names
             .iter()
@@ -587,36 +686,41 @@ fn apply_to_pptx(
         visual_locations.push("slide_footer".to_string());
     }
 
+    ApplyLabelReport {
+        format: "pptx".to_string(),
+        label: opts.label.clone(),
+        placement: opts.placement,
+        metadata_written: true,
+        visual_label_applied: !visual_locations.is_empty(),
+        visual_locations,
+        replaced_existing,
+        suggested_filename: None,
+        effective_policy: EffectivePolicySummary::default(),
+        note: None,
+    }
+}
+
+fn apply_to_pptx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let report = apply_to_pptx_presentation(&mut opened.presentation, opts);
     let saved = opened
         .source
         .save(&opened.presentation, crate::SaveOptions::default())
         .map_err(|e| e.to_string())?;
-    Ok((
-        saved,
-        ApplyLabelReport {
-            format: "pptx".to_string(),
-            label: opts.label.clone(),
-            placement: opts.placement,
-            metadata_written: true,
-            visual_label_applied: !visual_locations.is_empty(),
-            visual_locations,
-            replaced_existing,
-            suggested_filename: None,
-            effective_policy: EffectivePolicySummary::default(),
-            note: None,
-        },
-    ))
+    Ok((saved, report))
 }
 
 fn escape_excel_header_footer(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-fn apply_to_xlsx(
-    opened: &mut crate::Opened,
+fn apply_to_xlsx_presentation(
+    pres: &mut ibis_doc_model::Presentation,
     opts: &ApplyLabelOptions,
-) -> Result<(Vec<u8>, ApplyLabelReport), String> {
-    if let Some(wb_arc) = opened.presentation.workbook.as_mut() {
+) -> ApplyLabelReport {
+    if let Some(wb_arc) = pres.workbook.as_mut() {
         let wb = Arc::make_mut(wb_arc);
         opts.label.apply_to_doc_properties(&mut wb.properties);
     }
@@ -650,7 +754,7 @@ fn apply_to_xlsx(
         .map(|t| opts.label.expand_template(t))
         .unwrap_or_else(|| opts.label.format_banner_text());
 
-    for slide in &mut opened.presentation.slides {
+    for slide in &mut pres.slides {
         for shape in &mut slide.shapes {
             if let ShapeKind::Sheet(sheet_arc) = &mut shape.kind {
                 let sheet = Arc::make_mut(sheet_arc);
@@ -700,25 +804,30 @@ fn apply_to_xlsx(
         visual_locations.push("sheet_print_footer".to_string());
     }
 
+    ApplyLabelReport {
+        format: "xlsx".to_string(),
+        label: opts.label.clone(),
+        placement: opts.placement,
+        metadata_written: true,
+        visual_label_applied: !visual_locations.is_empty(),
+        visual_locations,
+        replaced_existing,
+        suggested_filename: None,
+        effective_policy: EffectivePolicySummary::default(),
+        note: None,
+    }
+}
+
+fn apply_to_xlsx(
+    opened: &mut crate::Opened,
+    opts: &ApplyLabelOptions,
+) -> Result<(Vec<u8>, ApplyLabelReport), String> {
+    let report = apply_to_xlsx_presentation(&mut opened.presentation, opts);
     let saved = opened
         .source
         .save(&opened.presentation, crate::SaveOptions::default())
         .map_err(|e| e.to_string())?;
-    Ok((
-        saved,
-        ApplyLabelReport {
-            format: "xlsx".to_string(),
-            label: opts.label.clone(),
-            placement: opts.placement,
-            metadata_written: true,
-            visual_label_applied: !visual_locations.is_empty(),
-            visual_locations,
-            replaced_existing,
-            suggested_filename: None,
-            effective_policy: EffectivePolicySummary::default(),
-            note: None,
-        },
-    ))
+    Ok((saved, report))
 }
 
 fn quote_yaml_scalar(value: &str) -> String {
@@ -999,5 +1108,43 @@ mod tests {
         assert_eq!(det_md.display_name, "社外秘");
         assert_eq!(det_md.distribution_scope.as_deref(), Some("経営会議限定"));
         assert_eq!(det_md.distribution_purpose.as_deref(), Some("予算承認"));
+    }
+
+    #[test]
+    fn apply_and_remove_in_memory_presentation_labels() {
+        let label = SensitivityLabel::from_tags(
+            vec!["機密性2".to_string(), "完全性2".to_string(), "複製禁止".to_string()],
+            Some("nco-gov"),
+            None,
+        );
+        let opts = ApplyLabelOptions::new(label);
+
+        // DOCX in-memory apply & remove
+        let mut docx = crate::open(crate::blank::blank_file(crate::Kind::Document).unwrap()).unwrap();
+        let rep = apply_classification_to_presentation(&mut docx.presentation, &opts);
+        assert_eq!(rep.format, "docx");
+        assert!(rep.visual_label_applied);
+        assert!(rep.effective_policy.recommend_signature);
+        assert_eq!(docx.presentation.flow.as_ref().unwrap().header.len(), 1);
+        assert!(SensitivityLabel::from_doc_properties(&docx.presentation.flow.as_ref().unwrap().properties).is_some());
+        assert!(remove_classification_from_presentation(&mut docx.presentation));
+        assert!(docx.presentation.flow.as_ref().unwrap().header.is_empty());
+        assert!(SensitivityLabel::from_doc_properties(&docx.presentation.flow.as_ref().unwrap().properties).is_none());
+
+        // PPTX in-memory apply & remove
+        let mut pptx = crate::open(crate::blank::blank_file(crate::Kind::Presentation).unwrap()).unwrap();
+        let rep = apply_classification_to_presentation(&mut pptx.presentation, &opts);
+        assert_eq!(rep.format, "pptx");
+        assert!(pptx.presentation.slides[0].shape_names.values().any(|n| n == CLASSIFICATION_BADGE_SHAPE_NAME));
+        assert!(remove_classification_from_presentation(&mut pptx.presentation));
+        assert!(!pptx.presentation.slides[0].shape_names.values().any(|n| n == CLASSIFICATION_BADGE_SHAPE_NAME));
+        assert!(SensitivityLabel::from_doc_properties(&pptx.presentation.properties).is_none());
+
+        // XLSX in-memory apply & remove
+        let mut xlsx = crate::open(crate::blank::blank_file(crate::Kind::Workbook).unwrap()).unwrap();
+        let rep = apply_classification_to_presentation(&mut xlsx.presentation, &opts);
+        assert_eq!(rep.format, "xlsx");
+        assert!(remove_classification_from_presentation(&mut xlsx.presentation));
+        assert!(SensitivityLabel::from_doc_properties(&xlsx.presentation.workbook.as_ref().unwrap().properties).is_none());
     }
 }

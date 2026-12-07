@@ -752,6 +752,34 @@ impl ClassificationTaxonomy {
         Ok(resolved)
     }
 
+    /// Search upward (up to 6 ancestor directories from `base_dir`) for the nearest project
+    /// taxonomy YAML file (`.sorane/classification-tags.yaml`, etc.), returning its path and
+    /// parsed taxonomy when found.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn discover_for_dir(base_dir: Option<&Path>) -> Option<(std::path::PathBuf, Self)> {
+        let start = base_dir?;
+        let mut cursor = Some(start);
+        for _ in 0..6 {
+            let dir = cursor?;
+            for rel in PROJECT_TAXONOMY_CANDIDATES {
+                let candidate = dir.join(rel);
+                if candidate.is_file()
+                    && let Ok(text) = std::fs::read_to_string(&candidate)
+                    && let Ok(custom) = Self::from_yaml(&text)
+                {
+                    return Some((candidate, custom));
+                }
+            }
+            cursor = dir.parent();
+        }
+        None
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn discover_for_dir(_base_dir: Option<&Path>) -> Option<(std::path::PathBuf, Self)> {
+        None
+    }
+
     /// Discover and resolve the effective taxonomy for a document directory and optional profile name.
     ///
     /// Search order:
@@ -764,32 +792,19 @@ impl ClassificationTaxonomy {
             .and_then(builtin_profile)
             .unwrap_or_else(Self::builtin_default);
 
-        if let Some(start) = base_dir {
-            let mut cursor = Some(start);
-            for _ in 0..6 {
-                let Some(dir) = cursor else { break };
-                for rel in PROJECT_TAXONOMY_CANDIDATES {
-                    let candidate = dir.join(rel);
-                    if candidate.is_file()
-                        && let Ok(text) = std::fs::read_to_string(&candidate)
-                        && let Ok(custom) = Self::from_yaml(&text)
-                    {
-                        if profile.is_none() || profile.is_some_and(|p| p.eq_ignore_ascii_case(&custom.profile)) {
-                            if !custom.extends.is_empty() && profile.is_none() {
-                                return custom;
-                            }
-                            base.merge_from(&custom);
-                            if profile.is_none() {
-                                base.profile = custom.profile;
-                            }
-                        } else {
-                            base.merge_from(&custom);
-                        }
-                        return base;
-                    }
+        if let Some((_, custom)) = Self::discover_for_dir(base_dir) {
+            if profile.is_none() || profile.is_some_and(|p| p.eq_ignore_ascii_case(&custom.profile)) {
+                if !custom.extends.is_empty() && profile.is_none() {
+                    return custom;
                 }
-                cursor = dir.parent();
+                base.merge_from(&custom);
+                if profile.is_none() {
+                    base.profile = custom.profile;
+                }
+            } else {
+                base.merge_from(&custom);
             }
+            return base;
         }
 
         base

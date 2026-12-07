@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::classification_stamp::{
     ApplyLabelOptions, ApplyLabelReport, apply_classification_label,
+    apply_classification_to_presentation, remove_classification_from_presentation,
 };
 pub use crate::classification_taxonomy::{
     ClassificationTaxonomy, EffectivePolicySummary, ResolvedTag, TagCategory, TagDefinition,
@@ -703,6 +704,15 @@ impl SensitivityLabel {
                 value: CustomPropertyValue::Text(val),
             });
         }
+    }
+
+    /// Remove all Sorane-managed classification properties from [`DocProperties::custom`]
+    /// while preserving unrelated properties and Microsoft Purview `MSIP_Label_*` entries.
+    /// Returns `true` if any property was removed.
+    pub fn remove_from_doc_properties(props: &mut DocProperties) -> bool {
+        let before = props.custom.len();
+        props.custom.retain(|p| !is_sorane_managed_property(&p.name));
+        props.custom.len() != before
     }
 
     /// Extract a [`SensitivityLabel`] from an in-memory [`DocProperties`].
