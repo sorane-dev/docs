@@ -420,7 +420,8 @@ PPTX の表でも横結合・縦結合の印を使えます。横と縦を組み
 | リンク・画像 | `[名前](URL)`、`[名前](#anchor)`、`![代替テキスト](画像)`。画像には相対ファイルパスや Data URI、`{width=... height=...}` の寸法指定を利用できます。 |
 | 変更履歴・コメント | `{++挿入++}`、`{--削除--}`、`{~~旧~>新~~}`、`{>>著者: コメント<<}` |
 | 文献引用 | [本文中の文献引用](#本文中の文献引用) の `{{cite:タグ}}`、`{{cite:タグ:ロケール}}`、`{{cite:タグ:ロケール#ページ範囲}}`、[参考文献一覧](#参考文献一覧) の `::: bibliography` と `::: bibliography ロケール` |
-| 図・グラフ | `mermaid` と `chart` フェンス。対応する図種・グラフ種は下記を参照してください。 |
+| 図・グラフ | `mermaid`、`chart`、`bpmn`、`bpmn-yaml` フェンス。対応する図種・グラフ種は下記を参照してください。 |
+| ソフトウェア設計 | [`openapi`、`json-schema`](#api-とデータの契約)、[`gherkin`、`dmn`、`decision-table`、`traceability`](#受入シナリオと決定表)、[`dbml`、`sql-ddl`、`structurizr`、`wavedrom`](#データモデルと構成図) フェンス。 |
 | UI 画面 | [`browser html`](#html-で-ui-画面を描く) フェンス。HTML と CSS で設計中の画面を書けます。 |
 | プレゼンテーション | `marp: true` / `slides: true` / `type: presentation` / `type: slides`。スライド区切り、サイズ、発表者ノートは [Marp 原稿と PPTX](#marp-原稿と-pptx) を参照してください。 |
 | スプレッドシート | CLI で Markdown 表を XLSX に変換できます。`<!-- xlsx-sheet "シート名" -->` で表をシートに分けられます。 |
@@ -697,7 +698,7 @@ properties:
   status: { type: string, enum: [accepted, returned] }
 ```
 
-デスクトップで Markdown と同じフォルダーに原本がある場合は、本文を空にして `openapi src=api.yaml operation=submitApplication` または `json-schema src=application.schema.json` と指定できます。OpenAPI の詳細表示は、原稿と同じフォルダー内のファイル参照と JSON Pointer による `$ref` を解決します。Web 版ではフェンスに仕様を直接記述します。
+デスクトップで Markdown と同じフォルダーに原本がある場合は、本文を空にして `openapi src=api.yaml operation=submitApplication` または `json-schema src=application.schema.json` と指定できます。OpenAPI の詳細表示と、JSON Schema のルート・直下プロパティの参照欄は、原稿フォルダー内のファイルや JSON Pointer による `$ref` を解決します。JSON Schema の参照欄は原稿のファイルパスを基準にします。Web 版ではフェンスに仕様を直接記述します。
 
 DOCX・PPTX にはプレビューとフェンス原稿を保存します。Markdown に書き戻すと、インラインの仕様や `src=` の指定が復元されます。参照先が解決できないときは、元の指定を保持してエラーを表示します。
 
@@ -748,6 +749,54 @@ requirements:
 ```
 
 デスクトップで原稿のフォルダーを開くと、参照ファイルと ID・タグの有無を確認します。テスト参照のない要件も一覧で確認できます。Web では登録した参照を表示し、ローカルファイルの確認状態を「未確認」と表示します。
+
+## データモデルと構成図
+
+`dbml` はカラム、型、属性、インデックス、リレーションを表にします。`table=` で対象のテーブルに絞れます。スキーマ名があるときは `table=public.submissions` のように指定できます。[DBML の構文](https://dbml.dbdiagram.io/docs/)
+
+```dbml table=submissions
+Table applicants {
+  id bigint [pk]
+}
+Table submissions {
+  id bigint [pk]
+  applicant_id bigint [not null, ref: > applicants.id]
+}
+```
+
+`sql-ddl` は PostgreSQL（既定）または `dialect=sqlite` の `CREATE TABLE` と `CREATE INDEX` を解析し、カラムや制約を表示します。SQL の実行やマイグレーションの適用は行いません。
+
+```sql-ddl dialect=sqlite
+CREATE TABLE submissions (id INTEGER PRIMARY KEY, receipt TEXT NOT NULL UNIQUE);
+```
+
+`structurizr` はワークスペース JSON の System Landscape、System Context、Container、Component ビューから、要素と関係を図にします。複数の対応ビューがある場合は `view=` にキーを指定します。図のレイアウトは自動です。入力には Structurizr からエクスポートした JSON を使います。[ワークスペース JSON の仕様](https://docs.structurizr.com/openapi)
+
+```structurizr view=IntakeContext
+{
+  "model": {
+    "people": [{"id": "1", "name": "申請者", "relationships": [
+      {"id": "3", "sourceId": "1", "destinationId": "2", "description": "申請する"}
+    ]}],
+    "softwareSystems": [{"id": "2", "name": "受付システム"}]
+  },
+  "views": {"systemContextViews": [{"key": "IntakeContext", "softwareSystemId": "2",
+    "elements": [{"id": "1"}, {"id": "2"}], "relationships": [{"id": "3"}]
+  }]}
+}
+```
+
+`wavedrom` は WaveJSON（JSON5）の `signal` 記法をタイミング図にします。[WaveDrom のチュートリアル](https://wavedrom.com/tutorial.html)
+
+```wavedrom
+{signal: [
+  {name: 'clk', wave: 'p.....'},
+  {name: 'req', wave: '01..0.'},
+  {name: 'ack', wave: '0..10.'},
+]}
+```
+
+これらのフェンスも、ローカルファイルを使う場合は `src=` を指定して本文を空にします。たとえば `structurizr src=design/workspace.json view=IntakeContext` です。本文に記述する方法は Web でも使えます。Markdown に書き戻すとフェンスの原本が復元されます。
 
 ## Mermaid
 

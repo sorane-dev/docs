@@ -185,3 +185,110 @@ fn openapi_file_references_are_confined_and_bad_references_remain_editable() {
         assert!(!svg.contains("forbidden"));
     }
 }
+
+#[test]
+fn database_and_architecture_fences_round_trip_with_their_views() {
+    let dbml = r#"```dbml table=submissions
+Table applicants {
+  id bigint [pk]
+}
+Table submissions {
+  id bigint [pk]
+  applicant_id bigint [not null, ref: > applicants.id]
+  indexes {
+    (applicant_id, id) [unique]
+  }
+}
+```"#;
+    let sql = r#"```sql-ddl dialect=sqlite table=submissions
+CREATE TABLE submissions (id INTEGER PRIMARY KEY, receipt TEXT NOT NULL UNIQUE);
+CREATE INDEX submission_receipt ON submissions (receipt);
+```"#;
+    let architecture = r#"```structurizr view=IntakeContainers
+{
+  "model": {
+    "people": [{"id": "1", "name": "申請者", "relationships": [
+      {"id": "4", "sourceId": "1", "destinationId": "3", "description": "申請 | 確認"}
+    ]}],
+    "softwareSystems": [{"id": "2", "name": "受付システム", "containers": [
+      {"id": "3", "name": "受付 API", "technology": "Rust"}
+    ]}]
+  },
+  "views": {
+    "systemContextViews": [{"key": "IntakeContext", "softwareSystemId": "2",
+      "elements": [{"id": "1"}, {"id": "2"}]}],
+    "containerViews": [{"key": "IntakeContainers", "softwareSystemId": "2",
+      "elements": [{"id": "1"}, {"id": "3"}], "relationships": [{"id": "4"}]}]
+  }
+}
+```"#;
+    let wavedrom = r#"```wavedrom
+{signal: [
+  {name: 'clk', wave: 'p.....'},
+  {name: 'req & ack', wave: '01..0.'}, // JSON5 comment
+]}
+```"#;
+    let fences = [dbml, sql, architecture, wavedrom];
+    let input = fences.join("\n\n");
+    for reader in [open_markdown, open_markdown_presentation] {
+        let opened = reader(input.as_bytes().to_vec()).unwrap();
+        assert_eq!(opened.presentation.media.len(), fences.len());
+        let svg =
+            |index: usize| std::str::from_utf8(&opened.presentation.media[index].data).unwrap();
+        for (index, labels) in [
+            ["not null", "applicants.id", "[unique]"],
+            ["PRIMARY KEY", "NOT NULL", "submission_receipt"],
+            ["受付システム", "受付 API", "申請 | 確認"],
+            ["<svg", "clk", "req &amp; ack"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            for label in labels {
+                assert!(
+                    svg(index).contains(label),
+                    "Missing {label} in {}",
+                    svg(index)
+                );
+            }
+        }
+        let saved = opened
+            .source
+            .save(&opened.presentation, SaveOptions::default())
+            .unwrap();
+        let reopened = open(saved).unwrap();
+        let exported = export_presentation_to_markdown(&reopened.presentation).unwrap();
+        for fence in fences {
+            assert!(exported.contains(fence), "{exported}");
+        }
+    }
+}
+
+#[test]
+fn invalid_waveform_and_sql_are_reported_inside_the_document() {
+    let source = "```wavedrom\n{signal:[{name:'clk',wave:'p..'}],head:{tick:0,every:0}}\n```\n\n```sql-ddl\nDROP TABLE submissions;\n```";
+    let opened = open_markdown(source.as_bytes().to_vec()).unwrap();
+    let svg = |index: usize| std::str::from_utf8(&opened.presentation.media[index].data).unwrap();
+    assert!(svg(0).contains("tick markers"));
+    assert!(svg(1).contains("Expected explicit CREATE TABLE"));
+}
+
+#[test]
+fn json_schema_previews_local_references_and_boolean_schemas() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("rules.json"),
+        r#"{"$defs":{"receipt":{"type":"string"}}}"#,
+    )
+    .unwrap();
+    let source = "```json-schema\nproperties:\n  receipt: { $ref: 'rules.json#/$defs/receipt' }\n```\n\n```json-schema\nfalse\n```";
+    let opened =
+        open_markdown_with_base_dir(source.as_bytes().to_vec(), Some(temp.path())).unwrap();
+    let svg = |index: usize| std::str::from_utf8(&opened.presentation.media[index].data).unwrap();
+    assert!(
+        svg(0).contains("Resolved references") && svg(0).contains("string"),
+        "{}",
+        svg(0)
+    );
+    assert!(svg(1).contains("Rejects every value"), "{}", svg(1));
+}
