@@ -662,6 +662,7 @@ pub mod pcsc_native {
     #[cfg(target_os = "macos")]
     mod sys {
         use super::*;
+        use std::ffi::c_void;
         pub type SCardContext = u32;
         pub type SCardHandle = u32;
         pub type DWord = u32;
@@ -730,6 +731,7 @@ pub mod pcsc_native {
     #[cfg(target_os = "windows")]
     mod sys {
         use super::*;
+        use std::ffi::c_void;
         pub type SCardContext = usize;
         pub type SCardHandle = usize;
         pub type DWord = u32;
